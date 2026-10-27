@@ -1058,6 +1058,10 @@ test-py-x86: verify-source-mirrors build/libpolygrad.so
 
 test-js: test-js-wasm test-js-native test-js-package
 
+.PHONY: test-js-lifecycle
+test-js-lifecycle: verify-source-mirrors wasm-pkg js/build/Release/polygrad_napi.node
+	$(NODE) js/test/test_lifecycle_node.js
+
 test-js-wasm: verify-source-mirrors wasm-pkg
 	$(NODE) js/test/test_wasm.js
 	$(NODE) js/test/test_jit_boundaries.js
@@ -1313,7 +1317,7 @@ test-py-min-install: build-py-sdist
 	$(PYTHON_MIN) test/test_package_install.py python --require-python 3.9
 
 test-js-package-install:
-	$(PYTHON) test/test_package_install.py node --npm $(NPM) --node $(NODE)
+	BROWSER_TMPDIR=$(BROWSER_TMPDIR) $(PYTHON) test/test_package_install.py node --browser --npm $(NPM) --node $(NODE)
 
 # Native JIT compilation uses shared temporary names. Keep these lanes serial
 # even when the parent make was invoked with -j.

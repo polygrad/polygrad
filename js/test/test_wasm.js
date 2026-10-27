@@ -4,6 +4,7 @@ const polygrad = require('..')
 const { checkLogicalRuntimeOption, runTensorTests } = require('./test_tensor')
 const { runModelRuntimeTests } = require('./test_model_runtime')
 const { runJitTests } = require('./test_jit')
+const { runLifecycleTests } = require('./test_lifecycle')
 const { runOptimTests } = require('./test_optim')
 const { runModelTests } = require('./test_model')
 const { runSyncContractTests } = require('./test_sync_contract')
@@ -697,13 +698,14 @@ async function main() {
     const tensorResult = await runTensorTests(pg, () => polygrad.create({ core: 'wasm', device: pg.device }))
     const instanceResult = await runModelRuntimeTests(pg, (opts = {}) => polygrad.create({ core: 'wasm', device: pg.device, ...opts }))
     const jitResult = await runJitTests(pg, '', opts => polygrad.create({core:'wasm', device:pg.device, ...opts}))
+    const lifecycleResult = await runLifecycleTests(opts => polygrad.create({core:'wasm', device:pg.device, ...opts}))
     const optimResult = await runOptimTests(pg)
     const modelResult = await runModelTests(pg)
     await pg.dispose()
     const ownershipResult = await runWasmOwnershipTests()
     const interpResult = await runWasmInterpTests()
     const failed = syncResult.failed + tensorResult.failed + instanceResult.failed + jitResult.failed +
-      optimResult.failed + modelResult.failed + ownershipResult.failed + interpResult.failed
+      optimResult.failed + modelResult.failed + ownershipResult.failed + interpResult.failed + lifecycleResult.failed
     if (failed > 0) process.exit(1)
   } catch (e) {
     try { await pg.dispose() } catch (_) {}

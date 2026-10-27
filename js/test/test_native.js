@@ -8,6 +8,7 @@ const { runJitTests } = require('./test_jit')
 const { runOptimTests } = require('./test_optim')
 const { runModelTests } = require('./test_model')
 const { runSyncContractTests } = require('./test_sync_contract')
+const { runLifecycleTests } = require('./test_lifecycle')
 
 async function expectNativeDeviceReject(device) {
   let threw = false
@@ -88,11 +89,12 @@ async function main() {
   const tensorResult = await runTensorTests(pg, () => polygrad.create({ core: 'native', device: pg.device }))
   const instanceResult = await runModelRuntimeTests(pg, (opts = {}) => polygrad.create({ core: 'native', device: pg.device, ...opts }))
   const jitResult = await runJitTests(pg, '', opts => polygrad.create({core:'native', device:pg.device, ...opts}))
+  const lifecycleResult = await runLifecycleTests(opts => polygrad.create({core:'native', device:pg.device, ...opts}))
   const optimResult = await runOptimTests(pg)
   const modelResult = await runModelTests(pg)
   await pg.dispose()
   const failed = syncResult.failed + tensorResult.failed + instanceResult.failed + jitResult.failed +
-    optimResult.failed + modelResult.failed
+    optimResult.failed + modelResult.failed + lifecycleResult.failed
   if (failed > 0) process.exit(1)
 }
 

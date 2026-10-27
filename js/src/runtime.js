@@ -1,7 +1,7 @@
 'use strict'
 
 const { createBoundModelClass } = require('./model')
-const { createBoundJit } = require('./jit')
+const { createBoundJit, assertJitExecution } = require('./jit')
 const { createBoundFunction } = require('./function')
 const { createBoundModels } = require('./models')
 const { createBoundModules } = require('./nn/modules')
@@ -262,12 +262,13 @@ class PolyRuntime {
     return Boolean(caps && caps.core === 'wasm' && caps.device === 'webgpu')
   }
 
-  _beginAsync() {
+  _beginAsync(cleanup = false) {
     if (this._closing || !this._core) throw new Error('polygrad runtime has been disposed')
     if (this._modelCapture) {
       this._modelCapture.failed = true
       throw new Error('Asynchronous execution is not allowed during Model capture')
     }
+    if (!cleanup) assertJitExecution(this)
     // Context lifetime also spans host I/O on synchronous devices. Keep this
     // separate from Asyncify admission: CPU calls do not suspend the C stack.
     const asyncHost = this._usesAsyncHostBridge()
@@ -286,11 +287,16 @@ class PolyRuntime {
     }
   }
 
-  _withAsync(fn) {
+  _withAsync(fn, cleanup = false) {
     let release
     try {
-      release = this._beginAsync()
-      return Promise.resolve(fn()).finally(release)
+      release = this._beginAsync(cleanup)
+      const result = Promise.resolve(fn()).finally(release)
+      if (!cleanup && this._jitCapture && this._jitCapture._callbackActive) {
+        this._jitCapture._capturePending.push(result)
+        result.catch(() => {}) // The JIT drains admitted work, including author rollback.
+      }
+      return result
     } catch (err) {
       if (release) release()
       return Promise.reject(err)

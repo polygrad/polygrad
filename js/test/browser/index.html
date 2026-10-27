@@ -461,6 +461,12 @@ async function main() {
   console.log('=== device: ' + device + ' ===\n')
   if (testFilter) console.log('Test filter: ' + testFilter)
 
+  if (params.get('lifecycle') === '1') {
+    window.__testResults = await window.__runLifecycleTests(opts =>
+      polygrad.create({core: 'wasm', device, ...opts}))
+    return
+  }
+
   const webGpuLazyProbe = installWebGpuLazyInitProbe()
   let pg
   try {
@@ -508,6 +514,9 @@ async function main() {
   }
 
   const jitLifetime = await window.__runJitLifetimeTests(pg, createRuntime)
+  // Lifecycle contracts use the public async APIs, without the legacy adapter.
+  const lifecycleResult = await window.__runLifecycleTests(opts =>
+    polygrad.create({core: 'wasm', device, ...opts}))
   const optimLifetime = await window.__runOptimLifetimeTests(pg)
   let webgpuCapsResult = { passed: 0, failed: 0, skipped: 0 }
   let webgpuLifecycleResult = { passed: 0, failed: 0, skipped: 0 }
@@ -537,8 +546,8 @@ async function main() {
     extensionFailed++
   } finally { await extensionRuntime.dispose() }
 
-  const totalPassed = tensorResult.passed + instanceResult.passed + jitLifetime.passed + optimLifetime.passed + webgpuCapsResult.passed + webgpuLifecycleResult.passed + extensionPassed
-  const totalFailed = tensorResult.failed + instanceResult.failed + jitLifetime.failed + optimLifetime.failed + webgpuCapsResult.failed + webgpuLifecycleResult.failed + extensionFailed
+  const totalPassed = tensorResult.passed + instanceResult.passed + jitLifetime.passed + optimLifetime.passed + webgpuCapsResult.passed + webgpuLifecycleResult.passed + extensionPassed + lifecycleResult.passed
+  const totalFailed = tensorResult.failed + instanceResult.failed + jitLifetime.failed + optimLifetime.failed + webgpuCapsResult.failed + webgpuLifecycleResult.failed + extensionFailed + lifecycleResult.failed
   const totalSkipped = (tensorResult.skipped || 0) + (instanceResult.skipped || 0) +
     (webgpuCapsResult.skipped || 0) + (webgpuLifecycleResult.skipped || 0)
   console.log(

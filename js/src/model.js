@@ -1,6 +1,7 @@
 'use strict'
 
 const { PolyAsyncRequired } = require('./errors')
+const { assertJitExecution } = require('./jit')
 const { getStateDict } = require('./nn/state')
 const { importSources } = require('./hf_sources')
 
@@ -604,6 +605,7 @@ function createBoundModelClass(runtime) {
     }
 
     _requireSync(method, asyncMethod) {
+      assertJitExecution(this._rt)
       this._requireOpen()
       if (this._usesAsyncHostBridge()) throw new PolyAsyncRequired(method, asyncMethod)
     }
@@ -868,7 +870,7 @@ function createBoundModelClass(runtime) {
       this._disposePromise = this._rt._withAsync(async () => {
         await this._waitForAsync()
         await releaseModelOwner(this._owner, this)
-      })
+      }, true)
       return this._disposePromise
     }
 
@@ -1361,6 +1363,7 @@ function createBoundModelClass(runtime) {
     }
 
     callAsync(entrypoint, io, { controls = null, readback = true } = {}) {
+      assertJitExecution(this._rt)
       entrypoint = String(entrypoint)
       const controlRows = controlEntries(controls)
       const { names, arrays, tensors } = normalizeBindings(io, this._rt)
@@ -1402,6 +1405,7 @@ function createBoundModelClass(runtime) {
     }
 
     trainStepAsync(io, entrypoint = null) {
+      assertJitExecution(this._rt)
       const { names, arrays } = normalizeBindings(io, this._rt)
       const run = () => {
         const loss = this._rt._core.model.trainStep(this._handle, names, arrays, entrypoint)

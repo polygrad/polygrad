@@ -923,6 +923,32 @@ console.log(compiled.stats())
 compiled.dispose()
 ```
 
+On WebGPU, use `jitAsync` or `compileAsync` and await disposal:
+
+```js
+const pg = polygrad.create({ core: 'wasm', device: 'webgpu' })
+const cache = new pg.Tensor([0, 0, 0])
+await cache.realizeAsync()
+const f = pg.jitAsync(async x => {
+  await cache.assign(cache.add(x)).realizeAsync()
+  return cache.mul(2) // Lazy outputs are realized by the JIT.
+})
+await f(new pg.Tensor([1, 2, 3]))
+await f.dispose()
+await cache.dispose()
+await pg.dispose()
+```
+
+Async capture requires an idle Runtime: await earlier work, including pending
+readbacks and disposal, before starting it.
+During capture, start intermediate realizations before the callback's first
+`await`, or build lazily and return the Tensors. Realization after yielding is
+rejected. Other execution, readback and Model calls on that Runtime must wait
+for the JIT call to finish; independent runtimes remain usable. Overlapping
+calls to the same JIT are rejected. `dispose()` and `reset()` wait for an
+admitted call without discarding its result. Repeated disposal returns the
+same completion.
+
 ### Reusing Input Buffers
 
 ```js

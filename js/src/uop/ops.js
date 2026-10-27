@@ -84,10 +84,13 @@ class UOp {
   }
 
   dispose() {
+    if (this._disposePromise) return this._disposePromise
     const owner = this._owner
     this._owner = null
     this._raw = null
-    return releaseUopOwner(owner, this)
+    const result = releaseUopOwner(owner, this)
+    if (result && typeof result.then === 'function') this._disposePromise = result
+    return result
   }
 
   toString() { return this.ffi.poly_uop_str(this.raw) }

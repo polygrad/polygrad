@@ -12,6 +12,8 @@ const MIME = {
 }
 
 const jsDir = path.resolve(__dirname, '..', '..')
+const packageArg = process.argv.indexOf('--package-dir')
+const packageDir = packageArg < 0 ? jsDir : path.resolve(process.argv[packageArg + 1])
 
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0]
@@ -37,10 +39,12 @@ const server = http.createServer((req, res) => {
     return
   }
   const extension = ['/extension/author.wasm', '/extension-methods/author.wasm'].includes(url)
+  // Only runtime assets come from the installed tarball. Test code stays local.
+  const root = url.startsWith('/dist/') ? packageDir : jsDir
   const filePath = extension ? path.join(jsDir, '../build', url.slice(1)) :
-    path.join(jsDir, url === '/' ? '/test/browser/index.html' : url)
+    path.join(root, url === '/' ? '/test/browser/index.html' : url)
 
-  if (!extension && !filePath.startsWith(jsDir)) {
+  if (!extension && !filePath.startsWith(root + path.sep)) {
     res.writeHead(403)
     res.end('forbidden')
     return
@@ -161,6 +165,7 @@ async function runForDevice(browser, port, device, spec) {
   const debugLevel = process.env.POLY_DEBUG || process.env.DEBUG || ''
   const testFilter = process.env.POLY_TEST_FILTER || ''
   const url = `http://127.0.0.1:${port}/?device=${device}` +
+    (process.argv.includes('--lifecycle') ? '&lifecycle=1' : '') +
     (process.env.POLY_ONNX_ENCODER_DIR ? '&encoder=1' : '') +
     (debugLevel ? `&debug=${encodeURIComponent(debugLevel)}` : '') +
     (testFilter ? `&filter=${encodeURIComponent(testFilter)}` : '')

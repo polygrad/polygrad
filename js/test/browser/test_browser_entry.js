@@ -19,3 +19,4 @@ window.__checkExtension = require('../check_extension')
 window.__checkExtensionMethods = require('../check_extension_methods')
 window.__runJitLifetimeTests = (pg, createRuntime) => require('../test_jit').runJitTests(pg, 'lifetime:', createRuntime)
 window.__runOptimLifetimeTests = pg => require('../test_optim').runOptimTests(pg, 'lifetime:')
+window.__runLifecycleTests = require('../test_lifecycle').runLifecycleTests

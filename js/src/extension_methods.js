@@ -33,7 +33,7 @@ function attachMethods(rt, spec, invoke, release, wrap, idle) {
   let closed = false, generation = 0, disposal
   const registry = rt._extensions || (rt._extensions = new Set())
   function disposeObject(owner, token) {
-    if (!owner.active) return undefined
+    if (!owner.active) return owner.disposal
     owner.active = false
     objects.delete(owner.generation)
     if (token && finalizer) finalizer.unregister(token)
@@ -45,7 +45,7 @@ function attachMethods(rt, spec, invoke, release, wrap, idle) {
       pending.add(result)
       result.then(() => pending.delete(result), () => pending.delete(result))
     }
-    return result
+    return owner.disposal = result
   }
   const finalizer = typeof FinalizationRegistry === 'undefined' ? null : new FinalizationRegistry(owner => {
     const result = disposeObject(owner)

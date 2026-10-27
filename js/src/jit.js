@@ -1,12 +1,19 @@
 'use strict'
 
 const { UOp } = require('./uop/ops')
+const { PolyAsyncRequired } = require('./errors')
 
-const capturing = []
+function assertJitExecution(runtime) {
+  if (runtime._jitCapture && !runtime._jitCapture._callbackActive) {
+    throw new Error('execution during JIT capture must start before the callback\'s first await; ' +
+      'realize before the first await, or build lazily and return the Tensors. ' +
+      'Wait for the JIT call before starting unrelated work on this Runtime.')
+  }
+}
 
 // Tinygrad Tensor._buffer rejects reads whose values would be baked into capture.
-function assertJitBufferAccess() {
-  if (capturing.length) {
+function assertJitBufferAccess(runtime) {
+  if (runtime._jitCapture) {
     throw new Error('cannot access tensor data during JIT capture, the value will be baked in')
   }
 }
@@ -63,11 +70,6 @@ function resolveUserReturn(value) {
   return value
 }
 
-async function resolveUserReturnAsync(value) {
-  if (value && typeof value.then === 'function') return await value
-  return value
-}
-
 function checkDuplicateBuffers(inputs) {
   const seen = new Set()
   for (const t of inputs) {
@@ -113,6 +115,7 @@ function createBoundJit(runtime) {
 
   class Jit {
     constructor(fxn, opts) {
+      if (runtime._closing || !runtime._core) throw new Error('polygrad runtime has been disposed')
       if (typeof fxn !== 'function') throw new TypeError('jit requires a function')
       opts = opts || {}
       this.fxn = fxn
@@ -130,6 +133,8 @@ function createBoundJit(runtime) {
       this._idleWaiters = []
       this._disposePromise = null
       this._resetPromise = null
+      this._callbackActive = false
+      this._capturePending = []
       this.callCount = 0
       this.replayCount = 0
       this.lastCallMs = 0
@@ -165,8 +170,9 @@ function createBoundJit(runtime) {
 
     reset() {
       if (this.disposed) throw new Error('jit has been disposed')
+      if (runtime._closing) throw new Error('polygrad runtime is closing')
       if (this._resetting) return this._resetPromise
-      if (!runtime._usesAsyncHostBridge()) {
+      if (!runtime._usesAsyncHostBridge() && this._activeAsync === 0) {
         this._clear()
         return undefined
       }
@@ -174,7 +180,7 @@ function createBoundJit(runtime) {
       this._resetPromise = runtime._withAsync(async () => {
         await this._waitForAsync()
         this._clear()
-      }).finally(() => {
+      }, true).finally(() => {
         this._resetting = false
         this._resetPromise = null
       })
@@ -182,17 +188,26 @@ function createBoundJit(runtime) {
     }
 
     dispose(force = false) {
-      if (this.disposed) return this._disposePromise
-      this.disposed = true
-      live.delete(this)
-      if (force || !runtime._usesAsyncHostBridge()) {
+      // Runtime teardown already drained admitted calls. It must also retire
+      // owners whose explicit disposal joined that same teardown Promise.
+      if (force) {
+        this.disposed = true
+        live.delete(this)
         this._clear()
         return undefined
+      }
+      if (this.disposed) return this._disposePromise
+      this.disposed = true
+      if (runtime._closing) return this._disposePromise = runtime._disposePromise
+      live.delete(this)
+      if (!runtime._usesAsyncHostBridge() && this._activeAsync === 0) {
+        this._clear()
+        return this._disposePromise = undefined
       }
       this._disposePromise = runtime._withAsync(async () => {
         await this._waitForAsync()
         this._clear()
-      })
+      }, true)
       return this._disposePromise
     }
 
@@ -237,7 +252,11 @@ function createBoundJit(runtime) {
     }
 
     call(...args) {
+      assertJitExecution(runtime)
       if (this.disposed) throw new Error('jit has been disposed')
+      if (runtime._closing) throw new Error('polygrad runtime is closing')
+      if (this._resetting) throw new Error('jit is resetting')
+      if (this._activeAsync) throw new Error('jit already has an active call')
       if (!ffi.poly_jit_new) throw new Error('polygrad core does not expose poly_jit')
       const callStart = nowMs()
       let replayed = false
@@ -262,8 +281,8 @@ function createBoundJit(runtime) {
       } else if (this.cnt === 1) {
         // Match tinygrad/engine/jit.py:278-284: reject nested capture before
         // allocating or replacing this wrapper's private C JIT.
-        if (capturing.length) {
-          throw new Error(`having TinyJit inside another TinyJit is not supported len(capturing)=${capturing.length}`)
+        if (runtime._jitCapture) {
+          throw new Error('having TinyJit inside another TinyJit is not supported')
         }
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
@@ -276,7 +295,8 @@ function createBoundJit(runtime) {
           this._clear()
           throw new Error('poly_jit_begin_capture failed')
         }
-        capturing.push(this)
+        runtime._jitCapture = this
+        this._callbackActive = true
         try {
           ret = resolveUserReturn(this.fxn(...args))
           realizeReturn(ret, Tensor)
@@ -288,7 +308,8 @@ function createBoundJit(runtime) {
           this._jit = 0 // Preserve cnt=1 so the next call retries capture.
           throw err
         } finally {
-          capturing.length = 0
+          this._callbackActive = false
+          runtime._jitCapture = null
         }
         this.ret = ret
         this.signature = sig
@@ -318,6 +339,11 @@ function createBoundJit(runtime) {
     callAsync(...args) {
       if (this.disposed) return Promise.reject(new Error('jit has been disposed'))
       if (this._resetting) return Promise.reject(new Error('jit is resetting'))
+      if (runtime._jitCapture && this.cnt === 1)
+        return Promise.reject(new Error('having TinyJit inside another TinyJit is not supported'))
+      // A replay returns captured Tensor wrappers, so overlapping calls must not
+      // race capture state or overwrite one another's output buffers.
+      if (this._activeAsync) return Promise.reject(new Error('jit already has an active call'))
       this._activeAsync++
       return runtime._withAsync(() => this._callAsyncBody(...args)).finally(() => this._endAsync())
     }
@@ -338,12 +364,16 @@ function createBoundJit(runtime) {
 
       let ret
       if (this.cnt === 0) {
-        ret = await resolveUserReturnAsync(this.fxn(...args))
+        ret = this.fxn(...args)
+        if (ret && typeof ret.then === 'function') ret = await ret
         await realizeReturnAsync(ret, Tensor)
       } else if (this.cnt === 1) {
-        if (capturing.length) {
-          throw new Error(`having TinyJit inside another TinyJit is not supported len(capturing)=${capturing.length}`)
+        if (runtime._jitCapture) {
+          throw new Error('having TinyJit inside another TinyJit is not supported')
         }
+        // Previously admitted operations could otherwise enter C after capture
+        // starts. This call owns one lease; require the rest of the context idle.
+        if (runtime._pendingAsync !== 1) throw new Error('JIT capture requires an idle Runtime; await pending operations first')
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
         if (!this._jit) throw new Error('poly_jit_new failed')
@@ -355,20 +385,38 @@ function createBoundJit(runtime) {
           this._clear()
           throw new Error('poly_jit_begin_capture failed')
         }
-        capturing.push(this)
+        runtime._jitCapture = this
+        this._capturePending = []
         try {
-          ret = await resolveUserReturnAsync(this.fxn(...args))
-          await realizeReturnAsync(ret, Tensor)
-          const endCapture = ffi.poly_jit_end_capture_async || ffi.poly_jit_end_capture
-          const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
-          if (await endCapture(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+          // Only the callback's initial stack may admit execution. Promise
+          // continuations have no portable browser-local ownership identity.
+          this._callbackActive = true
+          try { ret = this.fxn(...args) } finally { this._callbackActive = false }
+          if (ret && typeof ret.then === 'function') ret = await ret
+          if (this._capturePending.length) await Promise.all(this._capturePending)
+          if (runtime._usesAsyncHostBridge()) {
+            await realizeReturnAsync(ret, Tensor)
+            const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
+            if (await ffi.poly_jit_end_capture_async(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+          } else {
+            // No unconditional await: synchronous authors close CPU capture
+            // before another Promise continuation can observe it.
+            this._callbackActive = true
+            try { realizeReturn(ret, Tensor) } finally { this._callbackActive = false }
+            const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
+            if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+          }
         } catch (err) {
+          // Drain initial-stack realizes even when the author throws without
+          // awaiting them. They must finish recording before capture is freed.
+          if (this._capturePending.length) await Promise.allSettled(this._capturePending)
           if (this._jit && ffi.poly_jit_cancel_capture) ffi.poly_jit_cancel_capture(this._jit)
           if (this._jit) ffi.poly_jit_free(this._jit)
           this._jit = 0 // Preserve cnt=1 so the next call retries capture.
           throw err
         } finally {
-          capturing.length = 0
+          this._capturePending = []
+          runtime._jitCapture = null
         }
         this.ret = ret
         this.signature = sig
@@ -419,11 +467,17 @@ function createBoundJit(runtime) {
   function compile(fxn, sampleInputs, opts) {
     if (typeof fxn !== 'function') throw new TypeError('compile requires a function')
     if (!Array.isArray(sampleInputs)) throw new TypeError('compile requires sample input array')
+    if (runtime._usesAsyncHostBridge()) throw new PolyAsyncRequired('compile()', 'compileAsync()')
 
     const wrapped = jit(fxn, opts)
     const t0 = nowMs()
-    wrapped(...sampleInputs)
-    wrapped(...sampleInputs)
+    try {
+      wrapped(...sampleInputs)
+      wrapped(...sampleInputs)
+    } catch (error) {
+      wrapped.dispose()
+      throw error
+    }
     const compileMs = nowMs() - t0
     if (wrapped.scheduleCount <= 0) {
       wrapped.dispose()
@@ -448,9 +502,8 @@ function createBoundJit(runtime) {
         return this.run(inputs)
       },
       dispose() {
-        if (disposed) return
         disposed = true
-        wrapped.dispose()
+        return wrapped.dispose()
       },
       stats() {
         return {
@@ -480,11 +533,18 @@ function createBoundJit(runtime) {
 
     const wrapped = jit(fxn, opts)
     const t0 = nowMs()
-    await wrapped.async(...sampleInputs)
-    await wrapped.async(...sampleInputs)
+    try {
+      await wrapped.async(...sampleInputs)
+      await wrapped.async(...sampleInputs)
+    } catch (error) {
+      // A closing Runtime already owns final cleanup; retain the original
+      // authoring failure instead of trying to admit another async operation.
+      if (!runtime._closing) await wrapped.dispose()
+      throw error
+    }
     const compileMs = nowMs() - t0
     if (wrapped.scheduleCount <= 0) {
-      wrapped.dispose()
+      await wrapped.dispose()
       throw new Error("didn't jit anything")
     }
 
@@ -506,9 +566,8 @@ function createBoundJit(runtime) {
         return this.run(inputs)
       },
       dispose() {
-        if (disposed) return
         disposed = true
-        wrapped.dispose()
+        return wrapped.dispose()
       },
       stats() {
         return {
@@ -561,4 +620,4 @@ function createBoundJit(runtime) {
   return jit
 }
 
-module.exports = { createBoundJit, assertJitBufferAccess }
+module.exports = { createBoundJit, assertJitBufferAccess, assertJitExecution }

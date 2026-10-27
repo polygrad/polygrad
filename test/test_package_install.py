@@ -61,7 +61,7 @@ def python_install(work, env, wheel=False, sdk=False):
             work, env, work / 'sdk.log')
 
 
-def node_install(work, env, npm, node, sdk=False):
+def node_install(work, env, npm, node, sdk=False, browser=False):
     run([npm, 'pack', '--ignore-scripts=false', '--pack-destination', str(work)],
         ROOT / 'js', env, work / 'pack.log')
     artifact = only_artifact(work, 'polygrad-*.tgz')
@@ -95,10 +95,27 @@ def node_install(work, env, npm, node, sdk=False):
             raise RuntimeError(f'{lane}: unexpected native addon presence at {addon}')
         run([node, str(ROOT / 'test/package_install_node.cjs'), expected],
             prefix, env, work / f'{lane}-runtime.log')
+        # Exercise the same state transitions against installed package code,
+        # before publication, rather than importing the checkout's runtime.
+        run([node, '-e', '''
+const path = require('node:path')
+const pg = require(path.resolve('node_modules/polygrad'))
+const {runLifecycleTests} = require(process.argv[1])
+runLifecycleTests(opts => pg.create({core:process.argv[2],device:'cpu',...opts}))
+  .then(result => { console.log(result); if (result.failed) process.exitCode = 1 })
+  .catch(error => { console.error(error); process.exitCode = 1 })
+''', str(ROOT / 'js/test/test_lifecycle.js'), expected],
+            prefix, env, work / f'{lane}-lifecycle.log')
         if sdk:
             copy_sdk_fixtures(prefix)
             run([sys.executable, str(ROOT / 'test/test_extension_sdk.py'), expected, '--node', node],
                 prefix, env, work / f'{lane}-sdk.log')
+        if browser and lane == 'fallback':
+            run([node, str(ROOT / 'js/test/browser/run.js'), '--lifecycle',
+                 '--package-dir', str(prefix / 'node_modules/polygrad')],
+                prefix, dict(env, POLY_BROWSER_DEVICES='auto,webgpu',
+                             TMPDIR=env.get('BROWSER_TMPDIR', env.get('TMPDIR', '/tmp'))),
+                work / 'browser-lifecycle.log')
         # Resolve from the installed consumer directory. Browser conditions in
         # Node verify exports only; the real WebGPU gate remains test-browser.
         for subpath, condition in (('', False), ('', True), ('/async', False),
@@ -123,6 +140,7 @@ def main():
     parser.add_argument('--npm', default='npm')
     parser.add_argument('--node', default='node')
     parser.add_argument('--sdk', action='store_true', help='build authors with installed SDKs; requires Clang, C compiler and Emscripten for Wasm')
+    parser.add_argument('--browser', action='store_true', help='run installed npm lifecycle contracts on browser CPU and WebGPU')
     parser.add_argument('--require-python', help='require this exact major.minor for the Python install lane')
     args = parser.parse_args()
     if args.require_python:
@@ -136,7 +154,7 @@ def main():
     if args.kind in ('python', 'python-wheel'):
         python_install(work, env, wheel=args.kind == 'python-wheel', sdk=args.sdk)
     else:
-        node_install(work, env, args.npm, args.node, sdk=args.sdk)
+        node_install(work, env, args.npm, args.node, sdk=args.sdk, browser=args.browser)
     print(f'PASS: isolated {args.kind} install; logs: {work}', flush=True)
 
 

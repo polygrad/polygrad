@@ -14,7 +14,7 @@
 
 const { UOp } = require('./uop/ops')
 const { PolyAsyncRequired } = require('./errors')
-const { assertJitBufferAccess } = require('./jit')
+const { assertJitBufferAccess, assertJitExecution } = require('./jit')
 
 /**
  * Strong frontend owner registry. Maps C-side PolyBuffer* address value ->
@@ -544,6 +544,7 @@ function createBoundTensorClass(runtime) {
     return caps && caps.device === 'webgpu'
   }
   const requireSyncHostBridge = (method, asyncMethod) => {
+    assertJitExecution(_runtime)
     if (usesAsyncHostBridge()) throw new PolyAsyncRequired(method, asyncMethod)
   }
   const liveTensors = []
@@ -811,6 +812,7 @@ function createBoundTensorClass(runtime) {
     }
 
     dispose() {
+      if (this._disposePromise) return this._disposePromise
       const grad = this._ownsGrad ? this._grad : null
       this._grad = null
       this._ownsGrad = false
@@ -819,8 +821,12 @@ function createBoundTensorClass(runtime) {
       this._tensorOwner = null
       this._tensor = null
       const released = releaseTensorOwner(owner, this)
-      return gradRelease && typeof gradRelease.then === 'function'
+      const result = gradRelease && typeof gradRelease.then === 'function'
         ? Promise.all([gradRelease, released]).then(() => {}) : released
+      // The handle is retired immediately, but queued C release may still be
+      // pending. Repeated disposal must preserve that completion.
+      if (result && typeof result.then === 'function') this._disposePromise = result
+      return result
     }
 
     _coreCreate(uop, role, device) {
@@ -1058,7 +1064,7 @@ function createBoundTensorClass(runtime) {
     }
 
     _readBufferBytesWith(readBuffer) {
-      assertJitBufferAccess()
+      assertJitBufferAccess(this._rt)
       const { ffi, ctx } = this._rt._core
       const numel = this.numel()
       const AT = TA_BY_DTYPE[this._dtype] || Float32Array
@@ -1104,7 +1110,7 @@ function createBoundTensorClass(runtime) {
     }
 
     async _readBufferBytesAsync() {
-      assertJitBufferAccess()
+      assertJitBufferAccess(this._rt)
       const { ffi, ctx } = this._rt._core
       const numel = this.numel()
       const AT = TA_BY_DTYPE[this._dtype] || Float32Array
@@ -1140,7 +1146,7 @@ function createBoundTensorClass(runtime) {
 
     _prepareReadback(owned) {
       if (this.numel() === 0) return this
-      assertJitBufferAccess()
+      assertJitBufferAccess(this._rt)
       const own = t => {
         if (t !== this && !owned.includes(t)) owned.push(t)
         return t

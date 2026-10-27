@@ -57,7 +57,9 @@ module.exports = async function checkExtensionMethods(pg, source, create) {
     m.example_reset()
     x = pg.Tensor.empty(1); await x.copyFromAsync(new Float32Array([1]))
     const stale = m.example_new(x, 'old generation')
-    await stale.dispose()
+    const firstClose = stale.dispose(), repeatedClose = stale.dispose()
+    assert(firstClose === repeatedClose, 'object disposal lost pending completion')
+    await repeatedClose
     const next = m.example_new(x, 'new generation')
     reject(()=>m.example_name(stale), /live object/)
     await next.dispose(); m.example_reset()
