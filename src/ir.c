@@ -167,6 +167,7 @@ static void bb_opt(ByteBuf *buf, const PolyOpt *opt) {
 }
 
 static bool br_opt(ByteReader *r, PolyOpt *opt) {
+  /* Failure leaves no owned tuple; callers free only completed entries. */
   if (!r || !opt || br_remaining(r) < 7) return false;
   memset(opt, 0, sizeof(*opt));
   opt->op = (PolyOptOps)br_u8(r);
@@ -1880,7 +1881,8 @@ static int poly_graph_import(
       }
       kernel_info_tmp.dont_use_locals = br_u8(&r) != 0;
       uint32_t n_applied = br_u32(&r);
-      if (n_applied > INT_MAX) {
+      /* br_opt needs at least seven wire bytes, even without an argument. */
+      if (n_applied > INT_MAX || n_applied > (uint32_t)br_remaining(&r) / 7) {
         free(kernel_axis_types_tmp);
         if (srcs) free(srcs);
         goto fail_nodes;
@@ -1894,7 +1896,7 @@ static int poly_graph_import(
       }
       for (uint32_t opt = 0; opt < n_applied; opt++) {
         if (br_opt(&r, &kernel_applied_opts_tmp[opt])) continue;
-        free_opts(kernel_applied_opts_tmp, (int)n_applied);
+        free_opts(kernel_applied_opts_tmp, (int)opt);
         free(kernel_axis_types_tmp);
         if (srcs) free(srcs);
         goto fail_nodes;
@@ -1909,7 +1911,8 @@ static int poly_graph_import(
       }
       kernel_info_tmp.has_opts_to_apply = br_u8(&r) != 0;
       uint32_t n_to_apply = br_u32(&r);
-      if (n_to_apply > INT_MAX || (!kernel_info_tmp.has_opts_to_apply && n_to_apply != 0)) {
+      if (n_to_apply > INT_MAX || n_to_apply > (uint32_t)br_remaining(&r) / 7 ||
+          (!kernel_info_tmp.has_opts_to_apply && n_to_apply != 0)) {
         free_opts(kernel_applied_opts_tmp, (int)n_applied);
         free(kernel_axis_types_tmp);
         if (srcs) free(srcs);
@@ -1925,7 +1928,7 @@ static int poly_graph_import(
       }
       for (uint32_t opt = 0; opt < n_to_apply; opt++) {
         if (br_opt(&r, &kernel_opts_to_apply_tmp[opt])) continue;
-        free_opts(kernel_opts_to_apply_tmp, (int)n_to_apply);
+        free_opts(kernel_opts_to_apply_tmp, (int)opt);
         free_opts(kernel_applied_opts_tmp, (int)n_applied);
         free(kernel_axis_types_tmp);
         if (srcs) free(srcs);

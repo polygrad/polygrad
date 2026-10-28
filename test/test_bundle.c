@@ -14,6 +14,21 @@
 
 /* Basic encode/decode */
 
+TEST(bundle, rejects_fuzz_option_count) {
+  FILE *file = fopen("test/fixtures/import_fuzz/bundle-option-count.bin", "rb");
+  ASSERT_NOT_NULL(file);
+  uint8_t bytes[1024];
+  size_t size = fread(bytes, 1, sizeof(bytes), file);
+  bool complete = !ferror(file) && feof(file);
+  fclose(file);
+  ASSERT_TRUE(complete && size > 0);
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_TRUE(poly_model_from_bundle_into(ctx, bytes, (int)size, POLY_DEVICE_INTERP) == NULL);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(bundle, encode_decode_roundtrip) {
   /* Create dummy IR and weights */
   uint8_t ir[] = {0x01, 0x02, 0x03, 0x04};

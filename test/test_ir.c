@@ -16,6 +16,88 @@
 extern void poly_test_ir_topo_fail_after(int count);
 extern void poly_test_ir_import_fail_after(int count);
 
+TEST(ir, rejects_fuzz_option_counts) {
+  const char *paths[] = {
+      "test/fixtures/import_fuzz/ir-applied-count.bin",
+      "test/fixtures/import_fuzz/ir-to-apply-count.bin"};
+  for (int i = 0; i < 2; i++) {
+    FILE *file = fopen(paths[i], "rb");
+    ASSERT_NOT_NULL(file);
+    uint8_t bytes[1024];
+    size_t size = fread(bytes, 1, sizeof(bytes), file);
+    bool complete = !ferror(file) && feof(file);
+    fclose(file);
+    ASSERT_TRUE(complete && size > 0);
+    PolyCtx *ctx = poly_ctx_new();
+    PolyIrSpec spec = {0};
+    ASSERT_INT_EQ(poly_ir_import_into(ctx, bytes, (int)size, &spec), -1);
+    ASSERT_TRUE(spec.import_roots == NULL);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
+TEST(ir, kernel_option_lists_bound_counts_and_release_partial_tuples) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t tuple[] = {2, 4, 8};
+  PolyOpt opts[] = {
+      {.op = POLY_OPT_TC,
+       .has_axis = true,
+       .axis = 0,
+       .arg_kind = POLY_OPT_ARG_INT_TUPLE,
+       .arg_tuple = tuple,
+       .n_arg_tuple = 3},
+      {.op = POLY_OPT_NOLOCALS, .arg_kind = POLY_OPT_ARG_NONE}};
+  PolyKernelInfo info = {
+      .name = "option_lists",
+      .applied_opts = opts,
+      .n_applied_opts = 2,
+      .has_opts_to_apply = true,
+      .opts_to_apply = opts,
+      .n_opts_to_apply = 2};
+  PolyUOp *sink = poly_uop0(ctx, POLY_OP_SINK, POLY_VOID, poly_arg_kernel_info(&info));
+  PolyIrEntrypoint entry = {.name = "forward", .sink = sink};
+  PolyIrSpec spec = {.ctx = ctx, .entrypoints = &entry, .n_entrypoints = 1};
+  int size = 0;
+  uint8_t *bytes = poly_ir_export(&spec, &size);
+  ASSERT_NOT_NULL(bytes);
+  PolyIrSpec imported = {0};
+  ASSERT_INT_EQ(poly_ir_import_into(ctx, bytes, size, &imported), 0);
+  const PolyKernelInfo *copy = imported.entrypoints[0].sink->arg.kernel_info;
+  ASSERT_INT_EQ(copy->n_applied_opts, 2);
+  ASSERT_INT_EQ(copy->n_opts_to_apply, 2);
+  ASSERT_INT_EQ(copy->applied_opts[0].arg_tuple[2], 8);
+  ASSERT_INT_EQ(copy->opts_to_apply[0].arg_tuple[2], 8);
+  poly_ir_spec_free(&imported);
+  /* Every truncation includes failures both before and after a tuple has
+   * been parsed. Sanitizers verify ownership on these failure paths. */
+  for (int n = 0; n < size; n++) {
+    PolyIrSpec bad = {0};
+    ASSERT_INT_EQ(poly_ir_import_into(ctx, bytes, n, &bad), -1);
+  }
+  /* Locate the two encoder-produced option prefixes, then mutate only their
+   * preceding count fields. No separate copy of the full PGIR schema. */
+  const uint8_t prefix[] = {POLY_OPT_TC, 1, 0, 0, 0, 0, POLY_OPT_ARG_INT_TUPLE, 3, 0};
+  int lists = 0;
+  for (int pos = 4; pos + (int)sizeof(prefix) <= size; pos++) {
+    if (memcmp(bytes + pos, prefix, sizeof(prefix))) continue;
+    uint8_t saved[4];
+    memcpy(saved, bytes + pos - 4, 4);
+    memset(bytes + pos - 4, 0xff, 4);
+    bytes[pos - 1] = 0x7f;
+    PolyIrSpec bad = {0};
+    ASSERT_INT_EQ(poly_ir_import_into(ctx, bytes, size, &bad), -1);
+    memcpy(bytes + pos - 4, saved, 4);
+    lists++;
+  }
+  ASSERT_INT_EQ(lists, 2);
+  free(bytes);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(ir, reads_unmodified_main_pgir19_artifact) {
   /* Exported by main@0664ccebee4577d2c2b1b887de6936b13ae6ec3c, not a
    * current-format artifact with its version byte changed. */
