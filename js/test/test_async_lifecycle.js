@@ -31,16 +31,20 @@ async function runAsyncLifecycleTests(create, {filter = ''} = {}) {
   const modelFixture = async rt => {
     const x = rt.Tensor.empty([1]), y = rt.Tensor.empty([1])
     const w = new rt.Tensor(new Float32Array([2]))
-    const model = await rt.Model.fromCallableAsync(({x}) => x.mul(w), {
+    const pendingModel = rt.Model.fromCallableAsync(({x}) => x.mul(w), {
       inputs:{x}, targets:{y}, params:{w}, loss:(out, {y}) => out.sub(y).square().mean()
     })
+    // Retain author wrappers before yielding. Weak references may clear during
+    // construction, leaving finalizers that change a later ownership baseline.
+    const authorTensors = rt.Tensor._liveTensorSnapshot()
+    const model = await pendingModel
     model.setOptimizer('sgd', 0.01)
     const inputs = [new rt.Tensor(new Float32Array([3])), new rt.Tensor(new Float32Array([4]))]
     await inputs[0].realizeAsync(inputs[1])
     // The Model owns its captured graph. Retire author temporaries explicitly
     // so finalizer timing cannot change the failure-test ownership baseline.
     const kept = new Set([...inputs, x, y, w])
-    for (const tensor of rt.Tensor._liveTensorSnapshot()) if (!kept.has(tensor)) await tensor.dispose()
+    for (const tensor of authorTensors) if (!kept.has(tensor)) await tensor.dispose()
     return {model, inputs, dispose:async () => {
       await model.dispose()
       for (const t of [...inputs, x, y, w]) await t.dispose()
