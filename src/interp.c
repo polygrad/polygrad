@@ -621,13 +621,16 @@ static InterpLane bitcast_lane(InterpLane src, PolyDType src_dt, PolyDType dst_d
 
 /* CAST one lane: value conversion with truncation. */
 static InterpLane cast_lane(InterpLane src, PolyDType src_dt, PolyDType dst_dt) {
-  /* PythonProgram CAST applies dtype.const then dtype.truncate. A direct
-   * negative float -> uint64 C cast is undefined (and saturates to zero in
-   * Wasm). Reduce finite narrow results before integer conversion instead. */
-  if (poly_dtype_is_float(src_dt) && poly_dtype_is_int(dst_dt) && dst_dt.bitsize < 32 &&
-      isfinite(src.f)) {
-    int64_t value = (int64_t)fmod(trunc(src.f), ldexp(1.0, dst_dt.bitsize));
-    return interp_truncate_lane(il_int(value), dst_dt);
+  /* PythonProgram CAST applies dtype.const (int()) then the ctypes truncate,
+   * which wraps modulo 2^bits. A direct C conversion is undefined outside the
+   * destination range (and saturates in Wasm), so wrap in floating point first.
+   * int() rejects inf and NaN; the CAST evaluator fails those before this. */
+  if (poly_dtype_is_float(src_dt) && poly_dtype_is_int(dst_dt)) {
+    double value = isfinite(src.f) ? fmod(trunc(src.f), ldexp(1.0, 64)) : 0.0;
+    uint64_t bits = value < 0 ? 0 - (uint64_t)-value : (uint64_t)value;
+    return interp_truncate_lane(
+        poly_dtype_is_unsigned(dst_dt) ? il_uint(bits) : il_int((int64_t)bits), dst_dt
+    );
   }
   if (poly_dtype_is_float(dst_dt)) {
     InterpLane out = il_flt(as_float(src, src_dt));
@@ -1155,6 +1158,9 @@ static int interp_region(
 
       for (int k = 0; k < dst_cnt; k++) {
         InterpLane lane = iv_get(&vals[src0], k < src_cnt ? k : 0);
+        /* PythonProgram's int() raises for inf and NaN instead of inventing a value. */
+        if (poly_dtype_is_float(src_dt) && poly_dtype_is_int(dst_dt) && !isfinite(lane.f))
+          return -1;
         iv_set(&vals[i], k, cast_lane(lane, src_dt, dst_dt));
       }
       break;

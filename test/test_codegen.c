@@ -4717,6 +4717,42 @@ TEST(codegen, interp_float_to_narrow_integer_wraps) {
   PASS();
 }
 
+TEST(codegen, interp_float_to_wide_integer_wraps_and_rejects_nonfinite) {
+  /* Pinned PythonProgram: int() then ctypes truncation, so finite values wrap
+   * modulo 2^bits, and int() raises for inf and NaN. */
+  PolyDType types[] = {POLY_INT32, POLY_UINT32, POLY_INT64, POLY_UINT64};
+  double input[] = {0x1p31, 0x1p32, 0x1p63, 0x1p64, -0x1p64, 3.75, -1.5, INFINITY, -INFINITY, NAN};
+  const uint64_t expected[4][7] = {
+      {0x80000000u, 0, 0, 0, 0, 3, 0xffffffffu},
+      {0x80000000u, 0, 0, 0, 0, 3, 0xffffffffu},
+      {UINT64_C(1) << 31, UINT64_C(1) << 32, UINT64_C(1) << 63, 0, 0, 3, UINT64_MAX},
+      {UINT64_C(1) << 31, UINT64_C(1) << 32, UINT64_C(1) << 63, 0, 0, 3, UINT64_MAX}};
+  for (int t = 0; t < 4; t++) {
+    for (int i = 0; i < 10; i++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *out = poly_test_uop_param(ctx, types[t], 1, 0, POLY_ADDR_GLOBAL);
+      PolyUOp *zero = poly_uop_const_int(ctx, 0);
+      PolyUOp *index = poly_uop2(ctx, POLY_OP_INDEX, types[t], out, zero, poly_arg_none());
+      PolyUOp *value = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT64, poly_arg_float(input[i]));
+      PolyUOp *cast = poly_uop1(ctx, POLY_OP_CAST, types[t], value, poly_arg_none());
+      PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, index, cast, poly_arg_none());
+      PolyUOp *linear[] = {out, zero, index, value, cast, store};
+      uint64_t result = 0;
+      void *args[] = {&result};
+      int rc = poly_interp_eval(ctx, linear, 6, args, 1);
+      poly_ctx_destroy(ctx);
+      if (i >= 7) {
+        ASSERT_TRUE(rc != 0);
+        continue;
+      }
+      ASSERT_INT_EQ(rc, 0);
+      if (types[t].bitsize == 32) result &= 0xffffffffu;
+      ASSERT_TRUE(result == expected[t][i]);
+    }
+  }
+  PASS();
+}
+
 TEST(codegen, interp_floating_cast_rounds_before_widening) {
   /* PythonProgram CAST uses dtype.truncate even when no narrow STORE follows. */
   PolyDType types[] = {POLY_BFLOAT16, POLY_BFLOAT16, POLY_BFLOAT16, POLY_FLOAT32};
