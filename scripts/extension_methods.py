@@ -7,6 +7,15 @@ arguments are borrowed for one synchronous invocation; authors cannot retain the
 """
 import json
 
+# Fixed-width element contracts are independent of native pointer/long widths.
+SPAN_TYPES = {
+    'int8_t': ('int8', 1), 'uint8_t': ('uint8', 1),
+    'int16_t': ('int16', 2), 'uint16_t': ('uint16', 2),
+    'int32_t': ('int32', 4), 'uint32_t': ('uint32', 4),
+    'int64_t': ('int64', 8), 'uint64_t': ('uint64', 8),
+    'float': ('float32', 4), 'double': ('float64', 8),
+}
+
 
 def describe(rules, decls, signature):
     methods, roots, objects = [], [], {}
@@ -33,6 +42,21 @@ def describe(rules, decls, signature):
                 kind = {'kind': 'model'}
             elif t == 'const char *' and r == {'string': 'borrowed'}:
                 kind = {'kind': 'string'}
+            elif isinstance(r, dict) and set(r) == {'span'}:
+                span = r['span']
+                base = t.removeprefix('const ').removesuffix(' *')
+                if (not isinstance(span, dict) or set(span) != {'length', 'direction'} or
+                        not t.endswith(' *') or base not in SPAN_TYPES or
+                        span['direction'] not in ('in', 'out', 'inout') or
+                        t.startswith('const ') != (span['direction'] == 'in')):
+                    raise ValueError(f'{name}: invalid span contract for {n}')
+                indices = [i for i, p in enumerate(params) if p['name'] == span['length'] and
+                           p['type']['qualType'] == 'int' and p['name'] not in annotations]
+                if len(indices) != 1:
+                    raise ValueError(f'{name}: span length must name an unannotated int argument')
+                dtype, width = SPAN_TYPES[base]
+                kind = dict(kind='span', dtype=dtype, width=width,
+                            length=indices[0], direction=span['direction'])
             elif isinstance(r, dict) and set(r) == {'object'} and t.endswith(' *') and t not in ('PolyTensor *', 'PolyCtx *'):
                 if not isinstance(r['object'], str) or not r['object']:
                     raise ValueError(f'{name}: invalid object type')
@@ -85,6 +109,9 @@ PROTOTYPES = '''
 EXT int poly_extension_invoke(int method, PolyCtx *ctx, void *const *handles,
     const char *const *strings, const double *values, void **out, char **text, double *value);
 EXT void poly_extension_release(int method, void *handle);
+EXT const char *poly_extension_span_dtype(int method, int argument);
+EXT int poly_extension_span_writable(int method, int argument);
+EXT int poly_extension_method_arity(int method);
 '''
 
 
@@ -92,10 +119,26 @@ def generate(source, methods, export_definitions):
     c = ['/* Generated: compile this instead of the author source. */',
          '#include <stdlib.h>', '#include <string.h>', '#include <math.h>',
          f'#include {json.dumps(str(source))}', *export_definitions,
-         PROTOTYPES,
+         PROTOTYPES]
+    c += ['EXT int poly_extension_method_arity(int method) { switch (method) {']
+    for i, m in enumerate(methods): c.append(f'case {i}: return {len(m["args"])};')
+    c += ['default: return -1; }}']
+    for fn in ('dtype', 'writable'):
+        ret, default = ('const char *', 'NULL') if fn == 'dtype' else ('int', '0')
+        c.append(f'EXT {ret} poly_extension_span_{fn}(int method, int argument) {{ switch (method) {{')
+        for i, m in enumerate(methods):
+            spans = [(j, a) for j, a in enumerate(m['args']) if a['kind'] == 'span']
+            if not spans: continue
+            c.append(f'case {i}: switch (argument) {{')
+            for j, a in spans:
+                value = json.dumps(a['dtype']) if fn == 'dtype' else int(a['direction'] != 'in')
+                c.append(f'case {j}: return {value};')
+            c.append(f'default: return {default}; }}')
+        c.append(f'default: return {default}; }}}}')
+    c += [
          'EXT void poly_extension_free(void *ptr) { free(ptr); }',
          'EXT void poly_extension_release(int method, void *handle) {',
-         'if (!handle) return; switch (method) {']
+         'if (!handle) return;', 'switch (method) {']
     for i, m in enumerate(methods):
         r = m['result']
         if r['kind'] in ('object', 'tensor'):
@@ -117,6 +160,15 @@ def generate(source, methods, export_definitions):
             elif k == 'string':
                 c.append(f'if (!strings[{j}]) return -1;')
                 args.append(f'strings[{j}]')
+            elif k == 'span':
+                # The transport writes the actual element count into this
+                # otherwise unused scalar slot. Never trust a caller's count.
+                c.append(f'if (!isfinite(values[{j}]) || values[{j}] < 0 || '
+                         f'values[{j}] > 2147483647.0 / {a["width"]} || '
+                         f'values[{j}] != (int)values[{j}] || '
+                         f'values[{j}] != values[{a["length"]}] || '
+                         f'(values[{j}] && !handles[{j}])) return -1;')
+                args.append(f'({a["ctype"]})handles[{j}]')
             else:
                 c.append(f'if (!isfinite(values[{j}])) return -1;')
                 if k == 'int':

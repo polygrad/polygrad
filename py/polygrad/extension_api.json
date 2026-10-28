@@ -3898,6 +3898,46 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_scatter_reduce": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "self"
+      ],
+      [
+        "int",
+        "dim"
+      ],
+      [
+        "PolyTensor *",
+        "index"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "const char *",
+        "reduce"
+      ],
+      [
+        "int",
+        "include_self"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false,
+    "strings": [
+      5
+    ]
+  },
   "poly_tensor_sdpa": {
     "return": "PolyTensor *",
     "args": [

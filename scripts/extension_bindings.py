@@ -769,6 +769,8 @@ def consumer(a):
     ]
     if methods:
         c += [extension_methods.PROTOTYPES, '#define POLY_EXTENSION_METHODS 1']
+        if any(arg['kind'] == 'span' for method in methods for arg in method['args']):
+            c.append('#define POLY_EXTENSION_SPANS 1')
     c += [
         "#ifdef POLY_EXTENSION_NAPI",
         f"#define POLY_EXTENSION_NINPUTS {a.inputs}",

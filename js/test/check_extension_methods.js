@@ -6,6 +6,59 @@ module.exports = async function checkExtensionMethods(pg, source, create) {
   const m = author.methods
   let x, y, model, restored, a, b
   try {
+    const input = new Float32Array([99, 1, -2, 3, 99]), output = new Float32Array(5).fill(-9)
+    m.example_span_copy(input.subarray(1, 4), output.subarray(1, 4), 3, .5, 0)
+    assert(String(output) === '-9,1.5,-1.5,3.5,-9', 'span subview write or guards')
+    assert(String(input) === '99,1,-2,3,99', 'span input mutated')
+    output.fill(-9)
+    reject(() => m.example_span_copy(input.subarray(1, 4), output.subarray(1, 4), 3, .5, 1), /failed.*-2/)
+    assert(String(output) === '-9,1.5,-9,-9,-9', 'span partial failure differs across transports')
+    const indices = new BigInt64Array([9007199254740993n, -9007199254740993n, 0n])
+    m.example_span_indices(indices, 3)
+    assert(String(indices) === '9007199254740994,-9007199254740992,1', 'int64 span lost precision')
+    const bytes = new Uint8Array([1, 2, 255])
+    m.example_span_bytes(bytes, 3)
+    assert(String(bytes) === '241,242,15', 'byte span')
+    assert(m.example_span_sum(new Float64Array([1, 2**-40]), 2) === 1 + 2**-40, 'float64 span precision')
+    m.example_span_copy(new Float32Array(0), new Float32Array(0), 0, 0, 0)
+    for (const bad of [new Float64Array(3), new Int32Array(3), [1, 2, 3], new DataView(new ArrayBuffer(12))])
+      reject(() => m.example_span_copy(bad, output.subarray(1, 4), 3, 0, 0), /span requires Float32Array/)
+    for (const count of [0, 2, 4, -1])
+      reject(() => m.example_span_copy(input.subarray(1, 4), output.subarray(1, 4), count, 0, 0), /span length/)
+    reject(() => m.example_span_copy(output.subarray(0, 3), output.subarray(1, 4), 3, 0, 0), /overlap/)
+    m.example_span_copy(output.subarray(0, 2), output.subarray(3), 2, 0, 0)
+    if (typeof SharedArrayBuffer !== 'undefined')
+      reject(() => m.example_span_bytes(new Uint8Array(new SharedArrayBuffer(3)), 3), /fixed ArrayBuffer/)
+    if (typeof structuredClone === 'function') {
+      const detached = new Uint8Array(3)
+      structuredClone(detached.buffer, {transfer: [detached.buffer]})
+      reject(() => m.example_span_bytes(detached, 0), /attached/)
+    }
+    if (typeof ArrayBuffer.prototype.resize === 'function')
+      reject(() => m.example_span_bytes(new Uint8Array(new ArrayBuffer(3, {maxByteLength: 6})), 3), /fixed ArrayBuffer/)
+    if (pg.core === 'native') {
+      const method = JSON.parse(source.manifest()).methods.findIndex(m => m.name === 'example_span_copy')
+      const rawInput = new Float32Array([1, 2, 3]), rawOutput = new Float32Array(3)
+      const raw = (handles, values) => source.invoke(pg._core.ctx, method, handles, Array(5).fill(null), values)
+      raw([rawInput, rawOutput, null, null, null], [999, 999, 3, .5, 0])
+      assert(String(rawOutput) === '1.5,2.5,3.5', 'native span length must come from the actual buffer')
+      reject(() => raw([new Int32Array(3), rawOutput, null, null, null], [3, 3, 3, 0, 0]), /failed/)
+      reject(() => raw([rawInput.subarray(0, 2), rawOutput, null, null, null], [3, 3, 3, 0, 0]), /failed/)
+      reject(() => raw([rawInput, rawInput, null, null, null], [3, 3, 3, 0, 0]), /failed/)
+      const values = [3, 3, 3, 0, 0]
+      Object.defineProperty(values, 2, {get() {
+        structuredClone(rawInput.buffer, {transfer: [rawInput.buffer]})
+        return 3
+      }})
+      reject(() => raw([rawInput, rawOutput, null, null, null], values), /failed/)
+    }
+    if (pg.core === 'wasm') {
+      const largeInput = new Float32Array(6 * 1024 * 1024).fill(2)
+      const largeOutput = new Float32Array(largeInput.length)
+      m.example_span_copy(largeInput, largeOutput, largeInput.length, .5, 0)
+      assert(largeOutput.every(v => v === 2.5), 'span transport across heap growth')
+      reject(() => m.example_span_bytes(pg._core.Module.HEAPU8.subarray(0, 3), 3), /host-owned/)
+    }
     assert(m.example_dtype('int32')===pg._core.dtypeIds.int32,'imported dtype string')
     assert(m.example_dtype('int64')===pg._core.dtypeIds.int64,'imported int64 string')
     assert(m.example_dtype('')===-1&&m.example_dtype('invalid')===-1,'unknown dtype string')
@@ -54,6 +107,40 @@ module.exports = async function checkExtensionMethods(pg, source, create) {
       } finally {M._poly_tensor_static_dim=original;if(failing)await failing.dispose()}
     }
     shaped.dispose(); scalar.dispose(); large.dispose(); empty.dispose(); dynamic.dispose()
+    // Managed authors must compose with both async JIT warmup and capture.
+    const jitInput = pg.Tensor.empty(1), authored = pg.jit.async(input => {
+      const term = author.build([input])[0], builder = m.example_new(term, 'jit');
+      try { return m.example_finish(builder) }
+      finally { builder.dispose(); term.dispose() }
+    })
+    try {
+      for (const value of [1, 2, 3]) {
+        await jitInput.copyFromAsync(new Float32Array([value]))
+        const pending = authored(jitInput)
+        if (pg.device === 'webgpu') reject(() => m.example_live(), /idle runtime|execution during JIT capture/)
+        const output = await pending
+        assert(Math.abs(Number(await output.itemAsync()) - Math.exp(value)) < 3e-5, 'managed author JIT replay')
+      }
+      assert(authored.stats().replayCount === 1, 'managed author did not replay')
+    } finally { await authored.dispose(); await jitInput.dispose() }
+    const boundaryInput = pg.Tensor.empty(1)
+    let calls = 0
+    const boundary = pg.jit.async(async input => {
+      const output = input.add(1)
+      if (++calls === 2) {
+        const pending = output.realizeAsync()
+        if (pg.device === 'webgpu') reject(() => m.example_live(), /idle runtime/)
+        await pending
+        reject(() => m.example_live(), /execution during JIT capture/)
+        reject(() => author.build([input]), /execution during JIT capture/)
+      }
+      return output
+    })
+    try {
+      await boundaryInput.copyFromAsync(new Float32Array([1]))
+      await boundary(boundaryInput); await boundary(boundaryInput)
+      assert(Number(await (await boundary(boundaryInput)).itemAsync()) === 2, 'author boundary rejection poisoned JIT')
+    } finally { await boundary.dispose(); await boundaryInput.dispose() }
     m.example_reset()
     x = pg.Tensor.empty(1); await x.copyFromAsync(new Float32Array([1]))
     const stale = m.example_new(x, 'old generation')
@@ -139,7 +226,7 @@ module.exports = async function checkExtensionMethods(pg, source, create) {
         if (rt._core) { rt._disposePromise=null; await rt.dispose() }
       }
     }
-    return {methods:13, ownership:true, metadata:true}
+    return {methods:Object.keys(m).length, ownership:true, metadata:true, spans:true}
   } finally {
     await author.dispose(); await second.dispose()
     if(restored)await restored.dispose();if(model)await model.dispose()

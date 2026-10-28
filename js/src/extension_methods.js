@@ -1,5 +1,7 @@
 'use strict'
 
+const {validateSpan, admitSpans} = require('./extension_spans')
+
 // Method signatures/ownership come from the SDK manifest, not frontend lists.
 function validateMethods(spec) {
   if (!Object.hasOwn(spec, 'methods')) {
@@ -23,8 +25,9 @@ function validateMethods(spec) {
       throw Error('invalid extension string ownership')
   }
   for (const m of spec.methods) for (const a of m.args) {
-    if (!a || !['context','object','tensor','model','string','int','double'].includes(a.kind) ||
+    if (!a || !['context','object','tensor','model','string','span','int','double'].includes(a.kind) ||
         (a.kind === 'object' && !objects.has(a.object))) throw Error('invalid extension method argument')
+    if (a.kind === 'span') validateSpan(a, m.args)
   }
 }
 
@@ -96,6 +99,8 @@ function attachMethods(rt, spec, invoke, release, wrap, idle) {
           if (typeof x !== 'string' || x.includes('\0') || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(x))
             throw TypeError('extension string must be valid UTF-8 without NUL')
           strings[i] = x
+        } else if (a.kind === 'span') {
+          handles[i] = x
         } else if (a.kind !== 'context') {
           if (typeof x !== 'number' || !Number.isFinite(x) ||
               (a.kind === 'int' && (!Number.isInteger(x) || x < -2147483648 || x > 2147483647)))
@@ -103,7 +108,8 @@ function attachMethods(rt, spec, invoke, release, wrap, idle) {
           scalars[i] = x
         }
       })
-      const result = invoke(method, handles, strings, scalars)
+      const spans = admitSpans(m.args, handles, scalars)
+      const result = invoke(method, handles, strings, scalars, spans)
       if (m.result.kind === 'tensor') {
         try { return wrap(result.handle) } catch (e) { release(method, result.handle); throw e }
       }

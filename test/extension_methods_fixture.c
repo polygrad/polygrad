@@ -107,3 +107,32 @@ int example_dtype_pointer(int mode) {
 #endif
   return poly_dtype_id_by_name(NULL);
 }
+
+int example_span_copy(const float *source, float *destination, int count, double offset, int fail) {
+  for (int i = 0; i < count; i++) {
+    destination[i] = source[i] + (float)offset;
+    if (fail) return -2;
+  }
+  return 0;
+}
+
+int example_span_indices(int64_t *indices, int count) {
+  for (int i = 0; i < count; i++) {
+    if (indices[i] == INT64_MAX) return -3;
+    indices[i]++;
+  }
+  return 0;
+}
+
+int example_span_bytes(uint8_t *bytes, int count) {
+  for (int i = 0; i < count; i++)
+    bytes[i] ^= 0xf0;
+  return 0;
+}
+
+double example_span_sum(const double *values, int count) {
+  double result = 0;
+  for (int i = 0; i < count; i++)
+    result += values[i];
+  return result;
+}

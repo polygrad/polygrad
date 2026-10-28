@@ -11,5 +11,9 @@
   "example_model_buffers": {"args": {"model": {"model": "borrowed"}}, "return": "value"},
   "example_static_dim": {"args": {"value": {"tensor": "borrowed"}}, "return": "value"},
   "example_dtype": {"args": {"name": {"string": "borrowed"}}, "return": "value"},
-  "example_dtype_pointer": {"return": "value"}
+  "example_dtype_pointer": {"return": "value"},
+  "example_span_copy": {"args": {"source": {"span": {"length": "count", "direction": "in"}}, "destination": {"span": {"length": "count", "direction": "out"}}}, "return": "status"},
+  "example_span_indices": {"args": {"indices": {"span": {"length": "count", "direction": "inout"}}}, "return": "status"},
+  "example_span_bytes": {"args": {"bytes": {"span": {"length": "count", "direction": "inout"}}}, "return": "status"},
+  "example_span_sum": {"args": {"values": {"span": {"length": "count", "direction": "in"}}}, "return": "value"}
 }

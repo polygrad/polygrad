@@ -348,6 +348,13 @@ function createBoundJit(runtime) {
       return runtime._withAsync(() => this._callAsyncBody(...args)).finally(() => this._endAsync())
     }
 
+    _invokeAsyncCallback(args) {
+      const previous = runtime._jitCallbackActive
+      runtime._jitCallbackActive = true
+      try { return this.fxn(...args) }
+      finally { runtime._jitCallbackActive = previous }
+    }
+
     async _callAsyncBody(...args) {
       if (!ffi.poly_jit_new) throw new Error('polygrad core does not expose poly_jit')
       const callStart = nowMs()
@@ -364,7 +371,7 @@ function createBoundJit(runtime) {
 
       let ret
       if (this.cnt === 0) {
-        ret = this.fxn(...args)
+        ret = this._invokeAsyncCallback(args)
         if (ret && typeof ret.then === 'function') ret = await ret
         await realizeReturnAsync(ret, Tensor)
       } else if (this.cnt === 1) {
@@ -391,7 +398,7 @@ function createBoundJit(runtime) {
           // Only the callback's initial stack may admit execution. Promise
           // continuations have no portable browser-local ownership identity.
           this._callbackActive = true
-          try { ret = this.fxn(...args) } finally { this._callbackActive = false }
+          try { ret = this._invokeAsyncCallback(args) } finally { this._callbackActive = false }
           if (ret && typeof ret.then === 'function') ret = await ret
           if (this._capturePending.length) await Promise.all(this._capturePending)
           if (runtime._usesAsyncHostBridge()) {

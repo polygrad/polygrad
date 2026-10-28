@@ -9,6 +9,50 @@ LIB = Path(__file__).resolve().parents[2] / "build/extension/author.so"
 METHOD_LIB = LIB.parent.parent / 'extension-methods/author.so'
 
 
+def test_extension_typed_spans():
+    rt = create(device='CPU')
+    author = rt.load_extension(METHOD_LIB)
+    m = author.methods
+    try:
+        source = np.array([99, 1, -2, 3, 99], dtype=np.float32)
+        output = np.full(5, -9, dtype=np.float32)
+        m.example_span_copy(source[1:4], output[1:4], 3, .5, 0)
+        np.testing.assert_array_equal(output, [-9, 1.5, -1.5, 3.5, -9])
+        np.testing.assert_array_equal(source, [99, 1, -2, 3, 99])
+        source.flags.writeable = False
+        m.example_span_copy(source[1:4], output[1:4], 3, 1., 0)
+        np.testing.assert_array_equal(output[1:4], [2, -1, 4])
+        output.fill(-9)
+        with pytest.raises(RuntimeError, match='failed.*-2'):
+            m.example_span_copy(source[1:4], output[1:4], 3, .5, 1)
+        np.testing.assert_array_equal(output, [-9, 1.5, -9, -9, -9])
+        indices = np.array([2**53+1, -2**53-1, 0], dtype=np.int64)
+        m.example_span_indices(indices, 3)
+        np.testing.assert_array_equal(indices, [2**53+2, -2**53, 1])
+        bytes_ = bytearray([1, 2, 255])
+        m.example_span_bytes(bytes_, 3)
+        assert bytes_ == bytearray([241, 242, 15])
+        assert m.example_span_sum(np.array([1., 2**-40], dtype=np.float64), 2) == 1 + 2**-40
+        m.example_span_copy(np.empty(0, dtype=np.float32), np.empty(0, dtype=np.float32), 0, 0., 0)
+        for bad in (np.ones(3, dtype=np.float64), np.ones(3, dtype=np.int32),
+                    np.ones(6, dtype=np.float32)[::2], np.ones(3, dtype='>f4')):
+            with pytest.raises(ValueError, match='span'):
+                m.example_span_copy(bad, output[1:4], 3, 0., 0)
+        with pytest.raises(ValueError, match='span'):
+            m.example_span_copy(output[:3], source[1:4], 3, 0., 0)
+        for count in (0, 2, 4, -1):
+            with pytest.raises(ValueError, match='span length'):
+                m.example_span_copy(source[1:4], output[1:4], count, 0., 0)
+        with pytest.raises(ValueError, match='overlap'):
+            m.example_span_copy(output[:3], output[1:4], 3, 0., 0)
+        misaligned = np.ndarray((3,), dtype=np.float32, buffer=bytearray(13), offset=1)
+        with pytest.raises(ValueError, match='aligned'):
+            m.example_span_copy(misaligned, output[1:4], 3, 0., 0)
+        m.example_span_copy(output[:2], output[3:], 2, 0., 0)
+    finally:
+        author.dispose(); rt.dispose()
+
+
 def test_author_static_shape_query():
     import polygrad as pg
     rt = pg.create()

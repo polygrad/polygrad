@@ -29,13 +29,28 @@ def test_consumer_methods_are_import_roots(tmp_path):
     assert 'poly_tensor_exp' in manifest['imports']
     assert manifest['methods'][0]['name'] == 'extra'
     lib = tmp_path / 'author.so'
-    subprocess.run(['cc', '-std=c11', '-fPIC', '-fvisibility=hidden', '-shared',
+    subprocess.run(['cc', '-std=c11', '-Werror=misleading-indentation', '-fPIC', '-fvisibility=hidden', '-shared',
                     '-I'+str(ROOT/'src'), str(tmp_path/'out/extension.c'),
                     str(tmp_path/'out/methods.c'), '-o', str(lib), '-lm'], check=True)
     loaded = ctypes.CDLL(str(lib))
     for name in ('poly_extension_invoke', 'poly_extension_release', 'poly_extension_free'):
         assert getattr(loaded, name)
 
+
+
+def test_scatter_reduce_extension_import(tmp_path):
+    source = tmp_path / 'author.c'
+    source.write_text('#include "polygrad.h"\n'
+        'int build(PolyCtx*c,PolyTensor**x,PolyTensor**y){'
+        'y[0]=poly_tensor_scatter_reduce(c,x[0],1,x[1],x[2],"sum",1);return y[0]!=0;}\n')
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/extension_bindings.py'),
+        '--source', str(source), '--entry', 'build', '--inputs', '3', '--outputs', '1',
+        '--output', str(tmp_path / 'out')], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((tmp_path / 'out/manifest.json').read_text())
+    assert 'poly_tensor_scatter_reduce' in manifest['imports']
+    api = json.loads((ROOT / 'js/src/extension_api.json').read_text())
+    assert api['poly_tensor_scatter_reduce']['strings'] == [5]
 
 def test_consumer_manifest_size_limit(tmp_path):
     source = tmp_path / 'author.c'
@@ -72,6 +87,47 @@ def generator():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_consumer_method_spans(generator):
+    spec = importlib.util.spec_from_file_location('extension_methods', ROOT / 'scripts/extension_methods.py')
+    methods = importlib.util.module_from_spec(spec); spec.loader.exec_module(methods)
+    decls = generator.declarations('#include <stdint.h>\n'
+        'int copy(const float *src, float *dst, int count);\n'
+        'int indices(int64_t *data, int count);\n')
+    rules = {
+        'copy': {'args': {
+            'src': {'span': {'length': 'count', 'direction': 'in'}},
+            'dst': {'span': {'length': 'count', 'direction': 'out'}},
+        }, 'return': 'status'},
+        'indices': {'args': {
+            'data': {'span': {'length': 'count', 'direction': 'inout'}},
+        }, 'return': 'status'},
+    }
+    result, _ = methods.describe(rules, decls, generator.signature)
+    assert result[0]['args'][0] == {
+        'kind': 'span', 'name': 'src', 'ctype': 'const float *',
+        'dtype': 'float32', 'width': 4, 'length': 2, 'direction': 'in',
+    }
+    assert result[1]['args'][0]['dtype'] == 'int64'
+    assert result[1]['args'][0]['width'] == 8
+
+
+@pytest.mark.parametrize('declaration,span', [
+    ('int f(const float *x, int n);', {'length': 'missing', 'direction': 'in'}),
+    ('int f(const float *x, double n);', {'length': 'n', 'direction': 'in'}),
+    ('int f(const float *x, int n);', {'length': 'n', 'direction': 'out'}),
+    ('int f(float *x, int n);', {'length': 'n', 'direction': 'in'}),
+    ('int f(const float *x, int n);', {'length': 'n', 'direction': 'unknown'}),
+    ('int f(const char *x, int n);', {'length': 'n', 'direction': 'in'}),
+    ('int f(const float *x, int n);', {'length': 'n', 'direction': 'in', 'retain': True}),
+])
+def test_consumer_method_spans_reject_invalid_contract(generator, declaration, span):
+    spec = importlib.util.spec_from_file_location('extension_methods', ROOT / 'scripts/extension_methods.py')
+    methods = importlib.util.module_from_spec(spec); spec.loader.exec_module(methods)
+    with pytest.raises(ValueError):
+        methods.describe({'f': {'args': {'x': {'span': span}}, 'return': 'status'}},
+                         generator.declarations(declaration), generator.signature)
 
 
 def test_binding_rules_require_explicit_exposure(generator):

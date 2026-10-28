@@ -42,6 +42,7 @@ class PolyRuntime {
     this._closing = false
     this._disposePromise = null
     this._activeAsync = 0
+    this._jitCallbackActive = false
     this._pendingAsync = 0
     this._asyncDrain = []
     this.supportsModel = Boolean(binding.model)

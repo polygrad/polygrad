@@ -694,7 +694,7 @@
   "poly_tensor_rsqrt": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_sample_logits": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_scatter": {"manual":["python","native","wasm"]},
-  "poly_tensor_scatter_reduce": {"manual":["python","native","wasm"]},
+  "poly_tensor_scatter_reduce": {"manual":["python","native","wasm"],"extension":{"cleanup":false,"failure":0,"ownership":"owned","strings":["reduce"]}},
   "poly_tensor_sdpa": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_selu": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_set_logical_policy": {"manual":["python","native","wasm"]},

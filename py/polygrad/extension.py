@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from . import _ffi
 from .tensor import _device_name_from_id
+from .extension_spans import validate_span, borrow_span, validate_loans
 
 
 class ExtensionObject:
@@ -89,9 +90,10 @@ class Extension:
                 objects.add(m['result']['object'])
         for m in methods:
             for a in m['args']:
-                if (a.get('kind') not in ('context','object','tensor','model','string','int','double') or
+                if (a.get('kind') not in ('context','object','tensor','model','string','span','int','double') or
                         (a['kind'] == 'object' and a.get('object') not in objects)):
                     raise ValueError('invalid extension method argument')
+                if a['kind'] == 'span': validate_span(a, m['args'])
         lib = self._lib
         lib.poly_extension_invoke.argtypes = [c.c_int, c.c_void_p, c.POINTER(c.c_void_p),
             c.POINTER(c.c_char_p), c.POINTER(c.c_double), c.POINTER(c.c_void_p),
@@ -119,6 +121,7 @@ class Extension:
                 raise ValueError('extension method argument count mismatch')
             n, it = len(spec['args']), iter(args)
             handles, strings, values = (c.c_void_p * n)(), (c.c_char_p * n)(), (c.c_double * n)()
+            loans = []
             for i, a in enumerate(spec['args']):
                 kind = a['kind']
                 if kind == 'context': continue
@@ -143,11 +146,16 @@ class Extension:
                 elif kind == 'string':
                     if not isinstance(x, str) or '\0' in x: raise ValueError('extension string must be UTF-8 without NUL')
                     strings[i] = x.encode('utf-8')
+                elif kind == 'span':
+                    loan = borrow_span(x, a)
+                    handles[i] = loan[1]
+                    loans.append((i, loan))
                 else:
                     if (not isinstance(x, (int, float)) or not math.isfinite(x) or
                             (kind == 'int' and (x != int(x) or not -2147483648 <= x <= 2147483647))):
                         raise ValueError('invalid extension scalar')
                     values[i] = x
+            validate_loans(loans, spec, values)
             out, text, value = c.c_void_p(), c.c_void_p(), c.c_double()
             try:
                 rc = self._lib.poly_extension_invoke(index, self._rt._ctx, handles, strings, values,

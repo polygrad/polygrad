@@ -2,6 +2,7 @@
 
 const api = require('./extension_api.json')
 const {validateMethods, attachMethods} = require('./extension_methods')
+const {assertJitExecution} = require('./jit')
 
 function manifest(text) {
   const m=JSON.parse(text)
@@ -26,9 +27,13 @@ function checkAbi(spec, legacyAbi, core) {
 
 async function loadExtension(rt,source) {
   const core=rt._core
-  const idle=()=>{
+  const idle=(authoring=false)=>{
     if(!rt._lifetime.alive||rt._closing||rt._core!==core)throw Error('extension runtime is disposed')
-    if(rt._activeAsync)throw Error('extension construction requires an idle runtime')
+    if(authoring)assertJitExecution(rt)
+    // The JIT owns one lifetime lease while its synchronous callback builds
+    // graphs. Any additional lease may already have suspended the Wasm stack.
+    if(rt._activeAsync&&!(authoring&&rt._jitCallbackActive&&rt._activeAsync===1))
+      throw Error('extension construction requires an idle runtime')
   }
   idle()
   let build,spec,invoke,release,closed=false,methodApi
@@ -115,22 +120,32 @@ async function loadExtension(rt,source) {
       for (const name of ['poly_extension_invoke', 'poly_extension_release'])
         if (typeof e[name] !== 'function') throw Error(`missing extension export: ${name}`)
       release=(method,handle)=>{ error=null; e.poly_extension_release(method,handle); if(error)throw error }
-      invoke=(method,handles,strings,values)=>{
+      invoke=(method,handles,strings,values,spans)=>{
         error=null
-        const blocks=[]; let output=0,handle=0,text=0
+        const blocks=[],copies=[]; let output=0,handle=0,text=0,called=false
         const alloc=n=>{const p=e.malloc(Math.max(n,8))>>>0;if(!p)throw Error('extension allocation failed');blocks.push(p);return p}
         try {
+          const pointers=handles.map(h=>typeof h==='number'?h:0)
+          for(const span of spans) {
+            if(span.buffer===e.memory.buffer||span.buffer===M.HEAPU8.buffer)
+              throw TypeError('extension spans require host-owned buffers, not runtime heap views')
+            const p=alloc(span.byteLength)
+            // Preserve untouched elements after partial writes, including failure.
+            new Uint8Array(e.memory.buffer,p,span.byteLength).set(new Uint8Array(span.buffer,span.byteOffset,span.byteLength))
+            pointers[span.index]=p;copies.push({...span,p})
+          }
           const hp=alloc(handles.length*4),sp=alloc(strings.length*4),vp=alloc(values.length*8)
           output=alloc(16)
           new Uint8Array(e.memory.buffer,output,16).fill(0)
-          new Uint32Array(e.memory.buffer,hp,handles.length).set(handles.map(h=>h||0))
+          new Uint32Array(e.memory.buffer,hp,handles.length).set(pointers)
           new Float64Array(e.memory.buffer,vp,values.length).set(values)
-          const pointers=strings.map(s=>{
+          const stringPointers=strings.map(s=>{
             if(s===null)return 0
             const bytes=new TextEncoder().encode(s+'\0'),p=alloc(bytes.length)
             new Uint8Array(e.memory.buffer,p,bytes.length).set(bytes);return p
           })
-          new Uint32Array(e.memory.buffer,sp,strings.length).set(pointers)
+          new Uint32Array(e.memory.buffer,sp,strings.length).set(stringPointers)
+          called=true
           const rc=e.poly_extension_invoke(method,core.ctx,hp,sp,vp,output,output+4,output+8)
           const dv=new DataView(e.memory.buffer)
           handle=dv.getUint32(output,true);text=dv.getUint32(output+4,true)
@@ -142,9 +157,14 @@ async function loadExtension(rt,source) {
           const result={handle,text:string,value:dv.getFloat64(output+8,true)}
           handle=0;return result
         } finally {
-          if(handle)release(method,handle)
-          if(text)e.free(text)
-          for(const p of blocks)e.free(p)
+          try {
+            if(called)for(const span of copies)if(span.direction!=='in')
+              new Uint8Array(span.buffer,span.byteOffset,span.byteLength).set(new Uint8Array(e.memory.buffer,span.p,span.byteLength))
+          } finally {
+            if(handle)release(method,handle)
+            if(text)e.free(text)
+            for(const p of blocks)e.free(p)
+          }
         }
       }
     }
@@ -178,11 +198,11 @@ async function loadExtension(rt,source) {
     if(device==='auto'||device==='disk'||(device==='wasm'&&rt.device==='cpu'))device=rt.device
     return new rt.Tensor(null,{_tensor:handle,_ctx:core.ctx,_device:device})
   }
-  if(spec.methods)methodApi=attachMethods(rt,spec,invoke,release,wrap,idle)
+  if(spec.methods)methodApi=attachMethods(rt,spec,invoke,release,wrap,()=>idle(true))
   return {
     ...(methodApi ? {methods:methodApi.methods} : {}),
     build(tensors=[],values=[]) {
-      idle()
+      idle(true)
       if(closed)throw Error('extension is disposed')
       if(!Array.isArray(tensors)||tensors.length!==spec.inputs||!Array.isArray(values)||values.length!==spec.scalars.length)
         throw TypeError('extension argument count mismatch')
