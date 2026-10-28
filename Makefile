@@ -899,8 +899,8 @@ fuzz: fuzz-symbolic fuzz-symbolic-div
 fuzz-smoke:
 	$(MAKE) fuzz FUZZ_ARGS="$(FUZZ_SMOKE_ARGS)"
 
-# Coverage/sanitizer instrumentation makes bounded long-Loop seeds exceed 10s.
-FUZZ_IMPORT_ARGS ?= -runs=512 -max_len=4096 -timeout=30 -rss_limit_mb=1024
+# Coverage/sanitizer instrumentation can make bounded long-Loop seeds exceed 30s.
+FUZZ_IMPORT_ARGS ?= -runs=512 -max_len=4096 -timeout=60 -rss_limit_mb=1024
 .PHONY: fuzz-imports
 fuzz-imports: build/fuzz_import
 	$(PYTHON) test/import_corpus.py $(FUZZ_WORK_DIR)/imports

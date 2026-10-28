@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.3 (Unreleased)
+
+- Reject PGIR kernel option counts that exceed the remaining file and free only
+  successfully parsed options on failure. Apply the same checks to bundled IR.
+- Evaluate closed ONNX Loop carries of any shape once per iteration during
+  import, preserving named-state reads in exported models. Initializers and
+  generated checkpoint/readback data share the importer's 1 GiB data budget.
+- Make INTERP float-to-integer casts wrap finite values at every integer width
+  and reject infinities and NaNs, matching the pinned Python interpreter backend.
+- Preserve admitted JavaScript JIT calls through reset and disposal. Reject
+  overlapping direct JIT calls and unrelated same-Runtime work during capture;
+  independent Runtimes remain usable.
+- Make JavaScript Tensor disposal reject new operations immediately while
+  waiting for admitted async calls. Repeated disposal preserves completion for
+  Tensor, UOp, compiled JIT and extension owners.
+- Add shared Model/Tensor lifecycle regressions for native, Node Wasm and browser
+  CPU/WebGPU, and serial five-format import fuzzing to release acceptance.
+
+C ABI and saved model formats are unchanged.
+
 ## 0.7.2 (2026-10-27)
 
 - Backport fixes for narrow unsigned arithmetic, singleton strided assignment,

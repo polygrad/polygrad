@@ -34,7 +34,7 @@ def test_release_manifest_covers_required_lanes_once(runner):
             'test-compat-tinygrad-upstream-ratchet', 'test-compat-tinygrad-ops',
             'test-compat-tinygrad-nn', 'test-compat-tinygrad-policy', 'test-nn-wasm',
             'test-reference-parity', 'test-analyze-reviewed', 'test-release-op-census', 'format-check',
-            'verify-source-mirrors', 'fuzz-smoke', 'test-release-c-performance',
+            'verify-source-mirrors', 'fuzz-smoke', 'fuzz-imports', 'test-release-c-performance',
             'bench-hlb-cuda-semantic', 'bench-hlb-cuda-timing'} <= set(targets)
     assert not {'test-all', 'verify', 'test-parity-opt', 'test-release-packages',
                 'reference-migration-check', 'test-parity-op-census', 'analyze',

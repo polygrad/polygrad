@@ -769,6 +769,10 @@ Call `await pg.dispose()` when an application or long-running script is done wit
 an explicit runtime. Disposal waits for pending asynchronous work, including
 checkpoint reads on CPU; an idle CPU runtime still disposes synchronously.
 
+`tensor.dispose()` rejects new Tensor operations immediately. Use
+`await tensor.dispose()` to wait for already-started async calls and cleanup;
+repeated disposal waits for the same completion.
+
 Native `model.place('CPU:1')` and `setDeviceMap(...)` accept the same exact CPU
 identities. Wasm maps plain `CPU` to `WASM`, but rejects CPU
 ordinals; unsupported accelerator ordinals also reject. On WebGPU use
@@ -923,8 +927,10 @@ console.log(compiled.stats())
 compiled.dispose()
 ```
 
-On WebGPU, use `jitAsync` or `compileAsync` and await disposal:
+In the browser, with `polygrad` loaded, use `jitAsync` or `compileAsync` for
+WebGPU and await disposal:
 
+<!-- readme-test: browser -->
 ```js
 const pg = polygrad.create({ core: 'wasm', device: 'webgpu' })
 const cache = new pg.Tensor([0, 0, 0])

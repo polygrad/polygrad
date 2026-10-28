@@ -57,7 +57,7 @@ def release_gates():
         test-compat-tinygrad-upstream-ratchet test-compat-tinygrad-ops test-compat-tinygrad-nn
         test-compat-tinygrad-policy
         test-compat-tinygrad-tier1 test-compat-tinygrad-convnext test-model-workloads test-generative-soak
-        test-reference-parity fuzz-smoke test-symbolic-z3-supported
+        test-reference-parity fuzz-smoke fuzz-imports test-symbolic-z3-supported
         test-release-c-performance bench-hlb-cuda-semantic bench-hlb-cuda-timing
     '''.split()
     gates = [dict(target=target, variables={}) for target in targets]

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.3 (Unreleased)
+
+- Reject malformed PGIR kernel option counts before allocation and release only
+  parsed options on failure, including IR inside Model bundles.
+- Evaluate closed ONNX Loop carries of any shape once per iteration during
+  import. Exported models retain named-state reads; initializers and generated
+  checkpoint/readback data share the importer's 1 GiB data budget.
+- Make INTERP float-to-integer casts wrap finite values at every integer width
+  and reject infinities and NaNs, matching the pinned Python interpreter backend.
+
+C ABI and saved model formats are unchanged.
+
 ## 0.7.2 (2026-10-27)
 
 - Backport fixes for narrow unsigned arithmetic, singleton strided assignment,
