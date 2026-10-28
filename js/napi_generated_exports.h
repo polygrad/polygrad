@@ -187,6 +187,7 @@ DECLARE_NAPI_METHOD("poly_extension_abi_version", napi_poly_extension_abi_versio
     DECLARE_NAPI_METHOD("poly_tensor_triu", napi_poly_tensor_triu),
     DECLARE_NAPI_METHOD("poly_tensor_triu_tensor", napi_poly_tensor_triu_tensor),
     DECLARE_NAPI_METHOD("poly_tensor_unfold", napi_poly_tensor_unfold),
+    DECLARE_NAPI_METHOD("poly_tensor_unsqueeze", napi_poly_tensor_unsqueeze),
     DECLARE_NAPI_METHOD("poly_tensor_uop", napi_poly_tensor_uop),
     DECLARE_NAPI_METHOD("poly_tensor_uop_logical", napi_poly_tensor_uop_logical),
     DECLARE_NAPI_METHOD("poly_tensor_uop_physical", napi_poly_tensor_uop_physical),

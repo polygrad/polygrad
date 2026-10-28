@@ -366,6 +366,8 @@ def bind(lib):
     lib.poly_tensor_triu_tensor.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_unfold.restype = ctypes.c_void_p
     lib.poly_tensor_unfold.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+    lib.poly_tensor_unsqueeze.restype = ctypes.c_void_p
+    lib.poly_tensor_unsqueeze.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_uop.restype = ctypes.c_void_p
     lib.poly_tensor_uop.argtypes = [ctypes.c_void_p]
     lib.poly_tensor_uop_logical.restype = ctypes.c_void_p

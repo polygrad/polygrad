@@ -5463,30 +5463,15 @@ static PolyUOp *poly_tri_mask_uop(PolyCtx *ctx, PolyUOp *r, PolyUOp *c, PolyUOp 
 /* Current Tensor.tril -- mixin/op.py:279-280
  *   _tri(rows, cols, diagonal+1).where(self.const_like(0), self) */
 PolyUOp *poly_uop_tril(PolyCtx *ctx, PolyUOp *x, int diagonal) {
-  if (!x) return NULL;
-  int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, x, shape);
-  if (ndim < 2) return NULL;
-  if (shape[ndim - 2] < 0 || shape[ndim - 1] < 0) return NULL;
-  PolyUOp *mask = poly_tri_mask(
-      ctx, shape[ndim - 2], shape[ndim - 1], poly_uop_const_int(ctx, (int64_t)diagonal + 1)
-  );
-  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
-  return poly_uop_where(ctx, mask, zero, x);
+  if (!ctx || !x) return NULL;
+  return poly_uop_tril_uop(ctx, x, poly_uop_const_int(ctx, diagonal));
 }
 
 /* Current Tensor.triu -- mixin/op.py:263-264
  *   _tri(rows, cols, diagonal).where(self, self.const_like(0)) */
 PolyUOp *poly_uop_triu(PolyCtx *ctx, PolyUOp *x, int diagonal) {
-  if (!x) return NULL;
-  int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, x, shape);
-  if (ndim < 2) return NULL;
-  if (shape[ndim - 2] < 0 || shape[ndim - 1] < 0) return NULL;
-  PolyUOp *mask =
-      poly_tri_mask(ctx, shape[ndim - 2], shape[ndim - 1], poly_uop_const_int(ctx, diagonal));
-  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
-  return poly_uop_where(ctx, mask, x, zero);
+  if (!ctx || !x) return NULL;
+  return poly_uop_triu_uop(ctx, x, poly_uop_const_int(ctx, diagonal));
 }
 
 PolyUOp *poly_uop_tril_uop(PolyCtx *ctx, PolyUOp *x, PolyUOp *diagonal) {
@@ -6634,79 +6619,37 @@ static PolyUOp *poly_linalg_slice_last2(
   if (ndim < 2) return NULL;
   if (row0 < 0 || row1 < row0 || row1 > shape[ndim - 2]) return NULL;
   if (col0 < 0 || col1 < col0 || col1 > shape[ndim - 1]) return NULL;
-  int64_t pairs[POLY_MAX_DIMS][2];
+  PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++) {
-    pairs[i][0] = 0;
-    pairs[i][1] = shape[i];
+    starts[i] = broadcast_shape_const(ctx, 0);
+    sizes[i] = poly_uop_shape_dim(ctx, x, i);
   }
-  pairs[ndim - 2][0] = row0;
-  pairs[ndim - 2][1] = row1;
-  pairs[ndim - 1][0] = col0;
-  pairs[ndim - 1][1] = col1;
-  return poly_uop_shrink(ctx, x, pairs, ndim);
+  starts[ndim - 2] = broadcast_shape_const(ctx, row0);
+  sizes[ndim - 2] = broadcast_shape_const(ctx, row1 - row0);
+  starts[ndim - 1] = broadcast_shape_const(ctx, col0);
+  sizes[ndim - 1] = broadcast_shape_const(ctx, col1 - col0);
+  return poly_uop_shrink_symbolic(ctx, x, starts, sizes, ndim);
 }
 
-static bool poly_linalg_broadcast_batch_shape(
-    const int64_t *a_shape,
-    int a_ndim,
-    const int64_t *b_shape,
-    int b_ndim,
-    int64_t *out_shape,
-    int *out_ndim
-) {
-  if (!a_shape || !b_shape || !out_shape || !out_ndim) return false;
-  if (a_ndim < 0 || b_ndim < 0 || a_ndim > POLY_MAX_DIMS || b_ndim > POLY_MAX_DIMS) return false;
-  int nd = a_ndim > b_ndim ? a_ndim : b_ndim;
-  if (nd > POLY_MAX_DIMS) return false;
-  for (int i = 0; i < nd; i++) {
-    int ai = i - (nd - a_ndim);
-    int bi = i - (nd - b_ndim);
-    int64_t ad = ai >= 0 ? a_shape[ai] : 1;
-    int64_t bd = bi >= 0 ? b_shape[bi] : 1;
-    if (ad != bd && ad != 1 && bd != 1) return false;
-    out_shape[i] = ad > bd ? ad : bd;
-  }
-  *out_ndim = nd;
-  return true;
-}
-
+/* Batch dimensions and RHS columns may be symbolic. Matrix orders remain
+ * static because the substitution/elimination algorithms unroll their rows. */
 static PolyUOp *poly_linalg_broadcast_last(
     PolyCtx *ctx,
     PolyUOp *x,
-    const int64_t *target_batch_shape,
-    int target_batch_ndim,
-    const int64_t *tail_shape,
+    PolyUOp **batch,
+    int batch_ndim,
     int tail_ndim
 ) {
-  if (!ctx || !x || !target_batch_shape || !tail_shape) return NULL;
-  if (target_batch_ndim < 0 || tail_ndim < 0 || target_batch_ndim + tail_ndim > POLY_MAX_DIMS)
-    return NULL;
-
-  int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, x, shape);
-  if (ndim < tail_ndim) return NULL;
-  int batch_ndim = ndim - tail_ndim;
-  if (batch_ndim > target_batch_ndim) return NULL;
-  for (int i = 0; i < tail_ndim; i++)
-    if (shape[batch_ndim + i] != tail_shape[i]) return NULL;
-
-  int out_ndim = target_batch_ndim + tail_ndim;
-  int64_t view_shape[POLY_MAX_DIMS], out_shape[POLY_MAX_DIMS];
-  int pad = target_batch_ndim - batch_ndim;
-  for (int i = 0; i < pad; i++)
-    view_shape[i] = 1;
-  for (int i = 0; i < batch_ndim; i++)
-    view_shape[pad + i] = shape[i];
-  for (int i = 0; i < tail_ndim; i++)
-    view_shape[target_batch_ndim + i] = tail_shape[i];
-  for (int i = 0; i < target_batch_ndim; i++)
-    out_shape[i] = target_batch_shape[i];
-  for (int i = 0; i < tail_ndim; i++)
-    out_shape[target_batch_ndim + i] = tail_shape[i];
-
-  PolyUOp *r = (pad > 0) ? poly_uop_reshape(ctx, x, view_shape, out_ndim) : x;
-  if (!r) return NULL;
-  return poly_uop_expand(ctx, r, out_shape, out_ndim);
+  int ndim = poly_uop_ndim(ctx, x), out_ndim = batch_ndim + tail_ndim;
+  if (ndim < tail_ndim || ndim > out_ndim || out_ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *view[POLY_MAX_DIMS], *out[POLY_MAX_DIMS];
+  for (int i = 0; i < out_ndim; i++) {
+    view[i] = i < out_ndim - ndim ? broadcast_shape_const(ctx, 1)
+                                  : poly_uop_shape_dim(ctx, x, i - (out_ndim - ndim));
+    out[i] = i < batch_ndim ? batch[i] : view[i];
+  }
+  PolyUOp *r = ndim == out_ndim ? x : poly_uop_reshape_symbolic(ctx, x, view, out_ndim);
+  return r ? poly_uop_expand_symbolic(ctx, r, out, out_ndim) : NULL;
 }
 
 static bool poly_linalg_prepare_system_inputs(
@@ -6716,67 +6659,53 @@ static bool poly_linalg_prepare_system_inputs(
     int64_t rhs_rows,
     int64_t solution_rows,
     bool *vector_rhs,
-    int64_t *vector_out_shape,
+    PolyUOp **vector_out_shape,
     int *vector_out_ndim
 ) {
   if (!ctx || !a_io || !b_io || !*a_io || !*b_io || !vector_rhs || !vector_out_shape ||
       !vector_out_ndim)
     return false;
-
-  int64_t a_shape[POLY_MAX_DIMS], b_shape[POLY_MAX_DIMS];
-  int a_ndim = uop_shape(ctx, *a_io, a_shape);
-  int b_ndim = uop_shape(ctx, *b_io, b_shape);
-  if (a_ndim < 2 || b_ndim < 1 || a_ndim > POLY_MAX_DIMS || b_ndim > POLY_MAX_DIMS) return false;
-  if (a_shape[a_ndim - 2] != rhs_rows || a_shape[a_ndim - 1] != solution_rows) return false;
-
-  int a_batch_ndim = a_ndim - 2;
-  bool can_vector = b_shape[b_ndim - 1] == rhs_rows;
-  bool can_matrix = b_ndim >= 2 && b_shape[b_ndim - 2] == rhs_rows && b_shape[b_ndim - 1] > 0;
-  bool as_matrix = can_matrix && b_ndim >= a_ndim;
-  bool as_vector = can_vector && !as_matrix;
-  if (!as_vector && !as_matrix && !can_matrix) return false;
-
-  int b_batch_ndim = as_vector ? b_ndim - 1 : b_ndim - 2;
-  int64_t batch_shape[POLY_MAX_DIMS];
-  int batch_ndim = 0;
-  if (!poly_linalg_broadcast_batch_shape(
-          a_shape, a_batch_ndim, b_shape, b_batch_ndim, batch_shape, &batch_ndim
-      ))
+  int an = poly_uop_ndim(ctx, *a_io), bn = poly_uop_ndim(ctx, *b_io);
+  if (an < 2 || bn < 1 || an > POLY_MAX_DIMS || bn > POLY_MAX_DIMS) return false;
+  PolyUOp *rows = broadcast_shape_const(ctx, rhs_rows);
+  PolyUOp *cols = broadcast_shape_const(ctx, solution_rows);
+  PolyUOp *one = broadcast_shape_const(ctx, 1);
+  if (!broadcast_dim_equal(poly_uop_shape_dim(ctx, *a_io, an - 2), rows) ||
+      !broadcast_dim_equal(poly_uop_shape_dim(ctx, *a_io, an - 1), cols))
     return false;
-  if (batch_ndim + 2 > POLY_MAX_DIMS) return false;
-
-  int64_t a_tail[2] = {rhs_rows, solution_rows};
-  PolyUOp *a_bc = poly_linalg_broadcast_last(ctx, *a_io, batch_shape, batch_ndim, a_tail, 2);
-  if (!a_bc) return false;
-
-  int64_t nrhs = as_vector ? 1 : b_shape[b_ndim - 1];
-  int64_t b_tail_matrix[2] = {rhs_rows, nrhs};
-  PolyUOp *b_bc = NULL;
-  if (as_vector) {
-    int64_t b_tail_vector[1] = {rhs_rows};
-    b_bc = poly_linalg_broadcast_last(ctx, *b_io, batch_shape, batch_ndim, b_tail_vector, 1);
-    if (!b_bc) return false;
-    int64_t b_matrix_shape[POLY_MAX_DIMS];
-    for (int i = 0; i < batch_ndim; i++)
-      b_matrix_shape[i] = batch_shape[i];
-    b_matrix_shape[batch_ndim] = rhs_rows;
-    b_matrix_shape[batch_ndim + 1] = 1;
-    b_bc = poly_uop_reshape(ctx, b_bc, b_matrix_shape, batch_ndim + 2);
-  } else {
-    b_bc = poly_linalg_broadcast_last(ctx, *b_io, batch_shape, batch_ndim, b_tail_matrix, 2);
+  bool can_vector = broadcast_dim_equal(poly_uop_shape_dim(ctx, *b_io, bn - 1), rows);
+  int64_t lo, hi;
+  poly_uop_minmax(ctx, poly_uop_shape_dim(ctx, *b_io, bn - 1), &lo, &hi);
+  bool can_matrix =
+      bn >= 2 && lo > 0 && broadcast_dim_equal(poly_uop_shape_dim(ctx, *b_io, bn - 2), rows);
+  bool as_vector = can_vector && !(can_matrix && bn >= an);
+  if (!as_vector && !can_matrix) return false;
+  int ab = an - 2, bb = bn - (as_vector ? 1 : 2), nb = ab > bb ? ab : bb;
+  if (nb + 2 > POLY_MAX_DIMS) return false;
+  PolyUOp *batch[POLY_MAX_DIMS];
+  for (int i = 0; i < nb; i++) {
+    PolyUOp *ad = i < nb - ab ? one : poly_uop_shape_dim(ctx, *a_io, i - (nb - ab));
+    PolyUOp *bd = i < nb - bb ? one : poly_uop_shape_dim(ctx, *b_io, i - (nb - bb));
+    if (broadcast_dim_equal(ad, bd) || broadcast_dim_equal(bd, one))
+      batch[i] = ad;
+    else if (broadcast_dim_equal(ad, one))
+      batch[i] = bd;
+    else
+      return false;
   }
-  if (!b_bc) return false;
-
+  PolyUOp *a = poly_linalg_broadcast_last(ctx, *a_io, batch, nb, 2);
+  PolyUOp *b = poly_linalg_broadcast_last(ctx, *b_io, batch, nb, as_vector ? 1 : 2);
+  if (as_vector && b) b = poly_unsqueeze_axis(ctx, b, -1);
+  if (!a || !b) return false;
   *vector_rhs = as_vector;
-  *vector_out_ndim = 0;
+  *vector_out_ndim = as_vector ? nb + 1 : 0;
   if (as_vector) {
-    for (int i = 0; i < batch_ndim; i++)
-      vector_out_shape[i] = batch_shape[i];
-    vector_out_shape[batch_ndim] = solution_rows;
-    *vector_out_ndim = batch_ndim + 1;
+    for (int i = 0; i < nb; i++)
+      vector_out_shape[i] = batch[i];
+    vector_out_shape[nb] = cols;
   }
-  *a_io = a_bc;
-  *b_io = b_bc;
+  *a_io = a;
+  *b_io = b;
   return true;
 }
 
@@ -6923,7 +6852,7 @@ PolyUOp *poly_uop_triangular_solve(
 ) {
   if (!ctx || !a || !b) return NULL;
 
-  int64_t a_shape[POLY_MAX_DIMS], b_shape[POLY_MAX_DIMS], solve_shape[POLY_MAX_DIMS];
+  int64_t a_shape[POLY_MAX_DIMS], b_shape[POLY_MAX_DIMS];
   int a_ndim = uop_shape(ctx, a, a_shape);
   int b_ndim = uop_shape(ctx, b, b_shape);
   if (a_ndim < 2 || b_ndim < 1 || a_ndim > POLY_MAX_DIMS || b_ndim > POLY_MAX_DIMS) return NULL;
@@ -6931,13 +6860,13 @@ PolyUOp *poly_uop_triangular_solve(
   if (n <= 0 || a_shape[a_ndim - 2] != n) return NULL;
 
   bool vector_rhs = false;
-  int64_t vector_out_shape[POLY_MAX_DIMS];
+  PolyUOp *vector_out_shape[POLY_MAX_DIMS];
   int vector_out_ndim = 0;
   if (!poly_linalg_prepare_system_inputs(
           ctx, &a, &b, n, n, &vector_rhs, vector_out_shape, &vector_out_ndim
       ))
     return NULL;
-  int solve_ndim = uop_shape(ctx, b, solve_shape);
+  int solve_ndim = poly_uop_ndim(ctx, b);
   if (solve_ndim < 2) return NULL;
 
   PolyDType compute_dt = poly_linalg_compute_dtype(a, b);
@@ -6951,8 +6880,15 @@ PolyUOp *poly_uop_triangular_solve(
     if (!a) return NULL;
   }
 
-  PolyUOp *x = poly_linalg_full(ctx, solve_shape, solve_ndim, compute_dt, 0.0);
   PolyUOp *zero = poly_uop_const_typed(ctx, compute_dt, 0.0);
+  PolyUOp *solve_shape[POLY_MAX_DIMS], *ones[POLY_MAX_DIMS];
+  for (int i = 0; i < solve_ndim; i++) {
+    solve_shape[i] = poly_uop_shape_dim(ctx, b, i);
+    ones[i] = broadcast_shape_const(ctx, 1);
+  }
+  PolyUOp *x = poly_uop_expand_symbolic(
+      ctx, poly_uop_reshape_symbolic(ctx, zero, ones, solve_ndim), solve_shape, solve_ndim
+  );
   if (!x || !zero) return NULL;
 
   int row_axis = solve_ndim - 2;
@@ -6973,7 +6909,7 @@ PolyUOp *poly_uop_triangular_solve(
     if (!x) return NULL;
   }
 
-  if (vector_rhs) return poly_uop_reshape(ctx, x, vector_out_shape, vector_out_ndim);
+  if (vector_rhs) return poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim);
   return x;
 }
 
@@ -7615,7 +7551,7 @@ PolyUOp *poly_uop_solve(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (n <= 0 || a_shape[a_ndim - 2] != n) return NULL;
 
   bool vector_rhs = false;
-  int64_t vector_out_shape[POLY_MAX_DIMS];
+  PolyUOp *vector_out_shape[POLY_MAX_DIMS];
   int vector_out_ndim = 0;
   if (!poly_linalg_prepare_system_inputs(
           ctx, &a, &b, n, n, &vector_rhs, vector_out_shape, &vector_out_ndim
@@ -7624,7 +7560,7 @@ PolyUOp *poly_uop_solve(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
 
   PolyUOp *x = poly_lu_solve_prepared(ctx, a, b);
   if (!x) return NULL;
-  return vector_rhs ? poly_uop_reshape(ctx, x, vector_out_shape, vector_out_ndim) : x;
+  return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }
 
 PolyUOp *poly_uop_lstsq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
@@ -7638,7 +7574,7 @@ PolyUOp *poly_uop_lstsq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (m <= 0 || n <= 0) return NULL;
 
   bool vector_rhs = false;
-  int64_t vector_out_shape[POLY_MAX_DIMS];
+  PolyUOp *vector_out_shape[POLY_MAX_DIMS];
   int vector_out_ndim = 0;
   if (!poly_linalg_prepare_system_inputs(
           ctx, &a, &b, m, n, &vector_rhs, vector_out_shape, &vector_out_ndim
@@ -7674,7 +7610,7 @@ PolyUOp *poly_uop_lstsq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
     x = z ? poly_uop_dot(ctx, v, z) : NULL;
   }
   if (!x) return NULL;
-  return vector_rhs ? poly_uop_reshape(ctx, x, vector_out_shape, vector_out_ndim) : x;
+  return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }
 
 int poly_tensor_qr_ex(
@@ -8914,6 +8850,15 @@ static PolyUOp *poly_unsqueeze_axis(PolyCtx *ctx, PolyUOp *x, int axis) {
     out[i] = (i == axis) ? poly_uop_const_int(ctx, 1) : poly_uop_shape_dim(ctx, x, j++);
   }
   return poly_uop_reshape_symbolic(ctx, x, out, ndim + 1);
+}
+
+PolyTensor *poly_tensor_unsqueeze(PolyCtx *ctx, PolyTensor *src, int axis) {
+  if (!ctx || !src || src->owner_ctx != ctx) return NULL;
+  int build_logical = tensor_unary_builds_logical(ctx, src);
+  if (build_logical < 0) return NULL;
+  PolyUOp *physical = poly_unsqueeze_axis(ctx, src->uop_physical, axis);
+  PolyUOp *logical = build_logical ? poly_unsqueeze_axis(ctx, src->uop_logical, axis) : NULL;
+  return tensor_unary_result(ctx, src, logical, physical);
 }
 
 static PolyUOp *poly_flatten_axes(PolyCtx *ctx, PolyUOp *x, int start_dim, int end_dim) {

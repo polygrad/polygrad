@@ -3437,6 +3437,22 @@ static napi_value napi_poly_tensor_unfold(napi_env env, napi_callback_info info)
   if (!generated_read_int64_t(env, argv[4], &a4)) return NULL;
   return make_external(env, poly_tensor_unfold(a0, a1, a2, a3, a4));
 }
+static napi_value napi_poly_tensor_unsqueeze(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_tensor_unsqueeze: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  return make_external(env, poly_tensor_unsqueeze(a0, a1, a2));
+}
 static napi_value napi_poly_tensor_uop(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 1;

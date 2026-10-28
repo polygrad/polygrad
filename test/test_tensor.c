@@ -114,6 +114,84 @@ TEST(tensor, extension_resolver_uses_current_core) {
   PASS();
 }
 
+TEST(tensor, extension_unsqueeze_preserves_symbolic_roots) {
+  typedef PolyTensor *(*Unsqueeze)(PolyCtx *, PolyTensor *, int);
+  Unsqueeze unsqueeze = (Unsqueeze)poly_get_proc_address("poly_tensor_unsqueeze");
+  ASSERT_NOT_NULL(unsqueeze);
+  for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
+    PolyCtx *ctx = poly_ctx_new();
+    poly_ctx_set_logical_policy(ctx, (PolyLogicalPolicy)policy);
+    PolyUOp *n = poly_uop_variable(
+        ctx, "unsqueeze_batch", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false
+    );
+    PolyUOp *dims[] = {poly_uop_bind(ctx, n, 3), poly_uop_const_int(ctx, 2)};
+    PolyTensor *x = poly_tensor_empty_uop(ctx, POLY_FLOAT32, dims, 2, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(x);
+    for (int axis = -3; axis <= 2; axis++) {
+      int normalized = axis < 0 ? axis + 3 : axis;
+      PolyTensor *out = unsqueeze(ctx, x, axis);
+      ASSERT_NOT_NULL(out);
+      PolyUOp *roots[] = {x->uop_physical, x->uop_logical};
+      PolyUOp *actual[] = {out->uop_physical, out->uop_logical};
+      for (int domain = 0; domain < 2; domain++) {
+        if (!roots[domain]) {
+          ASSERT_TRUE(actual[domain] == NULL);
+          continue;
+        }
+        PolyUOp *shape[3];
+        for (int i = 0, j = 0; i < 3; i++)
+          shape[i] = i == normalized ? poly_uop_const_int(ctx, 1)
+                                     : poly_uop_shape_dim(ctx, roots[domain], j++);
+        ASSERT_PTR_EQ(actual[domain], poly_uop_reshape_symbolic(ctx, roots[domain], shape, 3));
+      }
+      poly_ctx_collect(ctx);
+      ASSERT_INT_EQ(poly_uop_ndim(ctx, out->uop_physical), 3);
+      poly_tensor_release(out);
+    }
+    ASSERT_TRUE(unsqueeze(ctx, x, -4) == NULL);
+    ASSERT_TRUE(unsqueeze(ctx, x, 3) == NULL);
+    ASSERT_TRUE(unsqueeze(ctx, NULL, 0) == NULL);
+    poly_tensor_release(x);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
+TEST(tensor, integer_triangular_masks_preserve_symbolic_shapes) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS);
+  PolyUOp *n = poly_uop_variable(
+      ctx, "triangle_batch", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false
+  );
+  PolyUOp *dims[] = {poly_uop_bind(ctx, n, 3), poly_uop_bind(ctx, n, 3)};
+  PolyTensor *x = poly_tensor_empty_uop(ctx, POLY_FLOAT32, dims, 2, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(x);
+  for (int diag = -1; diag <= 1; diag++) {
+    PolyTensor *lo = poly_tensor_tril(ctx, x, diag), *hi = poly_tensor_triu(ctx, x, diag);
+    ASSERT_NOT_NULL(lo);
+    ASSERT_NOT_NULL(hi);
+    PolyUOp *d = poly_uop_const_int(ctx, diag);
+    ASSERT_PTR_EQ(lo->uop_physical, poly_uop_tril_uop(ctx, x->uop_physical, d));
+    ASSERT_PTR_EQ(hi->uop_logical, poly_uop_triu_uop(ctx, x->uop_logical, d));
+    for (int axis = 0; axis < 2; axis++) {
+      ASSERT_PTR_EQ(
+          poly_uop_shape_dim(ctx, lo->uop_physical, axis),
+          poly_uop_shape_dim(ctx, x->uop_physical, axis)
+      );
+      ASSERT_PTR_EQ(
+          poly_uop_shape_dim(ctx, hi->uop_logical, axis),
+          poly_uop_shape_dim(ctx, x->uop_logical, axis)
+      );
+    }
+    poly_ctx_collect(ctx);
+    poly_tensor_release(lo);
+    poly_tensor_release(hi);
+  }
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, typed_core_and_ffi_share_graphs) {
   for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
     PolyCtx *ctx = poly_ctx_new();

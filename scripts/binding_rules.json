@@ -730,6 +730,7 @@
   "poly_tensor_triu": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_triu_tensor": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_unfold": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
+  "poly_tensor_unsqueeze": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_uop": {"frontend":"direct"},
   "poly_tensor_uop_logical": {"frontend":"direct"},
   "poly_tensor_uop_physical": {"extension":{"cleanup":false,"failure":0,"ownership":"borrowed"},"frontend":"direct"},

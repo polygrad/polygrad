@@ -297,6 +297,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_tensor_triu: (a0, a1, a2) => Module._poly_tensor_triu((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_triu_tensor: (a0, a1, a2) => Module._poly_tensor_triu_tensor((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_unfold: (a0, a1, a2, a3, a4) => Module._poly_tensor_unfold((a0 || 0), (a1 || 0), Number(a2), integer64(a3, false), integer64(a4, false)),
+  poly_tensor_unsqueeze: (a0, a1, a2) => Module._poly_tensor_unsqueeze((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_uop: (a0) => Module._poly_tensor_uop((a0 || 0)),
   poly_tensor_uop_logical: (a0) => Module._poly_tensor_uop_logical((a0 || 0)),
   poly_tensor_uop_physical: (a0) => Module._poly_tensor_uop_physical((a0 || 0)),

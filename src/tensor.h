@@ -530,6 +530,9 @@ PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, int64_t *dims, in
 
 PolyTensor *poly_tensor_reshape_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim);
 
+/* Insert a singleton axis without resolving symbolic extents to integers. */
+PolyTensor *poly_tensor_unsqueeze(PolyCtx *ctx, PolyTensor *src, int axis);
+
 PolyTensor *poly_tensor_expand(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim);
 
 PolyTensor *poly_tensor_expand_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim);
