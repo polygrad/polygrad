@@ -471,6 +471,19 @@ function createBoundTensorClass(runtime) {
       if (tensor) ffi.poly_tensor_release(tensor)
     }
   }
+  function withTensorAsync(tensors, fn) {
+    // Every participant in a batched call must join its completion on dispose.
+    const owners = [...new Set(tensors)]
+    for (const tensor of owners) {
+      if (!tensor || tensor._rt !== _runtime) return Promise.reject(new Error('Tensor belongs to another Runtime'))
+      if (tensor._disposePromise || !tensor._tensor) return Promise.reject(new Error('Tensor has been disposed'))
+    }
+    const run = _runtime._withAsync(fn)
+    for (const tensor of owners) (tensor._pendingAsync ||= new Set()).add(run)
+    return run.finally(() => {
+      for (const tensor of owners) tensor._pendingAsync.delete(run)
+    })
+  }
   const uopKey = (uop) => {
     if (!uop) return '0'
     if (ffi.poly_uop_key) return String(ffi.poly_uop_key(uop))
@@ -813,18 +826,23 @@ function createBoundTensorClass(runtime) {
 
     dispose() {
       if (this._disposePromise) return this._disposePromise
-      const grad = this._ownsGrad ? this._grad : null
-      this._grad = null
-      this._ownsGrad = false
-      const gradRelease = grad ? grad.dispose() : null
-      const owner = this._tensorOwner
-      this._tensorOwner = null
-      this._tensor = null
-      const released = releaseTensorOwner(owner, this)
-      const result = gradRelease && typeof gradRelease.then === 'function'
-        ? Promise.all([gradRelease, released]).then(() => {}) : released
-      // The handle is retired immediately, but queued C release may still be
-      // pending. Repeated disposal must preserve that completion.
+      const release = () => {
+        const grad = this._ownsGrad ? this._grad : null
+        this._grad = null
+        this._ownsGrad = false
+        const gradRelease = grad ? grad.dispose() : null
+        const owner = this._tensorOwner
+        this._tensorOwner = null
+        this._tensor = null
+        const released = releaseTensorOwner(owner, this)
+        return gradRelease && typeof gradRelease.then === 'function'
+          ? Promise.all([gradRelease, released]).then(() => {}) : released
+      }
+      // A queued C release can finish before a readback continuation and its
+      // Runtime lease. Keep the owner until every admitted call has settled;
+      // failures still drain, and repeated disposal joins the same completion.
+      const result = this._pendingAsync && this._pendingAsync.size
+        ? Promise.allSettled([...this._pendingAsync]).then(release) : release()
       if (result && typeof result.then === 'function') this._disposePromise = result
       return result
     }
@@ -1060,7 +1078,7 @@ function createBoundTensorClass(runtime) {
     }
 
     realizeAsync(...lst) {
-      return this._rt._withAsync(() => this._realizeAsyncUnleased(...lst))
+      return withTensorAsync([this, ...lst], () => this._realizeAsyncUnleased(...lst))
     }
 
     _readBufferBytesWith(readBuffer) {
@@ -1194,7 +1212,7 @@ function createBoundTensorClass(runtime) {
     }
 
     toArrayAsync() {
-      return this._rt._withAsync(() => this._toArrayAsyncUnleased())
+      return withTensorAsync([this], () => this._toArrayAsyncUnleased())
     }
 
     toTypedArray() {
@@ -1241,7 +1259,7 @@ function createBoundTensorClass(runtime) {
       for (const t of tensors) {
         if (t._rt !== rt) throw new Error('Tensor.toTypedArraysAsync tensors must share a runtime')
       }
-      return rt._withAsync(async () => {
+      return withTensorAsync(tensors, async () => {
         const owned = []
         try {
           const prepared = tensors.map(t => t._prepareReadback(owned))
@@ -1270,12 +1288,14 @@ function createBoundTensorClass(runtime) {
       return arr[0]
     }
 
-    async itemAsync() {
-      const arr = await this.toArrayAsync()
-      if (arr.length !== 1) {
-        throw new Error(`item() requires scalar tensor, got shape [${this.shape}]`)
-      }
-      return arr[0]
+    itemAsync() {
+      return withTensorAsync([this], async () => {
+        const arr = await this._toArrayAsyncUnleased()
+        if (arr.length !== 1) {
+          throw new Error(`item() requires scalar tensor, got shape [${this.shape}]`)
+        }
+        return arr[0]
+      })
     }
 
     tolist() {
@@ -1283,8 +1303,9 @@ function createBoundTensorClass(runtime) {
       return _buildNested(this.toArray(), this.shape, 0, 0).value
     }
 
-    async tolistAsync() {
-      return _buildNested(await this.toArrayAsync(), this.shape, 0, 0).value
+    tolistAsync() {
+      return withTensorAsync([this], async () =>
+        _buildNested(await this._toArrayAsyncUnleased(), this.shape, 0, 0).value)
     }
 
     detach() {
@@ -1305,7 +1326,7 @@ function createBoundTensorClass(runtime) {
     contiguous_backward() { return this.contiguousBackward() }
 
     detachAsync() {
-      return this._rt._withAsync(() => this.detach())
+      return withTensorAsync([this], () => this.detach())
     }
 
     clone(device) {
@@ -1324,7 +1345,7 @@ function createBoundTensorClass(runtime) {
     }
 
     cloneAsync(device) {
-      return this._rt._withAsync(() => this.clone(device))
+      return withTensorAsync([this], () => this.clone(device))
     }
 
     replace(x) {
@@ -1413,7 +1434,7 @@ function createBoundTensorClass(runtime) {
     }
 
     copyFromAsync(data) {
-      return this._rt._withAsync(async () => {
+      return withTensorAsync([this], async () => {
         // Realization may suspend; do not borrow caller bytes across the await.
         const view = this._copyFromData(data).slice()
         await this._realizeAsyncUnleased()

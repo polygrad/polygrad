@@ -6,7 +6,8 @@ const {runLifecycleTests} = require('./test_lifecycle')
 ;(async () => {
   let failed = 0
   for (const core of ['native', 'wasm']) {
-    const result = await runLifecycleTests(opts => pg.create({core, device:'cpu', ...opts}))
+    const result = await runLifecycleTests(opts => pg.create({core, device:'cpu', ...opts}),
+      {filter:process.env.POLY_TEST_FILTER || ''})
     console.log(JSON.stringify({core, ...result}))
     failed += result.failed
   }

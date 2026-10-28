@@ -251,6 +251,7 @@ async function runLifecycleTests(create, {filter = ''} = {}) {
     if (owner !== x) await x.dispose()
   })
 
-  return {passed, failed}
+  const asyncOwners = await require('./test_async_lifecycle').runAsyncLifecycleTests(create, {filter})
+  return {passed:passed + asyncOwners.passed, failed:failed + asyncOwners.failed}
 }
 module.exports = {runLifecycleTests}

@@ -463,7 +463,7 @@ async function main() {
 
   if (params.get('lifecycle') === '1') {
     window.__testResults = await window.__runLifecycleTests(opts =>
-      polygrad.create({core: 'wasm', device, ...opts}))
+      polygrad.create({core: 'wasm', device, ...opts}), {filter:testFilter})
     return
   }
 
