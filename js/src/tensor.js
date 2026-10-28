@@ -826,14 +826,16 @@ function createBoundTensorClass(runtime) {
 
     dispose() {
       if (this._disposePromise) return this._disposePromise
+      const grad = this._ownsGrad ? this._grad : null
+      const owner = this._tensorOwner
+      // Close public admission now. Only the captured owner survives while
+      // already admitted operations drain, so new callers cannot borrow it.
+      this._grad = null
+      this._ownsGrad = false
+      this._tensorOwner = null
+      this._tensor = null
       const release = () => {
-        const grad = this._ownsGrad ? this._grad : null
-        this._grad = null
-        this._ownsGrad = false
         const gradRelease = grad ? grad.dispose() : null
-        const owner = this._tensorOwner
-        this._tensorOwner = null
-        this._tensor = null
         const released = releaseTensorOwner(owner, this)
         return gradRelease && typeof gradRelease.then === 'function'
           ? Promise.all([gradRelease, released]).then(() => {}) : released
@@ -863,6 +865,7 @@ function createBoundTensorClass(runtime) {
       if (!lifetime.alive || !_runtime._core) {
         throw new Error('polygrad runtime has been disposed')
       }
+      if (!this._tensor) throw new Error('Tensor has been disposed')
     }
 
     _currentUopRaw() {
@@ -935,12 +938,15 @@ function createBoundTensorClass(runtime) {
       return this._wrapRoot('physical', raw)
     }
     get logicalPolicy() {
+      this._requireLive()
       return logicalPolicyName(ffi.poly_tensor_logical_policy(this._tensor))
     }
     get logicalState() {
+      this._requireLive()
       return logicalStateName(ffi.poly_tensor_logical_state(this._tensor))
     }
     setLogicalPolicy(policy) {
+      this._requireLive()
       return ffi.poly_tensor_set_logical_policy(
         this._ctx, this._tensor, normalizeLogicalPolicy(policy)
       ) === 0
@@ -972,7 +978,7 @@ function createBoundTensorClass(runtime) {
         this.dtype.startsWith('float') || isFp8Dtype(this.dtype)
     }
     get device() {
-      if (!this._tensor) throw new Error('Tensor has no core PolyTensor')
+      this._requireLive()
       /* Public device is a placement label. The WASM core maps public CPU onto
        * the WASM execution backend internally, but user-facing Tensor.device
        * should stay CPU for parity with Python/tinygrad-style APIs. */
@@ -1290,9 +1296,10 @@ function createBoundTensorClass(runtime) {
 
     itemAsync() {
       return withTensorAsync([this], async () => {
+        const shape = this.shape
         const arr = await this._toArrayAsyncUnleased()
         if (arr.length !== 1) {
-          throw new Error(`item() requires scalar tensor, got shape [${this.shape}]`)
+          throw new Error(`item() requires scalar tensor, got shape [${shape}]`)
         }
         return arr[0]
       })
@@ -1304,8 +1311,10 @@ function createBoundTensorClass(runtime) {
     }
 
     tolistAsync() {
-      return withTensorAsync([this], async () =>
-        _buildNested(await this._toArrayAsyncUnleased(), this.shape, 0, 0).value)
+      return withTensorAsync([this], async () => {
+        const shape = this.shape
+        return _buildNested(await this._toArrayAsyncUnleased(), shape, 0, 0).value
+      })
     }
 
     detach() {
@@ -1330,6 +1339,7 @@ function createBoundTensorClass(runtime) {
     }
 
     clone(device) {
+      this._requireLive()
       const dev = normalizeDevice(device == null ? this._device : device)
       const cloned = ffi.poly_tensor_clone(this._ctx, this._tensor, deviceId(dev))
       if (!cloned) throw new Error('poly_tensor_clone failed')
@@ -1408,8 +1418,8 @@ function createBoundTensorClass(runtime) {
       return view
     }
 
-    _writeCurrentBuffer(view) {
-      const physical = this._physicalUopRaw()
+    _writeCurrentBuffer(view, tensor = this._tensor) {
+      const physical = tensor ? tensorUopPhysical(tensor) : null
       const writeBuf = physical ? ffi.poly_uop_buffer(this._ctx, physical) : null
       if (!writeBuf) throw new Error('copyFrom requires a tensor backed by a BUFFER UOp')
       const targetDevice = deviceId(this._device)
@@ -1437,8 +1447,11 @@ function createBoundTensorClass(runtime) {
       return withTensorAsync([this], async () => {
         // Realization may suspend; do not borrow caller bytes across the await.
         const view = this._copyFromData(data).slice()
+        // withTensorAsync keeps this C owner alive even if the public wrapper
+        // closes while realization is pending. Query its realized root below.
+        const tensor = this._tensor
         await this._realizeAsyncUnleased()
-        return this._writeCurrentBuffer(view)
+        return this._writeCurrentBuffer(view, tensor)
       })
     }
 
@@ -1447,6 +1460,7 @@ function createBoundTensorClass(runtime) {
     }
 
     to(device) {
+      this._requireLive()
       const dev = normalizeDevice(device)
       deviceId(dev)
       if (dev === this._device) return this
@@ -1502,7 +1516,10 @@ function createBoundTensorClass(runtime) {
     // --- Internal helpers ---
 
     _makeResultFromCore(coreTensor, forcedDtype) {
-      if (!coreTensor) throw new Error('core Tensor operation failed')
+      if (!coreTensor) {
+        this._requireLive()
+        throw new Error('core Tensor operation failed')
+      }
       const current = tensorUop(coreTensor)
       if (!current) throw new Error('core Tensor operation returned no current UOp')
       // C selects the backend; frontend input hints are not a second device
@@ -1578,7 +1595,7 @@ function createBoundTensorClass(runtime) {
     custom_kernel(...args) { return this.customKernel(...args) }
 
     _ensureTensor(other) {
-      if (other instanceof Tensor) return other
+      if (other instanceof Tensor) { other._requireLive(); return other }
       if (typeof other === 'bigint') return new Tensor(other, { _ctx: this._ctx, _device: this._device })
       if (typeof other === 'number' || typeof other === 'boolean') {
         const dtype = typeof other === 'boolean' ? 'bool'
@@ -1602,6 +1619,7 @@ function createBoundTensorClass(runtime) {
     }
 
     _withTensorOperands(values, fn) {
+      this._requireLive()
       const owned = []
       try {
         const tensors = values.map(value => {
@@ -1816,6 +1834,7 @@ function createBoundTensorClass(runtime) {
     // --- Cast ---
 
     cast(dtype) {
+      this._requireLive()
       if (dtype === this._dtype) return this
       const id = DTYPE_ID[dtype]
       if (id === undefined) throw new Error(`unsupported cast target dtype: ${dtype}`)
@@ -1833,6 +1852,7 @@ function createBoundTensorClass(runtime) {
     }
 
     bitcast(dtype) {
+      this._requireLive()
       dtype = String(dtype).toLowerCase()
       if (['weakint', 'weakfloat'].includes(this._dtype) || ['weakint', 'weakfloat'].includes(dtype)) {
         throw new Error(`bitcast requires concrete dtypes, got ${this._dtype} -> ${dtype}`)
@@ -3927,6 +3947,7 @@ function createBoundTensorClass(runtime) {
       if (!tensors.length) throw new Error('cat requires at least one tensor')
 
       if (tensors.some(t => !(t instanceof Tensor))) throw new TypeError('cat expects tensors')
+      for (const tensor of tensors) tensor._requireLive()
       dim = tensors[0]._resolveDim(dim)
       if (tensors[0].ndim === 0) throw new RangeError('cat requires a tensor with at least one dimension')
       const core = tensors[0]._rt._core.ffi.poly_tensor_cat(tensors[0]._ctx, tensors.map(t => t._tensor), dim)
@@ -3946,6 +3967,7 @@ function createBoundTensorClass(runtime) {
       }
       if (tensors.length === 1 && Array.isArray(tensors[0])) tensors = tensors[0]
       if (!tensors.length || tensors.some(t => !(t instanceof Tensor))) throw new TypeError('stack expects tensors')
+      for (const tensor of tensors) tensor._requireLive()
       dim = tensors[0]._resolveDim(dim, true)
       if (tensors.some(t => !arraysEqual(t.shape, tensors[0].shape))) throw new Error('stack shape mismatch')
       const core = tensors[0]._rt._core.ffi.poly_tensor_stack(tensors[0]._ctx, tensors.map(t => t._tensor), dim)

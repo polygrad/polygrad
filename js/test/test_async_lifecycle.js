@@ -364,6 +364,78 @@ async function runAsyncLifecycleTests(create, {filter = ''} = {}) {
       await usable(rt)
     } finally { rt._modelFiles = files; await f.dispose() }
   })
+
+  for (const pendingRead of [false, true]) {
+    const state = pendingRead ? 'pending read' : 'idle'
+    const operations = {
+      receiver:(rt, x, live) => x.add(1),
+      operand:(rt, x, live) => live.add(x),
+      unary:(rt, x) => x.exp2(),
+      movement:(rt, x) => x.reshape(1,3),
+      identity:(rt, x) => x.cast('float32'),
+      clone:(rt, x) => x.clone(),
+      batch:(rt, x, live) => rt.Tensor.cat(live, x),
+      metadata:(rt, x) => x.shape
+    }
+    for (const [kind, operation] of Object.entries(operations)) {
+      await test(`Tensor disposal admission (${state}, ${kind})`, async rt => {
+        const x = new rt.Tensor(new Float32Array([1,2,3]))
+        const live = new rt.Tensor(new Float32Array([4,5,6]))
+        const pending = pendingRead ? x.toArrayAsync() : null
+        if (pending) pending.catch(() => {})
+        const closing = x.dispose()
+        try {
+          // Check synchronously: no await may let the admitted call drain first.
+          let error, output
+          try { output = operation(rt, x, live) } catch (e) { error = e }
+          if (output && output !== x && output !== live && output.dispose) await output.dispose()
+          assert(error && /Tensor has been disposed/.test(error.message),
+            `expected disposed Tensor error, got ${error?.message || 'success'}`)
+          assert(!x._tensor, 'closing Tensor still publishes its handle')
+          if (pending) equal(Array.from(await pending), [1,2,3])
+          await closing
+          await usable(rt)
+        } finally {
+          if (pending) await pending.catch(() => {})
+          await closing; await live.dispose()
+        }
+      })
+    }
+  }
+
+  await test('Tensor disposal admission preserves admitted write and list shape', async rt => {
+    const x = new rt.Tensor(new Float32Array([1,2,3,4]))
+    const matrix = x.reshape(2,2)
+    try {
+      // This alias has an independent owner but shares the written storage.
+      await x.realizeAsync()
+      const alias = x.detach()
+      try {
+        const write = x.copyFromAsync(new Float32Array([5,6,7,8]))
+        const closing = x.dispose()
+        assert(!x._tensor, 'pending write leaves public handle open')
+        assert(await write === x, 'write lost original wrapper identity')
+        await closing
+        equal(Array.from(await alias.toArrayAsync()), [5,6,7,8])
+      } finally { await alias.dispose() }
+      const list = matrix.tolistAsync(), closing = matrix.dispose()
+      assert(!matrix._tensor, 'pending list read leaves public handle open')
+      equal(await list, [[5,6],[7,8]])
+      await closing
+      await usable(rt)
+    } finally { await x.dispose(); await matrix.dispose() }
+  })
+
+  await test('Tensor disposal admission preserves pending item error shape', async rt => {
+    const x = new rt.Tensor(new Float32Array([1,2,3]))
+    const pending = x.itemAsync(), rejected = reject(() => pending, /requires scalar tensor, got shape \[3\]/)
+    const closing = x.dispose()
+    try {
+      assert(!x._tensor, 'pending item read leaves public handle open')
+      await rejected; await closing
+      await usable(rt)
+    } finally { await pending.catch(() => {}); await closing }
+  })
   return {passed, failed}
 }
 
