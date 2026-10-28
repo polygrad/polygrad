@@ -2,6 +2,10 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix GPU errors in vector scaling and normalization when the scale comes
+  from a reduction such as a sum of squares.
+  Previously cached CUDA, HIP and WebGPU BEAM schedules are retuned on next
+  use when `BEAM_COMPARE` is enabled (the default).
 - Reject malformed PGIR kernel option counts before allocation and release only
   parsed options on failure, including IR inside Model bundles.
 - Evaluate closed ONNX Loop carries of any shape once per iteration during

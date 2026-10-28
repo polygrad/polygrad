@@ -115,6 +115,18 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('broadcast reduction matvec admission', isolatedRuntime(async rt => {
+    for (const n of [16, 32, 64]) {
+      const values = Float32Array.from({length: n}, (_, i) => (i - n / 2) / n)
+      const a = await new rt.Tensor(values).realize(), b = await new rt.Tensor(values).realize()
+      const reduction = b.square().sum(), output = a.mul(reduction)
+      try {
+        const scale = Array.from(values).reduce((sum, x) => sum + x * x, 0)
+        assertClose(await output.toArray(), Array.from(values, x => x * scale), 2e-5)
+      } finally { await output.dispose(); await reduction.dispose(); await a.dispose(); await b.dispose() }
+    }
+  }))
+
   await test('upstream backports: indexed self-assignment hazards', isolatedRuntime(async rt => {
     const x = await new rt.Tensor([0, 1, 2], {dtype: 'int32'}).realize()
     x.setitem({step: -1}, x)

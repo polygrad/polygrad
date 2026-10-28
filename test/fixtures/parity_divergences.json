@@ -25,6 +25,32 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-044",
+      "status": "approved",
+      "stages": [
+        "codegen"
+      ],
+      "area": "Avoid matvec tiles with duplicate broadcast-reduction shared writers",
+      "tinygrad": "Pinned 6f87158d77f66a36d5f8bbe915170b24e2acabe8 and inspected upstream 64a04f3684c70540aede69a72391225f00032659 select a GLOBAL output axis absent from the ADD reduction, then apply GROUP and LOCAL. The resulting shared partial-sum STORE omits the nontrivial LOCAL axis. Pinned GROUP is optional and may fail while a valid LOCAL/UPCAST schedule remains.",
+      "polygrad": "During matvec eligibility, after the existing PG-DIV-024 tile adjustment, skip a candidate output axis absent from the reduction only when final threads and blocksize exceed one and GROUP succeeds on a temporary copy of the existing scheduler. Preserve the original scheduler on all probes. Other candidates and the ordinary generic reduction heuristic retain their existing rules. PG-DIV-038 rejection remains unchanged. Version GPU comparison cache keys so prior winners are compared against the corrected baseline; CPU and BEAM_COMPARE=0 identities remain unchanged.",
+      "rationale": "Repair a default GPU realization failure shipped in 0.7.2, without writer election, relaxed admission, a second scheduler, automatic retries after shader rejection, or a numerical mismatch allowance. The successful-GROUP qualification preserves valid configurations whose optional grouping fails its existing legality checks.",
+      "approval": "User instructed \"we need fixes now. we are still working\" on 2026-10-28 after review of the qualified guard, optional-GROUP-failure regression and GPU comparison-cache revision. Approval covers this scheduling correction; PG-DIV-038 remains a separate rejection-only policy.",
+      "evidence": [
+        "src/codegen/codegen.c:poly_apply_opts_heuristic",
+        "src/codegen/codegen.c:beam_cache_key",
+        "src/codegen/gpudims.c:poly_add_gpudims_ex",
+        "test/test_codegen.c:broadcast_reduction_matvec_admission",
+        "test/test_codegen.c:broadcast_row_normalization_admission",
+        "test/test_codegen.c:broadcast_fused_row_normalization_admission",
+        "test/test_codegen.c:broadcast_reduction_preserves_nonshared_matvec_options",
+        "test/test_codegen.c:broadcast_reduction_preserves_rejected_group",
+        "js/test/test_tensor.js:broadcast reduction matvec admission",
+        "/home/anton/projects/polygrad/polygrad/temp/broadcast-reduction-review-20261028/report.txt",
+        "temp/broadcast-reduction-review-20261028/integration/report.txt"
+      ],
+      "close_when": "The pinned reference restricts matvec eligibility equivalently or emits race-free shared partial-sum stores for these broadcast reductions. Revalidate scalar and fused row reductions, optional GROUP failure, explicit tile controls, unchanged ordinary matvec graphs, PG-DIV-024, PG-DIV-038, comparison cache behavior and affected GPU/frontend gates before removing this exception. No unrelated scheduling or numerical divergence is allowed."
+    },
+    {
       "id": "PG-DIV-042",
       "kind": "upstream_backport",
       "upstream_commits": [
@@ -197,7 +223,7 @@
         "codegen"
       ],
       "area": "Reject ungated shared stores with omitted nontrivial local axes",
-      "tinygrad": "Pinned 6f87158d and inspected upstream d16046fb guard missing local axes only on GLOBAL stores. Explicit options or BEAM can give independent reductions separate local axes and emit ungated LOCAL stores with duplicate concurrent writers.",
+      "tinygrad": "Pinned 6f87158d and inspected upstream d16046fb guard missing local axes only on GLOBAL stores. Default matvec scheduling can select a local output axis absent from a broadcast reduction. Explicit options or BEAM can also give independent reductions separate local axes. These schedules emit ungated LOCAL stores with duplicate concurrent writers.",
       "polygrad": "At GPU-dimension lowering, reject an ungated LOCAL store when a local axis with maximum extent greater than one is absent from its INDEX ranges. Report the axis and extent before shader emission. Singleton axes, fully addressed stores, GLOBAL/private storage and pre-existing STORE predicates retain their existing handling. The coalescer is unchanged. A GPU-only BEAM cache-key revision excludes pre-policy winners; CPU cache identity and public ABI are unchanged.",
       "rationale": "Fail closed on the reproduced duplicate-writer schedules instead of changing store predicates, reduction order or coalescer admission. Fresh BEAM search skips rejected compilations before timing. Explicit options fail with an error. This is a narrow admission check, not a general proof of address injectivity or predicate correctness. It adds no lane sharing, heuristic changes, automatic schedule fallback, or numeric mismatch allowance.",
       "approval": "User instructed \"investigate further and fix\" on 2026-10-25 after review recommending scoped schedule rejection with cache handling. This replaces the unapproved writer-election/coalescing proposal; no approval for lane sharing or default heuristic changes is inferred.",

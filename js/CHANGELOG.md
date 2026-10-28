@@ -2,6 +2,10 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix GPU errors in vector scaling and normalization when the scale comes
+  from a reduction such as a sum of squares.
+  Previously cached CUDA, HIP and WebGPU BEAM schedules are retuned on next
+  use when `BEAM_COMPARE` is enabled (the default).
 - Preserve admitted JIT calls through reset and disposal. Reject overlapping
   direct JIT calls and unrelated same-Runtime work during capture; independent
   Runtimes remain usable.

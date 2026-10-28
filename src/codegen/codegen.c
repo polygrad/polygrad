@@ -1854,6 +1854,17 @@ static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRende
           blocksize = 2;
           rows = 1;
         }
+        /* PG-DIV-044: an output-only LOCAL axis duplicates successful GROUP stores.
+         * GROUP is optional: if it cannot apply, preserve the valid matvec
+         * choice. Probe its existing legality transaction without publishing. */
+        if (threads > 1 && blocksize > 1 &&
+            !poly_uop_in_ranges(ctx, reduceop, s.rngs[global_idx])) {
+          OptScheduler grouped;
+          sched_copy(&grouped, &s);
+          bool applies = sched_apply_int_opt(&grouped, caps, POLY_OPT_GROUP, 0, threads) != NULL;
+          sched_destroy(&grouped);
+          if (applies) continue;
+        }
         if (threads > 1) sched_apply_int_opt(&s, caps, POLY_OPT_GROUP, 0, threads);
         if (blocksize > 1) sched_require_int_opt(&s, caps, POLY_OPT_LOCAL, global_idx, blocksize);
         if (rows > 1) sched_require_int_opt(&s, caps, POLY_OPT_UPCAST, global_idx, rows);
@@ -2925,6 +2936,12 @@ static bool beam_cache_key(
   PolyDevice device = beam_device(opts);
   if ((device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU) &&
       !beam_key_string(key, "shared-store-admission-v1"))
+    goto failed;
+  /* Recompare GPU winners against the corrected broadcast-reduction baseline.
+   * Pinned-search and CPU cache identities retain their existing policy. */
+  if (poly_get_beam_compare() &&
+      (device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU) &&
+      !beam_key_string(key, "broadcast-matvec-baseline-v1"))
     goto failed;
   /* Cache hits skip comparison. A winner measured against the old WebGPU
    * heuristic (or different explicit knobs) is not a comparison against this

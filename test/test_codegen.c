@@ -11500,3 +11500,201 @@ TEST(codegen, explicit_independent_groups_rejected_before_emission) {
   ASSERT_TRUE(ok);
   PASS();
 }
+
+TEST(codegen, broadcast_reduction_matvec_admission) {
+  const int widths[] = {16, 32, 64, 256, 512};
+  for (int k = 0; k < 5; k++) {
+    PolyCtx *ctx = poly_ctx_new();
+    int64_t shape[] = {widths[k]};
+    PolyUOp *a = make_shaped_f32_buf(ctx, shape, 1);
+    PolyUOp *b = make_shaped_f32_buf(ctx, shape, 1);
+    PolyUOp *square = poly_uop_mul(ctx, b, b);
+    PolyUOp *value = poly_uop_mul(ctx, a, poly_uop_sum_reduce(ctx, square, 0, 0));
+    PolyUOp *output = NULL;
+    PolyVarBinding *vars = NULL;
+    int nvars = 0;
+    PolyUOp *linear = poly_linear_with_vars(ctx, &value, 1, &output, &vars, &nvars);
+    free(vars);
+    bool ok = linear && linear->n_src == 1 && nvars == 0;
+    if (ok) {
+      PolyUOp *body = poly_test_linear_call_body(linear, 0);
+      PolyUOp *result = poly_full_rewrite_to_sink_ex(
+          ctx, body,
+          (PolyRewriteOpts
+          ){.optimize = true,
+            .device = POLY_DEVICE_WEBGPU,
+            .caps = {.device = "WEBGPU", .has_local = true, .shared_max = 32768}}
+      );
+      ok = result != NULL;
+    }
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
+TEST(codegen, broadcast_row_normalization_admission) {
+  const int shapes[][2] = {{3, 16}, {3, 32}, {5, 64}, {17, 16}, {3, 256}};
+  for (int k = 0; k < 5; k++) {
+    PolyCtx *ctx = poly_ctx_new();
+    int64_t shape[] = {shapes[k][0], shapes[k][1]};
+    PolyUOp *a = make_shaped_f32_buf(ctx, shape, 2);
+    PolyUOp *b = make_shaped_f32_buf(ctx, shape, 2);
+    PolyUOp *sum = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, b, b), 1, 1);
+    PolyUOp *value = poly_uop_div(ctx, a, poly_uop_alu1(ctx, POLY_OP_SQRT, sum));
+    PolyUOp *output = NULL;
+    PolyVarBinding *vars = NULL;
+    int nvars = 0;
+    PolyUOp *linear = poly_linear_with_vars(ctx, &value, 1, &output, &vars, &nvars);
+    free(vars);
+    bool ok = linear && linear->n_src > 0 && nvars == 0;
+    for (int j = 0; ok && j < linear->n_src; j++) {
+      PolyUOp *body = poly_test_linear_call_body(linear, j);
+      PolyUOp *result = poly_full_rewrite_to_sink_ex(
+          ctx, body,
+          (PolyRewriteOpts
+          ){.optimize = true,
+            .device = POLY_DEVICE_WEBGPU,
+            .caps = {.device = "WEBGPU", .has_local = true, .shared_max = 32768}}
+      );
+      ok = result != NULL;
+    }
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
+TEST(codegen, broadcast_reduction_preserves_nonshared_matvec_options) {
+  const char *keys[] = {"MV", "MV_BLOCKSIZE", "MV_THREADS_PER_ROW", "MV_ROWS_PER_THREAD"};
+  char *saved[4];
+  for (int i = 0; i < 4; i++) {
+    saved[i] = getenv(keys[i]) ? strdup(getenv(keys[i])) : NULL;
+    unsetenv(keys[i]);
+  }
+  bool ok = true;
+  const int choices[][2] = {{1, 4}, {8, 1}, {1, 1}};
+  for (int mode = 0; mode < 3; mode++) {
+    int threads = choices[mode][0], block = choices[mode][1];
+    setenv(keys[1], block == 1 ? "1" : "4", 1);
+    setenv(keys[2], threads == 1 ? "1" : "8", 1);
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *g = poly_uop_range(ctx, 16, 0, POLY_AXIS_GLOBAL);
+    PolyUOp *r = poly_uop_range(ctx, 16, 1, POLY_AXIS_REDUCE);
+    PolyUOp *x = poly_test_program_param(ctx, POLY_FLOAT32, 16, 0);
+    PolyUOp *y = poly_test_program_param(ctx, POLY_FLOAT32, 16, 1);
+    PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 16, 2);
+    PolyUOp *xv = poly_uop2(ctx, POLY_OP_INDEX, POLY_FLOAT32, x, g, poly_arg_none());
+    PolyUOp *yv = poly_uop2(ctx, POLY_OP_INDEX, POLY_FLOAT32, y, r, poly_arg_none());
+    PolyUOp *sum = poly_uop2(
+        ctx, POLY_OP_REDUCE, POLY_FLOAT32, poly_uop_mul(ctx, yv, yv), r,
+        poly_arg_reduce(POLY_OP_ADD, 0)
+    );
+    PolyUOp *store =
+        poly_uop_store(ctx, poly_uop_index(ctx, out, &g, 1), poly_uop_mul(ctx, xv, sum));
+    PolyUOp *end = poly_uop2(ctx, POLY_OP_END, POLY_VOID, store, g, poly_arg_none());
+    PolyUOp *sink = poly_test_kernel_sink(ctx, &end, 1, "broadcast_control");
+    PolyRendererCaps caps = {.device = "WEBGPU", .has_local = true, .shared_max = 32768};
+    PolyOpt opts[3];
+    int n = 0;
+    if (threads > 1)
+      opts[n++] = (PolyOpt
+      ){.op = POLY_OPT_GROUP,
+        .has_axis = true,
+        .axis = 0,
+        .arg_kind = POLY_OPT_ARG_INT,
+        .arg = threads};
+    if (block > 1)
+      opts[n++] = (PolyOpt
+      ){.op = POLY_OPT_LOCAL,
+        .has_axis = true,
+        .axis = 0,
+        .arg_kind = POLY_OPT_ARG_INT,
+        .arg = block};
+    opts[n++] = (PolyOpt
+    ){.op = POLY_OPT_UPCAST, .has_axis = true, .axis = 0, .arg_kind = POLY_OPT_ARG_INT, .arg = 4};
+    ok &= policy_matches(ctx, sink, caps, opts, n);
+    poly_ctx_destroy(ctx);
+  }
+  for (int i = 0; i < 4; i++) {
+    if (saved[i])
+      setenv(keys[i], saved[i], 1);
+    else
+      unsetenv(keys[i]);
+    free(saved[i]);
+  }
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+/* Explicit fused row-normalization kernel: B is not divisible by 16, D is.
+ * The only matvec-eligible output axis D is absent from the reduction. */
+static PolyUOp *review_row_kernel(PolyCtx *ctx, int b, int d) {
+  PolyUOp *g = poly_uop_range(ctx, b, 0, POLY_AXIS_GLOBAL);
+  PolyUOp *h = poly_uop_range(ctx, d, 1, POLY_AXIS_GLOBAL);
+  PolyUOp *r = poly_uop_range(ctx, d, 2, POLY_AXIS_REDUCE);
+  PolyUOp *base = poly_uop_mul(ctx, g, poly_uop_const_int(ctx, d));
+  PolyUOp *oi = poly_uop_add(ctx, base, h), *yi = poly_uop_add(ctx, base, r);
+  PolyUOp *x = poly_test_program_param(ctx, POLY_FLOAT32, b * d, 0);
+  PolyUOp *y = poly_test_program_param(ctx, POLY_FLOAT32, b * d, 1);
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, b * d, 2);
+  PolyUOp *xv = poly_uop2(ctx, POLY_OP_INDEX, POLY_FLOAT32, x, oi, poly_arg_none());
+  PolyUOp *yv = poly_uop2(ctx, POLY_OP_INDEX, POLY_FLOAT32, y, yi, poly_arg_none());
+  PolyUOp *sum = poly_uop2(
+      ctx, POLY_OP_REDUCE, POLY_FLOAT32, poly_uop_mul(ctx, yv, yv), r,
+      poly_arg_reduce(POLY_OP_ADD, 0)
+  );
+  PolyUOp *value = poly_uop_div(ctx, xv, poly_uop_alu1(ctx, POLY_OP_SQRT, sum));
+  PolyUOp *store = poly_uop_store(ctx, poly_uop_index(ctx, out, &oi, 1), value);
+  PolyUOp *ends[] = {store, g, h};
+  PolyUOp *end = poly_uop(ctx, POLY_OP_END, POLY_VOID, ends, 3, poly_arg_none());
+  return poly_test_kernel_sink(ctx, &end, 1, "broadcast_row_normalization");
+}
+
+TEST(codegen, broadcast_fused_row_normalization_admission) {
+  const int shapes[][2] = {{3, 16}, {3, 32}, {5, 64}, {17, 16}, {3, 256}};
+  for (int i = 0; i < 5; i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *sink = review_row_kernel(ctx, shapes[i][0], shapes[i][1]);
+    PolyUOp *result = poly_full_rewrite_to_sink_ex(
+        ctx, sink,
+        (PolyRewriteOpts
+        ){.optimize = true,
+          .device = POLY_DEVICE_WEBGPU,
+          .caps = {.device = "WEBGPU", .has_local = true, .shared_max = 32768}}
+    );
+    bool ok = result != NULL;
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
+TEST(codegen, broadcast_reduction_preserves_rejected_group) {
+  const char *keys[] = {"MV", "MV_BLOCKSIZE", "MV_THREADS_PER_ROW", "MV_ROWS_PER_THREAD"};
+  const char *values[] = {"1", "4", "16384", "4"};
+  char *saved[4];
+  for (int i = 0; i < 4; i++) {
+    saved[i] = getenv(keys[i]) ? strdup(getenv(keys[i])) : NULL;
+    setenv(keys[i], values[i], 1);
+  }
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = review_row_kernel(ctx, 3, 16384);
+  PolyRendererCaps caps = {.device = "WEBGPU", .has_local = true, .shared_max = 32768};
+  /* GROUP needs 64 KiB and is optional. Its rejection leaves the original
+   * LOCAL/UPCAST schedule valid, so broadcast admission must preserve it. */
+  PolyOpt opts[] = {
+      {.op = POLY_OPT_LOCAL, .has_axis = true, .axis = 1, .arg_kind = POLY_OPT_ARG_INT, .arg = 4},
+      {.op = POLY_OPT_UPCAST, .has_axis = true, .axis = 1, .arg_kind = POLY_OPT_ARG_INT, .arg = 4}};
+  bool ok = policy_matches(ctx, sink, caps, opts, 2);
+  poly_ctx_destroy(ctx);
+  for (int i = 0; i < 4; i++) {
+    if (saved[i])
+      setenv(keys[i], saved[i], 1);
+    else
+      unsetenv(keys[i]);
+    free(saved[i]);
+  }
+  ASSERT_TRUE(ok);
+  PASS();
+}
