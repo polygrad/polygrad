@@ -899,6 +899,22 @@ fuzz: fuzz-symbolic fuzz-symbolic-div
 fuzz-smoke:
 	$(MAKE) fuzz FUZZ_ARGS="$(FUZZ_SMOKE_ARGS)"
 
+# Coverage/sanitizer instrumentation makes bounded long-Loop seeds exceed 10s.
+FUZZ_IMPORT_ARGS ?= -runs=512 -max_len=4096 -timeout=30 -rss_limit_mb=1024
+.PHONY: fuzz-imports
+fuzz-imports: build/fuzz_import
+	$(PYTHON) test/import_corpus.py $(FUZZ_WORK_DIR)/imports
+	@status=0; for format in ir bundle gguf safetensors onnx; do \
+		mkdir -p "$(FUZZ_WORK_DIR)/artifacts/$$format" || exit 1; \
+		POLY_FUZZ_FORMAT=$$format POLY_FUZZ_SEED_DIR=$(FUZZ_WORK_DIR)/imports/$$format \
+		$(FUZZ_RUN_ENV) ./build/fuzz_import $(FUZZ_WORK_DIR)/imports/$$format $(FUZZ_IMPORT_ARGS) \
+			-artifact_prefix="$(FUZZ_WORK_DIR)/artifacts/$$format/" || status=1; \
+	done; exit $$status
+
+build/fuzz_import: test/fuzz_import.c $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile
+	@mkdir -p build
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG)
+
 .PHONY: test-torch-checkpoint test-torch-checkpoint-reference fuzz-torch
 test-torch-checkpoint: build/polygrad_test build/libpolygrad.so
 	$(SAN_RUN) ./build/polygrad_test torch_checkpoint
