@@ -6539,6 +6539,24 @@ TEST(pe, triangular_solve_matches_numpy_torch_probe) {
   PASS();
 }
 
+TEST(pe, cholesky_column_graph_growth) {
+  PolyCtx *ctx = poly_ctx_new();
+  for (int64_t n = 8; n <= 64; n *= 2) {
+    PolyUOp *x = make_buf(ctx, (int64_t[]){n, n}, 2);
+    PolyUOp *l = poly_uop_cholesky(ctx, x, 0);
+    ASSERT_NOT_NULL(l);
+    int count = 0;
+    PolyUOp **topo = poly_uop_toposort_alloc(ctx, l, &count);
+    ASSERT_NOT_NULL(topo);
+    poly_uop_toposort_free(topo);
+    /* One column reduction/update per iteration, not one scalar graph per
+     * multiplication. Leave room for movement and dtype bookkeeping. */
+    ASSERT_TRUE(count < 32 * n + 100);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(pe, cholesky_matches_numpy_torch_probe) {
   PolyCtx *ctx = poly_ctx_new();
 

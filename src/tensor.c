@@ -6989,95 +6989,35 @@ PolyUOp *poly_uop_cholesky(PolyCtx *ctx, PolyUOp *x, int upper) {
   x = poly_linalg_cast_compute(ctx, x, compute_dt);
   if (!x) return NULL;
 
-  int64_t scalar_shape[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim - 2; i++)
-    scalar_shape[i] = shape[i];
-  scalar_shape[ndim - 2] = 1;
-  scalar_shape[ndim - 1] = 1;
-
-  size_t n_entries = (size_t)n * (size_t)n;
-  if (n > 0 && n_entries / (size_t)n != (size_t)n) return NULL;
-  PolyUOp **entries = calloc(n_entries, sizeof(*entries));
-  if (!entries) return NULL;
-
-  PolyUOp *zero_scalar = poly_linalg_full(ctx, scalar_shape, ndim, compute_dt, 0.0);
-  if (!zero_scalar) {
-    free(entries);
-    return NULL;
-  }
-
-  for (int64_t j = 0; j < n; j++) {
-    for (int64_t i = j; i < n; i++) {
-      PolyUOp *a_ij = poly_linalg_slice_last2(ctx, x, i, i + 1, j, j + 1);
-      if (!a_ij) {
-        free(entries);
-        return NULL;
-      }
-      PolyUOp *sum = zero_scalar;
-      for (int64_t k = 0; k < j; k++) {
-        PolyUOp *lik = entries[(size_t)i * (size_t)n + (size_t)k];
-        PolyUOp *ljk = entries[(size_t)j * (size_t)n + (size_t)k];
-        if (!lik || !ljk) {
-          free(entries);
-          return NULL;
-        }
-        PolyUOp *prod = poly_uop_mul(ctx, lik, ljk);
-        sum = poly_uop_add(ctx, sum, prod);
-        if (!sum) {
-          free(entries);
-          return NULL;
-        }
-      }
-
-      PolyUOp *value = poly_uop_sub(ctx, a_ij, sum);
-      if (i == j) {
-        value = poly_uop_alu1(ctx, POLY_OP_SQRT, value);
-      } else {
-        PolyUOp *diag = entries[(size_t)j * (size_t)n + (size_t)j];
-        if (!diag) {
-          free(entries);
-          return NULL;
-        }
-        value = poly_uop_div(ctx, value, diag);
-      }
-      if (!value) {
-        free(entries);
-        return NULL;
-      }
-      entries[(size_t)i * (size_t)n + (size_t)j] = value;
-    }
-  }
-
   PolyUOp *l = poly_linalg_full(ctx, shape, ndim, compute_dt, 0.0);
-  if (!l) {
-    free(entries);
-    return NULL;
-  }
   PolyUOp *zero = poly_uop_const_typed(ctx, compute_dt, 0.0);
-  if (!zero) {
-    free(entries);
-    return NULL;
-  }
-  for (int64_t i = 0; i < n; i++) {
-    for (int64_t j = 0; j <= i; j++) {
-      PolyUOp *value = entries[(size_t)i * (size_t)n + (size_t)j];
-      if (!value) {
-        free(entries);
-        return NULL;
-      }
-      PolyUOp *mask = poly_linalg_position_mask(ctx, ndim, n, i, j);
-      PolyUOp *term = poly_uop_where(ctx, mask, value, zero);
-      l = poly_uop_add(ctx, l, term);
-      if (!l) {
-        free(entries);
-        return NULL;
-      }
-    }
-  }
+  int64_t index_shape[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++) index_shape[i] = 1;
+  index_shape[ndim - 2] = n;
+  PolyUOp *rows = poly_uop_reshape(
+      ctx, poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_INT32), index_shape, ndim);
+  if (!l || !zero || !rows) return NULL;
 
-  PolyUOp *out = upper ? poly_transpose_last2(ctx, l) : l;
-  free(entries);
-  return out;
+  /* All rows in a column share one dot-product reduction. Only the lower
+   * triangle is authoritative, including when the unused upper input is NaN. */
+  for (int64_t j = 0; j < n; j++) {
+    PolyUOp *index = poly_uop_const_exact_int(ctx, POLY_INT32, j);
+    PolyUOp *active = poly_uop_ge(ctx, rows, index);
+    PolyUOp *diagonal = poly_uop_eq(ctx, rows, index);
+    PolyUOp *column_mask = poly_linalg_col_mask(ctx, ndim, n, ndim - 1, j);
+    PolyUOp *column = poly_linalg_slice_last2(ctx, x, 0, n, j, j + 1);
+    column = poly_uop_where(ctx, active, column, zero);
+    PolyUOp *row = poly_linalg_slice_last2(ctx, l, j, j + 1, 0, n);
+    PolyUOp *known = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, l, row), ndim - 1, 1);
+    PolyUOp *residual = poly_uop_sub(ctx, column, known);
+    PolyUOp *diag = poly_linalg_slice_last2(ctx, residual, j, j + 1, 0, 1);
+    diag = poly_uop_alu1(ctx, POLY_OP_SQRT, diag);
+    PolyUOp *value = poly_uop_where(ctx, diagonal, diag, poly_uop_div(ctx, residual, diag));
+    value = poly_uop_where(ctx, active, value, zero);
+    l = poly_uop_where(ctx, column_mask, value, l);
+    if (!l) return NULL;
+  }
+  return upper ? poly_transpose_last2(ctx, l) : l;
 }
 
 PolyUOp *poly_uop_cholesky_solve(PolyCtx *ctx, PolyUOp *chol, PolyUOp *b, int upper) {

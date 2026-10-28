@@ -4684,6 +4684,25 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await u.toArray(), [2, 1, 0, 2], 2e-4)
   })
 
+  await test('cholesky ignores upper NaNs and differentiates scale twice', async () => {
+    const a = new Tensor([[4, NaN], [1, 3]])
+    const l = a.cholesky()
+    const [gradient] = l.sum().gradient(a)
+    assertClose(await l.toArray(), [2, 0, .5, Math.sqrt(2.75)], 2e-6)
+    const g = await gradient.toArray()
+    assert(g.every(Number.isFinite), 'unused upper triangle poisoned gradient')
+    assert(g[1] === 0, 'unused upper triangle must have zero derivative')
+    const t = new Tensor([.3])
+    const matrix = new Tensor([[4, 1], [1, 3]]).mul(t.exp())
+    const y = matrix.cholesky().sum()
+    const [d1] = y.gradient(t)
+    const [d2] = d1.sum().gradient(t)
+    const expected = (2.5 + Math.sqrt(2.75)) * Math.exp(.15)
+    assertClose(await y.toArray(), [expected], 2e-6)
+    assertClose(await d1.toArray(), [expected / 2], 2e-6)
+    assertClose(await d2.toArray(), [expected / 4], 2e-6)
+  })
+
   await test('choleskySolve matches torch probe', async () => {
     const a = [[4, 2], [2, 5]]
     const b = [[1, 2], [3, 4]]
