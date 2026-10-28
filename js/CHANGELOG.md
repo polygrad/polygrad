@@ -2,6 +2,17 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix incorrect results and failures in dynamic-shape Models on Wasm and WebGPU.
+- Add typed-array arguments to extension methods, preserving integer precision
+  and output mutations across native and Wasm execution.
+- Allow synchronous extension authoring during async JIT warmup and capture.
+- Remove disposed Tensor wrappers from runtime tracking to prevent JIT capture
+  failures after long-running workloads.
+- Expose active WebGPU per-buffer allocation limits through `runtime.caps.limits`.
+- Allow training Models to call child Models with frozen state while gradients
+  flow through the child inputs.
+- Preserve symbolic batch sizes and right-hand-side column counts in triangular
+  solves, and construct Cholesky graphs one column at a time.
 - Fix GPU errors in vector scaling and normalization when the scale comes
   from a reduction such as a sum of squares.
   Previously cached CUDA, HIP and WebGPU BEAM schedules are retuned on next

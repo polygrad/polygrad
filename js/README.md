@@ -226,6 +226,8 @@ console.log(x.toArray())
 
 Structured linalg methods are portable tensor-composed fallbacks. Current
 `lstsq` is solution-only for full-rank tall or square systems.
+Triangular solves support symbolic batch sizes and right-hand-side column
+counts; the triangular matrix order must remain static.
 
 ## Training
 
@@ -640,6 +642,11 @@ processor/tokenizer. This is an embedding model, not a text generator.
 Set `output_hidden_states: true` to expose per-layer text/image/audio hidden states.
 
 ## Devices And Runtimes
+
+`runtime.caps.limits` reports the active WebGPU device's `maxBufferSize` and
+`maxStorageBufferBindingSize` in bytes, or `null` when unavailable. Each read
+returns a snapshot. These per-buffer limits do not report available GPU memory;
+applications still need their own total allocation budget.
 
 Explicit runtime:
 
@@ -1136,6 +1143,24 @@ Method manifests require construction contract 2; stateless authors retain 1.
 Await disposal on WebGPU: objects close in reverse creation order, and runtime
 disposal closes extensions before Models/Tensors. GC cleanup uses the same
 deferred queue but is not a substitute for explicit disposal.
+
+Numeric pointers support borrowed typed spans. For
+`int copy(const float *source, float *destination, int count)`, annotate `source`
+with `{"span": {"length": "count", "direction": "in"}}` and `destination` with
+the same length and direction `"out"`; use `"inout"` for mutable inputs. Pass
+matching typed arrays and an element count. Supported C types are `float`,
+`double` and fixed-width signed/unsigned 8/16/32/64-bit integers. Int64/uint64
+use BigInt typed arrays without conversion through JavaScript numbers.
+
+Buffers must be attached, fixed ArrayBuffers; shared/resizable buffers and
+runtime heap views are unsupported. Writable spans cannot overlap any other
+span, and each span is limited to 2,147,483,647 bytes. Native calls borrow array
+storage; Wasm copies through the author's heap and refreshes views after growth.
+Pointers last only for the synchronous call. Mutations made before an author
+error remain visible in both transports. The caller retains array ownership.
+
+Extension construction and method calls may run on the initial synchronous stack
+of an async JIT callback. During capture, calls after `await` remain rejected.
 
 A `PolyModel *` argument annotated `{"model": "borrowed"}` accepts a live Model
 from this runtime for one synchronous invocation. The author must not retain or

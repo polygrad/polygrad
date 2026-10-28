@@ -198,6 +198,8 @@ print(x.numpy())
 Structured linalg methods are portable tensor-composed fallbacks tested against
 NumPy and Torch. They do not add LAPACK or runtime library dependencies.
 Current `lstsq` is solution-only for full-rank tall or square systems.
+Triangular solves support symbolic batch sizes and right-hand-side column
+counts; the triangular matrix order must remain static.
 
 ## Training
 
@@ -855,10 +857,25 @@ The installed `_sdk/examples/` directory contains a complete example. Compile ge
 Call `author.methods.<name>(...)`; context arguments are supplied automatically.
 Returned consumer objects expose `dispose()`, not pointer integers. Borrowed
 strings last only for the call; returned strings are copied. Authors retain any
-Tensor they keep and roll back partial changes on failure. Method authors require
+Tensor they keep and clean up temporary allocations on failure. Method authors require
 construction contract 2; stateless
 authors retain contract 1. Extension disposal closes objects in reverse creation
 order, and runtime disposal closes extensions before Models and Tensors.
+
+Numeric pointer arguments can use a borrowed span contract. For
+`int copy(const float *source, float *destination, int count)`, annotate `source`
+with `{"span": {"length": "count", "direction": "in"}}` and `destination` with
+the same length and direction `"out"`. Use `"inout"` for mutable inputs. The
+length names an ordinary C `int` argument and must equal the buffer's element
+count. Supported elements are `float`, `double`, and fixed-width signed/unsigned
+8/16/32/64-bit integers; signatures determine the dtype without conversion.
+
+Pass contiguous native-endian NumPy arrays or typed buffer objects. Output
+buffers must be writable and element-aligned. Writable spans cannot overlap any
+other span. Each span is limited to 2,147,483,647 bytes. A native invocation
+borrows writable storage and copies read-only inputs; the author must not retain
+either pointer. Buffer mutations made before an author error remain visible.
+The caller owns these arrays independently of the extension and runtime.
 
 A `PolyModel *` method argument annotated `{"model": "borrowed"}` accepts a live
 Model from this runtime. It lasts only for that synchronous call: authors must

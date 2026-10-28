@@ -6928,10 +6928,11 @@ PolyUOp *poly_uop_cholesky(PolyCtx *ctx, PolyUOp *x, int upper) {
   PolyUOp *l = poly_linalg_full(ctx, shape, ndim, compute_dt, 0.0);
   PolyUOp *zero = poly_uop_const_typed(ctx, compute_dt, 0.0);
   int64_t index_shape[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++) index_shape[i] = 1;
+  for (int i = 0; i < ndim; i++)
+    index_shape[i] = 1;
   index_shape[ndim - 2] = n;
-  PolyUOp *rows = poly_uop_reshape(
-      ctx, poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_INT32), index_shape, ndim);
+  PolyUOp *rows =
+      poly_uop_reshape(ctx, poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_INT32), index_shape, ndim);
   if (!l || !zero || !rows) return NULL;
 
   /* All rows in a column share one dot-product reduction. Only the lower

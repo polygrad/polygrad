@@ -2,6 +2,12 @@
 
 ## 0.7.3 (Unreleased)
 
+- Add typed buffer arguments to extension methods with dtype, length, alignment
+  and writable-overlap checks.
+- Allow training Models to call child Models with frozen state while gradients
+  flow through the child inputs.
+- Preserve symbolic batch sizes and right-hand-side column counts in triangular
+  solves, and construct Cholesky graphs one column at a time.
 - Fix GPU errors in vector scaling and normalization when the scale comes
   from a reduction such as a sum of squares.
   Previously cached CUDA, HIP and WebGPU BEAM schedules are retuned on next
