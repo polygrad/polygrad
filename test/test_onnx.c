@@ -4,6 +4,89 @@
 #include "../vendor/cjson/cJSON.h"
 
 extern size_t poly_test_onnx_scatter_budget;
+extern size_t poly_test_onnx_data_budget;
+extern int poly_test_onnx_loop_condition_nodes;
+
+TEST(onnx, fuzz_loop_bounds_repeated_constant_work) {
+  /* The same loop with carries from named initializers and from Constant literals. */
+  const char *paths[] = {
+      "test/fixtures/import_fuzz/onnx-loop.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-literal.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-vector1.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-vector2.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-literal-vector.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-matrix.onnx"};
+  for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
+    FILE *file = fopen(paths[i], "rb");
+    ASSERT_NOT_NULL(file);
+    uint8_t bytes[1024];
+    size_t size = fread(bytes, 1, sizeof(bytes), file);
+    bool complete = !ferror(file) && feof(file);
+    fclose(file);
+    ASSERT_TRUE(complete && size > 0);
+    PolyCtx *ctx = poly_ctx_new();
+    poly_test_onnx_loop_condition_nodes = 0;
+    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    ASSERT_TRUE(model == NULL);
+    ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_PARSE);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    fprintf(stderr, "%s: condition_nodes=%d\n", paths[i], poly_test_onnx_loop_condition_nodes);
+    /* The rejected file exhausts the 4096-value budget. Closed carried values
+     * must not replay their entire arithmetic history at each condition read. */
+    bool bounded = poly_test_onnx_loop_condition_nodes < 64;
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(bounded);
+  }
+  PASS();
+}
+
+TEST(onnx, loop_checkpoint_data_budget_cleans_up) {
+  const char *paths[] = {
+      "test/fixtures/import_fuzz/onnx-loop-vector2.onnx",
+      "test/fixtures/import_fuzz/onnx-loop-literal-vector.onnx"};
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_NEVER);
+  for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
+    FILE *file = fopen(paths[i], "rb");
+    ASSERT_NOT_NULL(file);
+    uint8_t bytes[1024];
+    size_t size = fread(bytes, 1, sizeof(bytes), file);
+    bool complete = !ferror(file) && feof(file);
+    fclose(file);
+    ASSERT_TRUE(complete && size > 0);
+    /* Initializers fit, but retained checkpoints and readbacks exhaust this
+     * shared budget before the independent value/node limits. */
+    poly_test_onnx_data_budget = 128;
+    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    poly_test_onnx_data_budget = (size_t)1 << 30;
+    ASSERT_TRUE(model == NULL);
+    ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_PARSE);
+    ASSERT_TRUE(strstr(poly_import_last_error_message(), "data byte budget exceeded") != NULL);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    ASSERT_INT_EQ(poly_ctx_get_logical_policy(ctx), POLY_LOGICAL_NEVER);
+  }
+  FILE *file = fopen("test/fixtures/import_fuzz/onnx-loop-vector2-short.onnx", "rb");
+  ASSERT_NOT_NULL(file);
+  uint8_t bytes[1024];
+  size_t size = fread(bytes, 1, sizeof(bytes), file);
+  bool complete = !ferror(file) && feof(file);
+  fclose(file);
+  ASSERT_TRUE(complete && size > 0);
+  /* 25 initializer bytes + three 8-byte checkpoints + three (host, buffer)
+   * bool readbacks. Test the exact boundary and reuse after a rejected import. */
+  for (size_t budget = 54; budget <= 55; budget++) {
+    poly_test_onnx_data_budget = budget;
+    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    poly_test_onnx_data_budget = (size_t)1 << 30;
+    bool ok = budget == 55 ? model != NULL : model == NULL;
+    poly_model_free(model);
+    ASSERT_TRUE(ok);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    ASSERT_INT_EQ(poly_ctx_get_logical_policy(ctx), POLY_LOGICAL_NEVER);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
 
 static cJSON *onnx_fixture(void) {
   FILE *file = fopen("test/fixtures/onnx.json", "rb");
@@ -73,7 +156,9 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
     int before = ctx->n_tensors;
     bool budget_case =
         !strcmp(cJSON_GetObjectItem(row, "name")->valuestring, "scatter_nd_map_budget");
-    if (budget_case) poly_test_onnx_scatter_budget = 4608;
+    /* Initializers 1544 + two retained materializations 3072 + maps 1024 +
+     * one temporary readback 1536. Keeping both host copies must not fit. */
+    if (budget_case) poly_test_onnx_scatter_budget = 7176;
     uint64_t reads_before = ctx->buffer_read_bytes;
     PolyModel *m = poly_onnx_load_into(ctx, data, (int64_t)size, &options, POLY_DEVICE_INTERP);
     poly_test_onnx_scatter_budget = (size_t)1 << 30;

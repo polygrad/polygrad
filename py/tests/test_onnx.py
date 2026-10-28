@@ -36,6 +36,13 @@ def test_onnx_model_and_bundle(case):
                         assert {r['name'] for r in current.bindings() if r['role'] == 0} == {'w'}
                         current.write_buffer('w', np.array(3., np.float32))
                         np.testing.assert_array_equal(current.call('forward', inputs)['weighted'], inputs['x']**2 * 3)
+                    if case['name'] == 'loop_while':
+                        # Static control freezes the iteration count, while the
+                        # portable carried expression still reads named state.
+                        current.write_buffer('counter0', np.array(10, np.int32))
+                        changed = current.call('forward', inputs)
+                        np.testing.assert_array_equal(changed['steps'], np.array(13., np.float32))
+                        np.testing.assert_array_equal(changed['y'], actual['y'])
             finally:
                 restored.dispose()
         finally:
@@ -249,6 +256,73 @@ def test_onnx_new_ir_rejects_unsupported_execution_metadata():
 def _message(fields):
     return b''.join(_varint(tag * 8) + _varint(value) if isinstance(value, int)
                     else _field(tag, value) for tag, value in fields)
+
+
+def _loop_counter(shape, *, literal=False, stop=3):
+    """Closed carries without the optional onnx package, including virtual arrays."""
+    def info(name, dtype, dims):
+        sizes = _message([(1, _message([(1, n)])) for n in dims])
+        return _message([(1, name.encode()), (2, _message([(1, _message([(1, dtype), (2, sizes)]))]))])
+    def tensor(name, dtype, dims, data):
+        return _message([(1, n) for n in dims] + [(2, dtype), (8, name.encode()), (9, data)])
+    def node(op, inputs, output, attrs=()):
+        return _message([(1, n.encode()) for n in inputs] + [(2, output.encode()), (4, op.encode())]
+                        + [(5, a) for a in attrs])
+    def constant(name, dtype, dims, data):
+        return node('Constant', [], name, [_message([(1, b'value'),
+                    (5, tensor('', dtype, dims, data)), (20, 4)])])
+    size = int(np.prod(shape))
+    i32 = lambda n: int(n).to_bytes(4, 'little', signed=True)
+    i64 = lambda n: int(n).to_bytes(8, 'little', signed=True)
+    nodes, weights = [], []
+    for name, dtype, data in [('one', 6, i32(1)), ('stop', 6, i32(stop)), ('initial', 9, b'\x01')]:
+        if literal:
+            nodes.append(constant(name, dtype, [], data))
+        else:
+            weights.append(tensor(name, dtype, [], data))
+    if literal:
+        nodes.append(constant('zero', 6, [], i32(0)))
+        if shape:
+            nodes.append(constant('dims', 7, [len(shape)], b''.join(map(i64, shape))))
+        nodes.append(node('Expand' if shape else 'Identity', ['zero', 'dims'] if shape else ['zero'], 'counter0'))
+    else:
+        weights.append(tensor('counter0', 6, shape, bytes(4 * size)))
+    body_nodes = [node('Add', ['counter', 'one'], 'next')]
+    if shape:
+        nodes.append(constant('flat_dims', 7, [1], i64(size)))
+        nodes.append(constant('index', 7, [], i64(0)))
+        body_nodes.extend([node('Reshape', ['next', 'flat_dims'], 'flat'),
+                           node('Gather', ['flat', 'index'], 'item')])
+    body_nodes.append(node('Less', ['item' if shape else 'next', 'stop'], 'keep'))
+    body = _message([(1, n) for n in body_nodes] + [(2, b'body'),
+        (11, info('iter', 7, [])), (11, info('cond', 9, [])), (11, info('counter', 6, shape)),
+        (12, info('keep', 9, [])), (12, info('next', 6, shape))])
+    nodes.append(node('Loop', ['', 'initial', 'counter0'], 'y', [_message([(1, b'body'), (6, body), (20, 5)])]))
+    graph = _message([(1, n) for n in nodes] + [(2, b'counter')] + [(5, w) for w in weights]
+                     + [(12, info('y', 6, shape))])
+    return _replace_graph(b'', graph)
+
+
+@pytest.mark.parametrize('shape', [(), (1,), (2,), (2, 2), (16385,)])
+@pytest.mark.parametrize('literal', [False, True])
+def test_onnx_loop_carry_shapes_preserve_values_and_state(shape, literal):
+    with pg.Runtime(device='INTERP') as rt:
+        model = rt.Model.from_onnx(_loop_counter(shape, literal=literal))
+        try:
+            restored = rt.Model.load(model.save())
+            try:
+                for current in (model, restored):
+                    np.testing.assert_array_equal(current.call('forward', {})['y'], np.full(shape, 3, np.int32))
+                    if not literal:
+                        # Import fixes control at three iterations, but both
+                        # carried state and the increment remain named reads.
+                        current.write_buffer('counter0', np.full(shape, 10, np.int32))
+                        current.write_buffer('one', np.array(2, np.int32))
+                        np.testing.assert_array_equal(current.call('forward', {})['y'], np.full(shape, 16, np.int32))
+            finally:
+                restored.dispose()
+        finally:
+            model.dispose()
 
 
 def test_onnx_static_loop_rejects_dynamic_control_and_scans():

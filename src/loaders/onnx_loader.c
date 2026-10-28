@@ -26,6 +26,8 @@
 #ifdef POLY_TESTING
 /* Exercise aggregate import budgets without allocating gigabyte fixtures. */
 size_t poly_test_onnx_scatter_budget = ONNX_BYTES;
+size_t poly_test_onnx_data_budget = ONNX_BYTES;
+int poly_test_onnx_loop_condition_nodes;
 #endif
 
 typedef struct {
@@ -72,7 +74,9 @@ typedef struct {
   Value values[ONNX_VALUES];
   int nvalues, opset, microsoft_opset, ml_opset, node_index;
   int scopes[33], depth, next_scope;
-  size_t initializer_bytes;
+  /* Initializer payloads, generated buffers and host readbacks. This bounds
+   * admitted data, not graph/compiler temporaries or total process memory. */
+  size_t data_bytes;
   const char *op;
   PolyArena *strings; /* Import-local strings; Model APIs copy retained names. */
 } Import;
@@ -89,6 +93,21 @@ static bool fail(Import *d, PolyImportError code, const char *fmt, ...) {
     );
   }
   return false;
+}
+
+static size_t data_remaining(Import *d) {
+  size_t limit = ONNX_BYTES;
+#ifdef POLY_TESTING
+  limit = poly_test_onnx_data_budget;
+#endif
+  return d->data_bytes < limit ? limit - d->data_bytes : 0;
+}
+
+static bool reserve_data(Import *d, size_t bytes, size_t copies) {
+  if (bytes > data_remaining(d) / copies)
+    return fail(d, POLY_IMPORT_ERR_PARSE, "import data byte budget exceeded");
+  d->data_bytes += bytes * copies;
+  return true;
 }
 
 static uint64_t varint(Reader *r) {
@@ -421,9 +440,7 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
                        : (typ.integer == 12 || typ.integer == 13) ? 11
                                                                   : 5;
   size_t used = 0, item = poly_dtype_itemsize(v->dtype);
-  if (v->nbytes > ONNX_BYTES - d->initializer_bytes)
-    return fail(d, POLY_IMPORT_ERR_PARSE, "initializer byte budget exceeded");
-  d->initializer_bytes += v->nbytes;
+  if (!reserve_data(d, v->nbytes, 1)) return false;
   v->host = malloc(v->nbytes);
   if (!v->host) return fail(d, POLY_IMPORT_ERR_INTERNAL, "initializer allocation failed");
   /* ONNX numeric payloads are little-endian, including packed fixed32/64. */
@@ -565,6 +582,9 @@ static bool onnx_const_data_bounded(Import *d, Value *v, size_t limit) {
   if (!v->nbytes) return (v->host = malloc(1)) != NULL;
   if (v->nbytes > limit)
     return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "host constant exceeds its import budget");
+  /* Factory temporaries live until teardown: admit both the readback and its
+   * materialized buffer before evaluating, even if realization can reuse one. */
+  if (!reserve_data(d, v->nbytes, 2)) return false;
   PolyTensor *t = poly_tensor_contiguous(d->ctx, v->tensor), *out = NULL;
   /* Like Tensor readback, explicitly materialize virtual constant expressions.
    * Ordinary realize correctly leaves a device-free arange/expand unchanged. */
@@ -1123,9 +1143,40 @@ static bool onnx_subgraph(
     int *nout
 );
 
+/* Reuse the Constant array storage path. Scalars remain device-free literals;
+ * arrays need a Model-owned binding so their bytes survive portable export. */
+static PolyTensor *literal_tensor(Import *d, Value *v) {
+  if (!v->rank) return onnx_scalar(d, v->dtype, v->host);
+  v->initializer = true;
+  return poly_model_aux_from_host(
+      d->model, v->binding, v->dtype, v->shape, v->rank, v->host, v->nbytes
+  );
+}
+
+static bool checkpoint_carry(Import *d, Value *v) {
+  if (!v->constant || poly_uop_get_buffer_identity(v->tensor->uop_physical)) return true;
+  /* Keep the logical expression for named state. Device-free expressions read
+   * no state and can instead become literals. Both paths admit every shape;
+   * silently skipping large carries would retain repeated-history evaluation. */
+  if (!reserve_data(d, v->nbytes, 1)) return false;
+  if (poly_uop_device(v->tensor->uop_physical) != POLY_DEVICE_AUTO) {
+    PolyTensor *realized = NULL;
+    return poly_realize_tensors(d->ctx, &v->tensor, 1, &realized) == 0;
+  }
+  if (!onnx_const_data_bounded(d, v, ONNX_BYTES)) return false;
+  v->tensor = literal_tensor(d, v);
+  return v->tensor != NULL;
+}
+
 static bool loop_condition(Import *d, Value *v, bool *condition) {
   if (!v || v->rank || !poly_dtype_eq(v->dtype, POLY_BOOL) || !v->constant)
     return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "Loop condition must be a constant scalar bool");
+#ifdef POLY_TESTING
+  int count = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(d->ctx, v->tensor->uop_physical, &count);
+  free(nodes);
+  if (count > poly_test_onnx_loop_condition_nodes) poly_test_onnx_loop_condition_nodes = count;
+#endif
   if (!onnx_const_data(d, v)) return false;
   *condition = v->host[0] != 0;
   return true;
@@ -1176,7 +1227,6 @@ static PolyTensor *onnx_loop(Import *d, Node *n) {
       fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "Loop body output count mismatch");
       return NULL;
     }
-    if (!loop_condition(d, result[0], &condition)) return NULL;
     for (int i = 0; i < n->nout; i++) {
       Value *previous = args[i + 2], *next = result[i + 1];
       if (!poly_dtype_eq(previous->dtype, next->dtype) || previous->rank != next->rank ||
@@ -1184,8 +1234,12 @@ static PolyTensor *onnx_loop(Import *d, Node *n) {
         fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "Loop carried shapes/dtypes must stay fixed");
         return NULL;
       }
+      /* Admit/materialize carries before reading the condition: a Gather in
+       * that condition may itself force the whole carried array to storage. */
+      if (!checkpoint_carry(d, next)) return NULL;
       args[i + 2] = next;
     }
+    if (!loop_condition(d, result[0], &condition)) return NULL;
   }
   for (int i = 0; i < n->nout; i++) {
     n->extra[i] = args[i + 2]->tensor;
@@ -1607,15 +1661,16 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
   }
   size_t map_bytes = (size_t)prefix * sizeof(int32_t);
   size_t host_bytes = iv->host ? 0 : iv->nbytes;
-  size_t budget = ONNX_BYTES;
+  size_t budget = data_remaining(d);
 #ifdef POLY_TESTING
-  budget = poly_test_onnx_scatter_budget;
+  size_t scatter = poly_test_onnx_scatter_budget;
+  size_t available = d->data_bytes < scatter ? scatter - d->data_bytes : 0;
+  if (available < budget) budget = available;
 #endif
-  if (d->initializer_bytes > budget || host_bytes > budget - d->initializer_bytes ||
-      map_bytes > budget - d->initializer_bytes - host_bytes || d->nvalues == ONNX_VALUES)
+  if (host_bytes > budget / 2 || map_bytes > budget - 2 * host_bytes || d->nvalues == ONNX_VALUES)
     return NULL;
   *handled = true;
-  if (!onnx_const_data_bounded(d, iv, ONNX_BYTES - d->initializer_bytes)) {
+  if (!onnx_const_data_bounded(d, iv, budget)) {
     fail(d, POLY_IMPORT_ERR_INTERNAL, "ScatterND constant evaluation failed");
     return NULL;
   }
@@ -1653,6 +1708,7 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
     map[dest] = (int32_t)row;
   }
   free(temporary);
+  d->data_bytes -= host_bytes; /* Only the host copy is released; factory buffers remain. */
   if (duplicate) {
     free(map);
     *handled = false;
@@ -1673,7 +1729,7 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
     .shape = {prefix},
     .initializer = true,
     .constant = true};
-  d->initializer_bytes += map_bytes;
+  if (!reserve_data(d, map_bytes, 1)) return NULL;
   if (!text(d, (Bytes){(const uint8_t *)name, strlen(name)}, &v->binding, false)) return NULL;
   v->tensor = poly_model_aux_from_host(d->model, v->binding, v->dtype, v->shape, 1, map, map_bytes);
   if (!v->tensor) return NULL;
@@ -3372,18 +3428,12 @@ static bool onnx_literal(
   v->dtype = dtype;
   v->rank = ndim;
   if (ndim) memcpy(v->shape, dims, ndim * sizeof(int64_t));
-  if (!shape_bytes(d, v, false) || len != v->nbytes || len > ONNX_BYTES - d->initializer_bytes)
-    return false;
-  d->initializer_bytes += len;
+  if (!shape_bytes(d, v, false) || len != v->nbytes || !reserve_data(d, len, 1)) return false;
   v->host = malloc(len ? len : 1);
   if (!v->host) return false;
   memcpy(v->host, data, len);
   v->constant = true;
-  v->initializer = ndim != 0;
-  v->tensor =
-      ndim == 0
-          ? onnx_scalar(d, dtype, v->host)
-          : poly_model_aux_from_host(d->model, v->binding, dtype, v->shape, ndim, v->host, len);
+  v->tensor = literal_tensor(d, v);
   return v->tensor != NULL;
 }
 

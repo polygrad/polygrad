@@ -839,6 +839,27 @@ async function checkOnnxImport(pg) {
       await model.dispose()
     }
   }
+  // Closed vector/matrix carries must checkpoint without freezing named state.
+  // Fixtures use py/tests/test_onnx.py:_loop_counter, with stop=3.
+  for (const item of require('../../test/fixtures/onnx_loop_carries.json')) {
+    const model = pg.Model.fromONNX(bytes(item.onnx))
+    let restored
+    try {
+      restored = pg.Model.load(await model.saveAsync())
+      const size = item.shape.reduce((a, b) => a * b, 1)
+      for (const current of [model, restored]) {
+        assertClose((await current.forwardAsync({})).y, new Int32Array(size).fill(3), 0)
+        if (!item.literal) {
+          await current.writeBufferAsync('counter0', new Int32Array(size).fill(10))
+          await current.writeBufferAsync('one', new Int32Array([2]))
+          assertClose((await current.forwardAsync({})).y, new Int32Array(size).fill(16), 0)
+        }
+      }
+    } finally {
+      if (restored) await restored.dispose()
+      await model.dispose()
+    }
+  }
   let rejected = false
   try { pg.Model.fromONNX(new Uint8Array([0x80])) } catch (e) { rejected = /ONNX/.test(e.message) }
   assert(rejected, 'truncated ONNX accepted')

@@ -386,6 +386,10 @@ runtime or Python dependency is needed at execution. See the
 Call the imported Model with its ONNX input names, or save it as a Polygrad
 bundle to run elsewhere without redefining the model. Import is currently
 inference-only; unsupported operators and shapes produce an import error.
+Static Loop control must be independent of runtime inputs. Closed carried
+tensors are evaluated during import while named state stays in the portable
+graph. Initializers and generated checkpoint/readback data share a 1 GiB
+admission budget. Exceeding it rejects the import; it is not a peak-memory limit.
 
 ### Export Products
 
