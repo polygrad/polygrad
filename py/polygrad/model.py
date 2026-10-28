@@ -527,6 +527,8 @@ class Model:
         Callable objects supply named state unless ``params`` overrides it.
         With a loss, capture evaluation and training forwards against shared
         state. Without a loss, capture once using the current TRAINING setting.
+        Child Model state is frozen when capturing training. Gradients through
+        child inputs still reach explicitly supplied outer parameters.
         Preserve logical roots; do not trace arbitrary host control flow.
         """
         if not callable(fn) or inspect.isclass(fn):
@@ -620,12 +622,12 @@ class Model:
                         lib.poly_tensor_release(handle)
                         raise ValueError(f'{name!r} is reserved for composed Model state')
                     if name not in children:
-                        children[name] = Tensor(_ctx=ctx, _tensor=handle)
+                        # A captured child is a frozen snapshot during training;
+                        # gradients still flow through its inputs to outer params.
+                        children[name] = Tensor(_ctx=ctx, _tensor=handle).is_param_(loss is None)
                         owned.append(children[name])
                     else: lib.poly_tensor_release(handle)
                     index += 1
-                if children and loss is not None:
-                    raise ValueError('Model composition currently supports inference capture only')
                 states = list(params.values()) + list(rng.values()) + list(children.values())
                 handles = (_ffi._ptr * len(states))(*(t._tensor for t in states))
                 mutable = (ctypes.c_int * len(states))(*(not t.is_param for t in states))

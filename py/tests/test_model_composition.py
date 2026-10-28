@@ -40,6 +40,54 @@ def rt(request):
         yield runtime
 
 
+def test_training_through_frozen_child_state(rt):
+    T, M = rt.Tensor, rt.Model
+    x, label = T.empty(1), T.empty(1)
+    child_weight, outer_weight = T([3.]), T([.2])
+    child = M.from_tensors(inputs={'x': x}, params={'weight': child_weight},
+                           outputs={'y': x * child_weight})
+
+    def forward(x):
+        a = child.forward(x=x * outer_weight)['y']
+        b = child.forward(x=x * outer_weight * 2)['y']
+        return {'y': a + b}
+
+    parent = M.from_callable(forward, inputs={'x': x}, targets={'label': label},
+                             params={'outer': outer_weight},
+                             loss=lambda out, label: (out['y'] - label).square().sum())
+    restored = None
+    try:
+        bindings = {b['name']: b for b in parent.bindings()}
+        assert bindings['outer']['trainable']
+        assert not bindings['__model.0']['trainable']
+        assert sum(name.startswith('__model.') for name in bindings) == 1
+        # Sealing snapshots child state. Training must survive mutation/disposal
+        # of the source, and update only the explicitly supplied outer weights.
+        child.write_buffer('weight', np.array([7.], np.float32))
+        child.dispose()
+        rt.collect()
+        parent.set_optimizer('sgd', lr=.001)
+        expected = float(np.float32(.2))
+        data = dict(x=np.array([2.], np.float32), label=np.array([2.], np.float32))
+        for _ in range(5):
+            loss = (18 * expected - 2) ** 2
+            expected -= .001 * 36 * (18 * expected - 2)
+            np.testing.assert_allclose(parent.train_step(**data), loss, rtol=2e-5, atol=2e-6)
+            np.testing.assert_allclose(parent.read_buffer('outer'), [expected], atol=2e-7)
+            np.testing.assert_array_equal(parent.read_buffer('__model.0'), [3.])
+        restored = M.load(parent.save())
+        restored.set_optimizer('sgd', lr=.001)
+        assert not next(b for b in restored.bindings() if b['name'] == '__model.0')['trainable']
+        np.testing.assert_allclose(restored.train_step(**data), parent.train_step(**data), atol=1e-7)
+        np.testing.assert_array_equal(restored.read_buffer('__model.0'), [3.])
+        np.testing.assert_array_equal(outer_weight.numpy(), np.array([.2], np.float32))
+    finally:
+        if restored is not None:
+            restored.dispose()
+        parent.dispose()
+        child.dispose()
+
+
 @pytest.mark.parametrize('computed', [False, True])
 @pytest.mark.parametrize('saved', [False, True])
 def test_composed_matrix_state_preserves_shapes_and_gradients(tmp_path, rt, computed, saved):

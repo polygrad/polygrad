@@ -615,6 +615,10 @@ Set the context default with `POLY_LOGICAL=2|1|0`. Python also supports
 `new Tensor(data, {logical: ...})`, and `tensor.preserveLogical()`.
 Model capture owns its logical entrypoints immediately, so later realization
 or retirement of the source Tensor cannot invalidate the portable program.
+Training capture may call pure child Models. Child state is copied into frozen
+parent state, while gradients flow through child inputs to the parent's explicit
+parameters. This does not jointly train child weights. Child calls that write
+state remain unsupported during capture.
 
 Default Tensor/JIT execution builds and schedules the physical graph eagerly;
 it does not invoke placement. Retained `Model` graphs may instead request an

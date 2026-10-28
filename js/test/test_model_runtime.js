@@ -2929,6 +2929,48 @@ async function checkModelCapturedCalls(pg) {
   }
 }
 
+async function checkModelTrainingThroughChild(pg) {
+  const {Tensor, Model} = pg
+  const x = Tensor.empty([1]), label = Tensor.empty([1])
+  const weight = new Tensor([3], {dtype:'float32'}), outer = new Tensor([.2], {dtype:'float32'})
+  let child, parent, restored
+  try {
+    child = await Model.fromCallableAsync(({x}) => x.mul(weight), {inputs:{x},params:{weight}})
+    parent = await Model.fromCallableAsync(({x}) => {
+      const a = child.forward({x:x.mul(outer)}).output
+      const b = child.forward({x:x.mul(outer).mul(2)}).output
+      return a.add(b)
+    }, {inputs:{x},targets:{label},params:{outer},loss:(out,{label})=>out.sub(label).square().sum()})
+    const bindings = parent.bindings()
+    assert(bindings.find(b=>b.name==='outer').trainable, 'outer parameter was frozen')
+    assert(!bindings.find(b=>b.name==='__model.0').trainable, 'child state became trainable')
+    assert(bindings.filter(b=>b.name.startsWith('__model.')).length === 1, 'child state duplicated')
+    await child.writeBufferAsync('weight', new Float32Array([7]))
+    await child.dispose(); child = null
+    await pg.collect()
+    parent.setOptimizer('sgd',.001)
+    const data = {x:new Float32Array([2]), label:new Float32Array([2])}
+    let expected = Math.fround(.2)
+    for (let i=0;i<5;i++) {
+      const loss = (18*expected-2)**2
+      expected -= .001*36*(18*expected-2)
+      assertClose([await parent.trainStepAsync(data)], [loss], 3e-5)
+      assertClose(await parent.readBufferAsync('outer'), [expected], 2e-6)
+      assertClose(await parent.readBufferAsync('__model.0'), [3], 0)
+    }
+    restored = Model.load(await parent.saveAsync())
+    await restored.placeAsync(String(pg.device).toUpperCase())
+    restored.setOptimizer('sgd',.001)
+    assert(!restored.bindings().find(b=>b.name==='__model.0').trainable, 'reload unfroze child')
+    assertClose([await restored.trainStepAsync(data)], [await parent.trainStepAsync(data)], 1e-6)
+    assertClose(await restored.readBufferAsync('__model.0'), [3], 0)
+    assertClose(await outer.toArrayAsync(), [Math.fround(.2)], 0)
+  } finally {
+    await restored?.dispose(); await parent?.dispose(); await child?.dispose()
+    x.dispose(); label.dispose(); weight.dispose(); outer.dispose()
+  }
+}
+
 async function checkModelCapturedMatrixState(pg) {
   const {Tensor, Model} = pg
   for (const saved of [false, true]) for (const computed of [false, true]) {
@@ -3338,6 +3380,7 @@ async function runModelRuntimeTests(pg, createRuntime) {
   await test('Model captured calls share weights and own imported graphs', () => checkModelCapturedCalls(pg))
   await test('Model captured matrix state preserves shapes and gradients', () => checkModelCapturedMatrixState(pg))
   await test('Model captured ONNX calls compose on-device sampling', () => checkModelCapturedOnnx(pg))
+  await test('Model training through frozen child state', () => checkModelTrainingThroughChild(pg))
   await test('Model captured calls preserve the child device', () => checkModelCapturedDevice(pg))
   await test('Model stateful capture owns resumable RNG', () => checkModelCaptureRng(pg))
   await test('Model stateful capture restores failures and rejects async execution', () => checkModelCaptureFailure(pg))
@@ -4149,6 +4192,7 @@ async function runModelSmokeTests(pg, createRuntime) {
   await test('Model captured calls share weights and own imported graphs', () => checkModelCapturedCalls(pg))
   await test('Model captured matrix state preserves shapes and gradients', () => checkModelCapturedMatrixState(pg))
   await test('Model captured ONNX calls compose on-device sampling', () => checkModelCapturedOnnx(pg))
+  await test('Model training through frozen child state', () => checkModelTrainingThroughChild(pg))
   await test('Model captured calls preserve the child device', () => checkModelCapturedDevice(pg))
   await test('Model stateful capture restores failures and rejects async execution', () => checkModelCaptureFailure(pg))
   await test('Model composition factories share C construction', () => checkCompositionFactories(pg))

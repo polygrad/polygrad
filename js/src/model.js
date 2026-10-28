@@ -406,12 +406,12 @@ function createBoundModelClass(runtime) {
               throw new Error(`${name} is reserved for composed Model state`)
             }
             if (!(name in children)) {
-              children[name] = new Tensor(null,{_ctx:_runtime._core.ctx,_tensor:handle})
+              // Training captures child state as a frozen snapshot while
+              // retaining gradients through its inputs to outer parameters.
+              children[name] = new Tensor(null,{_ctx:_runtime._core.ctx,_tensor:handle}).is_param_(loss == null)
               owned.push(children[name])
             } else ffi.poly_tensor_release(handle)
           }
-          if (Object.keys(children).length && loss != null)
-            throw new Error('Model composition currently supports inference capture only')
           const states = [...Object.values(params),...Object.values(rng),...Object.values(children)]
           const tensors = Object.entries(named).map(([name,tensor]) => requireTensor(name,tensor))
           const handles = ffi.poly_tensor_capture_wrap(capture, states.map(t=>t._tensor),
