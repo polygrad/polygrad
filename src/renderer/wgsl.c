@@ -606,8 +606,8 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
     /* --- SINK/NOOP/GROUP: skip ---------------------------------------- */
     if (u->op == POLY_OP_SINK || u->op == POLY_OP_NOOP || u->op == POLY_OP_GROUP) continue;
 
-    /* Current cstyle uses ALU address space for scalar uniforms and GLOBAL
-     * for storage buffers; both remain one numbered PARAM sequence. */
+    /* ALU scalar uniforms and GLOBAL storage buffers have separate slot
+     * namespaces, even when their numeric slot values coincide. */
     if (u->op == POLY_OP_PARAM) {
       int64_t slot = poly_program_buffer_slot(u);
       if (slot < 0) goto fail;
@@ -995,19 +995,30 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
     wsb_printf(&out, "%s\n", extern_locals[i]);
   }
 
-  /* Pinned render_kernel binds in encounter order (binding 0 = INFINITY).
-   * Storage buffers use var<storage,read_write>, scalar vars use var<uniform>. */
+  /* Preserve declaration order, but adapt binding numbers to the C runtime:
+   * compact sorted storage buffers, then sorted scalar uniforms. PARAM slots
+   * are separate namespaces and can collide after unused buffers disappear.
+   * Binding zero remains the INFINITY uniform. */
   for (int i = 0; i < n_bindings; i++) {
+    int binding = 1;
+    for (int j = 0; j < n_bindings; j++) {
+      if (bindings[j].is_buffer != bindings[i].is_buffer) {
+        binding += bindings[j].is_buffer;
+      } else if (poly_program_buffer_slot(bindings[j].uop) <
+                 poly_program_buffer_slot(bindings[i].uop)) {
+        binding++;
+      }
+    }
     const char *tn = bindings[i].is_buffer ? wgsl_buffer_type_name(ctx, bindings[i].uop)
                                            : wgsl_type_name(bindings[i].uop->dtype);
     if (bindings[i].is_buffer) {
       wsb_printf(
-          &out, "@group(0) @binding(%d)\nvar<storage,read_write> %s: array<%s>;\n", i + 1,
+          &out, "@group(0) @binding(%d)\nvar<storage,read_write> %s: array<%s>;\n", binding,
           bindings[i].name, tn
       );
     } else {
       wsb_printf(
-          &out, "@group(0) @binding(%d)\nvar<uniform> %s: %s;\n", i + 1, bindings[i].name, tn
+          &out, "@group(0) @binding(%d)\nvar<uniform> %s: %s;\n", binding, bindings[i].name, tn
       );
     }
   }

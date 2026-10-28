@@ -2979,6 +2979,55 @@ TEST_BACKEND(wasm, sparse_param_slots_use_dense_abi_positions) {
   PASS();
 }
 
+TEST_BACKEND(wasm, buffer_and_scalar_param_slots_have_separate_abi_positions) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *input = poly_test_program_param(ctx, POLY_INT32, 1, 5);
+  PolyParamArg arg = {.slot = 0, .addrspace = POLY_ADDR_ALU, .name = "low"};
+  PolyUOp *low = poly_uop0(ctx, POLY_OP_PARAM, POLY_INT32, poly_arg_param(&arg));
+  arg.slot = 5; arg.name = "high";
+  PolyUOp *high = poly_uop0(ctx, POLY_OP_PARAM, POLY_INT32, poly_arg_param(&arg));
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *read = poly_uop_index(ctx, input, &zero, 1);
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_LOAD, POLY_INT32, read, poly_arg_none());
+  PolyUOp *sum = poly_uop_add(ctx, poly_uop_add(ctx, value, low), high);
+  PolyUOp *write = poly_uop_index(ctx, out, &zero, 1);
+  PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, write, sum, poly_arg_none());
+  /* Deliberately interleave the two namespaces and reverse scalar order.
+   * Runtime arguments are sorted buffers followed by sorted scalar slots. */
+  PolyUOp *lin[] = {high, out, low, input, zero, read, value, sum->src[0], sum, write, store};
+  char *wgsl = poly_render_wgsl(ctx, lin, 11, "param_namespaces");
+  bool correct = wgsl &&
+      strstr(wgsl, "@binding(1)\nvar<storage,read_write> data0_1:") &&
+      strstr(wgsl, "@binding(2)\nvar<storage,read_write> data5_1:") &&
+      strstr(wgsl, "@binding(3)\nvar<uniform> data0_:") &&
+      strstr(wgsl, "@binding(4)\nvar<uniform> data5_:");
+  free(wgsl);
+  for (int simd = 0; simd < 2; simd++) {
+    int size = 0;
+    uint8_t *wasm = poly_render_wasm(ctx, lin, 11, &size, simd);
+    const char *path = "temp/polygrad_test_param_namespaces.wasm";
+    int rc = wasm ? wasm_write_module(path, wasm, size) : -1;
+    free(wasm);
+    const char *node = poly_test_node_cmd_for_wasm(path);
+    if (rc == 0 && node) {
+      char cmd[4096];
+      snprintf(cmd, sizeof(cmd),
+          "%s -e \"const fs=require('fs'),memory=new WebAssembly.Memory({initial:1});"
+          "const k=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('%s')),{env:{memory}}).exports.kernel;"
+          "if(k.length!==4)throw Error('expected four distinct buffer/scalar arguments, got '+k.length);"
+          "const i32=new Int32Array(memory.buffer),i64=new BigInt64Array(memory.buffer);"
+          "i32[16]=10;i64[16]=3n;i64[17]=-2n;k(0,64,128,136);"
+          "if(i32[0]!==11)throw Error('incorrect mixed namespace ABI: '+i32[0]);\"", node, path);
+      rc = system(cmd);
+    }
+    correct &= rc == 0;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(correct);
+  PASS();
+}
+
 TEST(wasm, mixed_width_shift_validates) {
   PolyCtx *ctx = poly_ctx_new();
 

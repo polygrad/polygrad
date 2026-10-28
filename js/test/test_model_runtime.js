@@ -3338,6 +3338,32 @@ async function checkFamilyRuntimeOwnership(pg) {
   } finally { live.dispose() }
 }
 
+async function checkSparseBufferAndScalarSlots(pg) {
+  const x = pg.Tensor.empty([pg.uop.variable('abi_batch', 1, 2).bind(1), 1], {dtype: 'float32'})
+  const z = pg.Tensor.empty([2, 1], {dtype: 'float32'}).is_param_(false)
+  let model
+  try {
+    await z.copyFromAsync(new Float32Array([-1, 1]))
+    model = await pg.Model.fromCallableAsync(({x}) => {
+      const k = z.sub(x.transpose()).square().mul(-.5).exp()
+      const zz = z.sub(z.transpose()).square().mul(-.5).exp()
+      const l = zz.add(pg.Tensor.eye(2, {dtype: 'float32'}).mul(1e-5)).cholesky()
+      return {projection: l.triangularSolve(k)}
+    }, {inputs: {x}, params: {z}})
+    const rho = Math.exp(-2), l00 = Math.sqrt(1 + 1e-5), l10 = rho / l00
+    const l11 = Math.sqrt(1 + 1e-5 - l10 * l10)
+    const full = [1 / l00, rho / l00, (rho - l10 / l00) / l11, (1 - l10 * rho / l00) / l11]
+    for (const n of [2, 1, 2]) {
+      const result = await model.callAsync('forward', {x: {data: new Float32Array(n === 2 ? [-1, 1] : [-1]), shape: [n, 1]}})
+      assertClose(result.projection, n === 2 ? full : [full[0], full[2]], 2e-6)
+    }
+  } finally {
+    if (model) await model.dispose()
+    x.dispose()
+    z.dispose()
+  }
+}
+
 async function runModelRuntimeTests(pg, createRuntime) {
   const Model = pg.Model
   const { MLP, TabM, NAM } = pg.models
@@ -3364,6 +3390,8 @@ async function runModelRuntimeTests(pg, createRuntime) {
   }
 
   console.log('\n== Model ==')
+
+  await test('Model sparse buffer and scalar PARAM slots', () => checkSparseBufferAndScalarSlots(pg))
 
   await test('Model packed GEMM mutation and portable bundle', () => checkPackedGemmModel(pg))
   await test('Model incremental HF disposal during source reads', () => checkIncrementalHFDisposal(createRuntime))
@@ -4176,6 +4204,8 @@ async function runModelSmokeTests(pg, createRuntime) {
   }
 
   console.log('\n== Model ==')
+
+  await test('Model sparse buffer and scalar PARAM slots', () => checkSparseBufferAndScalarSlots(pg))
 
   await test('Model application metadata namespaces', () => checkApplicationMetadata(pg))
   await test('Model contract errors and canonical round trip', () => checkModelContractErrors(pg))

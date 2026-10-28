@@ -267,22 +267,25 @@ typedef struct {
 
 /* Pre-scan: determine imports and count params */
 
-/* Tinygrad 2026-08-22/a9069c177a9d keeps original CALL indices in PARAM
- * slots, then passes only ProgramInfo.globals to the rendered function
- * (uop/ops.py:1239-1259, engine/realize.py:180-199). cstyle.py:204-220
- * sorts the used PARAMs by slot, so their positional ABI is dense. */
+/* ProgramInfo keeps buffer and ALU PARAM slots in separate namespaces. The
+ * runtime passes compact sorted buffers, then sorted scalar-value addresses.
+ * Equal numeric slots in the two namespaces must never share an argument. */
+static int wasm_param_compare(PolyUOp *a, PolyUOp *b) {
+  bool a_scalar = poly_uop_is_alu_param(a), b_scalar = poly_uop_is_alu_param(b);
+  if (a_scalar != b_scalar) return a_scalar ? 1 : -1;
+  int64_t left = poly_program_buffer_slot(a), right = poly_program_buffer_slot(b);
+  return left < right ? -1 : left > right;
+}
+
 static int wasm_param_abi_index(PolyUOp **uops, int n, PolyUOp *param) {
   if (!uops || n < 0 || !param || param->op != POLY_OP_PARAM) return -1;
-  int64_t slot = poly_program_buffer_slot(param);
   int index = 0;
   for (int i = 0; i < n; i++) {
-    if (!uops[i] || uops[i]->op != POLY_OP_PARAM) continue;
-    int64_t candidate = poly_program_buffer_slot(uops[i]);
-    if (candidate >= slot) continue;
+    if (!uops[i] || uops[i]->op != POLY_OP_PARAM || wasm_param_compare(uops[i], param) >= 0)
+      continue;
     bool first = true;
     for (int j = 0; j < i; j++)
-      if (uops[j] && uops[j]->op == POLY_OP_PARAM &&
-          poly_program_buffer_slot(uops[j]) == candidate) {
+      if (uops[j] && uops[j]->op == POLY_OP_PARAM && !wasm_param_compare(uops[j], uops[i])) {
         first = false;
         break;
       }
@@ -295,10 +298,9 @@ static int wasm_param_abi_count(PolyUOp **uops, int n) {
   int count = 0;
   for (int i = 0; i < n; i++) {
     if (!uops[i] || uops[i]->op != POLY_OP_PARAM) continue;
-    int64_t slot = poly_program_buffer_slot(uops[i]);
     bool first = true;
     for (int j = 0; j < i; j++)
-      if (uops[j] && uops[j]->op == POLY_OP_PARAM && poly_program_buffer_slot(uops[j]) == slot) {
+      if (uops[j] && uops[j]->op == POLY_OP_PARAM && !wasm_param_compare(uops[j], uops[i])) {
         first = false;
         break;
       }
