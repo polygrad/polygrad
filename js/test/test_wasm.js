@@ -97,6 +97,8 @@ async function runWasmOwnershipTests() {
     rt._closing = false
     rt._disposePromise = null
     rt._activeAsync = 0
+    rt._pendingAsync = 0
+    rt._jitCallbackActive = false
     rt._asyncDrain = []
     rt.jit = { disposeAll() {} }
     return rt
@@ -713,4 +715,11 @@ async function main() {
   }
 }
 
-main().catch(e => { console.error(e); process.exit(1) })
+let completed = false
+process.once('beforeExit', () => {
+  if (!completed) {
+    console.error('Wasm tests exited with unfinished asynchronous work')
+    process.exitCode = 1
+  }
+})
+main().then(() => { completed = true }).catch(e => { console.error(e); process.exit(1) })
