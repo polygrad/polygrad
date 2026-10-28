@@ -1004,8 +1004,7 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
     for (int j = 0; j < n_bindings; j++) {
       if (bindings[j].is_buffer != bindings[i].is_buffer) {
         binding += bindings[j].is_buffer;
-      } else if (poly_program_buffer_slot(bindings[j].uop) <
-                 poly_program_buffer_slot(bindings[i].uop)) {
+      } else if (poly_program_buffer_slot(bindings[j].uop) < poly_program_buffer_slot(bindings[i].uop)) {
         binding++;
       }
     }
