@@ -21,6 +21,24 @@ async function runLifecycleTests(create, {filter = ''} = {}) {
   const input = async rt => { const x = new rt.Tensor([1,2,3]); await x.realizeAsync(); return x }
   const usable = rt => { rt.stats(); rt.collect() }
 
+  await test('capture survives many disposed Tensor wrappers', async rt => {
+    // Keep wrappers reachable so host GC timing cannot hide registry growth.
+    // The C owners are already released. They must not enter a JIT snapshot.
+    const disposed = []
+    for (let i = 0; i < 150000; i++) {
+      const tensor = new rt.Tensor(0)
+      await tensor.dispose()
+      disposed.push(tensor)
+    }
+    const x = await input(rt)
+    const f = await rt.compileAsync(v => v.add(1), [x])
+    try {
+      equal(Array.from(await (await f.call(x)).toArrayAsync()), [2,3,4])
+      assert(disposed.length === 150000, 'disposed wrappers were not retained')
+      assert(rt.Tensor._liveTensorSnapshot().every(t => t._tensor), 'snapshot retained disposed wrappers')
+    } finally { await f.dispose(); await x.dispose() }
+  })
+
   await test('compiled disposal completes before runtime reuse', async rt => {
     const x = await input(rt), f = await rt.compileAsync(v => v.add(1), [x])
     const first = f.dispose(), repeated = f.dispose()

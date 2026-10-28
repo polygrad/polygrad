@@ -453,6 +453,7 @@ function createBoundTensorClass(runtime) {
   function releaseTensorOwner(owner, token = null) {
     if (!owner || !owner.active) return undefined
     owner.active = false
+    liveTensors.delete(owner.registryRef)
     if (tensorFinalizer && token) tensorFinalizer.unregister(token)
     if (!owner.state.alive) return undefined
     const release = () => owner.ffi.poly_tensor_release(owner.tensor)
@@ -560,22 +561,21 @@ function createBoundTensorClass(runtime) {
     assertJitExecution(_runtime)
     if (usesAsyncHostBridge()) throw new PolyAsyncRequired(method, asyncMethod)
   }
-  const liveTensors = []
+  const liveTensors = new Set()
   const useWeakRef = typeof WeakRef !== 'undefined'
   const registerTensor = (tensor) => {
-    liveTensors.push(useWeakRef ? new WeakRef(tensor) : tensor)
+    const ref = useWeakRef ? new WeakRef(tensor) : tensor
+    tensor._liveTensorRef = ref
+    if (tensor._tensorOwner) tensor._tensorOwner.registryRef = ref
+    liveTensors.add(ref)
   }
   const liveTensorSnapshot = () => {
-    const kept = []
     const out = []
     for (const ref of liveTensors) {
       const t = useWeakRef ? ref.deref() : ref
-      if (!t) continue
-      kept.push(ref)
+      if (!t || !t._tensor) { liveTensors.delete(ref); continue }
       out.push(t)
     }
-    liveTensors.length = 0
-    liveTensors.push(...kept)
     return out
   }
   const canRegisterFrontendRelease =
@@ -808,13 +808,17 @@ function createBoundTensorClass(runtime) {
         if (pending && typeof pending.then === 'function') pending.catch(() => {})
       }
       this._tensor = tensor
-      this._tensorOwner = { state: lifetime, ffi, tensor, active: true }
+      this._tensorOwner = { state: lifetime, ffi, tensor, active: true, registryRef: this._liveTensorRef }
+      // Rebinding preserves this wrapper's registry entry. Retirement removes
+      // it in constant time, independent of when host GC runs.
+      if (this._liveTensorRef) liveTensors.add(this._liveTensorRef)
       if (tensorFinalizer) tensorFinalizer.register(this, this._tensorOwner, this)
       return tensor
     }
 
     _takeCoreTensor() {
       const tensor = this._tensor
+      liveTensors.delete(this._liveTensorRef)
       if (this._tensorOwner) {
         this._tensorOwner.active = false
         if (tensorFinalizer) tensorFinalizer.unregister(this)
