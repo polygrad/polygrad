@@ -2542,12 +2542,18 @@ function createWasmCoreFromModule(Module, device) {
     canRunOp,
     enqueueAsync: enqueueAsyncify,
     get caps() {
+      const limits = Module.__polygradWebGpuState?.device?.limits
       return {
         simd: true,
         f16: deviceName !== 'webgpu' || webgpuSupportsF16,
         f64: deviceName !== 'webgpu',
         core: 'wasm',
-        device: resolvedDeviceName
+        device: resolvedDeviceName,
+        // These are limits of the requested device, not total available GPU RAM.
+        limits: limits ? {
+          maxBufferSize: limits.maxBufferSize,
+          maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize
+        } : null
       }
     },
     // Heap/marshalling helpers for frontend adapters and host buffer views.

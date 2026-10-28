@@ -99,6 +99,22 @@ async function runTensorTests(pg, createRuntime) {
     }
   }
 
+  await test('public device buffer limits are snapshots of the active device', async () => {
+    if (pg.device !== 'webgpu') {
+      assert(pg.caps.limits === null, 'non-WebGPU limits must be explicitly unknown')
+      return
+    }
+    const x = new Tensor([1])
+    try { await x.realizeAsync() } finally { await x.dispose() }
+    const actual = pg._core.Module.__polygradWebGpuState.device.limits
+    const limits = pg.caps.limits
+    for (const name of ['maxBufferSize', 'maxStorageBufferBindingSize']) {
+      assert(limits && limits[name] === actual[name], `incorrect active-device ${name}`)
+      limits[name] = 0
+      assert(pg.caps.limits[name] === actual[name], 'capability snapshots must not mutate the device')
+    }
+  })
+
   await test('nonfinite classification survives backend self-comparison lowering', isolatedRuntime(async runtime => {
     for (const dtype of supportsF16 ? ['float32', 'float16'] : ['float32']) {
       const owned = [], own = x => (owned.push(x), x)

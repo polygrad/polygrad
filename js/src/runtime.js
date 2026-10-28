@@ -139,7 +139,7 @@ class PolyRuntime {
   get caps() {
     // Public capability surface for tests and callers to avoid dispatching
     // unsupported dtype/backend combinations, mirroring tinygrad's checks.
-    return { ...this._core.caps }
+    return { limits: null, ...this._core.caps }
   }
 
   _getDefaultDtype(kind) {
