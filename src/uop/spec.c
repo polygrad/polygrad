@@ -63,8 +63,14 @@ static bool verify_shared_uop(PolyCtx *ctx, PolyUOp *u) {
     return u->n_src >= 1 && matches_dtype(u->src[0], u->dtype) && poly_arg_is_range(u->arg);
   case POLY_OP_INDEX:
     if (u->n_src < 1) return false;
-    for (int i = 1; i < u->n_src; i++)
-      if (!poly_dtype_is_int(u->src[i]->dtype)) return false;
+    for (int i = 1; i < u->n_src; i++) {
+      PolyUOp *base = poly_uop_base(u->src[i]);
+      /* Invalid is a bool sentinel in masked tensor/kernel indexing. The
+       * program verifier still rejects it after lowering. */
+      if (!poly_dtype_is_int(u->src[i]->dtype) &&
+          !(base && base->op == POLY_OP_CONST && base->arg.kind == POLY_ARG_INVALID))
+        return false;
+    }
     return true;
   case POLY_OP_END:
     if (u->n_src < 1) return false;

@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Allow masked Tensor indexing graphs that use the Invalid sentinel, matching
+  pinned tinygrad while preserving final-kernel validation.
 - Fix incorrect results and failures in dynamic-shape Models on Wasm and WebGPU.
 - Add typed numeric buffer arguments to Python and JavaScript extension methods,
   and expose `scatter_reduce` and `unsqueeze` to C extension authors.

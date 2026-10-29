@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Allow masked Tensor indexing graphs that use the Invalid sentinel, matching
+  pinned tinygrad while preserving final-kernel validation.
 - Add typed buffer arguments to extension methods with dtype, length, alignment
   and writable-overlap checks.
 - Allow training Models to call child Models with frozen state while gradients
