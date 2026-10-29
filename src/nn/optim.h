@@ -24,6 +24,7 @@ extern "C" {
 
 #define POLY_OPTIM_LARS 4
 #define POLY_OPTIM_LAMB 5
+#define POLY_OPTIM_RMSPROP 6
 
 typedef struct {
   int kind;
@@ -54,7 +55,10 @@ typedef struct {
  * assignment roots, and param_new consumes those roots exactly as tinygrad
  * Optimizer._step does. lr must be an at-least-32-bit floating static scalar
  * or static shape-[1] UOp owned by ctx. Adam/AdamW require m/v and beta-power
- * scalar state; SGD ignores those inputs unless momentum is enabled. */
+ * scalar state; SGD ignores those inputs unless momentum is enabled.
+ * Uncentered RMSprop uses beta2 as the square-average decay, v for that
+ * average and optional m for momentum. Epsilon is outside sqrt (PyTorch).
+ * Its state starts at zero; it does not use beta-power correction. */
 int poly_optim_build_update(
     PolyCtx *ctx,
     const PolyOptimConfig *cfg,

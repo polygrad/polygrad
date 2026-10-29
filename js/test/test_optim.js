@@ -44,6 +44,154 @@ async function runOptimTests(pg, filter = '') {
 
   console.log('\n== Optimizers ==')
 
+  await test('lifetime: RMSprop reads current gradients, square average and learning rate', async () => {
+    for (const momentum of [0, .7]) {
+      const p = new Tensor(Float32Array.of(.2, -.4, 1, -2)), g = new Tensor(new Float32Array(4))
+      const lr = new Tensor(Float32Array.of(.003))
+      const opt = new pg.nn.optim.RMSprop([p], {lr, alpha: .91, eps: .0001, momentum, weightDecay: .02})
+      const f = pg.jitAsync(gradient => { p.grad = gradient; return opt.scheduleStep() })
+      try {
+        await p.realizeAsync(g, lr)
+        let expected = [.2, -.4, 1, -2], square = [0, 0, 0, 0], velocity = [0, 0, 0, 0]
+        for (let i = 0; i < 8; i++) {
+          const rate = i < 4 ? .003 : .001, gradient = [i/10, -i/20, 1e-6, .3-i/10]
+          await lr.copyFromAsync(Float32Array.of(rate)); await g.copyFromAsync(Float32Array.from(gradient))
+          await f(g)
+          expected = expected.map((x, j) => {
+            const effective = gradient[j]+.02*x
+            square[j] = .91*square[j]+.09*effective**2
+            velocity[j] = momentum*velocity[j]+effective/(Math.sqrt(square[j])+.0001)
+            return x-rate*velocity[j]
+          })
+          assertClose(await p.toArrayAsync(), expected, 2e-6)
+          assertClose(await opt.squareAvg[0].toArrayAsync(), square, 2e-7)
+          if (momentum) assertClose(await opt.momentumBuffer[0].toArrayAsync(), velocity, 2e-5)
+        }
+        assert(f.stats().replayCount === 6, 'RMSprop must replay')
+      } finally { await f.dispose(); await opt.dispose(); await p.dispose(); await g.dispose(); await lr.dispose() }
+    }
+  })
+
+  await test('lifetime: optimizer disposal preserves parameters and supplied learning rate', async () => {
+    for (const name of ['SGD', 'Adam', 'AdamW', 'RMSprop']) {
+      const p = new Tensor(Float32Array.of(1)), lr = new Tensor(Float32Array.of(.01))
+      const g = new Tensor(Float32Array.of(.5)), opt = new pg.nn.optim[name]([p], {lr})
+      try {
+        p.grad = g
+        await opt.stepAsync()
+        const state = opt._stateArgs(), owned = [...(state.m || []), ...(state.v || []), state.bc1, state.bc2].filter(Boolean)
+        await opt.dispose(); await opt.dispose()
+        assert(owned.every(t => !t._tensor), 'optimizer retained owned state')
+        assert(Number.isFinite(Number(await p.itemAsync())) && Number(await lr.itemAsync()) > 0, 'caller ownership')
+        let rejected = false
+        try { opt.scheduleStep() } catch (e) { rejected = e.message.includes('disposed') }
+        assert(rejected, 'disposed optimizer accepted a step')
+      } finally { await opt.dispose(); await p.dispose(); await g.dispose(); await lr.dispose() }
+    }
+  })
+
+  await test('lifetime: optimizer disposal preserves replacement learning rates', async () => {
+    for (const name of ['SGD', 'Adam', 'AdamW', 'RMSprop']) for (const ownsLR of [false, true]) {
+      const p = new Tensor(Float32Array.of(1)), supplied = new Tensor(Float32Array.of(.01))
+      const replacement = new Tensor(Float32Array.of(.02)), g = new Tensor(Float32Array.of(.5))
+      const opt = new pg.nn.optim[name]([p], {lr: ownsLR ? .01 : supplied}), original = opt.lr
+      try {
+        opt.lr = replacement; p.grad = g
+        await opt.stepAsync(); await opt.dispose()
+        assert(!!replacement._tensor, 'disposed caller-owned replacement LR')
+        assert(!!original._tensor === !ownsLR, 'disposed the wrong LR object')
+      } finally {
+        await opt.dispose()
+        for (const t of [p, supplied, replacement, original, g]) await t.dispose()
+      }
+    }
+  })
+
+  await test('lifetime: optimizer disposal preserves shared parameter gradients', async () => {
+    for (const backward of [false, true]) {
+      const p = new Tensor(Float32Array.of(1)), square = p.square(), loss = square.sum()
+      const first = new pg.nn.optim.Adam([p]), second = new pg.nn.optim.SGD([p], {lr: .01})
+      let gradient
+      try {
+        if (backward) loss.backward()
+        else p.grad = new Tensor(Float32Array.of(.5))
+        // Reading the public getter transfers private-gradient ownership, so
+        // keep the wrapper without changing that flag for this disposal check.
+        gradient = p._grad
+        await first.dispose()
+        assert(p._grad === gradient && !!gradient._tensor, 'disposed parameter gradient')
+        await second.stepAsync()
+        assertClose(await p.toArrayAsync(), [backward ? .98 : .995], 1e-7)
+        await second.dispose()
+        assert(p._grad === gradient && !!gradient._tensor, 'cleared shared parameter gradient')
+      } finally {
+        await first.dispose(); await second.dispose()
+        for (const t of [p, square, loss, gradient]) if (t) await t.dispose()
+      }
+    }
+  })
+
+  await test('lifetime: optimizer group disposal drains pending steps and preserves borrowed tensors', async () => {
+    const p = new Tensor(Float32Array.of(1)), q = new Tensor(Float32Array.of(2))
+    const lr = new Tensor(Float32Array.of(.01)), gp = new Tensor(Float32Array.of(.5)), gq = new Tensor(Float32Array.of(1))
+    const first = new pg.nn.optim.SGD([p], {lr}), second = new pg.nn.optim.RMSprop([q])
+    const group = new pg.nn.optim.OptimizerGroup(first, second)
+    let pending
+    try {
+      p.grad = gp; q.grad = gq
+      const states = [...second.squareAvg, second.lr]
+      pending = group.stepAsync()
+      const closing = group.dispose()
+      assert(group.dispose() === closing, 'group disposal did not join pending cleanup')
+      await closing; await pending
+      assert(states.every(t => !t._tensor), 'group retained optimizer state')
+      assert(p._grad === gp && q._grad === gq, 'group cleared parameter gradients')
+      assertClose(await p.toArrayAsync(), [.995], 1e-7)
+      assertClose(await q.toArrayAsync(), [1.9], 1e-6)
+      assert(Number(await lr.itemAsync()) > 0, 'group disposed borrowed LR')
+      for (const opt of [first, second, group]) {
+        let rejected = false
+        try { opt.scheduleStep() } catch (e) { rejected = /disposed/.test(e.message) }
+        assert(rejected, 'disposed optimizer or group accepted a step')
+      }
+      const duplicate = new pg.nn.optim.OptimizerGroup(first, first)
+      await duplicate.dispose(); await duplicate.dispose()
+      const empty = new pg.nn.optim.OptimizerGroup()
+      await empty.dispose()
+      let rejected = false
+      try { empty.scheduleStep() } catch (e) { rejected = /disposed/.test(e.message) }
+      assert(rejected, 'disposed empty group accepted a step')
+    } finally {
+      if (pending) await pending
+      if (group.dispose) await group.dispose()
+      await first.dispose(); await second.dispose()
+      for (const t of [p, q, lr, gp, gq]) await t.dispose()
+    }
+  })
+
+  await test('lifetime: optimizer group completes cleanup when a child fails', async () => {
+    const p = new Tensor(Float32Array.of(1)), q = new Tensor(Float32Array.of(2))
+    const first = new pg.nn.optim.SGD([p]), second = new pg.nn.optim.Adam([q])
+    const group = new pg.nn.optim.OptimizerGroup(first, second)
+    const failure = new Error('injected child disposal failure'), closeFirst = first.dispose.bind(first)
+    const pending = second.lr.realizeAsync(...second.m, ...second.v)
+    first.dispose = () => { closeFirst(); throw failure }
+    try {
+      const closing = group.dispose()
+      assert(group.dispose() === closing, 'failed group disposal was not shared')
+      let caught
+      try { await closing } catch (error) { caught = error }
+      assert(caught === failure, 'group lost the child error')
+      assert(second._disposed && !second.lr._tensor && second.m.every(t => !t._tensor), 'child cleanup remained pending')
+      await pending
+      assertClose(await p.toArrayAsync(), [1])
+    } finally {
+      await pending
+      await closeFirst(); await second.dispose()
+      await p.dispose(); await q.dispose()
+    }
+  })
+
   await test('lifetime: training releases unexposed gradients without waiting for GC', async () => {
     const p = new Tensor([0.5, 0.25], {dtype: 'float32'})
     await p.realizeAsync()

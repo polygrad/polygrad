@@ -231,13 +231,21 @@ print(loss.item())
 ```python
 from polygrad.nn import Linear, LayerNorm, RMSNorm, Embedding
 from polygrad.nn import get_parameters
-from polygrad.nn.optim import SGD, Adam, AdamW
+from polygrad.nn.optim import SGD, Adam, AdamW, RMSprop
 ```
 
 Layers include `Linear`, `LayerNorm`, `LayerNorm2d`, `RMSNorm`, `Embedding`,
 `Dropout`, `GroupNorm`, `Conv1d`, `Conv2d`, `ConvTranspose1d`, `ConvTranspose2d`,
 `InstanceNorm`, `LSTMCell`, and `BatchNorm`. Optimizers include `SGD`, `Adam`, and
-`AdamW`; each provides `step()` and `zero_grad()`.
+`AdamW`, `LARS`, `LAMB`, `Muon` and `RMSprop`; each provides `step()` and
+`zero_grad()`. Standalone `RMSprop` implements the uncentered update with zero
+square averages and epsilon outside the square root. Options are `lr`, `alpha`,
+`eps`, `momentum` and coupled `weight_decay`. State uses at least float32.
+
+`optimizer.dispose()` releases owned state and rejects later steps. It preserves
+parameters, their gradients, nonparameter buffers and supplied learning-rate
+Tensors. Replacing `optimizer.lr` does not transfer ownership to the optimizer.
+`OptimizerGroup.dispose()` closes every contained optimizer and is safe to repeat.
 
 `nn.gated_delta_rule(q, k, v, log_decay, beta, state=None)` returns the causal
 attention output and final state without mutating the supplied state. It supports

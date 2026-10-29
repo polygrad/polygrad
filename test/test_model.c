@@ -1401,6 +1401,61 @@ static uint8_t *make_add_ir(int *out_len) {
   return bytes;
 }
 
+TEST(optim, rmsprop_state_updates_and_late_validation) {
+  for (int use_momentum = 0; use_momentum < 2; use_momentum++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float values[] = {.2f, -.4f}, gradients[] = {0, 0}, squares[] = {0, 0}, momenta[] = {0, 0};
+    float rate = .003f;
+    PolyUOp *p_buf = NULL, *g_buf = NULL, *v_buf = NULL, *lr_buf = NULL;
+    PolyTensor *p = test_cpu_f32_tensor(ctx, 2, values, &p_buf);
+    PolyTensor *g = test_cpu_f32_tensor(ctx, 2, gradients, &g_buf);
+    PolyTensor *v = test_cpu_f32_tensor(ctx, 2, squares, &v_buf);
+    PolyTensor *m = test_cpu_f32_tensor(ctx, 2, momenta, NULL);
+    PolyTensor *lr = test_cpu_f32_tensor(ctx, 1, &rate, &lr_buf);
+    PolyTensor *outs[3] = {0}, *realized[3] = {0};
+    PolyOptimConfig cfg = {
+        .kind = POLY_OPTIM_RMSPROP,
+        .beta2 = .91,
+        .eps = .0001,
+        .weight_decay = .02,
+        .momentum = use_momentum ? .7 : 0};
+    PolyUOp *before = poly_tensor_uop_physical(p);
+    ASSERT_INT_EQ(
+        poly_optim_build_step(ctx, &cfg, lr, &p, &g, 1, &m, &lr, NULL, NULL, outs, 3), -1
+    );
+    ASSERT_PTR_EQ(poly_tensor_uop_physical(p), before);
+    double expected[] = {.2, -.4}, square[] = {0, 0}, velocity[] = {0, 0};
+    for (int i = 0; i < 8; i++) {
+      float gradient[] = {i / 10.f, -i / 20.f};
+      ASSERT_INT_EQ(poly_buffer_write(ctx, g_buf, gradient, sizeof(gradient)), 0);
+      int n = poly_optim_build_step(ctx, &cfg, lr, &p, &g, 1, &m, &v, NULL, NULL, outs, 3);
+      ASSERT_INT_EQ(n, use_momentum ? 3 : 2);
+      ASSERT_PTR_EQ(outs[n - 1], p);
+      ASSERT_PTR_EQ(outs[n - 2], v);
+      ASSERT_INT_EQ(poly_tensor_uop_physical(v)->op, POLY_OP_AFTER);
+      ASSERT_TRUE(poly_uop_reachable(ctx, poly_tensor_uop_physical(p), poly_tensor_uop_physical(v))
+      );
+      rate = i < 4 ? .003f : .001f;
+      ASSERT_INT_EQ(poly_buffer_write(ctx, lr_buf, &rate, sizeof(rate)), 0);
+      ASSERT_INT_EQ(poly_realize_tensors(ctx, outs, n, realized), 0);
+      float actual[2], actual_square[2];
+      ASSERT_INT_EQ(poly_buffer_read(ctx, p_buf, actual, sizeof(actual)), 0);
+      ASSERT_INT_EQ(poly_buffer_read(ctx, v_buf, actual_square, sizeof(actual_square)), 0);
+      for (int j = 0; j < 2; j++) {
+        double effective = gradient[j] + .02 * expected[j];
+        square[j] = .91 * square[j] + .09 * effective * effective;
+        velocity[j] = cfg.momentum * velocity[j] + effective / (sqrt(square[j]) + .0001);
+        expected[j] -= rate * velocity[j];
+        ASSERT_TRUE(isfinite(actual[j]) && isfinite(actual_square[j]));
+        ASSERT_FLOAT_EQ(actual[j], expected[j], 2e-6);
+        ASSERT_FLOAT_EQ(actual_square[j], square[j], 2e-7);
+      }
+    }
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(optim, build_step_sgd_uses_current_lr_tensor_with_after_store) {
   PolyCtx *ctx = poly_ctx_new();
 

@@ -2,6 +2,9 @@
 
 ## 0.7.3 (Unreleased)
 
+- Add uncentered RMSprop with optional momentum and coupled weight decay.
+- Add optimizer and OptimizerGroup disposal, preserving parameters, gradients
+  and caller-supplied learning-rate Tensors while releasing owned state.
 - Allow runtime-bound JIT and compile calls with no Tensor arguments for
   updates to retained state.
   Python module-level JIT still requires Tensor arguments.

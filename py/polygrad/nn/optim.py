@@ -2,6 +2,7 @@
 
 from .. import _ffi
 import ctypes
+import math
 from ..dtype import dtypes, least_upper_dtype, to_dtype
 from ..helpers import TRAINING
 from ..tensor import Tensor, _ptr_value
@@ -12,6 +13,7 @@ OPTIM_ADAM = 2
 OPTIM_ADAMW = 3
 OPTIM_LARS = 4
 OPTIM_LAMB = 5
+OPTIM_RMSPROP = 6
 
 
 def _dedup(items):
@@ -53,7 +55,7 @@ def _bind_runtime(runtime):
         return OptimizerGroup(*optimizers)
 
     return SimpleNamespace(**{name: bind(globals()[name]) for name in
-        ('Optimizer', 'SGD', 'Adam', 'AdamW', 'LARS', 'LAMB', 'Muon')}, OptimizerGroup=group)
+        ('Optimizer', 'SGD', 'Adam', 'AdamW', 'LARS', 'LAMB', 'Muon', 'RMSprop')}, OptimizerGroup=group)
 
 
 def _realize_all(items):
@@ -71,6 +73,7 @@ class Optimizer:
 
     def __init__(self, params, lr=0.001, device=None):
         lr_tensor = lr if isinstance(lr, Tensor) else None
+        self._disposed = False
         lr_value = None if lr_tensor is not None else float(lr)
         if lr_value is not None and lr_value < 0:
             raise ValueError(f"Invalid learning rate: {lr_value}")
@@ -99,6 +102,8 @@ class Optimizer:
                 device=self.device,
                 _ctx=self._ctx,
             )
+        # lr is replaceable; ownership stays with the Tensor we allocated.
+        self._owned_lr = self.lr if lr_tensor is None else None
 
     def zero_grad(self):
         for p in self.params:
@@ -111,6 +116,8 @@ class Optimizer:
         return None, None, None, None, []
 
     def schedule_step(self):
+        if self._disposed:
+            raise RuntimeError('optimizer has been disposed')
         # Current tinygrad/nn/optim.py:41-47. Optimizer effects are only valid
         # inside the shared training context used by dropout and BatchNorm.
         if not TRAINING:
@@ -167,12 +174,23 @@ class Optimizer:
     def step(self):
         _realize_all(self.schedule_step())
 
+    def dispose(self):
+        """Release owned state, preserving parameters, gradients and supplied LRs."""
+        if self._disposed:
+            return
+        self._disposed = True
+        for tensor in self._state_args()[4]:
+            tensor.dispose()
+        if self._owned_lr is not None:
+            self._owned_lr.dispose()
+
 
 class OptimizerGroup:
     """Combine multiple optimizers behind tinygrad's OptimizerGroup API."""
 
     def __init__(self, *optimizers):
         self.optimizers = optimizers
+        self._disposed = False
         self.params = [p for o in optimizers for p in o.params]
         self.buffers = [b for o in optimizers for b in o.buffers]
 
@@ -184,10 +202,27 @@ class OptimizerGroup:
             opt.zero_grad()
 
     def schedule_step(self):
+        if self._disposed:
+            raise RuntimeError('optimizer group has been disposed')
         return [x for opt in self.optimizers for x in opt.schedule_step()]
 
     def step(self):
         _realize_all(self.schedule_step())
+
+    def dispose(self):
+        """Close each contained optimizer without changing parameter gradients."""
+        if self._disposed:
+            return
+        self._disposed = True
+        error = None
+        for opt in _dedup(self.optimizers):
+            try:
+                opt.dispose()
+            except Exception as exc:
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
 
 
 class SGD(Optimizer):
@@ -227,6 +262,36 @@ class SGD(Optimizer):
 
     def _state_args(self):
         return (self.b if self.momentum else None), None, None, None, self.b
+
+
+class RMSprop(Optimizer):
+    """Uncentered RMSprop, with zero square averages and epsilon outside sqrt.
+
+    Supports momentum and coupled weight decay. State uses at least float32.
+    Centered RMSprop and TensorFlow's different initialization/epsilon convention
+    are separate variants and are not selected implicitly.
+    """
+
+    def __init__(self, params, lr=.01, alpha=.99, eps=1e-8, momentum=0., weight_decay=0., device=None):
+        for name, value in [('alpha', alpha), ('eps', eps), ('momentum', momentum), ('weight_decay', weight_decay)]:
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(name+' must be finite and nonnegative')
+        if alpha > 1:
+            raise ValueError('alpha must not exceed one')
+        if not isinstance(lr, Tensor) and (not math.isfinite(lr) or lr < 0):
+            raise ValueError('learning rate must be finite and nonnegative')
+        super().__init__(params, lr, device=device)
+        self.alpha, self.eps, self.momentum, self.weight_decay = float(alpha), float(eps), float(momentum), float(weight_decay)
+        self.square_avg = [Tensor.zeros(p.shape, dtype=least_upper_dtype(to_dtype(p.dtype), dtypes.float32),
+            device=self.device, _ctx=self._ctx).is_param_(False) for p in self.params]
+        self.momentum_buffer = [Tensor.zeros(p.shape, dtype=least_upper_dtype(to_dtype(p.dtype), dtypes.float32),
+            device=self.device, _ctx=self._ctx).is_param_(False) for p in self.params] if momentum else []
+
+    def _config(self):
+        return _ffi.PolyOptimConfig(OPTIM_RMSPROP, 0., self.alpha, self.eps, self.weight_decay, self.momentum, False, False)
+
+    def _state_args(self):
+        return self.momentum_buffer or None, self.square_avg, None, None, self.momentum_buffer+self.square_avg
 
 
 class Adam(Optimizer):

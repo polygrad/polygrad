@@ -29,6 +29,7 @@ function createBoundOptim(runtime) {
   class Optimizer {
     constructor(params, lr = 0.001, opts = {}) {
       const lrTensor = lr instanceof Tensor ? lr : null
+      this._disposed = false
       if (!lrTensor && Number(lr) < 0) throw new Error(`Invalid learning rate: ${lr}`)
       const allParams = normalizeParams(params)
       this.params = dedup(allParams.filter(p => p && p.isParam))
@@ -43,6 +44,8 @@ function createBoundOptim(runtime) {
         dtype: runtime.defaultFloat === 'float64' ? 'float64' : 'float32',
         device: this.device, _ctx: this._ctx
       })
+      // lr is replaceable; ownership stays with the Tensor we allocated.
+      this._ownedLR = lrTensor ? null : this.lr
       this._validateLearningRate()
     }
 
@@ -79,6 +82,7 @@ function createBoundOptim(runtime) {
     }
 
     scheduleStep() {
+      if (this._disposed) throw new Error('optimizer has been disposed')
       // nn.optim.Optimizer.schedule_step uses the same training context as
       // dropout and BatchNorm; reject before publishing assignment effects.
       if (!Tensor.training) throw new Error('TRAINING must be enabled to use the optimizer')
@@ -122,11 +126,22 @@ function createBoundOptim(runtime) {
       const scheduled = this.scheduleStep()
       if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
     }
+
+    dispose() {
+      if (this._disposed) return this._disposal
+      this._disposed = true
+      const state = this._stateArgs()
+      // Parameters (including gradients), buffers and supplied LRs stay borrowed.
+      const owned = [...(state.m || []), ...(state.v || []), state.bc1, state.bc2,
+        this._ownedLR].filter(Boolean)
+      return this._disposal = Promise.all(owned.map(t => t.dispose())).then(() => {})
+    }
   }
 
   class OptimizerGroup {
     constructor(...optimizers) {
       this.optimizers = optimizers
+      this._disposed = false
       this.params = optimizers.flatMap(o => o.params)
       this.buffers = optimizers.flatMap(o => o.buffers)
     }
@@ -138,6 +153,7 @@ function createBoundOptim(runtime) {
     zero_grad() { this.zeroGrad() }
 
     scheduleStep() {
+      if (this._disposed) throw new Error('optimizer group has been disposed')
       return this.optimizers.flatMap(opt => opt.scheduleStep())
     }
 
@@ -151,6 +167,20 @@ function createBoundOptim(runtime) {
     async stepAsync() {
       const scheduled = this.scheduleStep()
       if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
+    }
+
+    dispose() {
+      if (this._disposed) return this._disposal
+      this._disposed = true
+      const pending = dedup(this.optimizers).map(opt => {
+        try { return opt.dispose() } catch (error) { return Promise.reject(error) }
+      })
+      // A failed child must not leave another child's cleanup running after
+      // awaited group disposal returns control to the caller.
+      return this._disposal = Promise.allSettled(pending).then(results => {
+        const failed = results.find(result => result.status === 'rejected')
+        if (failed) throw failed.reason
+      })
     }
   }
 
@@ -201,6 +231,34 @@ function createBoundOptim(runtime) {
       if (!this.momentum) return [...this.params]
       return [...this.b, ...this.params]
     }
+  }
+
+  class RMSprop extends Optimizer {
+    constructor(params, lrOrOpts = .01) {
+      const defaults = {lr: .01, alpha: .99, eps: 1e-8, momentum: 0, weightDecay: 0, device: null}
+      const opts = parseOptions(lrOrOpts, defaults)
+      for (const key of Object.keys(opts)) if (!(key in defaults)) throw new Error('unknown RMSprop option: '+key)
+      for (const key of ['alpha', 'eps', 'momentum', 'weightDecay'])
+        if (!Number.isFinite(opts[key]) || opts[key] < 0) throw new Error(key+' must be finite and nonnegative')
+      if (opts.alpha > 1) throw new Error('alpha must not exceed one')
+      if (!(opts.lr instanceof Tensor) && (!Number.isFinite(opts.lr) || opts.lr < 0))
+        throw new Error('learning rate must be finite and nonnegative')
+      super(params, opts.lr, opts)
+      Object.assign(this, {alpha: opts.alpha, eps: opts.eps, momentum: opts.momentum, weightDecay: opts.weightDecay})
+      const zeros = p => Tensor.zeros(p.shape, {
+        dtype: p.dtype === 'float64' ? 'float64' : 'float32', device: this.device, _ctx: this._ctx
+      }).is_param_(false)
+      this.squareAvg = this.params.map(zeros)
+      this.momentumBuffer = this.momentum ? this.params.map(zeros) : []
+    }
+    _config() {
+      return {kind: 6, beta1: 0, beta2: this.alpha, eps: this.eps,
+        weightDecay: this.weightDecay, momentum: this.momentum, nesterov: false, classic: false}
+    }
+    _stateArgs() {
+      return {m: this.momentum ? this.momentumBuffer : null, v: this.squareAvg, bc1: null, bc2: null}
+    }
+    _scheduledEffects() { return [...this.momentumBuffer, ...this.squareAvg, ...this.params] }
   }
 
   class Adam extends Optimizer {
@@ -320,7 +378,7 @@ function createBoundOptim(runtime) {
     _kind() { return this.adam ? runtime.OPTIM_ADAMW : 5 }
   }
 
-  return { Optimizer, OptimizerGroup, SGD, Adam, AdamW, LARS, LAMB, Muon }
+  return { Optimizer, OptimizerGroup, SGD, Adam, AdamW, LARS, LAMB, Muon, RMSprop }
 }
 
 module.exports = { createBoundOptim }

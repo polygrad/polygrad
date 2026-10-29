@@ -7349,6 +7349,46 @@ TEST(realize, poly_jit_replay_uses_replaced_buffer_binding) {
   PASS();
 }
 
+TEST(realize, poly_jit_state_only_updates_use_current_buffers) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  float source_data[] = {2, 4}, target_data[] = {0, 0};
+  PolyUOp *source_buffer = NULL, *target_buffer = NULL;
+  PolyTensor *source =
+      initialized_f32_tensor(ctx, shape, 1, source_data, POLY_DEVICE_CPU, &source_buffer);
+  PolyTensor *target =
+      initialized_f32_tensor(ctx, shape, 1, target_data, POLY_DEVICE_CPU, &target_buffer);
+  PolyTensor *half = poly_tensor_const_like_float(ctx, source, .5);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_NOT_NULL(source);
+  ASSERT_NOT_NULL(target);
+  ASSERT_NOT_NULL(half);
+  ASSERT_NOT_NULL(jit);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, NULL, 0), 0);
+  PolyTensor *left = poly_tensor_alu2(ctx, POLY_OP_MUL, source, half);
+  PolyTensor *right = poly_tensor_alu2(ctx, POLY_OP_MUL, target, half);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, left, right), *realized = NULL;
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, target, sum), target);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &target, 1, &realized), 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  ASSERT_INT_EQ(poly_jit_schedule_count(jit), 1);
+  float expected[] = {1, 2}, actual[2];
+  for (int i = 2; i <= 6; i++) {
+    float values[] = {2.0f * i, 4.0f * i};
+    ASSERT_INT_EQ(poly_buffer_write(ctx, source_buffer, values, sizeof(values)), 0);
+    ASSERT_INT_EQ(poly_jit_run(jit, NULL, 0), 0);
+    ASSERT_INT_EQ(poly_buffer_read(ctx, target_buffer, actual, sizeof(actual)), 0);
+    for (int j = 0; j < 2; j++) {
+      expected[j] = .5f * (expected[j] + values[j]);
+      ASSERT_TRUE(isfinite(actual[j]));
+      ASSERT_FLOAT_EQ(actual[j], expected[j], 0);
+    }
+  }
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, poly_jit_combines_multiple_captured_realizes) {
   PolyCtx *ctx = poly_ctx_new();
 

@@ -254,6 +254,15 @@ try {
 }
 ```
 
+`pg.nn.optim.RMSprop(params, {lr, alpha, eps, momentum, weightDecay})` provides
+uncentered RMSprop with zero square averages and epsilon outside the square
+root. State uses at least float32. It shares the C optimizer builder with Python.
+`await optimizer.dispose()` releases optimizer-owned state and rejects later
+steps. It preserves parameters, their gradients, buffers and supplied learning-rate
+Tensors. Replacing `optimizer.lr` does not transfer ownership to the
+optimizer. `await optimizerGroup.dispose()` closes every contained optimizer,
+waits for pending cleanup, and is safe to repeat.
+
 For long eager training loops, dispose each temporary Tensor when it is no
 longer needed; anonymous expression chains otherwise wait for JavaScript GC.
 `zeroGrad()` and `Tensor.dispose()` release gradients kept private by the
