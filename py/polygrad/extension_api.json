@@ -3634,6 +3634,51 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_qr_ex": {
+    "return": "int",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "int",
+        "mode"
+      ],
+      [
+        "PolyTensor **",
+        "out_q"
+      ],
+      [
+        "PolyTensor **",
+        "out_r"
+      ]
+    ],
+    "arrays": [
+      [
+        3,
+        -1,
+        4,
+        "out"
+      ],
+      [
+        4,
+        -1,
+        4,
+        "out"
+      ]
+    ],
+    "nullable_arrays": [
+      3
+    ],
+    "failure": -1,
+    "ownership": "value",
+    "cleanup": false
+  },
   "poly_tensor_quick_gelu": {
     "return": "PolyTensor *",
     "args": [

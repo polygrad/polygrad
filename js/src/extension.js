@@ -87,8 +87,12 @@ async function loadExtension(rt,source) {
           }
           for(const [i,ci,width,direction] of d.arrays) {
             const count=ci<0?-ci:args[ci],ptr=args[i]>>>0,len=count*width,heap=instance.exports.memory.buffer
-            if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(len)||ptr+len>heap.byteLength||(!ptr&&len))
+            // Only explicitly nullable output slots may bypass cross-heap storage.
+            const omitted=!ptr && d.nullable_arrays?.includes(i)
+            if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(len)||
+               (!omitted && (ptr+len>heap.byteLength||(!ptr&&len))))
               throw Error(`invalid array argument: ${name}`)
+            if(omitted)continue
             if(!len){args[i]=0;continue}
             const target=M._malloc(len)>>>0
             if(!target)throw Error('extension marshalling allocation failed')

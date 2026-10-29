@@ -10,7 +10,8 @@ Rules select a shared frontend adapter (direct, status, owned pair, or optional
 owned output), construction extension metadata, handwritten consumers, or a
 C-only exclusion. Host-only helpers explicitly have no C declaration.
 Arrays name their count argument; a negative count means a
-fixed length. The width is bytes per item on the extension/Wasm wire, and limit
+fixed length. Nullable output arrays explicitly permit a null destination;
+non-null destinations still use the ordinary cross-heap copy. The width is bytes per item on the extension/Wasm wire, and limit
 is a multiple of POLY_MAX_DIMS for frontend dimension arrays. Opaque input
 handles remain nullable at the ABI boundary; C owns operation-specific checks.
 
@@ -459,7 +460,7 @@ def validate_rules(decls, rules):
         for arg, array in arrays.items():
             if arg not in params:
                 raise ValueError(f'{name}: unknown array argument {arg}')
-            if not isinstance(array, dict) or array.keys() - {'length', 'width', 'direction', 'limit'}:
+            if not isinstance(array, dict) or array.keys() - {'length', 'width', 'direction', 'limit', 'nullable'}:
                 raise ValueError(f'{name}: invalid array contract {arg}')
             count = array.get('length')
             if isinstance(count, str):
@@ -476,7 +477,9 @@ def validate_rules(decls, rules):
             if (type(width) is not int or direction not in {'in', 'out'}
                     or (width, direction) not in allowed.get(params[arg], set())
                     or (direction == 'out' and params[arg] != 'PolyTensor **')
-                    or type(array.get('limit', 1)) is not int or array.get('limit', 1) < 1):
+                    or type(array.get('limit', 1)) is not int or array.get('limit', 1) < 1
+                    or type(array.get('nullable', False)) is not bool
+                    or ('nullable' in array and direction != 'out')):
                 raise ValueError(f'{name}: unsupported array contract {arg}')
         if 'frontend' in rule:
             kind = rule['frontend']
@@ -559,7 +562,7 @@ def core(check=False, output=None):
         if 'extension' not in rule:
             continue
         ret, args = signature(d)
-        arrays = []
+        arrays, nullable = [], []
         names = [v["name"] for v in args]
         for i, v in enumerate(args if not rule['extension'].get('native') else []):
             t = v["type"]["qualType"]
@@ -568,10 +571,12 @@ def core(check=False, output=None):
             annotation = rule['arrays'][v['name']]
             count, width, direction = (annotation[k] for k in ('length', 'width', 'direction'))
             arrays.append([i, names.index(count) if isinstance(count, str) else count, width, direction])
+            if annotation.get("nullable"): nullable.append(i)
         result[name] = {
             "return": ret,
             "args": [[v["type"]["qualType"], v["name"]] for v in args],
             "arrays": arrays,
+            **({"nullable_arrays": nullable} if nullable else {}),
             **{key: rule['extension'][key] for key in ('failure', 'ownership', 'cleanup')},
             **({'native': True} if rule['extension'].get('native') else {}),
             **({'strings': [names.index(s) for s in rule['extension']['strings']]}

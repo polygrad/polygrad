@@ -6,6 +6,16 @@ int extension_density(PolyCtx *ctx, PolyTensor **inputs, int kind, PolyTensor **
   int count = 0, ok = 0;
   int64_t axis = 0;
   outputs[0] = outputs[1] = NULL;
+  if (kind >= 13 && kind <= 17) {
+    if (kind == 15)
+      return poly_tensor_qr_ex(ctx, inputs[0], POLY_QR_COMPLETE, outputs, outputs + 1) == 0;
+    PolyTensor *unused_q = NULL;
+    int mode = kind == 16 ? -1 : kind == 17 ? POLY_QR_COMPLETE : POLY_QR_R_ONLY;
+    if (poly_tensor_qr_ex(ctx, inputs[0], mode, kind == 14 ? &unused_q : NULL, outputs) != 0)
+      return 0;
+    outputs[1] = poly_tensor_retain(inputs[0]);
+    return 1;
+  }
   if (kind == 3) return poly_tensor_sort(ctx, inputs[0], 0, 0, outputs, outputs + 1) == 0;
   if (kind == 4) {
     int64_t pairs[1][2] = {{1, 3}}, kernel = 1, stride = 1, dilation = 1;

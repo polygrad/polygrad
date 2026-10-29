@@ -790,6 +790,13 @@ static void tensor_release_temporaries(
   free(created);
 }
 
+#ifdef POLY_TESTING
+static int tensor_alloc_fail_after = -1;
+void poly_test_tensor_alloc_fail_after(int count) {
+  tensor_alloc_fail_after = count;
+}
+#endif
+
 PolyTensor *poly_tensor_create_with_roots(
     PolyCtx *ctx,
     PolyUOp *uop_logical,
@@ -812,6 +819,10 @@ PolyTensor *poly_tensor_create_with_roots(
     ctx->tensors_cap = new_cap;
   }
 
+#ifdef POLY_TESTING
+  if (tensor_alloc_fail_after == 0) return NULL;
+  if (tensor_alloc_fail_after > 0) tensor_alloc_fail_after--;
+#endif
   PolyTensor *tensor = calloc(1, sizeof(PolyTensor));
   if (!tensor) return NULL;
   tensor->uop_logical = ctx->logical_policy == POLY_LOGICAL_NEVER ? NULL : uop_logical;
@@ -7343,10 +7354,21 @@ PolyUOp *poly_uop_newton_schulz(
   return g;
 }
 
-static PolyUOp *poly_qr_column(PolyCtx *ctx, PolyUOp *r, int64_t col) {
+static PolyUOp *poly_qr_column(PolyCtx *ctx, PolyUOp *r, int64_t col, bool symbolic_rows) {
   int64_t shape[POLY_MAX_DIMS];
   int ndim = uop_shape(ctx, r, shape);
   if (ndim < 2 || col < 0 || col >= shape[ndim - 1]) return NULL;
+  if (symbolic_rows) {
+    PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
+    for (int d = 0; d < ndim; d++) {
+      starts[d] = poly_uop_const_int(ctx, 0);
+      sizes[d] = poly_uop_shape_dim(ctx, r, d);
+    }
+    starts[ndim - 1] = poly_uop_const_int(ctx, col);
+    sizes[ndim - 1] = poly_uop_const_int(ctx, 1);
+    PolyUOp *column = poly_uop_shrink_symbolic(ctx, r, starts, sizes, ndim);
+    return column ? poly_uop_reshape_symbolic(ctx, column, sizes, ndim - 1) : NULL;
+  }
   int64_t pairs[POLY_MAX_DIMS][2];
   for (int i = 0; i < ndim; i++) {
     pairs[i][0] = 0;
@@ -7363,7 +7385,13 @@ static PolyUOp *poly_qr_column(PolyCtx *ctx, PolyUOp *r, int64_t col) {
 
 /* Tensor.qr, mixin/op.py:1803-1821. Keep integer inputs intact until the
  * ordinary sqrt/div promotion; eager casts change both rounding and topology. */
-static int poly_qr_complete(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp **out_r) {
+static int poly_qr_build(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    bool symbolic_rows,
+    PolyUOp **out_q,
+    PolyUOp **out_r
+) {
   if (!ctx || !x || !out_q || !out_r) return -1;
   *out_q = NULL;
   *out_r = NULL;
@@ -7382,8 +7410,8 @@ static int poly_qr_complete(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp *
   q_shape[ndim - 2] = m;
   q_shape[ndim - 1] = m;
 
-  PolyUOp *q = poly_uop_eye_dtype(ctx, m, m, dt);
-  if (ndim > 2) {
+  PolyUOp *q = symbolic_rows ? NULL : poly_uop_eye_dtype(ctx, m, m, dt);
+  if (!symbolic_rows && ndim > 2) {
     int64_t q_view[POLY_MAX_DIMS];
     for (int i = 0; i < ndim - 2; i++)
       q_view[i] = 1;
@@ -7393,8 +7421,11 @@ static int poly_qr_complete(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp *
   }
 
   PolyUOp *r = x;
-  PolyUOp *idx = arange_default_int(ctx, 0, m, 1);
-  int64_t steps = m < n ? m : n;
+  /* PG-DIV-045: only R is needed for bounded tall matrices. Keep the live
+   * row expression (including M + batch), never capture's bound sample. */
+  PolyUOp *idx = symbolic_rows ? poly_uop_arange_extent(ctx, poly_uop_shape_dim(ctx, x, ndim - 2))
+                               : arange_default_int(ctx, 0, m, 1);
+  int64_t steps = symbolic_rows ? n : (m < n ? m : n);
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
   PolyUOp *one = poly_uop_const_int(ctx, 1);
 
@@ -7402,7 +7433,7 @@ static int poly_qr_complete(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp *
     PolyUOp *i_c = poly_uop_const_int(ctx, i);
     PolyUOp *at_i = poly_uop_eq(ctx, idx, i_c);
     PolyUOp *active_rows = poly_uop_ge(ctx, idx, i_c);
-    PolyUOp *col_i = poly_qr_column(ctx, r, i);
+    PolyUOp *col_i = poly_qr_column(ctx, r, i, symbolic_rows);
     if (!col_i) return -1;
 
     PolyUOp *x_vec = poly_uop_where(ctx, active_rows, col_i, zero);
@@ -7427,11 +7458,11 @@ static int poly_qr_complete(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp *
     );
 
     PolyUOp *v_t = poly_transpose_last2(ctx, v);
-    PolyUOp *w_t = poly_transpose_last2(ctx, w);
-    if (!v_t || !w_t) return -1;
+    PolyUOp *w_t = symbolic_rows ? NULL : poly_transpose_last2(ctx, w);
+    if (!v_t || (!symbolic_rows && !w_t)) return -1;
     r = poly_uop_sub(ctx, r, poly_uop_dot(ctx, w, poly_uop_dot(ctx, v_t, r)));
-    q = poly_uop_sub(ctx, q, poly_uop_dot(ctx, poly_uop_dot(ctx, q, v), w_t));
-    if (!r || !q) return -1;
+    if (!symbolic_rows) q = poly_uop_sub(ctx, q, poly_uop_dot(ctx, poly_uop_dot(ctx, q, v), w_t));
+    if (!r || (!symbolic_rows && !q)) return -1;
   }
 
   *out_q = q;
@@ -7446,8 +7477,28 @@ int poly_uop_qr_ex(PolyCtx *ctx, PolyUOp *x, int mode, PolyUOp **out_q, PolyUOp 
   if (out_q) *out_q = NULL;
   *out_r = NULL;
 
+  int ndim = poly_uop_ndim(ctx, x);
+  if (ndim < 2 || ndim > POLY_MAX_DIMS) return -1;
+  int64_t row_min = 0, row_max = 0, columns = 0;
+  for (int d = 0; d < ndim; d++) {
+    PolyUOp *extent = poly_uop_shape_dim(ctx, x, d);
+    if (!extent) return -1;
+    int64_t lo = 0, hi = 0;
+    poly_uop_minmax(ctx, extent, &lo, &hi);
+    if (lo < 0 || hi < lo) return -1;
+    if (d == ndim - 2) {
+      row_min = lo;
+      row_max = hi;
+    } else if (lo != hi)
+      return -1;
+    if (d == ndim - 1) columns = lo;
+  }
+  bool symbolic_rows = row_min != row_max;
+  /* Fixed n makes the reflector count and reduced R shape independent of m.
+   * A sample m >= n is insufficient when another admitted m could be smaller. */
+  if (symbolic_rows && (mode != POLY_QR_R_ONLY || row_min < columns)) return -1;
   PolyUOp *q = NULL, *r = NULL;
-  if (poly_qr_complete(ctx, x, &q, &r) != 0 || !q || !r) return -1;
+  if (poly_qr_build(ctx, x, symbolic_rows, &q, &r) != 0 || !r || (!symbolic_rows && !q)) return -1;
   if (mode == POLY_QR_COMPLETE) {
     if (out_q) *out_q = q;
     *out_r = r;
@@ -7455,7 +7506,7 @@ int poly_uop_qr_ex(PolyCtx *ctx, PolyUOp *x, int mode, PolyUOp **out_q, PolyUOp 
   }
 
   int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, x, shape);
+  ndim = uop_shape(ctx, x, shape);
   if (ndim < 2) return -1;
   int64_t m = shape[ndim - 2], n = shape[ndim - 1];
   int64_t k = m < n ? m : n;
@@ -7645,7 +7696,10 @@ int poly_tensor_qr_ex(
     return 0;
   }
   PolyTensor *q = tensor_unary_result(ctx, src, logical_q, physical_q);
-  if (!q) return -1;
+  if (!q) {
+    poly_tensor_release(r);
+    return -1;
+  }
   *out_q = q;
   *out_r = r;
   return 0;

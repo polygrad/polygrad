@@ -275,6 +275,12 @@ build/libpolygrad.so: $(SRC) $(CODEC_SRC)
 	@mkdir -p build
 	$(CC) $(CFLAGS_RELEASE) -fPIC -shared -o $@ $(filter %.c,$^) -lm -ldl
 
+.PHONY: test-qr
+# QR graph, ownership and bounded Model replay contracts share the C implementation.
+test-qr: build/polygrad_test build/libpolygrad.so
+	$(SAN_RUN) ./build/polygrad_test --filter qr
+	PYTHONPATH=py POLY_LIB=$(abspath build/libpolygrad.so) $(PYTHON) -m pytest -q py/tests/test_qr_dynamic.py py/tests/test_tensor.py -k qr
+
 test: build/polygrad_test
 	$(SAN_RUN) ./build/polygrad_test
 

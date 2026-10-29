@@ -84,6 +84,39 @@ async function checkExtension(pg,source,create) {
         }
       } finally {if(restored)await restored.dispose();await original.dispose()}
     }
+    // Exercise both the frontend pair adapter and separate author/core heaps.
+    for(const kind of [0,13,14]) {
+      const rows=pg.uop.variable(`qr_rows_${kind}`,2,5).bind(2)
+      const x=own(pg.Tensor.empty([rows,2]))
+      const pair=kind?author.build([x,x,x],[kind]):[x.qr('r')]
+      pair.forEach(own)
+      let qr=await pg.Model.fromTensors({inputs:{x},outputs:{r:pair[0]}})
+      try {
+        for(const count of [2,5,3,2]) {
+          const data=Float32Array.from({length:count*2},(_,i)=>i%2?((i>>1)%3)-.75:(i>>1)+1)
+          const r=(await qr.forwardAsync({x:{data,shape:[count,2]}})).r
+          if(r.length!==4||Array.from(r).some(v=>!Number.isFinite(v))||Math.abs(r[2])>2e-5)throw Error('QR shape or triangle')
+          for(let j=0;j<2;j++)for(let k=0;k<2;k++) {
+            let expected=0
+            for(let i=0;i<count;i++)expected+=data[i*2+j]*data[i*2+k]
+            const actual=r[j]*r[k]+r[2+j]*r[2+k]
+            if(Math.abs(actual-expected)>3e-5*(1+Math.abs(expected)))throw Error('QR Gram mismatch')
+          }
+          if(count===5) {
+            const bytes=await qr.saveAsync();await qr.dispose();qr=pg.Model.load(bytes)
+            await qr.placeAsync(String(pg.device).toUpperCase())
+          }
+        }
+      } finally {await qr.dispose()}
+    }
+    const matrix=own(new pg.Tensor([[1,2],[3,-1],[2,4]]))
+    const [q,r]=author.build([matrix,matrix,matrix],[15]);own(q);own(r)
+    const reconstructed=own(q.dot(r))
+    const got=await reconstructed.toTypedArrayAsync()
+    if(got.some((v,i)=>Math.abs(v-[1,2,3,-1,2,4][i])>2e-5))throw Error('QR pair output mismatch')
+    const ownerCount=pg.stats().coreStats.tensorRecords
+    for(const kind of [16,17])reject(()=>author.build([matrix,matrix,matrix],[kind]),/construction failed/)
+    if(pg.stats().coreStats.tensorRecords!==ownerCount)throw Error('failed QR author retained output')
     const arrays=author.build([theta,X,y],[4]);arrays.forEach(own)
     equal(await arrays[0].toArrayAsync(),[2,3])
     equal(await arrays[1].toArrayAsync(),[1,2,3])

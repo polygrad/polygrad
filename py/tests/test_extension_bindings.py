@@ -613,3 +613,25 @@ def test_borrowed_model_method(generator):
     methods, _ = module.describe({'inspect': {'args': {'model': {'model': 'borrowed'}},
                                             'return': 'value'}}, decls, generator.signature)
     assert methods[0]['args'][0]['kind'] == 'model'
+
+
+def test_qr_author_import_and_nullable_output(tmp_path):
+    source = tmp_path / 'qr.c'
+    source.write_text('#include "polygrad.h"\n'
+        'int build(PolyCtx*c,PolyTensor**x,PolyTensor**y){'
+        'return poly_tensor_qr_ex(c,x[0],POLY_QR_R_ONLY,0,y)==0;}\n')
+    subprocess.run([sys.executable, str(ROOT/'scripts/extension_bindings.py'), '--source',
+                    str(source), '--entry', 'build', '--inputs', '1', '--outputs', '1',
+                    '--output', str(tmp_path/'out')], check=True)
+    api = json.loads((ROOT/'js/src/extension_api.json').read_text())['poly_tensor_qr_ex']
+    assert api['nullable_arrays'] == [3]
+    assert api['arrays'] == [[3, -1, 4, 'out'], [4, -1, 4, 'out']]
+
+
+def test_nullable_array_contract_is_explicit(generator):
+    decls = generator.declarations('typedef struct PolyTensor PolyTensor; int poly_probe(PolyTensor **out);')
+    array = {'direction': 'out', 'length': -1, 'width': 4, 'nullable': True}
+    generator.validate_rules(decls, {'poly_probe': {'arrays': {'out': array}, 'extension': {'failure': -1, 'ownership': 'value', 'cleanup': False}}})
+    for change in [{'nullable': 1}, {'nullable': 'yes'}, {'direction': 'in'}]:
+        with pytest.raises(ValueError, match='array contract'):
+            generator.validate_rules(decls, {'poly_probe': {'arrays': {'out': {**array, **change}}, 'extension': {'failure': -1, 'ownership': 'value', 'cleanup': False}}})

@@ -25,6 +25,32 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-045",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "shape",
+        "model"
+      ],
+      "area": "R-only QR with bounded symbolic rows",
+      "tinygrad": "Pinned 6f87158d77f66a36d5f8bbe915170b24e2acabe8 mixin/op.py:1803-1821 converts both matrix extents to int and rejects genuinely variable row dimensions.",
+      "polygrad": "R-only QR accepts a bounded row expression whose minimum is at least the fixed column count, with fixed leading batch dimensions. Preserve the live row expression in arange and column views, unroll the fixed column count, and return fixed square R. Other dynamic QR contracts remain rejected. Static QR keeps the pinned Householder program, dtype promotion and graph topology.",
+      "rationale": "Allow portable square-root information updates with variable observation batches and fixed Model-owned state, using the existing C graph operations and executor. No consumer padding, alternative factorization, numerical mismatch or backend-specific algorithm is authorized.",
+      "approval": "User said \"proceed\" on 2026-10-29 after the research recommendation explicitly identified this narrow R-only symbolic-row extension and the required divergence approval.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/mixin/op.py:qr",
+        "src/tensor.c:poly_qr_build",
+        "src/tensor.c:poly_uop_qr_ex",
+        "test/test_tensor.c:qr_dynamic_rows_preserves_both_roots_and_binding",
+        "py/tests/test_qr_dynamic.py",
+        "js/test/check_extension.js",
+        "temp/dynamic-qr-20261029/current-polygrad.log",
+        "temp/dynamic-qr-20261029/current-tinygrad.log",
+        "temp/dynamic-qr-implementation-20261029/report.txt"
+      ],
+      "close_when": "The pin supports equivalent bounded-row R-only QR. Requalify static graph/dtype parity, live row dependence, values, full-rank derivatives, ownership, Model checkpoint replay and frontend/backend execution before removing the exception. Dynamic columns, varying leading batch axes, dynamic Q and bounds crossing the column count are outside this approval."
+    },
+    {
       "id": "PG-DIV-044",
       "status": "approved",
       "stages": [

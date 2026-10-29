@@ -667,7 +667,7 @@
   "poly_tensor_pool": {"arrays":{"dilation":{"direction":"in","length":"n_kernel","width":8},"kernel":{"direction":"in","length":"n_kernel","width":8},"stride":{"direction":"in","length":"n_kernel","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_prod": {"arrays":{"axes":{"direction":"in","length":"n_axes","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_provenance": {"exclude":"C-only"},
-  "poly_tensor_qr_ex": {"frontend":"pair"},
+  "poly_tensor_qr_ex": {"arrays":{"out_q":{"direction":"out","length":-1,"width":4,"nullable":true},"out_r":{"direction":"out","length":-1,"width":4}},"extension":{"cleanup":false,"failure":-1,"ownership":"value"},"frontend":"pair"},
   "poly_tensor_quick_gelu": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_rand": {"exclude":"C-only"},
   "poly_tensor_rand_by_id": {"manual":["python","native","wasm"]},

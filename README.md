@@ -747,6 +747,11 @@ The main intentional differences are:
 
 See the [C examples](examples/) for Model construction, training and export.
 
+R-only QR supports bounded row counts with fixed columns when all allowed
+matrices are at least as tall as they are wide. The result has fixed shape and
+can be kept in saved Model state. The same operation is available to C authors
+through the public SDK.
+
 <details markdown="1">
 <summary>Headers, context ownership and retained roots</summary>
 

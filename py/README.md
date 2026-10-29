@@ -851,6 +851,11 @@ NumPy readback. The denominator guard returns zeros for constant inputs.
 
 ### C-authored graphs
 
+`tensor.qr(mode='r')` also accepts bounded row counts when every allowed row
+count is at least the fixed column count. It returns a fixed square R. Leading
+batch dimensions must be fixed; dynamic Q and variable columns are unsupported.
+The author SDK exposes `poly_tensor_qr_ex`; R-only authors may pass `NULL` for Q.
+
 `rt.load_extension(path)` attaches a separately built C author to this runtime's
 existing core. The author calls existing `poly_tensor_*` functions; it does not
 link another Polygrad implementation. The installed package includes its author

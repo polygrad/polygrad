@@ -40,6 +40,7 @@ def main():
     source = Path('generated/extension.c').read_text()
     manifest = json.loads(Path('generated/manifest.json').read_text())
     assert manifest['construction_abi'] == 1
+    assert 'poly_tensor_qr_ex' in manifest['imports']
     # Freeze the old handshake in a source fixture, not a checked-in binary.
     # The legacy lane uses the previous global-ABI resolver and no new field.
     legacy_manifest = dict(manifest)
@@ -100,6 +101,19 @@ def main():
                             np.testing.assert_allclose(y.numpy(), [1., np.e], rtol=1e-6)
                         finally:
                             y.dispose()
+                author = rt.load_extension(str(Path('current.so').resolve()))
+                rows = rt.Variable('qr_rows', 2, 5).bind(2)
+                matrix = rt.Tensor.empty(rows, 2)
+                r, = author.build([matrix])
+                model = rt.Model.from_tensors(inputs={'matrix': matrix}, outputs={'r': r})
+                author.dispose(); r.dispose()
+                try:
+                    for count in [2, 5, 3]:
+                        a = np.arange(count*2, dtype=np.float32).reshape(count, 2) + .5
+                        out = model.forward(matrix=a)['r']
+                        np.testing.assert_allclose(out.T @ out, a.T @ a, rtol=3e-5, atol=3e-5)
+                finally:
+                    model.dispose(); matrix.dispose()
             finally:
                 x.dispose()
     else:
@@ -122,6 +136,23 @@ const pg = require(path.resolve('node_modules/polygrad'))
         finally { y.dispose() }
       }
     }
+    const source=kind==='wasm'?fs.readFileSync('current.wasm'):require(path.resolve('current.node'))
+    const author=await rt.loadExtension(source),rows=rt.uop.variable('qr_rows',2,5).bind(2)
+    const matrix=rt.Tensor.empty([rows,2]),[r]=author.build([matrix])
+    const model=await rt.Model.fromTensors({inputs:{matrix},outputs:{r}})
+    author.dispose();r.dispose()
+    try {
+      for(const count of [2,5,3]) {
+        const data=Float32Array.from({length:count*2},(_,i)=>i+.5)
+        const out=(await model.forwardAsync({matrix:{data,shape:[count,2]}})).r
+        for(let j=0;j<2;j++)for(let k=0;k<2;k++) {
+          let expected=0
+          for(let i=0;i<count;i++)expected+=data[i*2+j]*data[i*2+k]
+          const actual=out[j]*out[k]+out[2+j]*out[2+k]
+          assert.ok(Math.abs(actual-expected)<3e-5*(1+Math.abs(expected)))
+        }
+      }
+    } finally {await model.dispose();matrix.dispose()}
   } finally { x.dispose(); await rt.dispose() }
 })().catch(e=>{console.error(e);process.exitCode=1})
 ''', args.kind, json.dumps(list(variants))])

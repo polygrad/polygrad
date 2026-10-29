@@ -1085,6 +1085,11 @@ function create({ polygrad: pg }) {
 
 ## C-authored graphs
 
+`tensor.qr('r')` also accepts bounded row counts when every allowed row count
+is at least the fixed column count. It returns a fixed square R. Leading batch
+dimensions must be fixed; dynamic Q and variable columns are unsupported.
+The author SDK exposes `poly_tensor_qr_ex`; R-only authors may pass `NULL` for Q.
+
 `pg.loadExtension(source)` attaches a C author to the current
 runtime: pass a generated Node addon in native mode, or Wasm bytes/a compiled
 `WebAssembly.Module` in Wasm mode. The author calls existing `poly_tensor_*`

@@ -461,6 +461,9 @@ PolyTensor *poly_tensor_minimum(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 
 PolyTensor *poly_tensor_dot(PolyCtx *ctx, PolyTensor *src, PolyTensor *weight);
 
+/* QR uses fixed matrix dimensions except R-only mode, which also accepts
+ * bounded rows with minimum >= the fixed column count and fixed batch axes.
+ * Outputs are owned; out_q may be NULL in R-only mode. Failure publishes none. */
 int poly_tensor_qr_ex(
     PolyCtx *ctx,
     PolyTensor *src,

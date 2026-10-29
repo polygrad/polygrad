@@ -275,3 +275,22 @@ def test_extension_model_gradient_and_lifetime():
         assert rt.stats()["tensor_records"] == 0
     with pytest.raises(RuntimeError, match="disposed"):
         extension.build([], [])
+
+
+@pytest.mark.parametrize('kind', [13, 14])
+def test_extension_qr_bounded_rows_and_nullable_output(kind):
+    with create(device='CPU', logical='always') as rt:
+        author = rt.load_extension(LIB)
+        x = rt.Tensor.empty(rt.Variable('rows', 2, 5).bind(2), 2)
+        r, borrowed = author.build([x, x, x], [kind])
+        model = rt.Model.from_tensors(inputs={'x': x}, outputs={'r': r})
+        r.dispose(); borrowed.dispose(); author.dispose()
+        try:
+            for count in [2, 5, 3]:
+                a = np.random.default_rng(count).normal(size=(count, 2)).astype('float32')
+                actual = model.forward(x=a)['r']
+                np.testing.assert_allclose(actual.T @ actual, a.T @ a, rtol=3e-5, atol=3e-5)
+                if count == 5:
+                    saved = model.save(); model.dispose(); model = rt.Model.load(saved)
+        finally:
+            model.dispose(); x.dispose()
