@@ -909,6 +909,9 @@ support reversed operands. Division keeps its existing second argument:
 
 `jit(fn)` follows tinygrad raw Tensor JIT behavior: first call runs normally,
 second call captures realized schedules, later calls replay.
+Runtime-bound JIT functions may take no Tensor arguments and update retained
+state. Realize writes inside the function when it returns no Tensors. The same
+contract applies to `jitAsync` and to `compile(update, [])` / `compileAsync`.
 
 ```js
 const { Tensor, jit, compile } = require('polygrad')

@@ -722,6 +722,13 @@ when support cannot be proven statically.
 the second call captures realized schedules, and later calls replay those
 schedules with current input buffers.
 
+`runtime.jit` and `runtime.compile` bind capture to that Runtime. They also accept
+functions with no Tensor arguments, such as updates to retained parameters or
+optimizer state. Use `runtime.compile(update, [])` to warm and capture such a
+function. It may return Tensors or `None` after realizing its writes. Inputs and
+outputs must belong to the bound Runtime. The top-level `jit` and `compile`
+infer their context from Tensor arguments.
+
 ```python
 from polygrad import Tensor, jit
 
@@ -760,8 +767,9 @@ wrapper-level capture and replay counters.
 `polygrad.can_run(op, dtype="float32", shape=..., shapes=..., device="auto")`
 is an advisory backend capability probe.
 
-Capture requires at least one Tensor argument. Host reads must stay outside the
-captured function; otherwise their values would be fixed during capture.
+Module-level `jit`, `TinyJit` and `compile` still require at least one Tensor
+argument. Host reads must stay outside the captured function; otherwise their
+values would be fixed during capture.
 Compiler settings such as BEAM and NOOPT are documented in the
 [shared runtime reference](https://github.com/polygrad/polygrad#settings).
 

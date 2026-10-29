@@ -53,6 +53,49 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  await test('lifetime: state-only JIT reads current buffers with no Tensor arguments', async () => {
+    const pg = await createRuntime()
+    const source = new pg.Tensor(Float32Array.of(2, 4)), target = new pg.Tensor(Float32Array.of(0, 0))
+    let f
+    try {
+      await source.realizeAsync(target)
+      f = pg.jitAsync(async () => {
+        await target.assign(target.mul(.5).add(source.mul(.5))).realizeAsync()
+        return target
+      })
+      let expected = [0, 0]
+      for (let i = 1; i <= 6; i++) {
+        const value = [2*i, 4*i]
+        await source.copyFromAsync(Float32Array.from(value))
+        await f()
+        expected = expected.map((x, j) => .5*x+.5*value[j])
+        assertClose(await target.toArrayAsync(), expected, 0)
+      }
+      assert(f.stats().captured && f.stats().replayCount === 4, 'state-only capture/replay')
+    } finally {
+      if (f) await f.dispose()
+      await source.dispose(); await target.dispose(); await pg.dispose()
+    }
+  })
+
+  await test('lifetime: state-only JIT supports side effects without Tensor returns', async () => {
+    const pg = await createRuntime()
+    try {
+      for (const asyncMode of pg.device === 'webgpu' ? [true] : [false, true]) {
+        const state = new pg.Tensor(Float32Array.of(0))
+        await state.realizeAsync()
+        const body = asyncMode ? async () => { await state.assign(state.add(1)).realizeAsync() }
+          : () => { state.assign(state.add(1)).realize() }
+        const f = asyncMode ? pg.jitAsync(body) : pg.jit(body)
+        try {
+          for (let i = 0; i < 5; i++) await f()
+          assertClose(await state.toArrayAsync(), [5], 0)
+          assert(f.stats().replayCount === 3, 'state-only side effects did not replay')
+        } finally { await f.dispose(); await state.dispose() }
+      }
+    } finally { await pg.dispose() }
+  })
+
   await test('lifetime: selected matmul owns one result and preserves mutation semantics', async () => {
     const pg = await createRuntime({kernels:true})
     const Tensor = pg.Tensor

@@ -262,7 +262,6 @@ function createBoundJit(runtime) {
       let replayed = false
 
       const inputs = inputTensors(args, Tensor)
-      if (inputs.length === 0) throw new Error('jit requires at least one Tensor input')
       if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       // tinygrad/engine/jit.py:233-235 realizes only inputs whose recursive
       // UOp base is not allocated. An absent Polygrad physical root also
@@ -361,7 +360,6 @@ function createBoundJit(runtime) {
       let replayed = false
 
       const inputs = inputTensors(args, Tensor)
-      if (inputs.length === 0) throw new Error('jit requires at least one Tensor input')
       if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       for (const t of inputs) {
         if (!ffi.poly_tensor_uop_physical(t._tensor) ||

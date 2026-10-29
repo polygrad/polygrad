@@ -36,8 +36,10 @@ def _ret_tensors(ret):
     raise JitError(f'JIT return contains non-Tensor value of type {type(ret).__name__}')
 
 
-def _realize_return(ret):
+def _realize_return(ret, ctx=None):
     tensors = _ret_tensors(ret)
+    if ctx is not None and any(t._ctx != ctx for t in tensors):
+        raise JitError('JIT outputs must share the bound Runtime')
     if tensors:
         tensors[0].realize(*tensors[1:])
     return tensors
@@ -228,11 +230,12 @@ class TinyJit:
     and later calls replay the captured schedules with current input BUFFERs.
     """
 
-    def __init__(self, fxn, *, prune=False):
+    def __init__(self, fxn, *, prune=False, _runtime=None):
         if fxn is None:
             raise TypeError('TinyJit requires a function')
         functools.update_wrapper(self, fxn)
         self.fxn = fxn
+        self._runtime = _runtime
         self.prune = bool(prune)
         self.cnt = 0
         self.captured = False
@@ -285,9 +288,13 @@ class TinyJit:
         return functools.partial(self.__call__, obj)
 
     def __call__(self, *args, **kwargs):
+        if self._runtime is not None:
+            self._runtime._check_live()
         start = time.perf_counter()
         replayed = False
         names, inputs = _input_tensors(args, kwargs)
+        if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
+            raise JitError('JIT inputs must share the bound Runtime')
         explicit_var_bindings = _bound_var_items(args, kwargs)
         for t in inputs:
             # tinygrad/engine/jit.py:233-235 realizes only inputs whose
@@ -301,7 +308,7 @@ class TinyJit:
 
         if self.cnt == 0:
             ret = self.fxn(*args, **kwargs)
-            _realize_return(ret)
+            _realize_return(ret, self._runtime._ctx if self._runtime is not None else None)
         elif self.cnt == 1:
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
@@ -310,7 +317,11 @@ class TinyJit:
                     f'having TinyJit inside another TinyJit is not supported '
                     f'{len(capturing)=} {capturing=}'
                 )
-            if inputs:
+            if self._runtime is not None:
+                # State-only programs have no input Tensor from which to infer
+                # a PolyCtx. Runtime.jit supplies its explicit context owner.
+                ctx = self._runtime._ctx
+            elif inputs:
                 ctx = inputs[0]._ctx
                 if any(t._ctx != ctx for t in inputs):
                     raise JitError('JIT inputs must share one PolyCtx')
@@ -335,7 +346,7 @@ class TinyJit:
             capturing.append(self)
             try:
                 ret = self.fxn(*args, **kwargs)
-                _realize_return(ret)
+                _realize_return(ret, ctx if self._runtime is not None else None)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
                     raise JitError("didn't JIT anything")
@@ -376,10 +387,10 @@ class TinyJit:
 Jit = TinyJit
 
 
-def jit(fxn=None, *, prune=False):
+def jit(fxn=None, *, prune=False, _runtime=None):
     if fxn is None:
-        return lambda f: TinyJit(f, prune=prune)
-    return TinyJit(fxn, prune=prune)
+        return lambda f: TinyJit(f, prune=prune, _runtime=_runtime)
+    return TinyJit(fxn, prune=prune, _runtime=_runtime)
 
 
 class CompiledCallable:
@@ -439,7 +450,7 @@ class CompiledCallable:
         self.disposed = True
 
 
-def compile(fxn, sample_inputs, *, prune=False):
+def compile(fxn, sample_inputs, *, prune=False, _runtime=None):
     """Warm and capture a Jit function, returning an explicit replay wrapper."""
     if not callable(fxn):
         raise TypeError('compile requires a function')
@@ -450,7 +461,7 @@ def compile(fxn, sample_inputs, *, prune=False):
     else:
         raise TypeError('compile requires a Tensor or sequence of Tensors')
 
-    j = TinyJit(fxn, prune=prune)
+    j = TinyJit(fxn, prune=prune, _runtime=_runtime)
     start = time.perf_counter()
     j(*args)
     j(*args)

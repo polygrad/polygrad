@@ -369,8 +369,8 @@ class Runtime:
                   _bound_runtime_call(self, getattr(models.Transformer, name))))
           self.models.Transformer = RuntimeTransformer
           self.GlobalCounters = _global_counters_class(self._ctx)
-          self.jit = jit
-          self.compile = compile
+          self.jit = functools.partial(jit, _runtime=self)
+          self.compile = functools.partial(compile, _runtime=self)
       except BaseException:
           # Namespace construction can fail after the C context is allocated.
           self.dispose()

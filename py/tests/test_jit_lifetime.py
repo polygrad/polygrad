@@ -4,6 +4,49 @@ import numpy as np
 from polygrad import Jit, Runtime, _ffi
 
 
+@pytest.mark.parametrize('return_state', [False, True])
+def test_runtime_jit_state_only_updates_read_current_buffers(return_state):
+    with Runtime(device='cpu') as rt:
+        source = rt.Tensor([2., 4.]).realize()
+        target = rt.Tensor([0., 0.]).realize()
+        def update():
+            target.assign(target*.5+source*.5).realize()
+            return target if return_state else None
+        fn = rt.jit(update)
+        expected = np.zeros(2)
+        try:
+            for i in range(1, 7):
+                value = np.array([2.*i, 4.*i], np.float32)
+                source.copy_from(value)
+                fn()
+                expected = .5*expected+.5*value
+                np.testing.assert_array_equal(target.numpy(), expected)
+            assert fn.captured and fn.replay_count == 4
+        finally:
+            fn.reset()
+        compiled = rt.compile(update, [])
+        try:
+            compiled()
+            np.testing.assert_array_equal(target.numpy(), value+(expected-value)*.5**3)
+        finally:
+            compiled.dispose()
+
+
+def test_runtime_jit_rejects_foreign_tensors_and_disposed_owner():
+    with Runtime(device='cpu') as rt, Runtime(device='cpu') as other:
+        value = other.Tensor([1.]).realize()
+        fn = rt.jit(lambda x: x+1)
+        with pytest.raises(RuntimeError, match='bound Runtime'): fn(value)
+        assert fn.cnt == 0
+        foreign = rt.jit(lambda: value+1)
+        with pytest.raises(RuntimeError, match='bound Runtime'): foreign()
+        assert foreign.cnt == 0
+        state = rt.Tensor([1.]).realize()
+        closed = rt.jit(lambda: state.assign(state+1).realize())
+        rt.dispose()
+        with pytest.raises(RuntimeError, match='disposed'): closed()
+
+
 @pytest.mark.parametrize('failure', ['exception', 'empty'])
 def test_failed_captures_release_native_handle_and_retry(monkeypatch, failure):
     new, free = _ffi._lib.poly_jit_new, _ffi._lib.poly_jit_free

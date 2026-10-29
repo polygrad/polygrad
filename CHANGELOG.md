@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Allow runtime-bound JIT and compile calls with no Tensor arguments for
+  updates to retained state.
 - Compose Models with bounded symbolic input and output dimensions when
   bounds and shared dimension identities match. Named state stays fixed-shape.
 - Allow masked Tensor indexing graphs that use the Invalid sentinel, matching
