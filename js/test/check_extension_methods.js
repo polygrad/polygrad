@@ -197,19 +197,26 @@ module.exports = async function checkExtensionMethods(pg, source, create) {
       await o.dispose()
       if(pg.core === 'native') assert(second.methods.example_live() === 0, 'runtime did not close objects')
     }
-    // Separate Wasm instances cannot observe each other's C static counters.
-    // Core Tensor ownership is shared, so use it to check author teardown.
-    await pg.collect()
-    const baseline = pg.stats().coreStats.tensorRecords
-    const leakAuthor = await pg.loadExtension(source), term = pg.Tensor.empty(1)
+    // C collection does not drain JavaScript finalizers. Isolate this count
+    // from wrappers left by earlier checks that can retire across an await.
+    const ownershipRuntime = await create({core:pg.core, device:pg.device==='wasm'?'cpu':pg.device})
+    let leakAuthor, term
     try {
+      leakAuthor = await ownershipRuntime.loadExtension(source)
+      await ownershipRuntime.collect()
+      const baseline = ownershipRuntime.stats().coreStats.tensorRecords
+      term = ownershipRuntime.Tensor.empty(1)
       const held = leakAuthor.methods.example_new(term, 'retained until close')
-      await term.dispose(); await pg.collect()
-      assert(pg.stats().coreStats.tensorRecords > baseline, 'fixture did not retain its Tensor')
-      await leakAuthor.dispose(); await pg.collect()
+      await term.dispose(); await ownershipRuntime.collect()
+      assert(ownershipRuntime.stats().coreStats.tensorRecords === baseline + 1, 'fixture did not retain its Tensor')
+      await leakAuthor.dispose(); await ownershipRuntime.collect()
       reject(()=>leakAuthor.methods.example_name(held), /disposed/)
-      assert(pg.stats().coreStats.tensorRecords === baseline, 'author leaked core Tensors')
-    } finally { await term.dispose(); await leakAuthor.dispose() }
+      assert(ownershipRuntime.stats().coreStats.tensorRecords === baseline, 'author leaked core Tensors')
+    } finally {
+      if (term) await term.dispose()
+      if (leakAuthor) await leakAuthor.dispose()
+      await ownershipRuntime.dispose()
+    }
     if (create) {
       const rt = await create({core:pg.core, device:pg.device==='wasm'?'cpu':pg.device})
       const ext = await rt.loadExtension(source), term = rt.Tensor.empty(1)
