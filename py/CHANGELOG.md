@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Compose Models with bounded symbolic input and output dimensions when
+  bounds and shared dimension identities match. Named state stays fixed-shape.
 - Allow masked Tensor indexing graphs that use the Invalid sentinel, matching
   pinned tinygrad while preserving final-kernel validation.
 - Add typed buffer arguments to extension methods with dtype, length, alignment

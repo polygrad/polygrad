@@ -7581,3 +7581,63 @@ TEST(model, set_device_unsupported) {
   free(ir);
   PASS();
 }
+
+TEST(model, captured_dynamic_calls_preserve_symbolic_views) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS);
+  PolyUOp *n = poly_uop_variable(
+      ctx, "child_rows", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false
+  );
+  PolyUOp *m = poly_uop_variable(
+      ctx, "parent_rows", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false
+  );
+  PolyUOp *dims[] = {poly_uop_bind(ctx, n, 1)};
+  PolyTensor *x = poly_tensor_empty_uop_by_id(
+      ctx, poly_dtype_id_by_name("float32"), dims, 1, POLY_DEVICE_INTERP
+  );
+  PolyTensor *square = poly_tensor_square(ctx, x);
+  PolyBindingSpec bindings[] = {{"x", POLY_ROLE_INPUT, x, 0}, {"y", POLY_ROLE_OUTPUT, square, 0}};
+  const char *inputs[] = {"x"}, *outputs[] = {"y"};
+  PolyEntrypointSpec ep = {
+      .name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = outputs, .n_outputs = 1};
+  PolyModel *child = poly_model_from_bindings(ctx, bindings, 2, &ep, 1, NULL, NULL);
+  ASSERT_NOT_NULL(child);
+  dims[0] = poly_uop_bind(ctx, m, 1);
+  PolyTensor *input = poly_tensor_empty_uop_by_id(
+      ctx, poly_dtype_id_by_name("float32"), dims, 1, POLY_DEVICE_INTERP
+  );
+  PolyTensor *twice = poly_tensor_alu2(ctx, POLY_OP_ADD, input, input);
+  PolyTensorCapture *capture = poly_tensor_capture_begin(ctx);
+  ASSERT_NOT_NULL(capture);
+  PolyIOBinding call = {.name = "x", .tensor = twice};
+  PolyTensor *result = NULL;
+  ASSERT_EQ(poly_model_call_tensors(child, "forward", &call, 1, &result, 1), 0);
+  ASSERT_NOT_NULL(result);
+  poly_tensor_capture_end(capture);
+  poly_model_free(child);
+  poly_tensor_release(x);
+  poly_tensor_release(square);
+  poly_tensor_release(twice);
+  ASSERT_TRUE(poly_ctx_collect(ctx) >= 0);
+  bindings[0].tensor = input;
+  bindings[1].tensor = result;
+  PolyModel *parent = poly_model_from_bindings(ctx, bindings, 2, &ep, 1, NULL, NULL);
+  ASSERT_NOT_NULL(parent);
+  poly_tensor_release(input);
+  poly_tensor_release(result);
+  for (int rows = 1; rows <= 8; rows++) {
+    float data[8], actual[8];
+    for (int i = 0; i < rows; i++)
+      data[i] = (float)(i + 1);
+    PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", data, POLY_FLOAT32);
+    io.nbytes = (size_t)rows * sizeof(float);
+    ASSERT_EQ(poly_model_call(parent, "forward", &io, 1), 0);
+    ASSERT_EQ(poly_model_read_buf_named(parent, "y", actual, (size_t)rows * sizeof(float)), 0);
+    for (int i = 0; i < rows; i++)
+      ASSERT_FLOAT_EQ(actual[i], 4 * data[i] * data[i], 0);
+  }
+  poly_model_free(parent);
+  poly_ctx_destroy(ctx);
+  PASS();
+}

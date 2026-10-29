@@ -363,7 +363,7 @@ struct PolyModel {
 static void runtime_modules_free(RuntimeModule *modules, int n_modules);
 static int model_place_uniform_device(PolyModel *inst, PolyUOp *device, bool set_preferred);
 static int build_trainable_param_indices(const PolyModel *inst, int **indices_out, int *count_out);
-static PolyUOp *entrypoint_store_value(PolyUOp *sink, PolyUOp *buffer);
+static PolyUOp *entrypoint_store_value(PolyCtx *ctx, PolyUOp *sink, PolyUOp *buffer);
 static int model_classify_effects(PolyModel *inst);
 static void model_mutated(PolyModel *inst, bool transient) {
   if (!inst) return;
@@ -6150,9 +6150,10 @@ static int ensure_vag_graph(PolyModel *inst, int loss_ep_idx) {
       if (inst->bufs[i].role == POLY_ROLE_OUTPUT && inst->bufs[i].buffer == buffer)
         objective_idx = i;
   }
-  PolyUOp *loss_value = objective_idx >= 0
-                            ? entrypoint_store_value(ep->sink, inst->bufs[objective_idx].buffer)
-                            : NULL;
+  PolyUOp *loss_value =
+      objective_idx >= 0
+          ? entrypoint_store_value(inst->ctx, ep->sink, inst->bufs[objective_idx].buffer)
+          : NULL;
   if (!loss_value || uop_numel(inst->ctx, loss_value) != 1 ||
       !poly_dtype_is_float(loss_value->dtype)) {
     fprintf(stderr, "poly_model: entrypoint '%s' needs one declared scalar objective\n", ep->name);
@@ -6855,6 +6856,13 @@ static PolyUOp *clone_uop_into_ctx(PolyCtx *dst_ctx, PolyMap *memo, PolyUOp *u) 
 
   PolyUOp *cached = poly_map_get(memo, poly_ptr_hash(u), u, poly_ptr_eq);
   if (cached) return cached;
+  /* A child dimension may be bound in its physical capture and unbound in
+   * its portable graph. Both denote the substituted parent's dimension. */
+  if (poly_uop_is_bound_var(u)) {
+    PolyUOp *var = poly_uop_unbind_var(u);
+    cached = poly_map_get(memo, poly_ptr_hash(var), var, poly_ptr_eq);
+    if (cached) return cached;
+  }
 
   PolyUOp *stack_src[16];
   PolyUOp **src = u->n_src > (int)(sizeof(stack_src) / sizeof(stack_src[0]))
@@ -6881,14 +6889,64 @@ static PolyUOp *clone_uop_into_ctx(PolyCtx *dst_ctx, PolyMap *memo, PolyUOp *u) 
   return cloned;
 }
 
-static PolyUOp *entrypoint_store_value(PolyUOp *sink, PolyUOp *buffer) {
+static PolyUOp *entrypoint_store_value(PolyCtx *ctx, PolyUOp *sink, PolyUOp *buffer) {
   if (!sink || sink->op != POLY_OP_SINK || !buffer) return NULL;
   for (int i = 0; i < sink->n_src; i++) {
     PolyUOp *store = sink->src[i];
     if (!store || store->op != POLY_OP_STORE || store->n_src < 2) continue;
-    if (poly_uop_get_buffer_identity(store->src[0]) == buffer) return store->src[1];
+    if (model_storage_identity(ctx, store->src[0]) == buffer) return store->src[1];
   }
   return NULL;
+}
+
+static int inline_dynamic_input(
+    const PolyModel *child,
+    const NamedBuf *binding,
+    PolyTensor *replacement,
+    PolyUOp *sink,
+    PolyUOp *buffer,
+    PolyMap *memo,
+    bool physical
+) {
+  PolyUOp *root = physical ? replacement->uop_physical : replacement->uop_logical;
+  PolyCtx *dst = replacement->owner_ctx;
+  if (poly_uop_ndim(dst, root) != binding->ndim) return -1;
+  for (int axis = 0; axis < binding->ndim; axis++) {
+    PolyUOp *declared = model_signature_dim(child->ctx, binding, axis);
+    PolyUOp *actual = poly_uop_shape_dim(dst, root, axis);
+    PolyUOp *var = poly_uop_unbind_var(declared);
+    int64_t lo, hi, alo, ahi;
+    poly_uop_minmax(child->ctx, var ? var : declared, &lo, &hi);
+    PolyUOp *actual_var = poly_uop_unbind_var(actual);
+    poly_uop_minmax(dst, actual_var ? actual_var : actual, &alo, &ahi);
+    if (lo != alo || hi != ahi) return -1;
+    if (!var) continue;
+    PolyUOp *prior = poly_map_get(memo, poly_ptr_hash(var), var, poly_ptr_eq);
+    if (prior && prior != actual) return -1;
+    poly_map_set(memo, poly_ptr_hash(var), var, actual, poly_ptr_eq);
+  }
+  int count = 0, found = 0;
+  PolyUOp **nodes = poly_uop_toposort_ex_alloc(child->ctx, sink, &count, model_effect_gate, false);
+  if (!nodes) return -1;
+  for (int i = 0; i < count; i++) {
+    PolyUOp *view = nodes[i];
+    if (view->op != POLY_OP_SHRINK || model_storage_identity(child->ctx, view) != buffer ||
+        poly_uop_ndim(child->ctx, view) != binding->ndim)
+      continue;
+    bool matches = true;
+    for (int axis = 0; axis < binding->ndim; axis++) {
+      PolyUOp *dim = poly_uop_shape_dim(child->ctx, view, axis);
+      PolyUOp *declared = model_signature_dim(child->ctx, binding, axis);
+      PolyUOp *v = poly_uop_unbind_var(dim), *d = poly_uop_unbind_var(declared);
+      if ((v ? v : dim) != (d ? d : declared)) matches = false;
+    }
+    if (matches) {
+      poly_map_set(memo, poly_ptr_hash(view), view, root, poly_ptr_eq);
+      found++;
+    }
+  }
+  poly_uop_toposort_free(nodes);
+  return found ? 0 : -1;
 }
 
 static int model_inline_entrypoint(
@@ -6974,6 +7032,23 @@ static int model_inline_entrypoint(
         goto done;
       }
     }
+    if (b->dynamic && (b->role == POLY_ROLE_INPUT || b->role == POLY_ROLE_TARGET)) {
+      if ((logical_reachable &&
+           inline_dynamic_input(
+               child, b, replacement, logical_sink, logical_source, logical_memo, false
+           )) ||
+          (physical_reachable &&
+           inline_dynamic_input(
+               child, b, replacement, physical_sink, physical_buffer, physical_memo, true
+           ))) {
+        poly_model_set_error(
+            parent ? parent : (PolyModel *)child, POLY_STATUS_INVALID, __func__,
+            "Model composition symbolic input bounds or shared dimensions mismatch"
+        );
+        goto done;
+      }
+      continue;
+    }
     poly_map_set(
         logical_memo, poly_ptr_hash(logical_source), logical_source, replacement->uop_logical,
         poly_ptr_eq
@@ -6987,12 +7062,13 @@ static int model_inline_entrypoint(
   for (int i = 0; i < logical_sink->n_src; i++) {
     PolyUOp *store = logical_sink->src[i];
     if (!store || store->op != POLY_OP_STORE || store->n_src < 2) continue;
-    const PolyUOp *identity = poly_uop_get_buffer_identity(store->src[0]);
+    const PolyUOp *identity = model_storage_identity(child->ctx, store->src[0]);
     const NamedBuf *out_buf = model_buf_for_uop(child, (PolyUOp *)identity);
     if (!out_buf || out_buf->role != POLY_ROLE_OUTPUT) continue;
     if (n_outputs >= max_outputs) goto done;
     PolyUOp *physical_output = use_capture ? out_buf->capture_buffer : out_buf->buffer;
-    PolyUOp *physical_value_src = entrypoint_store_value(physical_sink, physical_output);
+    PolyUOp *physical_value_src =
+        entrypoint_store_value(child->ctx, physical_sink, physical_output);
     PolyUOp *logical_value = clone_uop_into_ctx(dst_ctx, logical_memo, store->src[1]);
     PolyUOp *physical_value = clone_uop_into_ctx(dst_ctx, physical_memo, physical_value_src);
     if (!logical_value || !physical_value) goto done;
@@ -7087,7 +7163,8 @@ static int model_capture_call(
   for (int i = 0; i < n_nodes; i++) {
     PolyUOp *node = nodes[i];
     if (node->op != POLY_OP_STORE) continue;
-    const PolyUOp *identity = node->n_src == 2 ? poly_uop_get_buffer_identity(node->src[0]) : NULL;
+    const PolyUOp *identity =
+        node->n_src == 2 ? model_storage_identity(inst->ctx, node->src[0]) : NULL;
     const NamedBuf *target = NULL;
     for (int j = 0; j < inst->n_bufs; j++)
       if (identity == inst->bufs[j].buffer) target = &inst->bufs[j];
@@ -7125,12 +7202,11 @@ static int model_capture_call(
       goto invalid;
     }
     PolyShape shape = poly_uop_max_shape_cached(inst->ctx, t->uop_physical);
-    if (b->dynamic || shape.ndim != b->ndim ||
-        !poly_dtype_eq(t->uop_physical->dtype, b->buffer->dtype)) {
+    if (shape.ndim != b->ndim || !poly_dtype_eq(t->uop_physical->dtype, b->buffer->dtype)) {
       error = "Model composition input dtype/shape mismatch or unsupported symbolic shape";
       goto invalid;
     }
-    for (int d = 0; d < b->ndim; d++) {
+    for (int d = 0; !b->dynamic && d < b->ndim; d++) {
       PolyUOp *extent = poly_uop_shape_dim(inst->ctx, t->uop_physical, d);
       if (!extent || extent->op != POLY_OP_CONST || extent->arg.kind != POLY_ARG_INT) {
         error = "Model composition does not yet support symbolic shape inputs";
@@ -7157,9 +7233,9 @@ static int model_capture_call(
       if (!strcmp(b->name, io[j].name)) bindings[i].tensor = poly_tensor_retain(io[j].tensor);
     if (bindings[i].tensor) continue;
     if (b->role == POLY_ROLE_INPUT || b->role == POLY_ROLE_TARGET) continue;
-    if (b->dynamic) {
+    if (b->dynamic && b->role != POLY_ROLE_OUTPUT) {
       poly_model_set_error(
-          inst, POLY_STATUS_INVALID, __func__, "Model composition requires static shapes"
+          inst, POLY_STATUS_INVALID, __func__, "Model composition requires static state shapes"
       );
       goto cleanup;
     }

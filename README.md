@@ -618,7 +618,10 @@ or retirement of the source Tensor cannot invalidate the portable program.
 Training capture may call pure child Models. Child state is copied into frozen
 parent state, while gradients flow through child inputs to the parent's explicit
 parameters. This does not jointly train child weights. Child calls that write
-state remain unsupported during capture.
+state remain unsupported during capture. Bounded symbolic input/output dimensions
+compose when parent and child bounds match. Dimensions shared by child inputs
+must map to the same parent dimension. Named state remains fixed-shape; this
+does not specialize a dynamic child to a fixed input shape.
 
 Default Tensor/JIT execution builds and schedules the physical graph eagerly;
 it does not invoke placement. Retained `Model` graphs may instead request an

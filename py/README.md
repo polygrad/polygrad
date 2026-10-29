@@ -277,8 +277,9 @@ supports fixed-shape state and explicit entrypoint writes; see the
 - Inside an author function, `child.forward(x=x)` with Tensor inputs inlines
   an existing Model. Repeated calls within one capture reuse the same weight
   snapshot; slicing and sampling stay in the combined graph. Import children
-  before capture, on the same runtime/device. Inference capture supports static
-  value entrypoints and explicit state inputs/outputs; internal writes, integer
+  before capture, on the same runtime/device. Capture supports static and bounded
+  symbolic value entrypoints with matching bounds and shared dimension identities.
+  Named state stays fixed-shape. Explicit state inputs/outputs work; internal writes, integer
   controls and input checks are rejected. The parent owns one weight copy,
   independent of later child writes or disposal;
   both copies occupy memory until the child is disposed.

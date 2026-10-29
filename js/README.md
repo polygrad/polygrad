@@ -303,7 +303,9 @@ entrypoint writes through the shared
   snapshot; subsequent slicing or sampling stays in the combined graph.
   Import children first; on WebGPU,
   `await child.placeAsync('WEBGPU')` before capture. Children must share the
-  runtime/device. Inference capture supports static value entrypoints and explicit
+  runtime/device. Capture supports static and bounded symbolic value entrypoints
+  with matching bounds and shared dimension identities. Named state stays
+  fixed-shape. It supports explicit
   state inputs/outputs; internal state writes, integer controls and input checks are
   rejected. The parent owns one weight copy, independent of later child writes or disposal;
   both copies occupy memory until the child is disposed.

@@ -303,3 +303,66 @@ def test_composed_slice_does_not_materialize_full_head(rt):
     np.testing.assert_array_equal(result, np.full((1, 16), 32, np.float32))
     parent.dispose()
     child.dispose()
+
+
+def test_composed_dynamic_model_training_reload(rt):
+    """A pure bounded output is an output write, not hidden model state."""
+    n = rt.Variable('child_rows', 1, 8).bind(1)
+    x = rt.Tensor.empty(n, 2)
+    child = rt.Model(lambda x: x.square(), inputs={'x': x})
+    rows = rt.Variable('parent_rows', 1, 8).bind(1)
+    y = rt.Tensor.empty(rows, 2)
+    weight = rt.Tensor(np.array([2., 3.], 'float32'))
+    parent = rt.Model(lambda y: child.forward(x=y * weight)['output'],
+                      inputs={'y': y}, params={'weight': weight}, loss=lambda out: out.sum())
+    child.dispose()
+    try:
+        for size in [1, 8, 3]:
+            value = np.arange(size*2, dtype='float32').reshape(size,2)/10
+            np.testing.assert_allclose(parent.forward(y=value)['output'], (value*[2,3])**2, atol=1e-5)
+        loaded = rt.Model.load(parent.save())
+        try:
+            value = np.ones((5,2), 'float32')
+            np.testing.assert_allclose(loaded.forward(y=value)['output'], np.tile([4,9],(5,1)), atol=1e-5)
+            loaded.set_optimizer('sgd', lr=.01)
+            loaded.train_step(y=value)
+            np.testing.assert_allclose(loaded.read_buffer('weight'), [1.8,2.7], atol=1e-5)
+        finally:
+            loaded.dispose()
+    finally:
+        parent.dispose()
+
+
+@pytest.mark.parametrize('axis', [0, 1])
+def test_composed_dynamic_shared_dimension_admission(rt, axis):
+    n = rt.Variable('shared_child', 1, 8).bind(1)
+    shape = [2, 2]
+    shape[axis] = n
+    x, z = rt.Tensor.empty(*shape), rt.Tensor.empty(*shape)
+    authored = rt.Model(lambda x, z: x + z, inputs={'x': x, 'z': z})
+    child = rt.Model.load(authored.save())
+    authored.dispose()
+    row = rt.Variable('shared_parent', 1, 8).bind(1)
+    other = rt.Variable('independent_parent', 1, 8).bind(1)
+    bounds = rt.Variable('wrong_bounds', 1, 9).bind(1)
+    def tensor(dim):
+        dims = [2, 2]
+        dims[axis] = dim
+        return rt.Tensor.empty(*dims)
+    a, b, wrong = tensor(row), tensor(other), tensor(bounds)
+    try:
+        with pytest.raises(RuntimeError, match='symbolic'):
+            rt.Model(lambda a, b: child.forward(x=a, z=b), inputs={'a': a, 'b': b})
+        with pytest.raises(RuntimeError, match='symbolic'):
+            rt.Model(lambda a: child.forward(x=a, z=a), inputs={'a': wrong})
+        parent = rt.Model(lambda a: child.forward(x=a, z=a.square()), inputs={'a': a})
+        try:
+            for count in [1, 8, 3]:
+                dims = [2, 2]
+                dims[axis] = count
+                value = np.arange(count*2, dtype='float32').reshape(dims)
+                np.testing.assert_array_equal(parent.forward(a=value)['output'], value+value**2)
+        finally:
+            parent.dispose()
+    finally:
+        child.dispose()
