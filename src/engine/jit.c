@@ -278,7 +278,12 @@ static int flush_graph_batch(
 static PolyUOp *poly_graph_split_rewrite(PolyCtx *ctx, PolyUOp *linear, int max_batch_size) {
   if (!ctx || !linear || linear->op != POLY_OP_LINEAR) return NULL;
 #ifdef POLY_HAS_CUDA
-  if (!poly_cuda_graph_available()) return linear;
+  /* Probe only a backend used by this schedule. Availability initializes its
+   * driver/context, which CPU-only capture must never require. */
+  bool has_cuda_call = false;
+  for (int i = 0; i < linear->n_src && !has_cuda_call; i++)
+    has_cuda_call = graph_cuda_supports_call(ctx, linear->src[i]);
+  if (!has_cuda_call || !poly_cuda_graph_available()) return linear;
 #else
   return linear;
 #endif

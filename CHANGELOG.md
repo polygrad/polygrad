@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Avoid initializing CUDA while capturing CPU-only JIT work.
+
 - Support R-only QR with bounded row counts and fixed columns, including saved
   Models, and expose QR to C extension authors.
 - Release partial QR outputs if allocation of the output pair fails.

@@ -1,7 +1,34 @@
 """Ownership on failed capture, independent of graph/buffer collection."""
 import pytest
 import numpy as np
+from pathlib import Path
+import subprocess
+import sys
 from polygrad import Jit, Runtime, _ffi
+
+
+@pytest.mark.skipif(not Path('/proc/self/maps').exists(), reason='Linux loaded-driver observation')
+def test_cpu_jit_does_not_initialize_cuda():
+    # A fresh process makes backend initialization observable even when another
+    # test has already used CUDA in this process. CPU capture must stay on CPU.
+    result = subprocess.run([sys.executable, '-c', '''
+from pathlib import Path
+from polygrad import Runtime
+def drivers():
+    return {line.split()[-1] for line in Path('/proc/self/maps').read_text().splitlines()
+            if any(name in line for name in ('libcuda.so', 'libnvrtc.so', '/dev/nvidia'))}
+before = drivers()
+with Runtime(device='CPU') as rt:
+    x = rt.Tensor([1., 2.]).realize()
+    fn = rt.compile(lambda value: value*2+1, [x])
+    try:
+        for _ in range(3):
+            assert fn(x).numpy().tolist() == [3., 5.]
+    finally:
+        fn.dispose()
+assert not drivers()-before, 'CPU JIT initialized CUDA: '+str(drivers()-before)
+'''], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('return_state', [False, True])
