@@ -10,6 +10,30 @@ TEST_BACKEND(harness, runtime_skip_accounting) {
 #include "../src/device.h"
 #include "../src/ctx.h"
 
+TEST(harness, finite_float_comparison_contract) {
+  const struct {
+    double a, b, tol;
+    bool equal;
+  } cases[] = {
+      {1, 1, 0, true},
+      {1, 1.01, .02, true},
+      {1, 2, .01, false},
+      {0, -0.0, 0, true},
+      {NAN, 1, 1e-10, false},
+      {1, NAN, 1e-10, false},
+      {NAN, NAN, 0, false},
+      {INFINITY, INFINITY, 0, false},
+      {-INFINITY, -INFINITY, 0, false},
+      {INFINITY, -INFINITY, 0, false},
+      {1, INFINITY, 1, false},
+      {1, 1, NAN, false},
+      {1, 2, INFINITY, false},
+      {1, 1, -1, false}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    ASSERT_INT_EQ(test_float_equal(cases[i].a, cases[i].b, cases[i].tol), cases[i].equal);
+  PASS();
+}
+
 TEST(utils, sha256_known_vectors) {
   const char *messages[] = {"", "abc", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"};
   const char *expected[] = {

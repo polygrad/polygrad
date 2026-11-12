@@ -327,10 +327,15 @@ extern int g_current_test_skipped;
     if (strcmp(_a, _b) != 0) FAIL("%s = \"%s\", expected \"%s\"", #a, _a, _b);                     \
   } while (0)
 
+static inline bool test_float_equal(double a, double b, double tol) {
+  return isfinite(a) && isfinite(b) && isfinite(tol) && tol >= 0 && fabs(a - b) <= tol;
+}
+
 #define ASSERT_FLOAT_EQ(a, b, tol)                                                                 \
   do {                                                                                             \
-    double _a = (a), _b = (b);                                                                     \
-    if (fabs(_a - _b) > (tol)) FAIL("%s = %.8f, expected %.8f (tol=%.1e)", #a, _a, _b, (tol));     \
+    double _a = (a), _b = (b), _tol = (tol);                                                       \
+    if (!test_float_equal(_a, _b, _tol))                                                           \
+      FAIL("%s = %.8f, expected %.8f (tol=%.1e)", #a, _a, _b, _tol);                               \
   } while (0)
 
 #define ASSERT_FLOAT_NAN(a)                                                                        \
