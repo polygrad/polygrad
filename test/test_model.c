@@ -5152,6 +5152,63 @@ TEST(model, from_binding_arrays_forward_e2e) {
   PASS();
 }
 
+TEST(model, from_bindings_state_snapshot_preserves_internal_alias_only) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  float initial[] = {2, 3}, zeros[] = {0, 0}, inputs[] = {10, 20};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  PolyTensor *w = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(x);
+  ASSERT_NOT_NULL(w);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, poly_tensor_uop_physical(w), initial, sizeof(initial)), 0);
+  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_MUL, x, w);
+  PolyBindingSpec bindings[] = {
+      {.name = "x", .role = POLY_ROLE_INPUT, .tensor = x},
+      {.name = "w", .role = POLY_ROLE_PARAM, .tensor = w, .flags = POLY_BIND_F_SNAPSHOT},
+      {.name = "alias", .role = POLY_ROLE_PARAM, .tensor = w, .flags = POLY_BIND_F_SNAPSHOT},
+      {.name = "out", .role = POLY_ROLE_OUTPUT, .tensor = out},
+  };
+  const char *entry_inputs[] = {"x"}, *entry_outputs[] = {"out"};
+  PolyEntrypointSpec entry = {
+      .name = "forward",
+      .inputs = entry_inputs,
+      .n_inputs = 1,
+      .outputs = entry_outputs,
+      .n_outputs = 1,
+  };
+  PolyModelError error = {0};
+  bindings[2].flags = 0;
+  ASSERT_TRUE(poly_model_from_bindings(ctx, bindings, 4, &entry, 1, NULL, &error) == NULL);
+  bindings[2].flags = POLY_BIND_F_SNAPSHOT;
+  bindings[0].flags = POLY_BIND_F_SNAPSHOT;
+  ASSERT_TRUE(poly_model_from_bindings(ctx, bindings, 4, &entry, 1, NULL, &error) == NULL);
+  bindings[0].flags = 0;
+  PolyModel *first = poly_model_from_bindings(ctx, bindings, 4, &entry, 1, NULL, &error);
+  PolyModel *second = poly_model_from_bindings(ctx, bindings, 4, &entry, 1, NULL, &error);
+  ASSERT_NOT_NULL(first);
+  ASSERT_NOT_NULL(second);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, poly_tensor_uop_physical(w), zeros, sizeof(zeros)), 0);
+  PolyIOBinding io[] = {POLY_IO_BINDING_ARRAY("x", inputs, POLY_FLOAT32)};
+  ASSERT_INT_EQ(poly_model_forward(first, io, 1), 0);
+  int64_t count = 0;
+  float *result = poly_model_buf_data_named(first, "out", &count);
+  ASSERT_NOT_NULL(result);
+  ASSERT_FLOAT_EQ(result[0], 20, 0);
+  ASSERT_FLOAT_EQ(result[1], 60, 0);
+  float *state = poly_model_buf_data_named(first, "w", &count);
+  ASSERT_NOT_NULL(state);
+  ASSERT_EQ(state, poly_model_buf_data_named(first, "alias", &count));
+  state[0] = 7;
+  ASSERT_FLOAT_EQ(poly_model_buf_data_named(second, "w", &count)[0], 2, 0);
+  float author[2];
+  ASSERT_INT_EQ(poly_buffer_read(ctx, poly_tensor_uop_physical(w), author, sizeof(author)), 0);
+  ASSERT_FLOAT_EQ(author[0], 0, 0);
+  poly_model_free(first);
+  poly_model_free(second);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(model, from_bindings_snapshots_lazy_host_parameter) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

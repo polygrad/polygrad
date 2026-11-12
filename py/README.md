@@ -264,6 +264,10 @@ supports fixed-shape state and explicit entrypoint writes; see the
 
 ### Capture and input rules
 
+Callable capture copies parameter and auxiliary state into the Model. Later writes
+to the authoring Tensors, or their disposal, do not change the captured state.
+Names referring to the same storage share one copy within each Model.
+
 - `controls` declares named integer Variables. Pass values through
   `model.call(..., controls={...})`. An entrypoint's `controls` mapping overrides
   shared declarations; `{}` declares none. Controls must occur in that entrypoint's

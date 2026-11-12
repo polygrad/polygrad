@@ -7,6 +7,49 @@ from polygrad.models import MLP, Graph, Sequential
 from polygrad.tensor import Tensor
 
 
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('origin', ['host', 'empty'])
+def test_callable_state_snapshot_does_not_share_author_storage(device, origin):
+    from polygrad import create
+    with create(device=device, logical='always') as rt:
+        initial = np.array([2., 3.], np.float32)
+        weight = (rt.Tensor(initial) if origin == 'host' else rt.Tensor.empty(2)).realize().is_param_(True)
+        weight.copy_from(initial)
+        x = rt.Tensor.empty(2)
+        first = rt.Model(lambda x: x*weight, inputs={'x': x}, params={'weight': weight})
+        second = rt.Model(lambda x: x*weight, inputs={'x': x}, params={'weight': weight})
+        try:
+            weight.copy_from(np.zeros(2, np.float32))
+            data = np.array([10., 20.], np.float32)
+            np.testing.assert_array_equal(first.call('forward', x=data)['output'], [20., 60.])
+            np.testing.assert_array_equal(second.read_buffer('weight'), initial)
+            first.write_buffer('weight', np.array([4., 5.], np.float32))
+            np.testing.assert_array_equal(second.read_buffer('weight'), initial)
+            np.testing.assert_array_equal(weight.numpy(), [0., 0.])
+            np.testing.assert_array_equal(first.call('forward', x=data)['output'], [40., 100.])
+        finally:
+            first.dispose(); second.dispose(); weight.dispose(); x.dispose()
+
+
+def test_callable_snapshot_preserves_full_reshape_state_alias():
+    from polygrad import create
+    with create(device='cpu', logical='always') as rt:
+        weight = rt.Tensor.empty(4).realize().is_param_(True)
+        weight.copy_from(np.array([1., 2., 3., 4.], np.float32))
+        matrix = weight.reshape(2, 2).is_param_(True)
+        x = rt.Tensor.empty(4)
+        model = rt.Model(lambda x: x*weight + matrix.reshape(4), inputs={'x': x},
+                         params={'weight': weight, 'matrix': matrix})
+        try:
+            weight.copy_from(np.zeros(4, np.float32))
+            np.testing.assert_array_equal(model.call('forward', x=np.ones(4, np.float32))['output'], [2,4,6,8])
+            model.write_buffer('matrix', np.array([[4.,3.],[2.,1.]], np.float32))
+            np.testing.assert_array_equal(model.read_buffer('weight'), [4,3,2,1])
+            np.testing.assert_array_equal(weight.numpy(), [0,0,0,0])
+        finally:
+            model.dispose(); matrix.dispose(); weight.dispose(); x.dispose()
+
+
 def test_output_metadata_cached_without_freezing_shapes_or_snapshots(monkeypatch):
     from polygrad import create, _ffi
     from polygrad.tensor import Variable

@@ -2,6 +2,9 @@
 
 ## 0.7.3 (Unreleased)
 
+- Snapshot captured Model parameters and auxiliary state so later author Tensor
+  writes or disposal cannot change the Model. Preserve aliases within each capture.
+
 - Avoid initializing CUDA while capturing CPU-only JIT work.
 
 - Support R-only QR with bounded row counts and fixed columns, including saved

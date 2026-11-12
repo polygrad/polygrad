@@ -1,5 +1,25 @@
 'use strict'
 
+async function checkModelAuthorStateOwnership(pg) {
+  const x = pg.Tensor.empty(2), weight = pg.Tensor.empty(2).is_param_(true)
+  let first, second
+  try {
+    await weight.copyFromAsync(Float32Array.of(2, 3))
+    const author = ({x}) => x.mul(weight)
+    first = await pg.Model.fromCallableAsync(author, {inputs:{x}, params:{weight}})
+    second = await pg.Model.fromCallableAsync(author, {inputs:{x}, params:{weight}})
+    await weight.copyFromAsync(new Float32Array(2))
+    assertClose((await first.callAsync('forward', {x:Float32Array.of(10,20)})).output, [20,60], 0)
+    await first.writeBufferAsync('weight', Float32Array.of(4,5))
+    assertClose((await second.callAsync('forward', {x:Float32Array.of(10,20)})).output, [20,60], 0)
+    assertClose(await weight.toArrayAsync(), [0,0], 0)
+  } finally {
+    if (first) await first.dispose()
+    if (second) await second.dispose()
+    await weight.dispose(); await x.dispose()
+  }
+}
+
 const onnxFixture = require('../../test/fixtures/onnx.json')
 const embeddingGemma2Fixture = require('../../test/fixtures/embeddinggemma2.json')
 const embeddingGemma2ImageFixture = require('../../test/fixtures/embeddinggemma2_image.json')
@@ -3461,6 +3481,7 @@ async function runModelRuntimeTests(pg, createRuntime) {
   await test('Model minibatches match explicit training steps', () => checkModelMinibatches(pg))
   await test('Model bounded minibatches and Tensor datasets', () => checkModelBoundedMinibatches(pg))
   await test('Model trace seals independent state with named loss', () => checkModelTrace(pg, Model))
+  await test('Model state snapshot isolates author and other Models', () => checkModelAuthorStateOwnership(pg))
 
   await test('generic call validates signature and returns selected outputs', async () => {
     await checkCallSignatureAndSelectedOutputs(pg, Model)

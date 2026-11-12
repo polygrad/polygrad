@@ -639,7 +639,8 @@ static PolyModel *model_from_spec(
     PolyUOp **physical_sinks,
     PolyDevice initial_device,
     bool owns_ctx,
-    bool free_spec
+    bool free_spec,
+    const BuildBinding *author_bindings
 );
 static PolyUOp *model_binding_on_device(PolyCtx *ctx, PolyUOp *logical, PolyDevice device);
 
@@ -1086,6 +1087,10 @@ static PolyStatus append_existing_tensor_binding(
   const PolyUOp *identity = model_storage_identity(inst->ctx, logical_value);
   if (identity) buffer = (PolyUOp *)identity;
   bool may_snapshot = role == POLY_ROLE_PARAM || role == POLY_ROLE_AUX;
+  if ((flags & POLY_BIND_F_SNAPSHOT) && !may_snapshot) {
+    poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "snapshot requires PARAM or AUX");
+    return POLY_STATUS_INVALID;
+  }
   if (require_buffer && !buffer &&
       (!may_snapshot || !logical_value || !physical_value ||
        poly_tensor_root_has_unplaced_buffer(inst->ctx, physical_value))) {
@@ -2085,7 +2090,8 @@ PolyStatus poly_model_build(PolyModel *inst, PolyModelError *err) {
   };
   PolyDevice default_device = poly_ctx_get_preferred_device(inst->ctx);
   if (!poly_device_can_execute(default_device)) default_device = poly_device_default();
-  PolyModel *built = model_from_spec(&spec, NULL, NULL, default_device, false, false);
+  PolyModel *built =
+      model_from_spec(&spec, NULL, NULL, default_device, false, false, build->bindings);
   free(bufs);
   free(eps);
   if (!built) {
@@ -2453,7 +2459,8 @@ static PolyModel *model_from_spec(
     PolyUOp **physical_sinks,
     PolyDevice initial_device,
     bool owns_ctx,
-    bool free_spec
+    bool free_spec,
+    const BuildBinding *author_bindings
 ) {
   PolyModel *inst = calloc(1, sizeof(PolyModel));
   if (!inst) {
@@ -2499,6 +2506,8 @@ static PolyModel *model_from_spec(
     if (actual_numel < 0 || actual_numel != numel) goto fail;
     const PolyUOp *value_identity = model_storage_identity(spec->ctx, logical_value);
     PolyUOp *resource_key = value_identity ? (PolyUOp *)value_identity : logical_value;
+    const bool snapshot_state =
+        author_bindings && (author_bindings[i].flags & POLY_BIND_F_SNAPSHOT);
 
     if (model_role_is_state(spec->bufs[i].role)) {
       for (int j = 0; j < i; j++) {
@@ -2533,6 +2542,9 @@ static PolyModel *model_from_spec(
     if (alias >= 0 && (inst->bufs[alias].numel != numel ||
                        !poly_dtype_eq(inst->bufs[alias].logical_value->dtype, value_dtype)))
       goto fail;
+    if (alias >= 0 && author_bindings &&
+        ((author_bindings[i].flags ^ author_bindings[alias].flags) & POLY_BIND_F_SNAPSHOT))
+      goto fail;
     inst->bufs[i].name = strdup(spec->bufs[i].name);
     if (!inst->bufs[i].name) goto fail;
     inst->bufs[i].role = spec->bufs[i].role;
@@ -2547,9 +2559,12 @@ static PolyModel *model_from_spec(
     inst->bufs[i].trainable = spec->bufs[i].trainable_set ? spec->bufs[i].trainable
                                                           : (spec->bufs[i].role == POLY_ROLE_PARAM);
     inst->bufs[i].logical_value = logical_value;
+    /* Frontend capture requests independent state even for an existing
+     * portable BUFFER. Explicit borrowed bindings and physical captures retain
+     * their storage contract. Alias names share one snapshot inside the Model. */
     inst->bufs[i].logical_buffer =
         alias >= 0 ? inst->bufs[alias].logical_buffer
-                   : (model_is_portable_buffer(value_identity)
+                   : (model_is_portable_buffer(value_identity) && !snapshot_state
                           ? (PolyUOp *)value_identity
                           : poly_uop_new_logical_buffer(spec->ctx, storage_dtype, numel));
     if (!inst->bufs[i].logical_buffer) goto fail;
@@ -2959,7 +2974,7 @@ static PolyModel *model_import_ir(
     return NULL;
   }
 
-  PolyModel *inst = model_from_spec(&spec, NULL, NULL, device, ctx == NULL, true);
+  PolyModel *inst = model_from_spec(&spec, NULL, NULL, device, ctx == NULL, true, NULL);
   if (!inst) return NULL;
   if (device == POLY_DEVICE_AUTO) device = poly_ctx_get_preferred_device(inst->ctx);
 
@@ -3818,7 +3833,7 @@ static int model_add_requirement(PolyModel *inst, const PolyIrRequirement *r) {
   /* Admission must not require a C compiler or a browser kernel compiler,
    * regardless of the parent's execution device. */
   PolyDevice host = POLY_DEVICE_INTERP;
-  PolyModel *check = model_from_spec(&spec, NULL, NULL, host, false, true);
+  PolyModel *check = model_from_spec(&spec, NULL, NULL, host, false, true, NULL);
   if (!check) return -1;
   RuntimeEntrypoint *ce = &check->entrypoints[0];
   int out = find_buf_by_name(check, ce->outputs[0]);
@@ -4147,7 +4162,7 @@ PolyModel *poly_model_from_program(
    * PROGRAM replay does, retain the exact LINEAR buffer operands
    * (engine/realize.py:263-319); portable placement never consumes them. */
   PolyModel *inst =
-      model_from_spec(&spec, physical_buffers, physical_sinks, POLY_DEVICE_AUTO, true, true);
+      model_from_spec(&spec, physical_buffers, physical_sinks, POLY_DEVICE_AUTO, true, true, NULL);
   free(physical_buffers);
   free(physical_sinks);
   if (!inst) return NULL;
@@ -4244,7 +4259,11 @@ static int model_bind_named_values(
     if (binding->role == POLY_ROLE_OUTPUT) continue;
     PolyUOp *source = model_binding_source(inst->ctx, binding);
     if (!source || source == binding->logical_buffer) continue;
-    PolyUOp *storage = model_shaped_storage(inst->ctx, binding, binding->logical_buffer);
+    /* A full-storage alias may have several declared shapes. Substitute the
+     * flat identity once; the authored movement nodes retain each view. */
+    PolyUOp *storage = source->op == POLY_OP_BUFFER
+                           ? binding->logical_buffer
+                           : model_shaped_storage(inst->ctx, binding, binding->logical_buffer);
     if (!storage) goto fail;
     int duplicate = -1;
     for (int j = 0; j < n_subs; j++)

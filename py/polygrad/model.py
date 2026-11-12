@@ -104,6 +104,7 @@ EXPORT_WEIGHTS_PARAMS = 1
 EXPORT_WEIGHTS_OPTIMIZER = 2
 EXPORT_WEIGHTS_DEFAULT = EXPORT_WEIGHTS_PARAMS | EXPORT_WEIGHTS_OPTIMIZER
 _BIND_F_FROZEN = 1 << 2
+_BIND_F_SNAPSHOT = 1 << 4
 
 
 def _optimizer_kind(kind):
@@ -706,7 +707,8 @@ class Model:
         def add_binding(name, role, tensor):
             name_b = _name_bytes(name)
             keepalive.append(name_b)
-            binding_rows.append(_ffi.PolyBindingSpec(name_b, int(role), tensor._tensor, 0))
+            flags = _BIND_F_SNAPSHOT if role in (ROLE_PARAM, ROLE_AUX) else 0
+            binding_rows.append(_ffi.PolyBindingSpec(name_b, int(role), tensor._tensor, flags))
 
         for name, tensor in inputs.items():
             add_binding(name, ROLE_INPUT, tensor)

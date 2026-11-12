@@ -29,6 +29,7 @@ const EXPORT_WEIGHTS_PARAMS = 1
 const EXPORT_WEIGHTS_OPTIMIZER = 2
 const EXPORT_WEIGHTS_DEFAULT = EXPORT_WEIGHTS_PARAMS | EXPORT_WEIGHTS_OPTIMIZER
 const BIND_F_FROZEN = 1 << 2
+const BIND_F_SNAPSHOT = 1 << 4
 
 function optimizerKind(kind) {
   if (typeof kind === 'string') {
@@ -510,7 +511,7 @@ function createBoundModelClass(runtime) {
     for (const [name, tensor] of Object.entries(tgts)) addBinding(name, ROLE_TARGET, tensor)
     for (const [name, tensor] of paramItems) {
       const role = tensor.isParam ? ROLE_PARAM : ROLE_AUX
-      addBinding(name, role, tensor)
+      addBinding(name, role, tensor, BIND_F_SNAPSHOT)
     }
     for (const [name, tensor] of Object.entries(outs)) addBinding(name, ROLE_OUTPUT, tensor)
     for (const [name, tensor] of Object.entries(lossMap)) addBinding(name, ROLE_OUTPUT, tensor)

@@ -107,6 +107,8 @@ typedef struct {
 #define POLY_BIND_F_OPTIM (1u << 1)
 #define POLY_BIND_F_FROZEN (1u << 2)
 #define POLY_BIND_F_TRANSIENT_ZERO (1u << 3)
+/* Copy named PARAM/AUX storage during construction. Alias rows must agree. */
+#define POLY_BIND_F_SNAPSHOT (1u << 4)
 
 /* Zero only explicitly transient AUX state; ordinary AUX/parameters survive.
  * A failed reset may have written a prefix of the reset set. */
