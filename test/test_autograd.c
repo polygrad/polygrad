@@ -15,6 +15,26 @@
 #include "../src/uop/ops.h"
 #include "../src/tensor.h"
 
+TEST(autograd, integer_edges_are_absent_but_root_seed_is_retained) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x =
+      poly_uop_variable(ctx, "x", poly_arg_float(-4), poly_arg_float(4), POLY_FLOAT32, 1, false);
+  PolyDType discrete[] = {POLY_INT32, POLY_BOOL};
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *integer = poly_uop_cast(ctx, x, discrete[i]);
+    PolyUOp *loss = poly_uop_cast(ctx, integer, POLY_FLOAT32);
+    PolyUOp *targets[] = {x, integer, loss}, *grads[3];
+    uint8_t present[3] = {0};
+    ASSERT_INT_EQ(poly_uop_grad_many_ex(ctx, loss, NULL, targets, 3, grads, present), 0);
+    ASSERT_TRUE(!present[0] && !present[1] && present[2]);
+    /* The source-edge filter must not discard an explicitly seeded root. */
+    ASSERT_INT_EQ(poly_uop_grad_many_ex(ctx, integer, NULL, &integer, 1, grads, present), 0);
+    ASSERT_TRUE(present[0]);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(autograd, custom_output_discovery_deduplicates_in_dependency_order) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_uop_const_float(ctx, 1);

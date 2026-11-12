@@ -32,6 +32,74 @@
 #include "../src/codegen/codegen.h"
 #include "../src/utils.h"
 
+TEST(tensor, custom_kernel_scalar_remapping_is_simultaneous) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *variable =
+      poly_uop_variable(ctx, "limit", poly_arg_int(1), poly_arg_int(4), POLY_INT32, 1, false);
+  PolyUOp *bound = poly_uop_bind(ctx, variable, 2);
+  int64_t shape[] = {4};
+  PolyTensor *inputs[] = {
+      poly_tensor_create_with_roots(ctx, bound, bound, POLY_TENSOR_VALUE, POLY_DEVICE_CPU),
+      poly_tensor_empty(ctx, POLY_INT32, shape, 1, POLY_DEVICE_CPU),
+      poly_tensor_empty(ctx, POLY_INT32, shape, 1, POLY_DEVICE_CPU)};
+  PolyUOp *params[3];
+  for (int i = 0; i < 3; i++) {
+    ASSERT_NOT_NULL(inputs[i]);
+    params[i] = poly_uop_placeholder_like(ctx, inputs[i]->uop_physical, i);
+  }
+  PolyUOp *range = poly_uop_range_expr(ctx, params[0], 0, POLY_AXIS_LOOP);
+  PolyUOp *store = poly_uop_store(
+      ctx, poly_uop_index(ctx, params[1], &range, 1), poly_uop_index(ctx, params[2], &range, 1)
+  );
+  PolyUOp *end = poly_uop_end(ctx, store, &range, 1);
+  PolyUOp *body = poly_uop_sink(ctx, &end, 1);
+  PolyTensor *outputs[3] = {0};
+  ASSERT_INT_EQ(poly_tensor_custom_kernel(ctx, body, inputs, 3, 0, outputs), 0);
+  PolyUOp *call = outputs[1]->uop_physical->src[1];
+  ASSERT_INT_EQ(call->op, POLY_OP_CALL);
+  int n = 0, globals = 0, scalars = 0;
+  bool slots[2] = {false};
+  PolyUOp **topo = poly_uop_toposort(ctx, call->src[0], &n);
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op != POLY_OP_PARAM) continue;
+    if (poly_uop_is_alu_param(u)) {
+      scalars++;
+      ASSERT_STR_EQ(u->arg.param->name, "limit");
+      ASSERT_INT_EQ(u->arg.param->min_val.i, 1);
+      ASSERT_INT_EQ(u->arg.param->max_val.i, 4);
+    } else {
+      int64_t slot = u->arg.param->slot;
+      ASSERT_TRUE(slot >= 0 && slot < 2);
+      slots[slot] = true;
+      globals++;
+    }
+  }
+  ASSERT_INT_EQ(scalars, 1);
+  ASSERT_INT_EQ(globals, 2);
+  ASSERT_TRUE(slots[0] && slots[1]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, mixed_cat_promotes_before_padding_and_arithmetic) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = poly_test_program_param(ctx, POLY_BOOL, 1, 0);
+  PolyUOp *b = poly_test_program_param(ctx, POLY_FLOAT32, 2, 1);
+  PolyUOp *inputs[] = {a, b};
+  PolyUOp *promoted[] = {poly_uop_cast(ctx, a, POLY_FLOAT32), b};
+  PolyUOp *out = poly_uop_cat(ctx, inputs, 2, 0);
+  ASSERT_NOT_NULL(out);
+  ASSERT_PTR_EQ(out, poly_uop_cat(ctx, promoted, 2, 0));
+  ASSERT_TRUE(poly_dtype_eq(out->dtype, POLY_FLOAT32));
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort(ctx, out, &n);
+  for (int i = 0; i < n; i++)
+    ASSERT_TRUE(topo[i]->op != POLY_OP_OR);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, gradient_target_admission_is_context_and_graph_scoped) {
   PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);

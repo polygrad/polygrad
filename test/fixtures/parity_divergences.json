@@ -25,6 +25,182 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-046",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "6a404871bbe527136c04997bbd3ea4abd323e2f3",
+        "5c3915d255b9179162cfd2a263dd0673f0566302"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen"
+      ],
+      "area": "Signed intermediates introduced by reassociation",
+      "tinygrad": "Pinned symbolic rules can replace safe signed arithmetic with an overflowing intermediate, producing wrong comparisons.",
+      "polygrad": "Require the introduced signed intermediate to fit for coefficient gathering with an addend, repeated-add gathering, WHERE gathering with an addend, and moving constants to the end of ADD/MUL. Weak integers and unsigned arithmetic retain their existing rules.",
+      "rationale": "Backport no_overflow and the adjacent repeated-add guard only. Do not adopt newer constant-wrapping or floating-point reassociation policies.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/uop/symbolic.c:signed_intermediate_fits",
+        "test/test_sym.c:signed_reassociation_preserves_safe_intermediates",
+        "py/tests/test_upstream_backports.py:test_signed_intermediates_upstream_20261112",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-047",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "d169a9d21b71fc7c77ac2b00da49a626c65fcc56"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen"
+      ],
+      "area": "Masked INDEX bounds include zero",
+      "tinygrad": "Pinned INDEX bounds copy storage bounds, allowing comparisons of masked positive or negative reads to fold incorrectly.",
+      "polygrad": "Include zero when any INDEX coordinate may be invalid, in compact integer, exact integer and typed floating interval queries. Existing conservative LOAD bounds remain unchanged.",
+      "rationale": "A masked read produces zero even if all stored values exclude it.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/uop/symbolic.c:index_may_read_zero",
+        "test/test_sym.c:masked_index_bounds_include_zero",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-048",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "e51dc1d77284939bf700d7d585835140e4929e57"
+      ],
+      "status": "approved",
+      "stages": [
+        "gradient",
+        "tensor",
+        "model"
+      ],
+      "area": "Stop gradients at integer and boolean edges",
+      "tinygrad": "Pinned reverse mode propagates gradients through integer and boolean sources, including float-to-int-to-float paths.",
+      "polygrad": "Skip discrete source edges before shape reduction and accumulation. Preserve the explicitly seeded root and floating casts.",
+      "rationale": "Discrete conversion is not a differentiable path. Tensor and portable Model gradients share the same C admission rule.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/mixin/gradient.c:compute_gradient",
+        "test/test_autograd.c:integer_edges_are_absent_but_root_seed_is_retained",
+        "py/tests/test_model.py:test_portable_gradient_stops_at_integer_edges",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-049",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "ed663ee9a5520bad29901cebb9281a69fc73c5ee"
+      ],
+      "status": "approved",
+      "stages": [
+        "python-state"
+      ],
+      "area": "PyTorch strided storage views",
+      "tinygrad": "Pinned Python torch_load slices prod(shape) elements and handles only permutation-contiguous layouts.",
+      "polygrad": "Slice the actual storage span, then express strided views with existing unfold operations, including empty views. Keep the existing archive grammars and noncontiguous BF16 restriction.",
+      "rationale": "Column slices and stepped rows contain gaps in storage. The C restricted checkpoint decoder already handles these layouts.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "py/polygrad/nn/state.py:torch_load",
+        "py/tests/test_nn.py:test_torch_strided_views_upstream_20261112",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-050",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "274b36b4cb043ab7fc429954ee1f12cc928e07ca"
+      ],
+      "status": "approved",
+      "stages": [
+        "tensor"
+      ],
+      "area": "Promote concatenation operands before selecting ADD or OR",
+      "tinygrad": "Pinned unequal-width cat can select boolean OR before promoting a bool-first mixed-type pair.",
+      "polygrad": "Promote every unequal-width cat operand to the common dtype before padding and addition. Preserve the existing equal-width stack path and homogeneous graphs.",
+      "rationale": "Mixed bool/float concatenation must preserve the floating values in either operand order.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/tensor.c:poly_uop_cat",
+        "test/test_tensor.c:mixed_cat_promotes_before_padding_and_arithmetic",
+        "py/tests/test_upstream_backports.py:test_bool_cat_promotion_upstream_20261112",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-051",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "62141fe25a8ad088b50a5e0b12238534f5053103",
+        "ec91b74b5b6b0fc924b72d3f27689679ca2438b9",
+        "cf335e26b7ab63aa5da9132f884e2b4bad7495b4"
+      ],
+      "status": "approved",
+      "stages": [
+        "codegen",
+        "linearize"
+      ],
+      "area": "Loop bounds and ordering preserve effects",
+      "tinygrad": "Pinned range shortening considers addresses but can omit ranges in store values/dependencies, extend symbolic bounds, or move an outer store inside an empty loop using iteration-count priority.",
+      "polygrad": "Inspect complete STORE ranges, cap each candidate bound by the original end, and order linearization by open-range count then existing priority/tuple keys. Iteration counts no longer order operations.",
+      "rationale": "Bounds and lexical loop nesting determine whether effects execute. This allows the upstream linear order change, not a second scheduler or relaxed dependency checks.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/codegen/simplify.c:mark_gated",
+        "src/codegen/late/linearizer.c:poly_linearize",
+        "test/test_codegen.c:linearize_keeps_store_before_empty_loop",
+        "test/test_reduce_simplify.c:gated_store_preserves_symbolic_loop_end",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
+      "id": "PG-DIV-052",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "a6addc2d4344ef51636626e937afece3147f0db3"
+      ],
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "call",
+        "runtime"
+      ],
+      "area": "Bound scalar arguments in custom kernels",
+      "tinygrad": "Pinned custom_kernel constructs buffer placeholders for all arguments, including bound scalar variables. The original symbolic-loop probe loses that dependency when its guard replaces the loop bound.",
+      "polygrad": "The shared Tensor custom-kernel constructor turns placeholders for bound variables into ALU PARAMs retaining their names and bounds, numbers remaining buffers densely, and selects the call device from the first buffer. Keep the pinned AFTER/STORE binding representation and final PARAM validation.",
+      "rationale": "Admit the scalar argument behavior used by upstream symbolic-loop regressions without porting upstream tag removal or its later variable representation.",
+      "approval": "User said \"proceed\", confirmed these fixes make sense, then \"proceed then\" on 2026-11-12 after the audit recommended scoped upstream backports while retaining the v0.14 pin.",
+      "evidence": [
+        "src/tensor.c:custom_kernel_scalar_params",
+        "py/tests/test_upstream_backports.py:test_symbolic_custom_kernel_keeps_bound_and_buffer_slots",
+        "/media/anton/eve/projects/polygrad/validation-20261112/evidence/report.txt",
+        "/media/anton/eve/projects/polygrad/validation-20261112/implementation/"
+      ],
+      "close_when": "The pinned reference includes equivalent fixes and the scoped graph/value regressions pass. This row permits only the described transformation differences."
+    },
+    {
       "id": "PG-DIV-045",
       "status": "approved",
       "stages": [

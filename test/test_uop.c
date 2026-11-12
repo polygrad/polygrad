@@ -29,6 +29,28 @@
 #include <unistd.h>
 #endif
 
+TEST(uop, kernel_info_options_are_owned_and_do_not_disable_rewriting) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = poly_uop_sink(ctx, NULL, 0);
+  PolyUOp *automatic = poly_uop_kernel_info(ctx, sink, false);
+  PolyUOp *empty = poly_uop_kernel_info(ctx, sink, true);
+  ASSERT_TRUE(!automatic->arg.kernel_info->has_opts_to_apply);
+  ASSERT_TRUE(empty->arg.kernel_info->has_opts_to_apply);
+  ASSERT_INT_EQ(empty->tag, 0);
+  ASSERT_INT_EQ(empty->arg.kernel_info->n_opts_to_apply, 0);
+  int64_t args[] = {2, 1, 0};
+  PolyUOp *explicit =
+      poly_uop_kernel_opt(ctx, empty, POLY_OPT_TC, true, 0, POLY_OPT_ARG_INT_TUPLE, args, 3);
+  ASSERT_NOT_NULL(explicit);
+  args[0] = 99;
+  ASSERT_INT_EQ(explicit->arg.kernel_info->opts_to_apply[0].arg_tuple[0], 2);
+  ASSERT_INT_EQ(explicit->arg.kernel_info->n_opts_to_apply, 1);
+  ASSERT_INT_EQ(empty->arg.kernel_info->n_opts_to_apply, 0);
+  ASSERT_TRUE(poly_uop_kernel_opt(ctx, empty, -1, false, 0, POLY_OPT_ARG_NONE, NULL, 0) == NULL);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, source_count_limit_accepts_boundary) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp **sources = malloc(UINT16_MAX * sizeof(*sources));

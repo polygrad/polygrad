@@ -1722,3 +1722,15 @@ class TestVariable:
         assert "N" in repr(v)
         bound = v.bind(32)
         assert "32" in repr(bound)
+
+
+def test_torch_strided_views_upstream_20261112(tmp_path):
+    # Saved by torch.save. Exercise the archive without a runtime Torch dependency.
+    packed = 'eJyllMtu01AQho8vcYIpSS/Q0gKh7QKlEqS2m0sDgrYR8sYL0qBKERvLtd3aqhvn2CdFrYRUCTWoWx4AsYBngGXfALFnAWLFBsQTwLFdXNslKZdRRkdJ5pv5fWbGDYmiAchkwCkbBqPARY6p6dq8piCl2NmyxHoWPIrZPvkEgkKLwoBqW5BQke2oRlHuItNyWdnR17umpclIb7u2I+8ILCQLhVYah7s4UtnUIRUgrGjZCnoY/MhCukXgGA6mgtSdLmSkIQTTqxIhUQcwI9EH8NyhimtauopMu+2yDxxNd3TtvqkiFrJzTXgewaEmvNCi/Wp6B2YNXNygDNpIGX663KoEJFKie3BYykhED44cGh45iuBYE15spTC5btnqFryURMd9JRLZgxMS7aGXA3QSwakmvOKj+nYH7cKrSfRagIIezAfo9QCdRnCmCWe7xYaUzsx92nu1hu/A80bfJk2AG2GTihu2s60geUd3XHwhYn020avfGe/VevPtw1Pvuj3vX2sKVE9qHXdPVixzs72tt5FYX/iDcqesUvIELD2GX0hcghwoYAQshQLWd5Fuew0X63f+pe4vs0yELN3TcHD38ySDqzADNWTBvdhWzHNi/fZ/CABgfwmnXcYf7PvYX2I/wv4RO1jBe4h9GjuHfXnFU3r0Y+Yr523HQKU5MBYqDUcil5S6wHoZ37/YXDv7/vNAOBkA/+Fd3THxBOwp3gbKpibWi395F3y5KizytVqZ5xfLpUppgRMqXLkmCHypWqsKJb5S4qqLnD8lP75vyAWso+CrJDyxoc7ougyfUp58jyXp6AJMxMjXBOi3YMkk0SGeig8uCQZsTjJPdBBHYnmeR/KEC5DEo9ORjeHjFEjMbpKNzkEuxh5F2D7PH21PPgaP0uCMwWlIDHPzODpP3QrJdOJ8RwTnWzo4Mef/9YwJvgdvsBQTMGk/Poj9CY6Ygrg='
+    archive = tmp_path / 'strided.pt'
+    archive.write_bytes(zlib.decompress(base64.b64decode(packed)))
+    state = torch_load(archive)
+    np.testing.assert_array_equal(state['col'].numpy(), [2., 6., 10.])
+    np.testing.assert_array_equal(state['step'].numpy(), [[1., 2., 3., 4.], [9., 10., 11., 12.]])
+    np.testing.assert_array_equal(state['block'].numpy(), [[2., 3.], [6., 7.], [10., 11.]])
+    assert state['empty'].shape == (3, 0)

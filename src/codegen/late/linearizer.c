@@ -8,8 +8,8 @@
 #include "codegen/late/linearizer.h"
 #include "codegen/codegen.h"
 #include "codegen/simplify.h"
-#include "bigint.h"
 #include "ctx.h"
+#include "bigint.h"
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
@@ -903,47 +903,6 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
   return rank;
 }
 
-/* Python's run_count is exact. Keep ordinary products allocation-free, promoting
- * only overflow to the existing integer owner rather than saturating sort keys. */
-typedef struct {
-  int64_t small;
-  PolyInt large;
-} RunCount;
-
-static bool run_count_mul(RunCount *count, uint64_t extent) {
-  int64_t product;
-  if (!count->large.limbs && extent <= INT64_MAX &&
-      !__builtin_mul_overflow(count->small, (int64_t)extent, &product)) {
-    count->small = product;
-    return true;
-  }
-  uint32_t base_limbs[] = {(uint32_t)count->small, (uint32_t)((uint64_t)count->small >> 32)};
-  uint32_t factor_limbs[] = {(uint32_t)extent, (uint32_t)(extent >> 32)};
-  PolyInt base = {
-      .sign = count->small != 0,
-      .n_limbs = base_limbs[1] ? 2 : count->small != 0,
-      .limbs = base_limbs};
-  PolyInt factor = {
-      .sign = extent != 0, .n_limbs = factor_limbs[1] ? 2 : extent != 0, .limbs = factor_limbs};
-  PolyInt candidate = {0};
-  if (!poly_int_mul(&candidate, count->large.limbs ? &count->large : &base, &factor)) {
-    poly_int_free(&candidate);
-    return false;
-  }
-  poly_int_free(&count->large);
-  if (poly_int_to_i64(&candidate, &count->small))
-    poly_int_free(&candidate);
-  else
-    count->large = candidate;
-  return true;
-}
-
-static int run_count_cmp(const RunCount *a, const RunCount *b) {
-  if (a->large.limbs && b->large.limbs) return poly_int_cmp(&a->large, &b->large);
-  if (a->large.limbs || b->large.limbs) return a->large.limbs ? 1 : -1;
-  return (a->small > b->small) - (a->small < b->small);
-}
-
 PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   if (n_out) *n_out = 0;
   if (!ctx || !sink) return NULL;
@@ -959,7 +918,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   Heap heap = {0};
   uint64_t *ranges = NULL;
   int *out_deg = NULL, *prio = NULL, *tuplize_rank = NULL, *ideal = NULL, *nkey = NULL;
-  RunCount *run_count = NULL;
+  int *range_count = NULL;
   int64_t *extra = NULL;
   PolyUOp **result = NULL;
   int rlen = 0;
@@ -971,7 +930,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
 
   /* 3. Compute ranges bitset per UOp (forward pass).
    * Mirrors tinygrad's UOp.ranges property: the set of RANGE ops
-   * each UOp is "inside". Used to compute run_count. */
+   * each UOp is "inside". Empty loops still contribute one nesting level. */
   int words = n / 64 + (n % 64 != 0);
   if ((size_t)n > SIZE_MAX / sizeof(uint64_t) / (size_t)words) goto fail;
   ranges = linearizer_calloc((size_t)n * (size_t)words, sizeof(uint64_t));
@@ -998,13 +957,13 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     }
   }
 
-  /* 4. Compute out_degree, run_count, priority, extra (reverse pass).
-   * Sort key mirrors tinygrad: (run_count, priority, extra). */
+  /* Upstream cf335e26b orders by nesting depth, not iteration count. A
+   * zero-trip inner loop must not pull an outer effect into its body. */
   out_deg = linearizer_calloc(n, sizeof(int));
-  run_count = linearizer_calloc(n, sizeof(*run_count));
+  range_count = linearizer_calloc(n, sizeof(*range_count));
   prio = linearizer_malloc((size_t)n * sizeof(int));
   extra = linearizer_malloc((size_t)n * sizeof(int64_t));
-  if (!out_deg || !run_count || !prio || !extra) goto fail;
+  if (!out_deg || !range_count || !prio || !extra) goto fail;
 
   for (int i = n - 1; i >= 0; i--) {
     PolyUOp *u = topo[i];
@@ -1014,24 +973,9 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
       out_deg[si]++;
     }
 
-    /* run_count = prod([int(r.vmax)+1 for r in u.ranges]) */
-    run_count[i].small = 1;
     const uint64_t *r = ranges + (size_t)i * (size_t)words;
-    for (int w = 0; w < words; w++) {
-      uint64_t bits = r[w];
-      while (bits) {
-        int bit = __builtin_ctzll(bits);
-        int b = w * 64 + bit;
-        if (b < n && topo[b]->op == POLY_OP_RANGE && topo[b]->n_src > 0) {
-          /* Literal pinned priority is int(range.vmax)+1, not only a literal
-           * CONST bound (codegen/late/linearizer.py:19-20). */
-          int64_t rmin = 0, rmax = 0;
-          poly_uop_minmax(ctx, topo[b], &rmin, &rmax);
-          if (rmax < -1 || !run_count_mul(&run_count[i], (uint64_t)rmax + 1)) goto fail;
-        }
-        bits &= bits - 1;
-      }
-    }
+    for (int w = 0; w < words; w++)
+      range_count[i] += __builtin_popcountll(r[w]);
 
     prio[i] = uop_priority(u);
     extra[i] = INT64_MIN; /* sentinel for None (sorts before any int) */
@@ -1043,7 +987,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     if (!tuplize_rank) goto fail;
   }
 
-  /* 6. Build ideal order: sort by (run_count, priority, extra, tuplize, topo_idx).
+  /* 6. Build ideal order: sort by (range_count, priority, extra, tuplize, topo_idx).
    * Matches tinygrad's sorted(lst, key=lambda x: priorities[x]+x.tuplize). */
   ideal = linearizer_malloc((size_t)n * sizeof(int));
   if (!ideal) goto fail;
@@ -1051,7 +995,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     ideal[i] = i;
 
   /* Insertion sort (stable, sufficient for kernel sizes).
-   * Sort key: (run_count, priority, extra, tuplize).
+   * Sort key: (range_count, priority, extra, tuplize).
    * Matches tinygrad's sorted(lst, key=lambda x: priorities[x]+x.tuplize). */
   for (int i = 1; i < n; i++) {
     int ki = ideal[i];
@@ -1060,7 +1004,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     int j = i - 1;
     while (j >= 0) {
       int ji = ideal[j];
-      int rc = run_count_cmp(&run_count[ji], &run_count[ki]);
+      int rc = (range_count[ji] > range_count[ki]) - (range_count[ji] < range_count[ki]);
       if (rc > 0) {
         ideal[j + 1] = ideal[j];
         j--;
@@ -1105,19 +1049,14 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     for (int i = 0; i < n; i++) {
       PolyUOp *u = topo[i];
       PolyDType ldt = linearizer_tuplize_dtype(u);
-      char small_count[32];
-      snprintf(small_count, sizeof(small_count), "%lld", (long long)run_count[i].small);
-      char *large_count =
-          run_count[i].large.limbs ? poly_int_to_decimal(&run_count[i].large) : NULL;
       fprintf(
           stderr,
-          "[lin] topo[%d] %s run_count=%s prio=%d nkey=%d out_deg=%d arg=%d:%lld "
+          "[lin] topo[%d] %s range_count=%d prio=%d nkey=%d out_deg=%d arg=%d:%lld "
           "ldt=%s/%d/%d src=[",
-          i, poly_op_name(u->op), large_count ? large_count : small_count, prio[i], nkey[i],
-          out_deg[i], u->arg.kind, (long long)(u->arg.kind == POLY_ARG_INT ? u->arg.i : 0),
-          ldt.name ? ldt.name : "?", ldt.priority, ldt.bitsize
+          i, poly_op_name(u->op), range_count[i], prio[i], nkey[i], out_deg[i], u->arg.kind,
+          (long long)(u->arg.kind == POLY_ARG_INT ? u->arg.i : 0), ldt.name ? ldt.name : "?",
+          ldt.priority, ldt.bitsize
       );
-      free(large_count);
       for (int j = 0; j < u->n_src; j++) {
         int si = imap_try_get(&idx, u->src[j]);
         fprintf(stderr, "%s%d", j ? "," : "", si);
@@ -1166,10 +1105,7 @@ cleanup:
   heap_destroy(&heap);
   free(ranges);
   free(out_deg);
-  if (run_count)
-    for (int i = 0; i < n; i++)
-      poly_int_free(&run_count[i].large);
-  free(run_count);
+  free(range_count);
   free(prio);
   free(extra);
   free(tuplize_rank);

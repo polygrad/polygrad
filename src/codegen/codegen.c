@@ -2884,6 +2884,7 @@ static bool beam_cache_key(
   bool webgpu_compare = poly_get_beam_compare() && beam_device(opts) == POLY_DEVICE_WEBGPU;
   int fields[] = {
       POLYGRAD_ABI_VERSION,
+      1, /* Compiler rules: signed bounds, masked reads and effect-aware loop ordering. */
       width,
       poly_getenv_flag_default("BEAM_ESTIMATE", true),
       poly_get_beam_compare() ? (webgpu_compare ? 4 : 3) : 0,

@@ -423,10 +423,15 @@ static PolyMap *compute_gradient(
 
 #define GRAD_ADD(source, value)                                                                    \
   do {                                                                                             \
-    if (!grad_add(ctx, grads, (source), (value))) GRAD_REVERSE_FAIL();                             \
+    PolyUOp *_source = (source);                                                                   \
+    if (!_source) GRAD_REVERSE_FAIL();                                                             \
+    /* Discrete edges terminate differentiation before shaping/accumulation. */                    \
+    if (!poly_dtype_is_int(_source->dtype) && !poly_dtype_is_bool(_source->dtype) &&               \
+        !grad_add(ctx, grads, _source, (value)))                                                   \
+      GRAD_REVERSE_FAIL();                                                                         \
   } while (0)
 
-  GRAD_ADD(loss, initial_grad);
+  if (!grad_add(ctx, grads, loss, initial_grad)) GRAD_REVERSE_FAIL();
 
   for (int i = n_walk - 1; i >= 0; i--) {
     PolyUOp *u = walk[i];

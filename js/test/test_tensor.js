@@ -131,6 +131,90 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('upstream signed intermediate reassociation', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const t = T.arange(3, {dtype: 'int32'}), c = new T([false, true], {dtype: 'bool'})
+    const [a, b, x, y] = [[1, 0], [1, 1], [2, 0], [2**30, 1]].map(v => new T(v, {dtype: 'int32'}))
+    const masked = c.where(0, b.mul(2**30))
+    const cases = [
+      [t.mul(2**29).sub(2**30).add(t.mul(2**29)).lt(2**29), [1, 1, 0]],
+      [t.sub(2**30).add(t.mul(2**30-1)).lt(2**29), [1, 1, 0]],
+      [a.mul(2**30).sub(2**30).add(b.mul(2**30)).lt(2**29), [0, 1]],
+      [x.mul(-1).mul(y).lt(-1), [1, 0]],
+      [masked.sub(2**30).add(masked).lt(2**29), [0, 1]],
+    ]
+    for (const [out, expected] of cases) assertClose(await out.toArray(), expected, 0)
+  }))
+
+  await test('upstream integer and boolean edges stop gradients', isolatedRuntime(async rt => {
+    const x = new rt.Tensor([-1.3, .4, 2.6], {dtype: 'float32'})
+    const mixed = x.add(x.mul(2).cast('int32').cast('float32'))
+      .add(x.mul(2).cast('bool').cast('float32'))
+    const [grad] = mixed.sum().gradient(x)
+    assertClose(await grad.toArray(), [1, 1, 1], 0)
+  }))
+
+  await test('upstream concatenation promotes before choosing arithmetic', isolatedRuntime(async rt => {
+    for (const n of [1, 2]) {
+      const a = new rt.Tensor([true], {dtype: 'bool'})
+      const b = new rt.Tensor([2, 3].slice(0, n), {dtype: 'float32'})
+      for (const [out, expected] of [[a.cat(b), [1, ...[2, 3].slice(0, n)]],
+        [b.cat(a), [...[2, 3].slice(0, n), 1]]]) {
+        assert(out.dtype === 'float32', 'mixed cat dtype')
+        assertClose(await out.toArray(), expected, 0)
+      }
+    }
+  }))
+
+  await test('nonfinite literal integer casts reject', isolatedRuntime(async rt => {
+    for (const value of [NaN, Infinity, -Infinity]) {
+      let rejected = false
+      try { await new rt.Tensor(value).cast('int32').item() } catch (_) { rejected = true }
+      assert(rejected, 'nonfinite literal cast must fail')
+    }
+  }))
+
+  await test('customKernel options retain compiler passes', isolatedRuntime(async rt => {
+    for (const opts of [null, [], [{op: 2, axis: 0, arg: 2}]]) {
+      const out = rt.Tensor.empty([4], {dtype: 'float32'})
+      const x = new rt.Tensor([1, 2, 3, 4], {dtype: 'float32'})
+      const result = out.customKernel(x, (d, a) => {
+        const r = rt.uop.range(4, 0)
+        return d.index(r).store(a.index(r).add(1)).end(r).sink(
+          new rt.uop.KernelInfo({opts_to_apply: opts}))
+      })[0]
+      assertClose(await result.toArray(), [2, 3, 4, 5], 0)
+    }
+  }))
+
+  await test('customKernel scalar arguments keep buffer slots', isolatedRuntime(async rt => {
+    for (const order of [[0, 1, 2], [1, 0, 2], [0, 2, 1]]) for (const value of [2, 6]) {
+      const n = new rt.Tensor(rt.uop.variable('custom_limit', 1, 8, 'int32').bind(value))
+      const out = rt.Tensor.zeros([8], {dtype: 'int32'}).contiguous()
+      const input = new rt.Tensor(Array(8).fill(7), {dtype: 'int32'})
+      const inputs = order.map(i => [out, n, input][i])
+      const result = inputs[0].customKernel(...inputs.slice(1), (...params) => {
+        const [d, limit, x] = [0, 1, 2].map(i => params[order.indexOf(i)])
+        const r = rt.uop.range(limit, 0, rt.uop.AxisType.LOOP)
+        return d.index(r).store(x.index(r).add(1)).end(r).sink(
+          new rt.uop.KernelInfo({opts_to_apply: []}))
+      })[order.indexOf(0)]
+      assertClose(await result.toArray(), [...Array(value).fill(8), ...Array(8-value).fill(0)], 0)
+    }
+  }))
+
+  await test('customKernel preserves store before empty loop', isolatedRuntime(async rt => {
+    const out = rt.Tensor.ones([1], {dtype: 'float32'}).contiguous()
+    const other = rt.Tensor.empty([1], {dtype: 'float32'})
+    const result = out.customKernel(other, (p, q) => {
+      const r = rt.uop.range(0, 0, rt.uop.AxisType.LOOP)
+      return q.after(p.index(0).store(rt.uop.constant(8, 'float32')), r).index(0)
+        .store(rt.uop.constant(64, 'float32')).end(r).sink(
+        new rt.uop.KernelInfo({opts_to_apply: []}))
+    })[0]
+    assertClose(await result.toArray(), [8], 0)
+  }))
+
   await test('broadcast reduction matvec admission', isolatedRuntime(async rt => {
     for (const n of [16, 32, 64]) {
       const values = Float32Array.from({length: n}, (_, i) => (i - n / 2) / n)

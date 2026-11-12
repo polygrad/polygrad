@@ -342,6 +342,7 @@ PolyUOp *poly_uop_unshard(
 PolyUOp *poly_uop_allreduce(PolyCtx *ctx, PolyUOp *value, PolyOps op, PolyUOp *device);
 /* Current tinygrad UOp.range (`tinygrad/uop/ops.py:563-565`). */
 PolyUOp *poly_uop_range(PolyCtx *ctx, int64_t bound, int64_t axis_id, PolyAxisType axis_type);
+PolyUOp *poly_uop_range_expr(PolyCtx *ctx, PolyUOp *bound, int64_t axis_id, PolyAxisType axis_type);
 int poly_uop_const_i64(const PolyUOp *u, int64_t *out);
 PolyUOp *poly_uop_unbind_var(PolyUOp *u);
 int poly_uop_bind_value(PolyUOp *u, int64_t *out);

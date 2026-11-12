@@ -675,6 +675,46 @@ TEST(reduce_simplify, flatten_range_preserves_bool_backedge) {
   PASS();
 }
 
+TEST(reduce_simplify, gated_store_preserves_symbolic_loop_end) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_INT32, 1, true);
+  PolyUOp *range = poly_uop_range(ctx, 8, 0, POLY_AXIS_LOOP);
+  range = poly_uop_replace_src(ctx, range, &n);
+  PolyUOp *buf = poly_test_program_param(ctx, POLY_INT32, 8, 0);
+  PolyUOp *gate =
+      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, range, poly_uop_const_int(ctx, 4), poly_arg_none());
+  PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+  PolyUOp *coord =
+      poly_uop3(ctx, POLY_OP_WHERE, POLY_WEAKINT, gate, range, invalid, poly_arg_none());
+  PolyUOp *idx = poly_uop2(ctx, POLY_OP_INDEX, POLY_INT32, buf, coord, poly_arg_none());
+  PolyUOp *store = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, idx, poly_uop_const(ctx, poly_arg_int(1), POLY_INT32),
+      poly_arg_none()
+  );
+  PolyUOp *end = poly_uop_end(ctx, store, &range, 1);
+  PolyUOp *sink = poly_uop_sink(ctx, &end, 1);
+  PolyMap *state = poly_map_new(16);
+  PolyUOp *out = poly_graph_rewrite_ctx(ctx, sink, poly_pm_simplify_ranges(), state);
+  poly_map_destroy(state);
+  ASSERT_NOT_NULL(out);
+  int count = 0, n_topo = 0;
+  PolyUOp **topo = poly_uop_toposort(ctx, out, &n_topo);
+  for (int i = 0; i < n_topo; i++)
+    if (topo[i]->op == POLY_OP_RANGE) {
+      count++;
+      PolyUOp *bound = poly_uop_substitute(
+          ctx, topo[i]->src[0], &n, (PolyUOp *[]){poly_uop_const(ctx, poly_arg_int(2), POLY_INT32)},
+          1
+      );
+      bound = poly_graph_rewrite(ctx, bound, poly_symbolic());
+      ASSERT_INT_EQ(bound->op, POLY_OP_CONST);
+      ASSERT_INT_EQ(bound->arg.i, 2);
+    }
+  ASSERT_INT_EQ(count, 1);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(reduce_simplify, simplify_ranges_uses_largest_index_guard) {
   /* tinygrad@2026-08-22/a9069c177a9d codegen/simplify.py:43-60. */
   PolyCtx *ctx = poly_ctx_new();

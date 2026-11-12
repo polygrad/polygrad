@@ -7,6 +7,23 @@ from polygrad.models import MLP, Graph, Sequential
 from polygrad.tensor import Tensor
 
 
+@pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+def test_portable_gradient_stops_at_integer_edges(device):
+    from polygrad import create, dtypes
+    with create(device=device, logical='always') as rt:
+        x = rt.Tensor([-1.3, .4, 2.6]).is_param_(False)
+        loss = (x + (2*x).cast(dtypes.int32).float() + (2*x).cast(dtypes.bool).float()).sum()
+        gradient = loss.gradient(x)[0]
+        model = rt.Model.from_tensors(params={'x': x}, outputs={'gradient': gradient})
+        restored = rt.Model.load(model.save())
+        try:
+            for current in (model, restored):
+                np.testing.assert_array_equal(current.forward()['gradient'], [1., 1., 1.])
+        finally:
+            restored.dispose()
+            model.dispose()
+
+
 @pytest.mark.parametrize('device', ['cpu', 'interp'])
 @pytest.mark.parametrize('origin', ['host', 'empty'])
 def test_callable_state_snapshot_does_not_share_author_storage(device, origin):

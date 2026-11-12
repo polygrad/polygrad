@@ -170,7 +170,10 @@ void *poly_graph_rewrite_userctx(void);
 /* ALU constant-fold executor */
 
 /* Pinned tinygrad exec_alu exposes truncate_output: symbolic constant folding
- * passes false, while execution-style callers pass true. */
+ * passes false, while execution-style callers pass true. A failed numeric CAST
+ * returns POLY_ARG_NONE (never an index Invalid or a substitute numeric value).
+ * Untruncated float-to-int results must fit int64; UOp constants use the exact
+ * arbitrary-precision constructor instead. */
 PolyArg poly_exec_alu(
     PolyOps op,
     PolyDType dtype,

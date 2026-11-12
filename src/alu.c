@@ -313,7 +313,21 @@ PolyArg poly_exec_alu(PolyOps op, PolyDType dtype, PolyArg *ops, int n_ops, bool
   if (op == POLY_OP_CAST && n_ops == 1) {
     if (poly_dtype_is_bool(dtype)) return poly_arg_bool(arg_to_bool(ops[0]));
     if (poly_dtype_is_int(dtype)) {
-      PolyArg result = poly_arg_int(arg_to_int(ops[0]));
+      PolyArg value = ops[0];
+      if (value.kind == POLY_ARG_FLOAT) {
+        /* Python int rejects non-finite values. Reduce before the C conversion
+         * for fixed-width output; the untruncated scalar API holds int64 only. */
+        if (!isfinite(value.f)) return poly_arg_none();
+        if (truncate_output) {
+          uint64_t bits = (uint64_t)fmod(trunc(fabs(value.f)), 0x1p64);
+          if (value.f < 0) bits = UINT64_C(0) - bits;
+          value = poly_arg_int(i64_from_u64(bits));
+        } else {
+          if (value.f < -0x1p63 || value.f >= 0x1p63) return poly_arg_none();
+          value = poly_arg_int((int64_t)value.f);
+        }
+      }
+      PolyArg result = poly_arg_int(arg_to_int(value));
       return truncate_output ? truncate_result(result, dtype) : result;
     }
     if (poly_dtype_is_float(dtype))

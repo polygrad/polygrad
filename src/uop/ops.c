@@ -1568,14 +1568,23 @@ PolyUOp *poly_uop_allreduce(PolyCtx *ctx, PolyUOp *value, PolyOps op, PolyUOp *d
 }
 
 /* Current tinygrad UOp.range (`tinygrad/uop/ops.py:563-565`). */
-PolyUOp *poly_uop_range(PolyCtx *ctx, int64_t bound, int64_t axis_id, PolyAxisType axis_type) {
-  if (!ctx || bound < 0 || axis_type < POLY_AXIS_DEVICE || axis_type > POLY_AXIS_LOOP) return NULL;
-  PolyUOp *bound_uop = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(bound));
-  return bound_uop
-             ? poly_uop1(
-                   ctx, POLY_OP_RANGE, POLY_WEAKINT, bound_uop, poly_arg_range(axis_id, axis_type)
-               )
+PolyUOp *poly_uop_range_expr(
+    PolyCtx *ctx,
+    PolyUOp *bound,
+    int64_t axis_id,
+    PolyAxisType axis_type
+) {
+  if (!ctx || !bound || !poly_dtype_is_int(bound->dtype) || axis_type < POLY_AXIS_DEVICE ||
+      axis_type > POLY_AXIS_LOOP)
+    return NULL;
+  PolyUOp *end = poly_uop_cast(ctx, bound, POLY_WEAKINT);
+  return end ? poly_uop1(ctx, POLY_OP_RANGE, POLY_WEAKINT, end, poly_arg_range(axis_id, axis_type))
              : NULL;
+}
+
+PolyUOp *poly_uop_range(PolyCtx *ctx, int64_t bound, int64_t axis_id, PolyAxisType axis_type) {
+  return bound >= 0 ? poly_uop_range_expr(ctx, poly_uop_const_int(ctx, bound), axis_id, axis_type)
+                    : NULL;
 }
 
 PolyUOp *poly_uop_tagged(
@@ -3289,8 +3298,8 @@ PolyUOp *poly_uop_const(PolyCtx *ctx, PolyArg val, PolyDType dtype) {
                                                 : val.f != 0.0;
       return poly_uop0(ctx, POLY_OP_CONST, dtype, poly_arg_bool(bval));
     } else {
-      /* DType.const raises for NaN/Inf-to-int. C has no exception carrier, so
-       * retain the original ALU by declining that rewrite. */
+      /* Direct construction fails here; CAST rewriting propagates the same
+       * error through REWRITE_ERROR instead of emitting an undefined C cast. */
       if (val.kind == POLY_ARG_FLOAT && !isfinite(val.f)) return NULL;
       if (val.kind == POLY_ARG_FLOAT && (val.f >= 0x1p63 || val.f < -0x1p63)) {
         /* DType.const uses Python int, even beyond the target dtype's range.

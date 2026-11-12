@@ -931,6 +931,76 @@ PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *tar
   return out;
 }
 
+static PolyUOp *custom_kernel_replace_param(PolyCtx *ctx, PolyUOp *param, const PolyBindings *b) {
+  (void)ctx;
+  (void)b;
+  return poly_map_get(poly_graph_rewrite_userctx(), poly_ptr_hash(param), param, poly_ptr_eq);
+}
+
+/* Custom kernels start with positional buffer placeholders. Scalar bindings
+ * keep their names/bounds in ALU PARAMs; buffer slots remain dense after them.
+ * This conversion belongs to the shared constructor, not language callbacks. */
+static PolyUOp *custom_kernel_scalar_params(
+    PolyCtx *ctx,
+    PolyUOp *body,
+    PolyTensor **inputs,
+    int n_inputs
+) {
+  bool has_scalars = false;
+  for (int i = 0; i < n_inputs; i++)
+    has_scalars |= poly_uop_is_bound_var(inputs[i]->uop_physical);
+  if (!has_scalars) return body;
+  int n_topo = 0;
+  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, body, &n_topo, NULL, false);
+  PolyMap *replacements = poly_map_new((size_t)n_topo + 1);
+  PolyUPat *pattern = NULL;
+  PolyPatternMatcher *matcher = NULL;
+  PolyUOp *out = NULL;
+  if (!topo || !replacements) goto done;
+  for (int j = 0; j < n_topo; j++) {
+    PolyUOp *p = topo[j];
+    if (p->op != POLY_OP_PARAM || p->arg.kind != POLY_ARG_PARAM || !p->arg.param ||
+        poly_uop_is_alu_param(p))
+      continue;
+    int64_t slot = p->arg.param->slot;
+    if (slot < 0 || slot >= n_inputs) continue; /* boundary verifier rejects it */
+    PolyUOp *arg = inputs[slot]->uop_physical;
+    PolyUOp *replacement = NULL;
+    if (poly_uop_is_bound_var(arg)) {
+      PolyUOp *variable = arg->src[0];
+      if (!poly_dtype_eq(p->dtype, variable->dtype)) goto done;
+      PolyParamArg info = *variable->arg.param;
+      info.slot = -1;
+      replacement = poly_uop(
+          ctx, POLY_OP_PARAM, variable->dtype, variable->src, variable->n_src, poly_arg_param(&info)
+      );
+    } else {
+      PolyParamArg info = *p->arg.param;
+      for (int i = 0; i < slot; i++)
+        info.slot -= poly_uop_is_bound_var(inputs[i]->uop_physical);
+      replacement = poly_uop_tagged_arg(
+          ctx, p->op, p->dtype, p->src, p->n_src, poly_arg_param(&info), p->tag, p->tag_arg
+      );
+    }
+    if (!replacement) goto done;
+    poly_map_set(replacements, poly_ptr_hash(p), p, replacement, poly_ptr_eq);
+    if (poly_map_get(replacements, poly_ptr_hash(p), p, poly_ptr_eq) != replacement) goto done;
+  }
+  /* Renumber simultaneously. A replacement slot may equal another original
+   * PARAM; recursive substitution would then alias distinct argument buffers. */
+  pattern = poly_upat_allow_any_len(poly_upat_op(POLY_OP_PARAM, NULL, 0, NULL));
+  if (!pattern) goto done;
+  PolyRule rule = {pattern, custom_kernel_replace_param};
+  matcher = poly_pm_new(&rule, 1);
+  if (matcher) out = poly_graph_walk_rewrite(ctx, body, NULL, matcher, replacements, false);
+done:
+  poly_pm_destroy(matcher);
+  poly_upat_free(pattern);
+  poly_map_destroy(replacements);
+  poly_uop_toposort_free(topo);
+  return out;
+}
+
 int poly_tensor_custom_kernel(
     PolyCtx *ctx,
     PolyUOp *body,
@@ -964,6 +1034,15 @@ int poly_tensor_custom_kernel(
     if (build_logical) logical_src[i + 1] = inputs[i]->uop_logical;
     physical_src[i + 1] = inputs[i]->uop_physical;
   }
+
+  body = custom_kernel_scalar_params(ctx, body, inputs, n_inputs);
+  if (!body) {
+    free(logical_src);
+    free(physical_src);
+    return -1;
+  }
+  physical_src[0] = body;
+  if (build_logical) logical_src[0] = body;
 
   /* Tinygrad 2026-08-22/a9069c177a9d UOp.custom_kernel creates one opaque
    * CALL over the exact ordered sources, then returns AFTER(source, same_call)
@@ -4713,6 +4792,14 @@ PolyUOp *poly_uop_cat(PolyCtx *ctx, PolyUOp **tensors, int n_tensors, int dim) {
     return poly_uop_reshape_symbolic(ctx, stacked, sh0, ndim);
   }
 
+  /* Select ADD/OR only after promotion: bool + float must not choose OR. */
+  PolyDType common = tensors[0]->dtype;
+  for (int i = 1; i < n_tensors; i++) {
+    if (!poly_dtype_least_upper(common, tensors[i]->dtype, &common)) {
+      free(cum);
+      return NULL;
+    }
+  }
   PolyUOp *acc = NULL;
   for (int i = 0; i < n_tensors; i++) {
     PolyUOp *offsets[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
@@ -4720,7 +4807,8 @@ PolyUOp *poly_uop_cat(PolyCtx *ctx, PolyUOp **tensors, int n_tensors, int dim) {
       offsets[j] = j == dim ? cum[i] : cum[0];
       sizes[j] = j == dim ? total : sh0[j];
     }
-    PolyUOp *padded = poly_uop_pad_symbolic(ctx, tensors[i], offsets, sizes, ndim);
+    PolyUOp *padded =
+        poly_uop_pad_symbolic(ctx, poly_uop_cast(ctx, tensors[i], common), offsets, sizes, ndim);
     if (!padded) {
       free(cum);
       return NULL;

@@ -983,6 +983,16 @@ void *poly_graph_rewrite_userctx(void) {
   return g_graph_rewrite_userctx;
 }
 
+/* A callback returning NULL means no match. REWRITE_ERROR instead aborts the
+ * pass, mirroring a reference exception without leaving an invalid value graph. */
+static bool rewrite_error(PolyUOp *u) {
+  if (!u || u->op != POLY_OP_REWRITE_ERROR) return false;
+  fprintf(
+      stderr, "polygrad: %s\n", u->arg.kind == POLY_ARG_STRING ? u->arg.str : "graph rewrite failed"
+  );
+  return true;
+}
+
 PolyUOp *poly_graph_rewrite_ctx_ex2(
     PolyCtx *ctx,
     PolyUOp *sink,
@@ -1089,6 +1099,11 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
         }
         if (seen) poly_map_destroy(seen);
         new_n = cur;
+      }
+
+      if (rewrite_error(new_n)) {
+        failed = true;
+        goto cleanup;
       }
 
       /* CALL gating: tinygrad's graph_rewrite treats CALL/FUNCTION bodies as
@@ -1258,12 +1273,14 @@ PolyUOp *poly_graph_walk_rewrite(
     PolyUOp *n = wi.n;
 
     if (replace_get(replace, n)) continue;
+    if (rewrite_error(n)) goto cleanup;
 
     if (wi.stage == 0) {
       /* Bottom-up: try bpm first. If it rewrites, use result as-is
        * (no descent into replacement — this is the key walk_rewrite property). */
       if (bpm) {
         PolyUOp *r = poly_pm_rewrite(bpm, ctx, n);
+        if (rewrite_error(r)) goto cleanup;
         if (r && r != n) {
           replace_set(replace, n, r);
           continue;
@@ -1329,8 +1346,9 @@ PolyUOp *poly_graph_walk_rewrite(
         if (r && r != new_n) new_n = r;
       }
 
-      replace_set(replace, n, new_n);
       if (heap_src) free(new_src);
+      if (rewrite_error(new_n)) goto cleanup;
+      replace_set(replace, n, new_n);
     }
   }
 

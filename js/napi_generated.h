@@ -4916,6 +4916,69 @@ static napi_value napi_poly_uop_isnan(napi_env env, napi_callback_info info) {
   PolyUOp *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_uop_isnan(a0, a1));
 }
+static napi_value napi_poly_uop_kernel_info(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_uop_kernel_info: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  bool a2;
+  napi_value b2;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[2], &b2));
+  NAPI_CALL(env, napi_get_value_bool(env, b2, &a2));
+  return make_external(env, poly_uop_kernel_info(a0, a1, a2));
+}
+static napi_value napi_poly_uop_kernel_opt(napi_env env, napi_callback_info info) {
+  napi_value argv[8];
+  size_t argc = 8;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 8) {
+    napi_throw_type_error(env, NULL, "poly_uop_kernel_opt: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  bool a3;
+  napi_value b3;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[3], &b3));
+  NAPI_CALL(env, napi_get_value_bool(env, b3, &a3));
+  int32_t a4;
+  napi_value v4;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[4], &v4));
+  NAPI_CALL(env, napi_get_value_int32(env, v4, &a4));
+  int32_t a5;
+  napi_value v5;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[5], &v5));
+  NAPI_CALL(env, napi_get_value_int32(env, v5, &a5));
+  int64_t a6[POLY_MAX_DIMS * 1];
+  uint32_t length6;
+  NAPI_CALL(env, napi_get_array_length(env, argv[6], &length6));
+  if (length6 > POLY_MAX_DIMS * 1) {
+    napi_throw_range_error(env, NULL, "too many dimensions");
+    return NULL;
+  }
+  if (read_int64_array(env, argv[6], a6, POLY_MAX_DIMS * 1) < 0) return NULL;
+  int32_t a7;
+  napi_value v7;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[7], &v7));
+  NAPI_CALL(env, napi_get_value_int32(env, v7, &a7));
+  double count6;
+  NAPI_CALL(env, napi_get_value_double(env, argv[7], &count6));
+  if (count6 < 0 || count6 > POLY_MAX_DIMS * 1 || count6 != floor(count6) ||
+      count6 * 1 != length6) {
+    napi_throw_range_error(env, NULL, "array length mismatch");
+    return NULL;
+  }
+  return make_external(env, poly_uop_kernel_opt(a0, a1, a2, a3, a4, a5, a6, a7));
+}
 static napi_value napi_poly_uop_layernorm_apply(napi_env env, napi_callback_info info) {
   napi_value argv[6];
   size_t argc = 6;
@@ -5465,6 +5528,24 @@ static napi_value napi_poly_uop_range_by_id(napi_env env, napi_callback_info inf
   NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
   NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
   return make_external(env, poly_uop_range_by_id(a0, a1, a2, a3));
+}
+static napi_value napi_poly_uop_range_expr_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_uop_range_expr_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2;
+  if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
+  int32_t a3;
+  napi_value v3;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
+  NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
+  return make_external(env, poly_uop_range_expr_by_id(a0, a1, a2, a3));
 }
 static napi_value napi_poly_uop_relu(napi_env env, napi_callback_info info) {
   napi_value argv[2];

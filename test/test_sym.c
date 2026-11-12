@@ -18,6 +18,66 @@
 
 /* Helper: apply symbolic_simple via graph_rewrite */
 
+TEST(sym, masked_index_bounds_include_zero) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 4, 0, POLY_AXIS_LOOP);
+  PolyUOp *cond =
+      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, r, poly_uop_const_int(ctx, 2), poly_arg_none());
+  PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+  PolyUOp *masked = poly_uop3(ctx, POLY_OP_WHERE, POLY_WEAKINT, cond, r, invalid, poly_arg_none());
+  PolyDType types[] = {POLY_INT32, POLY_INT64, POLY_FLOAT32, POLY_FLOAT64};
+  for (int t = 0; t < 4; t++)
+    for (int sign = -1; sign <= 1; sign += 2) {
+      int64_t lo = sign < 0 ? -7 : 3, hi = sign < 0 ? -3 : 7;
+      PolyUOp *p =
+          poly_uop_variable(ctx, "bounded", poly_arg_int(lo), poly_arg_int(hi), types[t], 4, true);
+      for (int gated = 0; gated <= 1; gated++) {
+        PolyUOp *coord = gated ? masked : r;
+        PolyUOp *read = poly_uop_index(ctx, p, &coord, 1);
+        PolyUOp *bounds = poly_uop_variable_like_bounds(ctx, "result", read);
+        ASSERT_NOT_NULL(bounds);
+        ASSERT_INT_EQ(bounds->arg.param->min_val.i, gated && sign > 0 ? 0 : lo);
+        ASSERT_INT_EQ(bounds->arg.param->max_val.i, gated && sign < 0 ? 0 : hi);
+        PolyUOp *zero = poly_uop_const(ctx, poly_arg_int(0), types[t]);
+        PolyUOp *cmp = poly_uop2(
+            ctx, POLY_OP_CMPLT, POLY_BOOL, sign > 0 ? zero : read, sign > 0 ? read : zero,
+            poly_arg_none()
+        );
+        PolyUOp *out = poly_graph_rewrite(ctx, cmp, poly_symbolic());
+        ASSERT_NOT_NULL(out);
+        ASSERT_INT_EQ(out->op == POLY_OP_CONST, !gated);
+      }
+    }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, signed_reassociation_preserves_safe_intermediates) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x =
+      poly_uop_variable(ctx, "x", poly_arg_int(0), poly_arg_int(1 << 30), POLY_INT32, 1, false);
+  PolyUOp *y =
+      poly_uop_variable(ctx, "y", poly_arg_int(0), poly_arg_int(1 << 30), POLY_INT32, 1, false);
+  PolyUOp *c = poly_uop_const(ctx, poly_arg_int(-(1 << 30)), POLY_INT32);
+  PolyUOp *sum = poly_uop_add(ctx, poly_uop_add(ctx, x, c), y);
+  PolyUOp *out = poly_graph_rewrite(ctx, sum, poly_symbolic());
+  ASSERT_PTR_EQ(out, sum);
+  /* Safe bounded arithmetic still canonicalizes constants to the end. */
+  PolyUOp *small =
+      poly_uop_variable(ctx, "small", poly_arg_int(0), poly_arg_int(7), POLY_INT32, 1, false);
+  PolyUOp *safe = poly_uop_add(ctx, poly_uop_add(ctx, small, c), small);
+  PolyUOp *folded = poly_graph_rewrite(ctx, safe, poly_symbolic());
+  ASSERT_NOT_NULL(folded);
+  ASSERT_INT_EQ(folded->op, POLY_OP_ADD);
+  ASSERT_TRUE(folded->src[0] == c || folded->src[1] == c);
+  PolyUOp *mul = folded->src[folded->src[0] == c ? 1 : 0];
+  ASSERT_INT_EQ(mul->op, POLY_OP_MUL);
+  ASSERT_PTR_EQ(mul->src[0], small);
+  ASSERT_INT_EQ(mul->src[1]->arg.i, 2);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(sym, variable_divmod_factors_remainder) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *p =
@@ -839,6 +899,44 @@ TEST(alu, fold_add_float) {
   PolyArg ops[2] = {poly_arg_float(1.5), poly_arg_float(2.5)};
   PolyArg r = poly_exec_alu(POLY_OP_ADD, POLY_FLOAT32, ops, 2, true);
   ASSERT_FLOAT_EQ(r.f, 4.0, 1e-6);
+  PASS();
+}
+
+TEST(alu, nonfinite_integer_cast_is_an_error) {
+  double inputs[] = {NAN, INFINITY, -INFINITY};
+  for (int i = 0; i < 3; i++) {
+    PolyArg operand = poly_arg_float(inputs[i]);
+    for (int truncate = 0; truncate <= 1; truncate++) {
+      PolyArg result = poly_exec_alu(POLY_OP_CAST, POLY_INT32, &operand, 1, truncate);
+      ASSERT_INT_EQ(result.kind, POLY_ARG_NONE);
+    }
+  }
+  PASS();
+}
+
+TEST(alu, finite_integer_cast_wraps_without_c_overflow) {
+  double inputs[] = {0x1p63, -0x1p63, 0x1p64, -0x1p64, 0x1p63 + 2048, -0x1p63 - 2048};
+  int64_t expected[] = {INT64_MIN, INT64_MIN, 0, 0, INT64_MIN + 2048, INT64_MAX - 2047};
+  for (int i = 0; i < 6; i++) {
+    PolyArg operand = poly_arg_float(inputs[i]);
+    PolyArg result = poly_exec_alu(POLY_OP_CAST, POLY_INT64, &operand, 1, true);
+    ASSERT_INT_EQ(result.kind, POLY_ARG_INT);
+    ASSERT_INT_EQ(result.i, expected[i]);
+  }
+  PASS();
+}
+
+TEST(sym, nonfinite_constant_cast_stops_rewrite) {
+  PolyCtx *ctx = poly_ctx_new();
+  double inputs[] = {NAN, INFINITY, -INFINITY};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *value = poly_uop_const_float(ctx, inputs[i]);
+    PolyUOp *cast = poly_uop1(ctx, POLY_OP_CAST, POLY_INT32, value, poly_arg_none());
+    ASSERT_TRUE(poly_graph_rewrite(ctx, cast, poly_symbolic()) == NULL);
+    ASSERT_TRUE(poly_graph_rewrite_ex(ctx, cast, poly_symbolic(), true) == NULL);
+    ASSERT_TRUE(poly_graph_walk_rewrite(ctx, cast, poly_symbolic(), NULL, NULL, true) == NULL);
+  }
+  poly_ctx_destroy(ctx);
   PASS();
 }
 

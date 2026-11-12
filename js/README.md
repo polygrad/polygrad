@@ -1030,6 +1030,10 @@ Scalar C stores can convert numerically, but that is not a portable kernel
 contract. INTERP follows Tinygrad's Python memoryview conversion rules. Cast
 explicitly on every backend.
 
+An empty option list (`opts_to_apply: []`) disables automatic scheduling choices while
+keeping compiler simplification enabled. Bound scalar arguments can supply loop
+limits through `UOp.range`; buffer arguments keep their own storage slots.
+
 ## Package Integration
 
 JavaScript package pattern:

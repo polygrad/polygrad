@@ -266,7 +266,12 @@ class UOp:
 
     @staticmethod
     def range(ctx, bound, axis_id=0, axis_type=AxisType.WEAK):
-        raw = _ffi._lib.poly_uop_range_by_id(ctx, int(bound), int(axis_id), int(axis_type))
+        if isinstance(bound, UOp):
+            if _ptr_value(bound.ctx) != _ptr_value(ctx):
+                raise ValueError('UOp.range context mismatch')
+            raw = _ffi._lib.poly_uop_range_expr_by_id(ctx, bound.raw, int(axis_id), int(axis_type))
+        else:
+            raw = _ffi._lib.poly_uop_range_by_id(ctx, int(bound), int(axis_id), int(axis_type))
         return UOp(ctx, raw) if raw else None
 
     def numel(self):
@@ -337,8 +342,17 @@ class UOp:
         arr = (_ffi._ptr * len(all_srcs))(*[s.raw if isinstance(s, UOp) else s for s in all_srcs])
         if isinstance(arg, KernelInfo):
             name = arg.name.encode('utf-8') if arg.name else None
-            optimize = 0 if arg.opts_to_apply is not None and len(arg.opts_to_apply) == 0 else 1
-            raw = _ffi._lib.poly_uop_sink_ex(self.ctx, arr, len(all_srcs), name, optimize)
+            raw = _ffi._lib.poly_uop_sink_ex(self.ctx, arr, len(all_srcs), name, 1)
+            raw = _ffi._lib.poly_uop_kernel_info(self.ctx, raw, arg.opts_to_apply is not None)
+            for opt in arg.opts_to_apply or ():
+                value = opt.arg
+                kind = 0 if value is None else 2 if isinstance(value, (tuple, list)) else 1
+                values = () if value is None else value if kind == 2 else (value,)
+                data = (ctypes.c_int64 * len(values))(*values)
+                raw = _ffi._lib.poly_uop_kernel_opt(self.ctx, raw, int(getattr(opt.op, 'value', opt.op)),
+                    opt.axis is not None, opt.axis or 0, kind, data, len(values))
+                if not raw:
+                    raise ValueError('invalid KernelInfo option')
         elif arg is None:
             raw = _ffi._lib.poly_uop_sink(self.ctx, arr, len(all_srcs))
         else:

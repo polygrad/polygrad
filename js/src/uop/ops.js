@@ -188,7 +188,10 @@ class UOp {
   }
 
   static range(ctx, ffi, bound, axisId = 0, axisType = AxisType.WEAK) {
-    const raw = ffi.poly_uop_range_by_id(ctx, Number(bound), Number(axisId), Number(axisType))
+    if (bound instanceof UOp && bound.ctx !== ctx) throw new Error('UOp.range context mismatch')
+    const raw = bound instanceof UOp
+      ? ffi.poly_uop_range_expr_by_id(ctx, bound.raw, Number(axisId), Number(axisType))
+      : ffi.poly_uop_range_by_id(ctx, Number(bound), Number(axisId), Number(axisType))
     return raw ? new UOp(ctx, ffi, raw) : null
   }
 
@@ -262,12 +265,19 @@ class UOp {
       arg = srcs.pop().arg
     }
     const rawSrcs = [this, ...srcs].filter(Boolean).map(rawUop)
-    const raw = arg
-      ? this.ffi.poly_uop_sink_ex(
-        this.ctx, rawSrcs, arg.name || null,
-        !(Array.isArray(arg.opts_to_apply) && arg.opts_to_apply.length === 0)
-      )
+    let raw = arg ? this.ffi.poly_uop_sink_ex(this.ctx, rawSrcs, arg.name || null, true)
       : this.ffi.poly_uop_sink(this.ctx, rawSrcs)
+    if (arg) {
+      raw = this.ffi.poly_uop_kernel_info(this.ctx, raw, arg.opts_to_apply !== null)
+      for (const opt of arg.opts_to_apply || []) {
+        const value = opt.arg
+        const kind = value == null ? 0 : Array.isArray(value) ? 2 : 1
+        const values = kind === 0 ? [] : kind === 2 ? value : [value]
+        raw = this.ffi.poly_uop_kernel_opt(this.ctx, raw, opt.op.value ?? opt.op,
+          opt.axis != null, opt.axis ?? 0, kind, values, values.length)
+        if (!raw) throw new Error('invalid KernelInfo option')
+      }
+    }
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 

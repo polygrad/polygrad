@@ -15,12 +15,68 @@
 #include "model.h"
 #include "tensor.h"
 #include <string.h>
+#include <limits.h>
+#include <stdlib.h>
 
 /* Like the optional context cleanup hooks, product exports do not force Model
  * into core-only links. Full builds resolve these to the linked definitions. */
 #define POLY_EXTENSION_DECLARE_OPTIONAL
 #include "frontend_exports.h"
 #undef POLY_EXTENSION_DECLARE_OPTIONAL
+
+PolyUOp *poly_uop_kernel_info(PolyCtx *ctx, PolyUOp *sink, bool has_opts) {
+  if (!ctx || !sink || sink->op != POLY_OP_SINK) return NULL;
+  PolyKernelInfo info = sink->arg.kind == POLY_ARG_KERNEL_INFO && sink->arg.kernel_info
+                            ? *sink->arg.kernel_info
+                            : (PolyKernelInfo){.name = "test"};
+  info.has_opts_to_apply = has_opts;
+  info.opts_to_apply = NULL;
+  info.n_opts_to_apply = 0;
+  return poly_uop_tagged_arg(
+      ctx, sink->op, sink->dtype, sink->src, sink->n_src, poly_arg_kernel_info(&info), sink->tag,
+      sink->tag_arg
+  );
+}
+
+PolyUOp *poly_uop_kernel_opt(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    int op,
+    bool has_axis,
+    int axis,
+    int arg_kind,
+    const int64_t *args,
+    int n_args
+) {
+  if (!ctx || !sink || sink->op != POLY_OP_SINK || sink->arg.kind != POLY_ARG_KERNEL_INFO ||
+      !sink->arg.kernel_info || op < POLY_OPT_TC || op > POLY_OPT_SWAP ||
+      arg_kind < POLY_OPT_ARG_NONE || arg_kind > POLY_OPT_ARG_INT_TUPLE || n_args < 0 ||
+      (n_args && !args) || (arg_kind == POLY_OPT_ARG_NONE && n_args) ||
+      (arg_kind == POLY_OPT_ARG_INT && n_args != 1))
+    return NULL;
+  PolyKernelInfo info = *sink->arg.kernel_info;
+  if (info.n_opts_to_apply < 0 || info.n_opts_to_apply == INT_MAX) return NULL;
+  PolyOpt *opts = malloc(((size_t)info.n_opts_to_apply + 1) * sizeof(*opts));
+  if (!opts) return NULL;
+  if (info.n_opts_to_apply)
+    memcpy(opts, info.opts_to_apply, (size_t)info.n_opts_to_apply * sizeof(*opts));
+  opts[info.n_opts_to_apply++] = (PolyOpt
+  ){.op = (PolyOptOps)op,
+    .has_axis = has_axis,
+    .axis = axis,
+    .arg_kind = (PolyOptArgKind)arg_kind,
+    .arg = n_args ? args[0] : 0,
+    .arg_tuple = arg_kind == POLY_OPT_ARG_INT_TUPLE ? args : NULL,
+    .n_arg_tuple = arg_kind == POLY_OPT_ARG_INT_TUPLE ? n_args : 0};
+  info.opts_to_apply = opts;
+  info.has_opts_to_apply = true;
+  PolyUOp *out = poly_uop_tagged_arg(
+      ctx, sink->op, sink->dtype, sink->src, sink->n_src, poly_arg_kernel_info(&info), sink->tag,
+      sink->tag_arg
+  );
+  free(opts);
+  return out;
+}
 
 int poly_extension_abi_version(void) {
   return POLYGRAD_EXTENSION_ABI_VERSION;
@@ -355,6 +411,10 @@ PolyUOp *poly_uop_bitcast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id) {
   PolyDType target;
   if (!ctx || !x || !poly_dtype_by_id(dtype_id, &target)) return NULL;
   return poly_uop_bitcast(ctx, x, target);
+}
+
+PolyUOp *poly_uop_range_expr_by_id(PolyCtx *ctx, PolyUOp *bound, int64_t axis_id, int axis_type) {
+  return poly_uop_range_expr(ctx, bound, axis_id, (PolyAxisType)axis_type);
 }
 
 PolyUOp *poly_uop_range_by_id(PolyCtx *ctx, int64_t bound, int64_t axis_id, int axis_type) {

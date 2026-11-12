@@ -288,27 +288,34 @@ static void range_ctx_fail(PolyMap *state) {
 }
 
 typedef struct {
+  PolyCtx *ctx;
   PolyMap *state;
 } MergeGuardCtx;
 
 /* C callback for mark_gated's max-bound dictionary update. */
 static void merge_guard_bound(const void *key, void *value, void *userdata) {
   PolyUOp *range = (PolyUOp *)key, *bound = (PolyUOp *)value;
-  PolyMap *state = ((MergeGuardCtx *)userdata)->state;
+  MergeGuardCtx *merge = userdata;
+  PolyMap *state = merge->state;
   PolyUOp *current = range_ctx_get(state, range);
-  if (!current) {
-    range_ctx_set(state, range, bound);
-    return;
-  }
-  if (current->op != POLY_OP_CONST || bound->op != POLY_OP_CONST) return;
+  int64_t lo, hi;
   bool ok = false;
-  if (poly_arg_integer_cmp(current->arg, bound->arg, &ok) < 0 && ok)
-    range_ctx_set(state, range, bound);
+  if (!current || (poly_uop_minmax(merge->ctx, current, &lo, &hi),
+                   poly_arg_integer_cmp(poly_arg_int(hi), bound->arg, &ok) < 0 && ok)) {
+    /* A guard may exceed a runtime-bound end. Shrinking must never extend it. */
+    PolyUOp *limited = poly_uop_minimum(merge->ctx, bound, range->src[0]);
+    if (limited)
+      range_ctx_set(state, range, limited);
+    else
+      range_ctx_fail(state);
+  }
 }
 
 /* tinygrad@2026-08-22/a9069c177a9d codegen/simplify.py:mark_gated. */
-static PolyUOp *mark_gated(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *b) {
+static PolyUOp *mark_gated(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
+  PolyUOp *store = root->op == POLY_OP_STORE ? root : NULL;
+  PolyUOp *idx = store && store->n_src == 2 ? store->src[0] : root;
   PolyMap *state = current_range_ctx();
   if (!state || !idx || idx->op != POLY_OP_INDEX) return NULL;
   if (range_ctx_failed(state)) return NULL;
@@ -364,6 +371,9 @@ static PolyUOp *mark_gated(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *b) {
     }
   }
 
+  /* Value/dependency ranges also make a STORE run; inspecting its address alone
+   * loses writes to C[0] when another store gates the same loop. */
+  if (store) range_source = store;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, range_source, &n_topo);
   if (!topo || n_topo <= 0) {
@@ -387,7 +397,7 @@ static PolyUOp *mark_gated(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *b) {
     poly_map_destroy(guards);
     return NULL;
   }
-  MergeGuardCtx merge = {.state = state};
+  MergeGuardCtx merge = {.ctx = ctx, .state = state};
   poly_map_foreach(guards, merge_guard_bound, &merge);
   for (int i = 0; i < n_ranges; i++)
     if (!range_ctx_get(guards, ranges[i]) && ranges[i]->n_src > 0)
@@ -515,6 +525,7 @@ PolyPatternMatcher *poly_pm_simplify_ranges(void) {
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_ops(ops, NULL, 0, NULL)), simplify_merge_adjacent},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL)), mark_gated},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, NULL)), mark_gated},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_REDUCE, NULL, 0, NULL)), mark_reduce_ranges},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_SINK, NULL, 0, NULL)),
        substitute_shrunk_ranges},

@@ -570,6 +570,10 @@ def bind(lib):
     lib.poly_uop_isinf_flags.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool]
     lib.poly_uop_isnan.restype = ctypes.c_void_p
     lib.poly_uop_isnan.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_uop_kernel_info.restype = ctypes.c_void_p
+    lib.poly_uop_kernel_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+    lib.poly_uop_kernel_opt.restype = ctypes.c_void_p
+    lib.poly_uop_kernel_opt.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_uop_layernorm_apply.restype = ctypes.c_void_p
     lib.poly_uop_layernorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_double]
     lib.poly_uop_le.restype = ctypes.c_void_p
@@ -646,6 +650,8 @@ def bind(lib):
     lib.poly_uop_quick_gelu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_range_by_id.restype = ctypes.c_void_p
     lib.poly_uop_range_by_id.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int]
+    lib.poly_uop_range_expr_by_id.restype = ctypes.c_void_p
+    lib.poly_uop_range_expr_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int]
     lib.poly_uop_relu.restype = ctypes.c_void_p
     lib.poly_uop_relu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_relu6.restype = ctypes.c_void_p

@@ -10296,7 +10296,32 @@ TEST(codegen, linearizer_allocation_failure_rejects_partial_order) {
   PASS();
 }
 
-TEST(codegen, linearize_preserves_exact_large_run_counts) {
+TEST(codegen, linearize_keeps_store_before_empty_loop) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *p = program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *q = program_param(ctx, POLY_FLOAT32, 1, 1);
+  PolyUOp *r = poly_uop_range(ctx, 0, 0, POLY_AXIS_LOOP);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *store =
+      poly_uop_store(ctx, poly_uop_index(ctx, p, &zero, 1), poly_uop_const_float(ctx, 8));
+  PolyUOp *address = poly_uop_after(ctx, poly_uop_after(ctx, q, store), r);
+  PolyUOp *inner =
+      poly_uop_store(ctx, poly_uop_index(ctx, address, &zero, 1), poly_uop_const_float(ctx, 64));
+  PolyUOp *end = poly_uop_end(ctx, inner, &r, 1);
+  PolyUOp *sink = poly_uop_sink(ctx, &end, 1);
+  int n = 0, store_pos = -1, range_pos = -1;
+  PolyUOp **linear = poly_linearize(ctx, sink, &n);
+  for (int i = 0; linear && i < n; i++) {
+    if (linear[i] == store) store_pos = i;
+    if (linear[i] == r) range_pos = i;
+  }
+  free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(store_pos >= 0 && range_pos > store_pos);
+  PASS();
+}
+
+TEST(codegen, linearize_orders_equal_depth_without_trip_counts) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = poly_uop_range(ctx, INT64_C(1) << 40, 0, POLY_AXIS_LOOP);
   PolyUOp *b = poly_uop_range(ctx, INT64_C(1) << 30, 1, POLY_AXIS_LOOP);
@@ -10314,8 +10339,8 @@ TEST(codegen, linearize_preserves_exact_large_run_counts) {
   }
   free(linear);
   poly_ctx_destroy(ctx);
-  /* 2^70 precedes 2^71 even though the opcode tie-break prefers ADD. */
-  ASSERT_TRUE(small_index >= 0 && small_index < large_index);
+  /* cf335e26b: equal nesting depth uses the tuple order, irrespective of extents. */
+  ASSERT_TRUE(large_index >= 0 && large_index < small_index);
   PASS();
 }
 

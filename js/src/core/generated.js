@@ -403,6 +403,12 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_uop_isinf: (a0, a1) => Module._poly_uop_isinf((a0 || 0), (a1 || 0)),
   poly_uop_isinf_flags: (a0, a1, a2, a3) => Module._poly_uop_isinf_flags((a0 || 0), (a1 || 0), +!!a2, +!!a3),
   poly_uop_isnan: (a0, a1) => Module._poly_uop_isnan((a0 || 0), (a1 || 0)),
+  poly_uop_kernel_info: (a0, a1, a2) => Module._poly_uop_kernel_info((a0 || 0), (a1 || 0), +!!a2),
+  poly_uop_kernel_opt: (a0, a1, a2, a3, a4, a5, a6, a7) => {
+    if (!Array.isArray(a6) || !Number.isInteger(a7) || a7 < 0 || a7 > 64 || a6.length !== a7 * 1) throw new RangeError('invalid dimension array')
+    for (const value of a6) integer64(value)
+    return callWithArrays(Module._poly_uop_kernel_opt, [(a0 || 0), (a1 || 0), Number(a2), +!!a3, Number(a4), Number(a5), a6, Number(a7)], [6])
+  },
   poly_uop_layernorm_apply: (a0, a1, a2, a3, a4, a5) => Module._poly_uop_layernorm_apply((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), Number(a4), a5),
   poly_uop_le: (a0, a1, a2) => Module._poly_uop_le((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_uop_leaky_relu: (a0, a1, a2) => Module._poly_uop_leaky_relu((a0 || 0), (a1 || 0), a2),
@@ -441,6 +447,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_uop_placeholder_like: (a0, a1, a2) => Module._poly_uop_placeholder_like((a0 || 0), (a1 || 0), Number(a2)),
   poly_uop_quick_gelu: (a0, a1) => Module._poly_uop_quick_gelu((a0 || 0), (a1 || 0)),
   poly_uop_range_by_id: (a0, a1, a2, a3) => Module._poly_uop_range_by_id((a0 || 0), integer64(a1, false), integer64(a2, false), Number(a3)),
+  poly_uop_range_expr_by_id: (a0, a1, a2, a3) => Module._poly_uop_range_expr_by_id((a0 || 0), (a1 || 0), integer64(a2, false), Number(a3)),
   poly_uop_relu: (a0, a1) => Module._poly_uop_relu((a0 || 0), (a1 || 0)),
   poly_uop_relu6: (a0, a1) => Module._poly_uop_relu6((a0 || 0), (a1 || 0)),
   poly_uop_repeat_interleave: (a0, a1, a2, a3) => Module._poly_uop_repeat_interleave((a0 || 0), (a1 || 0), Number(a2), Number(a3)),

@@ -31,6 +31,21 @@ typedef void (*PolyProc)(void);
 typedef PolyProc (*PolyProcResolver)(const char *name);
 PolyProc poly_get_proc_address(const char *name);
 
+/* KernelInfo adapters. An empty explicit option list keeps semantic passes
+ * enabled and only suppresses automatic option selection. Options append to the
+ * immutable SINK, which owns copies of the scalar/tuple arguments. */
+PolyUOp *poly_uop_kernel_info(PolyCtx *ctx, PolyUOp *sink, bool has_opts);
+PolyUOp *poly_uop_kernel_opt(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    int op,
+    bool has_axis,
+    int axis,
+    int arg_kind,
+    const int64_t *args,
+    int n_args
+);
+
 /* Dtype-ID adapters for bindings that cannot pass PolyDType by value. */
 PolyUOp *poly_uop_cast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
 PolyUOp *poly_uop_bitcast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
@@ -219,6 +234,7 @@ int poly_uop_dtype_id(PolyCtx *ctx, PolyUOp *u);
 int poly_uop_n_src(PolyUOp *u);
 PolyUOp *poly_uop_src(PolyUOp *u, int idx);
 uint32_t poly_uop_call_grad_fxn_key(PolyUOp *u);
+PolyUOp *poly_uop_range_expr_by_id(PolyCtx *ctx, PolyUOp *bound, int64_t axis_id, int axis_type);
 PolyUOp *poly_uop_range_by_id(PolyCtx *ctx, int64_t bound, int64_t axis_id, int axis_type);
 
 /* FFI capability probe. Builds a representative tensor graph for `op` and

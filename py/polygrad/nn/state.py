@@ -12,7 +12,7 @@ import zlib
 from collections import OrderedDict
 
 from ..dtype import dtypes
-from ..helpers import DEBUG, Timing, argsort, prod, strides_for_shape, tqdm
+from ..helpers import DEBUG, Timing, prod, strides_for_shape, tqdm
 
 
 # Literal pinned tinygrad/nn/state.py:35-40 safetensors dtype vocabulary.
@@ -189,7 +189,7 @@ def torch_load(tensor):
     """Load PyTorch zip, tar, or legacy pickle state dictionaries."""
     # Mechanical port of pinned tinygrad/nn/state.py:203-294. Archive payloads
     # remain Tensor views until a non-contiguous stride requires materializing
-    # and permuting the value on the default execution device.
+    # and indexing the value on the default execution device.
     storage_source = {}
     lens = {}
 
@@ -210,28 +210,17 @@ def torch_load(tensor):
         if storage[2] not in storage_source:
             return None
         byte_start = storage_offset * storage[1].itemsize
-        byte_end = (storage_offset + prod(size)) * storage[1].itemsize
+        # A view spans storage gaps as well as its elements. Empty views touch none.
+        count = prod(size)
+        span = 1 + sum((sz - 1) * st for sz, st in zip(size, stride)) if count else 0
+        byte_end = byte_start + span * storage[1].itemsize
         ret = storage_source[storage[2]][byte_start:byte_end].bitcast(storage[1])
-
         shape_strides = [(sz, st) for sz, st in zip(size, stride) if sz != 1]
-        permute_indexes = [
-            len(shape_strides) - 1 - index
-            for index in argsort([value[1] for value in shape_strides])
-        ]
-        if tuple(permute_indexes) != tuple(range(len(permute_indexes))):
-            intermediate_shape = tuple(
-                shape_strides[index][0] for index in argsort(permute_indexes)
-            )
-            assert tuple(
-                shape_strides[index][1] for index in argsort(permute_indexes)
-            ) == strides_for_shape(intermediate_shape), "nonpermutable strides"
-            if DEBUG >= 3:
-                print(
-                    "WARNING: this torch load is slow. to permute "
-                    f"{intermediate_shape} with {permute_indexes}"
-                )
-            assert storage[1] != dtypes.bfloat16, "can't permute BF16"
-            ret = ret.to(None).reshape(intermediate_shape).permute(permute_indexes)
+        if count and tuple(st for _, st in shape_strides) != strides_for_shape(tuple(sz for sz, _ in shape_strides)):
+            assert storage[1] != dtypes.bfloat16, "can't index BF16"
+            ret = ret.to(None)
+            for sz, st in zip(size, stride):
+                ret = ret.unfold(-1, ret.shape[-1] - (sz - 1) * st, max(st, 1))
         return ret.reshape(size)
 
     class Parameter:

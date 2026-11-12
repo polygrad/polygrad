@@ -208,7 +208,13 @@ static int poly_call_param_index_for_identity(PolyUOp *call, const PolyUOp *iden
   return -1;
 }
 
-static bool poly_call_mark_access_param(PolyUOp *call, PolyUOp *ptr, bool *mask, int n_args) {
+static bool poly_call_mark_access_param(
+    PolyCtx *ctx,
+    PolyUOp *call,
+    PolyUOp *ptr,
+    bool *mask,
+    int n_args
+) {
   if (!ptr) return true;
   /* Pinned ProgramInfo.from_sink reads ParamArg.slot for shaped function
    * PARAMs as well as the lowered integer-slot PARAM form
@@ -227,20 +233,20 @@ static bool poly_call_mark_access_param(PolyUOp *call, PolyUOp *ptr, bool *mask,
     return true;
   }
   if (ptr->op == POLY_OP_INDEX || ptr->op == POLY_OP_SHRINK) {
-    return ptr->n_src == 0 || poly_call_mark_access_param(call, ptr->src[0], mask, n_args);
-  }
-  const PolyUOp *identity = poly_uop_get_buffer_identity(ptr);
-  if (identity && identity->op == POLY_OP_PARAM)
-    return poly_call_mark_access_param(call, (PolyUOp *)identity, mask, n_args);
-  int idx = poly_call_param_index_for_identity(call, identity);
-  if (idx >= 0 && idx < n_args) {
-    if (mask) mask[idx] = true;
-    return true;
+    return ptr->n_src == 0 || poly_call_mark_access_param(ctx, call, ptr->src[0], mask, n_args);
   }
   if (ptr->op == POLY_OP_STACK || ptr->op == POLY_OP_TUPLE || ptr->op == POLY_OP_GROUP) {
     for (int i = 0; i < ptr->n_src; i++)
-      if (!poly_call_mark_access_param(call, ptr->src[i], mask, n_args)) return false;
+      if (!poly_call_mark_access_param(ctx, call, ptr->src[i], mask, n_args)) return false;
+    return true;
   }
+  /* Access metadata follows buf_uop through AFTER dependencies. Residency
+   * identity deliberately does not strip those dependencies. */
+  PolyUOp *identity = poly_uop_buf_uop(ctx, ptr);
+  if (identity && identity->op == POLY_OP_PARAM)
+    return poly_call_mark_access_param(ctx, call, identity, mask, n_args);
+  int idx = poly_call_param_index_for_identity(call, identity);
+  if (idx >= 0 && idx < n_args && mask) mask[idx] = true;
   return true;
 }
 
@@ -607,74 +613,23 @@ static int poly_call_get_outs_ins_from_body(
     ins[1] = true;
     return 0;
   }
-  int cap = 64, n_stack = 0;
-  PolyUOp **stack = malloc((size_t)cap * sizeof(PolyUOp *));
-  PolyMap *seen = poly_map_new(128);
-  if (!stack || !seen) {
-    free(stack);
-    if (seen) poly_map_destroy(seen);
-    return -1;
+  /* ProgramInfo.from_sink visits every node, including effects embedded in a
+   * STORE address. Pruning the address loses globals and nested writes. */
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, body, &n);
+  if (!topo) return -1;
+  bool valid = true;
+  for (int i = 0; i < n && valid; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op == POLY_OP_PARAM) valid = poly_call_mark_access_param(ctx, call, u, globals, n_args);
+    if (valid && (u->op == POLY_OP_STORE || u->op == POLY_OP_LOAD) && u->n_src)
+      valid = poly_call_mark_access_param(
+          ctx, call, u->src[0], u->op == POLY_OP_STORE ? outs : ins, n_args
+      );
   }
-  stack[n_stack++] = body;
-  while (n_stack > 0) {
-    PolyUOp *u = stack[--n_stack];
-    if (!u) continue;
-    if (poly_map_get(seen, poly_ptr_hash(u), u, poly_ptr_eq)) continue;
-    poly_map_set(seen, poly_ptr_hash(u), u, u, poly_ptr_eq);
-    if (!poly_call_mark_access_param(call, u, globals, n_args)) goto invalid_param;
-
-    if (u->op == POLY_OP_STORE && u->n_src >= 1) {
-      if (!poly_call_mark_access_param(call, u->src[0], globals, n_args) ||
-          !poly_call_mark_access_param(call, u->src[0], outs, n_args))
-        goto invalid_param;
-      for (int s = 1; s < u->n_src; s++) {
-        if (n_stack >= cap) {
-          cap *= 2;
-          PolyUOp **new_stack = realloc(stack, (size_t)cap * sizeof(PolyUOp *));
-          if (!new_stack) {
-            free(stack);
-            poly_map_destroy(seen);
-            return -1;
-          }
-          stack = new_stack;
-        }
-        stack[n_stack++] = u->src[s];
-      }
-      continue;
-    }
-
-    if (u->op == POLY_OP_LOAD && u->n_src >= 1) {
-      if (!poly_call_mark_access_param(call, u->src[0], globals, n_args) ||
-          !poly_call_mark_access_param(call, u->src[0], ins, n_args))
-        goto invalid_param;
-    } else {
-      const PolyUOp *identity = poly_uop_get_buffer_identity(u);
-      int idx = poly_call_param_index_for_identity(call, identity);
-      if (idx >= 0 && idx < n_args) ins[idx] = true;
-    }
-
-    for (int s = 0; s < u->n_src; s++) {
-      if (n_stack >= cap) {
-        cap *= 2;
-        PolyUOp **new_stack = realloc(stack, (size_t)cap * sizeof(PolyUOp *));
-        if (!new_stack) {
-          free(stack);
-          poly_map_destroy(seen);
-          return -1;
-        }
-        stack = new_stack;
-      }
-      stack[n_stack++] = u->src[s];
-    }
-  }
-  free(stack);
-  poly_map_destroy(seen);
-  return 0;
-invalid_param:
-  fprintf(stderr, "polygrad: kernel PARAMs/ProgramInfo do not match CALL arguments\n");
-  free(stack);
-  poly_map_destroy(seen);
-  return -1;
+  poly_uop_toposort_free(topo);
+  if (!valid) fprintf(stderr, "polygrad: kernel PARAMs/ProgramInfo do not match CALL arguments\n");
+  return valid ? 0 : -1;
 }
 
 static int poly_call_apply_program_info(
@@ -1115,7 +1070,7 @@ static bool poly_eval_launch_expr(
     } else {
       ok = false;
     }
-    if (!ok || value.kind == POLY_ARG_INVALID) {
+    if (!ok || value.kind == POLY_ARG_INVALID || value.kind == POLY_ARG_NONE) {
       ok = false;
       break;
     }
@@ -3769,8 +3724,8 @@ PolyUOp *poly_compile_linear(PolyCtx *ctx, PolyUOp *linear, int beam) {
       calls[i] = call;
       continue;
     }
-    PolyUOp *device_uop =
-        call->n_src > 1 ? poly_uop_device_uop_cached(ctx, call->src[1], NULL) : NULL;
+    /* Scalar arguments have no device. Use the first buffer in the call ABI. */
+    PolyUOp *device_uop = poly_uop_device_uop_cached(ctx, poly_call_buffer_arg(call, 0), NULL);
     if (device_uop && device_uop->arg.kind == POLY_ARG_STRING_TUPLE &&
         device_uop->arg.string_tuple.n > 0)
       device_uop = poly_device_uop_from_name(ctx, device_uop->arg.string_tuple.vals[0]);
@@ -4171,7 +4126,7 @@ static int poly_exec_linear_program(
   int lanes = poly_linear_lane_count(info, resolved, n_resolved);
   if (!program || program->op != POLY_OP_PROGRAM || !info || lanes <= 0) return -1;
 
-  PolyUOp *devices = call->n_src > 1 ? poly_uop_device_uop_cached(ctx, call->src[1], NULL) : NULL;
+  PolyUOp *devices = poly_uop_device_uop_cached(ctx, poly_call_buffer_arg(call, 0), NULL);
   if (!devices) return -1;
   int device_lanes = devices->arg.kind == POLY_ARG_STRING_TUPLE ? devices->arg.string_tuple.n : 1;
   if (device_lanes <= 0) return -1;

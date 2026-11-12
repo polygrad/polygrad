@@ -6,6 +6,132 @@ from polygrad import Runtime, Tensor, Variable
 from polygrad.dtype import dtypes
 
 
+def _invalid_uop(rt):
+    import ctypes
+    from polygrad import _ffi
+    from polygrad.uop.ops import UOp
+    # Index sentinel, without a materialized Tensor buffer.
+    fn = _ffi._lib.poly_uop_full_invalid_by_id
+    fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_int]
+    fn.restype = ctypes.c_void_p
+    return UOp(rt._ctx, fn(rt._ctx, None, 0, _ffi._lib.poly_dtype_id_by_name(b'weakint')))
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('case,expected', [
+    (0, [True, True, False]), (1, [True, True, False]),
+    (2, [False, True]), (3, [True, False]), (4, [False, True]),
+])
+def test_signed_intermediates_upstream_20261112(device, case, expected):
+    # 6a404871b: the original intermediates fit; reassociation must not add UB.
+    with Runtime(device=device) as rt:
+        t = rt.Tensor.arange(3, dtype=dtypes.int32)
+        c = rt.Tensor([False, True])
+        a, b, x, y = (rt.Tensor(v, dtype=dtypes.int32)
+                      for v in ([1, 0], [1, 1], [2, 0], [2**30, 1]))
+        out = [lambda: ((t*2**29-2**30)+t*2**29) < 2**29,
+               lambda: ((t-2**30)+t*(2**30-1)) < 2**29,
+               lambda: ((a*2**30-2**30)+b*2**30) < 2**29,
+               lambda: ((x*-1)*y) < -1,
+               lambda: ((c.where(0, b*2**30)-2**30)+c.where(0, b*2**30)) < 2**29][case]()
+        np.testing.assert_array_equal(out.numpy(), expected)
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+def test_integer_gradient_edges_upstream_20261112(device):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([-1.3, .4, 2.6])
+        z = (x + (2*x).cast(dtypes.int32).float() +
+             (2*x).cast(dtypes.bool).float() + (3*x).half().float()).sum()
+        np.testing.assert_array_equal(z.gradient(x)[0].numpy(), [4., 4., 4.])
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('size', [1, 2])
+def test_bool_cat_promotion_upstream_20261112(device, size):
+    with Runtime(device=device) as rt:
+        a, b = rt.Tensor([True]), rt.Tensor([2., 3.][:size])
+        for x, y, expected in ((a, b, [1.] + [2., 3.][:size]),
+                               (b, a, [2., 3.][:size] + [1.])):
+            out = x.cat(y)
+            assert out.dtype == dtypes.float32
+            assert out.uop.raw == x.cast(dtypes.float32).cat(y.cast(dtypes.float32)).uop.raw
+            np.testing.assert_array_equal(out.numpy(), expected)
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('other_gate', [False, True])
+def test_store_effects_keep_loop_iterations_upstream_20261112(device, other_gate):
+    from polygrad.uop.ops import UOp, AxisType, KernelInfo
+    with Runtime(device=device) as rt:
+        invalid = _invalid_uop(rt)
+        def kernel(c, d):
+            r = UOp.range(c.ctx, 4, 0, AxisType.LOOP)
+            gate = r.lt(2)
+            ci = gate.logical_not().where(r*0, invalid) if other_gate else 0
+            return c[ci].store(r.cast(dtypes.int32)).group(
+                d[gate.where(r, invalid)].store(1)).end(r).sink(arg=KernelInfo())
+        c, d = rt.Tensor.zeros(1, dtype=dtypes.int32).contiguous().custom_kernel(
+            rt.Tensor.zeros(4, dtype=dtypes.int32).contiguous(), fxn=kernel)[:2]
+        rt.Tensor.realize(c, d)
+        np.testing.assert_array_equal(c.numpy(), [3])
+        np.testing.assert_array_equal(d.numpy(), [1, 1, 0, 0])
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), -float('inf')])
+def test_nonfinite_literal_integer_cast_raises(device, value):
+    with Runtime(device=device) as rt:
+        with pytest.raises(RuntimeError):
+            rt.Tensor(value).cast(dtypes.int32).item()
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+@pytest.mark.parametrize('value', [2, 6])
+@pytest.mark.parametrize('order', [(0, 1, 2), (1, 0, 2), (0, 2, 1)])
+def test_symbolic_custom_kernel_keeps_bound_and_buffer_slots(device, value, order):
+    from polygrad.uop.ops import UOp, AxisType, KernelInfo
+    with Runtime(device=device) as rt:
+        variable = UOp.variable('limit', 1, 8, dtype=dtypes.int32, ctx=rt._ctx).bind(value)
+        n = rt.Tensor(variable)
+        output = rt.Tensor.zeros(8, dtype=dtypes.int32).contiguous()
+        data = rt.Tensor([7] * 8, dtype=dtypes.int32)
+        invalid = _invalid_uop(rt)
+        def kernel(*params):
+            d, n, x = (params[order.index(i)] for i in range(3))
+            r = UOp.range(n.ctx, n, 0, AxisType.LOOP)
+            return d[r.lt(4).where(r, invalid)].store(x[r] + 1).end(r).sink(
+                arg=KernelInfo(opts_to_apply=()))
+        inputs = [(output, n, data)[i] for i in order]
+        result = inputs[0].custom_kernel(*inputs[1:], fxn=kernel)[order.index(0)]
+        np.testing.assert_array_equal(result.numpy(), [8] * min(value, 4) + [0] * (8-min(value, 4)))
+
+
+@pytest.mark.parametrize('device', ['cpu', 'interp'])
+def test_store_dependency_before_empty_custom_loop(device):
+    from polygrad.uop.ops import UOp, AxisType, KernelInfo
+    with Runtime(device=device) as rt:
+        def kernel(p, q):
+            r = UOp.range(p.ctx, 0, 0, AxisType.LOOP)
+            return q.after(p[0].store(8.), r)[0].store(64.).end(r).sink(
+                arg=KernelInfo(opts_to_apply=()))
+        output = rt.Tensor.ones(1).contiguous().custom_kernel(rt.Tensor.empty(1), fxn=kernel)[0]
+        np.testing.assert_array_equal(output.numpy(), [8.])
+
+
+@pytest.mark.parametrize('options', [None, (), 'upcast'])
+def test_kernel_info_options_preserve_semantic_passes(options):
+    from types import SimpleNamespace
+    from polygrad.uop.ops import UOp, KernelInfo
+    with Runtime(device='cpu') as rt:
+        options = (SimpleNamespace(op=2, axis=0, arg=2),) if options == 'upcast' else options
+        def kernel(out, x):
+            r = UOp.range(out.ctx, 4)
+            return out[r].store(x[r] + 1.).end(r).sink(arg=KernelInfo(opts_to_apply=options))
+        out = rt.Tensor.empty(4).custom_kernel(rt.Tensor([1., 2., 3., 4.]), fxn=kernel)[0]
+        np.testing.assert_array_equal(out.numpy(), [2., 3., 4., 5.])
+
+
 @pytest.mark.parametrize('case', ['reverse', 'row', 'roll'])
 def test_indexed_self_assignment_hazards(case):
     # f0abe5fa7 checks actual read/write indices after rangeification.

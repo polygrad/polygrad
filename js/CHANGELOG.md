@@ -2,6 +2,17 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix wrong signed-integer comparisons caused by overflowing compiler rewrites,
+  and include zero in the bounds of masked reads.
+- Stop gradients through integer and boolean casts, and fix mixed bool/float
+  concatenation.
+- Preserve stores around gated and empty loops, including symbolic loop bounds.
+  Saved BEAM schedules are invalidated and retuned on their next use.
+- Keep compiler passes enabled for empty custom-kernel option lists, honor explicit
+  options, and support bound scalar arguments alongside buffer arguments.
+- Reject non-finite literal-to-integer casts and remove undefined conversions
+  from the C constant evaluator.
+
 - Snapshot captured Model parameters and auxiliary state so later author Tensor
   writes or disposal cannot change the Model. Preserve aliases within each capture.
 
