@@ -632,11 +632,15 @@ test-symbolic-z3-fixed: build/libpolygrad.so
 	POLY_LIB=$(abspath build/libpolygrad.so) $(PARITY_PY) \
 		test/external/fuzz_symbolic_z3.py --mode fixed --seed $(Z3_FUZZ_SEED) --iters $(Z3_FUZZ_ITERS)
 
-build/polygrad_test: $(SRC) $(CODEC_SRC) $(TEST_SRC)
+# C tests write diagnostic modules and compiler/cache fixtures under temp/.
+temp:
+	@mkdir -p $@
+
+build/polygrad_test: $(SRC) $(CODEC_SRC) $(TEST_SRC) | temp
 	@mkdir -p build
 	$(CC) $(CFLAGS_DEBUG) -DPOLY_TESTING -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG)
 
-build/polygrad_test_filc: $(FILC_SRC) $(CODEC_SRC) $(TEST_SRC)
+build/polygrad_test_filc: $(FILC_SRC) $(CODEC_SRC) $(TEST_SRC) | temp
 	@mkdir -p build
 	$(FILC) $(FILC_CFLAGS_DEBUG) -o $@ $(filter %.c,$^) -lm -ldl
 
@@ -1396,7 +1400,7 @@ build/obj/coverage/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COMMON) -DPOLY_TESTING -g -O0 --coverage -MMD -MP -c $< -o $@
 
-build/polygrad_test_cov: $(COVERAGE_OBJS)
+build/polygrad_test_cov: $(COVERAGE_OBJS) | temp
 	@mkdir -p build
 	$(CC) --coverage -o $@ $(filter %.o,$^) -lm -ldl
 
@@ -1451,7 +1455,7 @@ format-check:
 test-msan: build/polygrad_test_msan
 	./build/polygrad_test_msan
 
-build/polygrad_test_msan: $(SRC) $(CODEC_SRC) $(TEST_SRC)
+build/polygrad_test_msan: $(SRC) $(CODEC_SRC) $(TEST_SRC) | temp
 	@mkdir -p build
 	clang -std=c11 -g -O1 -fsanitize=memory -fno-omit-frame-pointer \
 		-o $@ $(filter %.c,$^) -lm -ldl -fsanitize=memory
@@ -1461,7 +1465,7 @@ build/polygrad_test_msan: $(SRC) $(CODEC_SRC) $(TEST_SRC)
 test-tsan: build/polygrad_test_tsan
 	TSAN_OPTIONS=$(TSAN_OPTIONS) $(TSAN_RUNNER) ./build/polygrad_test_tsan threading
 
-build/polygrad_test_tsan: $(SRC) $(CODEC_SRC) $(TEST_SRC)
+build/polygrad_test_tsan: $(SRC) $(CODEC_SRC) $(TEST_SRC) | temp
 	@mkdir -p build
 	$(TSAN_CC) $(CFLAGS_COMMON) -DPOLY_TESTING -g -O1 -fsanitize=thread -fno-omit-frame-pointer \
 		-o $@ $(filter %.c,$^) -lm -ldl -pthread -fsanitize=thread
