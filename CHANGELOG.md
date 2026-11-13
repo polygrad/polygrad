@@ -2,6 +2,9 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix CUDA Model calls that could return wrong values or fail with an illegal
+  memory access when unused buffer arguments leave gaps.
+
 - Known CUDA issue: NVRTC 12.0, 12.2 and 12.5 can miscompile signed integer
   add-then-compare expressions. Use NVRTC 12.8 or newer (12.6/12.7 untested).
   Release preflight now checks this minimum; `POLY_DEBUG=1` reports the loaded

@@ -6821,8 +6821,16 @@ static PolyUOp *poly_number_params(PolyCtx *ctx, PolyUOp *sink) {
   NumberParamsContext numbering = {0};
   for (int i = 0; i < n_topo; i++)
     if (topo[i]->op == POLY_OP_PARAM && topo[i]->arg.kind == POLY_ARG_PARAM && topo[i]->arg.param &&
-        topo[i]->arg.param->slot != -1)
-      numbering.next++;
+        topo[i]->arg.param->slot != -1) {
+      int64_t slot = topo[i]->arg.param->slot;
+      /* Leave room for every unnumbered PARAM without signed C overflow. */
+      if (slot > INT64_MAX - n_topo) {
+        poly_uop_toposort_free(topo);
+        return NULL;
+      }
+      /* Upstream cff94ae882: sparse globals must all precede new scalar slots. */
+      if (slot >= numbering.next) numbering.next = slot + 1;
+    }
   poly_uop_toposort_free(topo);
   return poly_graph_walk_rewrite(ctx, sink, poly_pm_number_params(), NULL, &numbering, true);
 }

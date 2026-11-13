@@ -4091,6 +4091,41 @@ TEST(codegen, clang_rejects_unlowered_bf16_arithmetic) {
   PASS();
 }
 
+TEST(codegen, scalar_param_numbering_follows_highest_buffer_slot) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *input = program_param(ctx, POLY_INT32, 1, 5);
+  PolyUOp *factor = poly_uop_variable(
+      ctx, "sparse_factor", poly_arg_int(1), poly_arg_int(9), POLY_INT32, 1, true
+  );
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *read = poly_uop2(ctx, POLY_OP_INDEX, POLY_INT32, input, zero, poly_arg_none());
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_LOAD, POLY_INT32, read, poly_arg_none());
+  PolyUOp *sum = poly_uop_add(ctx, value, factor);
+  PolyUOp *write = poly_uop2(ctx, POLY_OP_INDEX, POLY_INT32, out, zero, poly_arg_none());
+  PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, write, sum, poly_arg_none());
+  PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "sparse_scalar_slots");
+  int n_linear = 0;
+  PolyUOp **linear = poly_test_full_rewrite_and_linearize(ctx, sink, &n_linear);
+  int64_t scalar_slot = -1;
+  bool kept_input_slot = false;
+  for (int i = 0; linear && i < n_linear; i++) {
+    if (linear[i]->op != POLY_OP_PARAM) continue;
+    if (poly_uop_is_alu_param(linear[i]) && poly_uop_expr(linear[i]) &&
+        strcmp(poly_uop_expr(linear[i]), "sparse_factor") == 0)
+      scalar_slot = poly_program_buffer_slot(linear[i]);
+    else if (poly_program_buffer_slot(linear[i]) == 5)
+      kept_input_slot = true;
+  }
+  free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(kept_input_slot);
+  /* Upstream cff94ae882 starts scalar slots after the highest global identity,
+   * so pointer arguments precede scalars even after unused buffers disappear. */
+  ASSERT_INT_EQ(scalar_slot, 6);
+  PASS();
+}
+
 TEST(codegen, render_sparse_param_slots_use_compact_call_abi) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

@@ -25,6 +25,30 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-053",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "cff94ae8828dd05edc4743283800606a91f28b40"
+      ],
+      "status": "approved",
+      "stages": [
+        "codegen"
+      ],
+      "area": "Scalar parameter slots follow the highest occupied buffer slot",
+      "tinygrad": "Pinned numbering starts unnumbered scalar slots at the count of existing PARAMs. Sparse buffer slots can then place a scalar before a buffer in the rendered signature, while CUDA supplies all buffer pointers first.",
+      "polygrad": "Start unnumbered scalar slots after the highest occupied PARAM slot, retaining existing buffer identities and scalar traversal order. Reject slot ranges that cannot be numbered without int64 overflow.",
+      "rationale": "Backport the upstream max-slot rule in the owning compiler pass so sparse buffer arguments cannot collide with newly numbered scalars. No runtime argument-packing redesign is included.",
+      "approval": "User 2026-11-13 explicitly selected \"Approve the numbering backport\" after reviewing pinned/current GPU evidence and the tested isolated patch.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/cff94ae8828dd05edc4743283800606a91f28b40",
+        "src/codegen/codegen.c:poly_number_params",
+        "test/test_codegen.c:scalar_param_numbering_follows_highest_buffer_slot",
+        "js/test/test_model_runtime.js:checkSparseBufferAndScalarSlots",
+        "/media/anton/eve/projects/polygrad/validation-20261112/nvrtc-qualification/numbering-review.txt"
+      ],
+      "close_when": "The pinned reference includes equivalent max-slot numbering and the sparse-slot graph/value regressions pass. This row permits only that codegen numbering difference."
+    },
+    {
       "id": "PG-DIV-046",
       "kind": "upstream_backport",
       "upstream_commits": [
