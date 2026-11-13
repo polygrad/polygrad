@@ -563,6 +563,19 @@ is also unsupported.
 `DEV=CUDA:1` is a renderer request in Tinygrad's target grammar, not GPU1.
 Device strings passed directly to Tensor/Runtime retain their existing rules.
 
+For CUDA, use NVRTC 12.8 or newer. Older compilers can fold signed integer
+add-then-compare expressions near the int32/int64 limits to an incorrect constant,
+even when the supplied inputs do not overflow. This was reproduced with NVRTC
+12.0, 12.2 and 12.5; 12.8 and 12.9 compile the reproducer correctly. Versions 12.6
+and 12.7 have not been checked. Polygrad keeps ordinary CUDA arithmetic unchanged.
+
+On Linux, `LD_LIBRARY_PATH` selects the loaded `libnvrtc.so.12` (falling back to
+`libnvrtc.so`). Put the intended NVRTC directory, including its matching
+`libnvrtc-builtins`, first **before starting the process**. `CUDA_PATH` selects
+the include directory and does not select NVRTC. `POLY_DEBUG=1` prints the loaded
+NVRTC version and library path when CUDA initializes. Release preflight requires
+NVRTC 12.8 or newer; ordinary runtime initialization does not enforce this minimum.
+
 `POLY_DEBUG` overrides `DEBUG`, including `POLY_DEBUG=0` to suppress inherited
 verbosity. `BEAM` and `NOOPT` retain their Tinygrad names; explicit setters
 override their initial environment values. Native runtimes share compiler

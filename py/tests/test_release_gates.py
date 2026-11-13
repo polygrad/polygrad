@@ -15,6 +15,30 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize('major,minor,status,accepted', [
+    (12, 5, 0, False), (12, 7, 0, False), (12, 8, 0, True), (12, 9, 0, True),
+    (13, 0, 0, True), (12, 8, 1, False),
+])
+def test_release_checks_loaded_nvrtc_before_using_gpu(tmp_path, major, minor, status, accepted):
+    # A tiny replacement library exercises real loader selection and diagnostics
+    # on machines without CUDA. The rejected version must not reach the matrix.
+    library = tmp_path / 'libnvrtc.so.12'
+    source = f'int nvrtcVersion(int *a, int *b) {{ *a={major}; *b={minor}; return {status}; }}'
+    subprocess.run(shlex.split(os.environ.get('CC', 'cc')) +
+                   ['-shared', '-fPIC', '-x', 'c', '-', '-o', str(library)],
+                   input=source, text=True, check=True, capture_output=True)
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/test_release.py'), '--nvrtc'],
+                            env=dict(os.environ, LD_LIBRARY_PATH=str(tmp_path)),
+                            capture_output=True, text=True)
+    assert result.returncode == (0 if accepted else 1), result.stdout + result.stderr
+    if status:
+        assert 'nvrtcVersion failed (NVRTC status 1)' in result.stderr
+    else:
+        assert f'NVRTC {major}.{minor}: {library.resolve()}' in result.stdout
+        if not accepted:
+            assert 'require NVRTC 12.8 or newer' in result.stderr
+
+
 def test_hip_parity_requires_explicit_device_architecture():
     env = dict(os.environ)
     env.pop('HIP_ARCH', None)

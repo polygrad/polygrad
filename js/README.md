@@ -756,6 +756,13 @@ include `cpu`, `cuda`, `hip`, `x86`, and `interp`; Wasm choices include `wasm`,
 specifications reject rather than selecting another device. `POLY_DEVICE` is
 no longer read. Browsers select devices through runtime options.
 
+For native CUDA, use NVRTC 12.8 or newer. NVRTC 12.0, 12.2 and 12.5 can miscompile
+signed integer add-then-compare expressions near the int32/int64 limits.
+Set `LD_LIBRARY_PATH` before starting Node to select the intended NVRTC and
+matching `libnvrtc-builtins`; `CUDA_PATH` selects headers only. `POLY_DEBUG=1`
+prints the loaded compiler version and path when CUDA initializes. Versions
+12.6 and 12.7 are untested; release preflight requires 12.8 or newer.
+
 Wasm copies Node's `process.env` before C initialization. In browsers, provide
 compiler settings explicitly; Node Wasm accepts the same map as overrides:
 

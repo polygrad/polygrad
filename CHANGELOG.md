@@ -2,6 +2,11 @@
 
 ## 0.7.3 (Unreleased)
 
+- Known CUDA issue: NVRTC 12.0, 12.2 and 12.5 can miscompile signed integer
+  add-then-compare expressions. Use NVRTC 12.8 or newer (12.6/12.7 untested).
+  Release preflight now checks this minimum; `POLY_DEBUG=1` reports the loaded
+  NVRTC version and library path. CUDA arithmetic rendering is unchanged.
+
 - Fix wrong signed-integer comparisons caused by overflowing compiler rewrites,
   and include zero in the bounds of masked reads.
 - Stop gradients through integer and boolean casts, and fix mixed bool/float

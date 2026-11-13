@@ -31,7 +31,50 @@
     if (!poly_cuda_available()) SKIP("CUDA runtime unavailable");                                  \
   } while (0)
 
-/* Helper: build vecadd kernel IR (tensor-level) */
+TEST_BACKEND(cuda, signed_addition_preserves_comparison_under_nvrtc) {
+  SKIP_IF_NO_CUDA();
+  /* Every intermediate fits for these inputs. NVRTC 12.2/12.5 nevertheless
+   * reassociate this into an overflowing expression and return constant true.
+   * Keep the ordinary renderer and require a corrected compiler in release checks. */
+  PolyDType types[] = {POLY_INT32, POLY_INT64};
+  for (int t = 0; t < 2; t++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyDType dtype = types[t];
+    PolyUOp *a = poly_test_buffer_on_device(ctx, dtype, 2, POLY_DEVICE_CUDA);
+    PolyUOp *b = poly_test_buffer_on_device(ctx, dtype, 2, POLY_DEVICE_CUDA);
+    PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_BOOL, 2, POLY_DEVICE_CUDA);
+    int32_t a32[] = {1, 0}, b32[] = {1, 1};
+    int64_t a64[] = {1, 0}, b64[] = {1, 1};
+    ASSERT_INT_EQ(
+        poly_buffer_write(ctx, a, t ? (void *)a64 : (void *)a32, t ? sizeof(a64) : sizeof(a32)), 0
+    );
+    ASSERT_INT_EQ(
+        poly_buffer_write(ctx, b, t ? (void *)b64 : (void *)b32, t ? sizeof(b64) : sizeof(b32)), 0
+    );
+    int64_t scale = INT64_C(1) << (t ? 62 : 30);
+    PolyUOp *c = poly_uop_const(ctx, poly_arg_int(scale), dtype);
+    PolyUOp *left = poly_uop_add(
+        ctx, poly_uop_mul(ctx, a, c), poly_uop_const(ctx, poly_arg_int(-scale), dtype)
+    );
+    PolyUOp *sum = poly_uop_add(ctx, left, poly_uop_mul(ctx, b, c));
+    PolyUOp *cmp = poly_uop_binop(
+        ctx, POLY_OP_CMPLT, sum, poly_uop_const(ctx, poly_arg_int(scale / 2), dtype)
+    );
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, dst, cmp));
+    PolyVarBinding *vars = NULL;
+    int n_vars = 0;
+    PolyUOp *linear = poly_linear_effect_sink(ctx, sink, &vars, &n_vars);
+    ASSERT_NOT_NULL(linear);
+    ASSERT_INT_EQ(poly_run_linear(ctx, linear, vars, n_vars, NULL, 0, true, false, false), 0);
+    uint8_t actual[2] = {0};
+    ASSERT_INT_EQ(poly_buffer_read(ctx, dst, actual, sizeof(actual)), 0);
+    free(vars);
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(actual[0], 0);
+    ASSERT_INT_EQ(actual[1], 1);
+  }
+  PASS();
+}
 
 TEST(cuda, empty_stack_emits_no_value) {
   PolyCtx *ctx = poly_ctx_new();

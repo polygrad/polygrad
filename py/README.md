@@ -674,6 +674,13 @@ Device selection uses an explicit `device=`, then `POLY_DEV`, then `DEV`.
 Names are case-insensitive; available native backends include CPU, CUDA, X86
 and INTERP. Unsupported device ordinals and multi-device targets are rejected.
 
+For CUDA, use NVRTC 12.8 or newer. NVRTC 12.0, 12.2 and 12.5 can miscompile
+signed integer add-then-compare expressions near the int32/int64 limits.
+Set `LD_LIBRARY_PATH` before starting Python to select the intended NVRTC and
+matching `libnvrtc-builtins`; `CUDA_PATH` selects headers only. `POLY_DEBUG=1`
+prints the loaded compiler version and path when CUDA initializes. Versions
+12.6 and 12.7 are untested; release preflight requires 12.8 or newer.
+
 Explicit runtimes are optional. Tinygrad-style programs use `from polygrad import
 Tensor, nn` and `from polygrad.nn.optim import Adam` without `create()` or a Model
 wrapper. The Python package uses a module-level default C context. Caller-created tensors

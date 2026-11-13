@@ -2,6 +2,7 @@
 """Run the CUDA/Wasm release matrix serially, retaining every gate's result."""
 
 import argparse
+import ctypes
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -101,6 +102,41 @@ def fixture_errors(variables, root=ROOT, fixtures=None):
     return errors
 
 
+def check_nvrtc():
+    """Check the same loader names as runtime_cuda.c, without initializing CUDA."""
+    library = None
+    for name in ('libnvrtc.so.12', 'libnvrtc.so'):
+        try:
+            library = ctypes.CDLL(name)
+            break
+        except OSError:
+            pass
+    if library is None:
+        raise RuntimeError('cannot load libnvrtc.so.12 or libnvrtc.so')
+    version = library.nvrtcVersion
+    version.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+    version.restype = ctypes.c_int
+    major, minor = ctypes.c_int(), ctypes.c_int()
+    status = version(ctypes.byref(major), ctypes.byref(minor))
+    if status:
+        raise RuntimeError(f'nvrtcVersion failed (NVRTC status {status})')
+
+    class DlInfo(ctypes.Structure):
+        _fields_ = [('name', ctypes.c_char_p), ('base', ctypes.c_void_p),
+                    ('symbol', ctypes.c_char_p), ('address', ctypes.c_void_p)]
+
+    dladdr = ctypes.CDLL('libdl.so.2').dladdr
+    dladdr.argtypes = [ctypes.c_void_p, ctypes.POINTER(DlInfo)]
+    dladdr.restype = ctypes.c_int
+    info = DlInfo()
+    if not dladdr(ctypes.cast(version, ctypes.c_void_p), ctypes.byref(info)) or not info.name:
+        raise RuntimeError('cannot resolve loaded NVRTC library path')
+    print(f'NVRTC {major.value}.{minor.value}: {Path(os.fsdecode(info.name)).resolve()}', flush=True)
+    if (major.value, minor.value) < (12, 8):
+        raise RuntimeError('release CUDA checks require NVRTC 12.8 or newer; older versions can '
+                           'miscompile signed add-then-compare expressions')
+
+
 def preflight(variables):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(errors='backslashreplace')
@@ -113,6 +149,8 @@ def preflight(variables):
     # Exercise that contract, not the compiler executable's spelling.
     checks = [('CC', [variables.get('CC', 'clang'), '-fsyntax-only', '-x', 'c', '-'],
                'void kernel(__fp16 *out, const __fp16 *in) { out[0] = in[0]; }\n')]
+    # Isolate loading from Python reference packages that may preload another NVRTC.
+    checks.append(('NVRTC', [sys.executable, str(Path(__file__).resolve()), '--nvrtc'], None))
     version_check = (
         'import platform, sys; print(sys.executable, platform.python_implementation(), '
         'platform.python_version()); '
@@ -323,7 +361,15 @@ def main():
     parser.add_argument('--make-var', action='append', default=[])
     parser.add_argument('--list', action='store_true', help='show gates without executing or creating output')
     parser.add_argument('--preflight', action='store_true', help='check candidate compiler and Python contracts only')
+    parser.add_argument('--nvrtc', action='store_true', help='check the loaded CUDA compiler without using the GPU')
     args = parser.parse_args()
+    if args.nvrtc:
+        try:
+            check_nvrtc()
+        except (OSError, AttributeError, RuntimeError) as exc:
+            print(f'NVRTC: {exc}', file=sys.stderr)
+            return 1
+        return 0
     gates = release_gates()
     if args.list:
         print(json.dumps(dict(exclusions=EXCLUSIONS, deferred_certification=SCOPE['deferred_certification'], gates=gates), indent=2))

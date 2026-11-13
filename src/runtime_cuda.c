@@ -7,7 +7,11 @@
 
 #ifdef POLY_HAS_CUDA
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "codegen/codegen.h"
+#include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +140,7 @@ typedef CUresult (*cuGraphDestroy_fn)(CUgraph);
 typedef CUresult (*cuGraphExecDestroy_fn)(CUgraphExec);
 
 /* NVRTC */
+typedef nvrtcResult (*nvrtcVersion_fn)(int *, int *);
 typedef nvrtcResult (*nvrtcCreateProgram_fn
 )(nvrtcProgram *, const char *, const char *, int, const char *const *, const char *const *);
 typedef nvrtcResult (*nvrtcCompileProgram_fn)(nvrtcProgram, int, const char *const *);
@@ -183,6 +188,7 @@ static struct {
   cuGraphExecDestroy_fn cuGraphExecDestroy;
 
   /* nvrtc */
+  nvrtcVersion_fn nvrtcVersion;
   nvrtcCreateProgram_fn nvrtcCreateProgram;
   nvrtcCompileProgram_fn nvrtcCompileProgram;
   nvrtcGetProgramLogSize_fn nvrtcGetProgramLogSize;
@@ -281,6 +287,7 @@ static bool load_cuda_libs(void) {
     if (!cuda_api.name) return false;                                                              \
   } while (0)
 
+  LOAD_NVRTC(nvrtcVersion);
   LOAD_NVRTC(nvrtcCreateProgram);
   LOAD_NVRTC(nvrtcCompileProgram);
   LOAD_NVRTC(nvrtcGetProgramLogSize);
@@ -290,6 +297,19 @@ static bool load_cuda_libs(void) {
   LOAD_NVRTC(nvrtcDestroyProgram);
 
 #undef LOAD_NVRTC
+
+  if (poly_debug_at_least(1)) {
+    int major = 0, minor = 0;
+    Dl_info info = {0};
+    char resolved[PATH_MAX];
+    /* Report the loaded compiler, not a toolkit path that may select only headers. */
+    const char *path = dladdr((void *)cuda_api.nvrtcVersion, &info) ? info.dli_fname : NULL;
+    if (path && realpath(path, resolved)) path = resolved;
+    if (cuda_api.nvrtcVersion(&major, &minor) == NVRTC_SUCCESS)
+      fprintf(
+          stderr, "polygrad: cuda: NVRTC %d.%d (%s)\n", major, minor, path ? path : "unknown path"
+      );
+  }
 
   return true;
 }
