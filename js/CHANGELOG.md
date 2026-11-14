@@ -2,6 +2,18 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix wide integer shifts, wrapping-cast comparisons and nested division. Avoid a
+  CPU crash when an INT_MIN remainder is narrowed with a proven-negative divisor.
+- Keep reduction results correct for wrapping or fractional indices, and preserve
+  integer power result widths.
+- Fix comparisons of stored FP8 NaNs, a regression introduced in 0.7.2.
+- Make WebGPU floating-point inequality recognize NaN operands.
+- Fix lost masks and ordering dependencies in custom UOp kernels. Correct value
+  bitcasts and STACK indexing, and prevent an interpreter crash when a reduction
+  supplies an index. Ordinary Tensor padding is unaffected.
+- Known custom-kernel limitation: value folding can discard writes reachable only
+  through that value. Keep required writes as explicit kernel SINK dependencies.
+
 - Fix CUDA Model calls that could return wrong values or fail with an illegal
   memory access when unused buffer arguments leave gaps.
 

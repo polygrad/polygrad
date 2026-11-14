@@ -847,6 +847,14 @@ An empty option list (`opts_to_apply=()`) disables automatic scheduling choices 
 keeping compiler simplification enabled. Bound scalar arguments can supply loop
 limits through `UOp.range`; buffer arguments keep their own storage slots.
 
+Known alpha limitation: folding a value such as `x * 0` or `x % 1` can discard
+writes reachable only through that value's `AFTER` dependencies. Keep required
+writes in the returned kernel body, for example
+`result_store.sink(write, arg=KernelInfo())`. This preserves the write when the
+value disappears. Sibling `SINK` dependencies do not specify ordering; keep
+`AFTER` dependencies on reads that must follow a write. Tinygrad's attempted
+general fix was [removed upstream](https://github.com/tinygrad/tinygrad/pull/19321).
+
 ## Package Integration
 
 Python packages should accept caller-created Polygrad tensors and return
