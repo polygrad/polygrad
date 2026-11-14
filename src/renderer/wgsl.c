@@ -745,6 +745,8 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
 
     /* --- AFTER: passthrough (alias src[0] name) ---------------------- */
     if (u->op == POLY_OP_AFTER) {
+      /* Void AFTER carries ordering only, including an unused reduction. */
+      if (poly_dtype_eq(u->dtype, POLY_VOID)) continue;
       char *src_name = wsm_get(&names, u->src[0]);
       if (src_name) wsm_set(&names, u, strdup(src_name));
       continue;
@@ -1096,12 +1098,10 @@ static PolyUOp *rule_wgsl_bool_alu(PolyCtx *ctx, PolyUOp *u, const PolyBindings 
 
 static _Thread_local PolyPatternMatcher *g_pm_wgsl_extra = NULL;
 
-/* Pinned wgsl.py:is_nan: WGSL permits finite-math optimization of x != x.
- * Both self-comparison forms must inspect bits after dtype decomposition. */
-static PolyUOp *rule_wgsl_self_compare(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
-  (void)b;
-  if (u->n_src != 2 || u->src[0] != u->src[1]) return NULL;
-  PolyUOp *x = u->src[0];
+/* Pinned wgsl.py:is_nan: WGSL permits finite-math optimization of NaN
+ * comparisons. Inspect the bits after dtype decomposition. */
+static PolyUOp *wgsl_is_nan(PolyCtx *ctx, PolyUOp *x) {
+  if (!x) return NULL;
   PolyDType uint;
   int64_t mask, infinity;
   if (poly_dtype_eq(x->dtype, POLY_FLOAT16)) {
@@ -1120,15 +1120,38 @@ static PolyUOp *rule_wgsl_self_compare(PolyCtx *ctx, PolyUOp *u, const PolyBindi
       ctx, POLY_OP_AND, uint, bits, poly_uop0(ctx, POLY_OP_CONST, uint, poly_arg_int(mask)),
       poly_arg_none()
   );
-  PolyUOp *isnan = poly_uop2(
+  return poly_uop2(
       ctx, POLY_OP_CMPLT, POLY_BOOL, poly_uop0(ctx, POLY_OP_CONST, uint, poly_arg_int(infinity)),
       signless, poly_arg_none()
   );
+}
+
+static PolyUOp *rule_wgsl_self_compare(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (u->n_src != 2 || u->src[0] != u->src[1]) return NULL;
+  PolyUOp *isnan = wgsl_is_nan(ctx, u->src[0]);
+  if (!isnan) return NULL;
   if (u->op == POLY_OP_CMPNE) return isnan;
   return poly_uop2(
       ctx, POLY_OP_CMPNE, POLY_BOOL, isnan,
       poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true)), poly_arg_none()
   );
+}
+
+static PolyUOp *rule_wgsl_float_ne(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (u->n_src != 2 || !poly_dtype_is_float(u->src[0]->dtype)) return NULL;
+  PolyUOp *a = u->src[0], *other = u->src[1];
+  PolyUOp *an = wgsl_is_nan(ctx, a);
+  PolyUOp *bn = wgsl_is_nan(ctx, poly_uop_cast(ctx, other, a->dtype));
+  if (!an || !bn) return NULL;
+  /* dff473bce: GPU float != may be ordered. Include both unordered cases
+   * explicitly, without changing finite comparisons or other backends. */
+  PolyUOp *ordered = poly_uop_alu2(
+      ctx, POLY_OP_OR, poly_uop_alu2(ctx, POLY_OP_CMPLT, a, other),
+      poly_uop_alu2(ctx, POLY_OP_CMPLT, other, a)
+  );
+  return poly_uop_alu2(ctx, POLY_OP_OR, poly_uop_alu2(ctx, POLY_OP_OR, ordered, an), bn);
 }
 
 PolyPatternMatcher *poly_pm_wgsl_extra(void) {
@@ -1150,6 +1173,7 @@ PolyPatternMatcher *poly_pm_wgsl_extra(void) {
 
   PolyRule rules[] = {
       {poly_upat_ops(self_compare_set, NULL, 0, NULL), rule_wgsl_self_compare},
+      {poly_upat_op(POLY_OP_CMPNE, NULL, 0, NULL), rule_wgsl_float_ne},
       /* WGSL shift amounts must be u32 (tinygrad wgsl.py:49-50) */
       {poly_upat_ops(shift_set, NULL, 0, NULL), rule_wgsl_shift_u32},
       /* WGSL bool ALU normalization: tinygrad wgsl.py:41-42 plus mixed equality guard. */

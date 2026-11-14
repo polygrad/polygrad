@@ -96,13 +96,18 @@ static bool verify_shared_uop(PolyCtx *ctx, PolyUOp *u) {
           u->src[i]->op != POLY_OP_END)
         return false;
     return true;
-  case POLY_OP_AFTER:
+  case POLY_OP_AFTER: {
     if (u->n_src < 1 || !matches_dtype(u->src[0], u->dtype)) return false;
+    PolyAddrSpace space;
     return poly_opset_has(POLY_GROUP_MOVEMENT, u->src[0]->op) || u->src[0]->op == POLY_OP_PARAM ||
            u->src[0]->op == POLY_OP_BUFFER || u->src[0]->op == POLY_OP_CONTIGUOUS ||
            u->src[0]->op == POLY_OP_INDEX || u->src[0]->op == POLY_OP_AFTER ||
            u->src[0]->op == POLY_OP_UNSHARD || u->src[0]->op == POLY_OP_BITCAST ||
-           u->src[0]->op == POLY_OP_INS;
+           u->src[0]->op == POLY_OP_INS || u->src[0]->op == POLY_OP_NOOP ||
+           (!poly_dtype_eq(u->dtype, POLY_VOID) &&
+            (poly_uop_ndim(ctx, u->src[0]) == 0 ||
+             (poly_uop_addrspace(u->src[0], &space) && space == POLY_ADDR_ALU)));
+  }
   case POLY_OP_CUSTOM:
   case POLY_OP_CUSTOMI:
   case POLY_OP_INS:
@@ -420,9 +425,13 @@ static bool verify_kernel_graph_uop(PolyCtx *ctx, PolyUOp *u) {
   case POLY_OP_AFTER: {
     if (u->n_src < 1 || !matches_dtype(u->src[0], u->dtype)) return false;
     PolyOps op = u->src[0]->op;
+    PolyAddrSpace space;
     return poly_opset_has(POLY_GROUP_MOVEMENT, op) || op == POLY_OP_PARAM || op == POLY_OP_AFTER ||
            op == POLY_OP_BUFFER || op == POLY_OP_MSTACK || op == POLY_OP_MSELECT ||
-           op == POLY_OP_BITCAST || op == POLY_OP_RESHAPE;
+           op == POLY_OP_BITCAST || op == POLY_OP_RESHAPE || op == POLY_OP_NOOP ||
+           (!poly_dtype_eq(u->dtype, POLY_VOID) &&
+            (poly_uop_ndim(ctx, u->src[0]) == 0 ||
+             (poly_uop_addrspace(u->src[0], &space) && space == POLY_ADDR_ALU)));
   }
   default:
     return false;

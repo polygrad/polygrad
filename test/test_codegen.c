@@ -28,6 +28,21 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+TEST(codegen, reduction_value_has_explicit_accumulator_load) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 2, 0, POLY_AXIS_REDUCE);
+  PolyUOp *input = poly_test_program_param(ctx, POLY_INT32, 2, 0);
+  PolyUOp *load = poly_uop_load(ctx, poly_uop_index(ctx, input, &r, 1));
+  PolyUOp *src[] = {load, r};
+  PolyUOp *red = poly_uop(ctx, POLY_OP_REDUCE, POLY_INT32, src, 2, poly_arg_reduce(POLY_OP_ADD, 0));
+  PolyUOp *out = poly_apply_pm_reduce(ctx, red);
+  bool value =
+      out && out->op == POLY_OP_LOAD && out->n_src == 1 && out->src[0]->op == POLY_OP_AFTER;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(value);
+  PASS();
+}
+
 TEST(codegen, interval_sum_selection_preserves_generic_fallback) {
   PolyCtx *ctx = poly_ctx_new();
   PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1, 5, 2}, 3, POLY_DEVICE_CPU);
@@ -5114,7 +5129,13 @@ TEST(codegen, wgsl_self_compare_uses_nan_bits_like_pinned) {
     matches &= poly_graph_rewrite(ctx, eq, poly_pm_wgsl_extra()) == notnan;
     PolyUOp *y = poly_uop0(ctx, POLY_OP_PARAM, floats[i], poly_arg_int(i + 2));
     PolyUOp *other = poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, x, y, poly_arg_none());
-    matches &= poly_graph_rewrite(ctx, other, poly_pm_wgsl_extra()) == other;
+    /* dff473bce: general inequality also retains unordered operands. */
+    PolyUOp *lowered = poly_graph_rewrite(ctx, other, poly_pm_wgsl_extra());
+    int n = 0;
+    PolyUOp **topo = poly_uop_toposort(ctx, lowered, &n);
+    matches &=
+        lowered && lowered->op == POLY_OP_OR && count_lin_ops(topo, n, POLY_OP_BITCAST) == 2 &&
+        count_lin_ops(topo, n, POLY_OP_CMPLT) == 4 && count_lin_ops(topo, n, POLY_OP_CMPNE) == 0;
   }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(matches);
@@ -7801,7 +7822,8 @@ TEST(codegen, shared_spec_matches_august_matrix) {
 
   PolyUOp *add = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, zero_f, one_f, poly_arg_none());
   PolyUOp *after_add = poly_uop1(ctx, POLY_OP_AFTER, POLY_FLOAT32, add, poly_arg_none());
-  ASSERT_FALSE(poly_type_verify_tensor(ctx, poly_uop_sink1(ctx, after_add)));
+  /* Current upstream admits AFTER on scalar values, including constants. */
+  ASSERT_TRUE(poly_type_verify_tensor(ctx, poly_uop_sink1(ctx, after_add)));
   PolyUOp *after_index = poly_uop1(ctx, POLY_OP_AFTER, POLY_FLOAT32, index, poly_arg_none());
   ASSERT_TRUE(poly_type_verify_tensor(ctx, poly_uop_sink1(ctx, after_index)));
 
@@ -10895,9 +10917,8 @@ TEST(codegen, python_image_transform_executes_float_vector_like_tinygrad) {
   PASS();
 }
 
-TEST(codegen, post_index_strong_point_after_matches_current_symbolic) {
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:256-258 folds a
-   * strong-float point-valued AFTER to its value before AFTER canonicalization. */
+TEST(codegen, post_index_strong_point_after_keeps_store) {
+  /* e658743f2: even a point-valued AFTER must retain the gated write. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
@@ -10929,10 +10950,10 @@ TEST(codegen, post_index_strong_point_after_matches_current_symbolic) {
   int n = 0;
   PolyUOp **topo = poly_uop_toposort(ctx, lowered, &n);
   ASSERT_NOT_NULL(topo);
-  ASSERT_INT_EQ(n, 8);
-  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_WHERE), 1);
-  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_STORE), 0);
-  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_AFTER), 0);
+  ASSERT_INT_EQ(n, 17);
+  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_WHERE), 2);
+  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_STORE), 1);
+  ASSERT_INT_EQ(count_lin_ops(topo, n, POLY_OP_AFTER), 1);
 
   poly_ctx_destroy(ctx);
   PASS();

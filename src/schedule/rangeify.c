@@ -872,6 +872,60 @@ static bool mops_shape_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   return true;
 }
 
+/* Normalize gates buried in index arithmetic before comparing validity
+ * clauses. Only Invalid-bearing arithmetic needs a symbolic rewrite. */
+static PolyUOp *mops_valid(PolyCtx *ctx, PolyUOp *index) {
+  PolyUOp *value = poly_uop_get_idx(ctx, index);
+  int n = 0;
+  PolyUOp **topo = value ? poly_uop_toposort_alloc(ctx, value, &n) : NULL;
+  if (!topo) return NULL;
+  bool invalid = false;
+  for (int i = 0; i < n; i++)
+    invalid |= topo[i]->op == POLY_OP_CONST && topo[i]->arg.kind == POLY_ARG_INVALID;
+  poly_uop_toposort_free(topo);
+  if (invalid) index = poly_graph_rewrite(ctx, index, poly_symbolic());
+  return index ? poly_uop_get_valid(ctx, index) : NULL;
+}
+
+static PolyUOp *mops_keep_dropped_valid(
+    PolyCtx *ctx,
+    PolyUOp *value,
+    PolyUOp **before,
+    int n_before,
+    PolyUOp **after,
+    int n_after
+) {
+  PolyMap *kept = poly_map_new(16);
+  if (!kept) return NULL;
+  PolyUOp *truth = poly_uop_const(ctx, poly_arg_bool(true), POLY_BOOL), *dropped = NULL;
+  poly_map_set(kept, poly_ptr_hash(truth), truth, truth, poly_ptr_eq);
+  for (int pass = 0; pass < 2; pass++) {
+    PolyUOp **indices = pass ? before : after;
+    int count = pass ? n_before : n_after;
+    for (int i = 0; i < count; i++) {
+      PolyUOp *valid = mops_valid(ctx, indices[i]);
+      int n = 0;
+      PolyUOp **clauses = valid ? poly_uop_split(valid, POLY_OP_AND, &n) : NULL;
+      if (!clauses) {
+        poly_map_destroy(kept);
+        return NULL;
+      }
+      for (int j = 0; j < n; j++) {
+        PolyUOp *clause = clauses[j];
+        if (pass && !poly_map_get(kept, poly_ptr_hash(clause), clause, poly_ptr_eq))
+          dropped = dropped ? poly_uop_alu2(ctx, POLY_OP_AND, dropped, clause) : clause;
+        poly_map_set(kept, poly_ptr_hash(clause), clause, clause, poly_ptr_eq);
+      }
+      free(clauses);
+    }
+  }
+  poly_map_destroy(kept);
+  /* EXPAND can drop an entire coordinate, and RESHAPE can remove individual
+   * clauses. They still gate the value (tinygrad 4b662e7f8). */
+  return dropped ? poly_uop_where(ctx, dropped, value, poly_uop_const_like_int(ctx, value, 0))
+                 : value;
+}
+
 /* Current tinygrad schedule/rangeify.py::_mop_index. */
 static PolyUOp *mop_index(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *bindings) {
   (void)bindings;
@@ -899,8 +953,6 @@ static PolyUOp *mop_index(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *bindin
     if (movement->op != POLY_OP_RESHAPE ||
         !poly_reshape_indices(ctx, movement, idx->src + 1, n_idx, transformed, &n_transformed))
       return NULL;
-    if (n_transformed == 0)
-      return poly_dtype_eq(movement->src[0]->dtype, idx->dtype) ? movement->src[0] : NULL;
   }
   if (n_transformed < 0 || n_transformed > POLY_MAX_DIMS) return NULL;
 
@@ -910,7 +962,34 @@ static PolyUOp *mop_index(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *bindin
     src[i + 1] = transformed[i];
   PolyUOp *ret = poly_uop(ctx, POLY_OP_INDEX, idx->dtype, src, n_transformed + 1, idx->arg);
   if (!ret) return NULL;
-  return n_idx == movement_ndim || mops_shape_equal(ctx, ret, idx) ? ret : NULL;
+  if (n_idx != movement_ndim && !mops_shape_equal(ctx, ret, idx)) return NULL;
+  return mops_keep_dropped_valid(ctx, ret, idx->src + 1, n_idx, transformed, n_transformed);
+}
+
+/* A masked storage view gates writes at the address, not at a loaded value. */
+static PolyUOp *mops_masked_store(PolyCtx *ctx, PolyUOp *store, const PolyBindings *bindings) {
+  (void)bindings;
+  if (store->n_src != 2 || store->src[0]->op != POLY_OP_WHERE) return NULL;
+  PolyUOp *where = store->src[0];
+  if (where->n_src != 3) return NULL;
+  PolyUOp *cond = where->src[0], *dst = where->src[1], *pad = where->src[2];
+  if (pad->op == POLY_OP_CONST && pad->arg.kind == POLY_ARG_INVALID && dst->op == POLY_OP_WHERE &&
+      dst->n_src == 3) {
+    if (dst->src[2]->op != POLY_OP_CONST ||
+        dst->src[2] != poly_uop_const_like_int(ctx, dst->src[2], 0))
+      return NULL;
+    cond = poly_uop_alu2(ctx, POLY_OP_AND, cond, dst->src[0]);
+    pad = dst->src[2];
+    dst = dst->src[1];
+  }
+  /* Typed zero may be integer, float or bool. Invalid is not zero. */
+  if (pad->op != POLY_OP_CONST || pad != poly_uop_const_like_int(ctx, pad, 0) ||
+      dst->op != POLY_OP_INDEX || dst->n_src != 2)
+    return NULL;
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *coord = poly_uop_where(ctx, cond, dst->src[1], invalid);
+  PolyUOp *address = coord ? poly_uop_index(ctx, dst->src[0], &coord, 1) : NULL;
+  return address ? poly_uop_store_val(ctx, address, store->src[1]) : NULL;
 }
 
 /* Pinned tinygrad schedule/rangeify.py::pm_mops:
@@ -926,6 +1005,9 @@ static PolyUOp *mops_move_after(PolyCtx *ctx, PolyUOp *after, const PolyBindings
   if (!ctx || !after || after->op != POLY_OP_AFTER || after->n_src < 1 || !moved ||
       moved != after->src[0] || moved->n_src < 1)
     return NULL;
+
+  PolyAddrSpace space;
+  if (poly_uop_addrspace(moved, &space) && space == POLY_ADDR_ALU) return NULL;
 
   PolyUOp *after_inline[16];
   PolyUOp **after_src =
@@ -948,6 +1030,23 @@ static PolyUOp *mops_move_after(PolyCtx *ctx, PolyUOp *after, const PolyBindings
   PolyUOp *result = poly_uop(ctx, moved->op, moved->dtype, moved_src, moved->n_src, moved->arg);
   if (moved_src != moved_inline) free(moved_src);
   return result;
+}
+
+static PolyUOp *mops_index_value_after(PolyCtx *ctx, PolyUOp *index, const PolyBindings *bindings) {
+  (void)bindings;
+  if (index->n_src < 1 || index->src[0]->op != POLY_OP_AFTER) return NULL;
+  PolyUOp *after = index->src[0];
+  PolyAddrSpace space;
+  if (!poly_uop_addrspace(after, &space) || space != POLY_ADDR_ALU || after->n_src < 1) return NULL;
+  PolyUOp **src = malloc((size_t)after->n_src * sizeof(*src));
+  if (!src) return NULL;
+  memcpy(src, after->src, (size_t)after->n_src * sizeof(*src));
+  src[0] = poly_uop_index(ctx, src[0], index->src + 1, index->n_src - 1);
+  PolyUOp *out =
+      src[0] ? poly_uop(ctx, POLY_OP_AFTER, index->dtype, src, after->n_src, poly_arg_none())
+             : NULL;
+  free(src);
+  return out;
 }
 
 /* Pinned tinygrad schedule/rangeify.py::pm_mops:
@@ -980,6 +1079,8 @@ PolyPatternMatcher *poly_pm_mops(void) {
   PolyUPat *end_src[] = {end_child};
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")), mop_index},
+      {poly_upat_op(POLY_OP_STORE, NULL, 0, NULL), mops_masked_store},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL)), mops_index_value_after},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_AFTER, after_src, 1, "after")),
        mops_move_after},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_END, end_src, 1, "end")), mops_end_movement},
@@ -1299,8 +1400,9 @@ static PolyDType bitcast_uint_dtype(int itemsize) {
  * Tensor construction deliberately retains one raw unequal-width BITCAST;
  * this earliest scheduler rule exposes its byte lanes for ordinary devices.
  * DISK/TINYFS remain typed storage views and are not expanded. */
-static PolyUOp *expand_bitcast(PolyCtx *ctx, PolyUOp *bc, PolyUOp *x) {
-  if (!ctx || !bc || bc->op != POLY_OP_BITCAST || !x) return NULL;
+PolyUOp *poly_expand_bitcast(PolyCtx *ctx, PolyUOp *bc) {
+  if (!ctx || !bc || bc->op != POLY_OP_BITCAST || bc->n_src != 1) return NULL;
+  PolyUOp *x = bc->src[0];
   int ns = poly_dtype_itemsize(bc->dtype);
   int os = poly_dtype_itemsize(x->dtype);
   if (ns <= 0 || os <= 0 || ns == os) return NULL;
@@ -1553,7 +1655,7 @@ static PolyUOp *earliest_store_bitcast(PolyCtx *ctx, PolyUOp *store, const PolyB
 
 static PolyUOp *earliest_expand_bitcast(PolyCtx *ctx, PolyUOp *bc, const PolyBindings *bindings) {
   (void)bindings;
-  return bc && bc->n_src == 1 ? expand_bitcast(ctx, bc, bc->src[0]) : NULL;
+  return poly_expand_bitcast(ctx, bc);
 }
 
 static PolyUOp *earliest_zero_reduce(PolyCtx *ctx, PolyUOp *reduce, const PolyBindings *bindings) {

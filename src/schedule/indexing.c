@@ -1785,18 +1785,24 @@ static PolyUOp *poly_convert_reduce_to_reduce_with_ranges(
 
 /* Tinygrad 2026-08-22/a9069c177a9d
  * schedule/indexing.py:convert_stack_to_where. */
+PolyUOp *poly_stack_select(PolyCtx *ctx, PolyUOp *selector, PolyUOp **src, int n) {
+  if (!ctx || !selector || !src || n <= 0) return NULL;
+  /* Keep the pinned equality chain; custom kernels must use the same lane
+   * mapping as ordinary STACK rangeification. */
+  PolyUOp *ret = src[n - 1];
+  for (int i = n - 2; i >= 0; i--) {
+    PolyUOp *choice = rangeify_index_const(ctx, i);
+    PolyUOp *cond = poly_uop2(ctx, POLY_OP_CMPEQ, POLY_BOOL, selector, choice, poly_arg_none());
+    ret = poly_uop3(ctx, POLY_OP_WHERE, ret->dtype, cond, src[i], ret, poly_arg_none());
+    if (!ret) return NULL;
+  }
+  return ret;
+}
+
 static PolyUOp *poly_convert_stack_to_where(PolyIndexingCtx *ictx, PolyUOp *u, PolyUOp **new_src) {
   PolyRangeEntry *re = poly_range_map_get(ictx, u);
   if (!re || re->n_out == 0 || poly_dtype_eq(u->dtype, POLY_VOID) || u->n_src == 0) return NULL;
-  PolyUOp *selector = re->out_rngs[0];
-  PolyUOp *ret = new_src[u->n_src - 1];
-  for (int i = u->n_src - 2; i >= 0; i--) {
-    PolyUOp *choice = rangeify_index_const(ictx->ctx, i);
-    PolyUOp *cond =
-        poly_uop2(ictx->ctx, POLY_OP_CMPEQ, POLY_BOOL, selector, choice, poly_arg_none());
-    ret = poly_uop3(ictx->ctx, POLY_OP_WHERE, u->dtype, cond, new_src[i], ret, poly_arg_none());
-  }
-  return ret;
+  return poly_stack_select(ictx->ctx, re->out_rngs[0], new_src, u->n_src);
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d

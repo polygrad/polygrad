@@ -1,9 +1,117 @@
 """Regressions for approved fixes newer than the v0.14 compiler reference."""
+import os
+
 import numpy as np
 import pytest
 
 from polygrad import Runtime, Tensor, Variable
 from polygrad.dtype import dtypes
+
+_COMPILER_DEVICES = os.environ.get("COMPILER_TEST_DEVICES", "cpu interp").split()
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('shift', [31, 32, 63])
+def test_integer_narrowing_keeps_shift_width(device, shift):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([-1, 5], dtype=dtypes.int8).cast(dtypes.int64)
+        np.testing.assert_array_equal((x >> shift).numpy(), [-1, 0])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('bound', ['ordinary', 'minimum', 'clip'])
+def test_integer_narrowing_keeps_int_min_remainder(device, bound):
+    # Only the proven-negative divisor used to trigger the unsafe int32 rewrite.
+    with Runtime(device=device) as rt:
+        a = rt.Tensor([-2**31, 5], dtype=dtypes.int32).cast(dtypes.int64)
+        b = rt.Tensor([-1, -2], dtype=dtypes.int8)
+        if bound == 'minimum':
+            b = b.minimum(-1)
+        elif bound == 'clip':
+            b = b.clip(-5, -1)
+        np.testing.assert_array_equal((a % b.cast(dtypes.int64)).numpy(), [0, -1])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_integer_wrapping_bounds_and_divisor_product(device):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([128, 200, 5], dtype=dtypes.uint8).cast(dtypes.int8)
+        np.testing.assert_array_equal((x < 0).numpy(), [True, True, False])
+        np.testing.assert_array_equal((x == -56).numpy(), [False, True, False])
+        y = rt.Tensor([2**31-1, -5], dtype=dtypes.int32)
+        np.testing.assert_array_equal(((y // 65536) // 65536).numpy(), [0, -1])
+        z = 1 ** rt.Tensor([2], dtype=dtypes.uint8)
+        np.testing.assert_array_equal((z + 255).cast(dtypes.uint32).numpy(), [0])
+        np.testing.assert_array_equal((1 ** rt.Tensor([2], dtype=dtypes.int8)).bitcast(dtypes.uint8).numpy(), [1])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('name', ['int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64'])
+def test_integer_power_decomposition_wraps_at_result_width(device, name):
+    bits = int(name.removeprefix('uint').removeprefix('int'))
+    modulus = 1 << bits
+    bases, exponents = [0, 1, 2, 3, 7, 11, 127], [0, 31, 7, 19, 11, 13, 9]
+    expected = [pow(b, e, modulus) for b, e in zip(bases, exponents)]
+    if name.startswith('int'):
+        expected = [x-modulus if x >= modulus//2 else x for x in expected]
+    with Runtime(device=device) as rt:
+        dtype = getattr(dtypes, name)
+        a, b = rt.Tensor(bases, dtype=dtype), rt.Tensor(exponents, dtype=dtype)
+        np.testing.assert_array_equal((a ** b).numpy(), np.array(expected, dtype=name))
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('name', ['int8', 'int32', 'int64'])
+def test_integer_power_negative_exponents(device, name):
+    with Runtime(device=device) as rt:
+        dtype = getattr(dtypes, name)
+        a = rt.Tensor([-3, 2, -1, -1, 1, 0], dtype=dtype)
+        b = rt.Tensor([-1, -3, -3, -2, -1, -1], dtype=dtype)
+        np.testing.assert_array_equal((a ** b).numpy(), [0, 0, -1, 1, 1, 0])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('constant', [False, True])
+def test_reduction_collapse_respects_wrapping_and_fractional_indices(device, constant):
+    with Runtime(device=device) as rt:
+        r = rt.Tensor.arange(300)
+        np.testing.assert_array_equal((r.cast(dtypes.uint8) == 3).where(1 if constant else r, 0).sum().numpy(),
+                                      2 if constant else 262)
+        r = rt.Tensor.arange(5)
+        np.testing.assert_array_equal((r.float() == 2.5).where(1 if constant else r, 0).sum().numpy(), 0)
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_reduction_collapse_cast_and_rounding_guards(device):
+    with Runtime(device=device) as rt:
+        r = rt.Tensor.arange(8, dtype=dtypes.int32)
+        y = rt.Tensor([254], dtype=dtypes.int32).realize()
+        for dtype, index, expected in [(dtypes.uint8, 1, 4), (dtypes.int64, 2**32+254, 0)]:
+            c = rt.Tensor([index], dtype=dtype).realize()
+            np.testing.assert_array_equal(((r+y).cast(dtype) == c).where(r+1, 0).sum().numpy(), expected)
+        np.testing.assert_array_equal(((r.float()+1e8) < 100000008.).where(1, 0).sum().numpy(), 5)
+        a, b = rt.Tensor([1, 2, 3, 4]), rt.Tensor([0, 2, 2, 4])
+        np.testing.assert_array_equal((a == b+1).float()[rt.Tensor([0, 2, 1])].numpy(), [1., 1., 0.])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('name', ['fp8e4m3', 'fp8e5m2', 'fp8e4m3fnuz', 'fp8e5m2fnuz'])
+@pytest.mark.parametrize('materialize', [False, True])
+def test_fp8_nan_comparison_keeps_nan_semantics(device, name, materialize):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([float('nan')]).cast(getattr(dtypes, name))
+        if materialize:
+            x.realize()
+        np.testing.assert_array_equal((x.float() < 1e6).numpy(), [False])
+        np.testing.assert_array_equal((x.float() != 1e6).numpy(), [True])
+        np.testing.assert_array_equal(np.isnan(x.float().numpy()), [True])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_ordinary_tensor_expand_pad_control(device):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([1, 2, 3, 4]).reshape(1, 4).expand(4, 4).pad(((0, 1), (0, 0)))
+        np.testing.assert_array_equal(x.numpy(), [[1, 2, 3, 4]]*4 + [[0]*4])
 
 
 def _invalid_uop(rt):

@@ -20,6 +20,10 @@ PolyPatternMatcher *poly_pm_move_where_on_load(void);
  * The new PARAM owns copies of both typed endpoints. */
 PolyUOp *poly_uop_variable_like_bounds(PolyCtx *ctx, const char *name, PolyUOp *source);
 
+/* UOp.overflows(dtype): conservative exact-integer representability query.
+ * Unknown bounds (including allocation failure) never authorize a rewrite. */
+bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype);
+
 #ifdef POLY_TESTING
 void poly_test_exact_int_range_alloc_fail(bool fail);
 #endif

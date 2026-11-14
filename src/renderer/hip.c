@@ -947,6 +947,8 @@ char *poly_render_hip(
 
     /* --- AFTER -------------------------------------------------------- */
     if (u->op == POLY_OP_AFTER) {
+      /* Void AFTER carries ordering only, including an unused reduction. */
+      if (poly_dtype_eq(u->dtype, POLY_VOID)) continue;
       char *src_name = hsmap_get(&names, u->src[0]);
       if (src_name) hsmap_set(&names, u, strdup(src_name));
       continue;

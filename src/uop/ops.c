@@ -44,7 +44,8 @@ static void cache_uop_addrspace(PolyUOp *u) {
     u->addrspace_cached = true;
     return;
   }
-  if (u->op == POLY_OP_SPECIAL || u->op == POLY_OP_RANGE || u->op == POLY_OP_LOAD) {
+  if (u->op == POLY_OP_SPECIAL || u->op == POLY_OP_RANGE || u->op == POLY_OP_LOAD ||
+      u->op == POLY_OP_CONST) {
     u->addrspace_cache = POLY_ADDR_ALU;
     u->addrspace_cached = true;
     return;
@@ -3447,11 +3448,11 @@ PolyUOp *poly_uop_index(PolyCtx *ctx, PolyUOp *base, PolyUOp **indices, int n_in
   if (!ctx || !base || n_indices < 0 || n_indices > POLY_MAX_DIMS || (n_indices > 0 && !indices))
     return NULL;
 
-  /* Current UOp.index returns a constant lane of STACK directly.  This is
-   * core UOp composition used by codegen devectorization as well as the FFI;
-   * frontends must not reimplement it (uop/ops.py:559-562). */
+  /* Current upstream's bare CONST shortcut sees weak literals only. A typed
+   * constant is CAST(CONST) there; our typed CONST encoding must likewise
+   * leave data-lane selection to codegen, which retains every lane's effects. */
   if (n_indices == 1 && base->op == POLY_OP_STACK && indices[0] &&
-      indices[0]->op == POLY_OP_CONST) {
+      indices[0]->op == POLY_OP_CONST && poly_dtype_is_weak(indices[0]->dtype)) {
     int64_t lane = 0;
     if (poly_uop_const_i64(indices[0], &lane) != 0) return NULL;
     if (lane < 0) lane += base->n_src;

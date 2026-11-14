@@ -702,9 +702,10 @@ static PolyUOp *rule_collapse_lift_add_from_cmplt(
   if (cmplt->op != POLY_OP_CMPLT || cmplt->n_src != 2) return NULL;
   PolyUOp *lhs = cmplt->src[0];
   PolyUOp *c = cmplt->src[1];
-  /* or_casted: also accept CAST(ADD(x,y)) on lhs */
-  if (lhs->op == POLY_OP_CAST && lhs->n_src == 1) lhs = lhs->src[0];
   if (lhs->op != POLY_OP_ADD || lhs->n_src != 2) return NULL;
+  /* Upstream 7e36b6735: floating addition rounds, so subtracting the
+   * offset from the comparison does not preserve the selected iterations. */
+  if (!poly_dtype_is_int(lhs->dtype) || poly_dtype_is_unsigned(lhs->dtype)) return NULL;
   if (!poly_uop_no_range(ctx, c)) return NULL;
   for (int swap = 0; swap < 2; swap++) {
     PolyUOp *x = lhs->src[swap];
@@ -1102,7 +1103,10 @@ static PolyUOp *reduce_collapse(PolyCtx *ctx, PolyUOp *red, PolyUOp *u, PolyPatt
         ctx, POLY_OP_REDUCE, substituted->dtype, one_range_srcs, 2, poly_arg_reduce(POLY_OP_ADD, 0)
     );
     if (!collapse_form) goto fail;
-    PolyUOp *sink = poly_graph_rewrite(ctx, collapse_form, pm);
+    PolyPatternMatcher *collapse_pm = poly_pm_concat(poly_pm_flatten_range(), pm);
+    if (!collapse_pm) goto fail;
+    PolyUOp *sink = poly_graph_rewrite(ctx, collapse_form, collapse_pm);
+    poly_pm_destroy(collapse_pm);
     if (!sink) goto fail;
     if (dbg)
       fprintf(
@@ -1221,12 +1225,18 @@ static PolyUOp *rule_lift_add_from_cmpne(PolyCtx *ctx, PolyUOp *cmpne, const Pol
   for (int side = 0; side < 2; side++) {
     PolyUOp *lhs = cmpne->src[side];
     PolyUOp *c = cmpne->src[side ^ 1];
-    if (lhs->op == POLY_OP_CAST && lhs->n_src == 1) lhs = lhs->src[0];
+    if (!poly_dtype_is_int(c->dtype)) continue;
+    if (lhs->op == POLY_OP_CAST && lhs->n_src == 1) {
+      if (poly_uop_overflows(ctx, lhs->src[0], lhs->dtype)) continue;
+      lhs = lhs->src[0];
+    }
     if (lhs->op != POLY_OP_ADD || lhs->n_src != 2 || !poly_uop_no_range(ctx, c)) continue;
     for (int swap = 0; swap < 2; swap++) {
       PolyUOp *x = lhs->src[swap];
       PolyUOp *y = lhs->src[swap ^ 1];
-      if (!poly_uop_no_range(ctx, y)) continue;
+      if (!poly_dtype_is_int(x->dtype) || !poly_uop_no_range(ctx, y) || poly_uop_no_range(ctx, x) ||
+          poly_uop_overflows(ctx, c, y->dtype))
+        continue;
       PolyUOp *rhs = poly_uop_sub(ctx, poly_uop_cast(ctx, c, y->dtype), y);
       return poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, x, rhs, poly_arg_none());
     }
@@ -1255,6 +1265,11 @@ static PolyUOp *rule_reduce_gated_load_collapse(PolyCtx *ctx, PolyUOp *red, cons
     idx = cond->src[0];
   else
     return NULL;
+
+  PolyUOp *rc = cond->src[cond->src[0] == idx ? 1 : 0];
+  /* A wrapping range can hit the same value more than once; a fractional
+   * index cannot be substituted by truncating it into the loop domain. */
+  if (!poly_dtype_is_int(idx->dtype) || poly_uop_overflows(ctx, r, rc->dtype)) return NULL;
 
   PolyUOp *idx_cast = poly_uop_cast(ctx, idx, r->dtype);
   PolyUOp *zero = typed_const(ctx, r->dtype, 0);

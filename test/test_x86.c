@@ -1152,17 +1152,13 @@ TEST_BACKEND(x86, schedule_runtime_pow_dynamic_exponent_uses_xpow_like_tinygrad)
   PASS();
 }
 
-TEST_BACKEND(x86, schedule_runtime_integer_pow_matches_current_tinygrad_bits) {
+TEST_BACKEND(x86, schedule_runtime_integer_pow_preserves_integer_values) {
   enum { N = 10 };
   int32_t base[N] = {2, 3, -2, -1, 0, 1, 11, 0, -1, 2};
   int32_t expv[N] = {3, 2, 3, -3, -1, -2, 7, 0, INT32_MIN, INT32_MIN};
   int32_t out[N] = {0};
-  /* Tinygrad 2026-08-22/a9069c177a9d lowers integer POW through floating
-   * xpow; CPU:X86 exposes the resulting float bits through the int buffer. */
-  const int32_t expected[N] = {
-      1090519040, 1091567614, -1056964608, -1082130432, 2139095040,
-      1065353216, 1268034793, 1065353216,  1065353216,  0,
-  };
+  /* b8089eaa7 keeps integer powers in their declared result width. */
+  const int32_t expected[N] = {8, 9, -8, -1, 0, 1, 19487171, 1, 1, 0};
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_X86);
 

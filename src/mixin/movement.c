@@ -272,9 +272,12 @@ PolyUOp *poly_uop_shrink_symbolic(
   if (!start_stack || !size_stack) return NULL;
   starts = ndim == 1 ? &start_stack : start_stack->src;
   sizes = ndim == 1 ? &size_stack : size_stack->src;
-  /* MovementMixin.shrink returns self when the resulting shape is unchanged
-   * (mixin/movement.py:192-193). Elide only on proved shape-value identity. */
-  if (movement_shape_is_identity(ctx, src, starts, sizes, ndim)) return src;
+  /* A symbolic zero start may carry an AFTER effect. Shape identity alone
+   * cannot discard it (tinygrad 24a9c3a2f). */
+  bool literal_starts = true;
+  for (int i = 0; i < ndim; i++)
+    literal_starts &= starts[i]->op == POLY_OP_CONST;
+  if (literal_starts && movement_shape_is_identity(ctx, src, starts, sizes, ndim)) return src;
   PolyUOp *srcs[3] = {src, start_stack, size_stack};
   PolyUOp *out = poly_uop(ctx, POLY_OP_SHRINK, src->dtype, srcs, 3, poly_arg_none());
   /* MovementMixin.shrink inspects ret.shape before returning the result. */

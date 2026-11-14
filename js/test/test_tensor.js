@@ -227,6 +227,118 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('compiler regressions: wrapping integers and reduction indices', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const x = new T([128, 200, 5], {dtype: 'uint8'}).cast('int8')
+    assertClose(await x.lt(0).toArray(), [1, 1, 0], 0)
+    assertClose(await x.eq(-56).toArray(), [0, 1, 0], 0)
+    const y = new T([2147483647, -5], {dtype: 'int32'})
+    assertClose(await y.floorDiv(65536).floorDiv(65536).toArray(), [0, -1], 0)
+    const z = new T([2], {dtype: 'uint8'}).pow(1, true)
+    assertClose(await z.add(255).cast('uint32').toArray(), [0], 0)
+    for (const dtype of ['int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32']) {
+      const bits = Number(dtype.replace(/u?int/, '')), modulus = 1n << BigInt(bits)
+      const bases = [0, 1, 2, 3, 7, 11, 127], exponents = [0, 31, 7, 19, 11, 13, 9]
+      const expected = bases.map((b, i) => {
+        const value = BigInt(b) ** BigInt(exponents[i]) % modulus
+        return Number(dtype[0] === 'i' && value >= modulus / 2n ? value - modulus : value)
+      })
+      assertClose(await new T(bases, {dtype}).pow(new T(exponents, {dtype})).toArray(), expected, 0)
+    }
+    const r = T.arange(300)
+    for (const constant of [false, true]) {
+      assertClose(await r.cast('uint8').eq(3).where(constant ? 1 : r, 0).sum().toArray(), [constant ? 2 : 262], 0)
+      const f = T.arange(5).cast('float32')
+      assertClose(await f.eq(2.5).where(constant ? 1 : f, 0).sum().toArray(), [0], 0)
+    }
+    const f = T.arange(8).cast('float32')
+    assertClose(await f.add(1e8).lt(100000008).where(1, 0).sum().toArray(), [5], 0)
+  }))
+
+  await testIf(pg.device !== 'webgpu', 'compiler regressions: wide shifts and INT_MIN remainder', isolatedRuntime(async rt => {
+    const a = new rt.Tensor([-1, 5], {dtype: 'int8'}).cast('int64')
+    for (const n of [31, 32, 63]) assertClose(Array.from(await a.rshift(n).toArray(), Number), [-1, 0], 0)
+    const b = new rt.Tensor([-2147483648, 5], {dtype: 'int32'}).cast('int64')
+    const d = new rt.Tensor([-1, -2], {dtype: 'int8'})
+    for (const divisor of [d, d.minimum(-1), d.clip(-5, -1)])
+      assertClose(Array.from(await b.mod(divisor.cast('int64')).toArray(), Number), [0, -1], 0)
+  }))
+
+  await test('compiler regressions: FP8 NaN comparison', isolatedRuntime(async rt => {
+    for (const dtype of ['fp8e4m3', 'fp8e5m2', 'fp8e4m3fnuz', 'fp8e5m2fnuz']) {
+      for (const materialize of [false, true]) {
+        const x = new rt.Tensor([NaN]).cast(dtype)
+        if (materialize) await x.realize()
+        assertClose(await x.cast('float32').lt(1e6).toArray(), [0], 0)
+        assertClose(await x.cast('float32').ne(1e6).toArray(), [1], 0)
+        assert(Number.isNaN((await x.cast('float32').toArray())[0]), 'NaN payload was lost')
+      }
+    }
+  }))
+
+  await test('compiler regressions: floating inequality includes NaN operands', isolatedRuntime(async rt => {
+    for (const dtype of ['float32', 'float16']) {
+      const a = new rt.Tensor([NaN, 1, 1, NaN, Infinity, -Infinity, 0, -0], {dtype})
+      const b = new rt.Tensor([1, NaN, 1, NaN, Infinity, Infinity, -0, 1], {dtype})
+      assertClose(await a.ne(b).toArray(), [1, 1, 0, 1, 0, 1, 0, 1], 0)
+    }
+  }))
+
+  await test('compiler regressions: customKernel snapshot before overwrite', isolatedRuntime(async rt => {
+    const a = await new rt.Tensor([5, 0], {dtype: 'int32'}).contiguous().realize()
+    const result = a.customKernel(p => {
+      const old = p.index(0).load(), r = rt.uop.range(2, 0, rt.uop.AxisType.LOOP)
+      const write = p.after(old, r).index(0).store(9).end(r)
+      return p.after(write).index(1).store(old).sink(new rt.uop.KernelInfo({opts_to_apply: []}))
+    })[0]
+    assertClose(await result.toArray(), [9, 5], 0)
+  }))
+
+  await test('compiler regressions: customKernel reduction as index', isolatedRuntime(async rt => {
+    const out = rt.Tensor.zeros([1], {dtype: 'int32'}).contiguous()
+    const a = new rt.Tensor([1, 2], {dtype: 'int32'}), b = new rt.Tensor([10, 20, 30, 40], {dtype: 'int32'})
+    const result = out.customKernel(a, b, (dst, x, data) => {
+      const k = rt.uop.range(2, 0, rt.uop.AxisType.WEAK)
+      return dst.index(0).store(data.index(x.index(k).load().sum(k)).load()).sink(
+        new rt.uop.KernelInfo({opts_to_apply: []}))
+    })[0]
+    assertClose(await result.toArray(), [40], 0)
+  }))
+
+  await test('compiler regressions: unused reduction keeps effect loop', isolatedRuntime(async rt => {
+    const out = rt.Tensor.zeros([1], {dtype: 'int32'}).contiguous()
+    const result = out.customKernel(dst => {
+      const i = rt.uop.range(3, 0, rt.uop.AxisType.WEAK), cell = dst.after(i).index(0)
+      const value = rt.uop.constant(2).after(cell.store(cell.add(1)))
+      return dst.after(value.sum(i)).sink(new rt.uop.KernelInfo({opts_to_apply: []}))
+    })[0]
+    assertClose(await result.toArray(), [3], 0)
+  }))
+
+  await test('compiler regressions: explicit SINK writes survive value folds', isolatedRuntime(async rt => {
+    for (const fold of ['zero', 'remainder']) {
+      const a = new rt.Tensor(fold === 'zero' ? [3, 0] : [0, 0], {dtype: 'int32'}).contiguous()
+      const b = new rt.Tensor([1], {dtype: 'int32'}).contiguous()
+      const result = a.customKernel(b, (p, q) => {
+        let effects, value
+        if (fold === 'zero') {
+          effects = [p.index(1).store(7)]
+          value = p.index(0).add(1).after(effects[0]).mul(0)
+        } else {
+          effects = [p.index(0).store(p.index(0).load().add(1)), p.index(1).store(8)]
+          const x = rt.uop.constant(1, 'int32').after(effects[0])
+          const y = rt.uop.constant(2, 'int32').after(effects[1])
+          value = x.mul(x).mul(y).cast('bool').where(x, y).mod(1)
+        }
+        // Keep writes reachable even when their value-only paths fold away.
+        return q.index(0).store(value).sink(...effects, new rt.uop.KernelInfo({opts_to_apply: []}))
+      })
+      await result[0].realize(result[1])
+      assertClose(await result[0].toArray(), fold === 'zero' ? [3, 7] : [1, 8], 0)
+      assertClose(await result[1].toArray(), [0], 0)
+    }
+  }))
+
   await test('upstream backports: indexed self-assignment hazards', isolatedRuntime(async rt => {
     const x = await new rt.Tensor([0, 1, 2], {dtype: 'int32'}).realize()
     x.setitem({step: -1}, x)

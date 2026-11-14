@@ -17,6 +17,8 @@ extern "C" {
 
 /* Internal stage helpers kept visible for parity probes and focused tests. */
 PolyPatternMatcher *poly_pm_mops(void);
+/* Shared byte-lane expansion for scheduled tensors and custom-kernel values. */
+PolyUOp *poly_expand_bitcast(PolyCtx *ctx, PolyUOp *bc);
 PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink);
 PolyPatternMatcher *poly_pm_const_buffer_folding(void);
 PolyPatternMatcher *poly_pm_remove_bufferize(void);

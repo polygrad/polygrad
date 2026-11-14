@@ -3739,6 +3739,9 @@ static PolyUOp *reduce_ranges_to_acc(PolyCtx *ctx, PolyUOp *red, const PolyBindi
       ctx, POLY_OP_END, POLY_VOID, src, red->n_src, poly_arg_none(), 0, poly_arg_str("mergeable")
   );
   out = poly_uop2(ctx, POLY_OP_AFTER, dtype, acc, end, poly_arg_none());
+  /* REDUCE produces a value. In particular an INDEX consumer must never
+   * interpret the accumulator's storage handle as its integer result. */
+  if (out) out = poly_uop1(ctx, POLY_OP_LOAD, dtype, out, poly_arg_none());
   if (!out) goto fail;
   goto done;
 fail:
@@ -5746,6 +5749,24 @@ static PolyUOp *maybe_load(PolyCtx *ctx, PolyUOp *u) {
   return poly_uop1(ctx, POLY_OP_LOAD, u->dtype, u, poly_arg_none());
 }
 
+static PolyUOp *expand_value_bitcast(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  PolyAddrSpace space;
+  bool memory = poly_uop_addrspace(u, &space) &&
+                (space == POLY_ADDR_GLOBAL || space == POLY_ADDR_LOCAL || space == POLY_ADDR_REG);
+  return memory ? NULL : poly_expand_bitcast(ctx, u);
+}
+
+static _Thread_local PolyPatternMatcher *g_pm_preprocess = NULL;
+static PolyPatternMatcher *poly_pm_preprocess(void) {
+  if (g_pm_preprocess) return g_pm_preprocess;
+  PolyRule rules[] = {{poly_upat_op(POLY_OP_BITCAST, NULL, 0, NULL), expand_value_bitcast}};
+  PolyPatternMatcher *bitcast = poly_pm_new(rules, 1);
+  g_pm_preprocess = poly_pm_thread_cache(poly_pm_concat(poly_pm_mops(), bitcast));
+  poly_pm_destroy(bitcast);
+  return g_pm_preprocess;
+}
+
 static PolyUOp *add_value_loads(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (!u || u->n_src <= 0 || is_shape_changing_bitcast(ctx, u)) return NULL;
@@ -6313,6 +6334,31 @@ static PolyPatternMatcher *poly_pm_expand_broadcast(void) {
   return g_pm_expand_broadcast;
 }
 
+static PolyUOp *poly_index_stack_value(PolyCtx *ctx, PolyUOp *index, const PolyBindings *b) {
+  (void)b;
+  if (index->n_src < 2 || index->src[0]->op != POLY_OP_STACK) return NULL;
+  PolyUOp *stack = index->src[0], *selector = index->src[1];
+  if (!stack->n_src || poly_uop_ndim(ctx, selector) != 0) return NULL;
+  if (index->n_src > 2) {
+    PolyUOp **lanes = malloc((size_t)stack->n_src * sizeof(*lanes));
+    if (!lanes) return NULL;
+    bool valid = true;
+    for (int i = 0; i < stack->n_src; i++) {
+      lanes[i] = poly_uop_index(ctx, stack->src[i], index->src + 2, index->n_src - 2);
+      valid &= lanes[i] != NULL;
+    }
+    PolyUOp *sliced = valid ? poly_uop_stack(ctx, lanes, stack->n_src) : NULL;
+    free(lanes);
+    return sliced ? poly_uop_index(ctx, sliced, &selector, 1) : NULL;
+  }
+  if (poly_uop_ndim(ctx, stack) != 1) return NULL;
+  PolyUOp *value = poly_stack_select(ctx, selector, stack->src, stack->n_src);
+  /* Selecting a lane must retain reads/writes in every lane, even if the
+   * selector is constant or its range excludes some lanes (e4131331c). */
+  PolyUOp *src[] = {value, stack, selector};
+  return value ? poly_uop(ctx, POLY_OP_AFTER, value->dtype, src, 3, poly_arg_none()) : NULL;
+}
+
 static _Thread_local PolyPatternMatcher *g_pm_devectorizer2 = NULL;
 static PolyPatternMatcher *poly_devectorizer2(void) {
   if (g_pm_devectorizer2) return g_pm_devectorizer2;
@@ -6335,7 +6381,14 @@ static PolyPatternMatcher *poly_devectorizer2(void) {
   };
   PolyPatternMatcher *specific = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   PolyPatternMatcher *movement = poly_pm_concat(poly_mop_cleanup(), poly_pm_mops());
-  g_pm_devectorizer2 = poly_pm_thread_cache(poly_pm_concat(movement, specific));
+  /* Run value selection before mop_cleanup's constant-lane extraction,
+   * which is intended for shape tuples and does not preserve lane effects. */
+  PolyRule stack_rule[] = {{poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL), poly_index_stack_value}};
+  PolyPatternMatcher *stack = poly_pm_new(stack_rule, 1);
+  PolyPatternMatcher *first = poly_pm_concat(stack, movement);
+  g_pm_devectorizer2 = poly_pm_thread_cache(poly_pm_concat(first, specific));
+  poly_pm_destroy(first);
+  poly_pm_destroy(stack);
   poly_pm_destroy(movement);
   poly_pm_destroy(specific);
   return g_pm_devectorizer2;
@@ -6875,7 +6928,7 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
    * then runs the shared movement matcher bottom-up. */
   sink = poly_apply_multi_pm(ctx, sink);
   POLY_REWRITE_CHECK("multi_pm");
-  sink = poly_graph_rewrite_ex(ctx, sink, poly_pm_mops(), true);
+  sink = poly_graph_rewrite_ex(ctx, sink, poly_pm_preprocess(), true);
   poly_debug_stage_graph(ctx, "preprocess", sink);
   POLY_REWRITE_CHECK("preprocess");
 

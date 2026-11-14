@@ -180,6 +180,24 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
   return result;
 }
 
+static PolyUOp *lower_weak_after_value(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (u->n_src < 1) return NULL;
+  PolyUOp *value = weak_cast_src(u->src[0]);
+  if (!value || poly_dtype_is_weak(value->dtype)) return NULL;
+  PolyUOp **src = malloc((size_t)u->n_src * sizeof(*src));
+  if (!src) return NULL;
+  memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
+  src[0] = value;
+  /* AFTER derives its value dtype from src[0]. Its other sources are
+   * ordering dependencies, not operands to commit at that width. */
+  PolyUOp *out = replace_uop(ctx, u, value->dtype, src, u->n_src);
+  free(src);
+  return out && !poly_dtype_eq(out->dtype, u->dtype)
+             ? poly_uop1(ctx, POLY_OP_CAST, u->dtype, out, poly_arg_none())
+             : out;
+}
+
 static _Thread_local PolyPatternMatcher *g_pm_lower_weak = NULL;
 PolyPatternMatcher *poly_pm_lower_weak(void) {
   if (g_pm_lower_weak) return g_pm_lower_weak;
@@ -193,6 +211,7 @@ PolyPatternMatcher *poly_pm_lower_weak(void) {
   lower_weak_ops = poly_opset_add(lower_weak_ops, POLY_OP_STACK);
   lower_weak_ops = poly_opset_add(lower_weak_ops, POLY_OP_SPECIAL);
   PolyNamedRule rules[] = {
+      POLY_RULE(poly_upat_op(POLY_OP_AFTER, NULL, 0, "u"), lower_weak_after_value),
       POLY_RULE(
           poly_upat_set_dtype(poly_upat_op(POLY_OP_CONST, NULL, 0, "u"), weaks, 2), lower_weak_const
       ),

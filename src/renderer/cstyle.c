@@ -1301,6 +1301,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
 
     /* --- AFTER: pass-through (use src[0]'s name) -------------------- */
     if (u->op == POLY_OP_AFTER) {
+      /* Void AFTER carries ordering only, including an unused reduction. */
+      if (poly_dtype_eq(u->dtype, POLY_VOID)) continue;
       char *src_name = smap_get(&names, u->src[0]);
       if (src_name) smap_set(&names, u, strdup(src_name));
       continue;

@@ -45,7 +45,7 @@ TEST(sym, masked_index_bounds_include_zero) {
         );
         PolyUOp *out = poly_graph_rewrite(ctx, cmp, poly_symbolic());
         ASSERT_NOT_NULL(out);
-        ASSERT_INT_EQ(out->op == POLY_OP_CONST, !gated);
+        ASSERT_INT_EQ(out->op == POLY_OP_CONST, !gated && !poly_dtype_is_float(types[t]));
       }
     }
   poly_ctx_destroy(ctx);
@@ -2592,6 +2592,25 @@ TEST(sym, where_logical_not_is_not_symbolic_simple) {
   PASS();
 }
 
+TEST(sym, after_preserves_read_snapshot_and_constant_value_effects) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *address = poly_uop_index(ctx, buf, &zero, 1);
+  PolyUOp *read = poly_uop_load(ctx, address);
+  PolyUOp *write = poly_uop_store_val(ctx, address, poly_uop_const_int(ctx, 7));
+  PolyUOp *snapshot = poly_graph_rewrite(ctx, poly_uop_after(ctx, buf, read), poly_symbolic());
+  PolyUOp *offset = poly_graph_rewrite(ctx, poly_uop_after(ctx, zero, write), poly_symbolic());
+  bool keeps_read =
+      snapshot && snapshot->op == POLY_OP_AFTER && snapshot->n_src == 2 && snapshot->src[1] == read;
+  bool keeps_write =
+      offset && offset->op == POLY_OP_AFTER && offset->n_src == 2 && offset->src[1] == write;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(keeps_read);
+  ASSERT_TRUE(keeps_write);
+  PASS();
+}
+
 TEST(sym, after_flattens_non_effect_dependencies_like_tinygrad) {
   /* Pinned symbolic.py:306-311 keeps effect dependencies, replaces every
    * other dependency by its direct sources, deduplicates that flattened list
@@ -2781,10 +2800,29 @@ static int sym_count_ops_in_root(PolyCtx *ctx, PolyUOp *root, PolyOps op) {
   return count;
 }
 
-TEST(sym, integer_pow_uses_current_xpow_float_graph) {
-  /* Tinygrad 2026-08-22/a9069c177a9d
-   * codegen/decomp/transcendental.py:257-267 rewrites every remaining POW,
-   * including integer operands, through the float xpow graph. */
+TEST(sym, unused_reduction_dependency_keeps_loop_end) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *range = poly_uop_range(ctx, 3, 0, POLY_AXIS_WEAK);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *dst = poly_uop_index(ctx, poly_uop_after(ctx, buf, range), &zero, 1);
+  PolyUOp *store = poly_uop_store_val(ctx, dst, poly_uop_const_int(ctx, 1));
+  PolyUOp *value = poly_uop_after(ctx, poly_uop_const_int(ctx, 2), store);
+  PolyUOp *red =
+      poly_uop2(ctx, POLY_OP_REDUCE, value->dtype, value, range, poly_arg_reduce(POLY_OP_ADD, 0));
+  PolyUOp *rewritten = poly_graph_rewrite(ctx, poly_uop_after(ctx, buf, red), poly_symbolic());
+  /* The discarded numerical result must not discard the loop's effects or end. */
+  bool valid = rewritten && sym_count_ops_in_root(ctx, rewritten, POLY_OP_REDUCE) == 0 &&
+               sym_count_ops_in_root(ctx, rewritten, POLY_OP_END) == 1 &&
+               sym_count_ops_in_root(ctx, rewritten, POLY_OP_STORE) == 1 &&
+               sym_count_ops_in_root(ctx, rewritten, POLY_OP_RANGE) == 1;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(sym, integer_pow_keeps_width_and_uses_unsigned_products) {
+  /* b8089eaa7 replaces the pin's floating xpow graph for integer results. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *base = Variable(ctx, "pow_base", -8, 8, POLY_INT32);
@@ -2793,15 +2831,15 @@ TEST(sym, integer_pow_uses_current_xpow_float_graph) {
   PolyUOp *rewritten = poly_graph_rewrite(ctx, root, poly_sym());
   ASSERT_NOT_NULL(rewritten);
   ASSERT_EQ(rewritten->op, POLY_OP_WHERE);
-  ASSERT_TRUE(poly_dtype_eq(rewritten->dtype, POLY_FLOAT32));
+  ASSERT_TRUE(poly_dtype_eq(rewritten->dtype, POLY_INT32));
   ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_POW), 0);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_EXP2), 1);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_LOG2), 1);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_FLOORMOD), 1);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_CAST), 1);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_WHERE), 4);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_CMPLT), 2);
-  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_CMPNE), 2);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_EXP2), 0);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, rewritten, POLY_OP_LOG2), 0);
+  ASSERT_TRUE(sym_count_ops_in_root(ctx, rewritten, POLY_OP_MUL) > 0);
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort(ctx, rewritten, &n);
+  for (int i = 0; i < n; i++)
+    if (topo[i]->op == POLY_OP_MUL) ASSERT_TRUE(poly_dtype_is_unsigned(topo[i]->dtype));
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -4681,6 +4719,64 @@ TEST(sym, proven_long_binary_narrows_only_with_exact_i32_bounds) {
   PASS();
 }
 
+TEST(sym, narrowing_respects_shift_width_and_remainder_overflow) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "small_long", -128, 127, POLY_INT64);
+  PolyUOp *shift = poly_uop2(
+      ctx, POLY_OP_SHR, POLY_INT64, x, poly_uop_const(ctx, poly_arg_int(32), POLY_INT64),
+      poly_arg_none()
+  );
+  PolyUOp *out = poly_graph_rewrite(ctx, shift, poly_symbolic());
+  bool shift_kept = out && out->op == POLY_OP_SHR && poly_dtype_eq(out->dtype, POLY_INT64);
+  PolyUOp *a = Variable(ctx, "int_min_long", INT32_MIN, 5, POLY_INT64);
+  PolyUOp *b = Variable(ctx, "negative_long", -2, -1, POLY_INT64);
+  bool mods_kept = true;
+  const PolyOps mods[] = {POLY_OP_MOD, POLY_OP_FLOORMOD};
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *mod = poly_uop2(ctx, mods[i], POLY_INT64, a, b, poly_arg_none());
+    out = poly_graph_rewrite(ctx, mod, poly_symbolic());
+    mods_kept &= out && out->op == mods[i] && poly_dtype_eq(out->dtype, POLY_INT64);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(shift_kept);
+  ASSERT_TRUE(mods_kept);
+  PASS();
+}
+
+TEST(sym, wrapping_cast_bounds_cover_both_signed_halves) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "byte", 0, 255, POLY_UINT8);
+  PolyUOp *cast = poly_uop_cast(ctx, x, POLY_INT8);
+  int64_t lo, hi;
+  poly_uop_minmax(ctx, cast, &lo, &hi);
+  PolyUOp *negative = poly_uop_alu2(ctx, POLY_OP_CMPLT, cast, poly_uop_const_int(ctx, 0));
+  PolyUOp *out = poly_graph_rewrite(ctx, negative, poly_symbolic());
+  bool kept = out && out->op != POLY_OP_CONST;
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(lo, -128);
+  ASSERT_INT_EQ(hi, 127);
+  ASSERT_TRUE(kept);
+  PASS();
+}
+
+TEST(sym, floating_bounds_cannot_exclude_nan) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyDType types[] = {POLY_FP8E4M3, POLY_FP8E4M3FNUZ, POLY_FP8E5M2FNUZ};
+  bool kept = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *p = poly_test_uop_param(ctx, types[i], 1, i, POLY_ADDR_GLOBAL);
+    PolyUOp *zero = poly_uop_const_int(ctx, 0);
+    PolyUOp *x =
+        poly_uop_cast(ctx, poly_uop_load(ctx, poly_uop_index(ctx, p, &zero, 1)), POLY_FLOAT32);
+    PolyUOp *lt = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, poly_uop_const_float(ctx, 1e6));
+    PolyUOp *out = poly_graph_rewrite(ctx, lt, poly_symbolic());
+    kept &= out && out->op != POLY_OP_CONST;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(kept);
+  PASS();
+}
+
 TEST(sym, self_comparisons_keep_boolean_result_dtype) {
   /* Pinned symbolic.py:107-108,120-121 casts the operand-like false constant
    * to scalar/vector bool. The result must not retain the integer operand
@@ -4912,8 +5008,8 @@ TEST(sym, general_nested_cast_composition_matches_tinygrad) {
   ASSERT_INT_EQ(poly_uop_max_numel(ctx, vector_lowered), 2);
   ASSERT_PTR_EQ(vector_lowered->src[0], vector);
 
-  /* Tinygrad 2026-08-22/a9069c177a9d symbolic.py:294-296 applies scalar
-   * dtype bounds to shaped CASTs and removes the intermediate uint16 CAST. */
+  /* A wrapped int16 can be negative. Preserve its uint16 conversion before
+   * float conversion instead of intersecting the pre-cast interval. */
   PolyUOp *wide_lane = Variable(ctx, "compose_wide_vector", 0, 100000, POLY_INT32);
   PolyUOp *wide_src[] = {wide_lane, wide_lane};
   PolyUOp *wide_vector = poly_uop_stack(ctx, wide_src, 2);
@@ -4926,8 +5022,8 @@ TEST(sym, general_nested_cast_composition_matches_tinygrad) {
   ASSERT_TRUE(poly_dtype_eq(vector_unsigned_lowered->dtype, POLY_FLOAT32));
   ASSERT_INT_EQ(poly_uop_max_numel(ctx, vector_unsigned_lowered), 2);
   ASSERT_INT_EQ(vector_unsigned_lowered->src[0]->op, POLY_OP_CAST);
-  ASSERT_TRUE(poly_dtype_eq(vector_unsigned_lowered->src[0]->dtype, POLY_INT16));
-  ASSERT_PTR_EQ(vector_unsigned_lowered->src[0], short_vector);
+  ASSERT_TRUE(poly_dtype_eq(vector_unsigned_lowered->src[0]->dtype, POLY_UINT16));
+  ASSERT_PTR_EQ(vector_unsigned_lowered->src[0]->src[0], short_vector);
 
   /* Pinned ops.py:980-999 assigns [0,0] directly only to empty floor
    * div/mod numerators. CDIV still uses its corner formula. */

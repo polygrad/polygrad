@@ -638,7 +638,7 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
     if (!minmax_src(u->src[0], &a0, &a1)) return false;
     if (!minmax_src(u->src[1], &b0, &b1)) return false;
     if (u->op == POLY_OP_CMPLT) {
-      *vmin = (a1 < b0) ? 1 : 0;
+      *vmin = (a1 < b0 && !poly_dtype_is_float(u->src[0]->dtype)) ? 1 : 0;
       *vmax = (a0 < b1) ? 1 : 0;
       return true;
     }
@@ -646,7 +646,7 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
     bool def_ne = (a1 < b0) || (b1 < a0);
     bool all_eq = (a0 == a1) && (b0 == b1) && (a0 == b0);
     *vmin = def_ne ? 1 : 0;
-    *vmax = all_eq ? 0 : 1;
+    *vmax = all_eq && !poly_dtype_is_float(u->src[0]->dtype) ? 0 : 1;
     return true;
   }
 
@@ -866,11 +866,13 @@ static PolyTypedMinMax cast_minmax(PolyCtx *ctx, PolyUOp *u) {
       }
     }
   }
-  if (poly_dtype_is_unsigned(u->dtype))
-    return bound_cmp(bounds.min, bound_int(0)) >= 0 &&
-                   bound_cmp(bounds.max, bound_dtype_max(u->dtype)) <= 0
-               ? bounds
-               : fallback;
+  /* Integer casts wrap, so intersecting source/destination intervals is not
+   * sound. Only a fully representable source keeps its narrower bounds. */
+  if (integer && bound_cmp(bounds.min, bound_int(dtype_min(u->dtype))) >= 0 &&
+      bound_cmp(bounds.max, bound_dtype_max(u->dtype)) <= 0)
+    return bounds;
+  if (integer && poly_dtype_is_int(u->src[0]->dtype)) return fallback;
+  if (poly_dtype_is_unsigned(u->dtype)) return fallback;
   if (floating || poly_dtype_eq(u->dtype, POLY_WEAKINT)) return bounds;
   if (bound_cmp(bounds.min, bound_int(dtype_min(u->dtype))) <= 0)
     bounds.min = bound_int(dtype_min(u->dtype));
@@ -887,20 +889,20 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
                                  u->arg.kind == POLY_ARG_BOOL))
     return (PolyTypedMinMax){u->arg, u->arg};
 
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/ops.py:1083-1084 evaluates
-   * comparison bounds from the operands' PyConst bounds, including floats. */
+  /* Upstream d94ec221b: finite extrema do not exclude NaN. A floating
+   * comparison can still be false for LT and true for NE at equal bounds. */
   if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE)) {
     PolyTypedMinMax lhs = poly_uop_typed_minmax(ctx, u->src[0]);
     PolyTypedMinMax rhs = poly_uop_typed_minmax(ctx, u->src[1]);
     bool min = false, max = false;
     if (u->op == POLY_OP_CMPLT) {
-      min = bound_cmp(lhs.max, rhs.min) < 0;
+      min = bound_cmp(lhs.max, rhs.min) < 0 && !poly_dtype_is_float(u->src[0]->dtype);
       max = bound_cmp(lhs.min, rhs.max) < 0;
     } else {
       min = bound_cmp(lhs.max, rhs.min) < 0 || bound_cmp(rhs.max, lhs.min) < 0;
-      max =
-          !(bound_cmp(lhs.min, lhs.max) == 0 && bound_cmp(lhs.max, rhs.min) == 0 &&
-            bound_cmp(rhs.min, rhs.max) == 0);
+      max = poly_dtype_is_float(u->src[0]->dtype) ||
+            !(bound_cmp(lhs.min, lhs.max) == 0 && bound_cmp(lhs.max, rhs.min) == 0 &&
+              bound_cmp(rhs.min, rhs.max) == 0);
     }
     return (PolyTypedMinMax){bound_int(min), bound_int(max)};
   }
@@ -1208,8 +1210,9 @@ static PolyUOp *rule_bool_or_const(PolyCtx *ctx, PolyUOp *root, const PolyBindin
 /* ALU/variable min==max -> CONST.
  * tinygrad symbolic.py:
  *   UPat({Ops.CMPLT, Ops.CMPNE, Ops.FLOORDIV, Ops.FLOORMOD,
- *         Ops.PARAM, Ops.AFTER, Ops.SPECIAL})
+ *         Ops.PARAM, Ops.SPECIAL})
  *     -> CONST when vmin == vmax.
+ * AFTER is excluded: a known value does not discharge its effects (e658743f2).
  */
 static PolyUOp *rule_const_when_minmax_point(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
@@ -1432,7 +1435,16 @@ static PolyUOp *rule_const_fold_binary(PolyCtx *ctx, PolyUOp *root, const PolyBi
     exec_dtype = a->src[0]->dtype;
   PolyArg result;
   PolyInt owned = {0};
-  if (!exec_symbolic_const_alu(a->op, exec_dtype, operands, 2, false, &result, &owned)) return NULL;
+  /* Concrete, in-range integer operands produce a fixed-width result. Keep
+   * the pin's raw-constant algebra for out-of-range literals, and its separate
+   * negative-power folding contract. Weak index arithmetic stays unbounded. */
+  bool truncate =
+      poly_dtype_is_int(a->dtype) && !poly_dtype_is_weak(a->dtype) && a->op != POLY_OP_POW;
+  for (int i = 0; truncate && i < 2; i++)
+    truncate = bound_cmp(bound_int(dtype_min(exec_dtype)), operands[i]) <= 0 &&
+               bound_cmp(operands[i], bound_dtype_max(exec_dtype)) <= 0;
+  if (!exec_symbolic_const_alu(a->op, exec_dtype, operands, 2, truncate, &result, &owned))
+    return NULL;
   PolyUOp *ret = poly_uop_const_like(ctx, a, result);
   poly_int_free(&owned);
   return ret;
@@ -1803,17 +1815,13 @@ static bool exact_int_range_node(PolyCtx *ctx, PolyUOp *u, PolyMap *memo, ExactI
 
   if (u->op == POLY_OP_CAST && u->n_src >= 1) {
     PolyDType scalar = u->dtype;
-    /* Tinygrad 2026-08-22/a9069c177a9d uop/ops.py:1098-1104 applies the
-     * monotone CAST range rule to scalar DType; shape is independent. */
-    bool monotone = poly_dtype_is_index(scalar) ||
-                    (poly_dtype_is_int(scalar) && !poly_dtype_is_unsigned(scalar) &&
-                     !poly_dtype_is_bool(scalar));
     ExactIntRange *src = exact_int_range_get(memo, u->src[0]);
     ExactIntRange dtype_range = {0};
-    if (monotone && src && src->valid && exact_int_range_dtype(&dtype_range, scalar) &&
-        exact_int_max_copy(&out->lo, &dtype_range.lo, &src->lo) &&
-        exact_int_min_copy(&out->hi, &src->hi, &dtype_range.hi)) {
-      out->valid = true;
+    /* The exact query must obey the same wrapping rule as cast_minmax. */
+    if (src && src->valid && exact_int_range_dtype(&dtype_range, scalar) &&
+        poly_int_cmp(&dtype_range.lo, &src->lo) <= 0 &&
+        poly_int_cmp(&src->hi, &dtype_range.hi) <= 0 &&
+        exact_int_range_copy(out, &src->lo, &src->hi)) {
       exact_int_range_free(&dtype_range);
       return true;
     }
@@ -2075,6 +2083,10 @@ static bool exact_int_range_fits_dtype(PolyCtx *ctx, PolyUOp *u, PolyDType dtype
   return fits;
 }
 
+bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype) {
+  return !u || !exact_int_range_fits_dtype(ctx, u, dtype);
+}
+
 /* Upstream 6a404871b: reassociation may introduce a signed overflow even when
  * every original intermediate fits. Weak integers and unsigned rings are exempt. */
 static bool signed_intermediate_fits(PolyCtx *ctx, PolyUOp *u) {
@@ -2097,6 +2109,16 @@ static PolyUOp *rule_narrow_proven_long_binary(PolyCtx *ctx, PolyUOp *root, cons
   if (!exact_int_range_fits_dtype(ctx, root, POLY_INT32) ||
       !exact_int_range_fits_dtype(ctx, x, POLY_INT32) ||
       !exact_int_range_fits_dtype(ctx, y, POLY_INT32))
+    return NULL;
+
+  /* Upstream 69c2c1bce: fitting values alone cannot justify a different
+   * shift width or the int32 INT_MIN/-1 remainder operation. */
+  int64_t xlo, xhi, ylo, yhi;
+  poly_uop_minmax(ctx, x, &xlo, &xhi);
+  poly_uop_minmax(ctx, y, &ylo, &yhi);
+  if ((root->op == POLY_OP_SHR && yhi >= 32) ||
+      ((root->op == POLY_OP_MOD || root->op == POLY_OP_FLOORMOD) && xlo <= INT32_MIN && ylo <= -1 &&
+       yhi >= -1))
     return NULL;
 
   PolyDType x_int = POLY_INT32;
@@ -2145,8 +2167,8 @@ static PolyUOp *fold_bounded_nested_cast(PolyCtx *ctx, PolyUOp *root, const Poly
 }
 
 static bool after_dependency_is_effect(PolyOps op) {
-  /* Pinned tinygrad/uop/symbolic.py:306-309 exact allowlist. */
-  return op == POLY_OP_RANGE || op == POLY_OP_STORE || op == POLY_OP_CALL ||
+  /* A LOAD dependency takes a snapshot before a later write (f5ac54685). */
+  return op == POLY_OP_RANGE || op == POLY_OP_LOAD || op == POLY_OP_STORE || op == POLY_OP_CALL ||
          op == POLY_OP_FUNCTION || op == POLY_OP_BARRIER || op == POLY_OP_END ||
          op == POLY_OP_LINEAR || op == POLY_OP_STAGE;
 }
@@ -2158,9 +2180,9 @@ static PolyUOp *rule_after_end_single(PolyCtx *ctx, PolyUOp *root, const PolyBin
   return root && root->n_src == 1 ? root->src[0] : NULL;
 }
 
-/* Pinned tinygrad/uop/symbolic.py:306-311. Preserve the AFTER value source,
- * retain effect dependencies, flatten every other dependency by exactly one
- * source level, and deduplicate that flattened dependency list in order. */
+/* Preserve the AFTER value source and effect dependencies. An unused REDUCE
+ * still closes its ranges around its effects (68955b886); other values flatten
+ * by one source level. Deduplicate the dependencies in order. */
 static PolyUOp *rule_after_canonicalize(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_AFTER || root->n_src < 1) return NULL;
@@ -2180,9 +2202,20 @@ static PolyUOp *rule_after_canonicalize(PolyCtx *ctx, PolyUOp *root, const PolyB
   srcs[0] = root->src[0];
   for (int i = 1; i < root->n_src; i++) {
     PolyUOp *dependency = root->src[i];
-    PolyUOp **candidates =
-        after_dependency_is_effect(dependency->op) ? &root->src[i] : dependency->src;
-    int n_candidates = after_dependency_is_effect(dependency->op) ? 1 : dependency->n_src;
+    PolyUOp *end = NULL;
+    if (dependency->op == POLY_OP_REDUCE && dependency->n_src > 0) {
+      PolyUOp *noop = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
+      PolyUOp *effects = poly_uop_after(ctx, noop, dependency->src[0]);
+      end = effects ? poly_uop_end(ctx, effects, dependency->src + 1, dependency->n_src - 1) : NULL;
+      if (!end) {
+        if (srcs != inline_srcs) free(srcs);
+        return NULL;
+      }
+    }
+    PolyUOp **candidates = end                                          ? &end
+                           : after_dependency_is_effect(dependency->op) ? &root->src[i]
+                                                                        : dependency->src;
+    int n_candidates = end || after_dependency_is_effect(dependency->op) ? 1 : dependency->n_src;
     for (int j = 0; j < n_candidates; j++) {
       bool duplicate = false;
       for (int k = 1; k < n_src; k++) {
@@ -2390,7 +2423,6 @@ static PolyUOp *rule_simplify_pow_const_exp(PolyCtx *ctx, PolyUOp *root, const P
 }
 
 /* tinygrad symbolic.py:
- *   c**x -> c                         if c == 1
  *   c**x -> exp2(x * log2(c))          if c > 0
  */
 static PolyUOp *rule_simplify_pow_const_base(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -2399,21 +2431,83 @@ static PolyUOp *rule_simplify_pow_const_base(PolyCtx *ctx, PolyUOp *root, const 
   if (!c || !x) return NULL;
   double cv = 0.0;
   if (!pow_const_double(c, &cv) || !isfinite(cv)) return NULL;
-  if (cv == 1.0) return c;
   if (cv <= 0.0 || !poly_dtype_is_float(root->dtype)) return NULL;
   PolyUOp *scale = poly_uop_const_like_float(ctx, x, log2(cv));
   PolyUOp *arg = poly_uop2(ctx, POLY_OP_MUL, x->dtype, x, scale, poly_arg_none());
   return poly_uop1(ctx, POLY_OP_EXP2, root->dtype, arg, poly_arg_none());
 }
 
+/* tinygrad b8089eaa7 xpow_int. Integer powers must keep their width through
+ * decomposition; an EXP2/LOG2 graph both loses precision and changes dtype. */
+static PolyUOp *xpow_integer(PolyCtx *ctx, PolyUOp *base, PolyUOp *exponent, PolyDType dt) {
+  if (poly_dtype_is_weak(dt)) return NULL;
+  PolyDType udt = dt.bitsize == 8    ? POLY_UINT8
+                  : dt.bitsize == 16 ? POLY_UINT16
+                  : dt.bitsize == 32 ? POLY_UINT32
+                                     : POLY_UINT64;
+  ExactIntRange bounds = {0};
+  bool bounded = exact_int_range(ctx, exponent, &bounds);
+  if (poly_dtype_is_int(exponent->dtype) && !poly_dtype_is_weak(exponent->dtype) &&
+      poly_uop_overflows(ctx, exponent, exponent->dtype)) {
+    exact_int_range_free(&bounds);
+    bounded = exact_int_range_dtype(&bounds, exponent->dtype);
+  }
+  if (!bounded) {
+    exact_int_range_free(&bounds);
+    return NULL;
+  }
+  int nbits = 0;
+  if (bounds.hi.sign > 0 && bounds.hi.n_limbs) {
+    nbits = (int)((bounds.hi.n_limbs - 1) * 32);
+    for (uint32_t top = bounds.hi.limbs[bounds.hi.n_limbs - 1]; top; top >>= 1)
+      nbits++;
+  }
+  bool negative = bounds.lo.sign < 0;
+  exact_int_range_free(&bounds);
+  PolyUOp *b = poly_uop_bitcast(ctx, poly_uop_cast(ctx, base, dt), udt);
+  if (!b) return NULL;
+  PolyUOp *ret = poly_uop_const_like_int(ctx, b, 1), *sq = b;
+  PolyUOp *mask = poly_uop_const(ctx, bound_dtype_max(udt), udt);
+  PolyUOp *exp_one = poly_uop_const_like_int(ctx, exponent, 1);
+  PolyUOp *exp_zero = poly_uop_const_like_int(ctx, exponent, 0);
+  for (int i = 0; i < nbits; i++) {
+    PolyUOp *bit = poly_uop_alu2(
+        ctx, POLY_OP_AND,
+        poly_uop_alu2(ctx, POLY_OP_SHR, exponent, poly_uop_const_like_int(ctx, exponent, i)),
+        exp_one
+    );
+    PolyUOp *test = poly_uop_alu2(ctx, POLY_OP_CMPNE, bit, exp_zero);
+    PolyUOp *product =
+        poly_uop_alu2(ctx, POLY_OP_AND, poly_uop_alu2(ctx, POLY_OP_MUL, ret, sq), mask);
+    ret = poly_uop_alu3(ctx, POLY_OP_WHERE, test, product, ret);
+    if (i < nbits - 1)
+      sq = poly_uop_alu2(ctx, POLY_OP_AND, poly_uop_alu2(ctx, POLY_OP_MUL, sq, sq), mask);
+    if (!ret || !sq) return NULL;
+  }
+  ret = poly_uop_bitcast(ctx, ret, dt);
+  if (!negative || !ret) return ret;
+  PolyUOp *one = poly_uop_const_like_int(ctx, ret, 1);
+  PolyUOp *sb = poly_uop_bitcast(ctx, b, dt);
+  PolyUOp *odd = poly_uop_alu2(
+      ctx, POLY_OP_CMPNE, poly_uop_alu2(ctx, POLY_OP_AND, exponent, exp_one), exp_zero
+  );
+  PolyUOp *neg = poly_uop_where(
+      ctx, poly_uop_eq(ctx, sb, poly_uop_const_like_int(ctx, sb, -1)),
+      poly_uop_where(ctx, odd, poly_uop_const_like_int(ctx, one, -1), one),
+      poly_uop_where(ctx, poly_uop_eq(ctx, sb, one), one, poly_uop_const_like_int(ctx, one, 0))
+  );
+  return poly_uop_where(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, exponent, exp_zero), neg, ret);
+}
+
 /* Tinygrad 2026-08-22/a9069c177a9d
  * codegen/decomp/transcendental.py:xpow, invoked by uop/symbolic.py:sym for
- * every remaining POW. Integer inputs deliberately produce a float graph. */
+ * remaining floating POWs. */
 static PolyUOp *xpow_rewrite(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_POW || root->n_src < 2) return NULL;
   PolyUOp *base = root->src[0];
   PolyUOp *exponent = root->src[1];
+  if (poly_dtype_is_int(root->dtype)) return xpow_integer(ctx, base, exponent, root->dtype);
   PolyDType ft;
   if (!poly_dtype_least_upper_float(base->dtype, &ft)) return NULL;
   PolyDType bt = POLY_BOOL;
@@ -5245,6 +5339,11 @@ static PolyUOp *fold_nested_floordiv_constants(PolyCtx *ctx, PolyUOp *root, cons
       !poly_int_from_arg(&c2, root->src[1]->arg) || !poly_int_from_i64(&zero, 0) ||
       poly_int_cmp(&c2, &zero) <= 0 || !poly_int_mul(&product, &c1, &c2))
     goto done;
+  ExactIntRange limits = {0};
+  bool fits = exact_int_range_dtype(&limits, root->dtype) &&
+              poly_int_cmp(&limits.lo, &product) <= 0 && poly_int_cmp(&product, &limits.hi) <= 0;
+  exact_int_range_free(&limits);
+  if (!fits) goto done;
   PolyUOp *denominator = poly_uop_const_like(ctx, root->src[1], poly_int_as_arg(&product));
   if (denominator)
     ret = poly_uop2(
@@ -6071,8 +6170,8 @@ PolyPatternMatcher *poly_symbolic(void) {
   after_end = poly_opset_add(after_end, POLY_OP_END);
   PolyOpSet point_ops = {{0, 0}};
   PolyOps point_op_values[] = {
-      POLY_OP_CMPLT, POLY_OP_CMPNE, POLY_OP_FLOORDIV, POLY_OP_FLOORMOD,
-      POLY_OP_PARAM, POLY_OP_AFTER, POLY_OP_SPECIAL,
+      POLY_OP_CMPLT,    POLY_OP_CMPNE, POLY_OP_FLOORDIV,
+      POLY_OP_FLOORMOD, POLY_OP_PARAM, POLY_OP_SPECIAL,
   };
   for (size_t i = 0; i < sizeof(point_op_values) / sizeof(point_op_values[0]); i++)
     point_ops = poly_opset_add(point_ops, point_op_values[i]);

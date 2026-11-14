@@ -21,6 +21,25 @@
 /* helpers */
 
 #ifdef POLY_TESTING
+TEST(reduce_simplify, collapse_rejects_wrapped_and_fractional_range_indices) {
+  PolyCtx *ctx = poly_ctx_new();
+  bool kept[2];
+  for (int floating = 0; floating < 2; floating++) {
+    PolyUOp *r = poly_uop_range(ctx, floating ? 5 : 300, 0, POLY_AXIS_REDUCE);
+    PolyUOp *idx = poly_uop_cast(ctx, r, floating ? POLY_FLOAT32 : POLY_UINT8);
+    PolyUOp *key = floating ? poly_uop_const_float(ctx, 2.5) : poly_uop_const_int(ctx, 3);
+    PolyUOp *value = poly_uop_where(ctx, poly_uop_eq(ctx, idx, key), r, poly_uop_const_int(ctx, 0));
+    PolyUOp *src[] = {value, r};
+    PolyUOp *red =
+        poly_uop(ctx, POLY_OP_REDUCE, value->dtype, src, 2, poly_arg_reduce(POLY_OP_ADD, 0));
+    kept[floating] = poly_test_reduce_collapse(ctx, red) == NULL;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(kept[0]);
+  ASSERT_TRUE(kept[1]);
+  PASS();
+}
+
 TEST(reduce_simplify, closeout_float_parameter_does_not_invent_finite_bounds) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = poly_uop_range(ctx, 4, 0, POLY_AXIS_REDUCE);

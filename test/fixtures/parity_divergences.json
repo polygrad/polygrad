@@ -25,6 +25,208 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-059",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "dff473bce90e7e1240404626a67deb398a342701"
+      ],
+      "status": "approved",
+      "stages": [
+        "codegen",
+        "renderer-source",
+        "execution",
+        "value"
+      ],
+      "area": "WGSL floating inequality includes unordered operands",
+      "tinygrad": "v0.14 emits native WGSL != for distinct floating operands. On the tested browser GPU this returns false for NaN != finite; the pin only protects self comparisons.",
+      "polygrad": "Backport only the WGSL inequality rule from dff473bce: (a < b) OR (b < a) OR isnan_bits(a) OR isnan_bits(b). Reuse the existing f16/f32 bitwise NaN helper after dtype decomposition. Other renderers and shared comparison graphs are unchanged.",
+      "rationale": "Browser regression tests for the FP8 comparison repair exposed the independent backend defect for ordinary float32 as well. Exact shaders emitted by the pin fail three unordered cases; current upstream passes all eight on the same Chromium GPU.",
+      "approval": "User 2026-11-13 requested further investigation and repair of confirmed bugs. This scoped upstream backend correction fixes a failure found while validating that batch.",
+      "evidence": [
+        "src/renderer/wgsl.c:rule_wgsl_float_ne",
+        "test/test_codegen.c:wgsl_self_compare_uses_nan_bits_like_pinned",
+        "js/test/test_tensor.js:compiler regressions: floating inequality includes NaN operands",
+        "/media/anton/eve/projects/polygrad/validation-20261112/compiler-fixes-20261113/wgsl-compare-pin.wgsl",
+        "/media/anton/eve/projects/polygrad/validation-20261112/compiler-fixes-20261113/wgsl-compare-current.wgsl",
+        "/media/anton/eve/projects/polygrad/validation-20261112/compiler-fixes-20261113/webgpu-before.json"
+      ],
+      "close_when": "The pinned reference incorporates the WGSL unordered-inequality correction and the f16/f32 plus FP8 browser regressions pass. No permission to import the rest of the CMPNE/CMPEQ migration or change finite arithmetic."
+    },
+    {
+      "id": "PG-DIV-054",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "69c2c1bcebe0a5836ae2e906c4707fab83251f0f",
+        "d94ec221b42b2659b2c238a34ccdf3a4600fe6a7",
+        "5120ba390e8eb2ef27653dd0f78e727d0e0e7ac5",
+        "7e36b67352f70a83c318e86f92bcc0eee430d01c",
+        "a9474f5e400611676edb91f11c8470809e25d13a"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen"
+      ],
+      "area": "Width-safe integer rewrites and reduction collapse",
+      "tinygrad": "The pin narrows wide shifts and INT_MIN remainder, treats wrapping casts as interval intersections, merges overflowing division constants, and collapses fractional or wrapping reduction indices.",
+      "polygrad": "Retain wide shifts of 32 or more and potentially overflowing int32 remainders. A wrapping cast gets its full destination range. Merge nested division only when the divisor product fits. Collapse integer equality indices only when casts and constants preserve their values, and lift integer additions only when the range-dependent side actually contains a range.",
+      "rationale": "Correct wrong Tensor values and the proven-negative-divisor CPU SIGFPE in their symbolic and reduction owners. No global floating-point reassociation change is included.",
+      "approval": "User 2026-11-13 requested further investigation and fixes for the confirmed compiler bugs, including the corresponding scoped upstream corrections.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/69c2c1bcebe0a5836ae2e906c4707fab83251f0f",
+        "https://github.com/tinygrad/tinygrad/commit/d94ec221b42b2659b2c238a34ccdf3a4600fe6a7",
+        "https://github.com/tinygrad/tinygrad/commit/5120ba390e8eb2ef27653dd0f78e727d0e0e7ac5",
+        "https://github.com/tinygrad/tinygrad/commit/7e36b67352f70a83c318e86f92bcc0eee430d01c",
+        "https://github.com/tinygrad/tinygrad/commit/a9474f5e400611676edb91f11c8470809e25d13a",
+        "src/uop/symbolic.c",
+        "src/codegen/simplify.c",
+        "test/test_sym.c:narrowing_respects_shift_width_and_remainder_overflow",
+        "test/test_reduce_simplify.c:collapse_rejects_wrapped_and_fractional_range_indices",
+        "py/tests/test_upstream_backports.py",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "The pin contains equivalent fixes and the listed graph and runtime regressions pass. Only the behavior described in this row is allowed."
+    },
+    {
+      "id": "PG-DIV-055",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "89ce9c494f00b622ab5de8ce0be48e35dfee495a",
+        "b8089eaa7819d730f767cba55f7ac5cb0c05440e"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen"
+      ],
+      "area": "Preserve integer power result width",
+      "tinygrad": "The pin returns the weak base literal for 1**tensor and decomposes remaining integer powers through floating-point operations.",
+      "polygrad": "Remove the early 1**tensor replacement and use unsigned square-and-multiply with explicit width masks. Scalar constant arithmetic with concrete, in-range integer operands wraps its result at that width, matching the existing vector evaluator and current upstream committed constants. The pin's raw out-of-range literal and negative-power constant algebra is retained. Weak integer arithmetic remains unbounded.",
+      "rationale": "The constant-fold adaptation is required by Polygrad's pinned typed-CONST representation. Current upstream represents concrete constants with CAST(CONST); this backport does not migrate the entire constant IR or change floating constant arithmetic.",
+      "approval": "User 2026-11-13 requested further investigation and fixes for the confirmed compiler bugs, including the corresponding scoped upstream corrections.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/89ce9c494f00b622ab5de8ce0be48e35dfee495a",
+        "https://github.com/tinygrad/tinygrad/commit/b8089eaa7819d730f767cba55f7ac5cb0c05440e",
+        "src/uop/symbolic.c:xpow_integer",
+        "test/test_x86.c:schedule_runtime_integer_pow_preserves_integer_values",
+        "src/uop/symbolic.c:rule_const_fold_binary",
+        "py/tests/test_upstream_backports.py:test_integer_power_decomposition_wraps_at_result_width",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "The pin contains equivalent fixes and the listed graph and runtime regressions pass. Only the behavior described in this row is allowed."
+    },
+    {
+      "id": "PG-DIV-056",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "4b662e7f8c0b30b108b16690d7d98dbc6c4c06a3",
+        "18960ec154b21019389fe53299aeeb9399a4180a"
+      ],
+      "status": "approved",
+      "stages": [
+        "scheduler",
+        "codegen",
+        "symbolic",
+        "callify"
+      ],
+      "area": "Preserve validity clauses through custom-kernel movement",
+      "tinygrad": "Movement indexing can discard validity clauses when EXPAND drops coordinates or RESHAPE rewrites their arithmetic. CONST has no address space in the pin.",
+      "polygrad": "Compare old and transformed index validity clauses and retain dropped clauses as a zero-valued mask. Masked stores gate the destination address. Constants have ALU address space so values mixed with storage are not misclassified as memory. Device-backed Tensor results still allocate storage regardless of expression address space, as in the same upstream commit.",
+      "rationale": "Use the shared movement transform and address-space owner. The observed regressions require custom UOp kernels; ordinary Tensor expanded padding is retained as a passing control.",
+      "approval": "User 2026-11-13 requested further investigation and fixes for the confirmed compiler bugs, including the corresponding scoped upstream corrections.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/4b662e7f8c0b30b108b16690d7d98dbc6c4c06a3",
+        "https://github.com/tinygrad/tinygrad/commit/18960ec154b21019389fe53299aeeb9399a4180a",
+        "src/schedule/rangeify.c:mop_index",
+        "src/uop/ops.c:cache_uop_addrspace",
+        "src/engine/realize.c:poly_callify_can_store",
+        "test/test_realize.c:transform_to_call_materializes_requested_alu_roots",
+        "py/tests/test_compiler_custom_backports.py",
+        "py/tests/test_upstream_backports.py:test_ordinary_tensor_expand_pad_control"
+      ],
+      "close_when": "The pin contains equivalent fixes and the listed graph and runtime regressions pass. Only the behavior described in this row is allowed."
+    },
+    {
+      "id": "PG-DIV-057",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "f5ac546850742ad3b6fb7108e07a91729ca911eb",
+        "68955b886a49c25bd3ee3faafbd32b2b63fe77e2",
+        "4e0192eaf418b22234d437e8a0cd463460e9fe90",
+        "e658743f2014e73bd719f357bd4f5761e9151282",
+        "24a9c3a2f50d05d41a5e95d170ae4d9f3ec8e2b0",
+        "e4131331cf172545f91f91797edfad61e94e25ea",
+        "eb985a8e7730befe910e8301d33ea76c9d8e9e9f"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "tensor",
+        "scheduler",
+        "codegen",
+        "lowered",
+        "renderer-source",
+        "execution",
+        "value"
+      ],
+      "area": "Retain custom-kernel reads and ordering dependencies",
+      "tinygrad": "The pin drops LOAD dependencies, folds constant-valued AFTER nodes, elides identity SHRINK with an effectful start, and discards unselected STACK lane effects.",
+      "polygrad": "Keep snapshot LOADs and constant-value AFTER dependencies. Unused reduction dependencies retain an END around their side effects. Admit the required AFTER(NOOP) effect anchor and skip rendering void AFTER values, from 4e0192eaf, without removing GROUP. Only literal SHRINK starts can be elided. Keep AFTER outside value indexing and admit scalar or shaped ALU values. Typed STACK selectors defer to codegen, which preserves every lane and selector dependency. Lower only AFTER's weak value source, preserving its effects.",
+      "rationale": "Preserve execution order in the shared graph. Typed selector handling adapts current upstream CAST(CONST) to the pinned typed-CONST representation. Broad effect lifting from reverted b63e6cef8 is excluded.",
+      "approval": "User 2026-11-13 requested further investigation and fixes for the confirmed compiler bugs, including the corresponding scoped upstream corrections.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/f5ac546850742ad3b6fb7108e07a91729ca911eb",
+        "https://github.com/tinygrad/tinygrad/commit/68955b886a49c25bd3ee3faafbd32b2b63fe77e2",
+        "https://github.com/tinygrad/tinygrad/commit/4e0192eaf418b22234d437e8a0cd463460e9fe90",
+        "https://github.com/tinygrad/tinygrad/commit/e658743f2014e73bd719f357bd4f5761e9151282",
+        "https://github.com/tinygrad/tinygrad/commit/24a9c3a2f50d05d41a5e95d170ae4d9f3ec8e2b0",
+        "https://github.com/tinygrad/tinygrad/commit/e4131331cf172545f91f91797edfad61e94e25ea",
+        "https://github.com/tinygrad/tinygrad/commit/eb985a8e7730befe910e8301d33ea76c9d8e9e9f",
+        "src/uop/symbolic.c:after_dependency_is_effect",
+        "src/uop/symbolic.c:rule_after_canonicalize",
+        "test/test_sym.c:unused_reduction_dependency_keeps_loop_end",
+        "src/mixin/movement.c:poly_uop_shrink_symbolic",
+        "src/uop/weak.c:lower_weak_after_value",
+        "src/codegen/codegen.c:poly_index_stack_value",
+        "test/test_sym.c:after_preserves_read_snapshot_and_constant_value_effects",
+        "py/tests/test_compiler_custom_backports.py",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "The pin contains equivalent fixes and the listed graph and runtime regressions pass. Only the behavior described in this row is allowed."
+    },
+    {
+      "id": "PG-DIV-058",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "688add1169b55c437fe135baefca66a6a95d65e0",
+        "013eeffe1f802b0b8332b7ca47b42195430c0f5c",
+        "307862459ca78f92ae4c75418d8e94010072dfc6"
+      ],
+      "status": "approved",
+      "stages": [
+        "codegen",
+        "lowered"
+      ],
+      "area": "Lower custom-kernel reduction, bitcast and STACK values",
+      "tinygrad": "The pin leaves a reduction result as accumulator storage, skips unequal-width value bitcast expansion in custom kernels, and lacks runtime multi-axis STACK selection.",
+      "polygrad": "Return an explicit accumulator LOAD, flatten nested ranges before reduction collapse, reuse scheduler byte-lane expansion for non-memory bitcasts, and index each STACK lane at trailing coordinates before scalar selection. Selection reuses the pinned equality-chain implementation rather than importing upstream's separate bit-tree optimization.",
+      "rationale": "Keep values distinct from storage and complete shared lowering before backend execution. This fixes the interpreter reduction-as-index segfault without backend address guesses or broader custom API admission.",
+      "approval": "User 2026-11-13 requested further investigation and fixes for the confirmed compiler bugs, including the corresponding scoped upstream corrections.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/688add1169b55c437fe135baefca66a6a95d65e0",
+        "https://github.com/tinygrad/tinygrad/commit/013eeffe1f802b0b8332b7ca47b42195430c0f5c",
+        "https://github.com/tinygrad/tinygrad/commit/307862459ca78f92ae4c75418d8e94010072dfc6",
+        "src/codegen/codegen.c:reduce_ranges_to_acc",
+        "src/codegen/codegen.c:expand_value_bitcast",
+        "src/schedule/rangeify.c:poly_expand_bitcast",
+        "src/schedule/indexing.c:poly_stack_select",
+        "test/test_codegen.c:reduction_value_has_explicit_accumulator_load",
+        "py/tests/test_compiler_custom_backports.py",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "The pin contains equivalent fixes and the listed graph and runtime regressions pass. Only the behavior described in this row is allowed."
+    },
+    {
       "id": "PG-DIV-053",
       "kind": "upstream_backport",
       "upstream_commits": [
@@ -1257,20 +1459,42 @@
       "upstream_commits": [
         "99fc6102da77545565b3dcc74467b1a653440d45",
         "988651638ff54c5d0ed55065504a225f35f1242a",
-        "6de721f1e9c36d4c38027842519c1ae77bb6352f"
+        "6de721f1e9c36d4c38027842519c1ae77bb6352f",
+        "d94ec221b42b2659b2c238a34ccdf3a4600fe6a7"
       ],
       "status": "approved",
-      "stages": ["tensor", "codegen", "symbolic"],
+      "stages": [
+        "tensor",
+        "codegen",
+        "symbolic"
+      ],
       "area": "Upstream low-precision extrema, emulation and accumulation backports",
       "graph_pairs": {
-        "default_dtype_float16_linspace": {"tinygrad": "1795c7d0127ea1babfe48249383622b3a9e40bf2d835bc45a55b741f08fce330", "polygrad": "a88052ef6e10264b168aaac55e7b186ee058ced8c498f2927a338ada4a16d875"}
+        "default_dtype_float16_linspace": {
+          "tinygrad": "1795c7d0127ea1babfe48249383622b3a9e40bf2d835bc45a55b741f08fce330",
+          "polygrad": "a88052ef6e10264b168aaac55e7b186ee058ced8c498f2927a338ada4a16d875"
+        }
       },
       "tinygrad": "v0.14 uses infinite MAX identities for finite-only FP8 formats and emulates FP8 through half when available, losing small e5m2fnuz normals.",
-      "polygrad": "Backports 99fc6102d finite FP8 extrema, 988651638 float32 FP8 emulation and 6de721f1e float32 accumulation for low-precision floating arange. FNUZ underflow clears the sign exactly as in the pin; this latter correction repairs a porting error, not a divergence.",
+      "polygrad": "Backports 99fc6102d finite FP8 extrema, 988651638 float32 FP8 emulation and 6de721f1e float32 accumulation for low-precision floating arange. FNUZ underflow clears the sign exactly as in the pin; this latter correction repairs a porting error, not a divergence. Finite FP8 bounds never prove a floating comparison true in the presence of NaN (d94ec221b); this repairs the v0.7.2 finite-bound backport.",
       "rationale": "Keep reduction, pooling, scatter, sort and symbolic bounds consistent with the finite FP8 dtype range; preserve normal FP8 values without an intermediate half conversion; round arange only after float32 accumulation.",
-      "approval": "User 2026-10-13 approved upstream bug fixes and requested investigation of both FP8 commits before committing.",
-      "evidence": ["https://github.com/tinygrad/tinygrad/commit/99fc6102d", "https://github.com/tinygrad/tinygrad/commit/988651638", "https://github.com/tinygrad/tinygrad/commit/6de721f1e", "src/codegen/decomp/dtype.c", "src/uop/ops.c", "py/tests/test_upstream_backports.py", "test/test_codegen.c:fp8_dtype_decomposition_uses_float32_even_with_native_half", "temp/upstream-backports-20261013/review-red.log", "temp/upstream-backports-20261013/review-extra-red.log", "temp/upstream-backports-20261013/review-arange-red.log"],
-      "close_when": "The pin incorporates the three upstream fixes. No other emulated floating-point conversion or accumulation change is permitted."
+      "approval": "User 2026-10-13 approved upstream bug fixes and requested investigation of both FP8 commits before committing. User 2026-11-13 requested repair of the confirmed FP8 NaN regression under this existing row.",
+      "evidence": [
+        "https://github.com/tinygrad/tinygrad/commit/99fc6102d",
+        "https://github.com/tinygrad/tinygrad/commit/988651638",
+        "https://github.com/tinygrad/tinygrad/commit/6de721f1e",
+        "src/codegen/decomp/dtype.c",
+        "src/uop/ops.c",
+        "py/tests/test_upstream_backports.py",
+        "test/test_codegen.c:fp8_dtype_decomposition_uses_float32_even_with_native_half",
+        "temp/upstream-backports-20261013/review-red.log",
+        "temp/upstream-backports-20261013/review-extra-red.log",
+        "temp/upstream-backports-20261013/review-arange-red.log",
+        "https://github.com/tinygrad/tinygrad/commit/d94ec221b42b2659b2c238a34ccdf3a4600fe6a7",
+        "test/test_sym.c:floating_bounds_cannot_exclude_nan",
+        "py/tests/test_upstream_backports.py:test_fp8_nan_comparison_keeps_nan_semantics"
+      ],
+      "close_when": "The pin incorporates the listed upstream fixes, including NaN-safe floating comparison bounds. No other emulated floating-point conversion or accumulation change is permitted."
     },
     {
       "id": "PG-PARITY-002",

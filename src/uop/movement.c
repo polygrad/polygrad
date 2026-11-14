@@ -105,7 +105,10 @@ static PolyUOp *const_index_into_stack(PolyCtx *ctx, PolyUOp *index, const PolyB
       index->src[0]->op != POLY_OP_STACK)
     return NULL;
   int64_t lane = 0;
-  if (poly_uop_const_i64(index->src[1], &lane) != 0) return NULL;
+  /* Typed constants correspond to upstream CAST(CONST), not bare shape
+   * literals. Codegen handles their selection without dropping lane effects. */
+  if (!poly_dtype_is_weak(index->src[1]->dtype) || poly_uop_const_i64(index->src[1], &lane) != 0)
+    return NULL;
   PolyUOp *stack = index->src[0];
   if (lane < 0) lane += stack->n_src;
   if (lane < 0 || lane >= stack->n_src) return NULL;

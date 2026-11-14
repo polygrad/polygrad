@@ -113,13 +113,12 @@ static PolyUOp *poly_transform_to_call_root(PolyUOp *u, PolyTransformViewStack *
   return root ? root : u;
 }
 
-/* Pinned tensor.py:transform_to_call excludes virtual and ALU values from
- * requested storage. Reuse that predicate before C's fallback allocation too. */
+/* 18960ec15: ALU address space describes an expression, not whether its
+ * device-backed Tensor result needs storage. Virtual values still cannot
+ * allocate. Reuse this predicate before C's fallback allocation too. */
 static bool poly_callify_can_store(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *u) {
-  PolyAddrSpace addrspace;
   return u && !poly_dtype_is_weak(u->dtype) &&
-         poly_uop_device_uop_cached(ctx, u, tctx->device_memo) &&
-         !(poly_uop_addrspace(u, &addrspace) && addrspace == POLY_ADDR_ALU);
+         poly_uop_device_uop_cached(ctx, u, tctx->device_memo);
 }
 
 static PolyUOp *poly_transform_to_call_after_result_root(

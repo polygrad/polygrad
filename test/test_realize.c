@@ -5089,9 +5089,9 @@ TEST(realize, transform_to_call_preserves_virtual_roots_without_storage) {
   PASS();
 }
 
-TEST(realize, transform_to_call_preserves_alu_roots_without_storage) {
-  /* A deviceful LOAD and its ALU consumers are kernel values, not requested
-   * Tensor storage. The pinned predicate excludes their ALU address space. */
+TEST(realize, transform_to_call_materializes_requested_alu_roots) {
+  /* 18960ec15: a requested device-backed value needs storage even when
+   * its expression has ALU address space. Device-free/weak roots stay virtual. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buffer = poly_uop_buffer_f32(ctx, 4);
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
@@ -5109,11 +5109,15 @@ TEST(realize, transform_to_call_preserves_alu_roots_without_storage) {
         poly_transform_to_call_with_map(ctx, &roots[i], 1, &out, &map_orig, &map_repl, &map_n);
     ASSERT_NOT_NULL(call);
     ASSERT_INT_EQ(call->op, POLY_OP_CALL);
-    ASSERT_INT_EQ(call->n_src, 1);
+    ASSERT_INT_EQ(call->n_src, 3);
     ASSERT_INT_EQ(call->src[0]->op, POLY_OP_SINK);
-    ASSERT_INT_EQ(call->src[0]->n_src, 0);
-    ASSERT_PTR_EQ(out, roots[i]);
-    ASSERT_INT_EQ(map_n, 0);
+    ASSERT_INT_EQ(call->src[0]->n_src, 1);
+    ASSERT_INT_EQ(count_root_ops(ctx, call->src[0], POLY_OP_STORE), 1);
+    ASSERT_TRUE(out != roots[i]);
+    ASSERT_INT_EQ(count_root_ops(ctx, out, POLY_OP_BUFFER), 1);
+    ASSERT_INT_EQ(map_n, 1);
+    ASSERT_PTR_EQ(map_orig[0], roots[i]);
+    ASSERT_PTR_EQ(map_repl[0], out);
     free(map_orig);
     free(map_repl);
   }
