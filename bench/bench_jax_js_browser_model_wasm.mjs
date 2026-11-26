@@ -634,8 +634,9 @@ async function runPairedCase(pg, name, c, inputData) {
     console.log(JSON.stringify({ case: name, timingOrder: order }));
     // Separate diagnostics so query work never enters the latency samples.
     const profiles = [[], []];
-    if (gpu && !args.polygradOnly) for (let round = 0; round < 4; round++) {
-      for (const i of round % 2 ? [1, 0] : [0, 1]) profiles[i].push(await lanes[i].profile());
+    if (gpu) for (let round = 0; round < 4; round++) {
+      const indices = args.polygradOnly ? [0] : round % 2 ? [1, 0] : [0, 1];
+      for (const i of indices) profiles[i].push(await lanes[i].profile());
     }
     const kernelMeasurements = args.kernelQualify ? await lanes[0].kernelProfile() : undefined;
     return lanes.map((lane, i) => {
