@@ -1969,6 +1969,48 @@ PolyTensor *poly_tensor_contiguous(PolyCtx *ctx, PolyTensor *src) {
   return tensor_unary_result(ctx, src, logical, physical);
 }
 
+int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes) {
+  if (!ctx || !tensor || tensor->owner_ctx != ctx || !tensor->uop_physical) return -1;
+  PolyUOp *root = tensor->uop_physical;
+  if (poly_dtype_is_weak(root->dtype)) return -1;
+  int ndim = poly_uop_ndim(ctx, root);
+  if (ndim < 0 || ndim > POLY_MAX_DIMS) return -1;
+  size_t elements = 1, itemsize = poly_dtype_itemsize(root->dtype);
+  for (int i = 0; i < ndim; i++) {
+    PolyUOp *dim = poly_uop_shape_dim(ctx, root, i);
+    if (!dim || dim->op != POLY_OP_CONST || dim->arg.kind != POLY_ARG_INT || dim->arg.i < 0 ||
+        (dim->arg.i && elements > SIZE_MAX / (uint64_t)dim->arg.i))
+      return -1;
+    elements *= (size_t)dim->arg.i;
+  }
+  if (!itemsize || elements > SIZE_MAX / itemsize || nbytes != elements * itemsize) return -1;
+  if (!nbytes) return 0;
+  if (!dst) return -1;
+
+  /* Keep the prepared Tensor alive across realization/collection and device
+   * readback. In particular, UOp.buffer alone can walk through an unexecuted
+   * AFTER and must never stand in for realization of pending assignments. */
+  PolyTensor *prepared = tensor->device == POLY_DEVICE_DISK ? poly_tensor_retain(tensor)
+                                                            : poly_tensor_contiguous(ctx, tensor);
+  if (!prepared) return -1;
+  PolyUOp *device = poly_uop_device_uop_cached(ctx, root, NULL);
+  if (!device || device->arg.kind == POLY_ARG_STRING_TUPLE) {
+    PolyTensor *host = poly_tensor_clone(ctx, prepared, POLY_DEVICE_CPU);
+    poly_tensor_release(prepared);
+    prepared = host;
+    if (!prepared) return -1;
+  }
+  PolyTensor *realized = NULL;
+  int rc = poly_realize_tensors(ctx, &prepared, 1, &realized);
+  PolyUOp *buffer = !rc && realized ? poly_uop_buffer(ctx, realized->uop_physical) : NULL;
+  if (!buffer || poly_buffer_ensure_allocated(ctx, buffer, prepared->device) != 0)
+    rc = -1;
+  else
+    rc = poly_buffer_read(ctx, buffer, dst, nbytes);
+  poly_tensor_release(prepared);
+  return rc;
+}
+
 PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim) {
   PolyTensor *inputs[1] = {src};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);

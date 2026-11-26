@@ -2,6 +2,12 @@
 
 ## 0.7.3 (Unreleased)
 
+- Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
+  and 1024. New shapes have a work threshold; larger new shapes require a
+  single CPU worker. Existing 4×24 selection stays unchanged.
+- Reduce `numpy()` overhead through shared C readback preparation while
+  preserving independent output copies and JIT capture restrictions.
+
 - Preserve float16 rounding when a constant `where` result is widened in a fused kernel.
 - Keep zero and non-finite inputs observable in floating self-division,
   multiplication by zero and self-subtraction. WebGPU arithmetic still follows

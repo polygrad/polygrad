@@ -755,7 +755,8 @@ async function checkPortableGemmModel(createRuntime) {
       'kernel policy changed after compilation')
     // More than one workgroup, transposed weights, then an incomplete tile
     // that must keep the generic path. Gradients use the same generic authoring graph.
-    for (const [m,k,n] of [[32,32,64], [64,96,128], [32,48,64], [64,17,64], [8,31,48], [3,7,17]]) {
+    for (const [m,k,n] of [[32,32,64], [64,96,128], [32,48,64], [64,17,64], [8,31,48], [3,7,17],
+      [1,128,64], [2,128,32], [5,64,40], [2,31,16]]) {
       const a=Float32Array.from({length:m*k},(_,i)=>(i%13-6)/32)
       const b=Float32Array.from({length:n*k},(_,i)=>(i%17-8)/32)
       const x=new rt.Tensor(a).reshape(m,k), w=new rt.Tensor(b).reshape(n,k).transpose()

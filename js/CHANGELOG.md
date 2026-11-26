@@ -2,6 +2,10 @@
 
 ## 0.7.3 (Unreleased)
 
+- Extend native CPU matmul coverage with `kernels: true` to common output
+  widths such as 32, 256 and 1024. New shapes have a work threshold; larger new
+  shapes require a single CPU worker. Existing 4×24 selection stays unchanged.
+
 - Honor explicit JavaScript backward seeds, including vector outputs and custom gradients.
 - Preserve float16 rounding when a constant `where` result is widened in a fused kernel.
 - Keep zero and non-finite inputs observable in floating self-division,

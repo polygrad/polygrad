@@ -110,7 +110,29 @@ print(json.dumps(dict(median_us=statistics.median(samples), samples_us=samples,
                      package=polygrad.__file__, library=_ffi._lib._name)))
 '''
 
-WORKLOADS = dict(eager=PROBE, training=TRAINING_PROBE, jit_readback=JIT_READBACK_PROBE)
+NUMPY_PROBE = '''
+import json, statistics, sys, time
+import numpy as np
+import polygrad
+from polygrad import Tensor, _ffi
+values = np.linspace(-1, 1, 32, dtype=np.float32)
+x = Tensor(values).realize()
+for _ in range(30): np.testing.assert_array_equal(x.numpy(), values)
+samples = []
+for _ in range(11):
+    start = time.perf_counter_ns()
+    for _ in range(200): out = x.numpy()
+    samples.append((time.perf_counter_ns() - start) / 200000)
+    np.testing.assert_array_equal(out, values)
+out[0] = 99
+np.testing.assert_array_equal(x.numpy(), values)
+print(json.dumps(dict(median_us=statistics.median(samples), samples_us=samples,
+                     python=sys.version, version=polygrad.__version__,
+                     prefix=sys.prefix, numpy_version=np.__version__,
+                     package=polygrad.__file__, library=_ffi._lib._name)))
+'''
+
+WORKLOADS = dict(eager=PROBE, training=TRAINING_PROBE, jit_readback=JIT_READBACK_PROBE, numpy=NUMPY_PROBE)
 
 
 def summarize(rows, max_ratio):

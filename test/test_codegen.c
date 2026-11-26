@@ -374,6 +374,70 @@ TEST(codegen, cpu_packed_gemm_selection) {
   PASS();
 }
 
+TEST(codegen, cpu_gemm_expanded_tiles_preserve_ordered_fma) {
+  int n_impls = 0;
+  poly_cpu_kernel_impls(&n_impls);
+  if (!n_impls) SKIP("AVX2/FMA provider unavailable");
+  bool correct = true;
+  for (int m = 1; m <= 4; m *= 2) {
+    for (int n = 8; n <= 24; n += 8) {
+      const int k = 1024;
+      PolyCtx *ctx = poly_ctx_new();
+      poly_ctx_set_kernel_policy(ctx, 1);
+      PolyTensor *a = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){m, k}, 2, POLY_DEVICE_CPU);
+      PolyTensor *b = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){k, n}, 2, POLY_DEVICE_CPU);
+      float *av = malloc((size_t)m * k * sizeof(float));
+      float *bv = malloc((size_t)k * n * sizeof(float));
+      float actual[4 * 24] = {0};
+      for (int i = 0; i < m * k; i++)
+        av[i] = (i % 19 - 9) / 31.0f;
+      for (int i = 0; i < k * n; i++)
+        bv[i] = (i % 17 - 8) / 23.0f;
+      /* Cancellation and nonfinites exercise the accumulation contract,
+       * not merely a tolerance against a differently ordered BLAS result. */
+      av[0] = 0x1p24f;
+      av[1] = 1;
+      av[2] = -0x1p24f;
+      bv[0] = INFINITY;
+      bv[1] = NAN;
+      correct &= poly_buffer_write(
+                     ctx, poly_uop_buffer(ctx, a->uop_physical), av, (size_t)m * k * sizeof(float)
+                 ) == 0;
+      correct &= poly_buffer_write(
+                     ctx, poly_uop_buffer(ctx, b->uop_physical), bv, (size_t)k * n * sizeof(float)
+                 ) == 0;
+      PolyTensor *out = poly_tensor_dot(ctx, a, b), *realized = NULL;
+      PolyUOp *selected = poly_kernel_select(ctx, out->uop_physical);
+      int count = 0, fmadds = 0;
+      PolyUOp **nodes = poly_uop_toposort(ctx, selected, &count);
+      for (int i = 0; i < count; i++)
+        fmadds += nodes[i]->op == POLY_OP_CUSTOM && nodes[i]->arg.kind == POLY_ARG_STRING &&
+                  strstr(nodes[i]->arg.str, "vfmaddps256") != NULL;
+      correct &= fmadds == m * (n / 8);
+      correct &= poly_realize_tensors(ctx, &out, 1, &realized) == 0 && realized;
+      PolyUOp *buf = realized ? poly_uop_buffer(ctx, realized->uop_physical) : NULL;
+      correct &= buf && poly_buffer_read(ctx, buf, actual, (size_t)m * n * sizeof(float)) == 0;
+      if (buf)
+        for (int row = 0; row < m; row++)
+          for (int col = 0; col < n; col++) {
+            float ref = 0;
+            for (int q = 0; q < k; q++)
+              ref = fmaf(av[row * k + q], bv[q * n + col], ref);
+            float got = actual[row * n + col];
+            correct &= isnan(ref) ? isnan(got) : memcmp(&got, &ref, sizeof(float)) == 0;
+          }
+      free(av);
+      free(bv);
+      poly_tensor_release(out);
+      poly_tensor_release(a);
+      poly_tensor_release(b);
+      poly_ctx_destroy(ctx);
+    }
+  }
+  ASSERT_TRUE(correct);
+  PASS();
+}
+
 TEST(codegen, packed_gemm_function_and_thread_boundaries) {
   const char *keys[] = {"POLY_KERNELS", "NUM_CPU_THREADS", "THREADS"};
   char *saved[3];

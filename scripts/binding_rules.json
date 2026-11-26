@@ -736,6 +736,7 @@
   "poly_tensor_unsqueeze": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_uop": {"frontend":"direct"},
   "poly_tensor_uop_logical": {"frontend":"direct"},
+  "poly_tensor_read": {"manual":["python"],"may_wait":true},
   "poly_tensor_uop_physical": {"extension":{"cleanup":false,"failure":0,"ownership":"borrowed"},"frontend":"direct"},
   "poly_tensor_var_axes": {"arrays":{"axes":{"direction":"in","length":"n_axes","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_time_call": {"exclude":"C-only"},

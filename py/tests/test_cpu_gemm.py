@@ -17,7 +17,8 @@ def test_runtime_kernel_policy(monkeypatch):
         pg.Runtime(kernels='auto')
 
 
-@pytest.mark.parametrize('shape', [(4, 7, 24), (8, 32, 48), (3, 7, 24), (4, 7, 25)])
+@pytest.mark.parametrize('shape', [(4, 7, 24), (8, 32, 48), (3, 7, 24), (4, 7, 25),
+                                  (1, 128, 256), (2, 256, 16), (5, 64, 40)])
 def test_cpu_gemm_tensor_and_gradients(shape, monkeypatch):
     monkeypatch.setenv('POLY_KERNELS', '1')
     m, k, n = shape
@@ -82,7 +83,7 @@ def test_cpu_gemm_backward_transposed_views(monkeypatch, capfd):
         x, w = rt.Tensor(a), rt.Tensor(b)
         np.testing.assert_allclose((rt.Tensor(dy) @ w.transpose()).numpy(), dy @ b.T, atol=2e-5, rtol=2e-5)
         np.testing.assert_allclose((x.transpose() @ rt.Tensor(dy)).numpy(), a.T @ dy, atol=2e-5, rtol=2e-5)
-        enabled = 'gemm_avx2_4x24: selected' in capfd.readouterr().err
+        enabled = 'gemm_avx2: selected' in capfd.readouterr().err
         if os.environ.get('POLY_REQUIRE_KERNELS') == '1':
             assert enabled, 'AVX2/FMA provider was not selected on the required CPU target'
         ((x @ w) * rt.Tensor(dy)).sum().backward()
@@ -90,8 +91,8 @@ def test_cpu_gemm_backward_transposed_views(monkeypatch, capfd):
         np.testing.assert_allclose(w.grad.numpy(), a.T @ dy, atol=2e-5, rtol=2e-5)
         if enabled:
             trace = capfd.readouterr().err
-            assert 'M=8 N=24 K=48 gemm_avx2_4x24: selected' in trace
-            assert 'M=48 N=24 K=8 gemm_avx2_4x24: selected' in trace
+            assert 'M=8 N=24 K=48 gemm_avx2: selected' in trace
+            assert 'M=48 N=24 K=8 gemm_avx2: selected' in trace
 
 
 @pytest.mark.parametrize('view', ['permute', 'shrink', 'expand'])
@@ -170,3 +171,92 @@ def test_cpu_gemm_worker_partitions(shape, monkeypatch):
                 np.testing.assert_array_equal(model.forward(x=a)['output'], -serial)
             finally:
                 model.dispose()
+
+
+@pytest.mark.parametrize('shape,selected', [
+    ((1, 7, 8), False), ((2, 31, 16), False), ((8, 8, 512), False),
+    ((4, 32, 32), False), ((1, 64, 120), False), ((2, 63, 128), False),
+    ((1, 64, 128), True), ((2, 64, 64), True), ((4, 64, 32), True),
+    ((1, 1024, 8), True), ((2, 256, 16), True), ((5, 64, 40), True),
+    ((4, 7, 24), True), ((3, 128, 33), False),
+    ((1, 65, 256), False), ((2, 71, 128), False), ((1, 1023, 256), False),
+    ((1, 72, 128), True), ((2, 120, 64), True),
+])
+def test_cpu_gemm_admission_boundary(shape, selected, monkeypatch, capfd):
+    monkeypatch.setenv('POLY_DEBUG_KERNELS', '1')
+    m, k, n = shape
+    rng = np.random.default_rng(91)
+    a, b = [rng.normal(0, .1, s).astype('f4') for s in ((m, k), (k, n))]
+    with pg.Runtime(device='CPU', kernels=True) as rt:
+        np.testing.assert_allclose((rt.Tensor(a) @ rt.Tensor(b)).numpy(), a.astype('f8') @ b,
+                                   atol=2e-5, rtol=2e-5)
+        trace = capfd.readouterr().err
+        provider_present = 'gemm_avx2' in trace
+        if os.environ.get('POLY_REQUIRE_KERNELS') == '1':
+            assert provider_present, trace
+        if provider_present:
+            actual = any('gemm_avx2' in line and line.endswith(': selected') for line in trace.splitlines())
+            assert actual == selected, trace
+
+
+@pytest.mark.parametrize('threads', [1, 8])
+@pytest.mark.parametrize('shape', [(16, 512, 512), (64, 256, 1024), (1, 1024, 256),
+                                  (1, 1023, 256), (16, 512, 384)])
+def test_cpu_gemm_threaded_admission(shape, threads, monkeypatch, capfd):
+    monkeypatch.setenv('THREADS', '1')
+    monkeypatch.setenv('NUM_CPU_THREADS', str(threads))
+    m, k, n = shape
+    old_tile = m % 4 == 0 and n % 24 == 0
+    selected = old_tile or (k % 8 == 0 and (threads == 1 or m * k * n < 262144))
+    test_cpu_gemm_admission_boundary(shape, selected, monkeypatch, capfd)
+
+
+@pytest.mark.parametrize('shape', [(1, 128, 256), (2, 256, 16), (5, 64, 40)])
+def test_cpu_gemm_expanded_tiles_mutable_model(shape):
+    m, k, n = shape
+    rng = np.random.default_rng(92)
+    a, b = [rng.normal(0, .1, s).astype('f4') for s in ((m, k), (k, n))]
+    with pg.Runtime(device='CPU', kernels=True, logical='always') as rt:
+        w = rt.Tensor(b).realize()
+        model = rt.Model(lambda x: (x @ w).relu(), inputs={'x': rt.Tensor.empty(m, k)}, params={'w': w})
+        try:
+            original = model.save()
+            for scale in (1., -.75):
+                model.write_buffer('w', b * scale)
+                for _ in range(2):
+                    np.testing.assert_allclose(model.forward(x=a)['output'], np.maximum(a.astype('f8') @ (b * scale), 0),
+                                               atol=2e-5, rtol=2e-5)
+            model.write_buffer('w', b)
+            assert model.save() == original
+            with pg.Runtime(device='CPU', kernels=False) as generic:
+                restored = generic.Model.load(original)
+                try:
+                    restored.place('CPU')
+                    np.testing.assert_allclose(restored.forward(x=a)['output'], np.maximum(a.astype('f8') @ b, 0),
+                                               atol=2e-5, rtol=2e-5)
+                finally:
+                    restored.dispose()
+        finally:
+            model.dispose()
+
+
+@pytest.mark.parametrize('shape', [(1, 128, 256), (2, 256, 16), (5, 64, 40)])
+def test_cpu_gemm_expanded_tiles_jit_repacking(shape):
+    m, k, n = shape
+    rng = np.random.default_rng(93)
+    a, b = [rng.normal(0, .1, s).astype('f4') for s in ((m, k), (k, n))]
+    with pg.Runtime(device='CPU', kernels=True) as rt:
+        x, w = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+        f = rt.jit(lambda value, weight: (value @ weight).realize())
+        try:
+            for _ in range(3):
+                np.testing.assert_allclose(f(x, w).numpy(), a.astype('f8') @ b, atol=2e-5, rtol=2e-5)
+            # Both owners retain storage identity. Replay must repack current
+            # bytes instead of retaining the weights seen during capture.
+            for scale in (-.75, 2.):
+                w.copy_from(b * scale)
+                x.copy_from(-a)
+                np.testing.assert_allclose(f(x, w).numpy(), -a.astype('f8') @ (b * scale),
+                                           atol=2e-5, rtol=2e-5)
+        finally:
+            f.reset()

@@ -720,6 +720,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_randn_by_id
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    if only is None or only == 'poly_tensor_read':
+        fn = lib.poly_tensor_read
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
     if only is None or only == 'poly_tensor_rearrange':
         fn = lib.poly_tensor_rearrange
         fn.restype = ctypes.c_void_p

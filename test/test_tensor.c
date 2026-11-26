@@ -463,6 +463,39 @@ static int read_tensor_bytes(PolyCtx *ctx, PolyTensor *tensor, void *out, size_t
 
 static int read_tensor_f32(PolyCtx *ctx, PolyTensor *tensor, float *out, size_t n);
 
+TEST(tensor, copied_readback_checks_size_and_preserves_owners) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_CPU);
+  float values[] = {1, 2, 3, 4, 5, 6}, actual[6] = {0};
+  bool ok =
+      poly_buffer_write(ctx, poly_uop_buffer(ctx, x->uop_physical), values, sizeof(values)) == 0;
+  PolyTensor *transposed = poly_tensor_permute(ctx, x, (int64_t[]){1, 0}, 2);
+  PolyTensor *empty = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){0}, 1, POLY_DEVICE_CPU);
+  ok &= poly_tensor_read(other, x, actual, sizeof(actual)) == -1;
+  ok &= poly_tensor_read(ctx, x, actual, sizeof(actual) - 1) == -1;
+  ok &= poly_tensor_read(ctx, x, actual, sizeof(actual) + 1) == -1;
+  ok &= actual[0] == 0 && poly_tensor_read(ctx, x, NULL, sizeof(actual)) == -1;
+  ok &= poly_tensor_read(ctx, empty, NULL, 0) == 0;
+  uint32_t owners = x->owner_refs;
+  for (int i = 0; i < 4; i++) {
+    ok &= poly_tensor_read(ctx, x, actual, sizeof(actual)) == 0;
+    ok &= memcmp(values, actual, sizeof(values)) == 0 && x->owner_refs == owners;
+    poly_ctx_collect(ctx);
+  }
+  ok &= poly_tensor_read(ctx, transposed, actual, sizeof(actual)) == 0;
+  float expected[] = {1, 4, 2, 5, 3, 6};
+  ok &= memcmp(expected, actual, sizeof(expected)) == 0;
+  /* The caller's storage survives all source and context lifetimes. */
+  poly_tensor_release(empty);
+  poly_tensor_release(transposed);
+  poly_tensor_release(x);
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+  ok &= memcmp(expected, actual, sizeof(expected)) == 0;
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(tensor, integer_composites_preserve_scalar_promotion) {
   PolyTensor *(*exact[]
   )(PolyCtx *, PolyTensor *) = {poly_tensor_relu, poly_tensor_floor, poly_tensor_ceil};

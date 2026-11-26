@@ -786,6 +786,12 @@ PolyUOp *poly_tensor_uop_logical(PolyTensor *tensor);
 
 PolyUOp *poly_tensor_uop_physical(PolyTensor *tensor);
 
+/* Copy one complete, statically shaped, strong-dtype Tensor into caller-owned
+ * host storage. nbytes must match exactly; an empty Tensor permits dst=NULL.
+ * Preparation follows Tensor._buffer (contiguous, device-free/MULTI clone,
+ * realize). No borrowed storage escapes. Frontends retain their capture guard. */
+int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes);
+
 PolyLogicalPolicy poly_tensor_logical_policy(const PolyTensor *tensor);
 
 PolyLogicalState poly_tensor_logical_state(const PolyTensor *tensor);

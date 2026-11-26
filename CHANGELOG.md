@@ -2,6 +2,12 @@
 
 ## 0.7.3 (Unreleased)
 
+- Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
+  and 1024. Preserve existing 4×24 tiles. New tiles require enough work to
+  amortize packing; larger new shapes require a single CPU worker.
+- Reduce Python `numpy()` overhead by preparing and copying Tensor output in C.
+  Returned arrays still own an independent copy.
+
 - Honor explicit JavaScript backward seeds, including vector outputs and custom gradients.
 - Preserve float16 rounding when a constant `where` result is widened in a fused kernel.
 - Keep zero and non-finite inputs observable in floating self-division,

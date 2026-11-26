@@ -484,6 +484,15 @@ These remain opt-in and are not guaranteed speedups. `POLY_KERNELS=1` enables
 all providers. Policy is fixed at first compilation; portable bundles keep
 the original operations.
 
+The CPU provider uses complete tiles with 1, 2 or 4 rows and 8, 16 or 24 columns.
+Existing 4×24 choices remain enabled. Additional shapes require a reduction
+length divisible by eight, at least 64, and at least 8,192 products. Other cases
+use generic lowering. With more than one CPU worker, additional shapes stay below 262,144
+products because larger threaded cases have not passed performance qualification.
+Set `NUM_CPU_THREADS=1` (or `THREADS=0`) to use the expanded coverage for larger
+shapes. Accumulation remains serial FMA, whose rounding can differ from the
+generic reduction.
+
 The explicit opt-in policy also optimizes FP32 interval sums expressed as
 `((arange(N) >= lo) & (arange(N) < hi)).where(values, 0).sum(1)`, with
 int32 bounds `[S,1,1]` and values `[1,N,W]`. CPU, X86, interpreter, Wasm,
@@ -1114,7 +1123,7 @@ make bench-ratios
 ```
 
 Absolute smoke baselines are machine-specific and stored under ignored paths.
-For paired Python eager, training and JIT/readback checks:
+For paired Python eager, training, JIT/readback and NumPy-copy checks:
 
 ```bash
 make bench-py-eager PY_PERF_BASELINE=/path/to/baseline/venv/bin/python
@@ -1124,6 +1133,13 @@ Use an idle machine and matching Python/NumPy versions. Nine alternating
 candidate/baseline pairs retain all samples without retries. Every workload must
 meet its 1.02 median ratio limit; numerical results and library origins are checked.
 The report is `temp/python-eager-performance.json`.
+
+For opt-in CPU tile selection, `make bench-cpu-tiles` accepts
+`CPU_TILE_BENCH_ARGS='--baseline /path/to/baseline/libpolygrad.so --candidate /path/to/candidate/libpolygrad.so --pythonpath /path/to/common/py --output /path/to/results.json'`.
+Use Python bindings compatible with both libraries. Repeat with `--layout nk`
+for transposed weights and `--threads 8` for worker coverage. This diagnostic
+checks values, alternates process order, and retains tiny and old-tile controls;
+it does not automatically approve new tile coverage.
 
 Release acceptance creates its own isolated, hash-pinned 0.7.1 baseline install,
 requiring PyPI access for dependencies. `PY_PERF_BASELINE_SDIST` can supply that

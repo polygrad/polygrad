@@ -94,6 +94,13 @@ def _uop_wrap(ctx, raw):
     return UOp(ctx, raw) if raw else None
 
 
+def _check_buffer_access():
+    from .jit import capturing, JitError
+    from .helpers import getenv
+    if capturing and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+        raise JitError('cannot access tensor data during JIT capture, the value will be baked in')
+
+
 def _ptr_value(ptr):
     raw = _uop_raw(ptr)
     if isinstance(raw, ctypes.c_void_p):
@@ -1366,10 +1373,7 @@ class Tensor:
     def _buffer(self) -> Buffer:
         """Return the runtime Buffer backing this tensor.
         Matches tinygrad's temporary base-dtype/contiguous readback path."""
-        from .jit import capturing, JitError
-        from .helpers import getenv
-        if capturing and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
-            raise JitError('cannot access tensor data during JIT capture, the value will be baked in')
+        _check_buffer_access()
         if str(self._device).upper().startswith('DISK:'):
             self.realize()
             identity = self.uop.buffer
@@ -1415,7 +1419,13 @@ class Tensor:
         if 0 in shape:
             return np.empty(shape, dtype=np_dt)
         assert _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
-        return self._buffer().numpy().reshape(shape)
+        _check_buffer_access()
+        # C owns preparation and its temporary lifetimes. The array remains
+        # an independent copy, including after Tensor or Runtime disposal.
+        out = np.empty(shape, dtype=np_dt)
+        if _ffi._lib.poly_tensor_read(self._ctx, self._tensor, out.ctypes.data, out.nbytes) != 0:
+            raise RuntimeError('Tensor.numpy: tensor readback failed')
+        return out
 
     @staticmethod
     def from_url(url, gunzip=False, **kwargs):

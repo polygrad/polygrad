@@ -24,15 +24,37 @@ static const char *probabilities_supported(PolyCtx *ctx, const PolyGemmDesc *d) 
 static const char *gemm_supported(PolyCtx *ctx, const PolyGemmDesc *d) {
   const char *reason = cpu_fp32(d);
   if (reason) return reason;
-  return poly_kernel_gemm_supported(ctx, d, 4, 24);
+  reason = poly_kernel_gemm_supported(ctx, d, 1, 8);
+  if (reason) return reason;
+  /* Preserve every existing 4x24 choice. Newly admitted tiles must amortize
+   * packing and the extra materialization: bench_cpu_tiles.py finds that
+   * product count alone admits losing short-K shapes (e.g. 8x8x512).
+   * Qualify eight-aligned K only: transposed, unaligned right operands can
+   * lose to generic lowering even above that floor (e.g. 1x1023x256). */
+  if ((d->M % 4 || d->N % 24) && (d->K % 8 || d->K < 64 || d->M * d->N * d->K < 8192))
+    return "outside small-tile alignment/work bounds";
+  /* Packing plus threaded replay can lose to the generic reduction, even
+   * when the serial tile wins. Keep new shapes below the two-worker work
+   * floor unless the caller configured a single worker. Existing 4x24
+   * selection and worker slicing remain unchanged. */
+  PolyRendererCaps caps = poly_c_renderer_caps();
+  if ((d->M % 4 || d->N % 24) && caps.has_threads && caps.global_max[0] > 1 &&
+      d->M * d->N * d->K >= (256 << 10))
+    return "threaded small tiles not qualified";
+  return NULL;
 }
 
 static PolyUOp *gemm_lower(PolyCtx *ctx, const PolyGemmDesc *d) {
-  static const PolyGemmTile tile = {
+  /* Complete tiles preserve serial K accumulation without masked tails. */
+  const PolyGemmTile tile = {
       .name = "avx2_gemm",
-      .rows = 4,
+      .rows = d->M % 4 == 0   ? 4
+              : d->M % 2 == 0 ? 2
+                              : 1,
       .lanes = 8,
-      .vectors = 3,
+      .vectors = d->N % 24 == 0   ? 3
+                 : d->N % 16 == 0 ? 2
+                                  : 1,
       .fma = "__builtin_ia32_vfmaddps256({0}, {1}, {2})"};
   PolyRendererCaps caps = poly_c_renderer_caps();
   int budget = caps.has_threads ? caps.global_max[0] : 1;
@@ -62,7 +84,7 @@ const PolyKernelImpl *poly_cpu_kernel_impls(int *count) {
    * with its new input. Each rule removes its own matching opportunity. */
   static const PolyKernelImpl impls[] = {
       {"softmax_av_materialize", probabilities_supported, poly_kernel_probabilities_lower},
-      {"gemm_avx2_4x24", gemm_supported, gemm_lower}};
+      {"gemm_avx2", gemm_supported, gemm_lower}};
   *count = sizeof(impls) / sizeof(impls[0]);
   return impls;
 #else

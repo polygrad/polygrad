@@ -795,6 +795,10 @@ bench-kv: build/libpolygrad.so
 test-bench-wasm:
 	$(NODE) --test bench/test_wasm_checks.mjs bench/test_webgpu_profile.mjs
 
+.PHONY: bench-cpu-tiles
+bench-cpu-tiles:
+	$(PARITY_PY) bench/bench_cpu_tiles.py $(CPU_TILE_BENCH_ARGS)
+
 .PHONY: bench-kernel-targets
 .PHONY: test-kernels test-examples
 # Require a real selected provider on each supported target, not just a
