@@ -2,10 +2,11 @@
 
 import ctypes
 import functools
+import struct
 import numpy as np
 
 from . import _ffi
-from .dtype import _to_np_dtype, dtypes
+from .dtype import _to_np_dtype, dtypes, to_dtype
 
 
 class Buffer:
@@ -40,6 +41,18 @@ class Buffer:
             if rc != 0:
                 raise RuntimeError('Buffer.as_memoryview: buffer readback failed')
         return memoryview(out)
+
+    def item(self):
+        """Copy one stored scalar without constructing an array."""
+        dtype = to_dtype(self.dtype_name)
+        if self.numel != 1 or dtype.fmt is None:
+            raise ValueError('Buffer.item requires one scalar with a storage format')
+        raw = (ctypes.c_uint8 * dtype.itemsize)()
+        if _ffi._lib.poly_buffer_read(self.ctx, self.uop.raw, raw, dtype.itemsize) != 0:
+            raise RuntimeError('Buffer.item: buffer readback failed')
+        # Native byte order and fixed storage widths, including float16 on
+        # Python versions whose memoryview cannot decode the half format.
+        return struct.unpack('=' + dtype.fmt, raw)[0]
 
 
 class Renderer:

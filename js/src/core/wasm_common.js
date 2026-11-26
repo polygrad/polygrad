@@ -757,6 +757,24 @@ function createWasmCoreFromModule(Module, device) {
     return Module._poly_jit_run(jit, ptr, tensors.length)
   }
 
+  function jitPrepareInputsSync(ctx, tensors, realize) {
+    if (realize) requireSyncBackend('poly_jit_prepare_inputs', 'poly_jit_prepare_inputs_async')
+    // A nonblocking probe can run while another Asyncify call is suspended.
+    // Its argument storage must not overwrite that call's queued scratch.
+    const ptr = writePtrArray(tensors)
+    try { return Module._poly_jit_prepare_inputs(ctx, ptr, tensors.length, +!!realize) }
+    finally { Module._free(ptr) }
+  }
+
+  async function jitPrepareInputsAsync(ctx, tensors) {
+    if (deviceName !== 'webgpu' || !Module.ccall) return jitPrepareInputsSync(ctx, tensors, true)
+    return enqueueAsyncify(async () => {
+      await ensureWebGPU()
+      const ptr = writePtrArrayScratch(tensors)
+      return await callDevice('poly_jit_prepare_inputs', [ctx, ptr, tensors.length, 1])
+    })
+  }
+
   async function jitRunAsync(jit, tensors) {
     if (deviceName !== 'webgpu' || !Module.ccall) return jitRunSync(jit, tensors)
     return enqueueAsyncify(async () => {
@@ -1312,6 +1330,7 @@ function createWasmCoreFromModule(Module, device) {
     poly_jit_new: (ctx) => Module._poly_jit_new(ctx),
     poly_jit_free: (jit) => Module._poly_jit_free(jit),
     poly_jit_set_prune: (jit, prune) => Module._poly_jit_set_prune(jit, Boolean(prune)),
+    poly_jit_set_strict_shapes: (jit, strict) => Module._poly_jit_set_strict_shapes(jit, Boolean(strict)),
     poly_jit_begin_capture: (jit, tensors) => {
       const ptr = writePtrArray(tensors)
       try {
@@ -1327,6 +1346,8 @@ function createWasmCoreFromModule(Module, device) {
     poly_jit_schedule_count: (jit) => Module._poly_jit_schedule_count(jit),
     poly_jit_run: jitRunSync,
     poly_jit_run_async: jitRunAsync,
+    poly_jit_prepare_inputs: jitPrepareInputsSync,
+    poly_jit_prepare_inputs_async: jitPrepareInputsAsync,
 
     poly_optim_build_step: (ctx, cfg, lr, params, grads, mTensors, vTensors, bc1, bc2) => {
       const n = params.length

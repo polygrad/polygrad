@@ -2,6 +2,10 @@
 
 ## 0.7.3 (Unreleased)
 
+- Reduce JIT replay overhead by using shared C input validation. Preserve shape,
+  dtype, device and alias checks, including asynchronous capture and disposal.
+  Realize lazy inputs together and retain detailed mismatch errors.
+
 - Fix wide integer shifts, wrapping-cast comparisons and nested division. Avoid a
   CPU crash when an INT_MIN remainder is narrowed with a proven-negative divisor.
 - Keep reduction results correct for wrapping or fractional indices, and preserve

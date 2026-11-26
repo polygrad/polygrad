@@ -2248,6 +2248,43 @@ print('leaving_live_instance')
         t = Tensor([42.0])
         assert t.item() == pytest.approx(42.0)
 
+    @pytest.mark.parametrize('dtype,value', [
+        ('bool', True), ('int8', -128), ('uint8', 255), ('int16', -32768),
+        ('uint16', 65535), ('int32', -(2**31)), ('uint32', 2**32-1),
+        ('int64', -(2**63)), ('uint64', 2**64-1), ('float16', 2**-24),
+        ('float32', -0.0), ('float64', 1 + 2**-40), ('float32', float('inf')),
+        ('float64', float('nan')), ('bfloat16', 1.5), ('fp8e4m3', 1.5),
+    ])
+    def test_item_storage_types_and_views(self, dtype, value):
+        with Runtime(device='CPU') as rt:
+            x = rt.Tensor([value, value], dtype=dtype).realize()[1:].reshape(1, 1)
+            expected = x.numpy().item()
+            actual = x.item()
+            assert type(actual) is type(expected)
+            if isinstance(expected, float) and math.isnan(expected):
+                assert math.isnan(actual)
+            else:
+                assert actual == expected
+                if actual == 0:
+                    assert math.copysign(1, actual) == math.copysign(1, expected)
+
+    def test_item_lazy_mutation_and_invalid_sizes(self):
+        with Runtime(device='CPU') as rt:
+            x = rt.Tensor([2.0]).realize()
+            assert (x * 3).item() == 6.0
+            x.assign(x + 5)
+            assert x.item() == 7.0
+            x.copy_from([11.0])
+            assert x.item() == 11.0
+            for shape in [(0,), (2,), (1, 2)]:
+                with pytest.raises(ValueError, match='requires scalar tensor'):
+                    rt.Tensor.empty(*shape).item()
+            with pytest.raises(AssertionError, match='shape is symbolic'):
+                rt.Tensor.empty(Variable('item_size', 1, 4, _ctx=rt._ctx).bind(1)).item()
+            x.dispose()
+            with pytest.raises((RuntimeError, ValueError)):
+                x.item()
+
     @pytest.mark.parametrize('logical', ['never', 'always', 'until_realize'])
     @pytest.mark.parametrize('realized', [False, True])
     def test_copy_from_host_input_uses_current_storage_and_logical_policy(self, logical, realized):
@@ -2522,6 +2559,85 @@ class TestJit:
         with pytest.raises(JitError, match='duplicate inputs'):
             f(x, x)
 
+    def test_jit_core_replay_rejects_duplicate_buffers_before_writes(self):
+        with Runtime(device='CPU') as rt:
+            x, y = rt.Tensor([1., 2.]).realize(), rt.Tensor([10., 20.]).realize()
+            f = rt.jit(lambda a, b: (a + b).realize())
+            try:
+                f(x, y)
+                out = f(x, y)
+                before = out.numpy().copy()
+                inputs = (_ffi._ptr * 2)(x._tensor, x._tensor)
+                assert _ffi._lib.poly_jit_run_with_vars(f._jit, inputs, 2, None, 0) != 0
+                np.testing.assert_array_equal(out.numpy(), before)
+                np.testing.assert_array_equal(f(x, y).numpy(), [11., 22.])
+            finally:
+                f.reset()
+
+    def test_jit_capture_ignores_disposed_wrappers_but_rejects_disposed_inputs(self):
+        with Runtime(device='CPU') as rt:
+            dead = rt.Tensor([99.]).realize()
+            dead.dispose()  # Still strongly referenced while capture scans the weak registry.
+            x = rt.Tensor([2.]).realize()
+            f = rt.jit(lambda value: value + 1)
+            try:
+                f(x)
+                assert f(x).item() == 3
+                with pytest.raises(JitError, match='disposed'):
+                    f(dead)
+                assert f(x).item() == 3
+            finally:
+                f.reset()
+
+    @pytest.mark.parametrize('count', [2, 17])
+    def test_jit_prepares_lazy_inputs_and_preserves_mutation_order(self, count):
+        with Runtime(device='CPU') as rt:
+            source = rt.Tensor([1., 2.]).realize()
+            before_write = source + 10
+            source.assign(source + 1)
+            after_write = source + 20
+            inputs = [before_write, after_write] + [source + i for i in range(count - 2)]
+            pointers = (_ffi._ptr * count)(*(x._tensor for x in inputs))
+            assert _ffi._lib.poly_jit_prepare_inputs(rt._ctx, pointers, count, False) == 1
+            assert _ffi._lib.poly_jit_prepare_inputs(rt._ctx, pointers, count, True) == 0
+            assert _ffi._lib.poly_jit_prepare_inputs(rt._ctx, pointers, count, False) == 0
+            np.testing.assert_array_equal(inputs[0].numpy(), [11., 12.])
+            np.testing.assert_array_equal(inputs[1].numpy(), [22., 23.])
+            for i, x in enumerate(inputs[2:]):
+                np.testing.assert_array_equal(x.numpy(), [2. + i, 3. + i])
+            source.assign(source + 1)
+            aliases = (_ffi._ptr * 2)(source._tensor, source._tensor)
+            assert _ffi._lib.poly_jit_prepare_inputs(rt._ctx, aliases, 2, True) == -2
+            np.testing.assert_array_equal(source.numpy(), [3., 4.])
+
+    def test_jit_mismatch_details_are_built_only_on_failure(self, monkeypatch):
+        import importlib
+        jit_module = importlib.import_module('polygrad.jit')
+        with Runtime(device='CPU') as rt:
+            x = rt.Tensor([1., 2., 3.]).realize()
+            wrong = rt.Tensor([1., 2., 3., 4.]).realize()
+            f = rt.jit(lambda x: x + 1)
+            try:
+                f(x)
+                out = f(x)
+                calls = []
+                original = jit_module._input_info
+                def observed(*args):
+                    calls.append(args)
+                    return original(*args)
+                monkeypatch.setattr(jit_module, '_input_info', observed)
+                f(x)
+                assert not calls
+                for args, kwargs in [((wrong,), {}), ((), {'x': x})]:
+                    with pytest.raises(JitError, match='args mismatch.*expected.*got'):
+                        f(*args, **kwargs)
+                assert len(calls) == 2
+                np.testing.assert_array_equal(out.numpy(), [2., 3., 4.])
+                f(x)
+                assert len(calls) == 2
+            finally:
+                f.reset()
+
     def test_jit_rejects_shape_mismatch_after_capture(self):
         @Jit
         def f(x):
@@ -2531,7 +2647,7 @@ class TestJit:
         f(Tensor([10.0, 20.0, 30.0]).realize())
         assert f.captured
 
-        with pytest.raises(JitError, match='args mismatch'):
+        with pytest.raises(JitError, match='args mismatch.*expected.*got'):
             f(Tensor([100.0, 200.0, 300.0, 400.0]).realize())
 
     def test_jit_rejects_dtype_mismatch_after_capture(self):
@@ -2543,7 +2659,7 @@ class TestJit:
         f(Tensor([10.0, 20.0, 30.0], dtype='float32').realize())
         assert f.captured
 
-        with pytest.raises(JitError, match='args mismatch'):
+        with pytest.raises(JitError, match='args mismatch.*expected.*got'):
             f(Tensor([100, 200, 300], dtype='int32').realize())
 
     def test_compile_realizes_lazy_return_like_tinygrad(self):

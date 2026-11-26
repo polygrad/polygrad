@@ -2,6 +2,11 @@
 
 ## 0.7.3 (Unreleased)
 
+- Reduce JIT replay overhead by using shared C input validation. Preserve shape,
+  dtype, device, alias and symbolic-binding checks. Realize lazy inputs together
+  and report expected/received signatures when a call is rejected.
+- Read Tensor.item() scalars without constructing a NumPy array.
+
 - Fix wide integer shifts, wrapping-cast comparisons and nested division. Avoid a
   CPU crash when an INT_MIN remainder is narrowed with a proven-negative divisor.
 - Keep reduction results correct for wrapping or fractional indices, and preserve

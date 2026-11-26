@@ -137,23 +137,13 @@ def _var_binding_array(bindings):
     return arr, n
 
 
-def _check_duplicate_input_buffers(inputs):
-    seen = set()
-    lib = _ffi._lib
-    base_ops = {
-        'RESHAPE', 'EXPAND', 'PERMUTE', 'PAD', 'SHRINK', 'FLIP', 'MULTI', 'DETACH',
-    }
-    for t in inputs:
-        uop = t.uop
-        while uop and uop.op_name in base_ops and uop.src:
-            uop = uop.src[0]
-        buf = lib.poly_uop_get_buffer_identity(uop.raw) if uop else None
-        key = int(buf) if buf else 0
-        if key == 0:
-            raise JitError('JIT inputs must be real buffers')
-        if key in seen:
-            raise JitError('duplicate inputs to JIT')
-        seen.add(key)
+def _check_input_status(status):
+    if status == -2:
+        raise JitError('duplicate inputs to JIT')
+    if status == -3:
+        raise JitError('args mismatch in JIT')
+    if status != 0:
+        raise JitError('JIT input preparation or replay failed')
 
 
 def _shape_key_and_bindings(shape):
@@ -198,13 +188,15 @@ def _input_info(names, inputs, explicit_var_bindings):
         tuple(tensor_info),
         tuple(_raw_int(raw) for raw, _ in var_bindings),
     )
-    return signature, var_bindings
+    return signature, tuple(_raw_int(raw) for raw, _ in _merge_var_bindings(shape_bindings))
 
 
 def _tensor_array(inputs):
     n = len(inputs)
     arr = (_ffi._ptr * max(1, n))()
     for i, t in enumerate(inputs):
+        if not t._tensor:
+            raise JitError('JIT input Tensor has been disposed')
         arr[i] = t._tensor
     return arr, n
 
@@ -216,7 +208,7 @@ def _live_tensor_array(ctx):
         tensor = tref()
         if tensor is None:
             stale.append(tref)
-        elif _raw_int(tensor._ctx) == ctx_key:
+        elif tensor._tensor and _raw_int(tensor._ctx) == ctx_key:
             live.append(tensor)
     for tref in stale:
         all_tensors.pop(tref, None)
@@ -241,6 +233,7 @@ class TinyJit:
         self.captured = False
         self.ret = None
         self.signature = None
+        self._shape_binding_keys = ()
         self._jit = None
         self._ctx = None
         self.call_count = 0
@@ -257,6 +250,7 @@ class TinyJit:
         self.captured = False
         self.ret = None
         self.signature = None
+        self._shape_binding_keys = ()
         self.call_count = 0
         self.replay_count = 0
         self.last_call_ms = 0.0
@@ -287,6 +281,11 @@ class TinyJit:
     def __get__(self, obj, objtype):
         return functools.partial(self.__call__, obj)
 
+    def _raise_args_mismatch(self, names, inputs, explicit_var_bindings):
+        # Current metadata is only needed for diagnostics after rejection.
+        signature, _ = _input_info(names, inputs, explicit_var_bindings)
+        raise JitError(f'args mismatch in JIT: expected {self.signature}, got {signature}')
+
     def __call__(self, *args, **kwargs):
         if self._runtime is not None:
             self._runtime._check_live()
@@ -296,20 +295,18 @@ class TinyJit:
         if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
             raise JitError('JIT inputs must share the bound Runtime')
         explicit_var_bindings = _bound_var_items(args, kwargs)
-        for t in inputs:
-            # tinygrad/engine/jit.py:233-235 realizes only inputs whose
-            # recursive UOp base is not allocated. Polygrad also needs one
-            # realization when its requested-device physical root is absent;
-            # an allocated logical HOST base is not placement.
-            if t.uop_physical is None or not t.uop.is_realized:
-                t.realize()
-        _check_duplicate_input_buffers(inputs)
-        sig, var_bindings = _input_info(names, inputs, explicit_var_bindings)
+        arr, n = _tensor_array(inputs)
+        if self.cnt < 2 and inputs:
+            _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True))
 
         if self.cnt == 0:
+            # Preserve explicit/shape Variable conflict rejection before the
+            # first user callback, before a C capture owns its input signature.
+            _input_info(names, inputs, explicit_var_bindings)
             ret = self.fxn(*args, **kwargs)
             _realize_return(ret, self._runtime._ctx if self._runtime is not None else None)
         elif self.cnt == 1:
+            sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
             if capturing:
@@ -337,7 +334,11 @@ class TinyJit:
                 self._jit = None
                 self._ctx = None
                 raise JitError('poly_jit_set_prune failed')
-            arr, n = _tensor_array(inputs)
+            if _ffi._lib.poly_jit_set_strict_shapes(self._jit, True) != 0:
+                _ffi._lib.poly_jit_free(self._jit)
+                self._jit = None
+                self._ctx = None
+                raise JitError('poly_jit_set_strict_shapes failed')
             if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
                 _ffi._lib.poly_jit_free(self._jit)
                 self._jit = None
@@ -361,16 +362,24 @@ class TinyJit:
                 capturing.clear()
             self.ret = ret
             self.signature = sig
+            self._shape_binding_keys = shape_binding_keys
             self.captured = True
         else:
             if not self.captured or not self._jit:
                 raise JitError('JIT has not captured')
-            if sig != self.signature:
-                raise JitError(f'args mismatch in JIT: expected {self.signature}, got {sig}')
-            arr, n = _tensor_array(inputs)
-            var_arr, n_vars = _var_binding_array(var_bindings)
-            if _ffi._lib.poly_jit_run_with_vars(self._jit, arr, n, var_arr, n_vars) != 0:
-                raise JitError('poly_jit_run failed')
+            # Python owns argument names and explicit Variable arguments. C
+            # validates the current Tensor views (including their variables)
+            # and extracts current shape bindings. The captured keys here only
+            # preserve the language-level explicit/implicit binding signature.
+            keys = tuple(dict.fromkeys(
+                tuple(_raw_int(raw) for raw, _ in explicit_var_bindings) + self._shape_binding_keys))
+            if tuple(names) != self.signature[0] or keys != self.signature[2]:
+                self._raise_args_mismatch(names, inputs, explicit_var_bindings)
+            var_arr, n_vars = _var_binding_array(explicit_var_bindings)
+            status = _ffi._lib.poly_jit_run_with_vars(self._jit, arr, n, var_arr, n_vars)
+            if status == -3:
+                self._raise_args_mismatch(names, inputs, explicit_var_bindings)
+            _check_input_status(status)
             ret = self.ret
             replayed = True
 

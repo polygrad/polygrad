@@ -2,6 +2,11 @@
 
 ## 0.7.3 (Unreleased)
 
+- Move JIT replay input checks into C to reduce Python and JavaScript call
+  overhead. Reject duplicate input buffers in direct C replay, realize lazy
+  inputs together and retain detailed mismatch errors.
+- Read Python Tensor.item() scalars without constructing a NumPy array.
+
 - Fix wide integer shifts, wrapping-cast comparisons and nested division. Avoid a
   CPU crash when an INT_MIN remainder is narrowed with a proven-negative divisor.
 - Keep reduction results correct for wrapping or fractional indices, and preserve

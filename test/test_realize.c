@@ -7576,6 +7576,75 @@ TEST(realize, poly_jit_accepts_replay_buffer_size_mismatch_like_tinygrad) {
   PASS();
 }
 
+TEST(realize, poly_jit_prepares_lazy_inputs_in_one_linear) {
+  PolyCtx *ctx = poly_ctx_new();
+  float values[] = {1, 2};
+  PolyTensor *x = initialized_f32_tensor(ctx, (int64_t[]){2}, 1, values, POLY_DEVICE_CPU, NULL);
+  PolyTensor *a = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+  PolyTensor *b = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *inputs[] = {a, b};
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_NOT_NULL(jit);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, &x, 1), 0);
+  ASSERT_INT_EQ(poly_jit_prepare_inputs(ctx, inputs, 2, true), 0);
+  /* Pinned _prepare_jit_inputs calls Tensor.realize once for all pending
+   * inputs. Keep one shared LINEAR, not independently scheduled roots. */
+  ASSERT_INT_EQ(poly_jit_schedule_count(jit), 1);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  ASSERT_INT_EQ(poly_jit_run(jit, &x, 1), 0);
+  float result[2];
+  ASSERT_INT_EQ(poly_buffer_read(ctx, poly_tensor_uop(a), result, sizeof(result)), 0);
+  ASSERT_FLOAT_EQ(result[0], 2, 0);
+  ASSERT_FLOAT_EQ(result[1], 4, 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, poly_tensor_uop(b), result, sizeof(result)), 0);
+  ASSERT_FLOAT_EQ(result[0], 1, 0);
+  ASSERT_FLOAT_EQ(result[1], 4, 0);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, poly_jit_strict_shapes_and_replay_alias_validation) {
+  PolyCtx *ctx = poly_ctx_new();
+  float av[] = {1, 2}, bv[] = {10, 20}, wide[] = {30, 40, 50};
+  int64_t shape[] = {2}, wide_shape[] = {3};
+  PolyTensor *a = initialized_f32_tensor(ctx, shape, 1, av, POLY_DEVICE_CPU, NULL);
+  PolyTensor *b = initialized_f32_tensor(ctx, shape, 1, bv, POLY_DEVICE_CPU, NULL);
+  PolyTensor *c = initialized_f32_tensor(ctx, wide_shape, 1, wide, POLY_DEVICE_CPU, NULL);
+  PolyTensor *inputs[] = {a, b};
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_NOT_NULL(a);
+  ASSERT_NOT_NULL(b);
+  ASSERT_NOT_NULL(c);
+  ASSERT_NOT_NULL(jit);
+  PolyTensor *lazy = poly_tensor_alu2(ctx, POLY_OP_ADD, a, b);
+  PolyUOp *pending = poly_tensor_uop(lazy);
+  ASSERT_INT_EQ(poly_jit_prepare_inputs(ctx, &lazy, 1, false), 1);
+  ASSERT_TRUE(poly_tensor_uop(lazy) == pending);
+  ASSERT_INT_EQ(poly_jit_prepare_inputs(ctx, &lazy, 1, true), 0);
+  ASSERT_INT_EQ(poly_jit_prepare_inputs(ctx, &lazy, 1, false), 0);
+  ASSERT_INT_EQ(poly_jit_set_strict_shapes(jit, true), 0);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, inputs, 2), 0);
+  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, a, b);
+  PolyTensor *realized = NULL;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &out, 1, &realized), 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  ASSERT_INT_EQ(poly_jit_set_strict_shapes(jit, false), -1);
+  inputs[1] = a;
+  ASSERT_INT_EQ(poly_jit_run(jit, inputs, 2), -2);
+  inputs[1] = c;
+  ASSERT_INT_EQ(poly_jit_run(jit, inputs, 2), -3);
+  float data[2] = {0};
+  ASSERT_INT_EQ(poly_buffer_read(ctx, poly_tensor_uop(out), data, sizeof(data)), 0);
+  ASSERT_FLOAT_EQ(data[0], 11, 0);
+  ASSERT_FLOAT_EQ(data[1], 22, 0);
+  inputs[1] = b;
+  ASSERT_INT_EQ(poly_jit_run(jit, inputs, 2), 0);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, poly_jit_rejects_conflicting_runtime_var_override) {
   PolyCtx *ctx = poly_ctx_new();
 

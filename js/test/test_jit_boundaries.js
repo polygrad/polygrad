@@ -60,9 +60,11 @@ async function checkReplayBoundaries(polygrad, state, policy) {
   // Fixed token shapes/stage boundaries from the one-thread performance gate.
   // Ordinary row-major weights, default compiler, no private provider or workers.
   // Expected tuple: JS->core exports, core->JS imports, generated-kernel calls.
+  // C now owns replay input validation. Only host-call counts change; kernel
+  // dispatches and host imports retain their previous exact expectations.
   const cases = [
-    { name: 'mlp_token', d: 768, h: 3072, expected: disabled ? [94, 14, 2] : [94, 18, 4] },
-    { name: 'qwen_ffn_token', d: 1024, h: 2816, expected: disabled ? [131, 28, 4] : [131, 30, 5] }
+    { name: 'mlp_token', d: 768, h: 3072, expected: disabled ? [16, 14, 2] : [16, 18, 4] },
+    { name: 'qwen_ffn_token', d: 1024, h: 2816, expected: disabled ? [27, 28, 4] : [27, 30, 5] }
   ]
   function data(n, seed) {
     return Float32Array.from({ length: n }, () => {

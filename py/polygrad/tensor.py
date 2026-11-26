@@ -1442,10 +1442,16 @@ class Tensor:
 
     def item(self):
         """Return scalar value."""
-        arr = self.numpy()
-        if arr.size != 1:
-            raise ValueError(f'item() requires scalar tensor, got shape {self.shape}')
-        return arr.flat[0].item()
+        shape = self.shape
+        assert _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
+        if math.prod(shape) != 1:
+            raise ValueError(f'item() requires scalar tensor, got shape {shape}')
+        dtype = to_dtype(self._dtype_str)
+        if dtype in dtypes.weaks:
+            return self.cast(strong_dtype(dtype)).item()
+        if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+            return self.float().item()
+        return self._buffer().item()
 
     def tolist(self):
         # Pinned tensor.py:285-300 widens half through the graph before

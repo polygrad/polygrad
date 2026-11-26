@@ -248,6 +248,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_jit_new
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_jit_prepare_inputs':
+        fn = lib.poly_jit_prepare_inputs
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_bool]
     if only is None or only == 'poly_jit_run':
         fn = lib.poly_jit_run
         fn.restype = ctypes.c_int
@@ -262,6 +266,10 @@ def bind(lib, types, only=None):
         fn.argtypes = [ctypes.c_void_p]
     if only is None or only == 'poly_jit_set_prune':
         fn = lib.poly_jit_set_prune
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+    if only is None or only == 'poly_jit_set_strict_shapes':
+        fn = lib.poly_jit_set_strict_shapes
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     if only is None or only == 'poly_model_buf_count':

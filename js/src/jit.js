@@ -1,6 +1,5 @@
 'use strict'
 
-const { UOp } = require('./uop/ops')
 const { PolyAsyncRequired } = require('./errors')
 
 function assertJitExecution(runtime) {
@@ -70,21 +69,14 @@ function resolveUserReturn(value) {
   return value
 }
 
-function checkDuplicateBuffers(inputs) {
-  const seen = new Set()
-  for (const t of inputs) {
-    const {ffi, ctx} = t._rt._core
-    const input = new UOp(ctx, ffi, t._currentUopRaw(), false)
-    const b = ffi.poly_uop_buffer(ctx, input._baseRaw)
-    const key = b ? String(ffi.poly_uop_key(b)) : '0'
-    if (key === '0') throw new Error('jit inputs must be real buffers')
-    if (seen.has(key)) throw new Error('duplicate inputs to jit')
-    seen.add(key)
-  }
+function checkInputStatus(status) {
+  if (status === -2) throw new Error('duplicate inputs to jit')
+  if (status === -3) throw new Error('args mismatch in jit')
+  if (status !== 0) throw new Error('jit input preparation or replay failed')
 }
 
 function tensorHandles(inputs) {
-  return inputs.map(t => t._tensor)
+  return inputs.map(t => { t._requireLive(); return t._tensor })
 }
 
 function nowMs() {
@@ -124,7 +116,6 @@ function createBoundJit(runtime) {
       this.captured = false
       this.ret = null
       this.signature = null
-      this.inputShapes = null
       this.inputCount = 0
       this._jit = 0
       this.disposed = false
@@ -148,7 +139,6 @@ function createBoundJit(runtime) {
       this.captured = false
       this.ret = null
       this.signature = null
-      this.inputShapes = null
       this.inputCount = 0
       this.callCount = 0
       this.replayCount = 0
@@ -233,19 +223,11 @@ function createBoundJit(runtime) {
       }
     }
 
-    _checkInputShapes(inputs) {
-      // C validates normalized views, dtype and exact device before execution.
-      // Keep the frontend's stricter shape check: a bare C BUFFER view can
-      // deliberately accept a different backing-buffer size.
-      if (JSON.stringify(inputs.map(t => t.shape)) !== this.inputShapes) {
-        throw new Error(`args mismatch in jit: expected ${this.signature}, got ${inputSignature(inputs)}`)
-      }
-    }
-
-    _throwReplayError(inputs) {
+    _throwReplayError(inputs, status) {
+      if (status === -2) checkInputStatus(status)
       // Device strings and the full signature are only needed for diagnostics.
       const sig = inputSignature(inputs)
-      if (sig !== this.signature) {
+      if (status === -3 || sig !== this.signature) {
         throw new Error(`args mismatch in jit: expected ${this.signature}, got ${sig}`)
       }
       throw new Error('poly_jit_run failed')
@@ -263,15 +245,11 @@ function createBoundJit(runtime) {
 
       const inputs = inputTensors(args, Tensor)
       if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      // tinygrad/engine/jit.py:233-235 realizes only inputs whose recursive
-      // UOp base is not allocated. An absent Polygrad physical root also
-      // requires requested-device placement even if the logical HOST base is
-      // already allocated.
-      for (const t of inputs) {
-        if (!ffi.poly_tensor_uop_physical(t._tensor) ||
-            !new UOp(ctx, ffi, t._currentUopRaw(), false).isRealized) t.realize()
+      const handles = tensorHandles(inputs)
+      if (this.cnt < 2) {
+        const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
+        checkInputStatus(status === 1 ? ffi.poly_jit_prepare_inputs(ctx, handles, true) : status)
       }
-      checkDuplicateBuffers(inputs)
 
       let ret
       if (this.cnt === 0) {
@@ -286,6 +264,10 @@ function createBoundJit(runtime) {
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
         if (!this._jit) throw new Error('poly_jit_new failed')
+        if (ffi.poly_jit_set_strict_shapes(this._jit, true) !== 0) {
+          this._clear()
+          throw new Error('poly_jit_set_strict_shapes failed')
+        }
         if (ffi.poly_jit_set_prune(this._jit, this.prune) !== 0) {
           this._clear()
           throw new Error('poly_jit_set_prune failed')
@@ -312,7 +294,6 @@ function createBoundJit(runtime) {
         }
         this.ret = ret
         this.signature = sig
-        this.inputShapes = JSON.stringify(JSON.parse(sig).map(t => t.shape))
         this.inputCount = inputs.length
         this.captured = true
       } else {
@@ -320,10 +301,8 @@ function createBoundJit(runtime) {
         if (inputs.length !== this.inputCount) {
           throw new Error(`args mismatch in jit: expected ${this.inputCount} inputs, got ${inputs.length}`)
         }
-        this._checkInputShapes(inputs)
-        if (ffi.poly_jit_run(this._jit, tensorHandles(inputs)) !== 0) {
-          this._throwReplayError(inputs)
-        }
+        const status = ffi.poly_jit_run(this._jit, handles)
+        if (status !== 0) this._throwReplayError(inputs, status)
         ret = this.ret
         replayed = true
       }
@@ -361,11 +340,17 @@ function createBoundJit(runtime) {
 
       const inputs = inputTensors(args, Tensor)
       if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      for (const t of inputs) {
-        if (!ffi.poly_tensor_uop_physical(t._tensor) ||
-            !new UOp(ctx, ffi, t._currentUopRaw(), false).isRealized) await t._realizeAsyncUnleased()
+      const handles = tensorHandles(inputs)
+      if (this.cnt < 2) {
+        // Even on WebGPU, allocated inputs need no await before capture
+        // admission. A false preparation only inspects C metadata and cannot
+        // suspend; disposal/reset must not interleave on this path.
+        let status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
+        if (status === 1) status = runtime._usesAsyncHostBridge()
+          ? await ffi.poly_jit_prepare_inputs_async(ctx, handles)
+          : ffi.poly_jit_prepare_inputs(ctx, handles, true)
+        checkInputStatus(status)
       }
-      checkDuplicateBuffers(inputs)
 
       let ret
       if (this.cnt === 0) {
@@ -382,6 +367,10 @@ function createBoundJit(runtime) {
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
         if (!this._jit) throw new Error('poly_jit_new failed')
+        if (ffi.poly_jit_set_strict_shapes(this._jit, true) !== 0) {
+          this._clear()
+          throw new Error('poly_jit_set_strict_shapes failed')
+        }
         if (ffi.poly_jit_set_prune(this._jit, this.prune) !== 0) {
           this._clear()
           throw new Error('poly_jit_set_prune failed')
@@ -425,7 +414,6 @@ function createBoundJit(runtime) {
         }
         this.ret = ret
         this.signature = sig
-        this.inputShapes = JSON.stringify(JSON.parse(sig).map(t => t.shape))
         this.inputCount = inputs.length
         this.captured = true
       } else {
@@ -433,11 +421,9 @@ function createBoundJit(runtime) {
         if (inputs.length !== this.inputCount) {
           throw new Error(`args mismatch in jit: expected ${this.inputCount} inputs, got ${inputs.length}`)
         }
-        this._checkInputShapes(inputs)
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
-        if (await run(this._jit, tensorHandles(inputs)) !== 0) {
-          this._throwReplayError(inputs)
-        }
+        const status = await run(this._jit, handles)
+        if (status !== 0) this._throwReplayError(inputs, status)
         ret = this.ret
         replayed = true
       }

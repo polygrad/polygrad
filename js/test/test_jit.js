@@ -340,6 +340,45 @@ async function runJitTests(pg, filter = '', createRuntime) {
     await assertThrowsAsync(() => f(x, x), 'duplicate inputs')
   })
 
+  await test('replay rejects aliases before writes and retries with valid inputs', async () => {
+    const x = new Tensor([1, 2]), y = new Tensor([10, 20])
+    const f = pg.jit.async((a, b) => a.add(b))
+    try {
+      await f(x, y)
+      const out = await f(x, y)
+      await assertThrowsAsync(() => f(x, x), 'duplicate inputs')
+      assertClose(await out.toArrayAsync(), [11, 22])
+      await x.assign(x.add(3)).realizeAsync()
+      assertClose(await (await f(x, y)).toArrayAsync(), [14, 25])
+    } finally {
+      await f.dispose()
+      await x.dispose()
+      await y.dispose()
+    }
+  })
+
+  await test('batches lazy inputs through warmup capture and replay', async () => {
+    const x = new Tensor(Float32Array.of(1, 2))
+    const f = pg.jit.async((a, b) => a.add(b))
+    let out
+    try {
+      await x.realizeAsync()
+      for (let step = 0; step < 3; step++) {
+        await x.copyFromAsync(Float32Array.of(1 + step, 2 + step))
+        const a = x.add(1), b = x.mul(2)
+        try {
+          out = await f(a, b)
+          assertClose(await out.toArrayAsync(), [4 + 3*step, 7 + 3*step])
+        } finally { await a.dispose(); await b.dispose() }
+      }
+      assert(f.stats().replayCount === 1, 'lazy input replay completed')
+    } finally {
+      await f.dispose()
+      await out?.dispose()
+      await x.dispose()
+    }
+  })
+
   await test('rejects static shape mismatch after capture', async () => {
     const f = pg.jit((x) => x.add(1))
     const x = new Tensor(new Float32Array([1, 2, 3]))
@@ -375,8 +414,8 @@ async function runJitTests(pg, filter = '', createRuntime) {
       } finally { for (const t of [x, replacement]) delete t.device }
       assert(queries === 0, `successful replays repeated ${queries} device-string queries`)
       assertClose(await output.toArrayAsync(), [11, 21, 31])
-      await assertThrowsAsync(() => f(wrongShape), 'args mismatch')
-      await assertThrowsAsync(() => f(wrongDtype), 'args mismatch')
+      await assertThrowsAsync(() => f(wrongShape), 'args mismatch in jit: expected')
+      await assertThrowsAsync(() => f(wrongDtype), 'args mismatch in jit: expected')
       // Rejected inputs must not execute the captured program or strand replay.
       assertClose(await output.toArrayAsync(), [11, 21, 31])
       assertClose(await (await f(x)).toArrayAsync(), [2, 3, 4])

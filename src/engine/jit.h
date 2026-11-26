@@ -26,6 +26,15 @@ extern "C" {
 PolyJit *poly_jit_new(PolyCtx *ctx);
 void poly_jit_free(PolyJit *jit);
 int poly_jit_set_prune(PolyJit *jit, bool prune);
+/* Frontends additionally require the captured Tensor shape. Raw capture/replay
+ * keeps Tinygrad's normalized-view contract, including bare BUFFER resizing. */
+int poly_jit_set_strict_shapes(PolyJit *jit, bool strict);
+/* Shared warmup/capture input preparation. Replay performs this internally.
+ * Status -2 denotes duplicate input storage; -3 denotes a replay signature
+ * mismatch. With realize=false this cannot wait or execute: it returns 1 when
+ * realization is needed. Other failures return -1. No captured writes run on
+ * rejection. This permits JS to preserve capture admission before yielding. */
+int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize);
 int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs);
 int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors);
 void poly_jit_cancel_capture(PolyJit *jit);

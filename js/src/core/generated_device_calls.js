@@ -20,6 +20,10 @@ module.exports = Module => {
       if (args.length !== 3) throw new TypeError('poly_jit_end_capture: wrong argument count')
       return Module.ccall('poly_jit_end_capture', "number", ["number", "number", "number"], args, options)
     },
+    poly_jit_prepare_inputs: (args, options) => {
+      if (args.length !== 4) throw new TypeError('poly_jit_prepare_inputs: wrong argument count')
+      return Module.ccall('poly_jit_prepare_inputs', "number", ["number", "number", "number", "number"], args, options)
+    },
     poly_jit_run: (args, options) => {
       if (args.length !== 3) throw new TypeError('poly_jit_run: wrong argument count')
       return Module.ccall('poly_jit_run', "number", ["number", "number", "number"], args, options)

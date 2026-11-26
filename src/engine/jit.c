@@ -22,6 +22,7 @@ struct PolyJit {
   PolyUOp **validated_static_roots;
   PolyDType *input_dtypes;
   PolyUOp **input_devices;
+  PolyShape *input_shapes;
   int n_inputs;
   PolyUOp **linears;
   int n_linears;
@@ -34,6 +35,7 @@ struct PolyJit {
   PolyMap *written_uops; /* Borrowed descendants of the retained captured LINEAR. */
   bool captured_root_retained;
   bool prune;
+  bool strict_shapes;
   bool capturing;
   bool captured;
 };
@@ -58,6 +60,7 @@ static void poly_jit_clear(PolyJit *jit) {
     if (jit->input_views[i]) poly_uop_release(jit->ctx, jit->input_views[i]);
     if (jit->validated_static_roots[i]) poly_uop_release(jit->ctx, jit->validated_static_roots[i]);
     if (jit->input_devices[i]) poly_uop_release(jit->ctx, jit->input_devices[i]);
+    if (jit->input_shapes) free(jit->input_shapes[i].dims);
   }
   for (int i = 0; jit->ctx && i < jit->n_var_bindings; i++)
     poly_uop_release(jit->ctx, jit->var_bindings[i].var);
@@ -68,6 +71,7 @@ static void poly_jit_clear(PolyJit *jit) {
   free(jit->validated_static_roots);
   free(jit->input_dtypes);
   free(jit->input_devices);
+  free(jit->input_shapes);
   jit->linears = NULL;
   jit->var_bindings = NULL;
   jit->captured_linear = NULL;
@@ -77,6 +81,7 @@ static void poly_jit_clear(PolyJit *jit) {
   jit->validated_static_roots = NULL;
   jit->input_dtypes = NULL;
   jit->input_devices = NULL;
+  jit->input_shapes = NULL;
   jit->n_linears = 0;
   jit->linears_cap = 0;
   jit->n_recorded_linears = 0;
@@ -86,7 +91,7 @@ static void poly_jit_clear(PolyJit *jit) {
   jit->captured = false;
 }
 
-static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
+static PolyUOp *poly_jit_tensor_base(PolyTensor *tensor) {
   PolyUOp *current = poly_tensor_uop(tensor);
   /* Pinned tinygrad prepares JIT inputs with u.base, where base traverses
    * movement views, MULTI, and DETACH. Keep this local to JIT: global
@@ -96,8 +101,54 @@ static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
          (poly_opset_has(POLY_GROUP_MOVEMENT, current->op) || current->op == POLY_OP_UNSHARD ||
           current->op == POLY_OP_DETACH))
     current = current->src[0];
-  const PolyUOp *buf = poly_uop_get_buffer_identity(current);
-  return (PolyUOp *)buf;
+  return current;
+}
+
+static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
+  return (PolyUOp *)poly_uop_get_buffer_identity(poly_jit_tensor_base(tensor));
+}
+
+int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize) {
+  if (!ctx || n_inputs < 0 || (n_inputs && !inputs)) return -1;
+  /* Check ownership before any realization can enter a foreign context. */
+  for (int i = 0; i < n_inputs; i++)
+    if (!inputs[i] || inputs[i]->owner_ctx != ctx || !poly_tensor_uop(inputs[i])) return -1;
+  int n_pending = 0;
+  for (int i = 0; i < n_inputs; i++) {
+    PolyUOp *base = poly_jit_tensor_base(inputs[i]);
+    /* AFTER may have allocated storage and still owe an assignment. Only a
+     * recursive BUFFER base proves that realization is unnecessary. */
+    if (!base || base->op != POLY_OP_BUFFER || !poly_buffer_is_allocated(ctx, base)) {
+      if (!realize) return 1;
+      n_pending++;
+    }
+  }
+  if (n_pending) {
+    PolyTensor *inline_pending[16], *inline_outputs[16];
+    PolyTensor **pending =
+        n_pending <= 16 ? inline_pending : malloc((size_t)n_pending * 2 * sizeof(*pending));
+    if (!pending) return -1;
+    PolyTensor **outputs = n_pending <= 16 ? inline_outputs : pending + n_pending;
+    int n = 0;
+    for (int i = 0; i < n_inputs; i++) {
+      PolyUOp *base = poly_jit_tensor_base(inputs[i]);
+      if (!base || base->op != POLY_OP_BUFFER || !poly_buffer_is_allocated(ctx, base))
+        pending[n++] = inputs[i];
+    }
+    /* Pinned Tensor.realize(*unrealized) schedules shared work and mutations
+     * together. Input and output arrays must be distinct: realization clears
+     * output slots before inspecting inputs. Already-ready replay allocates nothing. */
+    int rc = poly_realize_tensors(ctx, pending, n, outputs);
+    if (pending != inline_pending) free(pending);
+    if (rc != 0) return -1;
+  }
+  for (int i = 0; i < n_inputs; i++) {
+    PolyUOp *buf = poly_jit_tensor_buffer(inputs[i]);
+    if (!buf) return -1;
+    for (int j = 0; j < i; j++)
+      if (buf == poly_jit_tensor_buffer(inputs[j])) return -2;
+  }
+  return 0;
 }
 
 /* Pinned _prepare_jit_inputs applies rangeify.mop_cleanup after replacing the
@@ -430,6 +481,17 @@ static bool poly_jit_capture_input_spec(PolyJit *jit, int index, PolyTensor *ten
   jit->input_views[index] = view;
   jit->input_dtypes[index] = root->dtype;
   jit->input_devices[index] = device;
+  if (jit->strict_shapes) {
+    PolyShape shape = {
+        (int64_t *)poly_uop_max_shape_dims(jit->ctx, root), poly_uop_ndim(jit->ctx, root)};
+    if (shape.ndim < 0) return false;
+    jit->input_shapes[index].ndim = shape.ndim;
+    if (shape.ndim) {
+      jit->input_shapes[index].dims = malloc((size_t)shape.ndim * sizeof(int64_t));
+      if (!jit->input_shapes[index].dims) return false;
+      memcpy(jit->input_shapes[index].dims, shape.dims, (size_t)shape.ndim * sizeof(int64_t));
+    }
+  }
   return true;
 }
 
@@ -451,6 +513,13 @@ static bool poly_jit_input_matches_spec(
    * with no input bindings: bound-symbolic inputs must still supply their
    * current values on every replay. Buffer contents/residency are not cached. */
   if (root == jit->validated_static_roots[index]) return true;
+  /* Symbolic identities and current bindings are checked by the normalized
+   * view below; maximum extents also cover a bare BUFFER's missing view shape. */
+  if (jit->strict_shapes) {
+    PolyShape shape = {
+        (int64_t *)poly_uop_max_shape_dims(jit->ctx, root), poly_uop_ndim(jit->ctx, root)};
+    if (!poly_shape_eq(jit->input_shapes[index], shape)) return false;
+  }
   PolyUOp *view = NULL;
   PolyVarBinding *input_bindings = NULL;
   int n_input_bindings = 0;
@@ -744,6 +813,12 @@ int poly_jit_set_prune(PolyJit *jit, bool prune) {
   return 0;
 }
 
+int poly_jit_set_strict_shapes(PolyJit *jit, bool strict) {
+  if (!jit || jit->capturing || jit->captured) return -1;
+  jit->strict_shapes = strict;
+  return 0;
+}
+
 int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   if (!jit || !jit->ctx || n_inputs < 0 || (n_inputs > 0 && !inputs)) return -1;
   /* Pinned TinyJit rejects any nested capture before replacing capture state
@@ -761,14 +836,19 @@ int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
     jit->validated_static_roots = calloc((size_t)n_inputs, sizeof(*jit->validated_static_roots));
     jit->input_dtypes = calloc((size_t)n_inputs, sizeof(*jit->input_dtypes));
     jit->input_devices = calloc((size_t)n_inputs, sizeof(*jit->input_devices));
+    jit->input_shapes = calloc((size_t)n_inputs, sizeof(*jit->input_shapes));
     if (!jit->input_buffers || !jit->input_views || !jit->validated_static_roots ||
-        !jit->input_dtypes || !jit->input_devices) {
+        !jit->input_dtypes || !jit->input_devices || !jit->input_shapes) {
       poly_jit_clear(jit);
       return -1;
     }
   }
   jit->n_inputs = n_inputs;
   for (int i = 0; i < n_inputs; i++) {
+    if (!inputs[i] || inputs[i]->owner_ctx != jit->ctx) {
+      poly_jit_clear(jit);
+      return -1;
+    }
     PolyUOp *buf = poly_jit_tensor_buffer(inputs[i]);
     if (!buf) {
       poly_jit_clear(jit);
@@ -1001,10 +1081,11 @@ int poly_jit_run_with_vars(
   if (!jit || !jit->captured || !jit->ctx || (n_inputs > 0 && !inputs) || n_var_bindings < 0 ||
       (n_var_bindings > 0 && !var_bindings))
     return -1;
-  if (n_inputs != jit->n_inputs) return -1;
-
+  if (n_inputs != jit->n_inputs) return jit->strict_shapes ? -3 : -1;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
+  int prepared = poly_jit_prepare_inputs(jit->ctx, inputs, n_inputs, true);
+  if (prepared != 0) return prepared;
   int ret = -1;
   PolyVarBinding *effective_bindings = NULL;
   int n_effective_bindings = 0, cap_effective_bindings = 0;
@@ -1020,8 +1101,10 @@ int poly_jit_run_with_vars(
     if (!current_inputs[i] || !poly_jit_input_matches_spec(
                                   jit, i, inputs[i], current_inputs[i], &effective_bindings,
                                   &n_effective_bindings, &cap_effective_bindings
-                              ))
+                              )) {
+      ret = jit->strict_shapes ? -3 : -1;
       goto cleanup;
+    }
   }
   for (int i = 0; i < n_var_bindings; i++) {
     if (poly_jit_append_var_binding(

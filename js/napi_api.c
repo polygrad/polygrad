@@ -2049,6 +2049,18 @@ static napi_value napi_poly_jit_set_prune(napi_env env, napi_callback_info info)
   return out;
 }
 
+static napi_value napi_poly_jit_set_strict_shapes(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  PolyJit *jit = get_external(env, argv[0]);
+  bool strict = false;
+  napi_get_value_bool(env, argv[1], &strict);
+  napi_value out;
+  NAPI_CALL(env, napi_create_int32(env, poly_jit_set_strict_shapes(jit, strict), &out));
+  return out;
+}
+
 static napi_value napi_poly_jit_begin_capture(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;
@@ -2058,6 +2070,27 @@ static napi_value napi_poly_jit_begin_capture(napi_env env, napi_callback_info i
   int n_inputs = 0;
   if (!napi_read_tensor_ptr_array_len(env, argv[1], &inputs, &n_inputs)) return NULL;
   int rc = poly_jit_begin_capture(jit, inputs, n_inputs);
+  free(inputs);
+  napi_value out;
+  NAPI_CALL(env, napi_create_int32(env, rc, &out));
+  return out;
+}
+
+static napi_value napi_poly_jit_prepare_inputs(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_jit_prepare_inputs: wrong argument count");
+    return NULL;
+  }
+  bool realize = false;
+  NAPI_CALL(env, napi_get_value_bool(env, argv[2], &realize));
+  PolyCtx *ctx = get_external(env, argv[0]);
+  PolyTensor **inputs = NULL;
+  int n_inputs = 0;
+  if (!napi_read_tensor_ptr_array_len(env, argv[1], &inputs, &n_inputs)) return NULL;
+  int rc = poly_jit_prepare_inputs(ctx, inputs, n_inputs, realize);
   free(inputs);
   napi_value out;
   NAPI_CALL(env, napi_create_int32(env, rc, &out));
