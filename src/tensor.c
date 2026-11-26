@@ -10859,6 +10859,13 @@ static PolyUOp *unfold_root(PolyCtx *ctx, PolyUOp *x, int dim, int64_t size, int
   if (ndim < 1 || ndim >= POLY_MAX_DIMS || size < 0 || step <= 0) return NULL;
   if (dim < 0) dim += ndim;
   if (dim < 0 || dim >= ndim || size > sh[dim]) return NULL;
+  /* Upstream f565371: an empty axis has one zero-width window. Pooling's
+   * general construction divides by the input extent and cannot express it. */
+  if (sh[dim] == 0) {
+    sh[dim] = 1;
+    sh[ndim] = 0;
+    return poly_uop_reshape(ctx, x, sh, ndim + 1);
+  }
   int j = 0;
   for (int i = 0; i < ndim; i++)
     if (i != dim) perm[j++] = i;

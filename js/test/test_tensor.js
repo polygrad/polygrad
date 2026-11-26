@@ -99,6 +99,120 @@ async function runTensorTests(pg, createRuntime) {
     }
   }
 
+  await test('correctness regressions: explicit backward seeds and accumulation', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    for (const logical of ['always', 'never']) {
+      const x = new T([2, -3], { dtype: 'float32', logical })
+      const seed = new T([3, 4], { dtype: 'float32', logical })
+      const y = x.square()
+      const [g] = y.gradient(x, { gradient: seed })
+      assertClose(await g.toArrayAsync(), [12, -24])
+      y.backward(seed)
+      assertClose(await x.grad.toArrayAsync(), [12, -24])
+      // A second backward must use its own seed while accumulating the first.
+      x.square().backward(seed)
+      assertClose(await x.grad.toArrayAsync(), [24, -48])
+      const scalar = new T([2], { dtype: 'float32', logical }).reshape([])
+      scalar.square().backward(new T(3, { dtype: 'float32', logical }))
+      assertClose(await scalar.grad.toArrayAsync(), [12])
+      const unit = new T([2], { dtype: 'float32', logical }).reshape([])
+      unit.square().backward()
+      assertClose(await unit.grad.toArrayAsync(), [4])
+    }
+  }))
+
+  await test('correctness regressions: backward seed ownership and logical retirement', isolatedRuntime(async rt => {
+    const other = await createRuntime()
+    try {
+      const x = new rt.Tensor([2, -3], { dtype: 'float32', logical: 'always' })
+      const y = x.square()
+      for (const seed of [3, new other.Tensor([3, 4], { dtype: 'float32' })]) {
+        let threw = false
+        try { y.backward(seed) } catch (_) { threw = true }
+        assert(threw, 'invalid seed must reject before mutating gradients')
+        assert(x.grad === null, 'rejected seed changed the input gradient')
+      }
+      const disposed = new rt.Tensor([3, 4], { dtype: 'float32' })
+      await disposed.dispose()
+      let threw = false
+      try { y.backward(disposed) } catch (_) { threw = true }
+      assert(threw, 'disposed seed must reject')
+      const seed = new rt.Tensor([2, 3], { dtype: 'float32', logical: 'until_realize' }).add(1)
+      await seed.realizeAsync()
+      assert(seed.logicalState === 'retired', 'fixture must execute and retire its seed graph')
+      const [g] = y.gradient(x, { gradient: seed })
+      // UNTIL_REALIZE retires the producer to a device-free storage resource;
+      // that resource remains a valid portable seed.
+      assert(g.uopLogical, 'a retired seed resource must retain the logical gradient')
+      assert(countGraphOp(g.uopLogical, 'DEVICE') === 0, 'logical gradient acquired a device')
+      assertClose(await g.toArrayAsync(), [12, -24])
+    } finally { await other.dispose() }
+  }))
+
+  await test('correctness regressions: custom gradient receives the explicit seed once', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    let calls = 0
+    const x = new T([2, -3], { dtype: 'float32', logical: 'always' })
+    const out = T.empty([2], { dtype: 'float32', logical: 'always' })
+    function copyKernel(dst, src) {
+      const i = rt.uop.range(2, 0)
+      return dst.index(i).store(src.index(i)).end(i).sink({ arg: new rt.uop.KernelInfo('seeded_copy') })
+    }
+    const y = out.customKernel(x, { fxn: copyKernel, gradFxn: grad => {
+      calls++
+      return [null, grad.mul(2)]
+    } })[0]
+    const [g] = y.gradient(x, { gradient: new T([3, 4], { dtype: 'float32', logical: 'always' }) })
+    assert(calls === 1, 'logical differentiation must reuse the callback expression')
+    assert(g.uopLogical, 'retained input and seed should retain the logical gradient')
+    assertClose(await g.toArrayAsync(), [6, 8])
+  }))
+
+  await testIf(supportsF16, 'correctness regressions: half WHERE keeps rounding under fusion', isolatedRuntime(async rt => {
+    for (const reverse of [false, true]) {
+      const cond = new rt.Tensor([true, false], { dtype: 'bool' })
+      const half = new rt.Tensor(0, { dtype: 'float16' })
+      const selected = () => reverse ? cond.where(0.3, half) : cond.where(half, 0.3)
+      const expected = reverse ? [0.300048828125, 0] : [0, 0.300048828125]
+      assertClose(await selected().cast('float32').toArrayAsync(), expected, 0)
+      assertClose(await (await selected().realizeAsync()).cast('float32').toArrayAsync(), expected, 0)
+      assertClose(await selected().cast('float32').gt(0.30001).toArrayAsync(), expected.map(v => +(v > 0.30001)), 0)
+    }
+  }))
+
+  await testIf(pg.device !== 'webgpu', 'correctness regressions: floating identities retain nonfinite inputs', isolatedRuntime(async rt => {
+    const x = new rt.Tensor(new Float32Array([0, 1, -2, Infinity, -Infinity, NaN]))
+    assertClose(await x.div(x).toArrayAsync(), [NaN, 1, 1, NaN, NaN, NaN])
+    const zero = await x.mul(0).toArrayAsync()
+    assertClose(zero, [0, 0, -0, NaN, NaN, NaN])
+    assert(Object.is(zero[2], -0), 'negative finite input times zero must keep its sign')
+    assertClose(await x.sub(x).toArrayAsync(), [0, 0, 0, NaN, NaN, NaN])
+  }))
+
+  await test('correctness regressions: unit dropout retains the input gradient', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const x = new T([2, -3], { dtype: 'float32' })
+    const oldTraining = T.training
+    T.training = true
+    try {
+      const y = x.dropout(1)
+      y.sum().backward()
+      assertClose(await y.toArrayAsync(), [0, 0])
+      assert(x.grad !== null, 'unit dropout must retain input gradient connectivity')
+      assertClose(await x.grad.toArrayAsync(), [0, 0])
+    } finally { T.training = oldTraining }
+  }))
+
+  await test('correctness regressions: unfold a zero-size dimension', isolatedRuntime(async rt => {
+    const x = rt.Tensor.empty([2, 0, 3], { dtype: 'float32' })
+    for (const axis of [1, -2]) {
+      const y = x.unfold(axis, 0, 5)
+      assertShape(y.shape, [2, 1, 3, 0])
+      assertClose(await y.toArrayAsync(), [])
+    }
+    assertShape(rt.Tensor.empty([0]).unfold(0, 0, 1).shape, [1, 0])
+  }))
+
   await test('public device buffer limits are snapshots of the active device', async () => {
     if (pg.device !== 'webgpu') {
       assert(pg.caps.limits === null, 'non-WebGPU limits must be explicitly unknown')

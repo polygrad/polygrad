@@ -18,6 +18,86 @@
 
 /* Helper: apply symbolic_simple via graph_rewrite */
 
+TEST(sym, correctness_where_cast_keeps_intermediate_rounding) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *cond =
+      poly_uop_variable(ctx, "cond", poly_arg_int(0), poly_arg_int(1), POLY_BOOL, 1, false);
+  bool valid = true;
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PolyUOp *zero = poly_uop_const(ctx, poly_arg_float(0), POLY_FLOAT16);
+    PolyUOp *value = poly_uop_const(ctx, poly_arg_float(0.3), POLY_WEAKFLOAT);
+    PolyUOp *where = poly_uop3(
+        ctx, POLY_OP_WHERE, POLY_FLOAT16, cond, reverse ? value : zero, reverse ? zero : value,
+        poly_arg_none()
+    );
+    PolyUOp *cast = poly_uop_cast(ctx, where, POLY_FLOAT32);
+    PolyUOp *out = poly_graph_rewrite(ctx, cast, poly_sym());
+    PolyUOp *branch = out && out->op == POLY_OP_WHERE ? out->src[reverse ? 1 : 2] : NULL;
+    valid &= branch && branch->op == POLY_OP_CONST && poly_dtype_eq(branch->dtype, POLY_FLOAT32) &&
+             branch->arg.kind == POLY_ARG_FLOAT && branch->arg.f == 0.300048828125;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(sym, correctness_where_cast_keeps_nonconstant_branches) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *cond =
+      poly_uop_variable(ctx, "cond", poly_arg_int(0), poly_arg_int(1), POLY_BOOL, 1, false);
+  PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT16, poly_arg_int(0));
+  PolyUOp *where = poly_uop3(
+      ctx, POLY_OP_WHERE, POLY_FLOAT16, cond, x,
+      poly_uop_const(ctx, poly_arg_float(0.3), POLY_WEAKFLOAT), poly_arg_none()
+  );
+  PolyUOp *cast = poly_uop_cast(ctx, where, POLY_FLOAT32);
+  bool valid = poly_graph_rewrite(ctx, cast, poly_sym()) == cast;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(sym, correctness_where_bitcast_keeps_half_bits) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *cond =
+      poly_uop_variable(ctx, "cond", poly_arg_int(0), poly_arg_int(1), POLY_BOOL, 1, false);
+  PolyUOp *where = poly_uop3(
+      ctx, POLY_OP_WHERE, POLY_FLOAT16, cond,
+      poly_uop_const(ctx, poly_arg_float(0.3), POLY_WEAKFLOAT),
+      poly_uop_const(ctx, poly_arg_float(-0.0), POLY_FLOAT16), poly_arg_none()
+  );
+  PolyUOp *bits = poly_uop1(ctx, POLY_OP_BITCAST, POLY_UINT16, where, poly_arg_none());
+  PolyUOp *out = poly_graph_rewrite(ctx, bits, poly_sym());
+  bool valid = out && out->op == POLY_OP_WHERE && poly_dtype_eq(out->dtype, POLY_UINT16) &&
+               out->src[1]->op == POLY_OP_CONST && out->src[2]->op == POLY_OP_CONST &&
+               poly_arg_integer_to_u64_mod(out->src[1]->arg) == 0x34cd &&
+               poly_arg_integer_to_u64_mod(out->src[2]->arg) == 0x8000;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(sym, correctness_floating_identities_keep_runtime_operands) {
+  PolyCtx *ctx = poly_ctx_new();
+  bool valid = true;
+  PolyDType types[] = {POLY_FLOAT16, POLY_FLOAT32, POLY_FLOAT64};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, types[i], poly_arg_int(0));
+    PolyUOp *zero = poly_uop_const(ctx, poly_arg_float(0), types[i]);
+    PolyUOp *reciprocal = poly_uop1(ctx, POLY_OP_RECIPROCAL, types[i], x, poly_arg_none());
+    PolyUOp *division = poly_uop_mul(ctx, x, reciprocal);
+    PolyUOp *product = poly_uop_mul(ctx, x, zero);
+    PolyUOp *difference = poly_uop_sub(ctx, x, x);
+    valid &= poly_graph_rewrite(ctx, division, poly_sym()) == division;
+    valid &= poly_graph_rewrite(ctx, product, poly_sym()) == product;
+    PolyUOp *out = poly_graph_rewrite(ctx, difference, poly_sym());
+    valid &= out && out->op != POLY_OP_CONST;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
 TEST(sym, masked_index_bounds_include_zero) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = poly_uop_range(ctx, 4, 0, POLY_AXIS_LOOP);
@@ -3893,9 +3973,9 @@ TEST(sym, minmax_float_comparisons_with_infinity_stay_dynamic) {
   PASS();
 }
 
-TEST(sym, reciprocal_self_product_matches_pinned_division_spelling) {
+TEST(sym, reciprocal_self_product_preserves_loaded_values) {
   /* Pinned ElementwiseMixin.div constructs x/x as
-   * MUL(x, RECIPROCAL(x)); symbolic.py:136-145 rewrites it to const_like(1). */
+   * MUL(x, RECIPROCAL(x)). Upstream a20ae159 removes its unsafe self fold. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT16, poly_arg_int(0));
@@ -3904,17 +3984,16 @@ TEST(sym, reciprocal_self_product_matches_pinned_division_spelling) {
 
   PolyUOp *rewritten = simplify(ctx, division);
   ASSERT_NOT_NULL(rewritten);
-  ASSERT_INT_EQ(rewritten->op, POLY_OP_CONST);
+  ASSERT_PTR_EQ(rewritten, division);
   ASSERT_TRUE(poly_dtype_eq(rewritten->dtype, POLY_FLOAT16));
-  ASSERT_TRUE(rewritten->arg.kind == POLY_ARG_FLOAT);
-  ASSERT_FLOAT_EQ(rewritten->arg.f, 1.0, 0.0);
 
   poly_ctx_destroy(ctx);
   PASS();
 }
 
-TEST(sym, zero_division_rules_precede_self_and_zero_folds) {
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:157-166. */
+TEST(sym, zero_division_keeps_float_products) {
+  /* Literal 0/0 folds to NaN. PG-DIV-061 keeps runtime x*0, so after
+   * reciprocal constant folding the second graph remains (x*0)*Inf. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(0.0));
@@ -3932,11 +4011,13 @@ TEST(sym, zero_division_rules_precede_self_and_zero_folds) {
   ASSERT_NOT_NULL(direct);
   ASSERT_NOT_NULL(product);
   ASSERT_INT_EQ(direct->op, POLY_OP_CONST);
-  ASSERT_INT_EQ(product->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(product->op, POLY_OP_MUL);
   ASSERT_INT_EQ(direct->arg.kind, POLY_ARG_FLOAT);
-  ASSERT_INT_EQ(product->arg.kind, POLY_ARG_FLOAT);
   ASSERT_TRUE(isnan(direct->arg.f));
-  ASSERT_TRUE(isnan(product->arg.f));
+  ASSERT_PTR_EQ(product->src[0], x_times_zero);
+  ASSERT_INT_EQ(product->src[1]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(product->src[1]->arg.kind, POLY_ARG_FLOAT);
+  ASSERT_TRUE(isinf(product->src[1]->arg.f));
 
   poly_ctx_destroy(ctx);
   PASS();

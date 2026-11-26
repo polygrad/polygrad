@@ -30,6 +30,20 @@ static int nn_param_index(PolyModel *inst, const char *name) {
 
 /* Convenience builder tests */
 
+TEST(nn, correctness_unit_dropout_keeps_input_edge) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2}, 1, POLY_DEVICE_CPU);
+  PolyTensor *y = poly_tensor_dropout(ctx, x, 1, 1);
+  PolyUOp *root = y ? poly_tensor_uop_physical(y) : NULL;
+  PolyUOp *input = x ? poly_tensor_uop_physical(x) : NULL;
+  bool valid = root && root->op == POLY_OP_MUL && (root->src[0] == input || root->src[1] == input);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
 TEST(nn, gated_delta_state_ownership_and_validation) {
   PolyCtx *ctx = poly_ctx_new(), *foreign = poly_ctx_new();
   float ones[2] = {1, 1}, values[2] = {2, 4}, decay[2] = {0, 0}, beta[2] = {.5f, .5f};

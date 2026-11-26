@@ -4,10 +4,128 @@ import os
 import numpy as np
 import pytest
 
-from polygrad import Runtime, Tensor, Variable
+from polygrad import Context, Runtime, Tensor, Variable
 from polygrad.dtype import dtypes
 
 _COMPILER_DEVICES = os.environ.get("COMPILER_TEST_DEVICES", "cpu interp").split()
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('logical', ['always', 'never'])
+def test_correctness_explicit_backward_seeds(device, logical):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor([2., -3.], logical=logical)
+        seed = rt.Tensor([3., 4.], logical=logical)
+        y = x.square()
+        np.testing.assert_array_equal(y.gradient(x, gradient=seed)[0].numpy(), [12., -24.])
+        y.backward(seed)
+        np.testing.assert_array_equal(x.grad.numpy(), [12., -24.])
+        x.square().backward(seed)
+        np.testing.assert_array_equal(x.grad.numpy(), [24., -48.])
+        scalar = rt.Tensor([2.], logical=logical).reshape(())
+        scalar.square().backward(rt.Tensor(3., logical=logical))
+        assert scalar.grad.item() == 12
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_correctness_custom_gradient_seed_used_once(device):
+    from polygrad.uop.ops import KernelInfo, UOp
+    with Runtime(device=device) as rt:
+        calls = []
+        def copy_kernel(out, src):
+            i = UOp.range(out.ctx, 2, 0)
+            return out[i].store(src[i]).end(i).sink(arg=KernelInfo(name='seeded_copy'))
+        def custom_gradient(grad, call):
+            calls.append(call)
+            return None, grad * 2
+        x = rt.Tensor([2., -3.], logical='always')
+        out = rt.Tensor.empty(2, logical='always')
+        y = out.custom_kernel(x, fxn=copy_kernel, grad_fxn=custom_gradient)[0]
+        g, = y.gradient(x, gradient=rt.Tensor([3., 4.], logical='always'))
+        assert len(calls) == 1
+        assert g.uop_logical is not None
+        np.testing.assert_array_equal(g.numpy(), [6., 8.])
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('literal', [True, False])
+def test_correctness_half_where_rounds_before_widening(device, reverse, literal):
+    with Runtime(device=device) as rt:
+        cond = rt.Tensor([True, False])
+        zero = rt.Tensor(0.).half()
+        value = 0.3 if literal else rt.Tensor(0.3).half()
+        def selected():
+            return cond.where(value, zero) if reverse else cond.where(zero, value)
+        expected = np.array([0.300048828125, 0.] if reverse else [0., 0.300048828125], dtype=np.float32)
+        np.testing.assert_array_equal(selected().float().numpy(), expected)
+        np.testing.assert_array_equal(selected().realize().float().numpy(), expected)
+        np.testing.assert_array_equal((selected().float() > 0.30001).numpy(), expected > 0.30001)
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('operation', ['divide', 'multiply', 'subtract', 'zero_division'])
+def test_correctness_floating_identities_keep_nonfinite_data(device, operation):
+    values = np.array([0., -0., 1., -2., np.inf, -np.inf, np.nan], dtype=np.float32)
+    with Runtime(device=device) as rt, np.errstate(all='ignore'):
+        x = rt.Tensor(values)
+        if operation == 'divide':
+            result, expected = (x / x).numpy(), values / values
+        elif operation == 'multiply':
+            result, expected = (x * 0).numpy(), values * 0
+        elif operation == 'zero_division':
+            result, expected = ((x * 0) / 0).numpy(), (values * 0) / 0
+        else:
+            result, expected = (x - x).numpy(), values - values
+        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(np.signbit(result[expected == 0]), np.signbit(expected[expected == 0]))
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_correctness_unit_dropout_keeps_gradient_and_rng(device):
+    with Runtime(device=device) as rt, Context(TRAINING=1):
+        rt.Tensor.manual_seed(37)
+        expected_random = rt.Tensor.rand(4).numpy()
+        rt.Tensor.manual_seed(37)
+        x = rt.Tensor([2., -3.])
+        y = x.dropout(1.)
+        y.sum().backward()
+        np.testing.assert_array_equal(y.numpy(), [0., 0.])
+        assert x.grad is not None
+        np.testing.assert_array_equal(x.grad.numpy(), [0., 0.])
+        np.testing.assert_array_equal(rt.Tensor.rand(4).numpy(), expected_random)
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+def test_correctness_unit_dropout_nonfinite_forward(device):
+    values = np.array([0., -0., 2., -3., np.inf, -np.inf, np.nan], dtype=np.float32)
+    with Runtime(device=device) as rt, Context(TRAINING=1), np.errstate(all='ignore'):
+        x = rt.Tensor(values)
+        y = x.dropout(1.)
+        y.sum().backward()
+        result, expected = y.numpy(), values * 0
+        np.testing.assert_array_equal(result, expected)
+        np.testing.assert_array_equal(np.signbit(result[:4]), np.signbit(expected[:4]))
+        np.testing.assert_array_equal(x.grad.numpy(), np.zeros_like(values))
+
+
+@pytest.mark.parametrize('device', _COMPILER_DEVICES)
+@pytest.mark.parametrize('axis', [1, -2])
+def test_correctness_unfold_empty_axis(device, axis):
+    with Runtime(device=device) as rt:
+        x = rt.Tensor.empty(2, 0, 3)
+        y = x.unfold(axis, 0, 5)
+        assert y.shape == (2, 1, 3, 0)
+        y.sum().backward()
+        assert x.grad is not None and x.grad.shape == x.shape
+        assert x.grad.numpy().size == 0
+        assert y.numpy().size == 0
+        assert rt.Tensor.empty(0).unfold(0, 0, 1).shape == (1, 0)
+        assert rt.Tensor.empty(2, 3).unfold(-1, 0, 5).shape == (2, 1, 0)
+        with pytest.raises((ValueError, RuntimeError)):
+            x.unfold(axis, 1, 5)
+        with pytest.raises((ValueError, RuntimeError)):
+            x.unfold(axis, 0, 0)
 
 
 @pytest.mark.parametrize('device', _COMPILER_DEVICES)

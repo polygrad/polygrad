@@ -1049,7 +1049,9 @@ PolyTensor *poly_tensor_cached_sdpa(
 }
 
 static PolyUOp *dropout(PolyCtx *ctx, PolyUOp *x, PolyUOp *noise, double p) {
-  if (p == 1) return poly_uop_const_like(ctx, x, poly_arg_int(0));
+  /* Upstream ce93168: retain the input edge so backward produces a zero
+   * gradient. This boundary consumes no random values. */
+  if (p == 1) return poly_uop_mul(ctx, x, poly_uop_const_int(ctx, 0));
   PolyUOp *keep = poly_uop_contiguous(
       ctx, poly_uop_ge(ctx, noise, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, p))
   );

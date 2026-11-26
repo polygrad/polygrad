@@ -25,6 +25,138 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-060",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "f439d4cbfa3b0d4488186bdc2a532d41c48a0cd6"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen",
+        "execution",
+        "value"
+      ],
+      "area": "Preserve WHERE result width through unary constant folding",
+      "tinygrad": "v0.14 pushes a cast through WHERE and commits weak branches directly to the outer dtype, so a half selection widened to float32 loses its half rounding.",
+      "polygrad": "Replace general cast pushing with unary/CAST/BITCAST folding over constant branches. Commit branches to the WHERE result width before the outer operation, preserving the C representation of typed constants. Nonconstant selections retain their intermediate operation.",
+      "rationale": "Repair the reproduced public Tensor contract in its shared owner, using the reviewed upstream behavior.",
+      "approval": "User 2026-11-26: proceed after reviewing the five-finding plan, its scoped backports, and divergence/complexity tradeoffs.",
+      "evidence": [
+        "src/uop/symbolic.c:sym_unary_const_where",
+        "test/test_sym.c:correctness_where_cast_keeps_intermediate_rounding",
+        "test/test_sym.c:correctness_where_cast_keeps_nonconstant_branches",
+        "py/tests/test_upstream_backports.py:test_correctness_half_where_rounds_before_widening",
+        "js/test/test_tensor.js",
+        "temp/evaluation-20261126/trace-rounding.log",
+        "temp/correctness-20261126/c-red.log",
+        "temp/correctness-20261126/python-red.log"
+      ],
+      "close_when": "The pin incorporates f439d4cbf or an equivalent source-width correction, and fused/materialized rounding plus graph regressions pass. No general precision, fusion or scheduling change is permitted."
+    },
+    {
+      "id": "PG-DIV-061",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "a20ae159e87c4717f257ef46c22a76eab14f46f0",
+        "9972be777071b1a306143e1ca79eb393ba554b26"
+      ],
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen",
+        "execution",
+        "value"
+      ],
+      "area": "Keep floating self-division and zero identities observable",
+      "tinygrad": "v0.14 folds x*reciprocal(x) to one and x*0 or x+x*(-1) to zero, hiding loaded zero/nonfinite values and negative zero.",
+      "polygrad": "Remove the reciprocal-self product fold, restrict multiply-by-zero folding to integer/bool operands, and restrict the one-plus-coefficient rewrite to integers. Literal arithmetic still constant-folds. Other algebraic identities and invalid-coordinate masks remain unchanged. No unrelated power or renderer change from 9972be777 is included.",
+      "rationale": "Repair the reproduced public Tensor contract in its shared owner, using the reviewed upstream behavior.",
+      "approval": "User 2026-11-26: proceed after reviewing the five-finding plan, its scoped backports, and divergence/complexity tradeoffs.",
+      "evidence": [
+        "src/uop/symbolic.c:rule_mul_zero",
+        "src/uop/symbolic.c:rule_combine_one_plus_coefficient",
+        "test/test_sym.c:correctness_floating_identities_keep_runtime_operands",
+        "test/test_sym.c:reciprocal_self_product_preserves_loaded_values",
+        "test/test_codegen.c:shaped_transcendentals_devectorize_before_decomposition",
+        "temp/correctness-20261126/topology-scoped.log",
+        "test/fixtures/wasm_performance_default.json",
+        "test/fixtures/wasm_performance_kernels.json",
+        "test/fixtures/wasm_performance_generic.json",
+        "temp/correctness-20261126/wasm-structure-diff.json",
+        "py/tests/test_upstream_backports.py:test_correctness_floating_identities_keep_nonfinite_data",
+        "js/test/test_tensor.js",
+        "temp/evaluation-20261126/probe.py",
+        "temp/correctness-20261126/c-red.log",
+        "temp/correctness-20261126/python-red.log"
+      ],
+      "close_when": "The pin includes the scoped identity restrictions and graph/value tests pass. This row does not promise complete IEEE arithmetic or override WebGPU finite-math behavior."
+    },
+    {
+      "id": "PG-DIV-062",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "ce93168b25d1ca6a3884925dd923def0d3b383b8"
+      ],
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "autograd",
+        "execution",
+        "value"
+      ],
+      "area": "Keep unit-dropout input gradient connectivity",
+      "tinygrad": "Training dropout with p=1 returns an independent constant and disconnects the input from backward.",
+      "polygrad": "Construct x*0 at p=1, preserving the input edge and zero derivative without advancing RNG. Nonfinite forward values follow floating multiplication semantics, including PG-DIV-061.",
+      "rationale": "Repair the reproduced public Tensor contract in its shared owner, using the reviewed upstream behavior.",
+      "approval": "User 2026-11-26: proceed after reviewing the five-finding plan, its scoped backports, and divergence/complexity tradeoffs.",
+      "evidence": [
+        "src/nn/nn.c:dropout",
+        "test/test_nn.c:correctness_unit_dropout_keeps_input_edge",
+        "py/tests/test_upstream_backports.py:test_correctness_unit_dropout_keeps_gradient_and_rng",
+        "js/test/test_tensor.js",
+        "temp/evaluation-20261126/probe.py",
+        "temp/correctness-20261126/c-red.log",
+        "temp/correctness-20261126/python-red.log"
+      ],
+      "graph_pairs": {
+        "sdpa_dropout_1.0_1": {
+          "tinygrad": "4d15856376f81234f48847d24e7a4db0fac31e66b67fb504bdb02faaa3583443",
+          "polygrad": "406b7711f68108aced8f9cb0a9808cc48b4236b77f4577ebdae4f81ea431d6d0"
+        }
+      },
+      "close_when": "The pin incorporates ce93168b2 or equivalent connectivity, and gradient/RNG boundary tests pass. Other dropout probabilities and evaluation behavior are unchanged."
+    },
+    {
+      "id": "PG-DIV-063",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "f56537158f1c2af81a75f8e941cefdc2c7d391ca"
+      ],
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "autograd",
+        "execution",
+        "value"
+      ],
+      "area": "Unfold a zero-sized axis as one empty window",
+      "tinygrad": "v0.14 routes an empty axis through pooling and fails with division by zero even when window size is zero.",
+      "polygrad": "After normal axis/size/step validation, reshape a zero-sized unfolded dimension to one window and append a zero window-width dimension. Nonempty dimensions retain the existing pooling composition.",
+      "rationale": "Repair the reproduced public Tensor contract in its shared owner, using the reviewed upstream behavior.",
+      "approval": "User 2026-11-26: proceed after reviewing the five-finding plan, its scoped backports, and divergence/complexity tradeoffs.",
+      "evidence": [
+        "src/tensor.c:unfold_root",
+        "test/test_tensor.c:correctness_unfold_empty_dimension",
+        "py/tests/test_upstream_backports.py:test_correctness_unfold_empty_axis",
+        "js/test/test_tensor.js",
+        "temp/evaluation-20261126/probe.py",
+        "temp/correctness-20261126/c-red.log",
+        "temp/correctness-20261126/python-red.log"
+      ],
+      "close_when": "The pin incorporates f56537158 or equivalent empty-axis handling and shape/value tests pass. Other pooling and argument-validation behavior is unchanged."
+    },
+    {
       "id": "PG-DIV-059",
       "kind": "upstream_backport",
       "upstream_commits": [

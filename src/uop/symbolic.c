@@ -1162,13 +1162,11 @@ static PolyUOp *rule_xor_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 0);
 }
 
-/* x * 0 -> 0 (simplified: ignore nan/inf edge cases for now) */
+/* Upstream 9972be777: loaded floats may be nonfinite, and finite negative
+ * values retain a negative zero. Literal float products still constant-fold. */
 static PolyUOp *rule_mul_zero(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *x = poly_bind(b, "x");
-  /* If x is a float const that is nan or inf, result should be nan */
-  if (x->op == POLY_OP_CONST && x->arg.kind == POLY_ARG_FLOAT &&
-      (isnan(x->arg.f) || isinf(x->arg.f)))
-    return poly_uop_const_like_float(ctx, x, NAN);
+  if (!poly_dtype_is_int(x->dtype) && !poly_dtype_is_bool(x->dtype)) return NULL;
   return poly_uop_const_like_int(ctx, root, 0);
 }
 
@@ -2241,14 +2239,6 @@ static PolyUOp *rule_after_canonicalize(PolyCtx *ctx, PolyUOp *root, const PolyB
   }
   if (srcs != inline_srcs) free(srcs);
   return result;
-}
-
-/* Pinned ElementwiseMixin.div constructs true division as
- * a * b.reciprocal() (mixin/elementwise.py:219-241), so symbolic.py:136-145
- * x/x -> 1 matches MUL(x, RECIPROCAL(x)), not only raw FDIV(x,x). */
-static PolyUOp *rule_reciprocal_self_product(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  return poly_uop_const_like_float(ctx, poly_bind(b, "x"), 1.0);
 }
 
 static PolyUOp *rule_zero_div_zero(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -3331,6 +3321,9 @@ static PolyUOp *rule_combine_one_plus_coefficient(
 ) {
   (void)root;
   PolyUOp *x = poly_bind(b, "x"), *c = poly_bind(b, "c");
+  /* Upstream 9972be777: even c=-1 cannot cancel floating x when it is
+   * nonfinite. Keep this coefficient rewrite in the integer domain. */
+  if (!x || !poly_dtype_is_int(x->dtype)) return NULL;
   PolyUOp *one = c ? poly_uop_const_like_int(ctx, c, 1) : NULL;
   PolyUOp *coefficient = one ? poly_uop_binop(ctx, POLY_OP_ADD, c, one) : NULL;
   PolyUOp *scaled = coefficient ? poly_uop_binop(ctx, POLY_OP_MUL, x, coefficient) : NULL;
@@ -3808,18 +3801,35 @@ static PolyUOp *sym_reorder_alu_stack(PolyCtx *ctx, PolyUOp *root, const PolyBin
   return alu ? poly_uop1(ctx, POLY_OP_STACK, alu->dtype, alu, poly_arg_none()) : NULL;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:447-448 pushes CAST
- * through WHERE and commits weak branches to the CAST dtype. */
-static PolyUOp *sym_push_cast_to_where(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *s = poly_bind(b, "s"), *a = poly_bind(b, "a"), *bval = poly_bind(b, "b");
-  if (!root || !s || !a || !bval) return NULL;
-  PolyUOp *committed_a = poly_commit_weak(ctx, a, root->dtype);
-  PolyUOp *committed_b = poly_commit_weak(ctx, bval, root->dtype);
-  return committed_a && committed_b
-             ? poly_uop3(
-                   ctx, POLY_OP_WHERE, root->dtype, s, committed_a, committed_b, poly_arg_none()
-               )
-             : NULL;
+static bool sym_const_branch(PolyUOp *u) {
+  if (const_arg_lane_count(u, NULL) >= 0) return true;
+  if (u->op == POLY_OP_CAST && u->n_src == 1) return const_arg_lane_count(u->src[0], NULL) >= 0;
+  if (u->op != POLY_OP_STACK || u->n_src == 0) return false;
+  for (int i = 0; i < u->n_src; i++)
+    if (!sym_const_branch(u->src[i])) return false;
+  return true;
+}
+
+/* Upstream f439d4cbf folds a unary operation over constant WHERE branches,
+ * leaving nonconstant selections intact. C stores typed constants directly,
+ * so commit weak branches to the WHERE width before applying the outer op:
+ * half_where(0, .3).float() must round .3 to half before widening it. */
+static PolyUOp *sym_unary_const_where(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  (void)b;
+  PolyUOp *where = root->src[0];
+  if (!sym_const_branch(where->src[1]) || !sym_const_branch(where->src[2])) return NULL;
+  PolyUOp *branches[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *value = poly_commit_weak(ctx, where->src[i + 1], where->dtype);
+    if (!value) return NULL;
+    branches[i] = poly_uop_tagged_arg(
+        ctx, root->op, root->dtype, &value, 1, root->arg, root->tag, root->tag_arg
+    );
+    if (!branches[i]) return NULL;
+  }
+  return poly_uop3(
+      ctx, POLY_OP_WHERE, root->dtype, where->src[0], branches[0], branches[1], poly_arg_none()
+  );
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:453,459. */
@@ -6058,11 +6068,6 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
        ),
        rule_zero_product_div_zero},
       {poly_upat_op2c(
-           POLY_OP_MUL, poly_upat_any("x"),
-           poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_any("x"), NULL), NULL
-       ),
-       rule_reciprocal_self_product},
-      {poly_upat_op2c(
            POLY_OP_MUL, poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_any("x2"), NULL),
            poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_any("x2"), NULL), NULL
        ),
@@ -6432,7 +6437,8 @@ PolyPatternMatcher *poly_sym(void) {
   PolyDType weakint_dtype[] = {POLY_WEAKINT};
   PolyUPat *stack_x = poly_upat_op(POLY_OP_STACK, NULL, 0, "xs");
   PolyUPat *stack_y = poly_upat_op(POLY_OP_STACK, NULL, 0, "ys");
-  PolyUPat *cast_where = poly_upat_op3(
+  PolyOpSet unary = poly_opset_add(poly_opset_add(POLY_GROUP_UNARY, POLY_OP_CAST), POLY_OP_BITCAST);
+  PolyUPat *const_where = poly_upat_op3(
       POLY_OP_WHERE, poly_upat_any("s"), poly_upat_any("a"), poly_upat_any("b"), NULL
   );
   PolyUPat *store_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
@@ -6448,7 +6454,7 @@ PolyPatternMatcher *poly_sym(void) {
   PolyRule rules[] = {
       /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:441-475, in order. */
       {poly_upat_ops2(POLY_GROUP_ALU, stack_x, stack_y, "alu"), sym_reorder_alu_stack},
-      {poly_upat_op1(POLY_OP_CAST, cast_where, "cast"), sym_push_cast_to_where},
+      {poly_upat_ops1(unary, const_where, "f"), sym_unary_const_where},
       {poly_upat_op(POLY_OP_POW, NULL, 0, "p"), xpow_rewrite},
       {poly_upat_op2(
            POLY_OP_STORE, store_index, poly_upat_op1(POLY_OP_LOAD, load_index, NULL), NULL

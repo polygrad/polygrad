@@ -254,6 +254,11 @@ try {
 }
 ```
 
+`output.backward(seed)` propagates an explicit Tensor seed and accumulates into
+input gradients. Without a seed, the output must be scalar and its seed is one.
+`output.gradient(x, y, { gradient: seed })` returns gradients for selected targets
+without accumulating them. The seed and targets must belong to the same runtime.
+
 `pg.nn.optim.RMSprop(params, {lr, alpha, eps, momentum, weightDecay})` provides
 uncentered RMSprop with zero square averages and epsilon outside the square
 root. State uses at least float32. It shares the C optimizer builder with Python.

@@ -912,6 +912,24 @@ TEST(tensor, backed_readback_ignores_redundant_small_views) {
   PASS();
 }
 
+TEST(tensor, correctness_unfold_empty_dimension) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 0, 3}, 3, POLY_DEVICE_CPU);
+  bool valid = x != NULL;
+  for (int axis = -2; axis <= 1; axis += 3) {
+    PolyTensor *y = poly_tensor_unfold(ctx, x, axis, 0, 5);
+    PolyUOp *root = y ? poly_tensor_uop_physical(y) : NULL;
+    const int64_t *shape = root ? poly_uop_max_shape_dims(ctx, root) : NULL;
+    valid &= root && poly_uop_ndim(ctx, root) == 4 && shape && shape[0] == 2 && shape[1] == 1 &&
+             shape[2] == 3 && shape[3] == 0;
+    poly_tensor_release(y);
+  }
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
 TEST(tensor, backed_readback_prefers_explicit_storage_owners) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

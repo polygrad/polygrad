@@ -3369,7 +3369,17 @@ function createBoundTensorClass(runtime) {
 
     gradient(...targets) {
       const { ffi } = this._rt._core
-      if (this.shape.length) throw new Error('gradient requires a scalar output')
+      let gradient = null
+      const options = targets[targets.length - 1]
+      if (options && Object.prototype.hasOwnProperty.call(options, 'gradient')) {
+        gradient = targets.pop().gradient
+      }
+      if (gradient == null && this.shape.length) throw new Error('gradient requires a scalar output without a seed')
+      if (gradient != null) {
+        if (typeof gradient._currentUopRaw !== 'function') throw new TypeError('gradient must be a Tensor')
+        if (gradient._ctx !== this._ctx) throw new Error('gradient must share the differentiated Tensor context')
+        if (gradient._disposePromise || !gradient._tensor) throw new Error('Tensor has been disposed')
+      }
       if (targets.some(t => !t?._tensor || t._ctx !== this._ctx)) {
         throw new Error('gradient targets must share the differentiated Tensor context')
       }
@@ -3377,12 +3387,16 @@ function createBoundTensorClass(runtime) {
         throw new Error('only float Tensors have gradient')
       }
       const callbacks = []
-      const gradUops = this._gradientRoots(this._currentUopRaw(), targets.map(t => t._currentUopRaw()), callbacks)
+      const initialGrad = gradient == null ? null : gradient._currentUopRaw()
+      const gradUops = this._gradientRoots(this._currentUopRaw(), initialGrad, targets.map(t => t._currentUopRaw()), callbacks)
       const logical = targets.map(() => null)
       const root = tensorUopLogical(this._tensor)
-      if (root) {
+      const logicalSeed = gradient == null ? null : tensorUopLogical(gradient._tensor)
+      // A retained loss cannot make a physical-only seed portable. Match the
+      // Python path and differentiate logical roots only when both are present.
+      if (root && (gradient == null || logicalSeed)) {
         const indices = targets.flatMap((t, i) => tensorUopLogical(t._tensor) ? [i] : [])
-        const grads = this._gradientRoots(root, indices.map(i => tensorUopLogical(targets[i]._tensor)), callbacks.values())
+        const grads = this._gradientRoots(root, logicalSeed, indices.map(i => tensorUopLogical(targets[i]._tensor)), callbacks.values())
         indices.forEach((i, j) => { logical[i] = grads[j] })
       }
       return targets.map((leaf, i) => {
@@ -3405,10 +3419,10 @@ function createBoundTensorClass(runtime) {
       })
     }
 
-    backward() {
+    backward(gradient = null) {
       const leaves = this._liveGradTargets().map(entry => entry.tensor)
       if (!leaves.length) throw new Error('No leaf tensors require grad')
-      const grads = this.gradient(...leaves)
+      const grads = this.gradient(...leaves, { gradient })
       for (let i = 0; i < leaves.length; i++) {
         const leaf = leaves[i], grad = grads[i]
         if (leaf._grad) {
@@ -3425,7 +3439,7 @@ function createBoundTensorClass(runtime) {
       }
     }
 
-    _gradientRoots(root, targetUops, callbacks) {
+    _gradientRoots(root, initialGrad, targetUops, callbacks) {
       const { ffi } = this._rt._core
       const customRecords = customGradRecordsFor(this._ctx, root)
       let gradUops
@@ -3460,7 +3474,7 @@ function createBoundTensorClass(runtime) {
           }
           activeByCall.push({ rec, activeAliases, activeCall })
         }
-        const tempResult = gradManyRaw(this._ctx, root, 0, tempWrts)
+        const tempResult = gradManyRaw(this._ctx, root, initialGrad, tempWrts)
         const gradByRoot = new Map()
         const presentByRoot = new Map()
         for (let i = 0; i < tempWrts.length; i++) {
@@ -3528,7 +3542,7 @@ function createBoundTensorClass(runtime) {
         // tinygrad computes all target gradients in one reverse pass. Keeping
         // JS backward lazy also avoids realize-time live-retargeting while the
         // gradient set is still being built.
-        gradUops = gradManyRaw(this._ctx, root, 0, targetUops).grads
+        gradUops = gradManyRaw(this._ctx, root, initialGrad, targetUops).grads
       }
 
       return gradUops

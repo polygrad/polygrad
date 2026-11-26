@@ -7247,10 +7247,11 @@ TEST(codegen, shaped_transcendentals_devectorize_before_decomposition) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyDType dtypes[] = {POLY_BFLOAT16, POLY_FLOAT64};
-  /* f64 uses the reviewed full-mantissa reduction (PG-DIV-013); bf16 still
-   * has the pinned topology. Numerical sweeps cover the changed f64 path. */
-  int expected_nodes[] = {357, 1078};
-  uint64_t expected_hashes[] = {UINT64_C(0xdc76be45b23dd9e3), UINT64_C(0xa6ea6b6ee9690640)};
+  /* PG-DIV-061 retains four floating zero products in each graph. The bf16
+   * hash matches the pin with that one upstream rule applied. f64 also uses
+   * PG-DIV-013's full-mantissa reduction, covered by numerical sweeps. */
+  int expected_nodes[] = {365, 1086};
+  uint64_t expected_hashes[] = {UINT64_C(0xcf9639d90dfb8b62), UINT64_C(0x285ae10763313630)};
   for (int d = 0; d < 2; d++) {
     PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
     PolyParamArg arg = {.slot = d, .addrspace = POLY_ADDR_GLOBAL};

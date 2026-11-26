@@ -2,6 +2,14 @@
 
 ## 0.7.3 (Unreleased)
 
+- Honor explicit JavaScript backward seeds, including vector outputs and custom gradients.
+- Preserve float16 rounding when a constant `where` result is widened in a fused kernel.
+- Keep zero and non-finite inputs observable in floating self-division,
+  multiplication by zero and self-subtraction. WebGPU arithmetic still follows
+  its backend limits.
+- Preserve input gradients for training dropout at `p=1`, without consuming RNG.
+- Allow zero-width `unfold` windows on an empty axis.
+
 - Reduce JIT replay overhead by using shared C input validation. Preserve shape,
   dtype, device and alias checks, including asynchronous capture and disposal.
   Realize lazy inputs together and retain detailed mismatch errors.
