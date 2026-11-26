@@ -429,10 +429,14 @@ test-parity: build/polygrad_parity_runner
 test-parity-opt: build/polygrad_parity_runner
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode values
 
-test-parity-ir: build/polygrad_parity_runner
+.PHONY: test-parity-ir-controls
+test-parity-ir-controls: build/polygrad_parity_runner
+	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) test/test_ir_backport.py
+
+test-parity-ir: build/polygrad_parity_runner test-parity-ir-controls
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode full --no-opt
 
-test-parity-ir-opt: build/polygrad_parity_runner
+test-parity-ir-opt: build/polygrad_parity_runner test-parity-ir-controls
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode full
 
 GRAPH_PARITY_DIR ?= temp/parity_graph
@@ -795,7 +799,10 @@ bench-kv: build/libpolygrad.so
 test-bench-wasm:
 	$(NODE) --test bench/test_wasm_checks.mjs bench/test_webgpu_profile.mjs
 
-.PHONY: bench-cpu-tiles
+.PHONY: bench-cpu-tiles test-bench-cpu-tiles
+test-bench-cpu-tiles:
+	$(PARITY_PY) bench/test_cpu_tiles_bindings.py
+
 bench-cpu-tiles:
 	$(PARITY_PY) bench/bench_cpu_tiles.py $(CPU_TILE_BENCH_ARGS)
 

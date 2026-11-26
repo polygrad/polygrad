@@ -24,13 +24,48 @@ SHAPES = [(1, 7, 8), (2, 31, 16), (4, 7, 24)] + [
      (1, 1016, 256), (1, 1023, 256), (1, 1024, 256)]
 
 
+def load_bindings():
+    import polygrad as pg
+    package = Path(os.environ['PYTHONPATH']) / 'polygrad' / '__init__.py'
+    library = Path(pg._ffi.get_lib()._name).resolve()
+    if Path(pg.__file__).resolve() != package.resolve() or library != Path(os.environ['POLY_LIB']).resolve():
+        raise RuntimeError(f'unexpected bindings or library: {pg.__file__}, {library}')
+    return pg
+
+
+def common_bindings(args, env):
+    libraries = [args.baseline.resolve(), args.candidate.resolve()]
+    for path in libraries:
+        if not path.is_file():
+            raise ValueError(f'library does not exist: {path}')
+    roots = [args.pythonpath.resolve()] if args.pythonpath else [
+        *(lib.parent.parent / 'py' for lib in libraries), Path(__file__).resolve().parents[1] / 'py']
+    errors = []
+    for root in dict.fromkeys(roots):
+        if not (root / 'polygrad/__init__.py').is_file():
+            errors.append(f'{root}: missing polygrad package')
+            continue
+        # ctypes binds symbols at import. Check both libraries before the first
+        # timed process so an additive symbol cannot invalidate half a pair.
+        for lib in dict.fromkeys(libraries):
+            proc = subprocess.run([sys.executable, __file__, '--check-bindings'],
+                                  env=dict(env, PYTHONPATH=str(root), POLY_LIB=str(lib)),
+                                  capture_output=True, text=True)
+            if proc.returncode:
+                detail = proc.stderr.strip().splitlines()
+                errors.append(f'{root} with {lib}: {detail[-1] if detail else proc.returncode}')
+                break
+        else:
+            return root
+    raise ValueError('no common bindings loaded both libraries; supply --pythonpath.\n' + '\n'.join(errors))
+
+
 def probe(args):
     import numpy as np
-    import polygrad as pg
+    pg = load_bindings()
     if args.cpu is not None:
         os.sched_setaffinity(0, {args.cpu})
     library = Path(pg._ffi.get_lib()._name).resolve()
-    assert library == Path(os.environ['POLY_LIB']).resolve()
     rows = []
     for m, k, n in args.shapes:
         rng = np.random.default_rng(m * 7919 + k * 31 + n)
@@ -65,7 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--candidate', type=Path)
-    parser.add_argument('--pythonpath', type=Path, default=Path(__file__).resolve().parents[1] / 'py')
+    parser.add_argument('--pythonpath', type=Path, help='use these common Python bindings for both libraries')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--samples', type=int, default=11)
@@ -91,8 +126,12 @@ def main():
         parser.error('--baseline and --candidate libraries are required')
     env = dict(os.environ, POLY_DEV='CPU', DEV='CPU', POLY_KERNELS='1', BEAM='0',
                THREADS='1', NUM_CPU_THREADS=str(args.threads), OPENBLAS_NUM_THREADS='1',
-               MKL_NUM_THREADS='1', OMP_NUM_THREADS='1', PYTHONPATH=str(args.pythonpath.resolve()))
-    report = dict(args=vars(args), rounds=[], load_before=os.getloadavg())
+               MKL_NUM_THREADS='1', OMP_NUM_THREADS='1')
+    try:
+        env['PYTHONPATH'] = str(common_bindings(args, env))
+    except ValueError as exc:
+        parser.error(str(exc))
+    report = dict(args=vars(args), pythonpath=env['PYTHONPATH'], rounds=[], load_before=os.getloadavg())
     def save():
         args.output.write_text(json.dumps(report, indent=2, default=str) + '\n')
     save()
@@ -127,4 +166,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--check-bindings']:
+        load_bindings()
+    else:
+        main()

@@ -9,6 +9,7 @@ import subprocess
 import sys
 from typing import Callable
 import numpy as np
+import ir_backport
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -20,6 +21,11 @@ os.environ.setdefault("DEVECTORIZE", "-1")
 # Always use CPU for value evaluation; CUDA flag only affects IR extraction
 os.environ["DEV"] = "CPU"
 TG_ROOT = (ROOT / "references" / "tinygrad_latest").resolve()
+# Only the IR emitter reads an alternate import root. It emits reference
+# kernels and cannot run the gate or produce a pass verdict.
+_emit_ir = __name__ == "__main__" and sys.argv[1:2] == ["--emit-reference-ir"]
+if _emit_ir:
+    TG_ROOT = pathlib.Path(sys.argv[2]).resolve()
 sys.path.insert(0, str(TG_ROOT))
 
 import tinygrad as _tinygrad_module  # noqa: E402
@@ -559,6 +565,8 @@ def _ops_window(ops: list[str], idx: int, radius: int = 3) -> str:
 
 
 def compare_kernel_reports(polygrad: dict, tiny: dict) -> tuple[bool, str]:
+    if len(tiny["kernels"]) != tiny["n_kernels"]:
+        return False, "reference kernel count disagrees with its kernel list"
     if polygrad["n_kernels"] != tiny["n_kernels"]:
         return (
             False,
@@ -649,6 +657,11 @@ def main() -> int:
         print(f"unknown cases: {', '.join(unknown)}", file=sys.stderr)
         return 2
 
+    cpu_ir = args.mode == "full" and not (args.cuda or args.hip)
+    if cpu_ir:
+        register = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
+        ir_backport.require_pin(TG_ROOT, register["reference"]["commit"])
+
     if args.cuda:
         import subprocess as _sp
         arch = _sp.check_output(
@@ -666,6 +679,7 @@ def main() -> int:
 
     failures: list[tuple[str, str]] = []
     ir_diverged: list[tuple[str, str]] = []
+    secondary_cases = []
     passed = 0
 
     for case in selected:
@@ -726,6 +740,9 @@ def main() -> int:
         if ir_match:
             passed += 1
             print(f"[PASS] {case:<22} ({kernel_summary(polygrad_report)})")
+        elif cpu_ir and case in ir_backport.CASES:
+            print(f"[PIN_DIVERGE] {case}: {ir_msg}")
+            secondary_cases.append((case, polygrad_report))
         else:
             ir_diverged.append((case, ir_msg))
             print(
@@ -733,12 +750,35 @@ def main() -> int:
                 f"(polygrad: {kernel_summary(polygrad_report)}; tinygrad: {kernel_summary(tiny_report)})"
             )
 
+    secondary_passed = 0
+    if secondary_cases:
+        try:
+            reports = ir_backport.reference_reports(TG_ROOT, pathlib.Path(__file__).resolve(), register,
+                                                   [case for case, _ in secondary_cases], not args.no_opt)
+            if set(reports) != {case for case, _ in secondary_cases}:
+                raise ValueError("secondary reference returned different cases")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            failures.extend((case, f"PG-DIV-061 secondary reference error: {exc}") for case, _ in secondary_cases)
+        else:
+            for case, candidate in secondary_cases:
+                secondary = reports[case]
+                if args.dump:
+                    dump_ops(f"{case} PG-DIV-061", candidate, secondary)
+                match, msg = compare_kernel_reports(candidate, secondary)
+                if match:
+                    secondary_passed += 1
+                    print(f"[PASS_BACKPORT] {case}: exact PG-DIV-061 IR")
+                else:
+                    ir_diverged.append((case, f"PG-DIV-061 secondary: {msg}"))
+
     total = len(selected)
     if args.mode == "values":
         print(f"\nSummary: {passed} passed, {len(failures)} failed, {total} total")
     else:
+        if secondary_cases:
+            print(f"IR matches: {passed} exact pin, {secondary_passed} exact PG-DIV-061")
         print(
-            f"\nSummary: {passed} passed, {len(ir_diverged)} ir_diverge, "
+            f"\nSummary: {passed + secondary_passed} passed, {len(ir_diverged)} ir_diverge, "
             f"{len(failures)} failed, {total} total"
         )
 
@@ -760,4 +800,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if _emit_ir:
+        output, opt, *cases = sys.argv[3:]
+        if opt not in {"opt", "no-opt"} or not cases or not set(cases) <= ir_backport.CASES:
+            raise ValueError("invalid secondary IR request")
+        with pathlib.Path(output).open("x") as stream:
+            json.dump({case: extract_tinygrad_kernels(CASES[case], optimize=opt == "opt") for case in cases}, stream)
+        raise SystemExit(0)
     raise SystemExit(main())

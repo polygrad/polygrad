@@ -1,0 +1,82 @@
+"""Negative controls for the exact-IR gate. Use the same runner as the gate."""
+import contextlib
+import io
+import json
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+import ir_backport
+import test_tinygrad_parity as parity
+
+
+class TestBackportIR(unittest.TestCase):
+    def test_exact_pin_in_scoped_case_never_uses_secondary(self):
+        case = "exp2_1d"
+        builder = parity.CASES[case]
+        report = parity.extract_tinygrad_kernels(builder)
+        report["data"] = parity.evaluate_tinygrad_case(builder)
+        argv = ["parity", "--runner", str(parity.ROOT / "build/polygrad_parity_runner"), "--mode", "full", case]
+        with (patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()),
+              patch.object(parity, "run_polygrad_case", return_value=report),
+              patch.object(ir_backport, "reference_reports") as secondary):
+            self.assertEqual(parity.main(), 0)
+        secondary.assert_not_called()
+
+    def test_unrelated_opcode_and_bad_values_still_fail(self):
+        run = parity.run_polygrad_case
+
+        def corrupt(runner, case, *args, **kwargs):
+            report = run(runner, case, *args, **kwargs)
+            if case == "grad_exp2_sum":
+                report["data"][0] += 1
+            elif case in {"vecadd", "exp2_1d"}:
+                # Preserve the op count and every structural field.
+                ops = report["kernels"][0]["ops"]
+                ops[ops.index("ADD")] = "SUB"
+            return report
+
+        argv = ["parity", "--runner", str(parity.ROOT / "build/polygrad_parity_runner"),
+                "--mode", "full", "neg_1d", "vecadd", "grad_exp2_sum", "exp2_1d"]
+        output = io.StringIO()
+        with (patch.object(sys, "argv", argv), contextlib.redirect_stdout(output), patch.dict(os.environ, DEBUG="2"),
+              patch.object(parity, "run_polygrad_case", side_effect=corrupt),
+              patch.object(ir_backport, "reference_reports", wraps=ir_backport.reference_reports) as secondary):
+            self.assertEqual(parity.main(), 1)
+        secondary.assert_called_once()
+        self.assertEqual(secondary.call_args.args[-2:], (["exp2_1d"], True))
+        self.assertIn("vecadd: kernel 0 first op mismatch", output.getvalue())
+        self.assertIn("exp2_1d: PG-DIV-061 secondary: kernel 0 first op mismatch", output.getvalue())
+        self.assertIn("grad_exp2_sum: first mismatch at index", output.getvalue())
+
+    def test_registry_must_approve_exact_stage_and_backport(self):
+        registry = (parity.ROOT / "test/fixtures/parity_divergences.json").read_text()
+        for field, value in (("status", "open_debt"), ("stages", ["value"]), ("upstream_commits", [])):
+            with self.subTest(field=field):
+                register = json.loads(registry)
+                row = next(r for r in register["entries"] if r["id"] == "PG-DIV-061")
+                row[field] = value
+                with self.assertRaisesRegex(ValueError, "lacks codegen approval"):
+                    ir_backport.require_approval(register)
+        register = json.loads(registry)
+        register["reference"]["commit"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "locked pin"):
+            ir_backport.require_approval(register)
+
+    def test_source_and_transformed_hashes_are_locked(self):
+        source = (parity.TG_ROOT / ir_backport.SYMBOLIC).read_bytes()
+        with self.assertRaisesRegex(ValueError, "pinned symbolic.py hash"):
+            ir_backport.backport_symbolic(source + b"\n")
+        with patch.object(ir_backport, "BACKPORT_SHA256", "0" * 64):
+            with self.assertRaisesRegex(ValueError, "secondary symbolic.py hash"):
+                ir_backport.backport_symbolic(source)
+
+    def test_truncated_reference_cannot_match(self):
+        report = {"n_kernels": 1, "kernels": [{"ops": ["ADD"]}]}
+        match, _ = parity.compare_kernel_reports(report, {"n_kernels": 1, "kernels": []})
+        self.assertFalse(match)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -748,6 +748,12 @@ must be included in a future pin, with affected parity and regression tests pass
 before closing the allowance. A version bump alone does not close it; the regression
 tests remain afterward.
 
+The CPU exact-IR gates compare every case with the clean pinned Git checkout at
+`references/tinygrad_latest`. For three cases affected by PG-DIV-061, they also
+report the pin mismatch and require an exact match against an isolated copy of
+the pin with only the reviewed floating multiply-by-zero rule applied. All
+values are checked against the original pin.
+
 The main intentional differences are:
 
 | Area | Polygrad difference |
@@ -1135,8 +1141,10 @@ meet its 1.02 median ratio limit; numerical results and library origins are chec
 The report is `temp/python-eager-performance.json`.
 
 For opt-in CPU tile selection, `make bench-cpu-tiles` accepts
-`CPU_TILE_BENCH_ARGS='--baseline /path/to/baseline/libpolygrad.so --candidate /path/to/candidate/libpolygrad.so --pythonpath /path/to/common/py --output /path/to/results.json'`.
-Use Python bindings compatible with both libraries. Repeat with `--layout nk`
+`CPU_TILE_BENCH_ARGS='--baseline /path/to/baseline/build/libpolygrad.so --candidate /path/to/candidate/build/libpolygrad.so --output /path/to/results.json'`.
+Before timing, the harness tries the baseline, candidate and benchmark checkouts'
+`py` directories in order and selects the first that loads both libraries.
+Use `--pythonpath /path/to/common/py` to select the shared bindings explicitly. Repeat with `--layout nk`
 for transposed weights and `--threads 8` for worker coverage. This diagnostic
 checks values, alternates process order, and retains tiny and old-tile controls;
 it does not automatically approve new tile coverage.
