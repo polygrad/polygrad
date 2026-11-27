@@ -46,7 +46,7 @@ async function checkHostCopies(address) {
 }
 
 async function checkCheckedReadback(submissionPolicy) {
-  for (const failure of [null, 'validation', 'map', 'allocate']) {
+  for (const failure of [null, 'validation', 'map', 'allocate', 'initialize']) {
     const heap = new Uint8Array(256).fill(99)
     let releaseChecks, startMap, destroyed = false, settled = false, pops = 0
     const gate = new Promise(resolve => {releaseChecks = resolve})
@@ -64,6 +64,9 @@ async function checkCheckedReadback(submissionPolicy) {
     }}
     const env = {Module:{__polygradWebGpuState:st,__polygradEnsureWebGPU:async()=>st},
       HEAPU8:heap,HEAP32:new Int32Array(heap.buffer),GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(){}}}
+    if (failure==='initialize') env.Module.__polygradEnsureWebGPU = async () => {
+      startMap();throw Error('injected initializer failure')
+    }
     bridge('runtime_webgpu.c','poly_webgpu_batch_begin','',env)()
     st.batch.ensureScope()
     const read = bridge('runtime_webgpu.c','js_webgpu_read_buffer',
@@ -75,7 +78,7 @@ async function checkCheckedReadback(submissionPolicy) {
     assert.equal(heap[128],99,'host bytes escaped before validation')
     // A map failure can wait for validation while memory grows. Resolve the
     // status destination from the new heap, not a view captured before await.
-    if (failure==='map') {
+    if (failure==='map' || failure==='initialize') {
       env.HEAPU8 = heap.slice()
       env.HEAP32 = new Int32Array(env.HEAPU8.buffer)
     }
@@ -84,7 +87,7 @@ async function checkCheckedReadback(submissionPolicy) {
     assert.equal(env.HEAP32[4],failure==='validation' ? -1 : 0)
     assert.equal(env.HEAPU8[128],failure ? 99 : 7)
     assert.equal(st.batch.depth,0)
-    if (failure!=='allocate') assert.equal(destroyed,Boolean(failure) || submissionPolicy==='separate-fresh')
+    if (failure!=='allocate' && failure!=='initialize') assert.equal(destroyed,Boolean(failure) || submissionPolicy==='separate-fresh')
     st.readbackStaging?.destroy()
   }
 }
@@ -290,5 +293,5 @@ function checkWasm(address, count) {
     for (let count = 0; count <= 9; count++) checkWasm(address, count)
   }
   for (const policy of ['batched-reuse','separate-fresh']) await checkGroupedReadback(policy)
-  console.log('Wasm addresses, timing and readback staging: 95 scenarios passed')
+  console.log('Wasm addresses, timing and readback staging: 97 scenarios passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

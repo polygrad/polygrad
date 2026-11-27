@@ -169,6 +169,63 @@ async function checkNodePolicyEnvironment(pg) {
   console.log('WebGPU policy Node environment selection: 18 passed')
 }
 
+async function checkSyncPeers(pg, policy, gpuFirst, warm, failureOnly = false) {
+  const assert = (ok, message) => { if (!ok) throw new Error(message) }
+  let gpu, cpu, stuck = false
+  const owned = []
+  const bounded = async promise => {
+    let timer
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => { stuck = true; reject(new Error('GPU read did not settle')) }, 3000)
+      })])
+    } finally { clearTimeout(timer) }
+  }
+  const createGPU = () => pg.create({core:'wasm', device:'webgpu', webgpuSubmissionPolicy:policy})
+  const createCPU = () => pg.create({core:'wasm', device:'cpu'})
+  const read = async () => {
+    const x = new gpu.Tensor(new Float32Array([2,3])), a = x.mul(2).contiguous(), y = a.add(1)
+    owned.push(x, a, y)
+    assert((await bounded(y.toArrayAsync())).join(',') === '5,7', 'GPU read values changed')
+    return y
+  }
+  try {
+    if (gpuFirst || failureOnly) {
+      gpu = createGPU()
+      if (warm) await read()
+      if (!failureOnly) cpu = createCPU()
+    } else { cpu = createCPU(); gpu = createGPU() }
+    if (cpu) {
+      const x = new cpu.Tensor([3,4]), y = x.add(1)
+      try { assert(y.toArray().join(',') === '4,5', 'CPU peer read changed') }
+      finally { y.dispose(); x.dispose() }
+    }
+    const y = await read(), Module = gpu._core.Module
+    const before = gpu.stats().coreStats.tensorRecords
+    const ensure = Module.__polygradEnsureWebGPU
+    let calls = 0, rejected = false
+    Module.__polygradEnsureWebGPU = async () => { calls++; throw new Error('injected GPU initializer failure') }
+    try { await bounded(y.toArrayAsync()) } catch (error) {
+      if (stuck) throw error
+      rejected = true
+    } finally { Module.__polygradEnsureWebGPU = ensure }
+    assert(rejected && calls > 0, 'readback initializer failure was not rejected')
+    assert(gpu.stats().coreStats.tensorRecords === before, 'failed read retained owners')
+    assert((await bounded(y.toArrayAsync())).join(',') === '5,7', 'read did not recover after failure')
+    if (cpu) { await cpu.dispose(); cpu = null }
+    await read()
+    return {policy, gpuFirst, warm, failureOnly, passed:true}
+  } finally {
+    // An unfixed Asyncify rejection never resumes C. Close the test page rather
+    // than waiting indefinitely for that runtime's deferred disposal.
+    if (!stuck) {
+      for (const t of owned) await t.dispose()
+      if (cpu) await cpu.dispose()
+      if (gpu) await gpu.dispose()
+    }
+  }
+}
+
 async function main() {
   const assert = require('node:assert/strict')
   const pg = require('..')
@@ -202,17 +259,29 @@ async function main() {
   let browser
   try {
     browser = await chromium.launch(launchOptionsFor({launcherName:'chromium', executablePath:process.env.POLY_BROWSER_PATH || ''}, 'webgpu').opts)
-    for (const asyncMode of [false, true]) for (const policy of ['batched-reuse','separate-fresh']) {
+    const cases = []
+    if (!process.argv.includes('--sync-peers'))
+      for (const asyncMode of [false, true]) for (const policy of ['batched-reuse','separate-fresh'])
+        cases.push({fn:checkPolicy, asyncMode, args:[asyncMode, policy]})
+    for (const policy of ['batched-reuse','separate-fresh']) {
+      for (const [gpuFirst,warm] of [[false,false], [true,false], [true,true]])
+        cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, gpuFirst, warm]})
+      cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, true, false, true]})
+    }
+    let failures = 0
+    for (const {fn, asyncMode, args} of cases) {
       const page = await browser.newPage()
       page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()) })
       try {
         await page.goto(`http://127.0.0.1:${server.address().port}`)
         await page.addScriptTag({url:`/${asyncMode ? 'async' : 'sync'}.js`})
-        console.log(JSON.stringify(await page.evaluate(({source, asyncMode, policy}) =>
-          new Function(`return (${source})`)()(polygrad, asyncMode, policy),
-        {source:checkPolicy.toString(), asyncMode, policy})))
+        console.log(JSON.stringify(await page.evaluate(({source, args}) =>
+          new Function(`return (${source})`)()(polygrad, ...args), {source:fn.toString(), args})))
+      } catch (error) {
+        failures++; console.error(fn.name, args, error)
       } finally { await page.close() }
     }
+    if (failures) throw new Error(`${failures} WebGPU contract cases failed`)
   } finally { await browser?.close(); server.close() }
 }
 

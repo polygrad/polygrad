@@ -15,6 +15,74 @@ const { PolyAsyncRequired } = require('../errors')
 const generatedBindings = require('./generated')
 const generatedDeviceCalls = require('./generated_device_calls')
 
+// The sync loader shares this module across bindings. GPU state and its lazy
+// initializer must belong to the module, regardless of a peer runtime's device.
+async function ensureModuleWebGPU(Module) {
+  if (Module.__polygradWebGpuState && Module.__polygradWebGpuState.device) {
+    return Module.__polygradWebGpuState
+  }
+  if (Module.__polygradWebGpuInit) return Module.__polygradWebGpuInit
+
+  Module.__polygradWebGpuInit = (async () => {
+    if (typeof navigator === 'undefined' || !navigator.gpu) {
+      throw new Error('polygrad: WebGPU not available')
+    }
+
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    if (!adapter) throw new Error('polygrad: no WebGPU adapter found')
+
+    const features = []
+    const hasShaderF16 = adapter.features.has('shader-f16')
+    if (hasShaderF16) features.push('shader-f16')
+    if (adapter.features.has('timestamp-query')) features.push('timestamp-query')
+
+    const device = await adapter.requestDevice({
+      requiredFeatures: features,
+      requiredLimits: {
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+        maxComputeWorkgroupsPerDimension: adapter.limits.maxComputeWorkgroupsPerDimension,
+        maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage,
+        maxBufferSize: adapter.limits.maxBufferSize,
+        maxComputeInvocationsPerWorkgroup: adapter.limits.maxComputeInvocationsPerWorkgroup,
+        maxComputeWorkgroupSizeX: adapter.limits.maxComputeWorkgroupSizeX,
+        maxComputeWorkgroupSizeY: adapter.limits.maxComputeWorkgroupSizeY,
+        maxComputeWorkgroupSizeZ: adapter.limits.maxComputeWorkgroupSizeZ,
+        maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize
+      }
+    })
+
+    const infinityBuf = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    })
+    device.queue.writeBuffer(infinityBuf, 0, new Float32Array([Infinity]))
+
+    Module.__polygradWebGpuState = {
+      adapter,
+      device,
+      submissionPolicy: Module.__polygradWebGpuPolicy,
+      adapterFeatures: [...adapter.features],
+      hasShaderF16,
+      infinityBuf,
+      buffers: new Map(),
+      bufferSizes: new Map(),
+      bufferOffsets: new Map(),
+      bufferViews: new Set(),
+      nextBufferId: 1,
+      pipelines: new Map(),
+      pipelineKeyToId: new Map(),
+      nextPipelineId: 1
+    }
+    return Module.__polygradWebGpuState
+  })()
+
+  try {
+    return await Module.__polygradWebGpuInit
+  } finally {
+    Module.__polygradWebGpuInit = null
+  }
+}
+
 /**
  * Wrap an already-loaded Emscripten module into a polygrad core binding.
  *
@@ -510,79 +578,16 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     throw new Error('polygrad: unsupported device \'' + deviceName + '\'')
   const resolvedDeviceName = deviceName === 'auto' ? 'wasm' : deviceName
   const deviceId = DEVICE_IDS[deviceName]
-  let webgpuSupportsF16 = false
-
   async function ensureWebGPU() {
     if (deviceName !== 'webgpu') {
       throw new Error('polygrad: WebGPU state requested for non-webgpu runtime')
     }
-    if (Module.__polygradWebGpuState && Module.__polygradWebGpuState.device) {
-      return Module.__polygradWebGpuState
-    }
-    if (Module.__polygradWebGpuInit) return Module.__polygradWebGpuInit
-
-    Module.__polygradWebGpuInit = (async () => {
-      if (typeof navigator === 'undefined' || !navigator.gpu) {
-        throw new Error('polygrad: WebGPU not available')
-      }
-
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-      if (!adapter) throw new Error('polygrad: no WebGPU adapter found')
-
-      const features = []
-      const hasShaderF16 = adapter.features.has('shader-f16')
-      if (hasShaderF16) features.push('shader-f16')
-      if (adapter.features.has('timestamp-query')) features.push('timestamp-query')
-
-      const device = await adapter.requestDevice({
-        requiredFeatures: features,
-        requiredLimits: {
-          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-          maxComputeWorkgroupsPerDimension: adapter.limits.maxComputeWorkgroupsPerDimension,
-          maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage,
-          maxBufferSize: adapter.limits.maxBufferSize,
-          maxComputeInvocationsPerWorkgroup: adapter.limits.maxComputeInvocationsPerWorkgroup,
-          maxComputeWorkgroupSizeX: adapter.limits.maxComputeWorkgroupSizeX,
-          maxComputeWorkgroupSizeY: adapter.limits.maxComputeWorkgroupSizeY,
-          maxComputeWorkgroupSizeZ: adapter.limits.maxComputeWorkgroupSizeZ,
-          maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize
-        }
-      })
-
-      const infinityBuf = device.createBuffer({
-        size: 4,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-      })
-      device.queue.writeBuffer(infinityBuf, 0, new Float32Array([Infinity]))
-
-      Module.__polygradWebGpuState = {
-        adapter,
-        device,
-        submissionPolicy: webgpuSubmissionPolicy,
-        adapterFeatures: [...adapter.features],
-        hasShaderF16,
-        infinityBuf,
-        buffers: new Map(),
-        bufferSizes: new Map(),
-        bufferOffsets: new Map(),
-        bufferViews: new Set(),
-        nextBufferId: 1,
-        pipelines: new Map(),
-        pipelineKeyToId: new Map(),
-        nextPipelineId: 1
-      }
-      webgpuSupportsF16 = hasShaderF16
-      return Module.__polygradWebGpuState
-    })()
-
-    try {
-      return await Module.__polygradWebGpuInit
-    } finally {
-      Module.__polygradWebGpuInit = null
-    }
+    return ensureModuleWebGPU(Module)
   }
 
-  Module.__polygradEnsureWebGPU = ensureWebGPU
+  if (!Module.__polygradEnsureWebGPU) {
+    Module.__polygradEnsureWebGPU = () => ensureModuleWebGPU(Module)
+  }
 
   function allocBytes(bytes) {
     const ptr = malloc(bytes.length || 1)
@@ -2576,7 +2581,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const limits = Module.__polygradWebGpuState?.device?.limits
       return {
         simd: true,
-        f16: deviceName !== 'webgpu' || webgpuSupportsF16,
+        f16: deviceName !== 'webgpu' || !!Module.__polygradWebGpuState?.hasShaderF16,
         f64: deviceName !== 'webgpu',
         core: 'wasm',
         device: resolvedDeviceName,

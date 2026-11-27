@@ -2,6 +2,8 @@
 
 ## 0.7.3 (Unreleased)
 
+- Fix WebGPU reads hanging after creating a sync CPU runtime. Shared Wasm
+  runtimes retain their GPU initializer, and readback failures reject reliably.
 - Add the JavaScript `webgpuSubmissionPolicy` option: choose separate dispatch
   submissions and fresh readback storage, or retain batching and reuse (default).
   The faster choice depends on the workload and browser.

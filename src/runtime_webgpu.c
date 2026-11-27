@@ -285,11 +285,12 @@ EM_JS(int, js_webgpu_write_buffer_from_hostkey, (uintptr_t handle, uintptr_t src
 })
 
 EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nbytes, int host_key, uintptr_t items, int count, uintptr_t execution_status), {
+  let checks = null;
+  try {
   const st = await Module.__polygradEnsureWebGPU();
   // Only the combined Model call closes its outer execution batch here. Pop
   // before readback commands: a mapping failure is not an execution failure.
-  const checks = execution_status ? Promise.resolve(st.batch && st.batch.depth ? st.batch.end(true) : 0) : null;
-  try {
+  checks = execution_status ? Promise.resolve(st.batch && st.batch.depth ? st.batch.end(true) : 0) : null;
   const reads = [];
   let copyBytes = 0;
   // Snapshot descriptors before waiting. Destinations and source storage remain
@@ -349,18 +350,27 @@ EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nb
     staging.unmap();
     success = true;
     return 0;
-  } catch (error) {
-    console.error('polygrad: WebGPU readback failed:', error);
-    return -1;
   } finally {
     if (success && reusable && !st.readbackStaging) st.readbackStaging = staging;
     else if (staging) staging.destroy();
   }
+  } catch (error) {
+    // A rejected EM_ASYNC_JS promise leaves C suspended. Initialization and
+    // descriptor errors must return the same numeric status as mapping errors.
+    console.error('polygrad: WebGPU readback failed:', error);
+    return -1;
   } finally {
     // Even descriptor/allocation/map failure must finish validation before C
     // releases storage or allows another call into the Asyncify runtime.
-    if (checks) {
-      const status = await checks;
+    if (execution_status) {
+      let status = -1;
+      try {
+        // Initialization can fail with a Model execution batch already open.
+        const st = Module.__polygradWebGpuState;
+        status = await (checks || (st && st.batch && st.batch.depth ? st.batch.end(true) : 0));
+      } catch (error) {
+        console.error('polygrad: WebGPU validation failed:', error);
+      }
       HEAP32[execution_status >>> 2] = status;
     }
   }
