@@ -70,8 +70,48 @@ PolyPatternMatcher *matcher(void) {
     register = {'entries': [{'id': 'test-backport', 'status': status, 'stages': [stage]}]}
     result = migration.validate_rule_group(group, tmp_path / 'reference', register)
     assert result['status'] == expected, result['errors']
+    aggregate = migration.validate_matcher_aggregate(
+        {'id': 'parent', 'rule_count': 2, 'components': ['child']},
+        [{**result, 'id': 'child'}],
+    )
+    assert aggregate['status'] == expected, aggregate['errors']
+    assert aggregate['tinygrad_rule_count'] == 2
+    assert aggregate['polygrad_rule_count'] == 1
     group['polygrad']['callbacks'] = ['absent']
-    assert migration.validate_rule_group(group, tmp_path / 'reference', register)['status'] == 'fail'
+    bad = migration.validate_rule_group(group, tmp_path / 'reference', register)
+    assert bad['status'] == 'fail'
+    assert migration.validate_matcher_aggregate(
+        {'id': 'parent', 'rule_count': 2, 'components': ['child']},
+        [{**bad, 'id': 'child'}],
+    )['status'] == 'fail'
+
+
+@pytest.mark.parametrize('group_id,divergence,counts', [
+    ('uop_symbolic_simple_local', 'PG-DIV-061', (50, 49)),
+    ('uop_sym_local', 'PG-DIV-060', (17, 17)),
+    ('uop_lower_weak', 'PG-DIV-057', (4, 5)),
+])
+def test_current_matcher_backports_keep_pin_inventory_and_exact_approval(group_id, divergence, counts):
+    config = json.loads((migration.ROOT / 'scripts/reference_migration_waves.json').read_text())
+    register = json.loads((migration.ROOT / 'test/fixtures/parity_divergences.json').read_text())
+    target = migration.ROOT / config['target_ref']
+    group = next(row for row in config['rule_groups'] if row['id'] == group_id)
+    result = migration.validate_rule_group(group, target, register)
+    assert result['status'] == 'pass', result['errors']
+    assert result['divergence_id'] == divergence
+    assert (len(result['tinygrad_rules']), len(result['polygrad_callbacks'])) == counts
+    assert [row['tinygrad_rule'] for row in result['resolved_mapping']] == list(range(counts[0]))
+    for field, value in (('status', 'open_debt'), ('stages', [])):
+        revoked = copy.deepcopy(register)
+        next(row for row in revoked['entries'] if row['id'] == divergence)[field] = value
+        assert migration.validate_rule_group(group, target, revoked)['status'] == 'fail'
+    missing = copy.deepcopy(register)
+    missing['entries'] = [row for row in missing['entries'] if row['id'] != divergence]
+    assert migration.validate_rule_group(group, target, missing)['status'] == 'fail'
+    for callbacks in (group['polygrad']['callbacks'][1:], [*group['polygrad']['callbacks'], 'unrelated_callback']):
+        changed = copy.deepcopy(group)
+        changed['polygrad']['callbacks'] = callbacks
+        assert migration.validate_rule_group(changed, target, register)['status'] == 'fail'
 
 
 def test_graph_corpus_includes_generated_registrations_without_running_cases(tmp_path):

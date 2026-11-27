@@ -8,7 +8,9 @@ are compiler traffic estimates, not allocations or measured DRAM traffic.
 import contextlib
 import gc
 import importlib
+import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -94,6 +96,36 @@ def test_expert_gather_across_split_threshold(runtime, rows):
     np.testing.assert_array_equal(got, table[ids])
 
 
+def unet_operation_budget(engine, register):
+    if engine == 'tinygrad':
+        return 18594
+    assert engine == 'polygrad'
+    assert register['reference']['commit'] == '6f87158d77f66a36d5f8bbe915170b24e2acabe8'
+    # The ELU-corrected pin measures 18784. Adding only the PG-DIV-061 x*0
+    # restriction measures 22072, with the same kernels, traffic and values.
+    for divergence, stage, commit in (
+        ('PG-DIV-030', 'tensor', '1c183e6de91ce83affc36f393641baee58f0e78e'),
+        ('PG-DIV-061', 'codegen', '9972be777071b1a306143e1ca79eb393ba554b26'),
+    ):
+        rows = [row for row in register['entries'] if row['id'] == divergence]
+        assert len(rows) == 1 and rows[0]['status'] == 'approved', divergence
+        assert stage in rows[0]['stages'] and commit in rows[0].get('upstream_commits', []), divergence
+    return 22072
+
+
+@pytest.mark.parametrize('divergence', ['PG-DIV-030', 'PG-DIV-061'])
+@pytest.mark.parametrize('field,value', [('status', 'open_debt'), ('stages', []), ('upstream_commits', [])])
+def test_unet_budget_requires_specific_backport_approval(divergence, field, value):
+    register = json.loads((Path(__file__).resolve().parents[2] / 'test/fixtures/parity_divergences.json').read_text())
+    assert unet_operation_budget('tinygrad', register) == 18594
+    assert unet_operation_budget('polygrad', register) == 22072
+    next(row for row in register['entries'] if row['id'] == divergence)[field] = value
+    with pytest.raises(AssertionError, match=divergence):
+        unet_operation_budget('polygrad', register)
+    # Revoking a port allowance must not change the original pin's budget.
+    assert unet_operation_budget('tinygrad', register) == 18594
+
+
 def test_unet_odd_spatial_work_budget(runtime):
     rt = runtime
     rng = np.random.default_rng(4)
@@ -108,9 +140,9 @@ def test_unet_odd_spatial_work_budget(runtime):
 
     # Pinned cat uses stack/flatten for equal widths, leaving concatenation
     # fused into the final convolution instead of storing a doubled skip tensor.
-    # Upstream 1c183e6de's overflow-safe ELU adds 190 ops versus v0.14;
-    # the pin with that exact formula also measures 18784, with unchanged traffic.
-    got = measure(rt, forward, dict(kernel_count=3, global_ops=18784, global_mem=3720, copies=0))
+    register = json.loads((Path(__file__).resolve().parents[2] / 'test/fixtures/parity_divergences.json').read_text())
+    got = measure(rt, forward, dict(kernel_count=3, global_ops=unet_operation_budget(ENGINE, register),
+                                    global_mem=3720, copies=0))
     torch = pytest.importorskip('torch')
     f = torch.nn.functional
     tx, td, tu, tm = [torch.from_numpy(v) for v in values]

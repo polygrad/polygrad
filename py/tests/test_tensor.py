@@ -2960,7 +2960,7 @@ class TestJit:
             [3.0, 4.0, 5.0, 1.0],
         )
 
-    def test_custom_kernel_rejects_bool_index_coordinate_before_codegen(self):
+    def test_custom_kernel_rejects_bool_index_coordinate_before_codegen(self, capfd):
         # Pinned codegen/__init__.py verifies spec_tensor before preprocess:
         # UOp.index(bool) constructs, but executing that body is invalid.
         def invalid_index_kernel(out):
@@ -2975,8 +2975,13 @@ class TestJit:
 
         out = Tensor.empty((1,), dtype='float32')
         invalid = out.custom_kernel(fxn=invalid_index_kernel)[0]
-        with pytest.raises(RuntimeError, match='poly_realize_tensors'):
+        capfd.readouterr()
+        with pytest.raises(RuntimeError, match=r'Tensor\.numpy: tensor readback failed'):
             invalid.numpy()
+        diagnostic = capfd.readouterr().err
+        assert 'UOp verification failed' in diagnostic
+        assert 'on INDEX float' in diagnostic
+        assert 'src[1]=CMPLT bool' in diagnostic
 
     def test_custom_kernel_exposes_uop_floor_div_and_mod(self):
         from polygrad.dtype import dtypes

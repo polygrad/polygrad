@@ -305,6 +305,7 @@ def validate_matcher_aggregate(aggregate: dict, groups: list[dict]) -> dict:
     by_id = {group["id"]: group for group in groups}
     errors: list[str] = []
     tinygrad_count = polygrad_count = 0
+    approved_delta = 0
     for group_id in aggregate["components"]:
         group = by_id.get(group_id)
         if group is None:
@@ -313,15 +314,22 @@ def validate_matcher_aggregate(aggregate: dict, groups: list[dict]) -> dict:
         if group["status"] != "pass": errors.append(f"component {group_id} is not green")
         tinygrad_count += len(group.get("tinygrad_rules", []))
         polygrad_count += len(group.get("polygrad_callbacks", []))
+        # Local validation checks exact callback order and the specific stage
+        # approval. Propagate only those validated deltas, keeping the pin's
+        # aggregate inventory intact. A failed child still fails its parent.
+        if group["status"] == "pass" and group.get("divergence_id"):
+            approved_delta += len(group["polygrad_callbacks"]) - len(group["tinygrad_rules"])
     expected = aggregate["rule_count"]
+    polygrad_expected = expected + approved_delta
     if tinygrad_count != expected: errors.append(f"Tinygrad aggregate {tinygrad_count} != {expected}")
-    if polygrad_count != expected: errors.append(f"Polygrad aggregate {polygrad_count} != {expected}")
+    if polygrad_count != polygrad_expected: errors.append(f"Polygrad aggregate {polygrad_count} != {polygrad_expected}")
     return {
         **aggregate,
         "status": "pass" if not errors else "fail",
         "errors": errors,
         "tinygrad_rule_count": tinygrad_count,
         "polygrad_rule_count": polygrad_count,
+        "approved_rule_delta": approved_delta,
     }
 
 

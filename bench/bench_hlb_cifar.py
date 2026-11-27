@@ -863,34 +863,38 @@ def approved_schedule_difference(
     config: dict[str, str], phase: str,
 ) -> str | None:
     # PG-DIV-043 stages Tensor._next_counter's two uint32 words before updating
-    # them for randperm. Pin + f0abe5fa7 alone reproduces these exact counters:
-    # one extra eager launch, 8 bytes read + 8 written. CUDA graph replay hides
-    # the launch in an existing batch, but still counts its memory traffic.
+    # them for randperm: one extra eager launch, 8 bytes read + 8 written.
+    # PG-DIV-061 retains floating zero products, increasing estimated ops.
+    # Pin + exactly f0abe5fa7 and the x*0 restriction from 9972be777 reproduces
+    # the complete tuples in all eight windows. Replay batches the extra copy.
     # This is an exact workload allowance, not a general +1-kernel tolerance.
     if config not in (SEMANTIC_CONFIG, TIMING_CONFIG):
         return None
     if phase == "eager":
         expected = (189, 749818116, 75322305825)
-        extra_kernels = 1
+        corrected = (190, 749818132, 76138097953)
     elif config == TIMING_CONFIG and phase in TIMING_PHASES[1:]:
         expected = (5, 749220508, 75316208777)
-        extra_kernels = 0
+        corrected = (5, 749220524, 76132000905)
     else:
         return None
     names = ("kernel_count", "global_mem", "global_ops")
     if tuple(tinygrad.get(name) for name in names) != expected or \
-       tuple(polygrad.get(name) for name in names) != (
-           expected[0] + extra_kernels, expected[1] + 16, expected[2]
-       ):
+       tuple(polygrad.get(name) for name in names) != corrected:
         return None
     registry = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
     if registry["reference"]["commit"] != "6f87158d77f66a36d5f8bbe915170b24e2acabe8":
         return None
-    for row in registry["entries"]:
-        if row["id"] == "PG-DIV-043" and row["status"] == "approved" and \
-           row.get("upstream_commits") == ["f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2"]:
-            return row["id"]
-    return None
+    for divergence, stage, commit in (
+        ("PG-DIV-043", "rangeify", "f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2"),
+        ("PG-DIV-061", "codegen", "9972be777071b1a306143e1ca79eb393ba554b26"),
+    ):
+        rows = [row for row in registry["entries"] if row["id"] == divergence]
+        if len(rows) != 1 or rows[0]["status"] != "approved" or \
+           rows[0].get("kind") != "upstream_backport" or stage not in rows[0].get("stages", []) or \
+           commit not in rows[0].get("upstream_commits", []):
+            return None
+    return "PG-DIV-043, PG-DIV-061"
 
 
 def compare_results(
@@ -963,15 +967,15 @@ def compare_results(
                 )
         step_detail.append(record)
 
-    kernel_equal = tinygrad["counters"]["kernel_count"] == polygrad["counters"]["kernel_count"]
     schedule_difference = approved_schedule_difference(
         tinygrad["counters"], polygrad["counters"], config, "eager"
     )
-    if not kernel_equal and schedule_difference is None:
-        findings.append(
-            "counters.kernel_count: "
-            f"{tinygrad['counters']['kernel_count']} != {polygrad['counters']['kernel_count']}"
-        )
+    # Equality of one field cannot admit a hybrid of the pin and backport.
+    # Keep every raw difference visible even when the full tuple is approved.
+    for name in ("kernel_count", "global_mem", "global_ops"):
+        a, b = tinygrad["counters"][name], polygrad["counters"][name]
+        if a != b and schedule_difference is None:
+            findings.append(f"counters.{name}: {a} != {b}; no approved counter tuple")
     counter_detail = {
         name: {
             "tinygrad": tinygrad["counters"][name],
@@ -1456,7 +1460,7 @@ def compare_timing_results(
             tg_window["counters"], pg_window["counters"], config, tg_window["phase"]
         )
         record["approved_schedule_difference"] = schedule_difference
-        for name in ("kernel_count", "global_mem"):
+        for name in ("kernel_count", "global_mem", "global_ops"):
             a = tg_window["counters"].get(name)
             b = pg_window["counters"].get(name)
             equal = a == b
@@ -1464,8 +1468,8 @@ def compare_timing_results(
                 "tinygrad": a, "polygrad": b, "equal": equal,
             }
             if not equal and schedule_difference is None:
-                findings.append(f"steps[{index}].counter.{name}: {a} != {b}")
-        for name in ("global_ops", "mem_used", "time_sum_s"):
+                findings.append(f"steps[{index}].counter.{name}: {a} != {b}; no approved counter tuple")
+        for name in ("mem_used", "time_sum_s"):
             a = tg_window["counters"].get(name)
             b = pg_window["counters"].get(name)
             record.setdefault("counters", {})[name] = {
