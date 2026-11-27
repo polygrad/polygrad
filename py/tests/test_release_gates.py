@@ -403,7 +403,8 @@ def test_qwen_fixture_gate_rejects_missing_file(tmp_path):
 
 
 @pytest.mark.parametrize('invoke_compiler', [False, True])
-def test_package_fallback_proves_compiler_execution_without_verbose_logs(tmp_path, monkeypatch, invoke_compiler):
+@pytest.mark.parametrize('mutate_artifact', [False, True])
+def test_package_fallback_proves_compiler_execution_without_verbose_logs(tmp_path, monkeypatch, invoke_compiler, mutate_artifact):
     install = runpy.run_path(str(ROOT / 'test/test_package_install.py'))['node_install']
 
     def fake_run(command, cwd, env, log):
@@ -417,12 +418,20 @@ def test_package_fallback_proves_compiler_execution_without_verbose_logs(tmp_pat
                 addon.touch()
             elif invoke_compiler:
                 assert subprocess.run([env['CC']], capture_output=True).returncode == 1
+                if mutate_artifact:
+                    (tmp_path / 'polygrad-test.tgz').write_bytes(b'changed during install')
             log.write_text('native addon built successfully' if native else
                            'native addon build failed (will use WASM fallback)', encoding='utf-8')
 
     monkeypatch.setitem(install.__globals__, 'run', fake_run)
-    if invoke_compiler:
+    if invoke_compiler and mutate_artifact:
+        with pytest.raises(RuntimeError, match='npm tarball changed'):
+            install(tmp_path, {}, 'npm', 'node')
+        assert not (tmp_path / 'SHA256SUMS').exists()
+    elif invoke_compiler:
         install(tmp_path, {}, 'npm', 'node')
+        import hashlib
+        assert (tmp_path / 'SHA256SUMS').read_text() == f'{hashlib.sha256(b"").hexdigest()}  polygrad-test.tgz\n'
     else:
         with pytest.raises(RuntimeError, match='forced compiler failure was not observed'):
             install(tmp_path, {}, 'npm', 'node')

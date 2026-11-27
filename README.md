@@ -982,6 +982,12 @@ run. Non-preflight failures do not stop later gates; any failed gate makes the
 final exit nonzero. Interruptions terminate child processes and mark remaining
 gates unrun. This target never publishes packages.
 
+For npm publication, use the `.tgz` retained by the successful
+`test-js-package-install` gate. Its log identifies the artifact and its
+`SHA256SUMS` file. Verify that checksum in the artifact directory, then run
+`npm publish /absolute/path/to/polygrad-0.7.3.tgz`. `make publish-js` rebuilds
+from `js/`, so it does not upload the exact tarball exercised by that gate.
+
 `make test-release-runner` tests orchestration without running acceptance.
 `make analyze` is the raw zero-warning check; release acceptance uses
 `test-analyze-reviewed` with [source-bound reviews](test/fixtures/analyzer_reviews.json).

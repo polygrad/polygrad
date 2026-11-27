@@ -2,6 +2,7 @@
 """Strict isolated installs of locally built release artifacts; retain raw logs."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -65,6 +66,7 @@ def node_install(work, env, npm, node, sdk=False, browser=False):
     run([npm, 'pack', '--ignore-scripts=false', '--pack-destination', str(work)],
         ROOT / 'js', env, work / 'pack.log')
     artifact = only_artifact(work, 'polygrad-*.tgz')
+    artifact_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
     for lane, expected in (('native', 'native'), ('fallback', 'wasm')):
         prefix = work / lane
         prefix.mkdir()
@@ -132,6 +134,11 @@ rt.dispose();
                 args.append('--conditions=browser')
             label = (subpath.replace('/', '-') or '-root') + ('-browser' if condition else '-node')
             run(args + ['-e', code], prefix, env, work / f'{lane}{label}.log')
+    # Publication must use the tarball installed above, not a rebuild of js/.
+    if hashlib.sha256(artifact.read_bytes()).hexdigest() != artifact_hash:
+        raise RuntimeError('npm tarball changed during package checks')
+    (work / 'SHA256SUMS').write_text(f'{artifact_hash}  {artifact.name}\n', encoding='utf-8')
+    print('Tested npm artifact:', artifact, 'SHA256:', artifact_hash, flush=True)
 
 
 def main():
