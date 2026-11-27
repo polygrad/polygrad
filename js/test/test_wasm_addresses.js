@@ -45,13 +45,13 @@ async function checkHostCopies(address) {
   assert.equal(await bridge('runtime_webgpu.c', 'js_webgpu_read_buffer', 'dst,handle,nbytes,host_key,items,count,execution_status', env)(address, 1, 4, 0), 0)
 }
 
-async function checkCheckedReadback() {
+async function checkCheckedReadback(submissionPolicy) {
   for (const failure of [null, 'validation', 'map', 'allocate']) {
     const heap = new Uint8Array(256).fill(99)
     let releaseChecks, startMap, destroyed = false, settled = false, pops = 0
     const gate = new Promise(resolve => {releaseChecks = resolve})
     const started = new Promise(resolve => {startMap = resolve})
-    const st = {buffers:new Map([[1,{size:4}]]),device:{
+    const st = {submissionPolicy,buffers:new Map([[1,{size:4}]]),device:{
       pushErrorScope(){}, popErrorScope(){pops++;return gate},
       createBuffer({size}) {
         if (failure==='allocate') {startMap();throw Error('allocate')}
@@ -84,7 +84,7 @@ async function checkCheckedReadback() {
     assert.equal(env.HEAP32[4],failure==='validation' ? -1 : 0)
     assert.equal(env.HEAPU8[128],failure ? 99 : 7)
     assert.equal(st.batch.depth,0)
-    if (failure!=='allocate') assert.equal(destroyed,Boolean(failure))
+    if (failure!=='allocate') assert.equal(destroyed,Boolean(failure) || submissionPolicy==='separate-fresh')
     st.readbackStaging?.destroy()
   }
 }
@@ -147,13 +147,13 @@ async function checkReadbackStaging() {
   st.readbackStaging.destroy()
 }
 
-async function checkGroupedReadback() {
+async function checkGroupedReadback(submissionPolicy) {
   const heap = new Uint8Array(4096), descriptors = new Uint32Array(heap.buffer, 64, 9)
   descriptors.set([256,1,3, 288,2,5, 0,999,0])
   let maps = 0, submits = 0, allocations = 0, failure, grow = false
   const sources = new Map([[1,{size:16,bytes:new Uint8Array(16).fill(11)}],
     [2,{size:8,bytes:new Uint8Array(8).fill(22)}]])
-  const st = {buffers:sources,bufferOffsets:new Map([[1,4]]),device:{
+  const st = {submissionPolicy,readbackStaging:null,buffers:sources,bufferOffsets:new Map([[1,4]]),device:{
     limits:{maxBufferSize:4096},
     createBuffer({size}) {
       if(failure==='allocate')throw Error('allocation failure')
@@ -176,7 +176,8 @@ async function checkGroupedReadback() {
     GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(){}}}
   const read=bridge('runtime_webgpu.c','js_webgpu_read_buffer','dst,handle,nbytes,host_key,items,count,execution_status',env)
   for(let i=0;i<20;i++)assert.equal(await read(0,0,0,0,64,3),0)
-  assert.equal(maps,20);assert.equal(submits,20);assert.equal(allocations,1)
+  assert.equal(maps,20);assert.equal(submits,20)
+  assert.equal(allocations,submissionPolicy==='separate-fresh' ? 20 : 1)
   assert.deepEqual(Array.from(heap.slice(256,260)),[11,11,11,0])
   assert.deepEqual(Array.from(heap.slice(288,294)),[22,22,22,22,22,0])
   const cached=st.readbackStaging
@@ -195,7 +196,7 @@ async function checkGroupedReadback() {
   failure=null;grow=true
   assert.equal(await read(0,0,0,0,64,3),0)
   assert.equal(heap[256],0);assert.equal(env.HEAPU8[256],11);assert.equal(env.HEAPU8[288],22)
-  st.readbackStaging.destroy()
+  st.readbackStaging?.destroy()
 }
 
 async function checkWebgpu(address, timed, validationError = false, repeats = 1, sampleUs = 200, failRound = 1) {
@@ -271,7 +272,7 @@ function checkWasm(address, count) {
 }
 
 ;(async () => {
-  await checkCheckedReadback()
+  for (const policy of ['batched-reuse','separate-fresh']) await checkCheckedReadback(policy)
   await checkReadbackStaging()
   for (const address of [1024, 0x80000400, 0x80000400 | 0]) {
     await checkHostCopies(address)
@@ -288,6 +289,6 @@ function checkWasm(address, count) {
     await checkWebgpu(address, true, false, -1, 10000)
     for (let count = 0; count <= 9; count++) checkWasm(address, count)
   }
-  await checkGroupedReadback()
-  console.log('Wasm addresses, timing and readback staging: 90 scenarios passed')
+  for (const policy of ['batched-reuse','separate-fresh']) await checkGroupedReadback(policy)
+  console.log('Wasm addresses, timing and readback staging: 95 scenarios passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

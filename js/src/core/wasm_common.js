@@ -20,10 +20,19 @@ const generatedDeviceCalls = require('./generated_device_calls')
  *
  * @param {object} Module - Ready Emscripten Module.
  * @param {string} device - Device name ('auto', 'cpu', 'wasm', 'interp', 'webgpu')
+ * @param {string} webgpuSubmissionPolicy - Validated submission/readback policy.
  * @returns {object} Internal core object.
  */
-function createWasmCoreFromModule(Module, device) {
+function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batched-reuse') {
   const deviceName = device || 'auto'
+  if (deviceName === 'webgpu') {
+    // Sync runtimes share one module/GPU state. Never silently reconfigure a
+    // live peer, including one whose lazy GPU initialization is still pending.
+    if (Module.__polygradWebGpuPolicy && Module.__polygradWebGpuPolicy !== webgpuSubmissionPolicy) {
+      throw new Error('polygrad: WebGPU policy already initialized; use createAsync() for a separate module')
+    }
+    Module.__polygradWebGpuPolicy = webgpuSubmissionPolicy
+  }
   const callDevice = generatedDeviceCalls(Module)
   Module.__polygradHostBuffers = Module.__polygradHostBuffers || new Map()
 
@@ -549,6 +558,7 @@ function createWasmCoreFromModule(Module, device) {
       Module.__polygradWebGpuState = {
         adapter,
         device,
+        submissionPolicy: webgpuSubmissionPolicy,
         adapterFeatures: [...adapter.features],
         hasShaderF16,
         infinityBuf,
@@ -2570,6 +2580,7 @@ function createWasmCoreFromModule(Module, device) {
         f64: deviceName !== 'webgpu',
         core: 'wasm',
         device: resolvedDeviceName,
+        ...(deviceName === 'webgpu' ? {webgpuSubmissionPolicy} : {}),
         // These are limits of the requested device, not total available GPU RAM.
         limits: limits ? {
           maxBufferSize: limits.maxBufferSize,

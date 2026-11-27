@@ -127,6 +127,10 @@ function parseBrowserSpecs() {
     .map(parseBrowserSpec)
 }
 
+function parseDevices(value = process.env.POLY_BROWSER_DEVICES) {
+  return (value || 'auto,interp,webgpu').split(',').map(s => s.trim()).filter(Boolean)
+}
+
 function launchOptionsFor(spec, device) {
   const opts = {}
   if (spec.channel) opts.channel = spec.channel
@@ -260,10 +264,7 @@ async function main() {
   const port = server.address().port
   console.log(`Server listening on http://127.0.0.1:${port}/`)
 
-  const devices = (process.env.POLY_BROWSER_DEVICES || 'auto,interp,webgpu')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean)
+  const devices = parseDevices()
   const browserSpecs = parseBrowserSpecs()
   const skipUnavailable = process.env.POLY_BROWSER_SKIP_UNAVAILABLE === '1'
   let totalFailed = 0
@@ -311,7 +312,7 @@ async function main() {
   process.exit(totalFailed > 0 ? 1 : 0)
 }
 
-module.exports = { runForDevice, launchOptionsFor, probeDevice, checkTemporarySpace }
+module.exports = { runForDevice, launchOptionsFor, probeDevice, checkTemporarySpace, parseDevices }
 
 if (require.main === module) main().catch(e => {
   console.error(e)

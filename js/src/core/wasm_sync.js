@@ -31,10 +31,10 @@ function getSyncModule() {
   return _syncModule
 }
 
-function createWasmCoreSync(device, env) {
+function createWasmCoreSync(device, env, webgpuSubmissionPolicy) {
   const Module = loadSyncWithEnv(getSyncModule, env)
   checkSyncEnv(Module, env)
-  return createWasmCoreFromModule(Module, device)
+  return createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy)
 }
 
 module.exports = { createWasmCoreSync, createWasmCore: createWasmCoreSync }

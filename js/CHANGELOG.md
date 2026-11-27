@@ -2,6 +2,9 @@
 
 ## 0.7.3 (Unreleased)
 
+- Add `webgpuSubmissionPolicy: 'separate-fresh'` for separate dispatch submissions
+  and fresh readback storage. The default remains `'batched-reuse'`; measure both
+  on your workload and browser before choosing.
 - Extend native CPU matmul coverage with `kernels: true` to common output
   widths such as 32, 256 and 1024. New shapes have a work threshold; larger new
   shapes require a single CPU worker. Existing 4×24 selection stays unchanged.

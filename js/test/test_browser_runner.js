@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const { runForDevice, launchOptionsFor, probeDevice, checkTemporarySpace } = require('./browser/run')
+const { runForDevice, launchOptionsFor, probeDevice, checkTemporarySpace, parseDevices } = require('./browser/run')
 
 async function check(device) {
   const results = { passed: 1, failed: 0 }
@@ -27,6 +27,11 @@ async function check(device) {
 }
 
 (async () => {
+  assert.deepEqual(parseDevices('auto, webgpu'), ['auto', 'webgpu'])
+  assert.deepEqual(parseDevices(' webgpu, , auto, '), ['webgpu', 'auto'])
+  assert.deepEqual(parseDevices('auto, interp'), ['auto', 'interp'])
+  assert.deepEqual(parseDevices(''), ['auto', 'interp', 'webgpu'])
+  assert.deepEqual(parseDevices(' '), [])
   assert.throws(() => checkTemporarySpace('/small', { bavail: 100000, bsize: 4096 }), /Set BROWSER_TMPDIR/)
   checkTemporarySpace('/large', { bavail: 524288, bsize: 4096 })
   const qwen = fs.readFileSync(require.resolve('./browser/qwen_webgpu'), 'utf8')

@@ -24,9 +24,23 @@ function normalizeOptions(opts) {
   if (options.kernels != null && typeof options.kernels !== 'boolean') {
     throw new TypeError('kernels must be a boolean')
   }
+  if (options.webgpuSubmissionPolicy !== undefined) {
+    if (!['batched-reuse', 'separate-fresh'].includes(options.webgpuSubmissionPolicy)) {
+      throw new TypeError("webgpuSubmissionPolicy must be 'batched-reuse' or 'separate-fresh'")
+    }
+  }
   validateEnv(options.env)
 
   return options
+}
+
+function checkWebGPUPolicy(options) {
+  // Node resolves POLY_CORE/POLY_DEV/DEV after initial normalization. Check
+  // compatibility here, using effective options, before allocating a core.
+  if (options.webgpuSubmissionPolicy !== undefined &&
+      (options.device !== 'webgpu' || options.core === 'native')) {
+    throw new TypeError("webgpuSubmissionPolicy requires device='webgpu' with a Wasm core")
+  }
 }
 
 class PolyRuntime {
@@ -417,6 +431,7 @@ function createRuntime(opts, resolveCore) {
     throw new TypeError('polygrad: createRuntime requires a core resolver')
   }
   const options = normalizeOptions(opts)
+  checkWebGPUPolicy(options)
   const binding = resolveCore(options.core, options)
   if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
     binding.destroy()
@@ -435,6 +450,7 @@ async function createRuntimeAsync(opts, resolveCore) {
     throw new TypeError('polygrad: createRuntimeAsync requires a core resolver')
   }
   const options = normalizeOptions(opts)
+  checkWebGPUPolicy(options)
   const binding = await resolveCore(options.core, options)
   if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
     binding.destroy()

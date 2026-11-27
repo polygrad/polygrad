@@ -58,6 +58,8 @@ function parseArgs(argv) {
     else if (a === "--device") args.device = next();
     else if (a === "--pipeline") args.pipeline = next();
     else if (a === "--baseline-pipeline") args.baselinePipeline = next();
+    else if (a === "--webgpu-submission-policy") args.webgpuSubmissionPolicy = next();
+    else if (a === "--baseline-webgpu-submission-policy") args.baselineWebgpuSubmissionPolicy = next();
     else if (a === "--no-profile-timestamps") args.profileTimestamps = false;
     else if (a === "--page-pairs") args.pagePairs = Number(next());
     else if (a === "--polygrad-only") args.polygradOnly = true;
@@ -77,6 +79,7 @@ function parseArgs(argv) {
     else if (a === "--no-kernels") args.kernels = false;
     else if (a === "--stage-breakdown") args.stageBreakdown = true;
     else if (a === "--help" || a === "-h") {
+      console.log('WebGPU policy: --webgpu-submission-policy batched-reuse|separate-fresh; --baseline-webgpu-submission-policy selects the baseline independently');
       console.log('Kernel controls: --kernel-qualify --pipeline whole (twenty fresh pages, no baseline; not a whole-call approval)');
       console.log("Usage: node bench/bench_jax_js_browser_model_wasm.mjs [--device wasm|webgpu] [--pipeline staged|whole|captured-stages] [--baseline-pipeline staged|whole|captured-stages] [--no-profile-timestamps] [--cases a,b] [--iters N] [--warmup N] [--paired] [--rounds N] [--bundle repo/path.js] [--baseline repo/old.js] [--async] [--kernels|--no-kernels] [--stage-breakdown] [--output report.json] [--max-slowdown 0.10] [--page-pairs 10] [--polygrad-only] [--qualify] [--structure] [--snapshot file.json [--update-snapshot]]");
       process.exit(0);
@@ -93,6 +96,12 @@ function parseArgs(argv) {
   for (const name of args.cases) {
     if (!CASES[name]) throw new Error("unknown case '" + name + "'");
   }
+  for (const policy of [args.webgpuSubmissionPolicy, args.baselineWebgpuSubmissionPolicy]) {
+    if (policy !== undefined && (args.device !== 'webgpu' || !['batched-reuse', 'separate-fresh'].includes(policy)))
+      throw new Error('submission policy requires --device webgpu and batched-reuse or separate-fresh');
+  }
+  if (args.baselineWebgpuSubmissionPolicy !== undefined && !args.baseline)
+    throw new Error('--baseline-webgpu-submission-policy requires --baseline');
   if (!Number.isFinite(args.iters) || args.iters <= 0) throw new Error("--iters must be positive");
   if (!Number.isFinite(args.warmup) || args.warmup < 0) throw new Error("--warmup must be nonnegative");
   if (!Number.isInteger(args.rounds) || args.rounds <= 0) throw new Error("--rounds must be a positive integer");
@@ -163,7 +172,7 @@ function makePage() {
 ${args.structure || args.qualify || args.kernelQualify ? '<script src="/js/test/test_jit_boundaries.js"></script>' : ''}
 <script type="module">
 import { checkWorkload, modelReference, timeWorkload, measureKernelBlocks, assertClose } from "/bench/wasm_checks.mjs";
-import { observeWebGPU } from "/bench/webgpu_profile.mjs";
+import { observeWebGPU, assertWebGPUSubmissionPolicy } from "/bench/webgpu_profile.mjs";
 const args = ${JSON.stringify(args)};
 const CASES = ${JSON.stringify(CASES)};
 let blockUntilReady, defaultDevice, init, jit, nn, np;
@@ -785,8 +794,11 @@ async function main() {
 
   const pg = await polygrad[args.async ? "createAsync" : "create"]({
     core: "wasm", device: gpu ? "webgpu" : "auto", kernels: args.kernels,
+    webgpuSubmissionPolicy: args.webgpuSubmissionPolicy,
     env: args.kernels ? { POLY_DEBUG_KERNELS: "1" } : {},
   });
+  try { assertWebGPUSubmissionPolicy(pg, args.webgpuSubmissionPolicy); }
+  catch (error) { await pg.dispose?.(); throw error; }
   if (!args.polygradOnly) {
     const devices = await init(args.device);
     if (!devices.includes(args.device)) throw new Error("jax-js requested device unavailable: " + args.device);
@@ -900,8 +912,9 @@ async function main() {
       launchOptionsFor({ launcherName: "chromium" }, "webgpu").opts : { args: ["--no-sandbox"] });
     report.browser = browser.version();
     // ABBA pages in one browser isolate bundle identity from browser restarts.
-    const candidate = { bundle: args.bundle, pipeline: args.pipeline };
-    const baseline = { bundle: args.baseline ?? args.bundle, pipeline: args.baselinePipeline ?? args.pipeline };
+    const candidate = { bundle: args.bundle, pipeline: args.pipeline, webgpuSubmissionPolicy: args.webgpuSubmissionPolicy };
+    const baseline = { bundle: args.baseline ?? args.bundle, pipeline: args.baselinePipeline ?? args.pipeline,
+      webgpuSubmissionPolicy: args.baselineWebgpuSubmissionPolicy };
     const lanes = args.kernelQualify ? Array.from({ length: 20 }, (_, kernelPage) => ({ ...candidate, kernelPage }))
       : args.qualify ? Array.from({ length: args.pagePairs }, (_, pair) =>
       ['identity', 'kernel', 'host'].map((_, i, controls) => controls[(i + pair) % controls.length]).flatMap(control =>

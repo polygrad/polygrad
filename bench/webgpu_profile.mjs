@@ -1,3 +1,12 @@
+export function assertWebGPUSubmissionPolicy(runtime, requested) {
+  // Historical bundles can ignore unknown options. An explicit policy label
+  // is evidence only when the runtime confirms it before any workload runs.
+  if (requested === undefined) return;
+  const actual = runtime.caps?.webgpuSubmissionPolicy;
+  if (actual !== requested)
+    throw new Error(`requested WebGPU submission policy '${requested}', but runtime reports '${actual ?? 'unavailable'}'`);
+}
+
 // Benchmark-only observation. Timed calls keep their normal submission path;
 // timestamp queries and method instrumentation are installed only for profiles.
 export function observeWebGPU() {

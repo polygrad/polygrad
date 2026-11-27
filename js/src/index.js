@@ -37,7 +37,7 @@ function resolveNodeCore(name, opts) {
   }
   if (name === 'wasm') {
     const { createWasmCoreSync } = require('./core/wasm')
-    return createWasmCoreSync(opts.device, opts.env)
+    return createWasmCoreSync(opts.device, opts.env, opts.webgpuSubmissionPolicy)
   }
 
   if (name === 'native') {
@@ -57,7 +57,7 @@ function resolveNodeCore(name, opts) {
   } catch (e) { /* fall through to WASM */ }
 
   const { createWasmCoreSync } = require('./core/wasm')
-  return createWasmCoreSync(opts.device)
+  return createWasmCoreSync(opts.device, opts.env, opts.webgpuSubmissionPolicy)
 }
 
 async function resolveNodeCoreAsync(name, opts) {
@@ -66,7 +66,7 @@ async function resolveNodeCoreAsync(name, opts) {
   }
   if (name === 'wasm') {
     const { createWasmCoreAsync } = require('./core/wasm')
-    return createWasmCoreAsync(opts.device, opts.env)
+    return createWasmCoreAsync(opts.device, opts.env, opts.webgpuSubmissionPolicy)
   }
 
   if (name === 'native') {
@@ -84,7 +84,7 @@ async function resolveNodeCoreAsync(name, opts) {
   } catch (e) { /* fall through to WASM */ }
 
   const { createWasmCoreAsync } = require('./core/wasm')
-  return createWasmCoreAsync(opts.device)
+  return createWasmCoreAsync(opts.device, opts.env, opts.webgpuSubmissionPolicy)
 }
 
 function create(opts) {

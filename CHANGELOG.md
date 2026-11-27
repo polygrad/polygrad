@@ -2,6 +2,9 @@
 
 ## 0.7.3 (Unreleased)
 
+- Add the JavaScript `webgpuSubmissionPolicy` option: choose separate dispatch
+  submissions and fresh readback storage, or retain batching and reuse (default).
+  The faster choice depends on the workload and browser.
 - Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
   and 1024. Preserve existing 4×24 tiles. New tiles require enough work to
   amortize packing; larger new shapes require a single CPU worker.

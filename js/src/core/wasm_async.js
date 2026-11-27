@@ -27,9 +27,9 @@ function getAsyncModuleFactory() {
   return _asyncModuleFactory
 }
 
-async function createWasmCoreAsync(device, env) {
+async function createWasmCoreAsync(device, env, webgpuSubmissionPolicy) {
   const Module = await getAsyncModuleFactory()({ polygradEnv: startupEnv(env) })
-  return createWasmCoreFromModule(Module, device)
+  return createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy)
 }
 
 module.exports = { createWasmCoreAsync }

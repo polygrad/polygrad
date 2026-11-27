@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeWebGPU } from './webgpu_profile.mjs';
+import { observeWebGPU, assertWebGPUSubmissionPolicy } from './webgpu_profile.mjs';
+
+test('explicit WebGPU policy requires runtime confirmation, while old implicit bundles remain valid', () => {
+  assert.doesNotThrow(() => assertWebGPUSubmissionPolicy({}));
+  for (const requested of ['batched-reuse', 'separate-fresh']) {
+    assert.doesNotThrow(() => assertWebGPUSubmissionPolicy({caps:{webgpuSubmissionPolicy:requested}}, requested));
+    assert.throws(() => assertWebGPUSubmissionPolicy({}, requested), /runtime reports 'unavailable'/);
+    assert.throws(() => assertWebGPUSubmissionPolicy({caps:{}}, requested), /runtime reports 'unavailable'/);
+  }
+  assert.throws(() => assertWebGPUSubmissionPolicy({caps:{webgpuSubmissionPolicy:'batched-reuse'}}, 'separate-fresh'),
+    /requested WebGPU submission policy 'separate-fresh'.*runtime reports 'batched-reuse'/);
+});
 
 test('GPU observer counts calls without inventing unsupported timestamps and restores hooks', async t => {
   const saved = { GPUAdapter: globalThis.GPUAdapter, GPUBuffer: globalThis.GPUBuffer };

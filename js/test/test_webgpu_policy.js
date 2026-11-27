@@ -1,0 +1,220 @@
+'use strict'
+
+// Serialized into a browser page by the runner below. Both loaders exercise
+// the public option; async runtimes must also retain independent GPU policies.
+async function checkPolicy(pg, asyncMode, policy) {
+  const assert = (ok, message) => { if (!ok) throw new Error(message) }
+  const create = opts => asyncMode ? pg.createAsync(opts) : pg.create(opts)
+  const opts = {core:'wasm', device:'webgpu', webgpuSubmissionPolicy:policy}
+  const rt = await create(opts)
+  let other
+  try {
+    assert(rt.caps.webgpuSubmissionPolicy === policy, 'runtime lost its policy')
+    const opposite = policy === 'separate-fresh' ? 'batched-reuse' : 'separate-fresh'
+    let conflict
+    try { other = await create({...opts, webgpuSubmissionPolicy:opposite}) }
+    catch (error) { conflict = error }
+    if (asyncMode) {
+      assert(other && !conflict, 'async policies must be independent')
+      const t = new other.Tensor([5])
+      try { assert((await t.toArrayAsync())[0] === 5, 'other runtime read failed') }
+      finally { await t.dispose() }
+      assert(other.caps.webgpuSubmissionPolicy === opposite, 'other policy changed')
+    } else {
+      assert(conflict && /policy.*initialized.*createAsync/.test(conflict.message),
+        'shared sync module must reject conflicting policies before allocation')
+    }
+
+    const x = new rt.Tensor(new Float32Array([1, 2, 3, 4]))
+    await x.realizeAsync()
+    const state = rt._core.Module.__polygradWebGpuState, device = state.device
+    assert(state.submissionPolicy === policy, 'GPU state lost its policy')
+    if (other) assert(other._core.Module.__polygradWebGpuState !== state, 'GPU state leaked between modules')
+    const createEncoder = device.createCommandEncoder, createBuffer = device.createBuffer
+    const submit = device.queue.submit
+    let submissions = 0, dispatches = 0, inject = false, holdMap = false, releaseMap, mapped
+    const staging = []
+    device.createCommandEncoder = function(...args) {
+      const enc = createEncoder.apply(this, args), begin = enc.beginComputePass
+      enc.beginComputePass = function(...args) {
+        const pass = begin.apply(this, args), dispatch = pass.dispatchWorkgroups
+        pass.dispatchWorkgroups = function(...args) {
+          dispatches++
+          return dispatch.apply(this, inject && dispatches === 2 ? [0x7fffffff, 1, 1] : args)
+        }
+        return pass
+      }
+      return enc
+    }
+    device.queue.submit = function(...args) { submissions++; return submit.apply(this, args) }
+    device.createBuffer = function(desc) {
+      const buffer = createBuffer.call(this, desc)
+      if (desc.usage & GPUBufferUsage.MAP_READ) {
+        const rec = {buffer, destroyed:false}, destroy = buffer.destroy, map = buffer.mapAsync
+        staging.push(rec)
+        buffer.destroy = function() { rec.destroyed = true; return destroy.call(this) }
+        buffer.mapAsync = async function(...args) {
+          await map.apply(this, args)
+          if (holdMap) await new Promise(resolve => { releaseMap = resolve; mapped() })
+        }
+      }
+      return buffer
+    }
+    const owned = [x]
+    const make = () => {
+      const a = x.mul(3.125).contiguous(), y = a.add(1.625)
+      owned.push(a, y)
+      return y
+    }
+    try {
+      const y = make()
+      await y.realizeAsync()
+      assert(dispatches === 2, 'dependent kernel fixture changed')
+      assert(submissions === (policy === 'separate-fresh' ? 2 : 1), 'submission policy was ignored')
+      for (let i = 0; i < 3; i++) {
+        const values = await y.toArrayAsync()
+        assert(values.join(',') === '4.75,7.875,11,14.125', 'readback values changed')
+      }
+      assert(staging.length === (policy === 'separate-fresh' ? 3 : 1), 'staging policy was ignored')
+      assert(staging.every(s => s.destroyed === (policy === 'separate-fresh')), 'completed staging lifetime changed')
+
+      dispatches = 0; inject = true
+      const bad = make()
+      let rejected = false
+      try { await bad.toArrayAsync() } catch (_) { rejected = true }
+      assert(dispatches === 2 && rejected, 'later invalid dispatch published a result')
+      inject = false
+      assert((await bad.toArrayAsync()).join(',') === '4.75,7.875,11,14.125', 'failed realization did not recover')
+
+      const placeholder = rt.Tensor.empty([4])
+      owned.push(placeholder)
+      const model = await rt.Model.fromCallableAsync(({x}) =>
+        ({y:x.mul(2).contiguous().add(3), z:x}), {inputs:{x:placeholder}})
+      try {
+        const result = await model.forwardAsync({x:new Float32Array([1,2,3,4])})
+        assert(result.y.join(',') === '5,7,9,11' && result.z.join(',') === '1,2,3,4',
+          'Model aggregate readback changed')
+        dispatches = 0; inject = true; rejected = false
+        try { await model.forwardAsync({x:new Float32Array([1,2,3,4])}) }
+        catch (_) { rejected = true }
+        assert(rejected && dispatches >= 2,
+          `Model invalid dispatch: rejected=${rejected}, dispatches=${dispatches}`)
+        inject = false; rejected = false
+        try { await model.readBufferAsync('y') } catch (_) { rejected = true }
+        assert(rejected, 'Model exposed its unwritten output after failure')
+      } finally { inject = false; await model.dispose() }
+
+      holdMap = true
+      const mapStarted = new Promise(resolve => { mapped = resolve })
+      const pending = y.toArrayAsync()
+      await mapStarted
+      const close = rt.dispose()
+      assert(!staging.at(-1).destroyed, 'pending staging was destroyed before mapping completed')
+      releaseMap()
+      assert((await pending).join(',') === '4.75,7.875,11,14.125', 'pending read changed during disposal')
+      await close
+      assert(staging.every(s => s.destroyed), 'runtime disposal retained staging')
+      assert(rt.dispose() === close, 'disposal must remain idempotent')
+      if (other) {
+        const t = new other.Tensor([9])
+        try { assert((await t.toArrayAsync())[0] === 9, 'disposing a runtime affected its peer') }
+        finally { await t.dispose() }
+      }
+    } finally {
+      if (releaseMap) releaseMap()
+      device.createCommandEncoder = createEncoder; device.createBuffer = createBuffer
+      device.queue.submit = submit
+      for (const tensor of owned) await tensor.dispose()
+    }
+  } finally { await rt.dispose(); if (other) await other.dispose() }
+  return {asyncMode, policy, passed:true}
+}
+
+async function checkNodePolicyEnvironment(pg) {
+  const assert = require('node:assert/strict')
+  const keys = ['POLY_CORE', 'POLY_DEV', 'DEV']
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  const cases = [
+    {env:{POLY_DEV:'webgpu'}, opts:{core:'wasm'}},
+    {env:{POLY_DEV:'webgpu'}, opts:{core:'wasm', device:'auto'}},
+    {env:{DEV:'webgpu'}, opts:{core:'wasm'}},
+    {env:{POLY_CORE:'wasm', POLY_DEV:'webgpu'}, opts:{}},
+    {env:{POLY_DEV:'cpu'}, opts:{core:'wasm', device:'webgpu'}},
+    {env:{POLY_DEV:'webgpu', DEV:'cpu'}, opts:{core:'wasm'}},
+    {env:{POLY_DEV:'webgpu'}, opts:{core:'wasm', device:'cpu'}, reject:true},
+    {env:{POLY_DEV:'cpu', DEV:'webgpu'}, opts:{core:'wasm'}, reject:true},
+    {env:{POLY_CORE:'native', POLY_DEV:'webgpu'}, opts:{}, reject:true},
+  ]
+  try {
+    for (const asyncMode of [false, true]) for (const scenario of cases) {
+      for (const key of keys) delete process.env[key]
+      Object.assign(process.env, scenario.env)
+      const create = async () => {
+        const opts = {...scenario.opts, webgpuSubmissionPolicy:'separate-fresh'}
+        const rt = await (asyncMode ? pg.createAsync(opts) : pg.create(opts))
+        try {
+          assert.equal(rt.device, 'webgpu')
+          assert.equal(rt.caps.webgpuSubmissionPolicy, 'separate-fresh')
+        } finally { await rt.dispose() }
+      }
+      if (scenario.reject) await assert.rejects(create, /webgpuSubmissionPolicy/)
+      else await create()
+    }
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+  console.log('WebGPU policy Node environment selection: 18 passed')
+}
+
+async function main() {
+  const assert = require('node:assert/strict')
+  const pg = require('..')
+  for (const asyncMode of [false, true]) {
+    for (const opts of [
+      ...['bad', true, 1].map(webgpuSubmissionPolicy => ({device:'webgpu', webgpuSubmissionPolicy})),
+      {device:'cpu', webgpuSubmissionPolicy:'separate-fresh'},
+      {core:'native', device:'webgpu', webgpuSubmissionPolicy:'batched-reuse'},
+    ]) await assert.rejects(async () => {
+      const rt = await (asyncMode ? pg.createAsync(opts) : pg.create(opts))
+      await rt.dispose()
+    }, /webgpuSubmissionPolicy/)
+  }
+  console.log('WebGPU policy option validation: 10 passed')
+  await checkNodePolicyEnvironment(pg)
+  if (!process.argv.includes('--browser')) return
+  const {parseDevices, launchOptionsFor} = require('./browser/run')
+  if (!parseDevices().includes('webgpu')) {
+    console.log('WebGPU policy browser checks skipped: WebGPU excluded by POLY_BROWSER_DEVICES')
+    return
+  }
+  const fs = require('node:fs'), path = require('node:path'), http = require('node:http')
+  const {chromium} = require('playwright')
+  const server = http.createServer((req, res) => {
+    if (req.url === '/sync.js' || req.url === '/async.js') {
+      res.setHeader('Content-Type','text/javascript')
+      fs.createReadStream(path.join(__dirname, '../dist', `polygrad.${req.url.slice(1)}`)).pipe(res)
+    } else { res.setHeader('Content-Type','text/html'); res.end('<!doctype html>') }
+  })
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
+  let browser
+  try {
+    browser = await chromium.launch(launchOptionsFor({launcherName:'chromium', executablePath:process.env.POLY_BROWSER_PATH || ''}, 'webgpu').opts)
+    for (const asyncMode of [false, true]) for (const policy of ['batched-reuse','separate-fresh']) {
+      const page = await browser.newPage()
+      page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()) })
+      try {
+        await page.goto(`http://127.0.0.1:${server.address().port}`)
+        await page.addScriptTag({url:`/${asyncMode ? 'async' : 'sync'}.js`})
+        console.log(JSON.stringify(await page.evaluate(({source, asyncMode, policy}) =>
+          new Function(`return (${source})`)()(polygrad, asyncMode, policy),
+        {source:checkPolicy.toString(), asyncMode, policy})))
+      } finally { await page.close() }
+    }
+  } finally { await browser?.close(); server.close() }
+}
+
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1 })
+module.exports = {checkPolicy}

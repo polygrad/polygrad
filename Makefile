@@ -1100,6 +1100,7 @@ test-js-lifecycle: verify-source-mirrors wasm-pkg js/build/Release/polygrad_napi
 	$(NODE) js/test/test_lifecycle_node.js
 
 test-js-wasm: verify-source-mirrors wasm-pkg
+	$(NODE) js/test/test_webgpu_policy.js
 	$(NODE) js/test/test_wasm.js
 	$(NODE) js/test/test_jit_boundaries.js
 	$(NODE) js/test/test_wasm_env.js
@@ -1175,6 +1176,13 @@ BROWSER_TMPDIR ?= /tmp
 test-js-browser: test-browser-runner verify-source-mirrors wasm-pkg build/extension/author.wasm build/extension-methods/author.wasm
 	cd js && bash scripts/build-browser.sh && TMPDIR=$(BROWSER_TMPDIR) $(NODE) test/browser/run.js
 	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/test_jit_boundaries.js --browser
+	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/test_webgpu_policy.js --browser
+
+.PHONY: test-webgpu-policy
+test-webgpu-policy: wasm-pkg
+	$(NODE) js/test/test_wasm_addresses.js
+	cd js && bash scripts/build-browser.sh
+	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/test_webgpu_policy.js --browser
 
 test-browser-matrix: test-js-browser-matrix
 

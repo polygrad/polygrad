@@ -321,7 +321,7 @@ EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nb
   if (st.batch && !st.batch.flush()) return -1;
   // Keep one idle allocation, not a pool. Large transfers remain temporary.
   // Detach while mapping: neither nested reads nor returned arrays may alias it.
-  const reusable = copyBytes <= 1024 * 1024;
+  const reusable = st.submissionPolicy !== 'separate-fresh' && copyBytes <= 1024 * 1024;
   let staging = reusable ? st.readbackStaging : null;
   if (reusable) st.readbackStaging = null;
   let success = false;
@@ -661,6 +661,10 @@ EM_JS(
         pass.setBindGroup(0, bindGroup);
         pass.dispatchWorkgroups(gx, gy, gz);
         submitted = true;
+        // Only submission/staging policy changes. The enclosing call retains
+        // its error scopes until every dispatch and any readback is checked.
+        if (st.submissionPolicy === 'separate-fresh' && !st.batch.flush())
+          throw new Error('WebGPU batch flush failed');
         return;
       }
       if (st.batch && !st.batch.flush()) throw new Error('WebGPU batch flush failed');

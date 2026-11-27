@@ -746,6 +746,28 @@ Options:
 - `core`: `auto`, `native`, or `wasm`.
 - `device`: `auto`, `cpu`, `cuda`, `hip`, `x86`, `interp`, `wasm`, or
   `webgpu`, depending on the selected core and local runtime support.
+- `webgpuSubmissionPolicy`: `batched-reuse` (default) or `separate-fresh`,
+  when the selected device is `webgpu`. The default batches dispatches and reuses small
+  readback buffers. `separate-fresh` submits each dispatch separately and
+  allocates and destroys staging storage for each readback. Both retain the
+  same validation, error handling and asynchronous disposal contract.
+
+```js
+const pg = await polygrad.createAsync({
+  core: 'wasm', device: 'webgpu', webgpuSubmissionPolicy: 'separate-fresh'
+})
+console.log(pg.caps.webgpuSubmissionPolicy)
+```
+
+Choose this policy when measurements of your workload and browser favor it.
+Earlier Chrome measurements favored separate submissions with fresh staging for
+batched MLP readback, but favored batching and reuse for Qwen FFNs. Neither policy
+guarantees lower latency across workloads or browsers. The option does not change
+shaders or remove browser synchronization waits.
+
+The policy is fixed at construction. Synchronous runtimes share a Wasm module
+and must use the same policy. Conflicting policies throw before context creation;
+use `createAsync()` for independent runtimes with different policies.
 
 Environment variables:
 
