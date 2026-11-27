@@ -753,10 +753,17 @@ Options:
   same validation, error handling and asynchronous disposal contract.
 
 ```js
-const pg = await polygrad.createAsync({
+const { createAsync } = require('polygrad/async')
+
+createAsync({
   core: 'wasm', device: 'webgpu', webgpuSubmissionPolicy: 'separate-fresh'
+}).then(async pg => {
+  try { console.log(pg.caps.webgpuSubmissionPolicy) }
+  finally { await pg.dispose() }
+}).catch(error => {
+  console.error(error)
+  process.exitCode = 1
 })
-console.log(pg.caps.webgpuSubmissionPolicy)
 ```
 
 Choose this policy when measurements of your workload and browser favor it.
