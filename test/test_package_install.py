@@ -113,11 +113,12 @@ runLifecycleTests(opts => pg.create({core:process.argv[2],device:'cpu',...opts})
             run([sys.executable, str(ROOT / 'test/test_extension_sdk.py'), expected, '--node', node],
                 prefix, env, work / f'{lane}-sdk.log')
         if browser and lane == 'fallback':
-            run([node, str(ROOT / 'js/test/browser/run.js'), '--lifecycle',
-                 '--package-dir', str(prefix / 'node_modules/polygrad')],
-                prefix, dict(env, POLY_BROWSER_DEVICES='auto,webgpu',
-                             TMPDIR=env.get('BROWSER_TMPDIR', env.get('TMPDIR', '/tmp'))),
-                work / 'browser-lifecycle.log')
+            for check in ('lifecycle', 'readme'):
+                run([node, str(ROOT / 'js/test/browser/run.js'), '--' + check,
+                     '--package-dir', str(prefix / 'node_modules/polygrad')],
+                    prefix, dict(env, POLY_BROWSER_DEVICES='auto,webgpu',
+                                 TMPDIR=env.get('BROWSER_TMPDIR', env.get('TMPDIR', '/tmp'))),
+                    work / f'browser-{check}.log')
         # Resolve from the installed consumer directory. Browser conditions in
         # Node verify exports only; the real WebGPU gate remains test-browser.
         for subpath, condition in (('', False), ('', True), ('/async', False),

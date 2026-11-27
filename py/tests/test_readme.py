@@ -63,7 +63,9 @@ def model_bundle(tmp_path_factory):
 @pytest.mark.parametrize('path,index,lang,code,mode', BLOCKS,
                          ids=[f'{p}:{i}:{lang}' for p, i, lang, _, _ in BLOCKS])
 def test_readme_block(path, index, lang, code, mode, tmp_path, request):
-    assert mode in {'run', 'browser', 'network', 'config', 'export', 'package', 'extension'}, mode
+    assert mode in {'run', 'browser', 'browser-model', 'network', 'config', 'export', 'package', 'extension'}, mode
+    if mode == 'browser-model':
+        pytest.skip('Executed on browser CPU/interpreter/WebGPU by make test-readme-browser')
     if mode == 'browser':
         pytest.skip('Browser-only example: requires bundling/HTML and a browser; not certified by Node')
     if mode == 'network' and os.environ.get('README_NETWORK') != '1':

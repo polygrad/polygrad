@@ -315,16 +315,24 @@ def test_release_missing_executable_is_a_failure(runner, tmp_path):
     'vendor/cjson/cJSON.c', 'vendor/cjson/cJSON.h',
     'scripts/binding_rules.json', 'js/src/extension_api.json',
     'py/polygrad/extension_api.json', 'test/extension_methods_fixture.json', 'js/package-lock.json',
+    'README.md', 'py/README.md', 'js/README.md', 'examples/config_mlp_fit.c',
+    'py/examples/nn_linear_model_fit.py', 'js/examples/nn_linear_model_fit.js',
+    'py/polygrad/nn/state.py',
 ])
-def test_release_rejects_source_changes_during_execution(runner, tmp_path, path):
+@pytest.mark.parametrize('existing', [False, True], ids=['new-file', 'edited-file'])
+def test_release_rejects_source_changes_during_execution(runner, tmp_path, path, existing):
     from pathlib import PurePosixPath
     parent = PurePosixPath(path).parent
+    if existing:
+        (tmp_path / parent).mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text('original\n')
     (tmp_path / 'Makefile').write_text(f'first:\n\t@mkdir -p {parent}\n\t@echo changed > {path}\n')
     output = tmp_path / 'results'
     assert runner['run_release'](tmp_path, output, ['make'],
                                  [dict(target='first', variables={})], {}) == 1
     report = json.loads((output / 'summary.json').read_text())
     assert report['source_unchanged'] is False
+    assert (path in report['source_inputs']) == existing
     assert report['gates'][0]['status'] == 'passed'
     assert report['gates'][0]['log_sha256']
 
@@ -343,6 +351,27 @@ def test_generated_outputs_do_not_invalidate_source_evidence(runner, tmp_path, p
     assert report['source_unchanged'] is True
     assert path not in report['source_inputs']
     assert 'Makefile' in report['source_inputs']
+
+
+@pytest.mark.parametrize('changed', [None, 'py/polygrad/nn/state.py'])
+def test_readme_model_fixture_is_regenerated(tmp_path, changed):
+    # An existing, newer fixture must still be rebuilt. Use the real Makefile
+    # with a dry run and a stand-in library so this test never compiles the core.
+    for directory in ('src', 'test', 'bench', 'vendor', 'py/polygrad/nn', 'build/readme'):
+        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+    for name in ('README.md', 'test/export_readme_model.py', 'py/polygrad/nn/state.py', 'build/libpolygrad.so'):
+        source = tmp_path / name
+        source.write_text('input\n')
+        os.utime(source, (1, 1))
+    (tmp_path / 'build/readme/linear.pgb').write_bytes(b'old fixture')
+    command = ['make', '-f', str(ROOT / 'Makefile'), '-n', '-o', 'build/libpolygrad.so']
+    if changed:
+        command += ['-W', changed]
+    env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES')}
+    result = subprocess.run(command + ['build/readme/linear.pgb'], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'test/export_readme_model.py' in result.stdout, result.stdout
 
 
 def test_release_interrupt_stops_children_and_marks_remaining_not_run(runner, tmp_path, monkeypatch):

@@ -824,7 +824,11 @@ build/examples/%: examples/%.c build/libpolygrad.so
 	@mkdir -p build/examples
 	$(CC) $(CFLAGS_COMMON) -Werror $< -Lbuild -lpolygrad -lm -ldl -Wl,-rpath,'$$ORIGIN/..' -o $@
 
-test-examples: $(EXAMPLE_BINS)
+.PHONY: test-training-examples
+test-training-examples: build/libpolygrad.so js/build/Release/polygrad_napi.node wasm-pkg
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py NODE=$(NODE) $(PYTHON) -m pytest -q py/tests/test_examples.py
+
+test-examples: $(EXAMPLE_BINS) test-training-examples
 	@set -e; for example in $(EXAMPLE_BINS); do echo "RUN $$example"; "$$example"; done
 
 KERNEL_TARGET_ARGS ?=
@@ -1173,8 +1177,20 @@ test-browser-runner:
 
 # Chromium profile/socket paths must stay short in deeply nested worktrees.
 BROWSER_TMPDIR ?= /tmp
-test-js-browser: test-browser-runner verify-source-mirrors wasm-pkg build/extension/author.wasm build/extension-methods/author.wasm
+# Regenerate this small fixture for each check, including changes to nested
+# Python modules or the selected interpreter/environment.
+.PHONY: build/readme/linear.pgb
+build/readme/linear.pgb: README.md test/export_readme_model.py build/libpolygrad.so
+	POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PYTHON) test/export_readme_model.py $(abspath build/readme)
+
+.PHONY: test-readme-browser
+test-readme-browser: build/readme/linear.pgb wasm-pkg
+	cd js && bash scripts/build-browser.sh
+	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/browser/run.js --readme
+
+test-js-browser: test-browser-runner verify-source-mirrors wasm-pkg build/readme/linear.pgb build/extension/author.wasm build/extension-methods/author.wasm
 	cd js && bash scripts/build-browser.sh && TMPDIR=$(BROWSER_TMPDIR) $(NODE) test/browser/run.js
+	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/browser/run.js --readme
 	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/test_jit_boundaries.js --browser
 	TMPDIR=$(BROWSER_TMPDIR) $(NODE) js/test/test_webgpu_policy.js --browser
 
@@ -1361,7 +1377,7 @@ test-py-wheel-install: build-py-wheel
 test-py-min-install: build-py-sdist
 	$(PYTHON_MIN) test/test_package_install.py python --require-python 3.9
 
-test-js-package-install:
+test-js-package-install: build/readme/linear.pgb
 	BROWSER_TMPDIR=$(BROWSER_TMPDIR) $(PYTHON) test/test_package_install.py node --browser --npm $(NPM) --node $(NODE)
 
 # Native JIT compilation uses shared temporary names. Keep these lanes serial

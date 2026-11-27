@@ -124,6 +124,26 @@ try {
 }
 ```
 
+Load the same file in a browser app built with a browser bundler. Serve
+`linear.pgb` beside the page over HTTPS or localhost. This uses WebGPU;
+change `device` to `'cpu'` to run on Wasm without a GPU.
+
+<!-- readme-test: browser-model -->
+```js
+import { createAsync } from 'polygrad/async'
+
+const pg = await createAsync({ core: 'wasm', device: 'webgpu' })
+try {
+  const response = await fetch('./linear.pgb')
+  if (!response.ok) throw new Error(`Model download failed: ${response.status}`)
+  const model = pg.Model.load(new Uint8Array(await response.arrayBuffer()))
+  const { prediction } = await model.forwardAsync({x: new Float32Array([3, 4, 5, 6, 7])})
+  console.log(Array.from(prediction)) // approximately [11, 14, 17, 20, 23]
+} finally {
+  await pg.dispose()
+}
+```
+
 Polygrad adds three pieces around tinygrad's compiler core:
 
 - **Model and helpers:** capture Tensor computations or construct supported

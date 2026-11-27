@@ -17,9 +17,16 @@ const packageDir = packageArg < 0 ? jsDir : path.resolve(process.argv[packageArg
 
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0]
-  if (url === '/preflight') {
+  if (url === '/preflight' || url === '/readme/') {
     res.writeHead(200, { 'Content-Type': 'text/html' })
     res.end('<!doctype html><title>Browser preflight</title>')
+    return
+  }
+  if (url === '/readme/linear.pgb') {
+    fs.readFile(path.join(jsDir, '../build/readme/linear.pgb'), (error, data) => {
+      res.writeHead(error ? 404 : 200, {'Content-Type':'application/octet-stream'})
+      res.end(error ? 'run make build/readme/linear.pgb' : data)
+    })
     return
   }
   const encoderFiles = ['/onnx-encoder/onnx/model.onnx', '/onnx-encoder/model.pgb', '/onnx-encoder/oracle.json']
@@ -250,10 +257,11 @@ function checkTemporarySpace(directory, stats = fs.statfsSync(directory)) {
 
 async function main() {
   const preflight = process.argv.includes('--preflight')
+  const readme = process.argv.includes('--readme')
   if (preflight) checkTemporarySpace(require('os').tmpdir())
   // Build browser test bundle from test_tensor.js + test_model_runtime.js
   const { execSync } = require('child_process')
-  if (!preflight) execSync('npx esbuild test/browser/test_browser_entry.js --bundle --format=iife --platform=browser --outfile=test/browser/tests.js', {
+  if (!preflight && !readme) execSync('npx esbuild test/browser/test_browser_entry.js --bundle --format=iife --platform=browser --outfile=test/browser/tests.js', {
     cwd: path.resolve(__dirname, '..', '..'),
     stdio: 'inherit'
   })
@@ -290,7 +298,9 @@ async function main() {
       const browser = launched.browser
       let r
       try {
-        r = preflight ? await probeDevice(browser, port, device) : await runForDevice(browser, port, device, spec)
+        r = preflight ? await probeDevice(browser, port, device) : readme ?
+          await require('../check_readme_model').checkReadmeModel(browser, port, device, packageDir) :
+          await runForDevice(browser, port, device, spec)
       } finally { await browser.close() }
 
       if (r.error) {

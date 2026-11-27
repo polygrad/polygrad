@@ -2,11 +2,19 @@
 
 ## 0.7.3 (Unreleased)
 
+This release corrects gradients and floating-point results, speeds up Python
+NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
+
+- Fix JavaScript training examples to use floating-point parameters and enable
+  training in custom optimizer loops. Test learning and exported bundle reloads
+  in Python, native Node and Wasm, plus the Python-to-browser Model quickstart.
 - Fix WebGPU reads hanging after creating a sync CPU runtime. Shared Wasm
   runtimes retain their GPU initializer, and readback failures reject reliably.
 - Add the JavaScript `webgpuSubmissionPolicy` option: choose separate dispatch
   submissions and fresh readback storage, or retain batching and reuse (default).
-  The faster choice depends on the workload and browser.
+  On one Chromium 145 / RTX 3060 Laptop setup, `separate-fresh` reduced batched
+  MLP time to a readable result from 2.85 to 1.50 ms, but eight calls sharing one
+  readback were about 8% slower per call. Measure both for your workload.
 - Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
   and 1024. Preserve existing 4×24 tiles. New tiles require enough work to
   amortize packing; larger new shapes require a single CPU worker.

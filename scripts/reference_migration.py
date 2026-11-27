@@ -394,10 +394,13 @@ def source_manifest(root: Path) -> dict[str, str]:
     # JSON here includes binding rules and runtime/fixture manifests. These are
     # inputs even when a generator produces them; built bundles are excluded.
     for directory in ("src", "vendor", "bench", "py/polygrad", "js/src", "test", "py/tests", "js/test",
+                      "examples", "py/examples", "js/examples",
                       "scripts", "js/scripts", "references/tinygrad_latest/tinygrad"):
         paths.update(p for p in (root / directory).rglob("*")
                      if p.suffix in {".c", ".h", ".py", ".js", ".mjs", ".ts", ".sh", ".json"} and p.is_file())
+    # These READMEs contain executable examples used by the acceptance gates.
     paths.update(root / p for p in (
+        "README.md", "py/README.md", "js/README.md",
         "Makefile", "CMakeLists.txt", "py/setup.py", "py/pyproject.toml", "js/package.json",
         "js/package-lock.json", "js/binding.gyp",
         "scripts/reference_migration_waves.json", "test/fixtures/parity_divergences.json",

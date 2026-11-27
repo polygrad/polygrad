@@ -2,11 +2,19 @@
 
 ## 0.7.3 (Unreleased)
 
+This release corrects explicit backward gradients and floating-point results,
+and fixes a WebGPU readback hang when mixing runtime types.
+
+- Fix the linear Model and custom-loop training examples to use floating-point
+  parameters and enable training during optimizer steps. Test learned outputs
+  and bundle reloads on native Node and Wasm, and the browser Model quickstart.
 - Fix WebGPU reads hanging after creating a sync CPU runtime. Shared Wasm
   runtimes retain their GPU initializer, and readback failures reject reliably.
 - Add `webgpuSubmissionPolicy: 'separate-fresh'` for separate dispatch submissions
   and fresh readback storage. The default remains `'batched-reuse'`; measure both
-  on your workload and browser before choosing.
+  on your workload and browser before choosing. On one Chromium 145 / RTX 3060
+  Laptop setup, batched MLP time to a readable result fell from 2.85 to 1.50 ms,
+  while eight calls sharing one readback were about 8% slower per call.
 - Extend native CPU matmul coverage with `kernels: true` to common output
   widths such as 32, 256 and 1024. New shapes have a work threshold; larger new
   shapes require a single CPU worker. Existing 4×24 selection stays unchanged.

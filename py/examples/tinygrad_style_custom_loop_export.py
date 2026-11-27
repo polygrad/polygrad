@@ -44,3 +44,8 @@ bundle = inst.save_bundle()
 print("forward", out["output"])
 print("loss", losses[0], "->", losses[-1])
 print("bundle bytes", len(bundle))
+restored = Model.load(bundle)
+try:
+    print("reloaded", restored.forward(x=np.array([[1.0, 2.0]], dtype=np.float32))["output"])
+finally:
+    restored.dispose()
