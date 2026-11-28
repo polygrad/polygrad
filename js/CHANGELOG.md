@@ -5,6 +5,8 @@
 This release corrects explicit backward gradients and floating-point results,
 and fixes a WebGPU readback hang when mixing runtime types.
 
+- Fix WebGPU failures when tensors and their slices share GPU storage,
+  including in-place updates and JIT replay.
 - Require complete persistent state for explicit Model checkpoint replacement,
   including auxiliary and optimizer buffers. Report the missing or mismatched
   tensor before writes; retain legacy bundle-loading behavior.

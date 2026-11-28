@@ -816,13 +816,62 @@ async function runTensorTests(pg, createRuntime) {
     const x = new Tensor([1, 2, 3, 4])
     let view, out
     try {
-      await x.realize()
+      await x.realizeAsync()
       view = x.shrink([[1, 3]])
       assertClose(await view.toArrayAsync(), [2, 3])
       out = view.add(10)
       assertClose(await out.toArrayAsync(), [12, 13])
       assertClose(await x.toArrayAsync(), [1, 2, 3, 4])
     } finally { if (out) out.dispose(); if (view) view.dispose(); x.dispose() }
+  })
+
+  await test('overlapping storage views preserve reads and in-place writes', async () => {
+    const raw = Float32Array.from({length: 1024}, (_, i) => i % 17)
+    const x = new Tensor(raw, {dtype: 'float32'})
+    const owned = [x]
+    const keep = t => { owned.push(t); return t }
+    try {
+      await x.realize()
+      // The aligned sub-buffer has a different handle but shares x's storage.
+      const view = keep(keep(x.shrink([[512, 518]])).contiguous())
+      await view.realizeAsync()
+      const scalar = keep(view.shrink([[0, 1]]))
+      const out = keep(x.add(scalar))
+      assertClose(await out.toArrayAsync(), Array.from(raw, v => v + raw[512]), 0)
+      const left = keep(keep(x.shrink([[0, 512]])).contiguous())
+      const right = keep(keep(x.shrink([[512, 1024]])).contiguous())
+      await left.realizeAsync(); await right.realizeAsync()
+      assertClose(await keep(left.add(right)).toArrayAsync(),
+        Array.from(raw.slice(0, 512), (v, i) => v + raw[i + 512]), 0)
+      x.assign(keep(x.add(scalar)))
+      assertClose(await x.toArrayAsync(), Array.from(raw, v => v + raw[512]), 0)
+    } finally { for (const t of owned.reverse()) await t.dispose() }
+  })
+
+  await test('overlapping storage views preserve JIT replay', async () => {
+    const x = new Tensor(new Float32Array(1024), {dtype: 'float32'})
+    await x.realizeAsync()
+    const slice = x.shrink([[512, 518]])
+    const view = slice.contiguous()
+    await view.realizeAsync()
+    await slice.dispose()
+    const scalar = view.shrink([[0, 1]])
+    const step = pg.jit(value => value.add(scalar).realize())
+    const outputs = new Set()
+    try {
+      for (let i = 0; i < 4; i++) {
+        const values = Float32Array.from({length: 1024}, (_, j) => j % 17 + i)
+        await x.copyFromAsync(values)
+        const out = await (step.async || step)(x)
+        outputs.add(out)
+        assertClose(await out.toArrayAsync(), Array.from(values, v => v + values[512]), 0)
+      }
+    } finally {
+      await step.dispose()
+      for (const out of outputs) await out.dispose()
+      await scalar.dispose(); await view.dispose()
+      await x.dispose()
+    }
   })
 
   await test('shared variance preserves correction and integer accumulation', async () => {

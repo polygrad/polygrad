@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-11-28",
-  "basis": "Fresh Clang 14 verification after complete Model checkpoint admission and named import errors. All 90 reviewed diagnostic source files/statements are unchanged from 9c8b121; only src/model.c and its header comment change. Explicit replacement reuses the default export selection; IR/program loaders retain the legacy requirement policy. Validation finishes before mutation or writes. Evidence: temp/cli-checkpoint-20261128/analyzer-isolated/raw.log and report.json, report.txt; prior diagnostic rationales retained. No suppressed or wildcard diagnostics.",
+  "basis": "WebGPU alias repair changes only the Emscripten implementation in runtime_webgpu.c. Clang 14 native preprocessing is byte-identical before/after; all 182 other locked inputs and the compiler/flags are unchanged. Reuse the passing 103-unit scan with its 90 reviewed diagnostics from temp/cli-checkpoint-20261128/analyzer-isolated. Proof and maintained-evaluator result: temp/webgpu-view-commit-20261128/analyzer-input-proof.json and analyzer-reused.json. The changed WebGPU path is qualified by temp/polyflow-runtime-review-20261128/report.txt. No fresh full Clang scan is claimed; no diagnostic allowances changed.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -261,7 +261,7 @@
       "src/runtime_cuda.c": "7156f00e90195742d48a570cdcc27d44f993099e047ca47bf55f1e9d05e69882",
       "src/runtime_wasm.c": "5af2eed3b5b3e7bfd6d1ecdf74d943d53f01febce2cd218147f6e77ee9a6b9c9",
       "src/runtime_wasm.h": "318f72d83264bf1050d8c5038b3fcfb4d67172093e1b34b7d636dd9153dfb465",
-      "src/runtime_webgpu.c": "71943f5b0fa21325200e2620c7ef8a42f74624876f532c6d61333c3ce43b94d4",
+      "src/runtime_webgpu.c": "1612f1b194bae9fba0ffcb6ac8ccc9207a3808420742dc74016d70afe3191018",
       "src/runtime_webgpu.h": "6c04a458bd6a27e0d0f02a43adf83b8d1678ad37f21645f0ee61f357ae026fb8",
       "src/safetensors.c": "ab64c02dd06e6ebca44d76dc5bcddbb925ff1102af1d30c09de5f5f78ddd0973",
       "src/safetensors.h": "939e40ae71c1b6d6e45f59ec55d3b515f6ddd07abfdc8e927567a14ccbdb17c7",

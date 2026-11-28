@@ -20,6 +20,7 @@ bool poly_webgpu_supports_float16(void) {
 typedef struct {
   char *wgsl;
   char *entry;
+  uint8_t *writes;
   uintptr_t pipeline_id;
   int n_bindings;
 } PolyWebGpuRunnerHandle;
@@ -524,6 +525,7 @@ EM_JS(
      const uintptr_t *args,
      int n_args,
      int n_params,
+     const uint8_t *writes,
      int gx,
      int gy,
      int gz,
@@ -569,30 +571,40 @@ EM_JS(
       };
       try {
       // wasm32 addresses above 2 GiB must stay unsigned when indexing heap views.
-      const outHandle = n_params > 0 ? HEAPU32[args >>> 2] : 0;
-
       const paramHandles = [];
+      const resources = [];
       for (let i = 0; i < n_params; i++) {
         const handle = HEAPU32[(args >>> 2) + i];
         paramHandles.push(handle);
-        let buf = st.buffers.get(handle);
+        const buf = st.buffers.get(handle);
         if (!buf) return -2;
-        let offset = st.bufferOffsets ? (st.bufferOffsets.get(handle) || 0) : 0;
-        let size = st.bufferSizes.get(handle) || 0;
-        if (i > 0 && handle === outHandle) {
+        const offset = st.bufferOffsets ? (st.bufferOffsets.get(handle) || 0) : 0;
+        const size = st.bufferSizes.get(handle) || 0;
+        resources.push({buffer: buf, offset, size});
+      }
+      const overlaps = (a, b) => a.buffer === b.buffer &&
+        a.offset < b.offset + b.size && b.offset < a.offset + a.size;
+      for (let i = 0; i < n_params; i++) {
+        let resource = resources[i];
+        // Pinned WGSL declares all storage read_write. Snapshot only genuine
+        // inputs that overlap another binding, using ProgramInfo rather than
+        // assuming slot zero is the sole output. Keep every write on its original
+        // storage. Different view handles can share the same GPUBuffer/range.
+        const writable = HEAPU8[(writes >>> 0) + i];
+        if (!writable && resources.some((other, j) => j !== i &&
+            (j < i || HEAPU8[(writes >>> 0) + j]) && overlaps(resource, other))) {
           if (st.batch && !st.batch.flush()) return -2;
           const copyBuf = st.device.createBuffer({
-            size,
+            size: resource.size,
             usage : GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
           });
-          const copyEnc = st.device.createCommandEncoder();
-          copyEnc.copyBufferToBuffer(buf, offset, copyBuf, 0, size);
-          st.device.queue.submit([copyEnc.finish()]);
           tempCopies.push(copyBuf);
-          buf = copyBuf;
-          offset = 0;
+          const copyEnc = st.device.createCommandEncoder();
+          copyEnc.copyBufferToBuffer(resource.buffer, resource.offset, copyBuf, 0, resource.size);
+          st.device.queue.submit([copyEnc.finish()]);
+          resource = resources[i] = {buffer: copyBuf, offset: 0, size: resource.size};
         }
-        bgEntries.push({binding : i + 1, resource : {buffer : buf, offset, size}});
+        bgEntries.push({binding : i + 1, resource});
       }
 
       for (let i = n_params; i < n_args; i++) {
@@ -930,7 +942,8 @@ char *poly_webgpu_render_source(PolyCtx *ctx, PolyUOp *program, const char *fn_n
 
 int poly_webgpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
   PolyUOp *scheduled_root = webgpu_program_kernel_body(program);
-  if (!scheduled_root) return -1;
+  const PolyProgramInfo *info = poly_program_info(ctx, program);
+  if (!scheduled_root || !info) return -1;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
   if (timing) {
@@ -986,17 +999,23 @@ int poly_webgpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
     return -1;
   }
   wh->wgsl = wgsl;
+  wh->writes = calloc((size_t)(info->n_globals ? info->n_globals : 1), 1);
   wh->entry = malloc(strlen(fn_name) + 1);
   if (wh->entry) strcpy(wh->entry, fn_name);
-  if (!wh->entry) {
+  if (!wh->entry || !wh->writes) {
+    free(wh->writes);
+    free(wh->entry);
     free(wh->wgsl);
     free(wh);
     return -1;
   }
+  for (int i = 0; i < info->n_globals; i++)
+    for (int j = 0; j < info->n_outs; j++)
+      if (info->globals[i] == info->outs[j]) wh->writes[i] = 1;
 
   out->kind = POLY_RUNNER_COMPILED;
   out->handle = wh;
-  out->handle_size = (int)(sizeof(*wh) + strlen(wgsl) + strlen(fn_name) + 1);
+  out->handle_size = (int)(sizeof(*wh) + strlen(wgsl) + strlen(fn_name) + 1 + info->n_globals);
   out->grid[0] = grid[0];
   out->grid[1] = grid[1];
   out->grid[2] = grid[2];
@@ -1050,8 +1069,8 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
     fflush(stderr);
   }
   int ret = js_webgpu_dispatch(
-      wh->pipeline_id, (const uintptr_t *)args, n_args, runner->n_params, runner->grid[0],
-      runner->grid[1], runner->grid[2], poly_debug_level(),
+      wh->pipeline_id, (const uintptr_t *)args, n_args, runner->n_params, wh->writes,
+      runner->grid[0], runner->grid[1], runner->grid[2], poly_debug_level(),
       runner->wait ? &runner->elapsed_us : NULL, runner->timing_repeats
   );
   if (timing) {
@@ -1071,6 +1090,7 @@ void poly_webgpu_free_runner(PolyRunner *runner) {
   if (runner->capture_binary && wh->pipeline_id) js_webgpu_free_search_pipeline(wh->pipeline_id);
   free(wh->wgsl);
   free(wh->entry);
+  free(wh->writes);
   free(wh);
   runner->handle = NULL;
 }

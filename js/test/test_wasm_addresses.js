@@ -236,13 +236,13 @@ async function checkWebgpu(address, timed, validationError = false, repeats = 1,
   const st = {device, pipelines: new Map([[1, {}]]), buffers: new Map([[1, output]]),
     bufferSizes: new Map([[1, 4]])}
   const dispatch = bridge('runtime_webgpu.c', 'js_webgpu_dispatch',
-    'pipeline_id,args,n_args,n_params,gx,gy,gz,debug_level,elapsed_us,timing_repeats', {
-      Module: {__polygradWebGpuState: st}, HEAPU32, HEAP32, HEAPF64,
+    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats', {
+      Module: {__polygradWebGpuState: st}, HEAPU32, HEAP32, HEAPF64, HEAPU8: {[(address + 192) >>> 0]: 1},
       Asyncify: {state: 0, State: {Rewinding: 2}, handleAsync: fn => fn()},
       GPUBufferUsage: {}, GPUMapMode: {READ: 1}, console,
     })
   const failed = validationError || (adaptive && sampleUs === 0)
-  assert.equal(await dispatch(1, args, 2, 1, 1, 1, 1, 0, timed ? elapsed : 0, repeats), failed ? -1 : 0)
+  assert.equal(await dispatch(1, args, 2, 1, address + 192, 1, 1, 1, 0, timed ? elapsed : 0, repeats), failed ? -1 : 0)
   assert.equal(uniform, -17, 'integer values stay signed; only addresses are unsigned')
   const rounds = adaptive ? (failed ? (validationError ? failRound : 1) : 3) : 1
   assert.equal(submits, rounds)
@@ -274,10 +274,56 @@ function checkWasm(address, count) {
   assert.deepEqual(received, expected)
 }
 
+async function checkWebgpuAliases(address, batched) {
+  const base = {}, output = {}, writes = address + 256
+  const cases = [
+    {buffers:[output,base,base], offsets:[0,0,2048], sizes:[4096,4096,24], writes:[1,0,0], copies:[2]},
+    // An input can precede an output. Output position is not a write contract.
+    {buffers:[base,base], offsets:[2048,0], sizes:[24,4096], writes:[0,1], copies:[0]},
+    {buffers:[output,base,base], offsets:[0,0,2048], sizes:[2048,2048,2048], writes:[1,0,0], copies:[]},
+    {buffers:[base,base], offsets:[0,2048], sizes:[2048,2048], writes:[1,1], copies:[]},
+    // Keep both true outputs, even if the driver must reject their overlap.
+    {buffers:[base,base], offsets:[0,2048], sizes:[4096,24], writes:[1,1], copies:[]},
+    {buffers:[base], offsets:[0], sizes:[4096], writes:[1], copies:[]},
+  ]
+  for (const c of cases) {
+    const HEAPU32={},HEAPU8={},copies=[],allocated=[]
+    c.buffers.forEach((_,i)=>{HEAPU32[(address>>>2)+i]=i+1;HEAPU8[(writes>>>0)+i]=c.writes[i]})
+    let entries,dispatches=0,flushes=0
+    const pass={setPipeline(){},setBindGroup(){},dispatchWorkgroups(){dispatches++},end(){}}
+    const device={limits:{maxComputeWorkgroupsPerDimension:65535},
+      createBuffer({size}){const b={size,destroy(){this.destroyed=true}};allocated.push(b);return b},
+      createCommandEncoder(){return {copyBufferToBuffer(...args){copies.push(args)},beginComputePass(){return pass},finish(){return {}}}},
+      createBindGroup(group){entries=group.entries;return {}},queue:{submit(){}}}
+    const st={device,pipelines:new Map([[1,{}]]),buffers:new Map(c.buffers.map((b,i)=>[i+1,b])),
+      bufferOffsets:new Map(c.offsets.map((v,i)=>[i+1,v])),bufferSizes:new Map(c.sizes.map((v,i)=>[i+1,v]))}
+    if(batched)st.batch={depth:1,encoder:{},retired:[],ensureScope(){},flush(){flushes++;return true},computePass(){return pass}}
+    const dispatch=bridge('runtime_webgpu.c','js_webgpu_dispatch',
+      'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats',
+      {Module:{__polygradWebGpuState:st},HEAPU32,HEAPU8,Asyncify:{state:0,State:{Rewinding:2}},GPUBufferUsage:{},console})
+    assert.equal(dispatch(1,address,c.buffers.length,c.buffers.length,writes,1,1,1,0,0,0),0)
+    assert.equal(dispatches,1);assert.equal(copies.length,c.copies.length)
+    for(let i=0;i<c.buffers.length;i++) {
+      const resource=entries[i+1].resource, copied=c.copies.includes(i)
+      if(copied){assert.notEqual(resource.buffer,c.buffers[i]);assert.equal(resource.offset,0)}
+      else {assert.equal(resource.buffer,c.buffers[i]);assert.equal(resource.offset,c.offsets[i])}
+      assert.equal(resource.size,c.sizes[i])
+    }
+    c.copies.forEach((i,k)=>{
+      assert.equal(copies[k][0],c.buffers[i]);assert.equal(copies[k][1],c.offsets[i]);assert.equal(copies[k][4],c.sizes[i])
+    })
+    if(batched){assert.equal(flushes,c.copies.length);assert.equal(st.batch.retired.length,allocated.length)}
+    else assert(allocated.every(b=>b.destroyed),'scratch must retire after submission')
+  }
+  return cases.length
+}
+
 ;(async () => {
+  let aliasCases=0
   for (const policy of ['batched-reuse','separate-fresh']) await checkCheckedReadback(policy)
   await checkReadbackStaging()
   for (const address of [1024, 0x80000400, 0x80000400 | 0]) {
+    for(const batched of [false,true])aliasCases+=await checkWebgpuAliases(address,batched)
     await checkHostCopies(address)
     for (const timed of [false, true]) await checkWebgpu(address, timed)
     await checkWebgpu(address, true, true)
@@ -293,5 +339,5 @@ function checkWasm(address, count) {
     for (let count = 0; count <= 9; count++) checkWasm(address, count)
   }
   for (const policy of ['batched-reuse','separate-fresh']) await checkGroupedReadback(policy)
-  console.log('Wasm addresses, timing and readback staging: 97 scenarios passed')
+  console.log(`Wasm addresses, timing and readback staging: 97 scenarios passed; ${aliasCases} alias scenarios passed`)
 })().catch(error => { console.error(error); process.exitCode = 1 })
