@@ -1,4 +1,5 @@
 #include "test_harness.h"
+#include "../vendor/cjson/cJSON.h"
 #include "../src/loaders/hf_decode.h"
 #include "../src/loaders/import_error.h"
 

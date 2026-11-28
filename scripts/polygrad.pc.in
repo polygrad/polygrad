@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: polygrad
+Description: C tensor computation, automatic differentiation and portable models
+Version: @VERSION@
+Libs: -L${libdir} -lpolygrad
+Libs.private: -lm -ldl
+Cflags: -I${includedir}/polygrad

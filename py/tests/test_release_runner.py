@@ -43,6 +43,8 @@ def test_release_manifest_covers_required_lanes_once(runner):
     assert targets.index('test-analyze-reviewed') < targets.index('bench-hlb-cuda-semantic')
     assert 'test-symbolic-z3-supported' in targets
     assert 'test-release-py-performance' in targets
+    assert 'test-native-install' in targets
+    assert {'test-cli', 'test-cli-cuda'} <= set(targets)
     assert {'test-model-workloads', 'test-generative-soak'} <= set(targets)
     assert {'test-special-math', 'test-extension-sdk', 'test-qwen35', 'test-gated-delta'} <= set(targets)
     assert {'test-kernels', 'test-extension', 'test-examples', 'test-llama-pretrained', 'test-onnx-encoder'} <= set(targets)
@@ -317,7 +319,7 @@ def test_release_missing_executable_is_a_failure(runner, tmp_path):
     'py/polygrad/extension_api.json', 'test/extension_methods_fixture.json', 'js/package-lock.json',
     'README.md', 'py/README.md', 'js/README.md', 'examples/config_mlp_fit.c',
     'py/examples/nn_linear_model_fit.py', 'js/examples/nn_linear_model_fit.js',
-    'py/polygrad/nn/state.py',
+    'py/polygrad/nn/state.py', 'scripts/native-sdk.mk', 'scripts/polygrad.pc.in', 'cli/main.c', 'cli/io.h',
 ])
 @pytest.mark.parametrize('existing', [False, True], ids=['new-file', 'edited-file'])
 def test_release_rejects_source_changes_during_execution(runner, tmp_path, path, existing):
@@ -357,8 +359,10 @@ def test_generated_outputs_do_not_invalidate_source_evidence(runner, tmp_path, p
 def test_readme_model_fixture_is_regenerated(tmp_path, changed):
     # An existing, newer fixture must still be rebuilt. Use the real Makefile
     # with a dry run and a stand-in library so this test never compiles the core.
-    for directory in ('src', 'test', 'bench', 'vendor', 'py/polygrad/nn', 'build/readme'):
+    for directory in ('src', 'test', 'bench', 'vendor', 'py/polygrad/nn', 'build/readme', 'scripts', 'js/src', 'cli', 'examples/c'):
         (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+    for name in ('scripts/native-sdk.mk', 'py/pyproject.toml', 'src/core.h'):
+        (tmp_path / name).write_bytes((ROOT / name).read_bytes())
     for name in ('README.md', 'test/export_readme_model.py', 'py/polygrad/nn/state.py', 'build/libpolygrad.so'):
         source = tmp_path / name
         source.write_text('input\n')

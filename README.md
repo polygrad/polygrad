@@ -263,7 +263,8 @@ Sequential and Graph use the same JSON definitions in Python and JavaScript.
 Named factories accept untagged configs; `Model(config)` / `new Model(config)`
 requires `format: "poly.modeldef@1"` and a registered `type`.
 `models.list()` reports which types support construction or checkpoint import.
-These factories return ordinary Models, not architecture-specific subclasses.
+Sequential and Graph return ordinary Models. Cached language-model constructors
+also expose their architecture's decoding interface.
 The JavaScript snippets below use an existing runtime `pg` and parsed JSON `config`.
 
 <details markdown="1">
@@ -794,6 +795,9 @@ The main intentional differences are:
 ## Embedding The C Core
 
 See the [C examples](examples/) for Model construction, training and export.
+The [disk inference example](examples/c/run_model.c) loads a bundle, binds a
+float32 input named `x`, calls `forward`, and reads an owned output snapshot.
+Its example input is `[1, 2]`; the saved Model validates the expected shape.
 
 R-only QR supports bounded row counts with fixed columns when all allowed
 matrices are at least as tall as they are wide. The result has fixed shape and
@@ -845,6 +849,9 @@ release notes.
 
 ## Building From Source
 
+Bare `make` builds the native static and shared libraries with a C11 compiler
+and GNU Make. Python and Node are not required for this native build.
+
 ```bash
 make
 
@@ -874,6 +881,76 @@ npm run build:browser
 Package builds regenerate binding glue from C headers and
 `scripts/binding_rules.json`, requiring Python, Clang and `clang-format-14`.
 Published packages include the glue; installing them does not run the generator.
+
+Install the Linux C SDK into a private prefix:
+
+```bash
+make install PREFIX="$HOME/.local"
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cc examples/c/create_model.c $(pkg-config --cflags --libs polygrad) -o create_model
+cc examples/c/run_model.c $(pkg-config --cflags --libs polygrad) -o run_model
+LD_LIBRARY_PATH="$HOME/.local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ./create_model model.pgb
+LD_LIBRARY_PATH="$HOME/.local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ./run_model model.pgb X86
+```
+
+This creates a two-element float32 model computing `x * 2`; the runner prints
+`result: 2 4`. It is a separate fixture from the five-element `linear.pgb`
+in the Python quickstart. Use `INTERP` instead of `X86` on other architectures.
+
+The SDK includes public headers, static/shared libraries and `polygrad.pc`.
+`PREFIX`, `DESTDIR`, `includedir` and `libdir` support staged packaging.
+The shared library's SONAME uses the C ABI number, independently of the package
+version. `make uninstall` with the same paths removes the installed SDK files.
+For static Polygrad linkage, pass the installed `libpolygrad.a` followed by
+`-lm -ldl` when linking. Its system libraries can remain dynamically linked.
+
+`X86` runs on x86-64 without a runtime compiler; `INTERP` also needs none.
+The ordinary `CPU` backend compiles kernels at runtime. Static linkage to
+Polygrad does not remove that backend requirement or the system C/math libraries.
+`make test-native-install` checks a clean build with Python and Node absent from
+PATH, installed C/C++ headers, and external static/shared clients.
+
+### Native command line
+
+The native CLI inspects and runs saved Polygrad bundles without Python or Node.
+Build it and create a small model and its input file entirely in C:
+
+```bash
+make cli build/examples/c/create_model
+mkdir -p build/cli-example
+build/examples/c/create_model build/cli-example/model.pgb build/cli-example/inputs.safetensors
+build/polygrad inspect build/cli-example/model.pgb --json
+build/polygrad run build/cli-example/model.pgb --device INTERP \
+  --inputs build/cli-example/inputs.safetensors \
+  --outputs build/cli-example/outputs.safetensors
+```
+
+The output file contains the float32 tensor `result`, shape `[2]`, with values
+`[2, 4]`. `inspect` shows stored entrypoints, named buffers, dtypes, shapes,
+bounds and controls without executing the model or initializing its weights.
+Older artifacts with omitted signatures are identified as `empty_or_legacy`.
+
+`run` accepts portable bundles exported by C, Python or JavaScript, regardless
+of filename extension. It selects `forward`, or the sole entrypoint; use
+`--entry NAME` for another entrypoint. Inputs must match the declared names,
+dtypes and shapes. Safetensors files preserve float16, bfloat16, float32,
+float64, boolean and 8/16/32/64-bit integer values without implicit conversion.
+FP8 file transport is unsupported, and Model rejects zero-element input tensors.
+Omit `--inputs` for an entrypoint with no inputs. Supply declared integer
+controls with repeated `--control NAME=VALUE` options.
+
+Each invocation executes once. State changes are process-local and do not
+modify the saved model. A failed readback can follow a completed state update;
+the CLI reports failure without retrying the call. Output files are published
+atomically, and replacing an existing file requires `--force`. Model and input
+files must remain unchanged while the command runs.
+
+Install the executable with `make install-cli PREFIX="$HOME/.local"`; remove it
+with `make uninstall-cli` using the same prefix. It links the Polygrad core
+statically and still uses system libraries. Backend requirements above apply:
+use `X86` or `INTERP` when no runtime compiler is available. Linux x86-64 is the
+qualified platform. Config construction, training and model import commands
+are not included in this CLI yet.
 
 For portable Python wheels, run `make build-py-manylinux` from the host with
 Apptainer installed. It builds from the staged release sdist, audits and tests

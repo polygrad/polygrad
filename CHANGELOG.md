@@ -10,6 +10,10 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
   failures and reject the reserved Safetensors state name `__metadata__`.
 - Return computed nonfinite JavaScript Model training losses without reporting a
   completed update as an execution failure.
+- Build native libraries with bare `make` without Python or Node. Add Linux C SDK
+  installation, pkg-config metadata and a disk-based inference example.
+- Add a native `polygrad inspect` / `polygrad run` CLI for portable bundles,
+  with named Safetensors inputs and outputs, device selection and controls.
 - Fix JavaScript training examples to use floating-point parameters and enable
   training in custom optimizer loops. Test learning and exported bundle reloads
   in Python, native Node and Wasm, plus the Python-to-browser Model quickstart.

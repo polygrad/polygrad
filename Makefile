@@ -1,3 +1,5 @@
+.DEFAULT_GOAL := all
+
 CC ?= gcc
 AR ?= ar
 CFLAGS_COMMON = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wno-unused-parameter -pipe -Isrc
@@ -51,7 +53,7 @@ ANALYZE_SRC = $(filter-out vendor/%,$(sort $(SRC) $(CODEC_SRC)))
 CODEC_SRC += src/models/vision.c src/models/clip.c src/models/vit.c src/models/dinov2.c src/models/dinov3.c
 CODEC_SRC += src/models/whisper.c src/models/qwen35.c
 ANALYZE_FLAGS ?=
-FORMAT_SRC := $(shell find src test bench -type f \( -name '*.c' -o -name '*.h' \) -print | sort)
+FORMAT_SRC := $(shell find src test bench cli examples/c -type f \( -name '*.c' -o -name '*.h' \) -print | sort)
 
 ifeq ($(HAS_CUDA), 1)
   SRC += src/renderer/cuda.c src/runtime_cuda.c
@@ -88,7 +90,7 @@ PARITY_PY ?= $(if $(wildcard references/.venv-tinygrad-py311/bin/python),referen
 SRC += src/kernels/portable.c src/kernels/webgpu.c src/kernels/segment.c
 FILC_SRC += src/kernels/portable.c src/kernels/webgpu.c src/kernels/segment.c
 WASM_SRC = $(filter-out src/runtime_cpu.c src/renderer/cuda.c src/runtime_cuda.c src/renderer/hip.c src/runtime_hip.c src/renderer/isa/x86.c,$(SRC)) $(CODEC_SRC)
-WASM_EXPORTS := $(shell $(PYTHON) scripts/wasm_exports.py js/src)
+WASM_EXPORTS = $(shell $(PYTHON) scripts/wasm_exports.py js/src)
 WASM_EXPORT_INPUTS := scripts/wasm_exports.py js/src/extension_api.json $(shell find js/src -name '*.js')
 
 .PHONY: extension-bindings check-extension-bindings extension-fixture test-extension test-extension-python test-extension-native test-extension-wasm
@@ -258,6 +260,27 @@ BROWSER_MATRIX_DEVICES ?= auto
 
 .PHONY: all test test-fast test-common test-common-cpu test-common-cuda test-common-hip test-common-interp test-common-x86 test-specific-cuda test-specific-hip test-specific-x86 test-cuda test-hip test-interp test-x86 test-harness-skip-accounting test-parity test-parity-opt test-parity-ir test-parity-ir-opt test-parity-graph parity-graph-report reference-migration-report test-parity-op-census parity-op-census-report test-compat-tinygrad-tier1 test-compat-tinygrad-convnext test-parity-cuda test-parity-hip test-symbolic-z3 test-qwen3 test-browser-qwen3 require-qwen3-gguf test-wasm test-wasm-new test-native test-browser test-browser-matrix test-js-browser-matrix test-model-interchange test-p2p test-p2p-browser bench bench-cuda bench-model-cuda bench-hlb-cuda-semantic bench-hlb-cuda-timing bench-hlb-cuda-manifest bench-hip bench-train-py bench-smoke bench-local-baseline bench-update-local-baseline bench-smoke-regression bench-ci-regression bench-ratios bench-ratio-local-baseline bench-update-local-ratio-baseline bench-parity bench-jax-js-wasm bench-jax-js-matmul-wasm bench-jax-js-model-wasm bench-jax-js-browser-wasm bench-jax-js-browser-matmul-wasm bench-jax-js-browser-model-wasm bench-compare bench-compare-global bench-regression bench-update-baseline fuzz fuzz-smoke fuzz-nightly fuzz-symbolic fuzz-symbolic-div wasm wasm-pkg build-py build-py-sdist build-py-wheel build-python test-py-sdist-install publish-py publish-python build-js publish-js clean analyze cppcheck format format-check test-msan test-tsan verify coverage test-full test-js-native-cpu test-js-native-x86 test-js-native-interp test-js-native-cuda test-js-native-hip test-js-package test-filc-interp-fast sync-source-mirrors verify-source-mirrors test-py-x86
 
+include scripts/native-sdk.mk
+
+.PHONY: cli test-cli test-cli-cuda install-cli uninstall-cli
+CLI_SRC = cli/main.c cli/io.c
+ANALYZE_SRC += $(CLI_SRC)
+cli: build/polygrad
+build/polygrad: $(CLI_SRC) cli/io.h build/libpolygrad.a $(PROJECT_HEADERS) Makefile scripts/native-sdk.mk py/pyproject.toml
+	$(CC) $(CFLAGS_RELEASE) -DPOLY_CLI_VERSION='"$(NATIVE_VERSION)"' $(CLI_SRC) build/libpolygrad.a -lm -ldl -o $@
+build/polygrad_cli_test: $(CLI_SRC) cli/io.h $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS_DEBUG) -DPOLY_CLI_VERSION='"$(NATIVE_VERSION)"' -o $@ $(CLI_SRC) $(SRC) $(CODEC_SRC) $(LDFLAGS_DEBUG)
+test-cli: build/polygrad_cli_test build/libpolygrad.so js/build/Release/polygrad_napi.node build/examples/c/create_model
+	$(SAN_RUN) POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py NODE=$(NODE) $(PYTHON) -m pytest -q test/test_cli.py
+test-cli-cuda: build/polygrad_cli_test build/libpolygrad.so
+	$(SAN_RUN) POLY_CLI_DEVICE=CUDA POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PYTHON) -m pytest -q test/test_cli.py -k 'typed or shapes or bounded'
+install-cli: cli
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 755 build/polygrad "$(DESTDIR)$(PREFIX)/bin/polygrad"
+uninstall-cli:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/polygrad"
+
 all: build/libpolygrad.a build/libpolygrad.so
 
 build/libpolygrad.a: $(STATIC_OBJS)
@@ -271,9 +294,12 @@ build/obj/static/%.o: %.c
 
 -include $(STATIC_DEPS)
 
-build/libpolygrad.so: $(SRC) $(CODEC_SRC)
+build/libpolygrad.so.$(NATIVE_ABI): $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile scripts/native-sdk.mk
 	@mkdir -p build
-	$(CC) $(CFLAGS_RELEASE) -fPIC -shared -o $@ $(filter %.c,$^) -lm -ldl
+	$(CC) $(CFLAGS_RELEASE) -fPIC -shared -Wl,-soname,libpolygrad.so.$(NATIVE_ABI) -o $@ $(filter %.c,$^) -lm -ldl
+
+build/libpolygrad.so: build/libpolygrad.so.$(NATIVE_ABI)
+	ln -sf libpolygrad.so.$(NATIVE_ABI) $@
 
 .PHONY: test-qr
 # QR graph, ownership and bounded Model replay contracts share the C implementation.
@@ -820,6 +846,10 @@ test-kernels: build/libpolygrad.so js/build/Release/polygrad_napi.node wasm-pkg
 	POLY_ONNX_ENCODER_DIR= POLY_TEST_FILTER='Model interval sum' POLY_BROWSER_DEVICES=auto,webgpu POLY_BROWSER_SKIP_UNAVAILABLE=0 $(MAKE) test-browser
 
 EXAMPLE_BINS = $(patsubst examples/%.c,build/examples/%,$(wildcard examples/*.c))
+build/examples/c/%: examples/c/%.c build/libpolygrad.a
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS_COMMON) -Werror $< build/libpolygrad.a -lm -ldl -o $@
+
 build/examples/%: examples/%.c build/libpolygrad.so
 	@mkdir -p build/examples
 	$(CC) $(CFLAGS_COMMON) -Werror $< -Lbuild -lpolygrad -lm -ldl -Wl,-rpath,'$$ORIGIN/..' -o $@

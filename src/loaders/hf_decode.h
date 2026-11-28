@@ -8,7 +8,6 @@
 #define POLY_HF_DECODE_H
 
 #include "decoded.h"
-#include "../../vendor/cjson/cJSON.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -22,7 +21,7 @@ extern "C" {
  * Contains parsed config JSON and all decoded tensor views.
  */
 typedef struct {
-  cJSON *config; /* parsed config.json (owned) */
+  struct cJSON *config; /* parsed config.json (owned); JSON implementation is private */
   const char *model_type; /* borrowed from config */
   PolyDecodedTensor *tensors; /* array of decoded tensor views */
   int n_tensors;

@@ -9,6 +9,7 @@
 #include "import_error.h"
 #include "torch_decode.h"
 #include "../safetensors.h"
+#include "../../vendor/cjson/cJSON.h"
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>

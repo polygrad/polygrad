@@ -1,0 +1,96 @@
+#define _POSIX_C_SOURCE 200809L
+#include "io.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+int file_open(const char *path, InputFile *file, size_t limit) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) {
+    perror(path);
+    return -1;
+  }
+  int rc = -1;
+  if (fstat(fd, &file->stat))
+    perror(path);
+  else if (!S_ISREG(file->stat.st_mode) || file->stat.st_size <= 0 || (uintmax_t)file->stat.st_size > limit) {
+    fprintf(stderr, "%s: expected a nonempty regular file of at most %zu bytes\n", path, limit);
+  } else {
+    size_t length = (size_t)file->stat.st_size;
+    void *bytes = mmap(NULL, length, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (bytes == MAP_FAILED)
+      perror(path);
+    else {
+      file->bytes = bytes;
+      file->length = length;
+      rc = 0;
+    }
+  }
+  close(fd);
+  return rc;
+}
+void file_close(InputFile *file) {
+  if (file->bytes) munmap((void *)file->bytes, file->length);
+  file->bytes = NULL;
+}
+static int aliases(const struct stat *output, const InputFile *input) {
+  return input->bytes && output->st_dev == input->stat.st_dev &&
+         output->st_ino == input->stat.st_ino;
+}
+int output_check(const char *path, const InputFile *model, const InputFile *inputs, int force) {
+  struct stat st;
+  if (!stat(path, &st) && (aliases(&st, model) || aliases(&st, inputs))) {
+    fprintf(stderr, "%s: output aliases a model or input file\n", path);
+    return -1;
+  }
+  if (!lstat(path, &st)) {
+    if (!force || !S_ISREG(st.st_mode)) {
+      fprintf(stderr, "%s: output exists (use --force to replace a regular file)\n", path);
+      return -1;
+    }
+  } else if (errno != ENOENT) {
+    perror(path);
+    return -1;
+  }
+  return 0;
+}
+int output_write(const char *path, const void *bytes, size_t length, int force) {
+  size_t n = strlen(path);
+  if (n > SIZE_MAX - 16) return -1;
+  char *temporary = malloc(n + 16);
+  if (!temporary) return -1;
+  snprintf(temporary, n + 16, "%s.tmp.XXXXXX", path);
+  int fd = mkstemp(temporary), rc = -1;
+  if (fd < 0) {
+    perror(path);
+    free(temporary);
+    return -1;
+  }
+  const uint8_t *p = bytes;
+  while (length) {
+    ssize_t written = write(fd, p, length);
+    if (written < 0 && errno == EINTR) continue;
+    if (written <= 0) goto done;
+    p += written;
+    length -= (size_t)written;
+  }
+  if (fsync(fd)) goto done;
+  if (close(fd)) {
+    fd = -1;
+    goto done;
+  }
+  fd = -1;
+  /* link publishes without clobbering a concurrently created target. Both
+   * publication paths stay on the destination filesystem. No partial output. */
+  rc = force ? rename(temporary, path) : link(temporary, path);
+done:
+  if (rc) perror(path);
+  if (fd >= 0) close(fd);
+  unlink(temporary);
+  free(temporary);
+  return rc;
+}
