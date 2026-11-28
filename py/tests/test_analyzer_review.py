@@ -19,6 +19,17 @@ def test_verify_uses_reviewed_analysis():
     assert 'analyze' not in rule.split()
 
 
+def test_context_tracks_cli_headers(tmp_path):
+    check = runpy.run_path(str(ROOT / 'scripts/check_analyzer.py'))
+    (tmp_path/'cli').mkdir()
+    (tmp_path/'cli/main.c').write_text('#include "io.h"\n')
+    header = tmp_path/'cli/io.h'; header.write_text('int open_model(void);\n')
+    before = check['context'](tmp_path, ['cli/main.c'], [], 'clang test')
+    assert 'cli/io.h' in before['source_inputs']
+    header.write_text('int open_model(int flags);\n')
+    assert check['context'](tmp_path, ['cli/main.c'], [], 'clang test') != before
+
+
 @pytest.fixture
 def case():
     check = runpy.run_path(str(ROOT / 'scripts/check_analyzer.py'))

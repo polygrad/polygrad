@@ -20,7 +20,7 @@ FIELDS = ('path', 'line', 'column', 'message', 'checker')
 
 def context(root, sources, flags, clang):
     paths = {root / path for path in sources}
-    for directory in ('src', 'vendor'):
+    for directory in ('src', 'vendor', 'cli'):
         paths.update((root / directory).rglob('*.h'))
     return dict(sources=sources, flags=flags, clang=clang,
                 source_inputs={str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
