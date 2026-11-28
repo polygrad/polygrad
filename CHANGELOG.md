@@ -5,6 +5,8 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Compute integer-input `logaddexp` in floating point before subtraction to
+  prevent wrapped differences and incorrect results.
 - Preserve small nonzero `logsigmoid` and `softplus` tails with stable shared
   `logaddexp`, including curvature at zero and nonfinite inputs. Shorten the
   shared `log1p` series while retaining its value and derivative error bounds.

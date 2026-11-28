@@ -1706,6 +1706,109 @@
       "close_when": "The pin incorporates the listed fixes. This is not permission to change unrelated mutation ownership or symbolic-shape semantics."
     },
     {
+      "id": "PG-DIV-065",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "graph",
+        "value"
+      ],
+      "area": "Floating computation for integral logaddexp inputs",
+      "tinygrad": "The v0.14 logaddexp composition subtracts integral operands before exp converts to floating point. Its PYTHON interpreter wraps uint8(0)-uint8(1) and overflows int8(-128)-int8(127), producing incorrect results. Its CPU renderer avoids the uint8 wrap by C integer promotion before the float conversion.",
+      "polygrad": "Select the common floating compute dtype and promote both operands before ordering or subtraction in shared logaddexp. Existing floating and mixed floating input graphs remain unchanged. Integral inputs use the PG-DIV-064 stable formula after promotion; integer arithmetic, renderers and the interpreter are unchanged.",
+      "rationale": "The exponential sum requires floating differences, including for boolean and fixed-width integer inputs. Converting only at exp is too late to prevent wraparound. This is a shared composition correction rather than a change to fixed-width integer semantics.",
+      "approval": "User 2026-11-28: proceed after the review proposed a separate integer compute-dtype repair before refreshing the release candidate.",
+      "evidence": [
+        "src/mixin/elementwise.c:poly_uop_logaddexp",
+        "test/test_nn.c:special_math_logaddexp_integral_inputs",
+        "py/tests/test_logaddexp.py:test_logaddexp_integral_inputs_promote_before_subtraction",
+        "py/tests/test_logaddexp.py:test_logaddexp_mixed_compute_dtype_and_broadcast",
+        "js/test/test_tensor.js",
+        "test/tensor_graph_cases.py:integral_logaddexp_graph",
+        "temp/logaddexp-review-response-20261128/report.txt",
+        "temp/integer-logaddexp-20261128/report.txt"
+      ],
+      "close_when": "The pin computes logaddexp differences in the appropriate floating dtype and passes integral extremes on both compiled and interpreter backends. Recheck exact graph pairs and mixed floating dtype controls before closing.",
+      "graph_pairs": {
+        "composite_logaddexp_integer": {
+          "tinygrad": "0519a177a064558d5dbab56245776eacc9f6bf4a4f7c1bc8893983142e01cffb",
+          "polygrad": "a40b3b256e5449d0e2fe1071c84f9696473c6a094a818fc8ec668ad2fcbbedee"
+        },
+        "integral_logaddexp_bool_False": {
+          "tinygrad": "5134914dc01a1e0e9fa416703393c20e835309eef68ee2c4eacaaca10bfefb68",
+          "polygrad": "170ce145f3a0f99e918ae5e28b44693578d777ddaf857234786a756266b9478b"
+        },
+        "integral_logaddexp_bool_True": {
+          "tinygrad": "1b72dab587ae842381fbdb17dfd5b22e273955782c57d5eff1e222c6d81c035a",
+          "polygrad": "b3d9c06d9192f6099aa69f6f9375febe8f22f34d1144a665975a27c2404e9d2b"
+        },
+        "integral_logaddexp_int16_False": {
+          "tinygrad": "a95309301c510a0bbc59a9aae773f409961d0e445830a96cc2af192de6db7f48",
+          "polygrad": "ad96483bb785ea465b1375230bb61f88579b2425b39db9f183404bdcf2ac834a"
+        },
+        "integral_logaddexp_int16_True": {
+          "tinygrad": "29df234ba4cc8e04e3624fbbb2fa6692202c06809248e3725598afa007c37cf9",
+          "polygrad": "e9bc58197a915809f68f96d14a9b2433cb1f8725f11cb31c4f7cceb18d167b23"
+        },
+        "integral_logaddexp_int32_False": {
+          "tinygrad": "9eace3d76e9bd8e4f30763fe5e07e856114f80a08e486f33e3a32c521668fc44",
+          "polygrad": "f3f17e4248bcf1ecce21e06c99e5834a73420bed5af912135ba56ea9dd164324"
+        },
+        "integral_logaddexp_int32_True": {
+          "tinygrad": "a01ea96db49e03e9ed9c1c65bfab9fc0503e74d6f155e8cc21afc301373defc4",
+          "polygrad": "e1a4941729bf8dc815636da2e889b2e47d85cfa72ef0a24b8f9aa8a944b20275"
+        },
+        "integral_logaddexp_int64_False": {
+          "tinygrad": "4a9ae4e04e27709c4275cc79e289ef302b65b11c9b744ae7d9c5329191cb42ae",
+          "polygrad": "81b38eae56a18ff9a433ca21dc7a3a701684a03304eb993e3e84930eac7ad5b3"
+        },
+        "integral_logaddexp_int64_True": {
+          "tinygrad": "d400fff34cfe7850da5998f21513799533c96a10b17d2d4541ed8b0d9157ccb8",
+          "polygrad": "0b0a016ab4d7dac13b475369472f4698611a2749e5f3187d0cbadde420580599"
+        },
+        "integral_logaddexp_int8_False": {
+          "tinygrad": "22cae85eca835f796d968dacbdf677d04b9a932a24a2d7e7037e1d0c63740a59",
+          "polygrad": "e83e7d438ea2b0ef224f66cd570d0445c8ca77eb2ec9364e24aa2230da5ac2c0"
+        },
+        "integral_logaddexp_int8_True": {
+          "tinygrad": "3a0c8d05df8f3f49b57e3fd04def1512ad439bb9168ff2426c3860838652f3e9",
+          "polygrad": "130e778d11a8bd4352c01bf2435b2c4392317f924de04fbc3cfd51092a68ab8f"
+        },
+        "integral_logaddexp_uint16_False": {
+          "tinygrad": "8436506fbd9ac5025906d469757462692a906a3b99e7d86e6a9516213e210257",
+          "polygrad": "5948f5b162f873f57bc762292355105fa2daa8c2ae144207365d513c322dfbec"
+        },
+        "integral_logaddexp_uint16_True": {
+          "tinygrad": "6824034c78be2aa8408d4fd5153e1bde793cdc4db972961229ae320449baffaf",
+          "polygrad": "55ab3bd3dbecd3efa342deb6fe8666e41e42f4d96917185bf59c9a6ef6935373"
+        },
+        "integral_logaddexp_uint32_False": {
+          "tinygrad": "39b08e492ea9c31a0b562cf42dad08545910caebbbfac388170cae53a9b1acf6",
+          "polygrad": "af9c8c2e055babd4945c9b4afb57d1e9811907a4680824059d0653e56d69c216"
+        },
+        "integral_logaddexp_uint32_True": {
+          "tinygrad": "bb6606009a55e23917d8d7da08a041d88531a33233f2782a013e2b370073753d",
+          "polygrad": "e9d06fce01dacb4b4f6381ae6d8811d5d99b3779f2e61404c021b50e95e3361a"
+        },
+        "integral_logaddexp_uint64_False": {
+          "tinygrad": "8180801088bc9e8caa875665f9bb6fc88fd78f4669e3641d10dcbd5e3cd82f98",
+          "polygrad": "5a0320b77b9ee2103f01a9d8ddd2ca1786eed2e466b63d6f7138842bd324eda2"
+        },
+        "integral_logaddexp_uint64_True": {
+          "tinygrad": "f3341c7e193112f0dc31052b468f02941edea0f7249bf63ed8b565db03e8db88",
+          "polygrad": "4ae94a8dfb1844e8c7942e66a90110e0b0cd1a143d8ba2336ed1d51db4ed3c1c"
+        },
+        "integral_logaddexp_uint8_False": {
+          "tinygrad": "6ef67813925146aa4b9d2a2b9286e0afee2b132d9883a7f68c149b698b9c4fed",
+          "polygrad": "6e4acb10c3879709d2f7e8462bef1b0f82d33d7aa894f0114ae03460624b1622"
+        },
+        "integral_logaddexp_uint8_True": {
+          "tinygrad": "9b9e532fc34e2d65fb45f4f616cca8f99d81c4d0522b455fc73501c8d86d5c64",
+          "polygrad": "005dd021f3a7afefb2a8bc03ef479150748d0b8d8d8caf339c0eaa9cf93267d1"
+        }
+      }
+    },
+    {
       "id": "PG-PARITY-001",
       "status": "resolved",
       "stages": ["placement", "realize"],

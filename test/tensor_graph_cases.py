@@ -2686,6 +2686,19 @@ for _method in ('clamp', 'hardsigmoid', 'elu', 'softplus', 'logaddexp', 'eq', 'g
         CASES[f'composite_{_method}_{_variant}'] = ('tensor', lambda m=_method, v=_variant: parameter_composite_graph(m, v))
 
 
+def integral_logaddexp_graph(dtype, scalar):
+    x = Tensor.empty(2, 3, dtype=dtype, device='CPU').realize()
+    other = 1 if scalar else Tensor.empty(2, 1, dtype=dtype, device='CPU').realize()
+    out = x.logaddexp(other)
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
+for _dtype in ('bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64'):
+    for _scalar in (False, True):
+        CASES[f'integral_logaddexp_{_dtype}_{_scalar}'] = (
+            'tensor', lambda d=_dtype, s=_scalar: integral_logaddexp_graph(d, s))
+
+
 def variance_graph(dtype, axis, correction):
     x = typed_realized_empty(dtype)
     out = x.var(axis=axis, correction=correction)

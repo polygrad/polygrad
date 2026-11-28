@@ -1425,6 +1425,40 @@ static double eval_derivative_f64(PolyUOp *(*fn)(PolyCtx *, PolyUOp *), double v
   return result;
 }
 
+TEST(nn, special_math_logaddexp_integral_inputs) {
+  PolyDType types[] = {POLY_UINT8, POLY_INT8};
+  uint8_t left[][4] = {{0, 1, 254, 255}, {128, 255, 0, 1}};
+  uint8_t right[][4] = {{1, 0, 255, 254}, {127, 1, 1, 0}};
+  for (int t = 0; t < 2; t++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *a = poly_test_buffer(ctx, types[t], 4);
+    PolyUOp *b = poly_test_buffer(ctx, types[t], 4);
+    PolyUOp *y = poly_uop_logaddexp(ctx, a, b);
+    PolyUOp *promoted = poly_uop_logaddexp(
+        ctx, poly_uop_cast(ctx, a, POLY_FLOAT32), poly_uop_cast(ctx, b, POLY_FLOAT32)
+    );
+    bool same_graph = y && y == promoted;
+    PolyUOp *out = poly_uop_buffer_f32(ctx, 4);
+    float values[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(a, left[t]), POLY_TEST_HOST_VIEW(b, right[t]),
+        POLY_TEST_HOST_VIEW(out, values)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    for (int i = 0; i < 4; i++) {
+      double x = t ? (int8_t)left[t][i] : left[t][i];
+      double z = t ? (int8_t)right[t][i] : right[t][i];
+      double expected = fmax(x, z) + log1p(exp(-fabs(x - z)));
+      ASSERT_TRUE(fabs(values[i] / expected - 1) < 2e-6);
+    }
+    ASSERT_TRUE(same_graph);
+  }
+  PASS();
+}
+
 TEST(nn, special_math_logsigmoid_tails) {
   for (int i = 0; i < 2; i++) {
     double x = i ? 60 : 30, expected = -log1p(exp(-x));

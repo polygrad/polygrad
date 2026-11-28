@@ -133,3 +133,43 @@ def test_log1p_short_interval_values_and_curvature(runtime, precision):
     np.testing.assert_allclose(g.numpy(), 1/(1+wide), rtol=tol, atol=0)
     np.testing.assert_allclose(h.numpy(), -1/(1+wide)**2, rtol=tol, atol=0)
     np.testing.assert_array_equal(np.signbit(y.numpy()[values == 0]), np.signbit(values[values == 0]))
+
+
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                  'int32', 'uint32', 'int64', 'uint64'])
+def test_logaddexp_integral_inputs_promote_before_subtraction(runtime, dtype):
+    if dtype == 'bool':
+        av, bv = [False, False, True, True], [False, True, False, True]
+    else:
+        bounds = np.iinfo(dtype)
+        av = [0, 1, bounds.min, bounds.max]
+        bv = [1, 0, bounds.max, bounds.min]
+    av, bv = np.asarray(av, dtype=dtype), np.asarray(bv, dtype=dtype)
+    a, b = runtime.Tensor(av).realize(), runtime.Tensor(bv).realize()
+    y = a.logaddexp(b)
+    promoted = a.cast('float32').logaddexp(b.cast('float32'))
+    # The subtraction must be floating in both retained roots, not merely
+    # widened later at exp. Integer wrap semantics themselves stay unchanged.
+    assert y.uop.raw == promoted.uop.raw
+    assert y.uop_logical.raw == promoted.uop_logical.raw
+    assert y.dtype == promoted.dtype
+    expected = np.logaddexp(av.astype(float), bv.astype(float))
+    np.testing.assert_allclose(y.numpy(), expected, rtol=2e-6, atol=0)
+    np.testing.assert_allclose(a.logaddexp(1).numpy(), np.logaddexp(av.astype(float), 1), rtol=2e-6, atol=0)
+
+
+@pytest.mark.parametrize('left,right,result', [
+    ('int8', 'uint8', 'float32'), ('uint8', 'int64', 'float32'),
+    ('uint8', 'float16', 'float16'), ('int32', 'float32', 'float32'),
+    ('uint64', 'float64', 'float64'), ('float64', 'uint8', 'float64'),
+])
+def test_logaddexp_mixed_compute_dtype_and_broadcast(runtime, left, right, result):
+    av, bv = np.array([[0], [3]], dtype=left), np.array([[1, 0, 2]], dtype=right)
+    a, b = runtime.Tensor(av).realize(), runtime.Tensor(bv).realize()
+    y = a.logaddexp(b)
+    expected_graph = a.cast(result).logaddexp(b.cast(result))
+    assert y.uop.raw == expected_graph.uop.raw
+    assert y.uop_logical.raw == expected_graph.uop_logical.raw
+    assert y.dtype == expected_graph.dtype
+    np.testing.assert_allclose(y.numpy(), np.logaddexp(av.astype(float), bv.astype(float)),
+                               rtol=.002 if result == 'float16' else 2e-6, atol=0)

@@ -3316,6 +3316,39 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(arr, [0, 1], 1e-3)
   })
 
+  await test('logaddexp integral promotion before subtraction', isolatedRuntime(async runtime => {
+    const Tensor = runtime.Tensor
+    const rows = [
+      ['bool', [false, false, true, true], [false, true, false, true]],
+      ['uint8', [0, 1, 254, 255], [1, 0, 255, 254]],
+      ['int8', [-128, -1, 0, 1], [127, 1, 1, 0]],
+      ['uint16', [0, 1, 65534, 65535], [1, 0, 65535, 65534]],
+      ['int16', [-32768, -1, 0, 1], [32767, 1, 1, 0]],
+      ['uint32', [0, 1, 4294967294, 4294967295], [1, 0, 4294967295, 4294967294]],
+      ['int32', [-2147483648, -1, 0, 1], [2147483647, 1, 1, 0]]
+    ]
+    for (const [dtype, av, bv] of rows) {
+      const a = await new Tensor(av, {dtype}).realize()
+      const b = await new Tensor(bv, {dtype}).realize()
+      const y = a.logaddexp(b)
+      const promoted = a.cast('float32').logaddexp(b.cast('float32'))
+      assert(y.uop.key === promoted.uop.key, `${dtype} physical promotion graph differs`)
+      assert(y.uopLogical.key === promoted.uopLogical.key, `${dtype} logical promotion graph differs`)
+      const got = await y.toArray()
+      for (let i = 0; i < got.length; i++) {
+        const x = Number(av[i]), z = Number(bv[i])
+        const expected = Math.max(x, z) + Math.log1p(Math.exp(-Math.abs(x-z)))
+        assert(Number.isFinite(got[i]) && Math.abs(got[i]/expected-1) < 2e-6,
+          `${dtype} logaddexp: ${got[i]} vs ${expected}`)
+      }
+    }
+    const a = await new Tensor([[0], [3]], {dtype: 'uint8'}).realize()
+    const b = await new Tensor([[1, 0, 2]], {dtype: 'float32'}).realize()
+    assertClose(await a.logaddexp(b).toArray(), [1.3132616875, .6931471806, 2.126928011,
+      3.126928011, 3.048587352, 3.3132616875], 2e-6)
+    assertClose(await a.logaddexp(1).toArray(), [1.3132616875, 3.126928011], 2e-6)
+  }))
+
   await test('logaddexp tails and mixed curvature', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const relative = (actual, expected, tolerance = 1e-5) => {

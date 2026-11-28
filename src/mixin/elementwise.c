@@ -1345,7 +1345,16 @@ PolyUOp *poly_uop_softplus(PolyCtx *ctx, PolyUOp *x, double beta) {
 }
 
 PolyUOp *poly_uop_logaddexp(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
+  /* Choose the floating result dtype before subtracting: uint8(0)-uint8(1)
+   * would wrap to 255 before exp could promote it. Use the common dtype so
+   * mixed floating inputs retain their existing precision and weak constants. */
+  PolyDType common;
+  if (!ctx || !a || !b || !poly_dtype_least_upper(a->dtype, b->dtype, &common) ||
+      !poly_dtype_least_upper_float(common, &common))
+    return NULL;
+  a = poly_uop_elementwise_promote(ctx, a, common);
+  b = poly_uop_elementwise_promote(ctx, b, common);
+  if (!a || !b) return NULL;
   /* log1p retains a representable tail when 1 + exp(lo-hi) rounds to 1.
    * Select an ordering instead of differentiating abs/max at the tie: both
    * operands must retain their logaddexp curvature when a == b. */
