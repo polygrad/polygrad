@@ -8,6 +8,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "model.h"
+#include "model_internal.h"
 #include "model_metadata.h"
 #include "../vendor/cjson/cJSON.h"
 #include "ctx.h"
@@ -2544,6 +2545,10 @@ static PolyModel *model_from_spec(
     inst->bufs[i].name = strdup(spec->bufs[i].name);
     if (!inst->bufs[i].name) goto fail;
     inst->bufs[i].role = spec->bufs[i].role;
+    /* These policies belong to the live Model, not the portable IR table.
+     * SNAPSHOT is construction-only; trainability has its own serialized bit. */
+    if (author_bindings)
+      inst->bufs[i].flags = author_bindings[i].flags & (POLY_BIND_F_NO_SAVE | POLY_BIND_F_OPTIM);
     if (spec->bufs[i].transient_zero) {
       if (spec->bufs[i].role != POLY_ROLE_AUX || !value_identity || spec->bufs[i].trainable)
         goto fail;
@@ -2869,6 +2874,32 @@ static bool model_closed_initializer_graph(PolyCtx *ctx, PolyUOp *root) {
     }
   poly_uop_toposort_free(topo);
   return valid;
+}
+
+int model_validate_bundle_export(PolyModel *inst, uint32_t weight_flags) {
+  if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK) return -1;
+  bool has_weights = false;
+  for (int i = 0; i < inst->n_bufs; i++)
+    has_weights |= should_export_weight_buf_flags(&inst->bufs[i], weight_flags);
+  for (int i = 0; i < inst->n_bufs; i++) {
+    const NamedBuf *b = &inst->bufs[i];
+    /* Match model_import_ir: a supplied checkpoint must include every PARAM
+     * and computed AUX. Without one, only closed computed initializers can
+     * be recreated. Local export flags are deliberately not PGIR semantics. */
+    bool missing = has_weights ? model_checkpoint_binding_required(b, false) &&
+                                     !should_export_weight_buf_flags(b, weight_flags)
+                               : model_is_computed_state(b) &&
+                                     !model_closed_initializer_graph(inst->ctx, b->logical_value);
+    if (missing) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__,
+          "bundle selection omits required state '%s'; export weights separately for partial state",
+          b->name
+      );
+      return -1;
+    }
+  }
+  return 0;
 }
 
 /* Fresh import may evaluate a named value exactly once only when the existing
@@ -6894,6 +6925,7 @@ static PolyTensor *register_inline_tensor(
     if (aliases[i].child_buf != b->logical_buffer) continue;
     PolyTensor *aliased = aliases[i].parent_tensor;
     int rc = b->role == POLY_ROLE_PARAM ? poly_model_state(parent, full, aliased, b->flags)
+             : b->role == POLY_ROLE_AUX ? poly_model_aux(parent, full, aliased, b->flags)
                                         : POLY_STATUS_OK;
     bool ok = rc == POLY_STATUS_OK &&
               (b->role != POLY_ROLE_PARAM || set_build_binding_trainable(parent, full, trainable));
@@ -6907,7 +6939,11 @@ static PolyTensor *register_inline_tensor(
   switch (b->role) {
   case POLY_ROLE_PARAM:
     ret = poly_model_param(parent, full, b->logical_value->dtype, b->shape, b->ndim);
-    if (ret && !set_build_binding_trainable(parent, full, trainable)) ret = NULL;
+    if (ret) {
+      BuildBinding *binding = find_build_binding(parent->build, full);
+      if (binding) binding->flags = b->flags;
+      if (!binding || !set_build_binding_trainable(parent, full, trainable)) ret = NULL;
+    }
     break;
   case POLY_ROLE_INPUT:
   case POLY_ROLE_TARGET:

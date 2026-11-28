@@ -100,8 +100,9 @@ typedef struct {
 #define POLY_ROLE_OUTPUT 3
 #define POLY_ROLE_AUX 4
 
-/* Binding flags for model-local state. PGIR22 also preserves TRANSIENT_ZERO
- * so portable imports recreate cache storage without exporting its contents. */
+/* Binding flags for model-local state. NO_SAVE/OPTIM select weight exports and
+ * are not restored by PGIR imports. PGIR22 preserves TRANSIENT_ZERO so portable
+ * imports recreate cache storage without exporting its contents. */
 #define POLY_BIND_F_NONE 0u
 #define POLY_BIND_F_NO_SAVE (1u << 0)
 #define POLY_BIND_F_OPTIM (1u << 1)

@@ -3494,6 +3494,48 @@ async function checkModelTrainingDiagnosticStatus(pg) {
   }
 }
 
+async function checkModelExportFlags(pg) {
+  const tensors = [3, 5, 7].map(v => new pg.Tensor([v], {dtype: 'float32'}))
+  let model
+  try {
+    for (const t of tensors) await t.realizeAsync()
+    const [offset, scratch, moment] = tensors
+    const out = offset.add(scratch).add(moment)
+    model = await pg.Model.fromBindingsAsync([
+      {name: 'offset', role: 'aux', tensor: offset},
+      {name: 'scratch', role: 'aux', tensor: scratch, flags: 1},
+      {name: 'moment', role: 'aux', tensor: moment, flags: 2},
+      {name: 'out', role: 'output', tensor: out}
+    ], [{name: 'forward', inputs: [], outputs: ['out']}])
+    const names = bytes => [...safetensorNames(bytes)].sort().join(',')
+    assert(names(await model.exportWeightsAsync({includeOptimizer: false})) === 'offset', 'local flags lost')
+    assert(names(await model.exportWeightsAsync()) === 'moment,offset', 'default flags lost')
+    await model.importWeightsAsync(await model.exportWeightsAsync())
+    for (const includeOptimizer of [false, true]) {
+      const restored = await pg.Model.load(await model.saveAsync({includeOptimizer}))
+      try { assertClose((await restored.forwardAsync({})).out, [includeOptimizer ? 10 : 3], 0) }
+      finally { await restored.dispose() }
+    }
+    await model.dispose(); model = null
+    await out.dispose()
+    const hidden = offset.add(1)
+    tensors.push(hidden)
+    model = await pg.Model.fromBindingsAsync([
+      {name: 'hidden', role: 'aux', tensor: hidden, flags: 1},
+      {name: 'saved', role: 'aux', tensor: moment},
+      {name: 'out', role: 'output', tensor: hidden}
+    ], [{name: 'forward', inputs: [], outputs: ['out']}])
+    assert(names(await model.exportWeightsAsync()) === 'saved', 'partial export rejected')
+    let error
+    try { await model.saveAsync() } catch (e) { error = e }
+    assert(error && /omits required state 'hidden'/.test(error.message), 'unrestorable bundle accepted')
+    assertClose((await model.forwardAsync({})).out, [4], 0)
+  } finally {
+    if (model) await model.dispose()
+    for (const t of tensors) await t.dispose()
+  }
+}
+
 async function checkModelExportErrors(pg) {
   const weight = new pg.Tensor([1], {dtype: 'float32'}).cast('fp8e4m3')
   const bias = new pg.Tensor([3], {dtype: 'float32'})
@@ -3556,6 +3598,7 @@ async function runModelRuntimeTests(pg, createRuntime) {
 
   await test('Model training diagnostic status', () => checkModelTrainingDiagnosticStatus(pg))
   await test('Model export errors preserve persistent state', () => checkModelExportErrors(pg))
+  await test('Model export flags and bundle selection', () => checkModelExportFlags(pg))
 
   await test('Model sparse buffer and scalar PARAM slots', () => checkSparseBufferAndScalarSlots(pg))
 
@@ -4377,6 +4420,7 @@ async function runModelSmokeTests(pg, createRuntime) {
 
   await test('Model training diagnostic status', () => checkModelTrainingDiagnosticStatus(pg))
   await test('Model export errors preserve persistent state', () => checkModelExportErrors(pg))
+  await test('Model export flags and bundle selection', () => checkModelExportFlags(pg))
 
   await test('Model application metadata namespaces', () => checkApplicationMetadata(pg))
   await test('Model contract errors and canonical round trip', () => checkModelContractErrors(pg))

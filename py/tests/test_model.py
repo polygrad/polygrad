@@ -8,6 +8,44 @@ from polygrad.tensor import Tensor
 
 
 @pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+def test_staged_export_flags_and_bundle_selection(device):
+    from polygrad import create
+    with create(device=device, logical='always') as rt:
+        offset, scratch, moment = [rt.Tensor([v]).realize() for v in (3., 5., 7.)]
+        out = offset + scratch + moment
+        model = rt.Model.from_bindings([
+            {'name': 'offset', 'role': 'aux', 'tensor': offset},
+            {'name': 'scratch', 'role': 'aux', 'tensor': scratch, 'flags': 1},
+            {'name': 'moment', 'role': 'aux', 'tensor': moment, 'flags': 2},
+            {'name': 'out', 'role': 'output', 'tensor': out},
+        ], [{'name': 'forward', 'inputs': [], 'outputs': ['out']}])
+        try:
+            assert safetensor_names(model.export_weights(include_optimizer=False)) == {'offset'}
+            assert safetensor_names(model.export_weights()) == {'offset', 'moment'}
+            model.import_weights(model.export_weights())
+            for include, expected in ((False, 3), (True, 10)):
+                restored = rt.Model.load(model.save(include_optimizer=include))
+                try:
+                    np.testing.assert_array_equal(restored.forward()['out'], [expected])
+                finally:
+                    restored.dispose()
+        finally:
+            model.dispose()
+        hidden = offset + 1
+        model = rt.Model.from_bindings([
+            {'name': 'hidden', 'role': 'aux', 'tensor': hidden, 'flags': 1},
+            {'name': 'saved', 'role': 'aux', 'tensor': moment},
+            {'name': 'out', 'role': 'output', 'tensor': hidden},
+        ], [{'name': 'forward', 'inputs': [], 'outputs': ['out']}])
+        try:
+            assert safetensor_names(model.export_weights()) == {'saved'}
+            with pytest.raises(RuntimeError, match="omits required state 'hidden'"):
+                model.save()
+            np.testing.assert_array_equal(model.forward()['out'], [4])
+        finally:
+            model.dispose()
+
+@pytest.mark.parametrize('device', ['CPU', 'INTERP'])
 @pytest.mark.parametrize('case,match', [
     ('missing', "missing required tensor 'offset'"), ('unknown', "unknown checkpoint tensor 'typo'"),
     ('dtype', "tensor 'offset'.*dtype or shape"), ('shape', "tensor 'offset'.*dtype or shape"),

@@ -6,6 +6,7 @@
 #include "ir.h"
 #include "safetensors.h"
 #include "model.h"
+#include "model_internal.h"
 #include "model_metadata.h"
 #include "../vendor/cjson/cJSON.h"
 #include <stdbool.h>
@@ -337,7 +338,7 @@ int poly_bundle_decode(const uint8_t *data, int len, PolyBundleSections *out) {
 /* Model convenience */
 
 uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weight_flags) {
-  if (!inst) {
+  if (!inst || model_validate_bundle_export(inst, weight_flags) != 0) {
     if (out_len) *out_len = 0;
     return NULL;
   }

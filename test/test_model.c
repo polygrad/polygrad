@@ -5601,6 +5601,203 @@ TEST(model, param_enumeration) {
   PASS();
 }
 
+static bool model_export_has_names(PolyModel *model, uint32_t flags, const char **names, int n) {
+  int length = 0, count = 0;
+  uint8_t *bytes = poly_model_export_weights_ex(model, &length, flags);
+  PolySafetensorViewEx *views =
+      bytes ? poly_safetensors_decode_ex(bytes, length, &count, NULL) : NULL;
+  bool okay = count == n && poly_model_last_error(model)->code == POLY_STATUS_OK;
+  for (int i = 0; i < n; i++) {
+    bool found = false;
+    for (int j = 0; j < count; j++)
+      found |= strcmp(names[i], views[j].name) == 0;
+    okay &= found;
+  }
+  for (int j = 0; j < count; j++)
+    free(views[j].name);
+  free(views);
+  free(bytes);
+  return okay;
+}
+
+TEST(model, staged_export_flags_survive_build_aliases_and_inline) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyModel *child = poly_model_new(ctx, NULL);
+  float initial[] = {3, 5, 7};
+  PolyTensor *value[3];
+  const char *names[] = {"offset", "scratch", "moment"};
+  uint32_t flags[] = {0, POLY_BIND_F_NO_SAVE, POLY_BIND_F_OPTIM};
+  for (int i = 0; i < 3; i++) {
+    value[i] = test_cpu_f32_tensor(ctx, 1, &initial[i], NULL);
+    ASSERT_INT_EQ(poly_model_aux(child, names[i], value[i], flags[i]), 0);
+  }
+  /* Flags select names, not allocations: two names may intentionally select
+   * different export groups while retaining one storage identity. */
+  ASSERT_INT_EQ(poly_model_aux(child, "moment_alias", value[2], POLY_BIND_F_OPTIM), 0);
+  ASSERT_INT_EQ(poly_model_state(child, "scratch_param", value[1], POLY_BIND_F_NO_SAVE), 0);
+  PolyTensor *hidden_param = test_cpu_f32_tensor(ctx, 1, &initial[0], NULL);
+  ASSERT_INT_EQ(poly_model_state(child, "hidden_param", hidden_param, POLY_BIND_F_NO_SAVE), 0);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, value[0], value[1]);
+  sum = poly_tensor_alu2(ctx, POLY_OP_ADD, sum, value[2]);
+  sum = poly_tensor_alu2(ctx, POLY_OP_ADD, sum, hidden_param);
+  ASSERT_INT_EQ(poly_model_output(child, "out", sum), 0);
+  const char *outputs[] = {"out"};
+  ASSERT_INT_EQ(poly_model_entrypoint(child, "forward", NULL, 0, outputs, 1, NULL), 0);
+  ASSERT_INT_EQ(poly_model_build(child, NULL), 0);
+
+  PolyModel *parent = poly_model_new(ctx, NULL);
+  PolyModelInlineOutput out;
+  int count = 0;
+  ASSERT_INT_EQ(
+      poly_model_inline_entrypoint(
+          parent, child, "forward", "child.", NULL, 0, false, &out, 1, &count
+      ),
+      0
+  );
+  ASSERT_INT_EQ(count, 1);
+  ASSERT_INT_EQ(poly_model_output(parent, "out", out.tensor), 0);
+  ASSERT_INT_EQ(poly_model_entrypoint(parent, "forward", NULL, 0, outputs, 1, NULL), 0);
+  ASSERT_INT_EQ(poly_model_build(parent, NULL), 0);
+  ASSERT_INT_EQ(poly_model_copy_prefixed_weights(parent, child, "child."), 0);
+  /* copy_prefixed_weights copies PARAM rows; AUX values use named writes. */
+  ASSERT_INT_EQ(poly_model_write_buf_named(parent, "child.offset", &initial[0], sizeof(float)), 0);
+  ASSERT_INT_EQ(poly_model_write_buf_named(parent, "child.moment", &initial[2], sizeof(float)), 0);
+  bool okay = true;
+  PolyModel *models[] = {child, parent};
+  for (int i = 0; i < 2; i++) {
+    const char *model_names[] = {i ? "child.offset" : "offset"};
+    const char *optim_names[] = {
+        i ? "child.moment" : "moment", i ? "child.moment_alias" : "moment_alias"};
+    const char *all_names[] = {model_names[0], optim_names[0], optim_names[1]};
+    okay &= model_export_has_names(models[i], POLY_EXPORT_WEIGHTS_PARAMS, model_names, 1);
+    okay &= model_export_has_names(models[i], POLY_EXPORT_WEIGHTS_OPTIMIZER, optim_names, 2);
+    okay &= model_export_has_names(models[i], POLY_EXPORT_WEIGHTS_DEFAULT, all_names, 3);
+    float actual = 0;
+    okay &= poly_model_call(models[i], "forward", NULL, 0) == 0;
+    okay &=
+        poly_model_read_buf_named(models[i], "out", &actual, sizeof(actual)) == 0 && actual == 18;
+    int length = 0;
+    uint8_t *weights = poly_model_export_weights(models[i], &length);
+    okay &= weights && poly_model_import_weights(models[i], weights, length) == 0;
+    free(weights);
+    float changed = 11;
+    okay &= poly_model_write_buf_named(models[i], optim_names[1], &changed, sizeof(changed)) == 0;
+    okay &= poly_model_read_buf_named(models[i], optim_names[0], &actual, sizeof(actual)) == 0 &&
+            actual == 11;
+  }
+  poly_model_free(parent);
+  poly_model_free(child);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(okay);
+  PASS();
+}
+
+TEST(model, staged_export_flags_portable_storage_defaults) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyModel *model = poly_model_new(ctx, NULL);
+  float initial[] = {3, 5, 7};
+  PolyTensor *values[3];
+  const char *names[] = {"offset", "scratch", "moment"};
+  for (int i = 0; i < 3; i++) {
+    values[i] = test_cpu_f32_tensor(ctx, 1, &initial[i], NULL);
+    ASSERT_INT_EQ(
+        poly_model_aux(
+            model, names[i], values[i],
+            i == 1   ? POLY_BIND_F_NO_SAVE
+            : i == 2 ? POLY_BIND_F_OPTIM
+                     : 0
+        ),
+        0
+    );
+  }
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, values[0], values[1]);
+  sum = poly_tensor_alu2(ctx, POLY_OP_ADD, sum, values[2]);
+  ASSERT_INT_EQ(poly_model_output(model, "out", sum), 0);
+  ASSERT_INT_EQ(
+      poly_model_entrypoint(model, "forward", NULL, 0, (const char *[]){"out"}, 1, NULL), 0
+  );
+  ASSERT_INT_EQ(poly_model_build(model, NULL), 0);
+  bool okay = true;
+  for (int optimizer = 0; optimizer < 2; optimizer++) {
+    int length = 0;
+    uint8_t *bytes = poly_model_save_bundle_ex(
+        model, &length, optimizer ? POLY_EXPORT_WEIGHTS_DEFAULT : POLY_EXPORT_WEIGHTS_PARAMS
+    );
+    PolyModel *restored =
+        bytes ? poly_model_from_bundle_into(ctx, bytes, length, test_ctx_execution_device(ctx))
+              : NULL;
+    float actual = -1;
+    okay &= restored && poly_model_call(restored, "forward", NULL, 0) == 0;
+    okay &= restored && poly_model_read_buf_named(restored, "out", &actual, sizeof(actual)) == 0 &&
+            actual == (optimizer ? 10 : 3);
+    /* NO_SAVE/OPTIM are local export policy, not PGIR bits. Unselected plain
+     * AUX storage reloads as zero; importing does not recreate local flags. */
+    const char *all_names[] = {"offset", "scratch", "moment"};
+    okay &= restored && model_export_has_names(restored, POLY_EXPORT_WEIGHTS_PARAMS, all_names, 3);
+    poly_model_free(restored);
+    free(bytes);
+  }
+  poly_model_free(model);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(okay);
+  PASS();
+}
+
+TEST(model, staged_export_flags_reject_unrestorable_bundles) {
+  bool okay = true;
+  for (int state_role = 0; state_role < 2; state_role++) {
+    for (int external = 0; external < 2; external++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyModel *model = poly_model_new(ctx, NULL);
+      float value = 3;
+      PolyTensor *storage = test_cpu_f32_tensor(ctx, 1, &value, NULL);
+      PolyTensor *base = external ? storage : poly_tensor_const_like_float(ctx, storage, 3.0);
+      PolyTensor *one = poly_tensor_const_like_float(ctx, storage, 1.0);
+      PolyTensor *computed = poly_tensor_alu2(ctx, POLY_OP_ADD, base, one);
+      ASSERT_NOT_NULL(computed);
+      ASSERT_INT_EQ(
+          state_role ? poly_model_state(model, "hidden", computed, POLY_BIND_F_NO_SAVE)
+                     : poly_model_aux(model, "hidden", computed, POLY_BIND_F_NO_SAVE),
+          0
+      );
+      PolyTensor *saved = test_cpu_f32_tensor(ctx, 1, &value, NULL);
+      ASSERT_INT_EQ(poly_model_aux(model, "saved", saved, POLY_BIND_F_OPTIM), 0);
+      ASSERT_INT_EQ(poly_model_output(model, "out", computed), 0);
+      ASSERT_INT_EQ(
+          poly_model_entrypoint(model, "forward", NULL, 0, (const char *[]){"out"}, 1, NULL), 0
+      );
+      ASSERT_INT_EQ(poly_model_build(model, NULL), 0);
+      int length = 99;
+      uint8_t *bytes = poly_model_save_bundle(model, &length);
+      okay &= !bytes && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_INVALID;
+      okay &= strstr(poly_model_last_error(model)->message, "hidden") != NULL;
+      free(bytes);
+      /* A weightless artifact can recreate a pure closed initializer, but
+       * cannot recover an initializer depending on external storage. */
+      length = 99;
+      bytes = poly_model_save_bundle_ex(model, &length, POLY_EXPORT_WEIGHTS_PARAMS);
+      if (external) {
+        okay &= !bytes && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_INVALID;
+      } else {
+        PolyModel *restored =
+            bytes ? poly_model_from_bundle_into(ctx, bytes, length, test_ctx_execution_device(ctx))
+                  : NULL;
+        float actual = 0;
+        okay &= restored && poly_model_call(restored, "forward", NULL, 0) == 0;
+        okay &= restored &&
+                poly_model_read_buf_named(restored, "out", &actual, sizeof(actual)) == 0 &&
+                actual == 4;
+        poly_model_free(restored);
+      }
+      free(bytes);
+      poly_model_free(model);
+      poly_ctx_destroy(ctx);
+    }
+  }
+  ASSERT_TRUE(okay);
+  PASS();
+}
+
 TEST(model, export_includes_persistent_aux_without_optimizer) {
   PolyCtx *ctx = poly_ctx_new();
   PolyModel *model = poly_model_new(ctx, NULL);

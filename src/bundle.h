@@ -89,7 +89,9 @@ typedef struct PolyModel PolyModel;
 
 /* Save a PolyModel as a bundle.
  * Exports IR + weights + metadata into a single byte array.
- * Caller frees returned bytes. Returns NULL on error. */
+ * Caller frees returned bytes. Returns NULL on error, including a selection
+ * that omits state required by the portable loader (see Model last_error).
+ * Use standalone weight export for partial checkpoints. */
 uint8_t *poly_model_save_bundle(PolyModel *inst, int *out_len);
 uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weight_flags);
 

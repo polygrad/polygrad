@@ -5,6 +5,8 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
+- Preserve staged Model `NO_SAVE` and `OPTIM` export policies through construction
+  and composition. Reject bundle selections that omit state required for reload.
 - Require complete persistent state for explicit Model checkpoint replacement,
   including auxiliary and optimizer buffers. Report the missing or mismatched
   tensor before writes; retain legacy bundle-loading behavior.

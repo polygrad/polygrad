@@ -5,6 +5,8 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Preserve staged Model `NO_SAVE` and `OPTIM` export policies through construction
+  and composition. Reject bundle selections that omit state required for reload.
 - Fix WebGPU failures when tensors and their slices share GPU storage,
   including in-place updates and JIT replay.
 - Require complete persistent state for explicit Model checkpoint replacement,
