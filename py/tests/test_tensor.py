@@ -3177,7 +3177,7 @@ class TestElementwise:
             np.array([[0.0, -np.inf], [-np.inf, 0.0]], dtype=np.float32),
         )
 
-    def test_logaddexp_softplus_mish_match_backported_graph(self):
+    def test_logaddexp_softplus_mish_match_stable_graph(self):
         assert not hasattr(Tensor, '_physicalize_result_for')
         x = Tensor([
             [-20.0, -3.0, -0.0, 2.0, 20.0],
@@ -3185,21 +3185,23 @@ class TestElementwise:
         ])
         other = Tensor([[-2.0], [3.0]])
 
-        def pinned_logaddexp(a, b):
+        def stable_logaddexp(a, b):
             a, b, _ = a._broadcasted(b)
-            m = a.maximum(b)
-            m = m.isfinite().where(m, 0)  # Upstream e3c4b3d9b infinity guard.
-            return ((a - m).exp() + (b - m).exp()).log() + m
+            choose = a > b
+            hi, lo = choose.where(a, b), choose.where(b, a)
+            finite = hi.isfinite()
+            tail = (finite.where(lo, 0) - finite.where(hi, 0)).exp().log1p()
+            return a.isnan().where(a, b.isnan().where(b, hi + finite.where(tail, 0)))
 
-        def pinned_softplus(value, beta=1.0):
-            return (1 / beta) * pinned_logaddexp(value * beta, 0.0)
+        def stable_softplus(value, beta=1.0):
+            return (1 / beta) * stable_logaddexp(value * beta, 0.0)
 
         pairs = [
-            (x.logaddexp(0.0), pinned_logaddexp(x, 0.0)),
-            (x.logaddexp(other), pinned_logaddexp(x, other)),
-            (x.softplus(), pinned_softplus(x)),
-            (x.softplus(beta=2.0), pinned_softplus(x, 2.0)),
-            (x.mish(), x * pinned_softplus(x).tanh()),
+            (x.logaddexp(0.0), stable_logaddexp(x, 0.0)),
+            (x.logaddexp(other), stable_logaddexp(x, other)),
+            (x.softplus(), stable_softplus(x)),
+            (x.softplus(beta=2.0), stable_softplus(x, 2.0)),
+            (x.mish(), x * stable_softplus(x).tanh()),
         ]
         for actual, expected in pairs:
             assert actual.uop.raw == expected.uop.raw

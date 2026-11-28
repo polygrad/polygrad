@@ -3316,7 +3316,75 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(arr, [0, 1], 1e-3)
   })
 
-  await test('logaddexp softplus mish match backported graph', async () => {
+  await test('logaddexp tails and mixed curvature', isolatedRuntime(async runtime => {
+    const Tensor = runtime.Tensor
+    const relative = (actual, expected, tolerance = 1e-5) => {
+      assert(actual.length === expected.length, 'length mismatch')
+      for (let i = 0; i < expected.length; i++) {
+        assert(Number.isFinite(actual[i]) && Math.abs(actual[i] - expected[i]) <= tolerance * Math.abs(expected[i]),
+          `relative error at ${i}: ${actual[i]} vs ${expected[i]}`)
+      }
+    }
+    const values = [-60, -30, -Math.log(16)-1e-5, -Math.log(16)+1e-5,
+      -1e-5, -0, 0, 1e-5, Math.log(16)-1e-5, Math.log(16)+1e-5, 30, 60]
+    const x = await new Tensor(values, {dtype: 'float32'}).realize()
+    const y = x.logsigmoid(), [g] = y.sum().gradient(x), [h] = g.sum().gradient(x)
+    relative(await y.toArray(), values.map(v => -Math.log1p(Math.exp(-v))))
+    relative(await g.toArray(), values.map(v => 1 / (1 + Math.exp(v))))
+    relative(await h.toArray(), values.map(v => -Math.exp(-Math.abs(v)) / (1 + Math.exp(-Math.abs(v))) ** 2), 3e-5)
+    const a = await new Tensor([[0], [2]], {dtype: 'float32'}).realize()
+    const b = await new Tensor([[0, -30, 30]], {dtype: 'float32'}).realize()
+    const out = a.logaddexp(b), [ga] = out.sum().gradient(a)
+    const [haa, hab] = ga.sum().gradient(a, b)
+    const curvatures = [0, 2].map(av => [0, -30, 30].map(bv => {
+      const e = Math.exp(-Math.abs(av-bv))
+      return e / (1+e)**2
+    }))
+    relative(await haa.toArray(), curvatures.map(row => row.reduce((a, b) => a+b, 0)), 3e-5)
+    relative(await hab.toArray(), curvatures[0].map((v, i) => -v-curvatures[1][i]), 3e-5)
+  }))
+
+  await test('logaddexp softplus scalar and tensor beta', isolatedRuntime(async runtime => {
+    const Tensor = runtime.Tensor
+    const values = [-30, -1, 0, 1, 30]
+    const x = await new Tensor(values.map(v => [v]), {dtype: 'float32'}).realize()
+    for (const beta of [.5, 2, -.5, await new Tensor([[-.5, .5, 2]], {dtype: 'float32'}).realize()]) {
+      const betas = typeof beta === 'number' ? [beta] : Array.from(await beta.toArray())
+      const y = x.softplus(beta), got = await y.toArray()
+      const expected = values.flatMap(v => betas.map(b => Math.log1p(Math.exp(v*b))/b))
+      for (let i = 0; i < expected.length; i++) {
+        assert(Number.isFinite(got[i]) && Math.abs(got[i]-expected[i]) <= 1e-5*Math.abs(expected[i]),
+          `softplus beta: ${got[i]} vs ${expected[i]}`)
+      }
+      const [g] = y.sum().gradient(x), [h] = g.sum().gradient(x)
+      assertClose(await g.toArray(), values.map(v => betas.reduce((s, b) => s+1/(1+Math.exp(-v*b)), 0)), 3e-5)
+      assertClose(await h.toArray(), values.map(v => betas.reduce((s, b) => {
+        const e = Math.exp(-Math.abs(v*b))
+        return s+b*e/(1+e)**2
+      }, 0)), 3e-5)
+    }
+  }))
+
+  await test('logaddexp nonfinite values and finite operand gradients', isolatedRuntime(async runtime => {
+    const Tensor = runtime.Tensor
+    const av = [Infinity, Infinity, -Infinity, -Infinity, NaN, Infinity, 1, NaN]
+    const bv = [Infinity, -Infinity, -Infinity, 1, Infinity, NaN, NaN, 1]
+    const expected = [Infinity, Infinity, -Infinity, 1, NaN, NaN, NaN, NaN]
+    const a = await new Tensor(av, {dtype: 'float32'}).realize()
+    const b = await new Tensor(bv, {dtype: 'float32'}).realize()
+    const got = await a.logaddexp(b).toArray()
+    for (let i = 0; i < expected.length; i++) {
+      assert(Number.isNaN(expected[i]) ? Number.isNaN(got[i]) : got[i] === expected[i],
+        `nonfinite logaddexp: ${got[i]} vs ${expected[i]}`)
+    }
+    const x = await new Tensor([-60, 0, 60], {dtype: 'float32'}).realize()
+    for (const [other, expected] of [[Infinity, 0], [-Infinity, 1]]) {
+      const [g] = x.logaddexp(other).sum().gradient(x)
+      assertClose(await g.toArray(), [expected, expected, expected], 0)
+    }
+  }))
+
+  await test('logaddexp softplus mish match stable graph', async () => {
     assert(Tensor.prototype._physicalizeResult === undefined,
       'legacy frontend substitution helper must stay deleted')
       const x = new Tensor([
@@ -3324,22 +3392,28 @@ async function runTensorTests(pg, createRuntime) {
         [1, -1, 4, -4, 0.5]
       ])
       const other = new Tensor([[-2], [3]])
-      const pinnedLogaddexp = (lhs, rhs) => {
-        const a = lhs, b = lhs._ensureTensor(rhs)
-        let m = a.maximum(b)
-        m = m.isfinite().where(m, 0)
-        return a.sub(m).exp().add(b.sub(m).exp()).log().add(m)
+      const stableLogaddexp = (lhs, rhs) => {
+        // Match promotion before classification, retaining weak constants and
+        // implicit broadcasting rather than inserting movement nodes.
+        const a = lhs, input = lhs._ensureTensor(rhs)
+        const b = typeof rhs === 'number'
+          ? new Tensor(rhs, {dtype: 'weakfloat', _ctx: lhs._ctx, device: lhs.device})
+          : input.dtype.startsWith('weak') ? input : input.cast(lhs.dtype)
+        const choose = a.gt(b)
+        const hi = choose.where(a, b), lo = choose.where(b, a), finite = hi.isfinite()
+        const tail = finite.where(lo, 0).sub(finite.where(hi, 0)).exp().log1p()
+        return a.isnan().where(a, b.isnan().where(b, hi.add(finite.where(tail, 0))))
       }
       const scalarFloat = value => new Tensor(value, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
-      const pinnedSoftplus = (value, beta) =>
-        pinnedLogaddexp(value.mul(beta === undefined ? scalarFloat(1) : beta), scalarFloat(0))
+      const stableSoftplus = (value, beta) =>
+        stableLogaddexp(value.mul(beta === undefined ? scalarFloat(1) : beta), scalarFloat(0))
           .mul(scalarFloat(1 / (beta === undefined ? 1 : beta)), true)
       const pairs = [
-        [x.logaddexp(0), pinnedLogaddexp(x, 0)],
-        [x.logaddexp(other), pinnedLogaddexp(x, other)],
-        [x.softplus(), pinnedSoftplus(x)],
-        [x.softplus(2), pinnedSoftplus(x, 2)],
-        [x.mish(), x.mul(pinnedSoftplus(x).tanh())]
+        [x.logaddexp(0), stableLogaddexp(x, 0)],
+        [x.logaddexp(other), stableLogaddexp(x, other)],
+        [x.softplus(), stableSoftplus(x)],
+        [x.softplus(2), stableSoftplus(x, 2)],
+        [x.mish(), x.mul(stableSoftplus(x).tanh())]
       ]
       for (const [actual, expected] of pairs) {
         assert(actual.uop.key === expected.uop.key, 'physical graph differs')

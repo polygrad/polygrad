@@ -5,6 +5,9 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Preserve small nonzero `logsigmoid` and `softplus` tails with stable shared
+  `logaddexp`, including curvature at zero and nonfinite inputs. Shorten the
+  shared `log1p` series while retaining its value and derivative error bounds.
 - Preserve staged Model `NO_SAVE` and `OPTIM` export policies through construction
   and composition. Reject bundle selections that omit state required for reload.
 - Fix WebGPU failures when tensors and their slices share GPU storage,

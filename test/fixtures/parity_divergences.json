@@ -25,6 +25,141 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-064",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "graph",
+        "autograd",
+        "value"
+      ],
+      "area": "Preserve logaddexp tails and equal-operand curvature",
+      "tinygrad": "The v0.14 formula and recorded upstream d374ba79 use a shifted exponential sum followed by log. Adding a small exponential to one rounds away representable softplus/logsigmoid tails.",
+      "polygrad": "Order operands with WHERE, evaluate hi + log1p(exp(lo-hi)) using the existing shared log1p, and mask nonfinite maxima before subtraction. Classify original operands to preserve NaNs. The ordering branch retains both operands' first and second derivatives at equality. Composites inherit this formula; no new operation, backend rewrite or scheduling rule is introduced. The existing log1p atanh series uses |x|<1/16 and degrees 7/13 instead of |x|<1/2 and degrees 19/39, keeping its value/first/second derivative tolerances while reducing differentiated-polynomial cost.",
+      "rationale": "Correct logsigmoid(30) in float32 and logsigmoid(60) in float32/float64 without losing curvature at zero or hiding nonfinite data. This is a Polygrad numerical composition, not an upstream backport.",
+      "approval": "User 2026-11-28: proceed after the shared numerical fix, separate divergence qualification, and selective-reuse investigation proposal.",
+      "evidence": [
+        "src/mixin/elementwise.c:poly_uop_logaddexp",
+        "test/test_nn.c:special_math_logsigmoid_tails",
+        "test/test_nn.c:special_math_logsigmoid_curvature",
+        "py/tests/test_logaddexp.py",
+        "py/tests/test_tensor.py:test_logaddexp_softplus_mish_match_stable_graph",
+        "js/test/test_tensor.js",
+        "temp/polyprob-followup-20261128/numeric-pin.json",
+        "temp/polyprob-followup-20261128/upstream.json",
+        "temp/logaddexp-20261128/report.txt",
+        "py/tests/test_log1p_expm1.py",
+        "temp/logaddexp-20261128/series-bounds.json"
+      ],
+      "graph_pairs": {
+        "composite_logaddexp_float": {
+          "tinygrad": "3bbe75cb184576015756b5f4e39ccf549994dacbb0358ad6aa1b8735aaeeb637",
+          "polygrad": "13e3e4d22726e97ca39d77d8e50eb29c14bf2a758e4ee9c758bf8db7051ec884"
+        },
+        "composite_logaddexp_integer": {
+          "tinygrad": "0519a177a064558d5dbab56245776eacc9f6bf4a4f7c1bc8893983142e01cffb",
+          "polygrad": "30754a6a4dcf3c8422930ace92245c5f6e1ad6caf1d2ff3088ca42e4ce8c0734"
+        },
+        "composite_logaddexp_tensor": {
+          "tinygrad": "c42654e78b9f2f0476dd05c9b1a7f5e05fdddc79d0f97fdb2bcda021122e7a5e",
+          "polygrad": "ee369a3c854c77ab91b4d512ac53b084376fe4c8064f7f7d014929147c962992"
+        },
+        "composite_softplus_float": {
+          "tinygrad": "e63c626dfdf94d1f2e433d0ad79f30d91453c6e5844c27f4e002405e54fbfad5",
+          "polygrad": "dfba06a1249170bb1d2684edd15537db39d20f5d04da5757c6109bd02e4cae6a"
+        },
+        "composite_softplus_integer": {
+          "tinygrad": "6fe2c40c5b55a5cd2cbae7f114e207b3737b6635889a005642aa70a5e5f4bca7",
+          "polygrad": "969070bd8c8fbabd743f1c487bc17f3823cf3fba0a7310308cdbbb70a41f1391"
+        },
+        "composite_softplus_tensor": {
+          "tinygrad": "73e5c4bbeb51dc0790f2dbe586a2c8e7fd2368f1c77d852b44611c6fe5618c12",
+          "polygrad": "e7879bbfad4d9c1b61661a1d182cb6a89b3c417f050dc387e6e3680d2c5b6ed3"
+        },
+        "core_softplus_float32": {
+          "tinygrad": "00ef878dd7c2fc9b4b6d009a833f67c6ed97077a18db7aad564f14d9c48961b2",
+          "polygrad": "5f6be57c052bbde6b757e33699d31782638d9805b853d9b987144bbe1080ed3a"
+        },
+        "core_softplus_float64": {
+          "tinygrad": "896d958059a74d2791e6fde97bf4e780fe089c31764267bc6e87e4ba7ae34d22",
+          "polygrad": "b25bdc524ccb23b56e380f576d3aa482efd0dca3cd75e3db1d0a963ca2bdada2"
+        },
+        "core_softplus_int32": {
+          "tinygrad": "12be62ef050b5335501a32cb9c94846e1f665217372bafc738086e944f998a77",
+          "polygrad": "a1d251b886ad9e4dbd1dbf73623662559afbd1a84098ed4a54db092d25c538fe"
+        },
+        "core_softplus_int64": {
+          "tinygrad": "e63c626dfdf94d1f2e433d0ad79f30d91453c6e5844c27f4e002405e54fbfad5",
+          "polygrad": "dfba06a1249170bb1d2684edd15537db39d20f5d04da5757c6109bd02e4cae6a"
+        },
+        "logaddexp_broadcast_occurrence": {
+          "tinygrad": "5bab36c4f307fe87dea0fce0e2c638a05fc530b9726f6b6f5a2422b67210806c",
+          "polygrad": "7e1ae0cf9536166380aa343fd45d7fad28be87423cca185d1960990f6ca15f4d"
+        },
+        "logaddexp_scalar_occurrence": {
+          "tinygrad": "ab025af56b8251df34040bcc1c47c19962951c9a98b722cb77e2be49d2979787",
+          "polygrad": "82e31208c47f870ded78bd44c85666165bf34a6d75b823589d1ea3ee54ad4495"
+        },
+        "mish_occurrence": {
+          "tinygrad": "05107de4063f598afd2b3d083060219552ac40034fa0573b6f9fb4f9430f392c",
+          "polygrad": "2be0fe3dd64d40a2001108922aaf1362c83f3d3acf436cc43011660a24eea89c"
+        },
+        "pointwise_loss_binary_crossentropy_logits_mean_False": {
+          "tinygrad": "b97adabc700eefe00650babf736a41eded234e9bce4d032f7289249dab1b5fea",
+          "polygrad": "cad793d18624aa5e4d8dc051dd85a63a3d92f47588e1cca14e463a1fa359f1f1"
+        },
+        "pointwise_loss_binary_crossentropy_logits_mean_True": {
+          "tinygrad": "bdee520b6d5a4306f9e79a994b14bd815bbcb84791823643b0c8935d9f4686ac",
+          "polygrad": "55c65eed2c14265dc030f758b7f89835e67818456762a4665b2dd02c362fa628"
+        },
+        "pointwise_loss_binary_crossentropy_logits_none_False": {
+          "tinygrad": "a410f70662b42bb392c4306746ea0618871fd0f531d465f0655673412bda9070",
+          "polygrad": "a8a437a4f5241f2ddca348a6c10fb4586566b903fdb1d9d01882087dce1e1b61"
+        },
+        "pointwise_loss_binary_crossentropy_logits_none_True": {
+          "tinygrad": "b5fb6546a60b91cf748f7a06be310bb258078ca2fbab5efd611131ce5589770e",
+          "polygrad": "4bde9bd92afa124fe4bee073b9a784acd801f0707e34f05f46c7a403f532e92e"
+        },
+        "pointwise_loss_binary_crossentropy_logits_sum_False": {
+          "tinygrad": "81144d7d8056a2a557ad59cd3da68279fef87836613848a270d4ab955ef6f1a4",
+          "polygrad": "3f45bef9771898675483e96544f6e7acf25c393e906be12829d0e05ddfae2690"
+        },
+        "pointwise_loss_binary_crossentropy_logits_sum_True": {
+          "tinygrad": "afe87dad13d93f912306b0dded4a605444e20e10f4d2de5bf2a922c664ce280c",
+          "polygrad": "c66d1f36ac52e4363447bb417aaba2651bcafdd925da5c0dfbdd312c2569e397"
+        },
+        "pointwise_owner_logsigmoid_float16": {
+          "tinygrad": "cc1adf2540b4a50f4946afc2b052641a091c6df7049c5d9089f4caf02625e4af",
+          "polygrad": "aacdc53d50132ec0c8bc2c7963063b42a7c99512b44a15330609a289ce56d6e5"
+        },
+        "pointwise_owner_logsigmoid_float32": {
+          "tinygrad": "5d73858a917c2d60ab1185961b381d4dd6a45dd50403624ca384b006ca27dcef",
+          "polygrad": "29980c5e15d408c19c8efc54e46fb0f933a0387b5013d1c75939f0d23f739f6a"
+        },
+        "pointwise_owner_logsigmoid_int32": {
+          "tinygrad": "f17fbb7bc1e645d17f116fcd2baca073a246e70c477265f88dfd32f50b21b76b",
+          "polygrad": "81f45d81597dea9714855013d0658252b398684adbb5fed2e885ccc9bcf6b5c9"
+        },
+        "pointwise_raw_softplus_float32": {
+          "tinygrad": "b4c664f8c9c45690b8bf4fcb2a6041cd7b012b83b21755e655c071c53fb355df",
+          "polygrad": "f5d977c929a7279d39a8e9c2d4754e23674e2a03e13a5a4615305441997ae047"
+        },
+        "pointwise_raw_softplus_int32": {
+          "tinygrad": "b633c7921a7f56d195431b3c8b879487bc244e18adcb3740b95c20c626479ed7",
+          "polygrad": "408002d808a53fa5c18d323c695759b11e0b077c650709e9ccac71e2cf77f6ba"
+        },
+        "softplus_beta2_occurrence": {
+          "tinygrad": "21a914ee55062425288d1630e23c630efe73e319bb95063f404f8603ab74d448",
+          "polygrad": "c92b071d772ac44dd04d4555208a24a07be6d1599fd35406f3eb8d870c3a5e5d"
+        },
+        "softplus_occurrence": {
+          "tinygrad": "2905d5eb6bb4a6c20be05e54711ed842caafb56374ff93353c21a3e80d06e912",
+          "polygrad": "41b5f52e5ea6339eb3308205165fffc3c5b956a6910a746f3cc7a43739cc4138"
+        }
+      },
+      "close_when": "The pin provides equivalent tail accuracy, equal-operand curvature and nonfinite handling. Recheck both graph identities and value/gradient regressions before closing. Existing PG-DIV-030 and PG-DIV-018 behavior outside these exact compositions remains unchanged."
+    },
+    {
       "id": "PG-DIV-060",
       "kind": "upstream_backport",
       "upstream_commits": [

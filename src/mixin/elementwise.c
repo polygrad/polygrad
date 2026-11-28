@@ -492,14 +492,16 @@ PolyUOp *poly_uop_log1p(PolyCtx *ctx, PolyUOp *x) {
   if (!x) return NULL;
   PolyDType dt = x->dtype;
   PolyUOp *zero = cdt(ctx, dt, 0), *one = cdt(ctx, dt, 1), *two = cdt(ctx, dt, 2);
-  PolyUOp *small = poly_uop_alu2(ctx, POLY_OP_CMPLT, poly_uop_abs(ctx, x), cdt(ctx, dt, .5));
+  PolyUOp *small = poly_uop_alu2(ctx, POLY_OP_CMPLT, poly_uop_abs(ctx, x), cdt(ctx, dt, 1.0 / 16));
   PolyUOp *arg = poly_uop_where(ctx, small, x, zero);
-  /* log1p(x)=2*atanh(x/(2+x)). Here |z|<=1/3. The retained
-   * series bounds the value and its first two derivative remainders below
-   * dtype precision; unlike log(1+x), it never rounds away small x. */
+  /* log1p(x)=2*atanh(x/(2+x)). On |x|<1/16, |z|<1/31, so degrees
+   * 7/13 bound value and first/second derivative remainders below FP32/64
+   * precision. The shorter interval avoids a long differentiated polynomial;
+   * outside it, log(1+x)'s cancellation remains within the relative-error
+   * contract (2e-6 FP32, 3e-14 FP64), including either boundary neighbour. */
   PolyUOp *den = poly_uop_add(ctx, two, arg);
   PolyUOp *z = poly_uop_div(ctx, arg, den), *z2 = poly_uop_mul(ctx, z, z);
-  int last = dt.bitsize == 64 ? 39 : 19;
+  int last = dt.bitsize == 64 ? 13 : 7;
   PolyUOp *p = cdt(ctx, dt, 1.0 / last);
   for (int i = last - 2; i >= 1; i -= 2)
     p = poly_uop_add(ctx, cdt(ctx, dt, 1.0 / i), poly_uop_mul(ctx, z2, p));
@@ -1344,12 +1346,25 @@ PolyUOp *poly_uop_softplus(PolyCtx *ctx, PolyUOp *x, double beta) {
 
 PolyUOp *poly_uop_logaddexp(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  PolyUOp *m = poly_uop_maximum(ctx, a, b);
-  m = poly_uop_where(ctx, poly_uop_isfinite(ctx, m), m, poly_uop_const_int(ctx, 0));
-  PolyUOp *sum = poly_uop_add(
-      ctx, poly_uop_exp(ctx, poly_uop_sub(ctx, a, m)), poly_uop_exp(ctx, poly_uop_sub(ctx, b, m))
+  /* log1p retains a representable tail when 1 + exp(lo-hi) rounds to 1.
+   * Select an ordering instead of differentiating abs/max at the tie: both
+   * operands must retain their logaddexp curvature when a == b. */
+  PolyUOp *choose_a = poly_uop_gt(ctx, a, b);
+  PolyUOp *hi = poly_uop_where(ctx, choose_a, a, b);
+  PolyUOp *lo = poly_uop_where(ctx, choose_a, b, a);
+  PolyUOp *finite = poly_uop_isfinite(ctx, hi), *zero = poly_uop_const_int(ctx, 0);
+  /* Mask before subtraction to avoid Inf-Inf and inactive NaN gradients.
+   * A nonfinite maximum is the result, unless the other operand is NaN. */
+  PolyUOp *delta = poly_uop_sub(
+      ctx, poly_uop_where(ctx, finite, lo, zero), poly_uop_where(ctx, finite, hi, zero)
   );
-  return poly_uop_add(ctx, poly_uop_log(ctx, sum), m);
+  PolyUOp *tail = poly_uop_log1p(ctx, poly_uop_exp(ctx, delta));
+  PolyUOp *out = poly_uop_add(ctx, hi, poly_uop_where(ctx, finite, tail, zero));
+  /* Classify original operands: ordered selections need not propagate a NaN
+   * on WebGPU, so inspecting only hi/lo can lose it before this guard. */
+  return poly_uop_where(
+      ctx, poly_uop_isnan(ctx, a), a, poly_uop_where(ctx, poly_uop_isnan(ctx, b), b, out)
+  );
 }
 
 /* Python computes scalar 1/beta before graph construction. Keep that host

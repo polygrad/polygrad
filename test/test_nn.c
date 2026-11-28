@@ -1425,6 +1425,26 @@ static double eval_derivative_f64(PolyUOp *(*fn)(PolyCtx *, PolyUOp *), double v
   return result;
 }
 
+TEST(nn, special_math_logsigmoid_tails) {
+  for (int i = 0; i < 2; i++) {
+    double x = i ? 60 : 30, expected = -log1p(exp(-x));
+    ASSERT_TRUE(fabs(eval_scalar_f32(poly_uop_logsigmoid, (float)x) / expected - 1) < 1e-5);
+    ASSERT_TRUE(fabs(eval_scalar_f64(poly_uop_logsigmoid, x) / expected - 1) < 3e-13);
+  }
+  PASS();
+}
+
+TEST(nn, special_math_logsigmoid_curvature) {
+  double values[] = {-60, -30, 0, 30, 60};
+  for (int i = 0; i < 5; i++) {
+    double x = values[i], e = exp(-fabs(x));
+    double first = 1 / (1 + exp(x)), second = -e / ((1 + e) * (1 + e));
+    ASSERT_TRUE(fabs(eval_derivative_f64(poly_uop_logsigmoid, x, 1) / first - 1) < 3e-13);
+    ASSERT_TRUE(fabs(eval_derivative_f64(poly_uop_logsigmoid, x, 2) / second - 1) < 1e-12);
+  }
+  PASS();
+}
+
 TEST(nn, special_math_log_ndtr) {
   ASSERT_TRUE(fabs(eval_scalar_f64(poly_uop_log_ndtr, -100) + 5005.524208694205) < 2e-11);
   ASSERT_TRUE(fabs(eval_scalar_f64(poly_uop_log_ndtr, 10) / -7.619853024160473e-24 - 1) < 3e-13);

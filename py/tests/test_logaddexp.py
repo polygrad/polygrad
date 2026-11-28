@@ -1,0 +1,135 @@
+"""Tail accuracy and derivative contracts of the shared logaddexp composition."""
+
+import numpy as np
+import pytest
+
+from polygrad import Runtime, can_run
+
+
+@pytest.fixture(params=['CPU', 'INTERP', 'CUDA'])
+def runtime(request):
+    if not can_run(device=request.param):
+        pytest.skip(f'{request.param} cannot execute')
+    with Runtime(device=request.param, logical='always') as rt:
+        yield rt
+
+
+@pytest.fixture(params=['float32', 'float64'])
+def precision(request):
+    return request.param, 1e-5 if request.param == 'float32' else 3e-13
+
+
+def test_logsigmoid_tail_values_and_curvature(runtime, precision):
+    dtype, tol = precision
+    # Include both sides of log1p's internal branch and the ordering tie at zero.
+    values = np.array([-60, -30, -np.log(2)-1e-5, -np.log(2)+1e-5,
+                       -np.log(16)-1e-5, -np.log(16)+1e-5, -1e-5, -0., 0., 1e-5,
+                       np.log(16)-1e-5, np.log(16)+1e-5, np.log(2)-1e-5, np.log(2)+1e-5, 30, 60], dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    y = x.logsigmoid()
+    g, = y.sum().gradient(x)
+    h, = g.sum().gradient(x)
+    wide = values.astype(np.float64)
+    e = np.exp(-np.abs(wide))
+    np.testing.assert_allclose(y.numpy(), -np.logaddexp(0., -wide), rtol=tol, atol=0)
+    np.testing.assert_allclose(g.numpy(), 1/(1+np.exp(wide)), rtol=tol, atol=0)
+    np.testing.assert_allclose(h.numpy(), -e/(1+e)**2, rtol=tol*3, atol=0)
+
+
+def test_logaddexp_broadcast_mixed_curvature(runtime, precision):
+    dtype, tol = precision
+    av = np.array([[0.], [2.]], dtype=dtype)
+    bv = np.array([[0., -30., 30.]], dtype=dtype)
+    a, b = runtime.Tensor(av).realize(), runtime.Tensor(bv).realize()
+    out = a.logaddexp(b)
+    ga, gb = out.sum().gradient(a, b)
+    haa, hab = ga.sum().gradient(a, b)
+    p = 1/(1+np.exp(bv.astype(float)-av))
+    e = np.exp(-np.abs(av.astype(float)-bv))
+    curvature = e/(1+e)**2
+    np.testing.assert_allclose(out.numpy(), np.logaddexp(av.astype(float), bv), rtol=tol, atol=0)
+    np.testing.assert_allclose(ga.numpy(), p.sum(axis=1, keepdims=True), rtol=tol, atol=0)
+    np.testing.assert_allclose(gb.numpy(), (1-p).sum(axis=0, keepdims=True), rtol=tol, atol=tol)
+    np.testing.assert_allclose(haa.numpy(), curvature.sum(axis=1, keepdims=True), rtol=tol*3, atol=0)
+    np.testing.assert_allclose(hab.numpy(), -curvature.sum(axis=0, keepdims=True), rtol=tol*3, atol=0)
+
+
+def test_softplus_scalar_and_tensor_beta(runtime, precision):
+    dtype, tol = precision
+    values = np.array([[-30.], [-1.], [0.], [1.], [30.]], dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    for beta in (.5, 2., -.5, runtime.Tensor(np.array([[-.5, .5, 2.]], dtype=dtype)).realize()):
+        bv = beta.numpy().astype(float) if not isinstance(beta, float) else beta
+        z = values.astype(float)*bv
+        expected = np.logaddexp(0., z)/bv
+        y = x.softplus(beta)
+        g, = y.sum().gradient(x)
+        h, = g.sum().gradient(x)
+        e = np.exp(-np.abs(z))
+        np.testing.assert_allclose(y.numpy(), expected, rtol=tol, atol=0)
+        np.testing.assert_allclose(g.numpy(), (1/(1+np.exp(-z))).sum(axis=1, keepdims=True), rtol=tol, atol=0)
+        np.testing.assert_allclose(h.numpy(), (bv*e/(1+e)**2).sum(axis=1, keepdims=True), rtol=tol*3, atol=tol*1e-10)
+        if not isinstance(beta, float):
+            db, = y.sum().gradient(beta)
+            reference = ((z/(1+np.exp(-z))-np.logaddexp(0., z))/bv**2).sum(axis=0, keepdims=True)
+            np.testing.assert_allclose(db.numpy(), reference, rtol=tol*3, atol=tol)
+
+
+def test_logaddexp_nonfinite_values_and_finite_operand_gradients(runtime, precision):
+    dtype, tol = precision
+    values = np.array([np.inf, -np.inf, np.nan, 0., 1., -60.], dtype=dtype)
+    a = runtime.Tensor(values[:, None]).realize()
+    b = runtime.Tensor(values[None, :]).realize()
+    with np.errstate(invalid='ignore'):
+        expected = np.logaddexp(values[:, None].astype(float), values[None, :])
+    np.testing.assert_allclose(a.logaddexp(b).numpy(), expected, rtol=tol, atol=0)
+    x = runtime.Tensor(np.array([-60., 0., 60.], dtype=dtype)).realize()
+    for other, derivative in ((np.inf, 0.), (-np.inf, 1.)):
+        g, = x.logaddexp(other).sum().gradient(x)
+        np.testing.assert_array_equal(g.numpy(), np.full(3, derivative))
+
+
+@pytest.mark.parametrize('dtype,tol', [('float16', .002), ('bfloat16', .015)])
+def test_logsigmoid_low_precision_result_dtype(runtime, dtype, tol):
+    values = np.array([-8., -1., 0., 1., 8.], dtype='float32')
+    x = runtime.Tensor(values).cast(dtype).realize()
+    y = x.logsigmoid()
+    assert y.dtype == x.dtype
+    np.testing.assert_allclose(y.cast('float32').numpy(), -np.logaddexp(0., -values.astype(float)), rtol=tol, atol=0)
+
+
+def test_logsigmoid_portable_model_roundtrip(runtime):
+    values = np.array([-30., 0., 30., 60.], dtype='float32')
+    x = runtime.Tensor(values).realize()
+    model = runtime.Model.from_bindings([('x', 'input', x), ('y', 'output', x.logsigmoid())],
+                                       [{'name': 'forward', 'inputs': ['x'], 'outputs': ['y']}])
+    restored = None
+    try:
+        restored = runtime.Model.load(model.save())
+        for current in (model, restored):
+            np.testing.assert_allclose(current.forward(x=values)['y'], -np.logaddexp(0., -values.astype(float)), rtol=1e-5, atol=0)
+    finally:
+        if restored is not None:
+            restored.dispose()
+        model.dispose()
+
+
+def test_log1p_short_interval_values_and_curvature(runtime, precision):
+    dtype, _ = precision
+    tol = 2e-6 if dtype == 'float32' else 3e-14
+    dt = np.dtype(dtype).type
+    values = list(np.r_[-np.geomspace(1e-20, .99, 80),
+                       np.geomspace(1e-20, 100, 80), -0., 0.])
+    for boundary in (-1/16, 1/16):
+        values.extend([np.nextafter(dt(boundary), dt(-np.inf)), dt(boundary),
+                       np.nextafter(dt(boundary), dt(np.inf))])
+    values = np.asarray(values, dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    y = x.log1p()
+    g, = y.sum().gradient(x)
+    h, = g.sum().gradient(x)
+    wide = values.astype(float)
+    np.testing.assert_allclose(y.numpy(), np.log1p(wide), rtol=tol, atol=0)
+    np.testing.assert_allclose(g.numpy(), 1/(1+wide), rtol=tol, atol=0)
+    np.testing.assert_allclose(h.numpy(), -1/(1+wide)**2, rtol=tol, atol=0)
+    np.testing.assert_array_equal(np.signbit(y.numpy()[values == 0]), np.signbit(values[values == 0]))

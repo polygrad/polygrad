@@ -9,7 +9,7 @@ class SmallChangeTests(unittest.TestCase):
    dt=np.dtype(dtype).type
    values=list(np.r_[-np.geomspace(1e-12,.49,25),0,np.geomspace(1e-12,1,25)])
    values.extend([-.0001953125,.0001953125,-0.0])
-   for boundary in (-.5,-1e-4,1e-4,.5,1):
+   for boundary in (-.5,-1/16,-1e-4,1e-4,1/16,.5,1):
     values.extend([np.nextafter(dt(boundary),dt(-np.inf)),dt(boundary),np.nextafter(dt(boundary),dt(np.inf))])
    data=np.asarray(values,dtype=dtype);ref=data.astype(np.float64)
    for name in ('log1p','expm1'):
