@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-11-28",
-  "basis": "WebGPU alias repair changes only the Emscripten implementation in runtime_webgpu.c. Clang 14 native preprocessing is byte-identical before/after; all 182 other locked inputs and the compiler/flags are unchanged. Reuse the passing 103-unit scan with its 90 reviewed diagnostics from temp/cli-checkpoint-20261128/analyzer-isolated. Proof and maintained-evaluator result: temp/webgpu-view-commit-20261128/analyzer-input-proof.json and analyzer-reused.json. The changed WebGPU path is qualified by temp/polyflow-runtime-review-20261128/report.txt. No fresh full Clang scan is claimed; no diagnostic allowances changed.",
+  "basis": "Incremental review on 2026-11-28: freshly analyzed runtime_cpu.c and tensor.c with the recorded Clang14 and flags. CPU loader has no diagnostics. Tensor has the same four reviewed diagnostics, with the unchanged scatter-shape warning shifted six lines by BCE promotion. Verified the other 182 source/header inputs unchanged against temp/runtime-review-20261128/analyzer-reviewed.json. Reused its unchanged-unit evidence and the original full 103-unit scan. All 90 diagnostic rationales remain unchanged. Raw-unit provenance: temp/runtime-followup-20261128/analyzer-reviewed.json. No new full scan claimed.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -194,7 +194,7 @@
       "src/loaders/torch_decode.h": "ba82b463370fc8d7526b0ca06415a322eb031c1e0a0b33c34b2aa3af30afc613",
       "src/mixin/composite.h": "fbd3a922ce2324d2b4c5fcf32bee2d34be46c0e7c20631db16ab2a7f43d090f9",
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
-      "src/mixin/elementwise.c": "3489f00a4053d0c540500144fbd28137a653c81021163e24de5aa1758587e574",
+      "src/mixin/elementwise.c": "f5341d62ff3d240827aa952ac556d71bc4961b3e119d10f773a8afa11567f61e",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
       "src/mixin/gradient.c": "ef335758150d67810d625914dc36c1ba5467f119d8ae9ba80646516b4ae91c4a",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
@@ -258,8 +258,8 @@
       "src/runtime/graph/cuda.h": "86c4c21518996e21505c2e42c6e1e547a03c73958e6b4ec8298a4c6123b54020",
       "src/runtime/support/memory.c": "640fb8043a74a50bf4bbf0f815aa38779d655f8b0158f0bd17bf90cd5fbf79ba",
       "src/runtime/support/memory.h": "e38f9c0dfe8102ecf8e8e91e65b6cce7e9a713f2034b122e27b53816c6de3d9f",
-      "src/runtime_cpu.c": "b8f2d28cb0fb008bdbd9e47ec32b8d1f163413e14c405a9a05827a4a82706ec7",
-      "src/runtime_cuda.c": "7156f00e90195742d48a570cdcc27d44f993099e047ca47bf55f1e9d05e69882",
+      "src/runtime_cpu.c": "2828803b4f5bb46375a02e2670c0a0302a62f4939f930a918e91b93c88980dd7",
+      "src/runtime_cuda.c": "38f07dd61d2dfad678d662151f11e87ece69e35c6633d4e42c92b0bdcc8a16ec",
       "src/runtime_wasm.c": "5af2eed3b5b3e7bfd6d1ecdf74d943d53f01febce2cd218147f6e77ee9a6b9c9",
       "src/runtime_wasm.h": "318f72d83264bf1050d8c5038b3fcfb4d67172093e1b34b7d636dd9153dfb465",
       "src/runtime_webgpu.c": "1612f1b194bae9fba0ffcb6ac8ccc9207a3808420742dc74016d70afe3191018",
@@ -280,7 +280,7 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "277d687eb5f52df1f81abb5a76abbd132e2d3ad004573164c00bdfa98b9efccd",
-      "src/tensor.c": "367df1c1e516282cdedfeff0c96e9a2b6ad6ce7b91a8413ab9191fe1fbcec43e",
+      "src/tensor.c": "9652a2dd51afd6ea4d1b62edd608be6129aeae15b7f0dc080e7fdd53e3e1ad09",
       "src/tensor.h": "511ad0eac3e751d9e38a9657c710353b179878ce005d3c075b32bb9f10e4ff78",
       "src/tokenizer.c": "2b18165506d890db7b165fd8dcfa886b18b15392ea18fd705149af6e07284a3e",
       "src/tokenizer.h": "7ae11464cc9bc94b3b3c0387db7b376cfbaaa432f2cda475c53627211beee408",
@@ -1048,7 +1048,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10319,
+      "line": 10325,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
