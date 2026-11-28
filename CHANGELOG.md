@@ -16,6 +16,9 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
   with named Safetensors inputs and outputs, device selection and controls.
   Reject repeated output names before execution and duplicate tensor names in
   the shared encoder. Reject named pipes without waiting for a writer.
+- Add native `polygrad build` using existing Model config factories and optional
+  named checkpoint weights. Required weights must be present before saving.
+  Inspection uses Model's signature rules for fixed and bounded output shapes.
 - Fix JavaScript training examples to use floating-point parameters and enable
   training in custom optimizer loops. Test learning and exported bundle reloads
   in Python, native Node and Wasm, plus the Python-to-browser Model quickstart.

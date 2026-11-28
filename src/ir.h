@@ -40,12 +40,23 @@ typedef struct {
   const char *name; /* e.g. "layers.0.weight", "x", "output" */
   uint8_t role; /* POLY_IR_ROLE_* */
   PolyUOp *buffer; /* exact named logical UOp (legacy field name) */
-  int64_t shape[POLY_IR_MAX_DIMS]; /* capacity; exact signature is the named UOp shape */
+  int64_t shape[POLY_IR_MAX_DIMS]; /* capacity; see poly_ir_signature_dim */
   int ndim;
   bool trainable; /* PARAM default when absent in old IR payloads */
   bool trainable_set;
   bool transient_zero; /* AUX: allocate zero, omit live bytes from checkpoints */
 } PolyIrBufEntry;
+
+/* Resolve an axis in a validated named interface. Original C builders name
+ * flat storage and put its fixed shape in the table; shaped UOps carry the
+ * exact (possibly bounded) signature. Inspection and live Models share this. */
+PolyUOp *poly_ir_signature_dim(
+    PolyCtx *ctx,
+    PolyUOp *value,
+    const int64_t *capacity,
+    int ndim,
+    int axis
+);
 
 /* Named entrypoint (SINK) */
 typedef struct {

@@ -117,8 +117,9 @@ def test_bounded_multi_output(tmp_path, device):
         path = save(rt.Model.from_tensors(inputs={'x': x}, outputs={'double': x * 2, 'mask': x > 2},
             entrypoints=[{'name': 'both', 'inputs': ['x'], 'outputs': ['double', 'mask']}]), tmp_path / 'bounded.pgb')
     info = json.loads(invoke('inspect', path, '--json', env={'PATH': '', 'POLY_DEV': 'invalid'}).stdout)
-    row = next(r for r in info['buffers'] if r['name'] == 'x')
-    assert row['bounds'] == [[1, 8], [2, 2]]
+    for name in ('x', 'double', 'mask'):
+        row = next(r for r in info['buffers'] if r['name'] == name)
+        assert row['bounds'] == [[1, 8], [2, 2]]
     for count in (1, 3, 8):
         values = np.arange(count * 2, dtype=np.float32).reshape(count, 2)
         source = tensors(tmp_path / 'input.st', {'x': ('F32', values.shape, values.tobytes())})

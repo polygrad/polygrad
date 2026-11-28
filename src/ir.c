@@ -19,6 +19,17 @@
 #include <string.h>
 #include <stdio.h>
 
+PolyUOp *poly_ir_signature_dim(
+    PolyCtx *ctx,
+    PolyUOp *value,
+    const int64_t *capacity,
+    int ndim,
+    int axis
+) {
+  if (poly_uop_ndim(ctx, value) == ndim) return poly_uop_shape_dim(ctx, value, axis);
+  return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(capacity[axis]));
+}
+
 /* Byte helpers */
 
 #ifdef POLY_TESTING

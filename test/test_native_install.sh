@@ -90,6 +90,13 @@ PATH="$PWD/empty-path" "$prefix/bin/polygrad" --version
 PATH="$PWD/empty-path" "$prefix/bin/polygrad" run model.pgb --device INTERP \
   --inputs inputs.safetensors --outputs outputs.safetensors
 test -s outputs.safetensors
+cat > config.json <<'JSON'
+{"format":"poly.modeldef@1","type":"sequential","input":{"name":"x","shape":[2],"dtype":"float32"},"layers":[{"name":"copy","type":"identity"}],"output":"result"}
+JSON
+PATH="$PWD/empty-path" "$prefix/bin/polygrad" build config.json --device INTERP --output built.pgb
+PATH="$PWD/empty-path" "$prefix/bin/polygrad" run built.pgb --device INTERP \
+  --inputs inputs.safetensors --outputs built.safetensors
+test -s built.safetensors
 for device in INTERP $(test "$(uname -m)" != x86_64 || printf 'X86'); do
   PATH="$PWD/empty-path" ./run-static model.pgb "$device" > static.out
   PATH="$PWD/empty-path" LD_LIBRARY_PATH="$prefix/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \

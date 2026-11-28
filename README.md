@@ -949,8 +949,26 @@ Install the executable with `make install-cli PREFIX="$HOME/.local"`; remove it
 with `make uninstall-cli` using the same prefix. It links the Polygrad core
 statically and still uses system libraries. Backend requirements above apply:
 use `X86` or `INTERP` when no runtime compiler is available. Linux x86-64 is the
-qualified platform. Config construction, training and model import commands
-are not included in this CLI yet.
+qualified platform. Training and model import commands are not included yet.
+
+`build` constructs a portable bundle through the same C registry used by Python
+and JavaScript. For the `network.json` from [Configuration-driven Models](#configuration-driven-models):
+
+```bash
+build/polygrad build network.json --type Sequential --device INTERP --output build/network.pgb
+build/polygrad inspect build/network.pgb
+```
+
+Omit `--type` when the file already declares `format: "poly.modeldef@1"` and its
+registered `type`. MLP, Sequential and Graph retain their existing config schemas
+and initialization rules. Config validation is the same as the selected Model
+factory, including its handling of extra fields. `build` does not train the model.
+
+Use `--weights checkpoint.safetensors` to supply a complete named Model
+checkpoint before saving. Families that require pretrained weights reject a
+build without them. This option uses Model checkpoint names and shapes; it does
+not translate arbitrary Hugging Face checkpoints. `--force` controls replacement
+as it does for `run`, and config/weights files cannot be used as the output path.
 
 For portable Python wheels, run `make build-py-manylinux` from the host with
 Apptainer installed. It builds from the staged release sdist, audits and tests

@@ -84,11 +84,7 @@ static const PolyUOp *model_storage_identity(PolyCtx *ctx, PolyUOp *value) {
 }
 
 static PolyUOp *model_signature_dim(PolyCtx *ctx, const NamedBuf *b, int axis) {
-  if (poly_uop_ndim(ctx, b->logical_value) == b->ndim)
-    return poly_uop_shape_dim(ctx, b->logical_value, axis);
-  /* Original C builders name flat storage and describe its fixed shape in
-   * the interface table. Symbolic signatures always name the shaped view. */
-  return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(b->shape[axis]));
+  return poly_ir_signature_dim(ctx, b->logical_value, b->shape, b->ndim, axis);
 }
 
 /* CreationMixin.empty: capacity at vmax, then shrink_to the declared shape.

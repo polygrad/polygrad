@@ -271,10 +271,10 @@ build/polygrad: $(CLI_SRC) cli/io.h build/libpolygrad.a $(PROJECT_HEADERS) Makef
 build/polygrad_cli_test: $(CLI_SRC) cli/io.h $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS_DEBUG) -DPOLY_CLI_VERSION='"$(NATIVE_VERSION)"' -o $@ $(CLI_SRC) $(SRC) $(CODEC_SRC) $(LDFLAGS_DEBUG)
-test-cli: build/polygrad_cli_test build/libpolygrad.so js/build/Release/polygrad_napi.node build/examples/c/create_model
-	$(SAN_RUN) POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py NODE=$(NODE) $(PYTHON) -m pytest -q test/test_cli.py
+test-cli: build/polygrad_cli_test build/libpolygrad.so js/build/Release/polygrad_napi.node wasm-pkg build/examples/c/create_model
+	$(SAN_RUN) POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py NODE=$(NODE) $(PYTHON) -m pytest -q test/test_cli.py test/test_cli_build.py
 test-cli-cuda: build/polygrad_cli_test build/libpolygrad.so
-	$(SAN_RUN) POLY_CLI_DEVICE=CUDA POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PYTHON) -m pytest -q test/test_cli.py -k 'typed or shapes or bounded'
+	$(SAN_RUN) POLY_CLI_DEVICE=CUDA POLY_CLI=$(abspath build/polygrad_cli_test) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PYTHON) -m pytest -q test/test_cli.py test/test_cli_build.py -k 'typed or shapes or bounded or build_from_config'
 install-cli: cli
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	install -m 755 build/polygrad "$(DESTDIR)$(PREFIX)/bin/polygrad"

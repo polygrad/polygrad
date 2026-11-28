@@ -3,6 +3,7 @@
 #include "bundle.h"
 #include "ir.h"
 #include "model.h"
+#include "models/models.h"
 #include "safetensors.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -21,6 +22,8 @@ static void help(void) {
        "  polygrad run MODEL [--entry NAME] [--device DEVICE]\n"
        "      [--inputs INPUTS.safetensors] --outputs OUTPUTS.safetensors\n"
        "      [--control NAME=INTEGER ...] [--force]\n\n"
+       "  polygrad build CONFIG.json [--type TYPE] [--device DEVICE]\n"
+       "      [--weights WEIGHTS.safetensors] --output MODEL [--force]\n\n"
        "MODEL is a portable Polygrad bundle, regardless of filename extension.\n"
        "Inputs and outputs preserve named tensor shapes, dtypes and storage bytes.\n"
        "The default entry is forward, or the sole entrypoint. No implicit training.\n"
@@ -28,6 +31,8 @@ static void help(void) {
        "X86 (x86-64) and INTERP require no compiler. CUDA needs driver/NVRTC.\n"
        "One run executes once. State changes are process-local; readback failure\n"
        "does not roll back or retry execution. Files must remain unchanged while read.\n"
+       "Build uses Model's poly.modeldef@1 config; --type also accepts untagged configs.\n"
+       "Required weights must be supplied before saving a constructed model.\n"
        "Existing outputs require --force. Outputs may not alias input/model files.\n"
        "Exit codes: 0 success, 1 execution/file error, 2 invalid arguments.");
 }
@@ -134,7 +139,7 @@ static int inspect(const InputFile *file, int json) {
       printf("%s %s: %s [", role(b->role), b->name, poly_dtype_name(b->buffer->dtype));
     for (int d = 0; d < b->ndim; d++) {
       int64_t lo, hi;
-      PolyUOp *dim = poly_uop_shape_dim(spec.ctx, b->buffer, d);
+      PolyUOp *dim = poly_ir_signature_dim(spec.ctx, b->buffer, b->shape, b->ndim, d);
       poly_uop_minmax(spec.ctx, dim, &lo, &hi);
       if (json)
         printf("%s[%" PRId64 ",%" PRId64 "]", d ? "," : "", lo, hi);
@@ -299,6 +304,38 @@ done:
   poly_ctx_destroy(ctx);
   return rc;
 }
+static int build(
+    const InputFile *config,
+    const InputFile *weights,
+    const char *type,
+    PolyDevice device,
+    const char *output,
+    int force
+) {
+  PolyModelError err = {0};
+  /* The registry owns parsing, family dispatch, construction and context scope.
+   * Export enforces each family's readiness contract after optional loading. */
+  PolyModel *model = poly_model_from_config(
+      NULL, type, (const char *)config->bytes, (int)config->length, device, &err
+  );
+  if (!model) return error(err.message);
+  int length = 0, rc = 1;
+  uint8_t *bytes = NULL;
+  if (weights->bytes && poly_model_import_weights(model, weights->bytes, (int)weights->length)) {
+    error(poly_model_last_error(model)->message);
+    goto done;
+  }
+  bytes = poly_model_save_bundle(model, &length);
+  if (!bytes) {
+    error(poly_model_last_error(model)->message);
+    goto done;
+  }
+  rc = output_write(output, bytes, (size_t)length, force) ? 1 : 0;
+done:
+  free(bytes);
+  poly_model_free(model);
+  return rc;
+}
 int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "--help")) {
     help();
@@ -308,12 +345,14 @@ int main(int argc, char **argv) {
     puts(POLY_CLI_VERSION);
     return 0;
   }
-  if (argc < 3 || (strcmp(argv[1], "inspect") && strcmp(argv[1], "run"))) {
+  if (argc < 3 ||
+      (strcmp(argv[1], "inspect") && strcmp(argv[1], "run") && strcmp(argv[1], "build"))) {
     help();
     return 2;
   }
   int inspection = !strcmp(argv[1], "inspect"), json = 0, force = 0, n_controls = 0, rc = 2;
-  const char *entry = NULL, *device_name = NULL, *input_path = NULL, *output = NULL;
+  int construction = !strcmp(argv[1], "build");
+  const char *entry = NULL, *device_name = NULL, *input_path = NULL, *output = NULL, *type = NULL;
   PolyControlBinding *controls = calloc((size_t)argc, sizeof(*controls));
   InputFile file = {0}, input = {0};
   if (!controls) return error("out of memory parsing arguments");
@@ -329,15 +368,17 @@ int main(int argc, char **argv) {
     }
     if (inspection || i + 1 == argc) goto usage;
     const char *value = argv[++i];
-    if (!strcmp(option, "--entry") && !entry)
+    if (construction && !strcmp(option, "--type") && !type)
+      type = value;
+    else if (!construction && !strcmp(option, "--entry") && !entry)
       entry = value;
     else if (!strcmp(option, "--device") && !device_name)
       device_name = value;
-    else if (!strcmp(option, "--inputs") && !input_path)
+    else if (!strcmp(option, construction ? "--weights" : "--inputs") && !input_path)
       input_path = value;
-    else if (!strcmp(option, "--outputs") && !output)
+    else if (!strcmp(option, construction ? "--output" : "--outputs") && !output)
       output = value;
-    else if (!strcmp(option, "--control")) {
+    else if (!construction && !strcmp(option, "--control")) {
       const char *eq = strchr(value, '=');
       char *end;
       if (!eq || eq == value || !eq[1]) goto usage;
@@ -370,10 +411,11 @@ int main(int argc, char **argv) {
     error("device is unknown or not an executable backend");
     goto done;
   }
-  if (input_path && file_open(input_path, &input, SIZE_MAX < INT64_MAX ? SIZE_MAX : INT64_MAX))
-    goto done;
+  size_t input_limit = construction ? INT_MAX : (SIZE_MAX < INT64_MAX ? SIZE_MAX : INT64_MAX);
+  if (input_path && file_open(input_path, &input, input_limit)) goto done;
   if (output_check(output, &file, &input, force)) goto done;
-  rc = run(&file, &input, output, entry, device, controls, n_controls, force);
+  rc = construction ? build(&file, &input, type, device, output, force)
+                    : run(&file, &input, output, entry, device, controls, n_controls, force);
   goto done;
 usage:
   error("invalid or repeated option; use polygrad --help");
