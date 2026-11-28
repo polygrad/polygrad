@@ -302,7 +302,9 @@ def test_shared_composites_preserve_wide_integer_bounds_and_parameters():
             y = rt.Tensor(np.array([[-3, -1, 0], [1, 3, 5]], dtype=dtype))
             beta = rt.Tensor(np.array([[.25], [.5]], dtype=dtype))
             actual = y.softplus(beta)
-            expected = (1 / beta) * (y * beta).logaddexp(0.0)
+            z, zero, _ = (y * beta)._broadcasted(0.0)
+            positive = z > zero
+            expected = (1 / beta) * (positive.where(z, zero) + positive.where(-z, z).exp().log1p())
             assert actual.uop.raw == expected.uop.raw
             np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=2e-6)
 
@@ -3194,7 +3196,9 @@ class TestElementwise:
             return a.isnan().where(a, b.isnan().where(b, hi + finite.where(tail, 0)))
 
         def stable_softplus(value, beta=1.0):
-            return (1 / beta) * stable_logaddexp(value * beta, 0.0)
+            z, zero, _ = (value * beta)._broadcasted(0.0)
+            positive = z > zero
+            return (1 / beta) * (positive.where(z, zero) + positive.where(-z, z).exp().log1p())
 
         pairs = [
             (x.logaddexp(0.0), stable_logaddexp(x, 0.0)),

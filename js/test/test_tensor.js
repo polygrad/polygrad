@@ -3417,6 +3417,29 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('logaddexp softplus nonfinite limits and tie', isolatedRuntime(async runtime => {
+    const values = [-Infinity, -60, -0, 0, 60, Infinity, NaN]
+    const x = await new runtime.Tensor(values, {dtype: 'float32'}).realize()
+    for (const beta of [1, -.5]) {
+      const y = x.softplus(beta), [g] = y.sum().gradient(x), [h] = g.sum().gradient(x)
+      const actual = [await y.toArray(), await g.toArray(), await h.toArray()]
+      for (let i = 0; i < values.length; i++) {
+        const z = values[i]*beta, e = Math.exp(-Math.abs(z))
+        const expected = [(Math.max(z, 0) + Math.log1p(e))/beta,
+          z < 0 ? e/(1+e) : 1/(1+e), beta*e/(1+e)**2]
+        for (let order = 0; order < 3; order++) {
+          if (Number.isNaN(z) && order > 0) continue
+          const got = actual[order][i], want = expected[order]
+          if (Number.isNaN(want)) assert(Number.isNaN(got), 'softplus NaN')
+          else if (!Number.isFinite(want) || want === 0) {
+            assert(got === want, `softplus limit order ${order}: ${got} vs ${want}`)
+            if (order === 0) assert(Object.is(got, want), 'softplus signed zero')
+          } else assert(Math.abs(got/want-1) < 3e-5, `softplus order ${order}: ${got} vs ${want}`)
+        }
+      }
+    }
+  }))
+
   await test('logaddexp softplus mish match stable graph', async () => {
     assert(Tensor.prototype._physicalizeResult === undefined,
       'legacy frontend substitution helper must stay deleted')
@@ -3438,9 +3461,12 @@ async function runTensorTests(pg, createRuntime) {
         return a.isnan().where(a, b.isnan().where(b, hi.add(finite.where(tail, 0))))
       }
       const scalarFloat = value => new Tensor(value, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
-      const stableSoftplus = (value, beta) =>
-        stableLogaddexp(value.mul(beta === undefined ? scalarFloat(1) : beta), scalarFloat(0))
+      const stableSoftplus = (value, beta) => {
+        const z = value.mul(beta === undefined ? scalarFloat(1) : beta), zero = scalarFloat(0)
+        const positive = z.gt(zero)
+        return positive.where(z, zero).add(positive.where(z.neg(), z).exp().log1p())
           .mul(scalarFloat(1 / (beta === undefined ? 1 : beta)), true)
+      }
       const pairs = [
         [x.logaddexp(0), stableLogaddexp(x, 0)],
         [x.logaddexp(other), stableLogaddexp(x, other)],
@@ -5679,10 +5705,13 @@ async function runTensorTests(pg, createRuntime) {
     const Tensor = runtime.Tensor
     const x = await new Tensor([[-3., -1., 0.], [1., 3., 5.]], {dtype: 'float32'}).realize()
     const alpha = new Tensor([[.25], [.5]], {dtype: 'float32'})
+    const z = x.mul(alpha), zero = new Tensor(0, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
+    const positive = z.gt(zero)
+    const softplus = positive.where(z, zero).add(positive.where(z.neg(), z).exp().log1p())
     const cases = [
       [x.elu(alpha), x.gt(0).where(x, alpha.mul(x.sub(x.relu()).exp().sub(1)))],
       [x.hardsigmoid(alpha, .5), alpha.mul(x).add(.5).relu().lt(1).where(alpha.mul(x).add(.5).relu(), 1)],
-      [x.softplus(alpha), alpha.div(1, undefined, true).mul(x.mul(alpha).logaddexp(0.0))],
+      [x.softplus(alpha), alpha.div(1, undefined, true).mul(softplus)],
       [x.clamp(alpha, undefined), x.lt(alpha).where(alpha, x)],
       [x.clamp(undefined, alpha), x.gt(alpha).where(alpha, x)],
       [x.repeat(1, 2), x.reshape([2, 1, 3]).expand([2, 2, 3]).reshape([2, 6])],

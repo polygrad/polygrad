@@ -1380,12 +1380,17 @@ PolyUOp *poly_uop_logaddexp(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
  * constant distinct from Tensor beta's reciprocal program. */
 PolyUOp *poly_uop_softplus_tensor(PolyCtx *ctx, PolyUOp *x, PolyUOp *beta, PolyUOp *inverse) {
   if (!inverse) inverse = poly_uop_div(ctx, poly_uop_const_int(ctx, 1), beta);
-  return poly_uop_mul(
-      ctx, inverse,
-      poly_uop_logaddexp(
-          ctx, poly_uop_mul(ctx, x, beta), poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0)
-      )
-  );
+  PolyUOp *z = poly_uop_mul(ctx, x, beta);
+  PolyUOp *zero = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0);
+  if (!poly_uop_broadcasted_pair(ctx, &z, &zero)) return NULL;
+  /* The second logaddexp operand is a literal zero here. One ordering decision
+   * gives a nonpositive exponent without Inf-Inf or general finite guards.
+   * Share that decision across both terms to retain curvature at z == 0. */
+  PolyUOp *positive = poly_uop_gt(ctx, z, zero);
+  PolyUOp *hi = poly_uop_where(ctx, positive, z, zero);
+  PolyUOp *exponent = poly_uop_where(ctx, positive, poly_uop_elementwise_neg(ctx, z), z);
+  PolyUOp *tail = poly_uop_log1p(ctx, poly_uop_exp(ctx, exponent));
+  return poly_uop_mul(ctx, inverse, poly_uop_add(ctx, hi, tail));
 }
 
 PolyUOp *poly_uop_logsigmoid(PolyCtx *ctx, PolyUOp *x) {

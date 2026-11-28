@@ -173,3 +173,28 @@ def test_logaddexp_mixed_compute_dtype_and_broadcast(runtime, left, right, resul
     assert y.dtype == expected_graph.dtype
     np.testing.assert_allclose(y.numpy(), np.logaddexp(av.astype(float), bv.astype(float)),
                                rtol=.002 if result == 'float16' else 2e-6, atol=0)
+
+
+def test_softplus_nonfinite_limits_and_tie(runtime, precision):
+    dtype, tol = precision
+    values = np.array([-np.inf, -60., -0., 0., 60., np.inf, np.nan], dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    for beta in (.5, 1., -2.):
+        y = x.softplus(beta)
+        g, = y.sum().gradient(x)
+        h, = g.sum().gradient(x)
+        z = values.astype(float)*beta
+        e = np.exp(-np.abs(z))
+        with np.errstate(invalid='ignore'):
+            expected = np.logaddexp(0., z)/beta
+            dg = np.where(z < 0, e/(1+e), 1/(1+e))
+        # A beta of -2 reaches exp(-120), below even the FP32 subnormal range.
+        # Round the analytic reference to the result dtype without an absolute tolerance.
+        expected, dg = expected.astype(dtype), dg.astype(dtype)
+        curvature = (beta*e/(1+e)**2).astype(dtype)
+        actual = y.numpy()
+        np.testing.assert_allclose(actual, expected, rtol=tol, atol=0)
+        np.testing.assert_array_equal(np.signbit(actual[:-1]), np.signbit(expected[:-1]))
+        # NaN derivatives are unspecified. Include both infinite limits and ties.
+        np.testing.assert_allclose(g.numpy()[:-1], dg[:-1], rtol=tol, atol=0)
+        np.testing.assert_allclose(h.numpy()[:-1], curvature[:-1], rtol=tol*3, atol=0)
