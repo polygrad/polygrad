@@ -1459,11 +1459,75 @@ TEST(nn, special_math_logaddexp_integral_inputs) {
   PASS();
 }
 
+TEST(nn, special_math_logsigmoid_integral_inputs) {
+  PolyDType types[] = {POLY_BOOL, POLY_UINT8, POLY_INT8};
+  uint8_t inputs[][4] = {{0, 1, 0, 1}, {0, 1, 254, 255}, {128, 255, 0, 1}};
+  for (int t = 0; t < 3; t++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *x = poly_test_buffer(ctx, types[t], 4);
+    PolyUOp *y = poly_uop_logsigmoid(ctx, x);
+    bool same_graph = y && y == poly_uop_logsigmoid(ctx, poly_uop_cast(ctx, x, POLY_FLOAT32));
+    PolyUOp *out = poly_uop_buffer_f32(ctx, 4);
+    float values[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(x, inputs[t]), POLY_TEST_HOST_VIEW(out, values)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 2
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_TRUE(same_graph);
+    for (int i = 0; i < 4; i++) {
+      double v = t == 2 ? (int8_t)inputs[t][i] : inputs[t][i];
+      float expected = (float)(-fmax(-v, 0) - log1p(exp(-fabs(v))));
+      ASSERT_TRUE(fabs(values[i] - expected) <= fabs(expected) * 2e-6);
+    }
+  }
+  PASS();
+}
+
 TEST(nn, special_math_logsigmoid_tails) {
   for (int i = 0; i < 2; i++) {
     double x = i ? 60 : 30, expected = -log1p(exp(-x));
     ASSERT_TRUE(fabs(eval_scalar_f32(poly_uop_logsigmoid, (float)x) / expected - 1) < 1e-5);
     ASSERT_TRUE(fabs(eval_scalar_f64(poly_uop_logsigmoid, x) / expected - 1) < 3e-13);
+  }
+  PASS();
+}
+
+TEST(nn, special_math_bce_logits_integral_inputs) {
+  PolyDType types[] = {POLY_BOOL, POLY_UINT8, POLY_INT8};
+  uint8_t inputs[][4] = {{1, 1, 0, 0}, {1, 1, 255, 255}, {128, 128, 1, 1}};
+  float labels[] = {0, 1, 0, 1}, weights[] = {.5f, 3, .5f, 3};
+  for (int t = 0; t < 3; t++) {
+    for (int weighted = 0; weighted < 2; weighted++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *x = poly_test_buffer(ctx, types[t], 4);
+      PolyUOp *target = poly_uop_buffer_f32(ctx, 4), *weight = poly_uop_buffer_f32(ctx, 4);
+      PolyUOp *w = weighted ? weight : NULL;
+      PolyUOp *y = poly_uop_binary_crossentropy_logits(ctx, x, target, w, 0);
+      bool same_graph = y && y == poly_uop_binary_crossentropy_logits(
+                                      ctx, poly_uop_cast(ctx, x, POLY_FLOAT32), target, w, 0
+                                  );
+      PolyUOp *out = poly_uop_buffer_f32(ctx, 4);
+      float values[4] = {0};
+      PolyTestBufferView binds[] = {
+          POLY_TEST_HOST_VIEW(x, inputs[t]), POLY_TEST_HOST_VIEW(target, labels),
+          POLY_TEST_HOST_VIEW(out, values), POLY_TEST_HOST_VIEW(weight, weights)};
+      int rc = poly_test_realize_buffer_views(
+          ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, weighted ? 4 : 3
+      );
+      poly_ctx_destroy(ctx);
+      ASSERT_INT_EQ(rc, 0);
+      ASSERT_TRUE(same_graph);
+      for (int i = 0; i < 4; i++) {
+        double v = t == 2 ? (int8_t)inputs[t][i] : inputs[t][i];
+        double z = labels[i] ? -v : v;
+        float expected =
+            (float)((fmax(z, 0) + log1p(exp(-fabs(z)))) * (weighted && labels[i] ? weights[i] : 1));
+        ASSERT_TRUE(fabs(values[i] - expected) <= fabs(expected) * 2e-6);
+      }
+    }
   }
   PASS();
 }

@@ -2693,7 +2693,24 @@ def integral_logaddexp_graph(dtype, scalar):
     return {'physical': out.uop, 'logical': logical(out)}
 
 
+def integral_logsigmoid_graph(dtype):
+    out = Tensor.empty(2, 3, dtype=dtype, device='CPU').realize().logsigmoid()
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
+def integral_bce_logits_graph(dtype, weighted):
+    x = Tensor.empty(2, 3, dtype=dtype, device='CPU').realize()
+    target = Tensor.empty(2, 1, dtype='float32', device='CPU').realize()
+    weight = Tensor.empty(3, dtype='float32', device='CPU').realize() if weighted else None
+    out = x.binary_crossentropy_logits(target, reduction='none', pos_weight=weight)
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
 for _dtype in ('bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64'):
+    CASES[f'integral_logsigmoid_{_dtype}'] = ('tensor', lambda d=_dtype: integral_logsigmoid_graph(d))
+    for _weighted in (False, True):
+        CASES[f'integral_bce_logits_{_dtype}_{_weighted}'] = (
+            'tensor', lambda d=_dtype, w=_weighted: integral_bce_logits_graph(d, w))
     for _scalar in (False, True):
         CASES[f'integral_logaddexp_{_dtype}_{_scalar}'] = (
             'tensor', lambda d=_dtype, s=_scalar: integral_logaddexp_graph(d, s))

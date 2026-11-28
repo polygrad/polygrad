@@ -10,6 +10,8 @@ of reading Tensor results into independent NumPy arrays.
 - Keep CPU compiled-library handles valid after failed symbol lookup or
   allocation, release handles that could not enter the cache, and preserve valid
   disk entries when wrapper allocation fails.
+- Promote integer and boolean `logsigmoid` and BCE-with-logits inputs before
+  negation, avoiding wrapped values and boolean inversion.
 - Compute integer-input `logaddexp` in floating point before subtraction to
   prevent wrapped differences and incorrect results.
 - Preserve small nonzero `logsigmoid` and `softplus` tails with stable `log1p`

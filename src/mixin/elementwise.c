@@ -1394,6 +1394,12 @@ PolyUOp *poly_uop_softplus_tensor(PolyCtx *ctx, PolyUOp *x, PolyUOp *beta, PolyU
 }
 
 PolyUOp *poly_uop_logsigmoid(PolyCtx *ctx, PolyUOp *x) {
+  /* Negation in the input dtype wraps unsigned/signed minima and inverts bool.
+   * Like logaddexp differences, this arithmetic belongs to the floating formula. */
+  PolyDType dtype;
+  if (!ctx || !x || !poly_dtype_least_upper_float(x->dtype, &dtype)) return NULL;
+  x = poly_uop_elementwise_promote(ctx, x, dtype);
+  if (!x) return NULL;
   PolyUOp *out = poly_uop_softplus(ctx, poly_uop_elementwise_neg(ctx, x), 1.0);
   return out ? poly_uop_elementwise_neg(ctx, out) : NULL;
 }

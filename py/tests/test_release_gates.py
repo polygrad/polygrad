@@ -168,6 +168,29 @@ def test_graph_divergence_requires_both_exact_reviewed_graphs():
     assert reviewed(entries, 'case', 'tensor', tg, pg) is None
 
 
+@pytest.mark.parametrize('version', ['pre_numerics', '20f8fd5'])
+def test_integer_logsigmoid_graph_rollbacks_are_rejected(version):
+    checker = runpy.run_path(str(ROOT / 'test/compare_tensor_graphs.py'))
+    fixture = json.loads((ROOT / 'test/fixtures/logsigmoid_integer_rollbacks.json').read_text())
+    entries = {e['id']: e for e in json.loads((ROOT / 'test/fixtures/parity_divergences.json').read_text())['entries']}
+    tg, pg = fixture['tinygrad'], fixture['polygrad'][version]
+    assert checker['compare_graph'](fixture['case'], tg, pg)
+    assert checker['reviewed_graph_pair'](entries, fixture['case'], fixture['stage'], tg, pg) is None
+
+
+def test_graph_approvals_do_not_accept_superseded_outputs():
+    entries = json.loads((ROOT / 'test/fixtures/parity_divergences.json').read_text())['entries']
+    accepted = {}
+    for entry in entries:
+        if entry['status'] != 'approved':
+            continue
+        for case, pair in entry.get('graph_pairs', {}).items():
+            for stage in entry['stages']:
+                key = (case, stage, pair['tinygrad'])
+                previous = accepted.setdefault(key, (pair['polygrad'], entry['id']))
+                assert previous[0] == pair['polygrad'], (key, previous[1], entry['id'])
+
+
 @pytest.mark.parametrize('failure', ['', 'missing-wheel', 'tampered'])
 @pytest.mark.parametrize('relative', [False, True])
 def test_publish_python_uses_verified_staged_archives(tmp_path, failure, relative):

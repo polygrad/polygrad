@@ -175,6 +175,46 @@ def test_logaddexp_mixed_compute_dtype_and_broadcast(runtime, left, right, resul
                                rtol=.002 if result == 'float16' else 2e-6, atol=0)
 
 
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                  'int32', 'uint32', 'int64', 'uint64'])
+def test_logsigmoid_integral_inputs_promote_before_negation(runtime, dtype):
+    if dtype == 'bool':
+        values = [False, True]
+    else:
+        bounds = np.iinfo(dtype)
+        values = [bounds.min, 0, 1, bounds.max]
+    values = np.asarray(values, dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    y = x.logsigmoid()
+    promoted = x.cast('float32').logsigmoid()
+    assert y.uop.raw == promoted.uop.raw
+    assert y.uop_logical.raw == promoted.uop_logical.raw
+    assert y.dtype == promoted.dtype
+    expected = -np.logaddexp(0., -values.astype(float)).astype('float32')
+    np.testing.assert_allclose(y.numpy(), expected, rtol=2e-6, atol=0)
+
+
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                  'int32', 'uint32', 'int64', 'uint64'])
+@pytest.mark.parametrize('weighted', [False, True])
+def test_bce_logits_integral_inputs_promote_before_negation(runtime, dtype, weighted):
+    values = [False, True] if dtype == 'bool' else [np.iinfo(dtype).min, 0, 1, np.iinfo(dtype).max]
+    values = np.asarray(values, dtype=dtype)[:, None]
+    x = runtime.Tensor(values).realize()
+    labels = np.array([[0., 1.]], dtype='float32')
+    target = runtime.Tensor(labels).realize()
+    weight = runtime.Tensor(np.array([.5, 3.], dtype='float32')).realize() if weighted else None
+    wide = values.astype(float)
+    expected = (1-labels)*np.logaddexp(0., wide) + labels*np.logaddexp(0., -wide)*(3 if weighted else 1)
+    for reduction in ('none', 'sum', 'mean'):
+        y = x.binary_crossentropy_logits(target, reduction=reduction, pos_weight=weight)
+        promoted = x.cast('float32').binary_crossentropy_logits(target, reduction=reduction, pos_weight=weight)
+        assert y.uop.raw == promoted.uop.raw
+        assert y.uop_logical.raw == promoted.uop_logical.raw
+        result = expected if reduction == 'none' else getattr(expected, reduction)()
+        np.testing.assert_allclose(y.numpy(), result.astype('float32'), rtol=2e-6, atol=0)
+
+
 def test_softplus_nonfinite_limits_and_tie(runtime, precision):
     dtype, tol = precision
     values = np.array([-np.inf, -60., -0., 0., 60., np.inf, np.nan], dtype=dtype)

@@ -10224,6 +10224,12 @@ PolyUOp *poly_uop_binary_crossentropy_logits(
     int reduction
 ) {
   if (!ctx || !x || !target || reduction < 0 || reduction > 2) return NULL;
+  /* Both log-probabilities require floating negation. Promoting only inside
+   * logsigmoid is too late for the negative-logit branch (bool/unsigned/minimum). */
+  PolyDType compute_dtype;
+  if (!poly_dtype_least_upper_float(x->dtype, &compute_dtype)) return NULL;
+  x = poly_uop_elementwise_promote(ctx, x, compute_dtype);
+  if (!x) return NULL;
   PolyUOp *weighted_target =
       weight ? poly_uop_mul(ctx, weight, target)
              : poly_uop_elementwise_scalar_binop(ctx, POLY_OP_MUL, target, POLY_INT32, 1, true);

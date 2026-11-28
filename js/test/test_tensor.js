@@ -3349,6 +3349,58 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await a.logaddexp(1).toArray(), [1.3132616875, 3.126928011], 2e-6)
   }))
 
+  await test('logsigmoid integral promotion before negation', isolatedRuntime(async runtime => {
+    const rows = [
+      ['bool', [false, true]], ['uint8', [0, 1, 255]], ['int8', [-128, -1, 0, 1, 127]],
+      ['uint16', [0, 1, 65535]], ['int16', [-32768, -1, 0, 1, 32767]],
+      ['uint32', [0, 1, 4294967295]], ['int32', [-2147483648, -1, 0, 1, 2147483647]]
+    ]
+    for (const [dtype, values] of rows) {
+      const x = await new runtime.Tensor(values, {dtype}).realize()
+      const y = x.logsigmoid(), promoted = x.cast('float32').logsigmoid()
+      assert(y.uop.key === promoted.uop.key, `${dtype} physical promotion graph differs`)
+      assert(y.uopLogical.key === promoted.uopLogical.key, `${dtype} logical promotion graph differs`)
+      const got = await y.toArray()
+      values.forEach((value, i) => {
+        const v = Number(value)
+        const expected = Math.fround(-Math.max(-v, 0) - Math.log1p(Math.exp(-Math.abs(v))))
+        assert(Math.abs(got[i]-expected) <= Math.abs(expected)*2e-6,
+          `${dtype} logsigmoid: ${got[i]} vs ${expected}`)
+      })
+    }
+  }))
+
+  await test('logsigmoid BCE logits integral promotion before negation', isolatedRuntime(async runtime => {
+    const rows = [
+      ['bool', [false, true]], ['uint8', [0, 1, 255]], ['int8', [-128, -1, 0, 1, 127]],
+      ['uint16', [0, 1, 65535]], ['int16', [-32768, -1, 0, 1, 32767]],
+      ['uint32', [0, 1, 4294967295]], ['int32', [-2147483648, -1, 0, 1, 2147483647]]
+    ]
+    const target = await new runtime.Tensor([[0, 1]], {dtype: 'float32'}).realize()
+    const weight = await new runtime.Tensor([.5, 3], {dtype: 'float32'}).realize()
+    for (const [dtype, values] of rows) {
+      const x = await new runtime.Tensor(values.map(v => [v]), {dtype}).realize()
+      for (const posWeight of [null, weight]) {
+        const expected = values.flatMap(v => [0, 1].map(label => {
+          const z = label ? -Number(v) : Number(v)
+          return (Math.max(z, 0) + Math.log1p(Math.exp(-Math.abs(z)))) * (label && posWeight ? 3 : 1)
+        }))
+        for (const reduction of ['none', 'sum', 'mean']) {
+          const opts = {reduction, posWeight}
+          const y = x.binaryCrossEntropyLogits(target, opts)
+          const promoted = x.cast('float32').binaryCrossEntropyLogits(target, opts)
+          assert(y.uop.key === promoted.uop.key, `${dtype} physical BCE graph differs`)
+          assert(y.uopLogical.key === promoted.uopLogical.key, `${dtype} logical BCE graph differs`)
+          const got = await y.toArray()
+          const sum = expected.reduce((a, b) => a+b, 0)
+          const want = reduction === 'none' ? expected : [reduction === 'sum' ? sum : sum/expected.length]
+          want.forEach((v, i) => assert(Math.abs(got[i]-Math.fround(v)) <= Math.abs(v)*2e-6,
+            `${dtype} ${reduction} BCE logits: ${got[i]} vs ${v}`))
+        }
+      }
+    }
+  }))
+
   await test('logaddexp tails and mixed curvature', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const relative = (actual, expected, tolerance = 1e-5) => {
