@@ -1401,7 +1401,8 @@ function createBoundModelClass(runtime) {
       const { names, arrays } = normalizeBindings(io, this._rt)
       const loss = this._rt._core.model.trainStep(this._handle, names, arrays, entrypoint)
       if (isPromiseLike(loss)) throw new PolyAsyncRequired('trainStep()', 'trainStepAsync()')
-      if (loss == null || Number.isNaN(loss)) throw this._error('polygrad: trainStep failed')
+      // Adapters return null on failure; a nonfinite loss can follow an executed update.
+      if (loss == null) throw this._error('polygrad: trainStep failed')
       return loss
     }
 
@@ -1412,11 +1413,11 @@ function createBoundModelClass(runtime) {
         const loss = this._rt._core.model.trainStep(this._handle, names, arrays, entrypoint)
         if (isPromiseLike(loss)) {
           return loss.then(v => {
-            if (v == null || Number.isNaN(v)) throw this._error('polygrad: trainStep failed')
+            if (v == null) throw this._error('polygrad: trainStep failed')
             return v
           })
         }
-        if (loss == null || Number.isNaN(loss)) throw this._error('polygrad: trainStep failed')
+        if (loss == null) throw this._error('polygrad: trainStep failed')
         return loss
       }
       if (this._usesAsyncHostBridge()) return this._enqueueAsync(run)
@@ -1565,7 +1566,7 @@ function createBoundModelClass(runtime) {
         let loss
         try { loss = this._rt._core.model.trainStep(this._handle, batch.names, batch.arrays, opts.entrypoint) }
         finally { if (batch.release) batch.release() }
-        if (loss == null || Number.isNaN(loss)) throw this._error('polygrad: trainStep failed')
+        if (loss == null) throw this._error('polygrad: trainStep failed')
         losses.push(loss)
         if (opts.onStep) opts.onStep(step, loss)
       }
@@ -1587,7 +1588,7 @@ function createBoundModelClass(runtime) {
           let loss
           try { loss = await this._rt._core.model.trainStep(this._handle, batch.names, batch.arrays, opts.entrypoint) }
           finally { if (batch.release) batch.release() }
-          if (loss == null || Number.isNaN(loss)) throw this._error('polygrad: trainStep failed')
+          if (loss == null) throw this._error('polygrad: trainStep failed')
           losses.push(loss)
           if (opts.onStep) opts.onStep(step, loss)
         }

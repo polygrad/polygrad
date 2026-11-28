@@ -5,6 +5,12 @@
 This release corrects explicit backward gradients and floating-point results,
 and fixes a WebGPU readback hang when mixing runtime types.
 
+- Reject checkpoint export when persistent state cannot be encoded, instead of
+  silently omitting weights. Unsupported FP8 state now produces an explicit error.
+  JSON allocation failures also propagate, and the reserved Safetensors state
+  name `__metadata__` is rejected during export.
+- Return computed NaN/Infinity losses from Model training methods. Execution
+  errors remain failures; a nonfinite loss can follow an applied update.
 - Fix the linear Model and custom-loop training examples to use floating-point
   parameters and enable training during optimizer steps. Test learned outputs
   and bundle reloads on native Node and Wasm, and the browser Model quickstart.

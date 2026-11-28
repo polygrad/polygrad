@@ -353,7 +353,12 @@ uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weigh
   /* Export weights (safetensors) */
   int weights_len = 0;
   uint8_t *weights_data = poly_model_export_weights_ex(inst, &weights_len, weight_flags);
-  /* weights_data may be NULL if no params -- that's ok */
+  /* Empty selections are valid; failed exports must not become weightless files. */
+  if (!weights_data && poly_model_last_error(inst)->code != POLY_STATUS_OK) {
+    free(ir_data);
+    if (out_len) *out_len = 0;
+    return NULL;
+  }
 
   char *metadata_json = bundle_metadata_from_ir(ir_data, ir_len, poly_model_metadata(inst));
   if (!metadata_json) {

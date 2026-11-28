@@ -2737,31 +2737,6 @@ static void model_free_safetensor_views(PolySafetensorViewEx *views, int n_views
   free(views);
 }
 
-static bool model_safetensor_dtype(PolyDType dtype, PolySafetensorDType *out) {
-  if (!out) return false;
-  dtype = dtype;
-#define MAP_DTYPE(poly, safe)                                                                      \
-  if (poly_dtype_eq(dtype, poly)) {                                                                \
-    *out = safe;                                                                                   \
-    return true;                                                                                   \
-  }
-  MAP_DTYPE(POLY_FLOAT32, POLY_ST_F32)
-  MAP_DTYPE(POLY_FLOAT16, POLY_ST_F16)
-  MAP_DTYPE(POLY_BFLOAT16, POLY_ST_BF16)
-  MAP_DTYPE(POLY_FLOAT64, POLY_ST_F64)
-  MAP_DTYPE(POLY_INT64, POLY_ST_I64)
-  MAP_DTYPE(POLY_INT32, POLY_ST_I32)
-  MAP_DTYPE(POLY_INT16, POLY_ST_I16)
-  MAP_DTYPE(POLY_INT8, POLY_ST_I8)
-  MAP_DTYPE(POLY_UINT8, POLY_ST_U8)
-  MAP_DTYPE(POLY_BOOL, POLY_ST_BOOL)
-  MAP_DTYPE(POLY_UINT16, POLY_ST_U16)
-  MAP_DTYPE(POLY_UINT32, POLY_ST_U32)
-  MAP_DTYPE(POLY_UINT64, POLY_ST_U64)
-#undef MAP_DTYPE
-  return false;
-}
-
 static bool model_checkpoint_row_matches(
     const NamedBuf *binding,
     const PolySafetensorViewEx *view
@@ -2771,7 +2746,7 @@ static bool model_checkpoint_row_matches(
     return false;
   PolySafetensorDType expected;
   size_t nbytes = 0;
-  if (!model_safetensor_dtype(binding->buffer->dtype, &expected) || expected != view->dtype ||
+  if (!poly_safetensor_from_dtype(binding->buffer->dtype, &expected) || expected != view->dtype ||
       !named_buf_nbytes_checked(binding, &nbytes) || poly_safetensor_dtype_size(view->dtype) <= 0 ||
       (uint64_t)view->numel > SIZE_MAX / (size_t)poly_safetensor_dtype_size(view->dtype) ||
       nbytes != (size_t)view->numel * (size_t)poly_safetensor_dtype_size(view->dtype))
@@ -3664,20 +3639,37 @@ int poly_model_upload_param(PolyModel *inst, int i, const void *host_src, size_t
 uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t flags) {
   poly_model_set_error(inst, POLY_STATUS_OK, __func__, NULL);
   if (out_len) *out_len = 0;
-  if (!inst || inst->stage != POLY_MODEL_BUILT || !model_weights_ready(inst)) {
+  if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK ||
+      !model_weights_ready(inst)) {
     return NULL;
   }
 
   int n_export = 0;
   for (int i = 0; i < inst->n_bufs; i++)
-    if (should_export_weight_buf_flags(&inst->bufs[i], flags)) n_export++;
+    if (should_export_weight_buf_flags(&inst->bufs[i], flags)) {
+      if (!strcmp(inst->bufs[i].name, "__metadata__")) {
+        poly_model_set_error(
+            inst, POLY_STATUS_INVALID, __func__, "reserved safetensors tensor name '__metadata__'"
+        );
+        return NULL;
+      }
+      n_export++;
+    }
   if (n_export == 0) return NULL;
 
   PolySafetensorEntry *entries = calloc((size_t)n_export, sizeof(PolySafetensorEntry));
-  if (!entries) return NULL;
+  if (!entries) {
+    poly_model_set_error(
+        inst, POLY_STATUS_NOMEM, __func__, "cannot allocate weight export entries"
+    );
+    return NULL;
+  }
   void **staging = calloc((size_t)n_export, sizeof(*staging));
   if (!staging) {
     free(entries);
+    poly_model_set_error(
+        inst, POLY_STATUS_NOMEM, __func__, "cannot allocate weight export staging"
+    );
     return NULL;
   }
   uint8_t *bytes = NULL;
@@ -3687,7 +3679,11 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
     if (!should_export_weight_buf_flags(b, flags)) continue;
     entries[ei].name = b->name;
     PolySafetensorDType dtype;
-    if (!b->buffer || !model_safetensor_dtype(b->buffer->dtype, &dtype)) {
+    if (!b->buffer || !poly_safetensor_from_dtype(b->buffer->dtype, &dtype)) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__, "weight '%s' has unsupported safetensors dtype '%s'",
+          b->name, b->buffer ? poly_dtype_name(b->buffer->dtype) : "missing buffer"
+      );
       goto cleanup;
     }
     size_t nbytes = named_buf_nbytes(b);
@@ -3700,9 +3696,19 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
       entries[ei].data = storage->ptr;
     } else {
       staging[ei] = malloc(nbytes ? nbytes : 1);
-      if (!staging[ei]) goto cleanup;
+      if (!staging[ei]) {
+        poly_model_set_error(
+            inst, POLY_STATUS_NOMEM, __func__, "cannot allocate readback for weight '%s'", b->name
+        );
+        goto cleanup;
+      }
       entries[ei].data = staging[ei];
-      if (nbytes && poly_buffer_read(inst->ctx, b->buffer, staging[ei], nbytes) != 0) goto cleanup;
+      if (nbytes && poly_buffer_read(inst->ctx, b->buffer, staging[ei], nbytes) != 0) {
+        poly_model_set_error(
+            inst, POLY_STATUS_ERROR, __func__, "cannot read weight '%s' for export", b->name
+        );
+        goto cleanup;
+      }
     }
     entries[ei].shape = b->shape;
     entries[ei].ndim = b->ndim;
@@ -3711,6 +3717,8 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
   }
 
   bytes = poly_safetensors_encode(entries, n_export, NULL, out_len);
+  if (!bytes)
+    poly_model_set_error(inst, POLY_STATUS_ERROR, __func__, "cannot encode exported weights");
 cleanup:
   for (int i = 0; i < n_export; i++)
     free(staging[i]);

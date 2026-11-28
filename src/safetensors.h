@@ -13,6 +13,7 @@
 #define POLY_SAFETENSORS_H
 
 #include <stdint.h>
+#include "core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +37,10 @@ typedef enum {
   POLY_ST_U64
 } PolySafetensorDType;
 
+/* Scalar dtype mapping only; these functions do not convert storage bytes. */
+bool poly_safetensor_from_dtype(PolyDType dtype, PolySafetensorDType *out);
+bool poly_safetensor_to_dtype(PolySafetensorDType dtype, PolyDType *out);
+
 /* Encode. `dtype` is last so historical four-field initializers default to
  * POLY_ST_F32 (enum value zero). `data` contains exact scalar storage bytes. */
 
@@ -48,7 +53,8 @@ typedef struct {
 } PolySafetensorEntry;
 
 /* Encode entries into safetensors binary format.
- * Keys are sorted for determinism. Caller frees returned bytes.
+ * Keys are sorted for determinism. The tensor name __metadata__ is reserved.
+ * Allocation/JSON insertion failure aborts the complete export. Caller frees bytes.
  * metadata_json: optional JSON string stored in __metadata__ (NULL to skip).
  * Returns NULL on error (sets *out_len to 0). */
 uint8_t *poly_safetensors_encode(

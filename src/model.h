@@ -355,6 +355,8 @@ size_t poly_model_buf_nbytes(const PolyModel *inst, int i);
 /* Weight I/O (safetensors) */
 
 /* Export selected persistent buffers as safetensors. Caller frees returned bytes.
+ * NULL with zero length means either an empty selection (last_error.code == OK)
+ * or a failed export (nonzero last_error.code). Never save failures as empty state.
  * poly_model_export_weights() preserves the historical default: params and
  * optimizer state. */
 uint8_t *poly_model_export_weights(PolyModel *inst, int *out_len);

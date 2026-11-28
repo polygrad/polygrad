@@ -3,7 +3,9 @@
  */
 
 #include "test_harness.h"
+#include "json_alloc.h"
 #include "../src/models/models.h"
+#include "../src/models/layers.h"
 #include "../src/bundle.h"
 #include "../src/ir.h"
 #include "../src/model.h"
@@ -120,6 +122,145 @@ TEST(bundle, encode_rejects_signed_length_overflow_before_allocation) {
 }
 
 /* Model round-trip via bundle */
+
+TEST(bundle, weight_json_failure_propagates_to_save) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  PolyModel *model = poly_model_new(ctx, NULL);
+  PolyTensor *w = poly_model_param(model, "weight", POLY_FLOAT32, (int64_t[]){1}, 1);
+  ASSERT_INT_EQ(poly_model_output(model, "result", w), 0);
+  ASSERT_INT_EQ(
+      poly_model_entrypoint(model, "forward", NULL, 0, (const char *[]){"result"}, 1, NULL), 0
+  );
+  ASSERT_INT_EQ(poly_model_build(model, NULL), 0);
+  float value = 3;
+  ASSERT_INT_EQ(poly_model_write_buf_named(model, "weight", &value, sizeof(value)), 0);
+  int length = 0;
+  json_alloc_begin(0);
+  uint8_t *bytes = poly_model_export_weights(model, &length);
+  int count = json_alloc_end();
+  bool okay = bytes && length > 0 && count > 0;
+  free(bytes);
+  for (int save = 0; save < 2 && okay; save++) {
+    for (int fail = 1; fail <= count && okay; fail++) {
+      json_alloc_begin(fail);
+      length = 123;
+      bytes =
+          save ? poly_model_save_bundle(model, &length) : poly_model_export_weights(model, &length);
+      json_alloc_end();
+      okay = !bytes && length == 0 && poly_model_last_error(model)->code != POLY_STATUS_OK;
+      free(bytes);
+    }
+  }
+  bytes = poly_model_save_bundle(model, &length);
+  PolyModel *restored =
+      bytes ? poly_model_from_bundle_into(ctx, bytes, length, POLY_DEVICE_INTERP) : NULL;
+  float actual = 0;
+  bool control = restored &&
+                 !poly_model_read_buf_named(restored, "weight", &actual, sizeof(actual)) &&
+                 actual == value;
+  poly_model_free(restored);
+  free(bytes);
+  poly_model_free(model);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(okay && control);
+  PASS();
+}
+
+TEST(bundle, save_reports_failed_weight_export) {
+  for (int aux = 0; aux < 2; aux++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyModel *model = poly_model_new(ctx, NULL);
+    int64_t shape[] = {1};
+    uint8_t raw = 0x38;
+    PolyTensor *w = aux ? poly_model_aux_from_host(
+                              model, "unsupported", POLY_FP8E4M3, shape, 1, &raw, sizeof(raw)
+                          )
+                        : poly_model_param(model, "unsupported", POLY_FP8E4M3, shape, 1);
+    PolyTensor *bias = poly_model_param(model, "bias", POLY_FLOAT32, shape, 1);
+    PolyTensor *value =
+        poly_tensor_alu2(ctx, POLY_OP_ADD, poly_tensor_cast(ctx, w, POLY_FLOAT32), bias);
+    ASSERT_INT_EQ(poly_model_output(model, "output", value), POLY_STATUS_OK);
+    const char *outputs[] = {"output"};
+    ASSERT_INT_EQ(
+        poly_model_entrypoint(model, "forward", NULL, 0, outputs, 1, NULL), POLY_STATUS_OK
+    );
+    ASSERT_INT_EQ(poly_model_build(model, NULL), POLY_STATUS_OK);
+    float initial = 3;
+    ASSERT_INT_EQ(poly_model_write_buf_named(model, "unsupported", &raw, sizeof(raw)), 0);
+    ASSERT_INT_EQ(poly_model_write_buf_named(model, "bias", &initial, sizeof(initial)), 0);
+
+    int length = 123;
+    uint8_t *weights = poly_model_export_weights(model, &length);
+    bool weights_failed = !weights && length == 0 &&
+                          poly_model_last_error(model)->code != POLY_STATUS_OK &&
+                          strstr(poly_model_last_error(model)->message, "unsupported");
+    free(weights);
+    length = 123;
+    uint8_t *bundle = poly_model_save_bundle(model, &length);
+    bool save_failed = !bundle && length == 0 &&
+                       poly_model_last_error(model)->code != POLY_STATUS_OK &&
+                       strstr(poly_model_last_error(model)->message, "unsupported");
+    free(bundle);
+    /* An explicitly empty selection is valid, including after an earlier error.
+     * PARAM count alone cannot distinguish empty selections or AUX failures. */
+    length = 123;
+    weights = poly_model_export_weights_ex(model, &length, 0);
+    bool empty_ok = !weights && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_OK;
+    free(weights);
+    uint8_t after = 0;
+    float bias_after = 0;
+    ASSERT_INT_EQ(poly_model_read_buf_named(model, "unsupported", &after, sizeof(after)), 0);
+    ASSERT_INT_EQ(poly_model_read_buf_named(model, "bias", &bias_after, sizeof(bias_after)), 0);
+    poly_model_free(model);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(weights_failed && save_failed && empty_ok);
+    ASSERT_INT_EQ(after, raw);
+    ASSERT_FLOAT_EQ(bias_after, initial, 0);
+  }
+  PASS();
+}
+
+TEST(bundle, save_preserves_weightless_and_aux_only_models) {
+  for (int aux = 0; aux < 2; aux++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyModel *model = poly_model_new(ctx, NULL);
+    int64_t shape[] = {1};
+    PolyTensor *x = poly_model_input(model, "x", POLY_FLOAT32, shape, 1);
+    PolyTensor *value = x;
+    if (aux) {
+      float initial = 3;
+      PolyTensor *state = poly_model_aux_from_host(
+          model, "offset", POLY_FLOAT32, shape, 1, &initial, sizeof(initial)
+      );
+      value = poly_tensor_alu2(ctx, POLY_OP_ADD, x, state);
+    }
+    ASSERT_INT_EQ(poly_model_output(model, "output", value), POLY_STATUS_OK);
+    const char *inputs[] = {"x"}, *outputs[] = {"output"};
+    ASSERT_INT_EQ(
+        poly_model_entrypoint(model, "forward", inputs, 1, outputs, 1, NULL), POLY_STATUS_OK
+    );
+    ASSERT_INT_EQ(poly_model_build(model, NULL), POLY_STATUS_OK);
+    int length = 0;
+    uint8_t *bundle = poly_model_save_bundle(model, &length);
+    ASSERT_NOT_NULL(bundle);
+    PolyBundleSections sections;
+    ASSERT_INT_EQ(poly_bundle_decode(bundle, length, &sections), 0);
+    ASSERT_TRUE(aux ? sections.weights_len > 0 : sections.weights_len == 0);
+    PolyModel *restored = poly_model_from_bundle(bundle, length);
+    ASSERT_NOT_NULL(restored);
+    float input[] = {2}, output = 0;
+    PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", input, POLY_FLOAT32);
+    ASSERT_INT_EQ(poly_model_forward(restored, &io, 1), 0);
+    ASSERT_INT_EQ(poly_model_read_buf_named(restored, "output", &output, sizeof(output)), 0);
+    ASSERT_FLOAT_EQ(output, aux ? 5 : 2, 0);
+    poly_model_free(restored);
+    free(bundle);
+    poly_model_free(model);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
 
 TEST(bundle, instance_save_load_roundtrip) {
   /* Create MLP instance */

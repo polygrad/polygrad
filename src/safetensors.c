@@ -27,6 +27,47 @@
 #include <math.h>
 #include <stdbool.h>
 
+/* One mapping for Model checkpoints and typed file consumers. */
+#define SAFETENSOR_TYPES(X)                                                                        \
+  X(POLY_FLOAT32, POLY_ST_F32)                                                                     \
+  X(POLY_FLOAT16, POLY_ST_F16)                                                                     \
+  X(POLY_BFLOAT16, POLY_ST_BF16)                                                                   \
+  X(POLY_FLOAT64, POLY_ST_F64)                                                                     \
+  X(POLY_INT64, POLY_ST_I64)                                                                       \
+  X(POLY_INT32, POLY_ST_I32)                                                                       \
+  X(POLY_INT16, POLY_ST_I16)                                                                       \
+  X(POLY_INT8, POLY_ST_I8)                                                                         \
+  X(POLY_UINT8, POLY_ST_U8)                                                                        \
+  X(POLY_BOOL, POLY_ST_BOOL)                                                                       \
+  X(POLY_UINT16, POLY_ST_U16)                                                                      \
+  X(POLY_UINT32, POLY_ST_U32)                                                                      \
+  X(POLY_UINT64, POLY_ST_U64)
+bool poly_safetensor_from_dtype(PolyDType dtype, PolySafetensorDType *out) {
+  if (!out) return false;
+#define FROM(poly, safe)                                                                           \
+  if (poly_dtype_eq(dtype, poly)) {                                                                \
+    *out = safe;                                                                                   \
+    return true;                                                                                   \
+  }
+  SAFETENSOR_TYPES(FROM)
+#undef FROM
+  return false;
+}
+bool poly_safetensor_to_dtype(PolySafetensorDType dtype, PolyDType *out) {
+  if (!out) return false;
+  switch (dtype) {
+#define TO(poly, safe)                                                                             \
+  case safe:                                                                                       \
+    *out = poly;                                                                                   \
+    return true;
+    SAFETENSOR_TYPES(TO)
+#undef TO
+  default:
+    return false;
+  }
+}
+#undef SAFETENSOR_TYPES
+
 /* Helpers */
 
 static void write_le64(uint8_t *dst, uint64_t v) {
@@ -104,6 +145,15 @@ static bool json_nonnegative_u64(const cJSON *value, uint64_t *out) {
   return true;
 }
 
+/* Consume child on both paths: cJSON transfers ownership only on success. */
+static cJSON *json_attach(cJSON *parent, const char *name, cJSON *child) {
+  if (!child) return NULL;
+  if (name ? cJSON_AddItemToObject(parent, name, child) : cJSON_AddItemToArray(parent, child))
+    return child;
+  cJSON_Delete(child);
+  return NULL;
+}
+
 /* Encode */
 
 uint8_t *poly_safetensors_encode(
@@ -122,8 +172,9 @@ uint8_t *poly_safetensors_encode(
   for (int i = 0; i < n; i++) {
     int64_t numel = 0;
     int elem_size = poly_safetensor_dtype_size(entries[i].dtype);
-    if (!entries[i].name || !*entries[i].name || !safetensor_dtype_name(entries[i].dtype) ||
-        elem_size <= 0 || !compute_numel_checked(entries[i].shape, entries[i].ndim, &numel) ||
+    if (!entries[i].name || !*entries[i].name || !strcmp(entries[i].name, "__metadata__") ||
+        !safetensor_dtype_name(entries[i].dtype) || elem_size <= 0 ||
+        !compute_numel_checked(entries[i].shape, entries[i].ndim, &numel) ||
         (numel > 0 && !entries[i].data))
       return NULL;
   }
@@ -174,41 +225,30 @@ uint8_t *poly_safetensors_encode(
     return NULL;
   }
 
-  /* Add __metadata__ if provided */
-  if (metadata_json && metadata_json[0] != '\0') {
-    cJSON *meta = cJSON_Parse(metadata_json);
-    if (meta) {
-      cJSON_AddItemToObject(root, "__metadata__", meta);
-    }
-  }
+  /* A partial header is not a successful checkpoint. Check insertions too:
+   * object-key duplication allocates independently of the value node. */
+  if (metadata_json && metadata_json[0] != '\0' &&
+      !json_attach(root, "__metadata__", cJSON_Parse(metadata_json)))
+    goto header_error;
 
   for (int i = 0; i < n; i++) {
     int idx = order[i];
-    cJSON *tensor = cJSON_CreateObject();
-    cJSON_AddStringToObject(tensor, "dtype", safetensor_dtype_name(entries[idx].dtype));
-
-    cJSON *shape_arr = cJSON_CreateArray();
+    cJSON *tensor = json_attach(root, entries[idx].name, cJSON_CreateObject());
+    if (!tensor ||
+        !cJSON_AddStringToObject(tensor, "dtype", safetensor_dtype_name(entries[idx].dtype)))
+      goto header_error;
+    cJSON *shape_arr = json_attach(tensor, "shape", cJSON_CreateArray());
+    if (!shape_arr) goto header_error;
     for (int d = 0; d < entries[idx].ndim; d++)
-      cJSON_AddItemToArray(shape_arr, cJSON_CreateNumber((double)entries[idx].shape[d]));
-    cJSON_AddItemToObject(tensor, "shape", shape_arr);
+      if (!json_attach(shape_arr, NULL, cJSON_CreateNumber((double)entries[idx].shape[d])))
+        goto header_error;
 
-    int64_t numel = 0;
-    if (!compute_numel_checked(entries[idx].shape, entries[idx].ndim, &numel)) {
-      cJSON_Delete(tensor);
-      cJSON_Delete(root);
-      free(order);
-      free(offsets);
-      return NULL;
-    }
-    int elem_size = poly_safetensor_dtype_size(entries[idx].dtype);
     uint64_t start = offsets[i];
-    uint64_t end = start + (uint64_t)numel * (uint64_t)elem_size;
-    cJSON *data_offs = cJSON_CreateArray();
-    cJSON_AddItemToArray(data_offs, cJSON_CreateNumber((double)start));
-    cJSON_AddItemToArray(data_offs, cJSON_CreateNumber((double)end));
-    cJSON_AddItemToObject(tensor, "data_offsets", data_offs);
-
-    cJSON_AddItemToObject(root, entries[idx].name, tensor);
+    uint64_t end = i + 1 < n ? offsets[i + 1] : data_offset;
+    cJSON *data_offs = json_attach(tensor, "data_offsets", cJSON_CreateArray());
+    if (!data_offs || !json_attach(data_offs, NULL, cJSON_CreateNumber((double)start)) ||
+        !json_attach(data_offs, NULL, cJSON_CreateNumber((double)end)))
+      goto header_error;
   }
 
   char *json_str = cJSON_PrintUnformatted(root);
@@ -219,29 +259,15 @@ uint8_t *poly_safetensors_encode(
     return NULL;
   }
 
-  uint64_t header_size = (uint64_t)strlen(json_str);
-  /* Pad JSON header to 4-byte alignment so float data starts at a 4-byte
-   * aligned offset. Total header region = 8 + header_size; since 8%4==0,
-   * we need header_size%4==0. Pad with trailing spaces (valid JSON whitespace). */
-  uint64_t pad = (4 - header_size % 4) % 4;
-  if (pad > 0) {
-    char *padded = realloc(json_str, header_size + pad + 1);
-    if (!padded) {
-      free(json_str);
-      free(order);
-      free(offsets);
-      return NULL;
-    }
-    json_str = padded;
-    for (uint64_t p = 0; p < pad; p++)
-      json_str[header_size + p] = ' ';
-    json_str[header_size + pad] = '\0';
-    header_size += pad;
-  }
+  uint64_t json_size = (uint64_t)strlen(json_str);
+  /* Keep existing 4-byte padding without reallocating memory owned by cJSON's
+   * allocator. Padding goes directly into the final archive. */
+  uint64_t pad = (4 - json_size % 4) % 4;
+  uint64_t header_size = json_size + pad;
   if (header_size > UINT64_MAX - 8 || data_offset > UINT64_MAX - 8 - header_size ||
       8 + header_size + data_offset > (uint64_t)INT_MAX ||
       8 + header_size + data_offset > (uint64_t)SIZE_MAX) {
-    free(json_str);
+    cJSON_free(json_str);
     free(order);
     free(offsets);
     return NULL;
@@ -250,7 +276,7 @@ uint8_t *poly_safetensors_encode(
 
   uint8_t *buf = malloc((size_t)total_size);
   if (!buf) {
-    free(json_str);
+    cJSON_free(json_str);
     free(order);
     free(offsets);
     return NULL;
@@ -260,8 +286,9 @@ uint8_t *poly_safetensors_encode(
   write_le64(buf, header_size);
 
   /* Write JSON header */
-  memcpy(buf + 8, json_str, (size_t)header_size);
-  free(json_str);
+  memcpy(buf + 8, json_str, (size_t)json_size);
+  memset(buf + 8 + json_size, ' ', (size_t)pad);
+  cJSON_free(json_str);
 
   /* Write tensor data in sorted order */
   for (int i = 0; i < n; i++) {
@@ -277,6 +304,11 @@ uint8_t *poly_safetensors_encode(
   free(offsets);
   *out_len = (int)total_size;
   return buf;
+header_error:
+  cJSON_Delete(root);
+  free(order);
+  free(offsets);
+  return NULL;
 }
 
 /* Decode */

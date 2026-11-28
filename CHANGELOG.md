@@ -5,6 +5,11 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Fail checkpoint export when persistent state cannot be encoded, including FP8,
+  instead of saving a bundle with missing weights. Propagate JSON allocation
+  failures and reject the reserved Safetensors state name `__metadata__`.
+- Return computed nonfinite JavaScript Model training losses without reporting a
+  completed update as an execution failure.
 - Fix JavaScript training examples to use floating-point parameters and enable
   training in custom optimizer loops. Test learning and exported bundle reloads
   in Python, native Node and Wasm, plus the Python-to-browser Model quickstart.

@@ -3385,6 +3385,94 @@ async function checkSparseBufferAndScalarSlots(pg) {
   }
 }
 
+async function checkModelTrainingDiagnosticStatus(pg) {
+  const x = pg.Tensor.empty([1]), y = pg.Tensor.empty([1])
+  const weight = new pg.Tensor([1], {dtype: 'float32'})
+  const model = await pg.Model.fromCallableAsync(({x}) => x.mul(weight), {
+    inputs: {x}, targets: {y}, params: {weight},
+    loss: (result, {y}) => result.sub(y).square().mean()
+  })
+  const api = pg._core.model, original = api.trainStep
+  const input = {x: Float32Array.of(1), y: Float32Array.of(0)}
+  const gpu = String(pg.device).toLowerCase() === 'webgpu'
+  try {
+    model.setOptimizer(pg.OPTIM_SGD, .1)
+    const methods = ['trainStepAsync', 'fitAsync', ...(!gpu ? ['trainStep', 'fit'] : [])]
+    for (const method of methods) {
+      for (const diagnostic of [1, NaN, Infinity]) {
+        await model.writeBufferAsync('weight', Float32Array.of(1))
+        let calls = 0
+        // Exercise a real update, then substitute only its diagnostic. WGSL
+        // nonfinite arithmetic cannot define the wrapper's status contract.
+        api.trainStep = function (...args) {
+          calls++
+          const result = original.apply(this, args)
+          const diagnosticAfterSuccess = value => {
+            assert(value !== null, 'underlying training step failed')
+            return diagnostic
+          }
+          return result && typeof result.then === 'function'
+            ? result.then(diagnosticAfterSuccess) : diagnosticAfterSuccess(result)
+        }
+        const result = await model[method](input)
+        const loss = method.startsWith('fit') ? result[0] : result
+        assert(Object.is(loss, diagnostic), `${method} changed a successful diagnostic`)
+        assert(calls === 1, `${method} retried the update`)
+        assertClose(await model.readBufferAsync('weight'), [.8], 1e-6)
+      }
+      api.trainStep = original
+      await model.writeBufferAsync('weight', Float32Array.of(1))
+      let rejected = false
+      try { await model[method]({unknown: Float32Array.of(1)}) } catch (_) { rejected = true }
+      assert(rejected, `${method} accepted invalid bindings`)
+      assertClose(await model.readBufferAsync('weight'), [1], 0)
+    }
+    if (!gpu) {
+      await model.writeBufferAsync('weight', Float32Array.of(1))
+      const loss = await model.trainStepAsync({x: Float32Array.of(1), y: Float32Array.of(NaN)})
+      assert(Number.isNaN(loss), 'computed NaN diagnostic was not returned')
+      assert(Number.isNaN((await model.readBufferAsync('weight'))[0]), 'computed update did not execute')
+    }
+  } finally {
+    api.trainStep = original
+    await model.dispose()
+    await x.dispose(); await y.dispose(); await weight.dispose()
+  }
+}
+
+async function checkModelExportErrors(pg) {
+  const weight = new pg.Tensor([1], {dtype: 'float32'}).cast('fp8e4m3')
+  const bias = new pg.Tensor([3], {dtype: 'float32'})
+  let model
+  try {
+    model = await pg.Model.fromCallableAsync(() => weight.cast('float32').add(bias),
+      {params: {unsupported: weight, bias}})
+    for (const method of ['exportWeightsAsync', 'saveAsync']) {
+      let rejected = false
+      try { await model[method]() } catch (e) { rejected = /unsupported.*dtype/.test(e.message) }
+      assert(rejected, `${method} silently dropped persistent state`)
+    }
+    assertClose(await model.readBufferAsync('bias'), [3], 0)
+  } finally {
+    if (model) await model.dispose()
+    await weight.dispose(); await bias.dispose()
+  }
+  const reserved = new pg.Tensor([3], {dtype: 'float32'})
+  let named
+  try {
+    named = await pg.Model.fromCallableAsync(() => reserved.mul(2), {params: {__metadata__: reserved}})
+    for (const method of ['exportWeightsAsync', 'saveAsync']) {
+      let rejected = false
+      try { await named[method]() } catch (e) { rejected = /reserved.*__metadata__/.test(e.message) }
+      assert(rejected, `${method} accepted the reserved tensor name`)
+    }
+    assertClose((await named.forwardAsync({})).output, [6], 0)
+  } finally {
+    if (named) await named.dispose()
+    await reserved.dispose()
+  }
+}
+
 async function runModelRuntimeTests(pg, createRuntime) {
   const Model = pg.Model
   const { MLP, TabM, NAM } = pg.models
@@ -3411,6 +3499,9 @@ async function runModelRuntimeTests(pg, createRuntime) {
   }
 
   console.log('\n== Model ==')
+
+  await test('Model training diagnostic status', () => checkModelTrainingDiagnosticStatus(pg))
+  await test('Model export errors preserve persistent state', () => checkModelExportErrors(pg))
 
   await test('Model sparse buffer and scalar PARAM slots', () => checkSparseBufferAndScalarSlots(pg))
 
@@ -4228,6 +4319,9 @@ async function runModelSmokeTests(pg, createRuntime) {
   console.log('\n== Model ==')
 
   await test('Model sparse buffer and scalar PARAM slots', () => checkSparseBufferAndScalarSlots(pg))
+
+  await test('Model training diagnostic status', () => checkModelTrainingDiagnosticStatus(pg))
+  await test('Model export errors preserve persistent state', () => checkModelExportErrors(pg))
 
   await test('Model application metadata namespaces', () => checkApplicationMetadata(pg))
   await test('Model contract errors and canonical round trip', () => checkModelContractErrors(pg))

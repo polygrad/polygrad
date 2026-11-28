@@ -7,6 +7,65 @@ from polygrad.models import MLP, Graph, Sequential
 from polygrad.tensor import Tensor
 
 
+@pytest.mark.parametrize('mixed', [False, True])
+def test_checkpoint_rejects_unsupported_persistent_dtype(mixed):
+    from polygrad import create, dtypes
+    with create(device='interp', logical='always') as rt:
+        weight = rt.Tensor([1.]).cast(dtypes.fp8e4m3).realize()
+        params = {'unsupported': weight}
+        if mixed:
+            params['bias'] = rt.Tensor([3.]).realize()
+        model = rt.Model(lambda: weight.float() + (params['bias'] if mixed else 0), params=params)
+        try:
+            before = model.forward()['output']
+            for export in (model.export_weights, model.save):
+                with pytest.raises(RuntimeError, match='unsupported.*dtype'):
+                    export()
+            np.testing.assert_array_equal(model.forward()['output'], before)
+        finally:
+            model.dispose()
+
+
+@pytest.mark.parametrize('target', [0., float('nan'), float('inf')])
+def test_training_diagnostic_is_separate_from_execution_status(target):
+    from polygrad import create
+    with create(device='cpu', logical='always') as rt:
+        weight = rt.Tensor([1.]).realize()
+        model = rt.Model(lambda x: x * weight, inputs={'x': rt.Tensor.empty(1)},
+                         targets={'y': rt.Tensor.empty(1)}, params={'weight': weight},
+                         loss=lambda result, y: (result-y).square().mean())
+        try:
+            model.set_optimizer('sgd', lr=.1)
+            with pytest.raises(RuntimeError):
+                model.train_step(unknown=np.ones(1, np.float32))
+            np.testing.assert_array_equal(model.read_buffer('weight'), [1.])
+            loss = model.train_step(x=np.ones(1, np.float32), y=np.array([target], np.float32))
+            if np.isnan(target):
+                assert np.isnan(loss) and np.isnan(model.read_buffer('weight')[0])
+            elif np.isinf(target):
+                assert np.isinf(loss)
+            else:
+                assert loss == 1.
+                np.testing.assert_allclose(model.read_buffer('weight'), [.8], atol=1e-7)
+        finally:
+            model.dispose()
+
+
+def test_checkpoint_rejects_reserved_state_name():
+    from polygrad import create
+    with create(device='interp', logical='always') as rt:
+        weight = rt.Tensor([3.]).realize()
+        model = rt.Model(lambda: weight * 2, params={'__metadata__': weight})
+        try:
+            np.testing.assert_array_equal(model.forward()['output'], [6.])
+            for export in (model.export_weights, model.save):
+                with pytest.raises(RuntimeError, match="reserved.*__metadata__"):
+                    export()
+            np.testing.assert_array_equal(model.forward()['output'], [6.])
+        finally:
+            model.dispose()
+
+
 @pytest.mark.parametrize('device', ['CPU', 'INTERP'])
 def test_portable_gradient_stops_at_integer_edges(device):
     from polygrad import create, dtypes

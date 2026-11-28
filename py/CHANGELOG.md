@@ -5,6 +5,10 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
+- Reject checkpoint export when persistent state cannot be encoded, instead of
+  silently omitting weights. Unsupported FP8 state now produces an explicit error.
+  JSON allocation failures also propagate, and the reserved Safetensors state
+  name `__metadata__` is rejected during export.
 - Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
   and 1024. New shapes have a work threshold; larger new shapes require a
   single CPU worker. Existing 4×24 selection stays unchanged.

@@ -3,12 +3,49 @@
  */
 
 #include "test_harness.h"
+#include "json_alloc.h"
 #include "../src/safetensors.h"
 #include "../src/models/hf_loader.h"
 #include <string.h>
 #include <stdlib.h>
 
 /* Round-trip: single tensor */
+
+TEST(safetensors, encode_json_allocation_failure_is_not_partial_success) {
+  float value = 3;
+  int64_t shape[] = {1};
+  PolySafetensorEntry entry = {"weight", &value, shape, 1, POLY_ST_F32};
+  const char *metadata = "{\"source\":\"allocation regression\"}";
+  int length = 0;
+  json_alloc_begin(0);
+  uint8_t *bytes = poly_safetensors_encode(&entry, 1, metadata, &length);
+  int count = json_alloc_end();
+  bool control = bytes && length > 0;
+  free(bytes);
+  ASSERT_TRUE(control && count > 0);
+  for (int fail = 1; fail <= count; fail++) {
+    length = 123;
+    json_alloc_begin(fail);
+    bytes = poly_safetensors_encode(&entry, 1, metadata, &length);
+    json_alloc_end();
+    bool rejected = !bytes && length == 0;
+    free(bytes);
+    ASSERT_TRUE(rejected);
+  }
+  PASS();
+}
+
+TEST(safetensors, encode_rejects_reserved_tensor_name) {
+  float value = 3;
+  int64_t shape[] = {1};
+  PolySafetensorEntry entry = {"__metadata__", &value, shape, 1, POLY_ST_F32};
+  int length = 123;
+  uint8_t *bytes = poly_safetensors_encode(&entry, 1, NULL, &length);
+  bool rejected = !bytes && length == 0;
+  free(bytes);
+  ASSERT_TRUE(rejected);
+  PASS();
+}
 
 TEST(safetensors, index_large_file_without_payload) {
   const char *json =
