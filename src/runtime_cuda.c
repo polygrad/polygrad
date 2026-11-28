@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include <limits.h>
+#include <pthread.h>
 
 /* CUDA driver API types */
 
@@ -97,6 +98,9 @@ struct PolyCudaProgram {
 typedef CUresult (*cuInit_fn)(unsigned int);
 typedef CUresult (*cuDeviceGet_fn)(CUdevice *, int);
 typedef CUresult (*cuCtxCreate_v2_fn)(CUcontext *, unsigned int, CUdevice);
+typedef CUresult (*cuCtxPushCurrent_v2_fn)(CUcontext);
+typedef CUresult (*cuCtxPopCurrent_v2_fn)(CUcontext *);
+typedef CUresult (*cuCtxDestroy_v2_fn)(CUcontext);
 typedef CUresult (*cuDeviceGetAttribute_fn)(int *, int, CUdevice);
 typedef CUresult (*cuMemAlloc_v2_fn)(CUdeviceptr *, size_t);
 typedef CUresult (*cuMemFree_v2_fn)(CUdeviceptr);
@@ -160,6 +164,9 @@ static struct {
   cuInit_fn cuInit;
   cuDeviceGet_fn cuDeviceGet;
   cuCtxCreate_v2_fn cuCtxCreate_v2;
+  cuCtxPushCurrent_v2_fn cuCtxPushCurrent_v2;
+  cuCtxPopCurrent_v2_fn cuCtxPopCurrent_v2;
+  cuCtxDestroy_v2_fn cuCtxDestroy_v2;
   cuDeviceGetAttribute_fn cuDeviceGetAttribute;
   cuMemAlloc_v2_fn cuMemAlloc_v2;
   cuMemFree_v2_fn cuMemFree_v2;
@@ -200,7 +207,8 @@ static struct {
 
 /* Lazy singleton state */
 
-static enum { CUDA_NOT_TRIED, CUDA_INIT_OK, CUDA_INIT_FAIL } cuda_state = CUDA_NOT_TRIED;
+static pthread_once_t cuda_once = PTHREAD_ONCE_INIT;
+static int cuda_init_status = -1;
 static CUcontext cuda_ctx = NULL;
 static int cuda_arch_major = 0;
 static int cuda_arch_minor = 0;
@@ -245,6 +253,9 @@ static bool load_cuda_libs(void) {
   LOAD_CUDA(cuInit);
   LOAD_CUDA(cuDeviceGet);
   LOAD_CUDA(cuCtxCreate_v2);
+  LOAD_CUDA(cuCtxPushCurrent_v2);
+  LOAD_CUDA(cuCtxPopCurrent_v2);
+  LOAD_CUDA(cuCtxDestroy_v2);
   LOAD_CUDA(cuDeviceGetAttribute);
   LOAD_CUDA(cuMemAlloc_v2);
   LOAD_CUDA(cuMemFree_v2);
@@ -316,28 +327,22 @@ static bool load_cuda_libs(void) {
 
 /* Public API */
 
-int poly_cuda_init(void) {
-  if (cuda_state == CUDA_INIT_OK) return 0;
-  if (cuda_state == CUDA_INIT_FAIL) return -1;
-
-  /* First attempt */
-  cuda_state = CUDA_INIT_FAIL; /* assume failure until success */
-
-  if (!load_cuda_libs()) return -1;
+static void cuda_initialize(void) {
+  if (!load_cuda_libs()) return;
 
   CUresult err;
 
   err = cuda_api.cuInit(0);
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuInit failed (CUresult=%d)\n", err);
-    return -1;
+    return;
   }
 
   CUdevice dev;
   err = cuda_api.cuDeviceGet(&dev, 0);
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuDeviceGet failed (CUresult=%d)\n", err);
-    return -1;
+    return;
   }
 
   /* Query compute capability via cuDeviceGetAttribute */
@@ -346,49 +351,75 @@ int poly_cuda_init(void) {
   );
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuDeviceGetAttribute(MAJOR) failed (CUresult=%d)\n", err);
-    return -1;
+    return;
   }
   err = cuda_api.cuDeviceGetAttribute(
       &cuda_arch_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev
   );
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuDeviceGetAttribute(MINOR) failed (CUresult=%d)\n", err);
-    return -1;
+    return;
   }
 
   err = cuda_api.cuCtxCreate_v2(&cuda_ctx, 0, dev);
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuCtxCreate_v2 failed (CUresult=%d)\n", err);
-    return -1;
+    return;
   }
+  /* Keep the existing private, process-lifetime context. Creation pushes it
+   * onto this thread's stack; detach it before publishing so init never steals
+   * a caller's context. Every driver operation below balances push/pop, including
+   * errors and destruction. Independent PolyCtx callers can then use any thread. */
+  CUcontext popped = NULL;
+  err = cuda_api.cuCtxPopCurrent_v2(&popped);
+  if (err != CUDA_SUCCESS) {
+    fprintf(stderr, "polygrad: cuda: initial cuCtxPopCurrent_v2 failed (CUresult=%d)\n", err);
+    cuda_api.cuCtxDestroy_v2(cuda_ctx);
+    cuda_ctx = NULL;
+    return;
+  }
+  cuda_init_status = 0;
+}
 
-  cuda_state = CUDA_INIT_OK;
-  return 0;
+int poly_cuda_init(void) {
+  pthread_once(&cuda_once, cuda_initialize);
+  return cuda_init_status;
+}
+
+static bool cuda_enter(void) {
+  if (poly_cuda_init() != 0) return false;
+  CUresult err = cuda_api.cuCtxPushCurrent_v2(cuda_ctx);
+  if (err != CUDA_SUCCESS)
+    fprintf(stderr, "polygrad: cuda: cuCtxPushCurrent_v2 failed (CUresult=%d)\n", err);
+  return err == CUDA_SUCCESS;
+}
+
+static void cuda_leave(void) {
+  CUcontext popped = NULL;
+  CUresult err = cuda_api.cuCtxPopCurrent_v2(&popped);
+  if (err != CUDA_SUCCESS)
+    fprintf(stderr, "polygrad: cuda: cuCtxPopCurrent_v2 failed (CUresult=%d)\n", err);
 }
 
 bool poly_cuda_available(void) {
-  if (cuda_state == CUDA_NOT_TRIED) poly_cuda_init();
-  return cuda_state == CUDA_INIT_OK;
+  return poly_cuda_init() == 0;
 }
 
 int poly_cuda_arch_major(void) {
-  if (cuda_state == CUDA_NOT_TRIED) poly_cuda_init();
+  poly_cuda_init();
   return cuda_arch_major;
 }
 
 int poly_cuda_arch_minor(void) {
-  if (cuda_state == CUDA_NOT_TRIED) poly_cuda_init();
+  poly_cuda_init();
   return cuda_arch_minor;
 }
 
 unsigned long long poly_cuda_alloc(size_t bytes) {
-  if (cuda_state == CUDA_NOT_TRIED && poly_cuda_init() != 0) return 0;
-  if (cuda_state != CUDA_INIT_OK) {
-    fprintf(stderr, "polygrad: cuda: alloc called but CUDA not initialized\n");
-    return 0;
-  }
+  if (!cuda_enter()) return 0;
   CUdeviceptr ptr = 0;
   CUresult err = cuda_api.cuMemAlloc_v2(&ptr, bytes);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemAlloc_v2(%zu) failed (CUresult=%d)\n", bytes, err);
     return 0;
@@ -397,17 +428,19 @@ unsigned long long poly_cuda_alloc(size_t bytes) {
 }
 
 void poly_cuda_free(unsigned long long ptr) {
-  if (cuda_state != CUDA_INIT_OK) return;
   if (ptr == 0) return;
+  if (!cuda_enter()) return;
   CUresult err = cuda_api.cuMemFree_v2((CUdeviceptr)ptr);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemFree_v2 failed (CUresult=%d)\n", err);
   }
 }
 
 int poly_cuda_copy_htod(unsigned long long dst, const void *src, size_t bytes) {
-  if (cuda_state != CUDA_INIT_OK) return -1;
+  if (!cuda_enter()) return -1;
   CUresult err = cuda_api.cuMemcpyHtoD_v2((CUdeviceptr)dst, src, bytes);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemcpyHtoD_v2 failed (CUresult=%d)\n", err);
     return -1;
@@ -416,11 +449,12 @@ int poly_cuda_copy_htod(unsigned long long dst, const void *src, size_t bytes) {
 }
 
 int poly_cuda_copy_dtoh(void *dst, unsigned long long src, size_t bytes) {
-  if (cuda_state != CUDA_INIT_OK) return -1;
   /* Match tinygrad CUDAAllocator._copyout: readback is an explicit completion
    * boundary for all previously enqueued work in this CUDA context. */
   if (poly_cuda_sync() != 0) return -1;
+  if (!cuda_enter()) return -1;
   CUresult err = cuda_api.cuMemcpyDtoH_v2(dst, (CUdeviceptr)src, bytes);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemcpyDtoH_v2 failed (CUresult=%d)\n", err);
     return -1;
@@ -429,8 +463,9 @@ int poly_cuda_copy_dtoh(void *dst, unsigned long long src, size_t bytes) {
 }
 
 int poly_cuda_copy_dtod(unsigned long long dst, unsigned long long src, size_t bytes) {
-  if (cuda_state != CUDA_INIT_OK) return -1;
+  if (!cuda_enter()) return -1;
   CUresult err = cuda_api.cuMemcpyDtoD_v2((CUdeviceptr)dst, (CUdeviceptr)src, bytes);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemcpyDtoD_v2 failed (CUresult=%d)\n", err);
     return -1;
@@ -449,7 +484,7 @@ PolyCudaProgram *poly_compile_cuda_with_binary(
   if (binary) *binary = NULL;
   if (binary_size) *binary_size = 0;
   if ((binary == NULL) != (binary_size == NULL)) return NULL;
-  if (cuda_state != CUDA_INIT_OK) {
+  if (poly_cuda_init() != 0) {
     fprintf(stderr, "polygrad: cuda: compile called but CUDA not initialized\n");
     return NULL;
   }
@@ -537,10 +572,15 @@ PolyCudaProgram *poly_compile_cuda_with_binary(
 
   if (status) *status = -1;
 
+  if (!cuda_enter()) {
+    free(ptx);
+    return NULL;
+  }
   CUmodule module = NULL;
   cu_err = cuda_api.cuModuleLoadData(&module, ptx);
   if (cu_err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuModuleLoadData failed (CUresult=%d)\n", cu_err);
+    cuda_leave();
     free(ptx);
     return NULL;
   }
@@ -552,6 +592,7 @@ PolyCudaProgram *poly_compile_cuda_with_binary(
         stderr, "polygrad: cuda: cuModuleGetFunction(%s) failed (CUresult=%d)\n", fn_name, cu_err
     );
     cuda_api.cuModuleUnload(module);
+    cuda_leave();
     free(ptx);
     return NULL;
   }
@@ -561,11 +602,13 @@ PolyCudaProgram *poly_compile_cuda_with_binary(
   PolyCudaProgram *result = malloc(sizeof(PolyCudaProgram));
   if (!result) {
     cuda_api.cuModuleUnload(module);
+    cuda_leave();
     free(ptx);
     return NULL;
   }
   result->module = module;
   result->function = function;
+  cuda_leave();
   /* search.beam_search compares compiler output, not source or module handles.
    * Transfer the PTX only after the complete runnable candidate exists. */
   if (binary) {
@@ -621,12 +664,14 @@ int poly_cuda_launch_timed(
     int bz,
     double *elapsed_us
 ) {
-  if (!elapsed_us || cuda_state != CUDA_INIT_OK) return -1;
+  if (!elapsed_us || !cuda_enter()) return -1;
   *elapsed_us = 0;
   CudaTiming timer = {0};
   int rc =
       cuda_timing_start(&timer) ? poly_cuda_launch(prog, args, n_args, gx, gy, gz, bx, by, bz) : -1;
-  return cuda_timing_finish(&timer, rc, elapsed_us);
+  rc = cuda_timing_finish(&timer, rc, elapsed_us);
+  cuda_leave();
+  return rc;
 }
 
 int poly_cuda_launch(
@@ -642,7 +687,7 @@ int poly_cuda_launch(
 ) {
   (void)n_args; /* kernel knows its own param count */
 
-  if (!prog || cuda_state != CUDA_INIT_OK) return -1;
+  if (!prog || !cuda_enter()) return -1;
 
   CUresult err = cuda_api.cuLaunchKernel(
       (CUfunction)prog->function, (unsigned int)gx, (unsigned int)gy, (unsigned int)gz, /* grid */
@@ -652,6 +697,7 @@ int poly_cuda_launch(
       args, /* kernel arguments */
       NULL /* extra (unused) */
   );
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuLaunchKernel failed (CUresult=%d)\n", err);
     return -1;
@@ -660,8 +706,9 @@ int poly_cuda_launch(
 }
 
 int poly_cuda_sync(void) {
-  if (cuda_state != CUDA_INIT_OK) return -1;
+  if (!cuda_enter()) return -1;
   CUresult err = cuda_api.cuCtxSynchronize();
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuCtxSynchronize failed (CUresult=%d)\n", err);
     return -1;
@@ -671,8 +718,9 @@ int poly_cuda_sync(void) {
 
 void poly_cuda_program_destroy(PolyCudaProgram *prog) {
   if (!prog) return;
-  if (prog->module && cuda_state == CUDA_INIT_OK) {
+  if (prog->module && cuda_enter()) {
     cuda_api.cuModuleUnload((CUmodule)prog->module);
+    cuda_leave();
   }
   free(prog);
 }
@@ -697,11 +745,11 @@ struct PolyCudaGraph {
 };
 
 bool poly_cuda_graph_available(void) {
-  if (cuda_state == CUDA_NOT_TRIED && poly_cuda_init() != 0) return false;
-  return cuda_state == CUDA_INIT_OK && cuda_api.cuGraphCreate && cuda_api.cuGraphAddKernelNode &&
-         cuda_api.cuGraphAddMemcpyNode && cuda_api.cuGraphInstantiate_v2 &&
-         cuda_api.cuGraphExecKernelNodeSetParams && cuda_api.cuGraphExecMemcpyNodeSetParams &&
-         cuda_api.cuGraphLaunch && cuda_api.cuGraphDestroy && cuda_api.cuGraphExecDestroy;
+  if (poly_cuda_init() != 0) return false;
+  return cuda_api.cuGraphCreate && cuda_api.cuGraphAddKernelNode && cuda_api.cuGraphAddMemcpyNode &&
+         cuda_api.cuGraphInstantiate_v2 && cuda_api.cuGraphExecKernelNodeSetParams &&
+         cuda_api.cuGraphExecMemcpyNodeSetParams && cuda_api.cuGraphLaunch &&
+         cuda_api.cuGraphDestroy && cuda_api.cuGraphExecDestroy;
 }
 
 static int poly_cuda_graph_node_update(PolyCudaGraphNode *node, const PolyCudaGraphCallSpec *spec) {
@@ -766,9 +814,13 @@ static int poly_cuda_graph_node_update(PolyCudaGraphNode *node, const PolyCudaGr
 
 void poly_cuda_graph_destroy(PolyCudaGraph *graph) {
   if (!graph) return;
-  if (graph->instance && cuda_api.cuGraphExecDestroy) cuda_api.cuGraphExecDestroy(graph->instance);
-  if (graph->graph && cuda_api.cuGraphDestroy) cuda_api.cuGraphDestroy(graph->graph);
-  for (int i = 0; i < graph->n_nodes; i++) {
+  if ((graph->instance || graph->graph) && cuda_enter()) {
+    if (graph->instance && cuda_api.cuGraphExecDestroy)
+      cuda_api.cuGraphExecDestroy(graph->instance);
+    if (graph->graph && cuda_api.cuGraphDestroy) cuda_api.cuGraphDestroy(graph->graph);
+    cuda_leave();
+  }
+  for (int i = 0; graph->nodes && i < graph->n_nodes; i++) {
     free(graph->nodes[i].buffer_values);
     free(graph->nodes[i].scalar_values);
     free(graph->nodes[i].kernel_params);
@@ -783,7 +835,10 @@ PolyCudaGraph *poly_cuda_graph_create(const PolyCudaGraphCallSpec *specs, int n_
   if (!graph) return NULL;
   graph->n_nodes = n_specs;
   graph->nodes = calloc((size_t)n_specs, sizeof(*graph->nodes));
-  if (!graph->nodes) goto fail;
+  if (!graph->nodes || !cuda_enter()) {
+    poly_cuda_graph_destroy(graph);
+    return NULL;
+  }
 
   CUresult err = cuda_api.cuGraphCreate(&graph->graph, 0);
   if (err != CUDA_SUCCESS) {
@@ -856,18 +911,22 @@ PolyCudaGraph *poly_cuda_graph_create(const PolyCudaGraphCallSpec *specs, int n_
     fprintf(stderr, "polygrad: cuda: cuGraphInstantiate_v2 failed (CUresult=%d)\n", err);
     goto fail;
   }
+  cuda_leave();
   return graph;
 
 fail:
   poly_cuda_graph_destroy(graph);
+  cuda_leave();
   return NULL;
 }
 
 int poly_cuda_graph_update(PolyCudaGraph *graph, const PolyCudaGraphCallSpec *specs, int n_specs) {
   if (!graph || !graph->instance || !specs || n_specs != graph->n_nodes) return -1;
+  if (!cuda_enter()) return -1;
+  int rc = -1;
   for (int i = 0; i < n_specs; i++) {
     PolyCudaGraphNode *node = &graph->nodes[i];
-    if (poly_cuda_graph_node_update(node, &specs[i]) != 0) return -1;
+    if (poly_cuda_graph_node_update(node, &specs[i]) != 0) goto done;
     CUresult err =
         specs[i].kind == POLY_CUDA_GRAPH_PROGRAM
             ? cuda_api.cuGraphExecKernelNodeSetParams(graph->instance, node->node, &node->params)
@@ -876,15 +935,19 @@ int poly_cuda_graph_update(PolyCudaGraph *graph, const PolyCudaGraphCallSpec *sp
               );
     if (err != CUDA_SUCCESS) {
       fprintf(stderr, "polygrad: cuda: cuGraphExecKernelNodeSetParams failed (CUresult=%d)\n", err);
-      return -1;
+      goto done;
     }
   }
-  return 0;
+  rc = 0;
+done:
+  cuda_leave();
+  return rc;
 }
 
 int poly_cuda_graph_launch(PolyCudaGraph *graph) {
-  if (!graph || !graph->instance || !cuda_api.cuGraphLaunch) return -1;
+  if (!graph || !graph->instance || !cuda_enter()) return -1;
   CUresult err = cuda_api.cuGraphLaunch(graph->instance, NULL);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuGraphLaunch failed (CUresult=%d)\n", err);
     return -1;
@@ -893,17 +956,20 @@ int poly_cuda_graph_launch(PolyCudaGraph *graph) {
 }
 
 int poly_cuda_graph_launch_timed(PolyCudaGraph *graph, double *elapsed_us) {
-  if (!elapsed_us || cuda_state != CUDA_INIT_OK) return -1;
+  if (!elapsed_us || !cuda_enter()) return -1;
   *elapsed_us = 0;
   CudaTiming timer = {0};
   int rc = cuda_timing_start(&timer) ? poly_cuda_graph_launch(graph) : -1;
-  return cuda_timing_finish(&timer, rc, elapsed_us);
+  rc = cuda_timing_finish(&timer, rc, elapsed_us);
+  cuda_leave();
+  return rc;
 }
 
 int poly_cuda_memset(unsigned long long ptr, unsigned char val, size_t bytes) {
-  if (cuda_state != CUDA_INIT_OK) return -1;
   if (ptr == 0 || bytes == 0) return 0;
+  if (!cuda_enter()) return -1;
   CUresult err = cuda_api.cuMemsetD8_v2((CUdeviceptr)ptr, val, bytes);
+  cuda_leave();
   if (err != CUDA_SUCCESS) {
     fprintf(stderr, "polygrad: cuda: cuMemsetD8_v2 failed (CUresult=%d)\n", err);
     return -1;

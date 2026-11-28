@@ -24,12 +24,164 @@
 #include "../src/tensor.h"
 #include "../src/utils.h"
 #include <string.h>
+#include <pthread.h>
+#include <dlfcn.h>
+/* Like the runtime, these driver probes need no toolkit headers or link library. */
+typedef int CUresult, CUdevice;
+typedef void *CUcontext;
+#define CUDA_SUCCESS 0
 
 /* Renderer-only tests remain runnable without hardware; runtime tests skip. */
 #define SKIP_IF_NO_CUDA()                                                                          \
   do {                                                                                             \
     if (!poly_cuda_available()) SKIP("CUDA runtime unavailable");                                  \
   } while (0)
+
+static void *cuda_init_worker(void *opaque) {
+  pthread_barrier_wait(opaque);
+  return (void *)(intptr_t)(poly_cuda_init() == 0);
+}
+
+/* Run this test by exact name in a fresh process to exercise cold publication. */
+TEST_BACKEND(cuda, concurrent_initialization) {
+  pthread_barrier_t barrier;
+  ASSERT_INT_EQ(pthread_barrier_init(&barrier, NULL, 4), 0);
+  pthread_t threads[4];
+  for (int i = 0; i < 4; i++)
+    ASSERT_INT_EQ(pthread_create(&threads[i], NULL, cuda_init_worker, &barrier), 0);
+  bool ok = true;
+  for (int i = 0; i < 4; i++) {
+    void *result = NULL;
+    pthread_join(threads[i], &result);
+    ok &= (intptr_t)result != 0;
+  }
+  pthread_barrier_destroy(&barrier);
+  SKIP_IF_NO_CUDA();
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+static void *cuda_context_worker(void *opaque) {
+  (void)opaque;
+  /* Independent host threads need the shared device context even after init. */
+  float input[] = {3, 4}, output[2] = {0};
+  unsigned long long ptr = poly_cuda_alloc(sizeof(input));
+  bool ok = ptr && poly_cuda_copy_htod(ptr, input, sizeof(input)) == 0 &&
+            poly_cuda_copy_dtoh(output, ptr, sizeof(output)) == 0 &&
+            memcmp(input, output, sizeof(input)) == 0;
+  poly_cuda_free(ptr);
+  return (void *)(intptr_t)ok;
+}
+
+TEST_BACKEND(cuda, independent_thread_context) {
+  SKIP_IF_NO_CUDA();
+  pthread_t thread;
+  ASSERT_INT_EQ(pthread_create(&thread, NULL, cuda_context_worker, NULL), 0);
+  void *ok = NULL;
+  ASSERT_INT_EQ(pthread_join(thread, &ok), 0);
+  ASSERT_TRUE((intptr_t)ok != 0);
+  ASSERT_TRUE((intptr_t)cuda_context_worker(NULL) != 0);
+  PASS();
+}
+
+TEST_BACKEND(cuda, preserves_caller_context) {
+  /* Establish a foreign context before initializing Polygrad. Use the driver
+   * dynamically, as the library must keep its no-link-time-CUDA contract. */
+  void *driver = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!driver) SKIP("CUDA driver cannot be loaded");
+  CUresult (*init)(unsigned int), (*get)(CUcontext *), (*device_get)(CUdevice *, int),
+      (*create)(CUcontext *, unsigned int, CUdevice), (*destroy)(CUcontext);
+#define DRIVER_SYMBOL(dst, name)                                                                   \
+  do {                                                                                             \
+    void *sym = dlsym(driver, name);                                                               \
+    memcpy(&dst, &sym, sizeof(dst));                                                               \
+    ASSERT_NOT_NULL(sym);                                                                          \
+  } while (0)
+  DRIVER_SYMBOL(init, "cuInit");
+  DRIVER_SYMBOL(device_get, "cuDeviceGet");
+  DRIVER_SYMBOL(get, "cuCtxGetCurrent");
+  DRIVER_SYMBOL(create, "cuCtxCreate_v2");
+  DRIVER_SYMBOL(destroy, "cuCtxDestroy_v2");
+#undef DRIVER_SYMBOL
+  if (init(0) != CUDA_SUCCESS) {
+    dlclose(driver);
+    SKIP("CUDA driver initialization failed");
+  }
+  CUcontext foreign = NULL, current = NULL;
+  CUdevice device;
+  ASSERT_INT_EQ(device_get(&device, 0), CUDA_SUCCESS);
+  ASSERT_INT_EQ(create(&foreign, 0, device), CUDA_SUCCESS);
+  bool ok = poly_cuda_init() == 0 && get(&current) == CUDA_SUCCESS && current == foreign;
+  unsigned long long ptr = poly_cuda_alloc(sizeof(float));
+  ok &= ptr != 0 && get(&current) == CUDA_SUCCESS && current == foreign;
+  ok &= poly_cuda_memset(ptr, 0, sizeof(float)) == 0;
+  float value = 3;
+  ok &= poly_cuda_copy_htod(ptr, &value, sizeof(value)) == 0;
+  ok &= poly_cuda_copy_dtoh(&value, ptr, sizeof(value)) == 0 && value == 3;
+  ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+  /* Driver failure after a successful compile must also restore the caller. */
+  PolyCudaProgram *bad = poly_compile_cuda("extern \"C\" __global__ void existing() {}", "missing");
+  ok &= bad == NULL && get(&current) == CUDA_SUCCESS && current == foreign;
+  poly_cuda_program_destroy(bad);
+  PolyCudaProgram *program = poly_compile_cuda(
+      "extern \"C\" __global__ void increment(float *x) { x[0] += 1; }", "increment"
+  );
+  ok &= program != NULL && get(&current) == CUDA_SUCCESS && current == foreign;
+  void *args[] = {&ptr};
+  if (program) {
+    double elapsed = 0;
+    ok &= poly_cuda_launch_timed(program, args, 1, 1, 1, 1, 1, 1, 1, &elapsed) == 0;
+    ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+    ok &= poly_cuda_launch(program, args, 1, 0, 1, 1, 1, 1, 1) != 0;
+    ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+    ok &= poly_cuda_copy_dtoh(&value, ptr, sizeof(value)) == 0 && value == 4;
+    unsigned long long copy = poly_cuda_alloc(sizeof(float));
+    ok &= copy != 0 && poly_cuda_copy_dtod(copy, ptr, sizeof(value)) == 0;
+    void *graph_args[] = {(void *)(uintptr_t)ptr};
+    int dependency = 0;
+    PolyCudaGraphCallSpec specs[] = {
+        {.kind = POLY_CUDA_GRAPH_PROGRAM,
+         .value.program =
+             {.program = program,
+              .args = graph_args,
+              .n_buffer_args = 1,
+              .n_args = 1,
+              .grid = {1, 1, 1},
+              .block = {1, 1, 1}}},
+        {.kind = POLY_CUDA_GRAPH_COPY,
+         .dependencies = &dependency,
+         .n_dependencies = 1,
+         .value.copy = {
+             .dst = (void *)(uintptr_t)copy,
+             .src = (void *)(uintptr_t)ptr,
+             .nbytes = sizeof(float)}}};
+    PolyCudaGraph *graph = poly_cuda_graph_create(specs, 2);
+    ok &= graph != NULL && get(&current) == CUDA_SUCCESS && current == foreign;
+    if (graph) {
+      ok &= poly_cuda_graph_update(graph, specs, 2) == 0;
+      ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+      ok &= poly_cuda_graph_launch_timed(graph, &elapsed) == 0;
+      ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+      ok &= poly_cuda_copy_dtoh(&value, copy, sizeof(value)) == 0 && value == 5;
+      specs[1].value.copy.nbytes = 0;
+      ok &= poly_cuda_graph_update(graph, specs, 2) != 0;
+      ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+    }
+    poly_cuda_graph_destroy(graph);
+    ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+    graph = poly_cuda_graph_create(specs, 2); /* invalid COPY, after creating the first node */
+    ok &= graph == NULL && get(&current) == CUDA_SUCCESS && current == foreign;
+    poly_cuda_graph_destroy(graph);
+    poly_cuda_free(copy);
+  }
+  poly_cuda_program_destroy(program);
+  poly_cuda_free(ptr);
+  ok &= get(&current) == CUDA_SUCCESS && current == foreign;
+  destroy(foreign);
+  dlclose(driver);
+  ASSERT_TRUE(ok);
+  PASS();
+}
 
 TEST_BACKEND(cuda, signed_addition_preserves_comparison_under_nvrtc) {
   SKIP_IF_NO_CUDA();

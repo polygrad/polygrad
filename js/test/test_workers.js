@@ -6,8 +6,10 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 async function main() {
   if (isMainThread) {
     const core = process.argv[2] || 'native'
+    const devices = process.argv[3] ? process.argv[3].split(',').map(value => value.trim()) :
+      core === 'native' ? ['interp', 'cpu'] : ['interp', 'wasm']
     // Repeat environment creation/teardown, not just simultaneous execution.
-    for (const device of core === 'native' ? ['interp', 'cpu'] : ['interp', 'wasm']) {
+    for (const device of devices) {
       for (let round = 0; round < 2; round++) {
         await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
           const worker = new Worker(__filename, { workerData: { core, device } })

@@ -436,6 +436,9 @@ test-release-gates: build/polygrad_test build/libpolygrad.so
 # Backend-specific tests only. --specific requires TEST_BACKEND and an exact
 # suite match, so portable tests with backend names remain in test-common-*.
 test-specific-cuda: build/polygrad_test
+	# Each probe must initialize CUDA in a fresh process, before other CUDA tests.
+	$(SAN_RUN) POLY_DEV=cuda ./build/polygrad_test --require-no-skips cuda.concurrent_initialization
+	$(SAN_RUN) POLY_DEV=cuda ./build/polygrad_test --require-no-skips cuda.preserves_caller_context
 	$(SAN_RUN) POLY_DEV=cuda ./build/polygrad_test --require-no-skips --specific cuda
 
 test-specific-hip: build/polygrad_test
@@ -1183,6 +1186,7 @@ test-js-native-interp: verify-source-mirrors js/build/Release/polygrad_napi.node
 ifeq ($(HAS_CUDA), 1)
 test-js-native-cuda: verify-source-mirrors js/build/Release/polygrad_napi.node
 	POLY_DEV=cuda $(NODE) js/test/test_native.js
+	$(NODE) js/test/test_workers.js native cuda
 else
 test-js-native-cuda:
 	@echo 'CUDA backend not built; cannot run requested native tests' >&2; exit 1
