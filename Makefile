@@ -47,6 +47,7 @@ TEST_SRC += test/test_llama.c
 TEST_SRC += test/test_torch.c
 CODEC_SRC += src/models/embeddinggemma2.c src/models/gemma.c src/models/gemma4_vision.c src/models/gemma4_audio.c
 TEST_SRC += test/test_onnx.c
+TEST_SRC += test/test_runtime_cpu.c
 
 PROJECT_HEADERS := $(shell find src test bench vendor -type f -name '*.h' -print | sort)
 ANALYZE_SRC = $(filter-out vendor/%,$(sort $(SRC) $(CODEC_SRC)))

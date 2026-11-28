@@ -5,6 +5,9 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
+- Keep CPU compiled-library handles valid after failed symbol lookup or
+  allocation, release handles that could not enter the cache, and preserve valid
+  disk entries when wrapper allocation fails.
 - Compute integer-input `logaddexp` in floating point before subtraction to
   prevent wrapped differences and incorrect results.
 - Preserve small nonzero `logsigmoid` and `softplus` tails with stable `log1p`

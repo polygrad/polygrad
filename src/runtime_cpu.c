@@ -40,6 +40,7 @@ struct PolyProgram {
   void (*call_core_fn)(void **args, int core_id); /* fn_name_call_core wrapper */
   char so_path[512]; /* kept alive until destroy */
   int cached; /* 1 if loaded from disk cache (don't remove on destroy) */
+  bool owns_handle; /* cache publication can fail independently of the file */
 };
 
 static atomic_uint poly_compile_id = 0;
@@ -53,20 +54,43 @@ typedef struct CachedSoHandle {
 static CachedSoHandle *g_cached_so_handles;
 static pthread_mutex_t g_cached_so_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+#ifdef POLY_TESTING
+static _Thread_local int test_loader_alloc_fail_after = -1;
+static _Thread_local int test_loader_cache = -1;
+void poly_test_cpu_loader_cache(int enabled) {
+  test_loader_cache = enabled;
+}
+void poly_test_cpu_loader_alloc_fail_after(int count) {
+  test_loader_alloc_fail_after = count;
+}
+#endif
+
+static void *loader_malloc(size_t size) {
+#ifdef POLY_TESTING
+  if (test_loader_alloc_fail_after == 0) {
+    test_loader_alloc_fail_after = -1;
+    return NULL;
+  }
+  if (test_loader_alloc_fail_after > 0) test_loader_alloc_fail_after--;
+#endif
+  return malloc(size);
+}
+
 static void *cached_so_handle_get(const char *so_path) {
   for (CachedSoHandle *e = g_cached_so_handles; e; e = e->next)
     if (strcmp(e->path, so_path) == 0) return e->handle;
   return NULL;
 }
 
-static void cached_so_handle_put(const char *so_path, void *handle) {
-  CachedSoHandle *e = malloc(sizeof(*e));
-  if (!e) return;
+static bool cached_so_handle_put(const char *so_path, void *handle) {
+  CachedSoHandle *e = loader_malloc(sizeof(*e));
+  if (!e) return false;
   strncpy(e->path, so_path, sizeof(e->path) - 1);
   e->path[sizeof(e->path) - 1] = '\0';
   e->handle = handle;
   e->next = g_cached_so_handles;
   g_cached_so_handles = e;
+  return true;
 }
 
 /* Content hash (FNV-1a 64-bit) */
@@ -161,8 +185,15 @@ static int compile_tmp_path(char *out, size_t cap, const char *suffix, unsigned 
 
 /* Load a .so and resolve the _call wrapper */
 
-static PolyProgram *load_so_unlocked(const char *so_path, const char *fn_name, int cached) {
+static PolyProgram *load_so_unlocked(
+    const char *so_path,
+    const char *fn_name,
+    int cached,
+    bool *resource_failure
+) {
+  if (resource_failure) *resource_failure = false;
   void *handle = cached ? cached_so_handle_get(so_path) : NULL;
+  bool borrowed = handle != NULL;
   if (!handle) {
     /* Resolve JIT module relocations during dlopen. Lazy binding can defer a
      * bad cached shared-object dependency until the first kernel call, which
@@ -174,16 +205,13 @@ static PolyProgram *load_so_unlocked(const char *so_path, const char *fn_name, i
      * Polygrad C backend still uses dlopen for ABI simplicity; keeping disk
      * cache hits resident gives it the same lifetime shape and avoids repeated
      * dlopen/dlclose cycles for one cached kernel. */
-    int flags = RTLD_NOW | RTLD_LOCAL;
-#ifdef RTLD_NODELETE
-    if (cached) flags |= RTLD_NODELETE;
-#endif
-    handle = dlopen(so_path, flags);
+    /* Published handles stay open. Do not use RTLD_NODELETE: a rejected image
+     * must unload so replacing a corrupt cache file actually repairs the entry. */
+    handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
       if (!cached) fprintf(stderr, "polygrad: dlopen: %s\n", dlerror());
       return NULL;
     }
-    if (cached) cached_so_handle_put(so_path, handle);
   }
 
   char call_name[256];
@@ -193,7 +221,7 @@ static PolyProgram *load_so_unlocked(const char *so_path, const char *fn_name, i
   memcpy(&call_fn, &sym, sizeof(sym));
   if (!call_fn) {
     if (!cached) fprintf(stderr, "polygrad: dlsym(%s): %s\n", call_name, dlerror());
-    dlclose(handle);
+    if (!borrowed) dlclose(handle);
     return NULL;
   }
 
@@ -203,8 +231,17 @@ static PolyProgram *load_so_unlocked(const char *so_path, const char *fn_name, i
   void (*call_core_fn)(void **, int) = NULL;
   memcpy(&call_core_fn, &core_sym, sizeof(core_sym));
 
-  PolyProgram *prog = malloc(sizeof(PolyProgram));
+  PolyProgram *prog = loader_malloc(sizeof(PolyProgram));
+  if (!prog) {
+    if (resource_failure) *resource_failure = true;
+    if (!borrowed) dlclose(handle);
+    return NULL;
+  }
+  /* Publish only a validated module and keep ownership if caching runs out of
+   * memory. A failed lookup/allocation must never close a borrowed cache handle. */
+  bool published = !borrowed && cached && cached_so_handle_put(so_path, handle);
   prog->handle = handle;
+  prog->owns_handle = !borrowed && !published;
   prog->call_fn = call_fn;
   prog->call_core_fn = call_core_fn;
   strncpy(prog->so_path, so_path, sizeof(prog->so_path) - 1);
@@ -213,14 +250,34 @@ static PolyProgram *load_so_unlocked(const char *so_path, const char *fn_name, i
   return prog;
 }
 
-static PolyProgram *load_so(const char *so_path, const char *fn_name, int cached) {
+static PolyProgram *load_so(
+    const char *so_path,
+    const char *fn_name,
+    int cached,
+    bool *resource_failure
+) {
   /* The process-wide dlopen cache is shared across contexts. Serialize lookup
    * and publication, not compilation or kernel execution. */
   if (cached) pthread_mutex_lock(&g_cached_so_mutex);
-  PolyProgram *program = load_so_unlocked(so_path, fn_name, cached);
+  PolyProgram *program = load_so_unlocked(so_path, fn_name, cached, resource_failure);
   if (cached) pthread_mutex_unlock(&g_cached_so_mutex);
   return program;
 }
+
+#ifdef POLY_TESTING
+PolyProgram *poly_test_cpu_load_so(const char *path, const char *name, int cached) {
+  return load_so(path, name, cached, NULL);
+}
+
+int poly_test_cpu_cached_handle_count(void) {
+  int count = 0;
+  pthread_mutex_lock(&g_cached_so_mutex);
+  for (CachedSoHandle *e = g_cached_so_handles; e; e = e->next)
+    count++;
+  pthread_mutex_unlock(&g_cached_so_mutex);
+  return count;
+}
+#endif
 
 /* Compile C source to .so */
 
@@ -342,6 +399,9 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
    * runs compile temporary kernels instead of reusing cached .so files. */
   const char *cache_env = getenv("POLY_CACHE");
   int use_cache = (!cache_env || cache_env[0] != '0') && !jit_asan_enabled();
+#ifdef POLY_TESTING
+  if (test_loader_cache >= 0) use_cache = test_loader_cache;
+#endif
   char cache_dir[512] = {0};
   char cache_path[512] = {0};
   uint64_t h = 0;
@@ -388,8 +448,12 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
 
       /* Try loading cached .so */
       if (cache_path[0] && access(cache_path, F_OK) == 0) {
-        PolyProgram *prog = load_so(cache_path, fn_name, 1);
+        bool resource_failure = false;
+        PolyProgram *prog = load_so(cache_path, fn_name, 1, &resource_failure);
         if (prog) return prog;
+        /* Wrapper allocation says nothing about the cached binary's validity.
+         * Recompiling would discard good code and add work under memory pressure. */
+        if (resource_failure) return NULL;
         /* Cache entry corrupt — remove and recompile */
         remove(cache_path);
       }
@@ -447,7 +511,7 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
   }
 
   /* Load the compiled .so */
-  PolyProgram *prog = load_so(so_path, fn_name, 0);
+  PolyProgram *prog = load_so(so_path, fn_name, 0, NULL);
   if (!prog) {
     remove(so_path);
   }
@@ -645,7 +709,7 @@ done:
 
 void poly_program_destroy(PolyProgram *prog) {
   if (!prog) return;
-  if (!prog->cached) dlclose(prog->handle);
+  if (prog->owns_handle) dlclose(prog->handle);
   if (!prog->cached) remove(prog->so_path);
   free(prog);
 }
