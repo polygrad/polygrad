@@ -47,6 +47,27 @@ TEST(safetensors, encode_rejects_reserved_tensor_name) {
   PASS();
 }
 
+TEST(safetensors, encode_rejects_duplicate_tensor_names) {
+  float values[] = {1, 2, 3};
+  int64_t shape[] = {1};
+  PolySafetensorEntry entries[] = {
+      {"y", values, shape, 1, POLY_ST_F32},
+      {"a", values + 1, shape, 1, POLY_ST_F32},
+      {"y", values + 2, shape, 1, POLY_ST_F32},
+  };
+  int length = 123;
+  uint8_t *bytes = poly_safetensors_encode(entries, 3, NULL, &length);
+  bool rejected = !bytes && length == 0;
+  free(bytes);
+  ASSERT_TRUE(rejected);
+  entries[2].name = "z";
+  bytes = poly_safetensors_encode(entries, 3, NULL, &length);
+  bool control = bytes && length > 0;
+  free(bytes);
+  ASSERT_TRUE(control);
+  PASS();
+}
+
 TEST(safetensors, index_large_file_without_payload) {
   const char *json =
       "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[3000000000,3000000004]}}";

@@ -216,6 +216,35 @@ def test_invalid_files_and_cli_arguments(simple, tmp_path):
     assert not (tmp_path/'out.st').exists()
 
 
+@pytest.mark.parametrize('path_kind', ['inspect-model', 'run-model', 'run-input'])
+def test_named_pipes_reject_without_waiting_for_writer(simple, tmp_path, path_kind):
+    pipe = tmp_path/'pipe'; os.mkfifo(pipe)
+    output = tmp_path/'out.st'
+    args = (['inspect', pipe] if path_kind == 'inspect-model' else
+            ['run', pipe if path_kind == 'run-model' else simple,
+             '--device', 'INTERP', '--outputs', output])
+    if path_kind == 'run-input': args += ['--inputs', pipe]
+    result = subprocess.run([CLI, *map(str, args)], capture_output=True, text=True, timeout=3)
+    assert result.returncode == 1 and 'regular file' in result.stderr, result.stderr
+    assert not output.exists()
+
+
+def test_duplicate_outputs_reject_before_execution(tmp_path):
+    with create(device='INTERP', logical='always') as rt:
+        x = rt.Tensor.empty(2)
+        model = rt.Model.from_tensors(inputs={'x': x}, outputs={'y': x * 2},
+            entrypoints=[{'name':'forward', 'inputs':['x'], 'outputs':['y','y']}])
+        path = save(model, tmp_path/'duplicates.pgb')
+    source = tensors(tmp_path/'input.st', {'x':('F32', [2], np.array([1,2],np.float32).tobytes())})
+    output = tmp_path/'output.st'
+    for inputs in (['--inputs', source], []):
+        # The missing-input case proves output admission precedes call_read's
+        # binding validation and therefore any entrypoint execution.
+        result = invoke('run', path, '--device', 'INTERP', '--outputs', output, *inputs, expected=1)
+        assert "duplicate output name 'y'" in result.stderr, result.stderr
+        assert not output.exists()
+
+
 def test_old_ir_signature_is_not_invented(tmp_path):
     ir = (ROOT/'test/fixtures/pgir19-main.bin').read_bytes()
     path = tmp_path/'legacy.pgb'

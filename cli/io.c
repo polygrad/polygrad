@@ -9,7 +9,9 @@
 #include <unistd.h>
 
 int file_open(const char *path, InputFile *file, size_t limit) {
-  int fd = open(path, O_RDONLY);
+  /* A FIFO must reach fstat without waiting for a writer. Regular-file reads
+   * are unaffected by O_NONBLOCK; all other file kinds are rejected below. */
+  int fd = open(path, O_RDONLY | O_NONBLOCK);
   if (fd < 0) {
     perror(path);
     return -1;

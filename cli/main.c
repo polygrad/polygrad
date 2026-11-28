@@ -245,6 +245,13 @@ static int run(
   }
   for (int i = 0; i < n_outputs; i++) {
     entries[i].name = poly_model_entrypoint_output_name(model, entry, i);
+    /* Model signatures can repeat a buffer, but a named tensor file cannot.
+     * Reject before call_read, which may mutate state before returning outputs. */
+    for (int j = 0; j < i; j++)
+      if (!strcmp(entries[i].name, entries[j].name)) {
+        fprintf(stderr, "polygrad: duplicate output name '%s'\n", entries[i].name);
+        goto done;
+      }
     int b = poly_model_find_buf(model, entries[i].name);
     PolyDType dtype;
     if (!poly_dtype_by_id(poly_model_buf_dtype_id(model, b), &dtype) ||

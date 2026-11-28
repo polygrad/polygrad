@@ -14,6 +14,8 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
   installation, pkg-config metadata and a disk-based inference example.
 - Add a native `polygrad inspect` / `polygrad run` CLI for portable bundles,
   with named Safetensors inputs and outputs, device selection and controls.
+  Reject repeated output names before execution and duplicate tensor names in
+  the shared encoder. Reject named pipes without waiting for a writer.
 - Fix JavaScript training examples to use floating-point parameters and enable
   training in custom optimizer loops. Test learning and exported bundle reloads
   in Python, native Node and Wasm, plus the Python-to-browser Model quickstart.

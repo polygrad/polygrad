@@ -53,7 +53,7 @@ typedef struct {
 } PolySafetensorEntry;
 
 /* Encode entries into safetensors binary format.
- * Keys are sorted for determinism. The tensor name __metadata__ is reserved.
+ * Names must be unique and are sorted for determinism. __metadata__ is reserved.
  * Allocation/JSON insertion failure aborts the complete export. Caller frees bytes.
  * metadata_json: optional JSON string stored in __metadata__ (NULL to skip).
  * Returns NULL on error (sets *out_len to 0). */

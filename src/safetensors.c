@@ -196,6 +196,14 @@ uint8_t *poly_safetensors_encode(
     order[j + 1] = key;
   }
 
+  /* JSON object keys must identify one tensor and one data range. Otherwise
+   * readers can discard an entry and reject the remaining offsets. */
+  for (int i = 1; i < n; i++)
+    if (!strcmp(entries[order[i - 1]].name, entries[order[i]].name)) {
+      free(order);
+      return NULL;
+    }
+
   /* Compute data offsets */
   uint64_t *offsets = calloc((size_t)n, sizeof(uint64_t));
   if (n > 0 && !offsets) {
