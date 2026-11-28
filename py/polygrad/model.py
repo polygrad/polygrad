@@ -1132,11 +1132,11 @@ class Model:
         return data
 
     def import_weights(self, data):
-        """Import weights from safetensors bytes."""
+        """Replace the complete persistent model/optimizer state from safetensors."""
         buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
         ret = _get_lib().poly_model_import_weights(self._ptr, buf, len(data))
         if ret != 0:
-            raise RuntimeError(f'import_weights failed (ret={ret})')
+            raise self._error(f'import_weights failed (ret={ret})')
 
     def export_ir(self):
         """Export IR graph as binary bytes."""

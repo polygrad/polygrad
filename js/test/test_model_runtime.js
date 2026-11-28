@@ -1453,6 +1453,60 @@ async function checkModelCheckpointReplacement(pg) {
   } finally { await model.dispose() }
 }
 
+async function checkPersistentCheckpointReplacement(pg) {
+  function checkpoint(rows) {
+    const header = {}, parts = []
+    let length = 0
+    for (const [name, dtype, shape, data] of rows) {
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      header[name] = {dtype, shape, data_offsets:[length, length+bytes.length]}
+      length += bytes.length; parts.push(bytes)
+    }
+    const json = new TextEncoder().encode(JSON.stringify(header))
+    const result = new Uint8Array(8+json.length+length)
+    new DataView(result.buffer).setUint32(0,json.length,true)
+    result.set(json,8)
+    let offset = 8+json.length
+    for (const bytes of parts) { result.set(bytes,offset); offset += bytes.length }
+    return result
+  }
+  const config = {inputs:{x:{shape:[1],dtype:'float32'}},
+    state:{offset:{shape:[1],dtype:'float32'},bias:{shape:[1],dtype:'float32'}},
+    nodes:[{name:'shifted',type:'add',inputs:['x','offset']},
+      {name:'result',type:'add',inputs:['shifted','bias']}], outputs:{y:'result'}}
+  const model = await pg.models.GraphAsync(config)
+  const bias = ['bias','F32',[1],new Float32Array([3])]
+  const offset = ['offset','F32',[1],new Float32Array([7])]
+  const invalid = [
+    [[bias], "missing required tensor 'offset'"],
+    [[bias,offset,['typo','F32',[1],new Float32Array([9])]], "unknown checkpoint tensor 'typo'"],
+    [[bias,['offset','F64',[1],new Float64Array([7])]], "tensor 'offset' has incompatible dtype or shape"],
+    [[bias,['offset','F32',[1,1],new Float32Array([7])]], "tensor 'offset' has incompatible dtype or shape"],
+  ]
+  const complete = checkpoint([bias,offset])
+  let restored
+  try {
+    const methods = pg.device === 'webgpu' ? ['importWeightsAsync'] : ['importWeights','importWeightsAsync']
+    for (const method of methods) {
+      await model.writeBufferAsync('offset',new Float32Array([5]))
+      await model.writeBufferAsync('bias',new Float32Array([2]))
+      for (const [rows,message] of invalid) {
+        let error
+        try { await model[method](checkpoint(rows)) } catch (e) { error = e }
+        assert(error && error.message.includes(message), `checkpoint rejection: ${error && error.message}`)
+        assertClose((await model.forwardAsync({x:new Float32Array([1])})).y,[8],0)
+      }
+      await model[method](complete)
+      assertClose((await model.forwardAsync({x:new Float32Array([1])})).y,[11],0)
+    }
+    restored = pg.Model.load(await model.saveAsync())
+    assertClose((await restored.forwardAsync({x:new Float32Array([1])})).y,[11],0)
+  } finally {
+    if (restored) await restored.dispose()
+    await model.dispose()
+  }
+}
+
 async function checkModelStatefulCapture(pg) {
   const gpu = String(pg.device).toLowerCase() === 'webgpu'
   const net = {bn:new pg.nn.BatchNorm(2), forward({x}) { return {prediction:this.bn.call(x)} }}
@@ -3516,6 +3570,7 @@ async function runModelRuntimeTests(pg, createRuntime) {
   await test('Model registered family dispatch', () => checkFamilyRegistry(pg))
 
   await test('Model checkpoint replacement uses queued readback', () => checkModelCheckpointReplacement(pg))
+  await test('Model checkpoint replacement requires persistent state', () => checkPersistentCheckpointReplacement(pg))
   await test('Model stateful capture shares train eval state', () => checkModelStatefulCapture(pg))
   await test('Model captured calls share weights and own imported graphs', () => checkModelCapturedCalls(pg))
   await test('Model captured matrix state preserves shapes and gradients', () => checkModelCapturedMatrixState(pg))
@@ -4346,6 +4401,7 @@ async function runModelSmokeTests(pg, createRuntime) {
   await test('Model integer controls survive portable import', () => checkIntegerControls(pg))
   await test('Model cached Llama partition reset and import', () => checkCachedLlama(pg))
   await test('Model checkpoint replacement uses queued readback', () => checkModelCheckpointReplacement(pg))
+  await test('Model checkpoint replacement requires persistent state', () => checkPersistentCheckpointReplacement(pg))
   await test('Whisper internal caches sampling and bounds', () => checkWhisperCaches(pg))
   await test('Model composition catalogue and named target objective', () => checkCompositionCatalogue(pg))
   await test('Model description explicit gradients', () => checkDescriptionGradient(pg))

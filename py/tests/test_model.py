@@ -7,6 +7,49 @@ from polygrad.models import MLP, Graph, Sequential
 from polygrad.tensor import Tensor
 
 
+@pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+@pytest.mark.parametrize('case,match', [
+    ('missing', "missing required tensor 'offset'"), ('unknown', "unknown checkpoint tensor 'typo'"),
+    ('dtype', "tensor 'offset'.*dtype or shape"), ('shape', "tensor 'offset'.*dtype or shape"),
+])
+def test_checkpoint_replacement_requires_persistent_state(device, case, match):
+    import json, struct
+    from polygrad import create
+
+    def checkpoint(values):
+        header, payload = {}, bytearray()
+        for name, value in values.items():
+            raw = value.tobytes()
+            header[name] = {'dtype':'F64' if value.dtype == np.float64 else 'F32',
+                            'shape':list(value.shape), 'data_offsets':[len(payload),len(payload)+len(raw)]}
+            payload.extend(raw)
+        encoded = json.dumps(header).encode()
+        return struct.pack('<Q', len(encoded)) + encoded + payload
+
+    config = {'inputs':{'x':{'shape':[1], 'dtype':'float32'}},
+              'state':{name:{'shape':[1], 'dtype':'float32'} for name in ('offset','bias')},
+              'nodes':[{'name':'shifted','type':'add','inputs':['x','offset']},
+                       {'name':'result','type':'add','inputs':['shifted','bias']}], 'outputs':{'y':'result'}}
+    values = {'offset':np.array([7],np.float32), 'bias':np.array([3],np.float32)}
+    complete = checkpoint(values)
+    if case == 'missing': del values['offset']
+    if case == 'unknown': values['typo'] = np.array([9],np.float32)
+    if case == 'dtype': values['offset'] = values['offset'].astype(np.float64)
+    if case == 'shape': values['offset'] = np.array([[7]],np.float32)
+    with create(device=device, logical='always') as rt:
+        model = rt.models.Graph(config)
+        try:
+            model.write_buffer('offset', np.array([5],np.float32))
+            model.write_buffer('bias', np.array([2],np.float32))
+            with pytest.raises(RuntimeError, match=match): model.import_weights(checkpoint(values))
+            np.testing.assert_array_equal(model.forward(x=np.array([1],np.float32))['y'], [8])
+            model.import_weights(complete)
+            restored = rt.Model.load(model.save())
+            try: np.testing.assert_array_equal(restored.forward(x=np.array([1],np.float32))['y'], [11])
+            finally: restored.dispose()
+        finally: model.dispose()
+
+
 @pytest.mark.parametrize('mixed', [False, True])
 def test_checkpoint_rejects_unsupported_persistent_dtype(mixed):
     from polygrad import create, dtypes

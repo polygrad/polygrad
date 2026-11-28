@@ -1164,7 +1164,7 @@ function createBoundModelClass(runtime) {
         this._handle,
         normalizeBytes(bytes, 'weights')
       )
-      if (rc !== 0) throw new Error(`polygrad: importWeights failed (rc=${rc})`)
+      if (rc !== 0) throw this._error(`polygrad: importWeights failed (rc=${rc})`)
     }
 
     importWeightsAsync(bytes) {
@@ -1173,7 +1173,7 @@ function createBoundModelClass(runtime) {
       const copy = new Uint8Array(normalizeBytes(bytes, 'weights'))
       const run = async () => {
         const rc = await this._rt._core.model.importWeights(this._handle, copy)
-        if (rc !== 0) throw new Error(`polygrad: importWeights failed (rc=${rc})`)
+        if (rc !== 0) throw this._error(`polygrad: importWeights failed (rc=${rc})`)
       }
       return this._usesAsyncHostBridge() ? this._enqueueAsync(run) : run()
     }

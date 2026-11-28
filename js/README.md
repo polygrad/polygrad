@@ -344,8 +344,10 @@ Saved bundles preserve auxiliary/RNG and optional optimizer state. To replace
 weights, use `model.importWeights(bytes)` on synchronous backends or
 `await model.importWeightsAsync(bytes)` on WebGPU. The latter snapshots the
 supplied bytes and reads current device state for rollback.
-Weight imports require every persistent parameter, with matching names, shapes
-and dtypes; missing or unknown names are errors. Use `writeBuffer` for partial updates.
+Weight imports require every persistent parameter, auxiliary buffer and existing
+optimizer buffer selected by the default export, with matching names, shapes and
+dtypes. Transient state is excluded. Errors name the missing or
+mismatched tensor before any writes. Use `writeBuffer` for partial updates.
 
 ### Minibatches
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-11-28",
-  "basis": "The prior 90 reviewed diagnostics retain their statements and rationales. Of these, 88 have identical source files, and the two IR temporary-bound cleanup reports move down 11 lines after extracting Model signature resolution unchanged. Changed checkpoint/codec owners and the native CLI are included in the fresh final-source scan. The source lock includes cli/io.h and both CLI translation units. Evidence: temp/cli-build-20261128/analyzer-final/raw.log, analyzer-final-reviewed.json, analyzer-owner-diff.txt and analyzer-review.txt. No diagnostic suppression flags or wildcard allowances.",
+  "basis": "Fresh Clang 14 verification after complete Model checkpoint admission and named import errors. All 90 reviewed diagnostic source files/statements are unchanged from 9c8b121; only src/model.c and its header comment change. Explicit replacement reuses the default export selection; IR/program loaders retain the legacy requirement policy. Validation finishes before mutation or writes. Evidence: temp/cli-checkpoint-20261128/analyzer-isolated/raw.log and report.json, report.txt; prior diagnostic rationales retained. No suppressed or wildcard diagnostics.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -201,8 +201,8 @@
       "src/mixin/movement.c": "9528be4392c92cfc3f19cbbee65deebbaf327cd6956fd1d2b8bc20c8eb75e69c",
       "src/mixin/movement.h": "d7a7fa3901989530abb7750d9f6c78060679b0103383423ee29106846a54b4c8",
       "src/mixin/special_license.h": "f8838c4316ea3166cad7806a396b52d72d43616a9d9cdc429618b3fe31d75b4b",
-      "src/model.c": "52e9e90797d9113fb48438c7f13c44f41234ed4c5163ed60ff64f2bb3abf7d94",
-      "src/model.h": "4c712be17cfe60906f869a9745b71430646c81fb479303ebc9d7259680682330",
+      "src/model.c": "c5ba86f98840e5e855c68a4fd3550d13f9497d48de3656f728ce5a3c5f57ba8b",
+      "src/model.h": "a7fa4083e18463a30feec9d8bbfce4f7c485f6660bf05bb0e64e6d5897cde815",
       "src/model_metadata.h": "9c8e535c05b8158a7b4db5c415e71500818136446ad63c911ac7eee7ee9e5002",
       "src/models/clip.c": "7c11cb85149abc6c591a4188480dac7b69a17b5ff4141877bf7611652fdf225c",
       "src/models/compose.c": "80a56cb0a9d2f1fa2c0a39b6854df1180343015414491e8f41ee3338b824336e",

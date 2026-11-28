@@ -364,6 +364,9 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
 
 /* Import a complete checkpoint by name. Reject unknown/missing required names,
  * dtype/shape mismatches before writes. For partial updates use write_buf_named.
+ * Requires the default export selection: parameters, persistent AUX and optimizer
+ * state, excluding NO_SAVE/TRANSIENT_ZERO. Legacy artifact loading is unchanged.
+ * Failure details identify the tensor through poly_model_last_error().
  * Returns 0 on success. */
 int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len);
 

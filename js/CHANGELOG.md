@@ -5,6 +5,9 @@
 This release corrects explicit backward gradients and floating-point results,
 and fixes a WebGPU readback hang when mixing runtime types.
 
+- Require complete persistent state for explicit Model checkpoint replacement,
+  including auxiliary and optimizer buffers. Report the missing or mismatched
+  tensor before writes; retain legacy bundle-loading behavior.
 - Reject checkpoint export when persistent state cannot be encoded, instead of
   silently omitting weights. Unsupported FP8 state now produces an explicit error.
   JSON allocation failures also propagate, and the reserved Safetensors state

@@ -92,6 +92,39 @@ def test_build_weights_and_frontend_interchange(tmp_path):
     assert not bad.exists()
 
 
+@pytest.mark.parametrize('invalid,message', [
+    ({'bias':('F32', [1], [3])}, "missing required tensor 'offset'"),
+    ({'offset':('F32', [1], [7]), 'bias':('F32', [1], [3]), 'unknown':('F32', [1], [9])}, "unknown"),
+    ({'offset':('F64', [1], [7]), 'bias':('F32', [1], [3])}, "offset"),
+    ({'offset':('F32', [2], [7,8]), 'bias':('F32', [1], [3])}, "offset"),
+])
+def test_build_requires_complete_persistent_state_before_replacing_output(tmp_path, invalid, message):
+    config = {'format':'poly.modeldef@1', 'type':'graph',
+              'inputs':{'x':{'shape':[1], 'dtype':'float32'}},
+              'state':{name:{'shape':[1], 'dtype':'float32'} for name in ('offset','bias')},
+              'nodes':[{'name':'shifted','type':'add','inputs':['x','offset']},
+                       {'name':'result','type':'add','inputs':['shifted','bias']}],
+              'outputs':{'y':'result'}}
+    source = tmp_path/'config.json'; source.write_text(json.dumps(config))
+    weights = tmp_path/'weights.st'
+    tensors(weights, {name:('F32', [1], np.array([value],'<f4').tobytes())
+                      for name,value in {'offset':7, 'bias':3}.items()})
+    output = tmp_path/'model.pgb'
+    invoke('build', source, '--weights', weights, '--output', output, '--device', 'INTERP')
+    inputs = tensors(tmp_path/'inputs.st', {'x':('F32', [1], np.array([1],'<f4').tobytes())})
+    result = tmp_path/'result.st'
+    invoke('run', output, '--inputs', inputs, '--outputs', result, '--device', 'INTERP')
+    assert load_tensors(result) == {'y':('F32', [1], np.array([11],'<f4').tobytes())}
+    before = output.read_bytes()
+    tensors(weights, {name:(dtype, shape, np.array(values, '<f8' if dtype=='F64' else '<f4').tobytes())
+                      for name,(dtype,shape,values) in invalid.items()})
+    for destination in (output, tmp_path/'absent.pgb'):
+        rejected = invoke('build', source, '--weights', weights, '--output', destination,
+                          '--device', 'INTERP', '--force', expected=1)
+        assert message in rejected.stderr, rejected.stderr
+        assert output.read_bytes() == before and not (tmp_path/'absent.pgb').exists()
+
+
 def test_build_checkpoint_required_family(tmp_path):
     config = {'format':'poly.modeldef@1','type':'gpt2','n_embd':4,'n_head':1,
               'n_layer':1,'vocab_size':8,'n_positions':2}

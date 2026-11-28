@@ -4455,6 +4455,8 @@ TEST(model, checkpoint_validation_is_shape_exact_and_transactional) {
   uint8_t *checkpoint = poly_safetensors_encode(rows, 2, NULL, &checkpoint_len);
   ASSERT_NOT_NULL(checkpoint);
   ASSERT_INT_EQ(poly_model_import_weights(inst, checkpoint, checkpoint_len), -1);
+  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "'b'"));
+  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "dtype or shape"));
   ASSERT_FLOAT_EQ(poly_model_param_data(inst, 0, NULL)[0], 1.0f, 0.0f);
   ASSERT_FLOAT_EQ(poly_model_param_data(inst, 1, NULL)[0], 2.0f, 0.0f);
 
@@ -4463,9 +4465,13 @@ TEST(model, checkpoint_validation_is_shape_exact_and_transactional) {
   rows[1].name = "misspelled_b";
   checkpoint = poly_safetensors_encode(rows, 2, NULL, &checkpoint_len);
   int unknown_rc = poly_model_import_weights(inst, checkpoint, checkpoint_len);
+  ASSERT_TRUE(
+      strstr(poly_model_last_error(inst)->message, "unknown checkpoint tensor 'misspelled_b'")
+  );
   free(checkpoint);
   checkpoint = poly_safetensors_encode(rows, 1, NULL, &checkpoint_len);
   int missing_rc = poly_model_import_weights(inst, checkpoint, checkpoint_len);
+  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "missing required tensor 'b'"));
   free(checkpoint);
   bool unchanged = poly_model_param_data(inst, 0, NULL)[0] == 1.0f &&
                    poly_model_param_data(inst, 1, NULL)[0] == 2.0f;
@@ -5622,6 +5628,104 @@ TEST(model, export_includes_persistent_aux_without_optimizer) {
   poly_model_free(model);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(saved);
+  PASS();
+}
+
+TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_loading) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyModel *model = poly_model_new(ctx, NULL);
+  const char *names[] = {"offset", "optim.slot", "transient"};
+  uint32_t flags[] = {0, POLY_BIND_F_OPTIM, POLY_BIND_F_TRANSIENT_ZERO};
+  float initial[] = {5, 6, 0};
+  PolyTensor *offset = NULL;
+  for (int i = 0; i < 3; i++) {
+    PolyTensor *value = test_cpu_f32_tensor(ctx, 1, &initial[i], NULL);
+    ASSERT_NOT_NULL(value);
+    ASSERT_INT_EQ(poly_model_aux(model, names[i], value, flags[i]), POLY_STATUS_OK);
+    if (i == 0) offset = value;
+  }
+  int64_t shape[] = {1};
+  PolyTensor *bias = poly_model_param(model, "bias", POLY_FLOAT32, shape, 1);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, offset, bias);
+  ASSERT_INT_EQ(poly_model_output(model, "output", sum), POLY_STATUS_OK);
+  const char *outputs[] = {"output"};
+  ASSERT_INT_EQ(poly_model_entrypoint(model, "forward", NULL, 0, outputs, 1, NULL), POLY_STATUS_OK);
+  ASSERT_INT_EQ(poly_model_build(model, NULL), POLY_STATUS_OK);
+  float bias_value = 2;
+  ASSERT_INT_EQ(poly_model_write_buf_named(model, "bias", &bias_value, sizeof(float)), 0);
+  int ir_len = 0;
+  uint8_t *ir = poly_model_export_ir(model, &ir_len);
+  ASSERT_NOT_NULL(ir);
+  float replacement[] = {7, 3, 11};
+  PolySafetensorEntry entries[] = {
+      {.name = "offset", .data = &replacement[0], .shape = shape, .ndim = 1, .dtype = POLY_ST_F32},
+      {.name = "bias", .data = &replacement[1], .shape = shape, .ndim = 1, .dtype = POLY_ST_F32},
+      {.name = "optim.slot",
+       .data = &replacement[2],
+       .shape = shape,
+       .ndim = 1,
+       .dtype = POLY_ST_F32}};
+  int length = 0;
+  uint8_t *partial = poly_safetensors_encode(&entries[1], 1, NULL, &length);
+  ASSERT_NOT_NULL(partial);
+  PolyModelStateVersion before = poly_model_state_version(model);
+  ASSERT_INT_EQ(poly_model_import_weights(model, partial, length), -1);
+  ASSERT_TRUE(strstr(poly_model_last_error(model)->message, "missing required tensor 'offset'"));
+  PolyModelStateVersion after = poly_model_state_version(model);
+  ASSERT_TRUE(
+      before.mutation == after.mutation && before.transient == after.transient &&
+      before.reset == after.reset
+  );
+  float actual = 0;
+  ASSERT_INT_EQ(poly_model_read_buf_named(model, "bias", &actual, sizeof(actual)), 0);
+  ASSERT_FLOAT_EQ(actual, 2, 0);
+  ASSERT_INT_EQ(poly_model_read_buf_named(model, "offset", &actual, sizeof(actual)), 0);
+  ASSERT_FLOAT_EQ(actual, 5, 0);
+
+  /* Historical bundles only required parameters and computed AUX state.
+   * They must keep loading even though explicit replacement is now complete. */
+  int bundle_len = 0;
+  uint8_t *bundle = poly_bundle_encode(ir, ir_len, partial, length, NULL, &bundle_len);
+  PolyModel *legacy = poly_model_from_bundle(bundle, bundle_len);
+  ASSERT_NOT_NULL(legacy);
+  ASSERT_INT_EQ(poly_model_call(legacy, "forward", NULL, 0), 0);
+  ASSERT_INT_EQ(poly_model_read_buf_named(legacy, "output", &actual, sizeof(actual)), 0);
+  ASSERT_FLOAT_EQ(actual, 3, 0);
+  poly_model_free(legacy);
+  free(bundle);
+  free(ir);
+  free(partial);
+
+  partial = poly_safetensors_encode(entries, 2, NULL, &length);
+  ASSERT_INT_EQ(poly_model_import_weights(model, partial, length), -1);
+  ASSERT_TRUE(strstr(poly_model_last_error(model)->message, "optim.slot"));
+  free(partial);
+  uint8_t *complete = poly_safetensors_encode(entries, 3, NULL, &length);
+  ASSERT_INT_EQ(poly_model_import_weights(model, complete, length), 0);
+  ASSERT_INT_EQ(poly_model_last_error(model)->code, POLY_STATUS_OK);
+  ASSERT_INT_EQ(poly_model_call(model, "forward", NULL, 0), 0);
+  ASSERT_INT_EQ(poly_model_read_buf_named(model, "output", &actual, sizeof(actual)), 0);
+  ASSERT_FLOAT_EQ(actual, 10, 0);
+  free(complete);
+  /* The default export and replacement selections must agree, including
+   * optimizer state, while excluding zero-reset cache contents. */
+  complete = poly_model_export_weights(model, &length);
+  ASSERT_NOT_NULL(complete);
+  ASSERT_INT_EQ(poly_model_import_weights(model, complete, length), 0);
+  free(complete);
+  complete = poly_model_export_weights_ex(model, &length, POLY_EXPORT_WEIGHTS_PARAMS);
+  int count = 0;
+  PolySafetensorViewEx *views = poly_safetensors_decode_ex(complete, length, &count, NULL);
+  ASSERT_NOT_NULL(views);
+  ASSERT_INT_EQ(count, 2);
+  for (int i = 0; i < count; i++) {
+    ASSERT_TRUE(!strcmp(views[i].name, "offset") || !strcmp(views[i].name, "bias"));
+    free(views[i].name);
+  }
+  free(views);
+  free(complete);
+  poly_model_free(model);
+  poly_ctx_destroy(ctx);
   PASS();
 }
 

@@ -5,6 +5,9 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Require complete persistent state for explicit Model checkpoint replacement,
+  including auxiliary and optimizer buffers. Report the missing or mismatched
+  tensor before writes; retain legacy bundle-loading behavior.
 - Fail checkpoint export when persistent state cannot be encoded, including FP8,
   instead of saving a bundle with missing weights. Propagate JSON allocation
   failures and reject the reserved Safetensors state name `__metadata__`.

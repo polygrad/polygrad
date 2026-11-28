@@ -965,7 +965,9 @@ and initialization rules. Config validation is the same as the selected Model
 factory, including its handling of extra fields. `build` does not train the model.
 
 Use `--weights checkpoint.safetensors` to supply a complete named Model
-checkpoint before saving. Families that require pretrained weights reject a
+checkpoint before saving, including persistent auxiliary state. Missing names
+and dtype/shape mismatches fail before replacing an output, even with `--force`.
+Families that require pretrained weights reject a
 build without them. This option uses Model checkpoint names and shapes; it does
 not translate arbitrary Hugging Face checkpoints. `--force` controls replacement
 as it does for `run`, and config/weights files cannot be used as the output path.

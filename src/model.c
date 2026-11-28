@@ -2752,54 +2752,90 @@ static bool model_checkpoint_row_matches(
   return true;
 }
 
-static bool model_checkpoint_binding_required(const NamedBuf *binding) {
+static bool model_checkpoint_binding_required(const NamedBuf *binding, bool complete_state) {
   if (!binding) return false;
+  if (complete_state) return should_export_weight_buf_flags(binding, POLY_EXPORT_WEIGHTS_DEFAULT);
+  /* Older artifacts may omit storage-backed AUX state. Keep that load contract
+   * separate from explicit replacement of an existing Model's checkpoint. */
   if (binding->role == POLY_ROLE_PARAM) return true;
   return binding->role == POLY_ROLE_AUX && !poly_uop_get_buffer_identity(binding->logical_value);
 }
 
 static int model_validate_checkpoint_views(
-    const PolyModel *inst,
+    PolyModel *inst,
     const PolySafetensorViewEx *views,
     int n_views,
-    bool require_state
+    bool complete_state
 ) {
-  if (!inst || n_views < 0 || (n_views > 0 && !views)) return -1;
-  for (int i = 0; i < n_views; i++) {
-    if (!views[i].name) return -1;
-    for (int j = 0; j < i; j++)
-      if (strcmp(views[i].name, views[j].name) == 0) return -1;
-    int bi = find_buf_by_name(inst, views[i].name);
-    if (bi < 0 || (inst->bufs[bi].flags & POLY_BIND_F_TRANSIENT_ZERO)) return -1;
-    if (!model_checkpoint_row_matches(&inst->bufs[bi], &views[i])) return -1;
+  if (!inst || n_views < 0 || (n_views > 0 && !views)) {
+    poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "invalid checkpoint entries");
+    return -1;
   }
-  if (!require_state) return 0;
+  for (int i = 0; i < n_views; i++) {
+    if (!views[i].name) {
+      poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "checkpoint tensor has no name");
+      return -1;
+    }
+    for (int j = 0; j < i; j++)
+      if (strcmp(views[i].name, views[j].name) == 0) {
+        poly_model_set_error(
+            inst, POLY_STATUS_INVALID, __func__, "duplicate checkpoint tensor '%s'", views[i].name
+        );
+        return -1;
+      }
+    int bi = find_buf_by_name(inst, views[i].name);
+    if (bi < 0) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__, "unknown checkpoint tensor '%s'", views[i].name
+      );
+      return -1;
+    }
+    if (inst->bufs[bi].flags & POLY_BIND_F_TRANSIENT_ZERO) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__, "checkpoint tensor '%s' is transient", views[i].name
+      );
+      return -1;
+    }
+    if (!model_checkpoint_row_matches(&inst->bufs[bi], &views[i])) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__,
+          "checkpoint tensor '%s' has incompatible dtype or shape", views[i].name
+      );
+      return -1;
+    }
+  }
   for (int i = 0; i < inst->n_bufs; i++) {
     const NamedBuf *binding = &inst->bufs[i];
-    if (!model_checkpoint_binding_required(binding)) continue;
+    if (!model_checkpoint_binding_required(binding, complete_state)) continue;
     bool found = false;
     for (int j = 0; j < n_views; j++)
       if (strcmp(binding->name, views[j].name) == 0) {
         found = true;
         break;
       }
-    if (!found) return -1;
+    if (!found) {
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__, "checkpoint is missing required tensor '%s'",
+          binding->name
+      );
+      return -1;
+    }
   }
   return 0;
 }
 
 static int model_validate_checkpoint(
-    const PolyModel *inst,
+    PolyModel *inst,
     const uint8_t *weights_data,
     int weights_len,
-    bool require_state
+    bool complete_state
 ) {
   if (!weights_data || weights_len <= 0) return -1;
   int n_views = 0;
   PolySafetensorViewEx *views =
       poly_safetensors_decode_ex(weights_data, weights_len, &n_views, NULL);
   if (!views) return -1;
-  int rc = model_validate_checkpoint_views(inst, views, n_views, require_state);
+  int rc = model_validate_checkpoint_views(inst, views, n_views, complete_state);
   model_free_safetensor_views(views, n_views);
   return rc;
 }
@@ -2808,6 +2844,8 @@ static bool model_is_computed_state(const NamedBuf *binding) {
   return binding && (binding->role == POLY_ROLE_PARAM || binding->role == POLY_ROLE_AUX) &&
          !poly_uop_get_buffer_identity(binding->logical_value);
 }
+
+static int model_import_weights(PolyModel *inst, const uint8_t *data, int len, bool complete_state);
 
 static bool model_closed_initializer_op(PolyOps op) {
   return op == POLY_OP_CONST || op == POLY_OP_STACK || op == POLY_OP_CONTIGUOUS ||
@@ -2952,7 +2990,7 @@ static PolyModel *model_import_ir(
   if (weights_data && weights_len > 0) {
     /* Checkpoint import remains strict for computed state. A supplied partial
      * archive never silently falls back to initializers for missing names. */
-    if (model_validate_checkpoint(inst, weights_data, weights_len, true) != 0) {
+    if (model_validate_checkpoint(inst, weights_data, weights_len, false) != 0) {
       fprintf(stderr, "poly_model_from_ir: checkpoint does not match required named state\n");
       poly_model_free(inst);
       return NULL;
@@ -2974,7 +3012,7 @@ static PolyModel *model_import_ir(
 
   /* Import weights if provided */
   if (weights_data && weights_len > 0) {
-    if (poly_model_import_weights(inst, weights_data, weights_len) != 0) {
+    if (model_import_weights(inst, weights_data, weights_len, false) != 0) {
       fprintf(stderr, "poly_model_from_ir: weight import failed\n");
       poly_model_free(inst);
       return NULL;
@@ -3727,14 +3765,23 @@ uint8_t *poly_model_export_weights(PolyModel *inst, int *out_len) {
   return poly_model_export_weights_ex(inst, out_len, POLY_EXPORT_WEIGHTS_DEFAULT);
 }
 
-int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
-  if (!inst || inst->stage != POLY_MODEL_BUILT) return -1;
+static int model_import_weights(
+    PolyModel *inst,
+    const uint8_t *data,
+    int len,
+    bool complete_state
+) {
+  poly_model_set_error(inst, POLY_STATUS_OK, __func__, NULL);
+  if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK) return -1;
 
   int n_views = 0;
   char *metadata = NULL;
   PolySafetensorViewEx *views = poly_safetensors_decode_ex(data, len, &n_views, &metadata);
-  if (!views) return -1;
-  if (model_validate_checkpoint_views(inst, views, n_views, true) != 0) {
+  if (!views) {
+    poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "cannot decode checkpoint");
+    return -1;
+  }
+  if (model_validate_checkpoint_views(inst, views, n_views, complete_state) != 0) {
     model_free_safetensor_views(views, n_views);
     free(metadata);
     return -1;
@@ -3750,6 +3797,7 @@ int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
   } ImportUndo;
   ImportUndo *undo = n_views > 0 ? calloc((size_t)n_views, sizeof(*undo)) : NULL;
   if (n_views > 0 && !undo) {
+    poly_model_set_error(inst, POLY_STATUS_NOMEM, __func__, "cannot allocate checkpoint rollback");
     model_free_safetensor_views(views, n_views);
     free(metadata);
     return -1;
@@ -3774,6 +3822,10 @@ int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
     uint8_t *before = nbytes > 0 ? malloc(nbytes) : NULL;
     if ((nbytes > 0 &&
          (!before || poly_buffer_read(inst->ctx, inst->bufs[bi].buffer, before, nbytes) != 0))) {
+      poly_model_set_error(
+          inst, before ? POLY_STATUS_ERROR : POLY_STATUS_NOMEM, __func__,
+          "cannot snapshot checkpoint tensor '%s'", views[i].name
+      );
       free(before);
       for (int j = 0; j < n_undo; j++)
         free(undo[j].before);
@@ -3791,7 +3843,9 @@ int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
     size_t nbytes = named_buf_nbytes(&inst->bufs[bi]);
     if (nbytes > 0 &&
         poly_buffer_write(inst->ctx, inst->bufs[bi].buffer, views[i].raw_data, nbytes) != 0) {
-      fprintf(stderr, "poly_model_import_weights: write failed for '%s'\n", views[i].name);
+      poly_model_set_error(
+          inst, POLY_STATUS_ERROR, __func__, "cannot write checkpoint tensor '%s'", views[i].name
+      );
       rc = -1;
       break;
     }
@@ -3813,6 +3867,10 @@ int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
   model_free_safetensor_views(views, n_views);
   free(metadata);
   return rc;
+}
+
+int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
+  return model_import_weights(inst, data, len, true);
 }
 
 /* IR Export */
@@ -4184,8 +4242,8 @@ PolyModel *poly_model_from_program(
     return NULL;
   }
   if (weights_data && weights_len > 0) {
-    if (model_validate_checkpoint(inst, weights_data, weights_len, true) != 0 ||
-        poly_model_import_weights(inst, weights_data, weights_len) != 0) {
+    if (model_validate_checkpoint(inst, weights_data, weights_len, false) != 0 ||
+        model_import_weights(inst, weights_data, weights_len, false) != 0) {
       fprintf(stderr, "poly_model_from_program: weight import failed\n");
       poly_model_free(inst);
       return NULL;
