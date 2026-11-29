@@ -444,32 +444,47 @@ typedef struct {
   uint8_t *data;
   int len;
   int cap;
+  bool failed;
 } X86Buf;
 
-static void xb_grow(X86Buf *b, int need) {
-  if (b->len + need <= b->cap) return;
-  int nc = b->cap ? b->cap * 2 : 256;
-  while (b->len + need > nc)
+static bool xb_grow(X86Buf *b, int need) {
+  if (b->failed || need < 0) return false;
+  if (need > INT_MAX - b->len) {
+    b->failed = true;
+    return false;
+  }
+  if (b->len + need <= b->cap) return true;
+  int nc = b->cap ? b->cap : 256;
+  while (b->len + need > nc) {
+    if (nc > INT_MAX / 2) {
+      b->failed = true;
+      return false;
+    }
     nc *= 2;
+  }
   uint8_t *nd = realloc(b->data, (size_t)nc);
-  if (!nd) abort();
+  if (!nd) {
+    b->failed = true;
+    return false;
+  }
   b->data = nd;
   b->cap = nc;
+  return true;
 }
 
 static void xb_byte(X86Buf *b, uint8_t v) {
-  xb_grow(b, 1);
+  if (!xb_grow(b, 1)) return;
   b->data[b->len++] = v;
 }
 
 static void xb_i32(X86Buf *b, int32_t v) {
-  xb_grow(b, 4);
+  if (!xb_grow(b, 4)) return;
   memcpy(b->data + b->len, &v, 4);
   b->len += 4;
 }
 
 static void xb_i64(X86Buf *b, int64_t v) {
-  xb_grow(b, 8);
+  if (!xb_grow(b, 8)) return;
   memcpy(b->data + b->len, &v, 8);
   b->len += 8;
 }
@@ -3203,13 +3218,14 @@ static void x86_live_remove_at(X86RegAllocCtx *ra, int idx) {
   ra->n_live--;
 }
 
-static void x86_live_set(X86RegAllocCtx *ra, int32_t vreg, int32_t real, PolyUOp *uop) {
+static int x86_live_set(X86RegAllocCtx *ra, int32_t vreg, int32_t real, PolyUOp *uop) {
   int idx = x86_live_find(ra, vreg);
   if (idx < 0) {
-    if (ra->n_live >= (int)(sizeof(ra->live) / sizeof(ra->live[0]))) abort();
+    if (ra->n_live >= (int)(sizeof(ra->live) / sizeof(ra->live[0]))) return -1;
     idx = ra->n_live++;
   }
   ra->live[idx] = (X86LiveReg){vreg, real, uop};
+  return 0;
 }
 
 static void x86_live_ranges_free(X86RegAllocCtx *ra) {
@@ -3583,7 +3599,7 @@ static bool x86_small_vreg_seen(int32_t *items, int n, int32_t v) {
   return false;
 }
 
-static void x86_collect_ranges(X86RegAllocCtx *ra) {
+static int x86_collect_ranges(X86RegAllocCtx *ra) {
   ra->max_vreg = 0;
   for (int i = 0; i < ra->n; i++) {
     PolyUOp *u = ra->uops[i];
@@ -3604,7 +3620,7 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
   ra->first = malloc((size_t)(ra->max_vreg + 1) * sizeof(*ra->first));
   ra->last = malloc((size_t)(ra->max_vreg + 1) * sizeof(*ra->last));
   ra->ranges = calloc((size_t)(ra->max_vreg + 1), sizeof(*ra->ranges));
-  if (!ra->first || !ra->last || !ra->ranges) return;
+  if (!ra->first || !ra->last || !ra->ranges) return -1;
   for (int i = 0; i <= ra->max_vreg; i++) {
     ra->first[i] = INT32_MAX;
     ra->last[i] = -1;
@@ -3613,13 +3629,18 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
   int32_t *active_ranges = active_ranges_stack;
   int n_active_ranges = 0;
   int cap_active_ranges = (int)(sizeof(active_ranges_stack) / sizeof(active_ranges_stack[0]));
+  int rc = 0;
   for (int i = ra->n - 1; i >= 0; i--) {
     PolyUOp *u = ra->uops[i];
     if (!u || x86_regalloc_pseudo_op(u)) continue;
     int32_t defs[16];
     int n_defs = x86_uop_def_regs(u, defs, (int)(sizeof(defs) / sizeof(defs[0])));
-    for (int j = 0; j < n_defs; j++)
-      if (x86_live_range_add(ra, defs[j], i) != 0) return;
+    for (int j = 0; j < n_defs; j++) {
+      if (x86_live_range_add(ra, defs[j], i) != 0) {
+        rc = -1;
+        goto done;
+      }
+    }
     int32_t seen_srcs[64];
     int n_seen_srcs = 0;
     for (int j = 0; j < u->n_src; j++) {
@@ -3627,7 +3648,10 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
       if (!x86_tag_is_virtual(r) || x86_small_vreg_seen(seen_srcs, n_seen_srcs, r)) continue;
       if (n_seen_srcs < (int)(sizeof(seen_srcs) / sizeof(seen_srcs[0])))
         seen_srcs[n_seen_srcs++] = r;
-      if (x86_live_range_add(ra, r, i) != 0) return;
+      if (x86_live_range_add(ra, r, i) != 0) {
+        rc = -1;
+        goto done;
+      }
     }
 
     for (int j = 0; j < n_defs; j++) {
@@ -3644,7 +3668,10 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
             ra->last[rid] > extend_to)
           extend_to = ra->last[rid];
       }
-      if (extend_to >= 0 && x86_live_range_add(ra, v, extend_to) != 0) return;
+      if (extend_to >= 0 && x86_live_range_add(ra, v, extend_to) != 0) {
+        rc = -1;
+        goto done;
+      }
     }
 
     if (u->op == POLY_OP_RANGE) {
@@ -3656,8 +3683,8 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
                             ? malloc((size_t)nc * sizeof(*nr))
                             : realloc(active_ranges, (size_t)nc * sizeof(*nr));
           if (!nr) {
-            if (active_ranges != active_ranges_stack) free(active_ranges);
-            return;
+            rc = -1;
+            goto done;
           }
           if (active_ranges == active_ranges_stack)
             memcpy(nr, active_ranges_stack, (size_t)n_active_ranges * sizeof(*nr));
@@ -3668,8 +3695,10 @@ static void x86_collect_ranges(X86RegAllocCtx *ra) {
       }
     }
   }
+done:
   if (active_ranges != active_ranges_stack) free(active_ranges);
-  x86_live_ranges_sort(ra);
+  if (rc == 0) x86_live_ranges_sort(ra);
+  return rc;
 }
 
 static PolyUOp *x86_clone_with_regs(
@@ -3966,7 +3995,11 @@ static int x86_tg_record_loop_live_ins(X86RegAllocCtx *ra, int range_idx) {
     if (x86_live_find(ra, v) < 0) {
       int32_t real = x86_tg_fill(ra, v, range_idx, NULL, 0);
       if (!real) continue;
-      x86_live_set(ra, v, real, NULL);
+      if (x86_live_set(ra, v, real, NULL) != 0) {
+        if (cands != stack_cands) free(cands);
+        x86_loop_live_set_free(&set);
+        return -1;
+      }
     }
     int live_idx = x86_live_find(ra, v);
     if (live_idx >= 0 && x86_loop_live_set_push(&set, v, ra->live[live_idx].real) != 0) {
@@ -3992,11 +4025,10 @@ static int x86_tg_restore_loop_live_ins(X86RegAllocCtx *ra, int end_idx) {
     if (live_idx >= 0 && ra->live[live_idx].real == set.items[i].real) continue;
     int32_t cand[1] = {set.items[i].real};
     int32_t real = x86_tg_fill(ra, set.items[i].vreg, end_idx, cand, 1);
-    if (!real) {
+    if (!real || x86_live_set(ra, set.items[i].vreg, real, NULL) != 0) {
       rc = -1;
       break;
     }
-    x86_live_set(ra, set.items[i].vreg, real, NULL);
   }
   x86_loop_live_set_free(&set);
   return rc;
@@ -4027,8 +4059,8 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
             int conflict = x86_live_find_real(ra, v);
             if (conflict >= 0) x86_live_remove_at(ra, conflict);
           }
-          x86_live_set(ra, v, real, NULL);
-          if (x86_loop_live_set_push(&ra->reals_by_idx[i], v, v) != 0) {
+          if (x86_live_set(ra, v, real, NULL) != 0 ||
+              x86_loop_live_set_push(&ra->reals_by_idx[i], v, v) != 0) {
             x86_debug_regalloc_uop("source real record failed", i, u, v);
             return -1;
           }
@@ -4051,11 +4083,10 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
         }
         if (live_idx < 0) {
           int32_t real = x86_tg_fill(ra, v, i, n_cands ? cands : NULL, n_cands);
-          if (!real) {
+          if (!real || x86_live_set(ra, v, real, NULL) != 0) {
             x86_debug_regalloc_uop("source virtual fill failed", i, u, v);
             return -1;
           }
-          x86_live_set(ra, v, real, NULL);
           live_idx = x86_live_find(ra, v);
         }
         if (live_idx < 0) {
@@ -4091,8 +4122,9 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
           return -1;
         int conflict = x86_live_find_real(ra, v);
         if (conflict >= 0) x86_live_remove_at(ra, conflict);
-        x86_live_set(ra, v, v, NULL);
-        if (x86_loop_live_set_push(&ra->reals_by_idx[i], v, v) != 0) return -1;
+        if (x86_live_set(ra, v, v, NULL) != 0 ||
+            x86_loop_live_set_push(&ra->reals_by_idx[i], v, v) != 0)
+          return -1;
         continue;
       }
       if (!x86_tag_is_virtual(v)) continue;
@@ -4136,8 +4168,8 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
         x86_debug_regalloc_uop("def preserve future ABI source failed", i, u, v);
         return -1;
       }
-      x86_live_set(ra, v, real, NULL);
-      if (x86_loop_live_set_push(&ra->reals_by_idx[i], v, real) != 0) {
+      if (x86_live_set(ra, v, real, NULL) != 0 ||
+          x86_loop_live_set_push(&ra->reals_by_idx[i], v, real) != 0) {
         x86_debug_regalloc_uop("def record failed", i, u, v);
         return -1;
       }
@@ -4167,8 +4199,7 @@ static PolyUOp **x86_regalloc_linear(PolyCtx *ctx, PolyUOp **lin, int n, int *n_
   X86RegAllocCtx ra = {.ctx = ctx, .uops = lin, .n = n};
   X86UOpVec out = {0};
   X86UOpMap rewrite_map = {0};
-  x86_collect_ranges(&ra);
-  if (!ra.first || !ra.last || !ra.ranges) goto fail;
+  if (x86_collect_ranges(&ra) != 0 || !ra.first || !ra.last || !ra.ranges) goto fail;
   ra.reals_by_idx = calloc((size_t)n, sizeof(*ra.reals_by_idx));
   ra.insert_before_by_idx = calloc((size_t)n, sizeof(*ra.insert_before_by_idx));
   ra.spill_before_by_idx = calloc((size_t)n, sizeof(*ra.spill_before_by_idx));
@@ -5222,7 +5253,7 @@ uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out) {
       );
       free(us);
     }
-    if (x86_encode_instruction(&b, u, op) != 0) {
+    if (x86_encode_instruction(&b, u, op) != 0 || b.failed) {
       char *us = poly_uop_str(u);
       fprintf(
           stderr, "x86 renderer: failed to encode instruction %s at %d: %s\n", x86_op_name(op), i,
@@ -5536,6 +5567,10 @@ PolyX86Program *poly_compile_x86(const uint8_t *code, int code_size) {
   if (page_size <= 0) return NULL;
   X86Buf b = {0};
   x86_emit_call_bridge(&b);
+  if (b.failed || !b.data) {
+    free(b.data);
+    return NULL;
+  }
   size_t bridge_offset = ((size_t)code_size + 15) & ~(size_t)15;
   size_t alloc_size =
       (bridge_offset + (size_t)b.len + (size_t)page_size - 1) & ~((size_t)page_size - 1);

@@ -5234,26 +5234,48 @@ static napi_value napi_poly_hf_load_into(napi_env env, napi_callback_info info) 
   void *cfg_data;
   size_t cfg_len;
   NAPI_CALL(env, napi_get_buffer_info(env, argv[0], &cfg_data, &cfg_len));
+  if (cfg_len > (size_t)INT32_MAX) {
+    napi_throw_range_error(env, NULL, "polygrad: config buffer too large");
+    return NULL;
+  }
 
   uint32_t n_files;
   NAPI_CALL(env, napi_get_array_length(env, argv[1], &n_files));
-
-  const uint8_t **file_ptrs = malloc(n_files * sizeof(uint8_t *));
-  int64_t *file_lens = malloc(n_files * sizeof(int64_t));
-  for (uint32_t i = 0; i < n_files; i++) {
-    napi_value el;
-    NAPI_CALL(env, napi_get_element(env, argv[1], i, &el));
-    void *fdata;
-    size_t flen;
-    NAPI_CALL(env, napi_get_buffer_info(env, el, &fdata, &flen));
-    file_ptrs[i] = (const uint8_t *)fdata;
-    file_lens[i] = (int64_t)flen;
+  if (n_files > (uint32_t)INT32_MAX || (size_t)n_files > SIZE_MAX / sizeof(uint8_t *) ||
+      (size_t)n_files > SIZE_MAX / sizeof(int64_t)) {
+    napi_throw_range_error(env, NULL, "polygrad: too many weight files");
+    return NULL;
   }
 
   int32_t max_batch, max_seq_len, device;
   NAPI_CALL(env, napi_get_value_int32(env, argv[2], &max_batch));
   NAPI_CALL(env, napi_get_value_int32(env, argv[3], &max_seq_len));
   NAPI_CALL(env, napi_get_value_int32(env, argv[4], &device));
+
+  const uint8_t **file_ptrs = n_files > 0 ? malloc((size_t)n_files * sizeof(*file_ptrs)) : NULL;
+  int64_t *file_lens = n_files > 0 ? malloc((size_t)n_files * sizeof(*file_lens)) : NULL;
+  if (n_files > 0 && (!file_ptrs || !file_lens)) {
+    free(file_ptrs);
+    free(file_lens);
+    napi_throw_error(env, NULL, "polygrad: weight file list allocation failed");
+    return NULL;
+  }
+  for (uint32_t i = 0; i < n_files; i++) {
+    napi_value el;
+    void *fdata;
+    size_t flen;
+    if (napi_get_element(env, argv[1], i, &el) != napi_ok ||
+        napi_get_buffer_info(env, el, &fdata, &flen) != napi_ok) {
+      free(file_ptrs);
+      free(file_lens);
+      bool pending = false;
+      napi_is_exception_pending(env, &pending);
+      if (!pending) napi_throw_type_error(env, NULL, "polygrad: expected weight file Buffer");
+      return NULL;
+    }
+    file_ptrs[i] = (const uint8_t *)fdata;
+    file_lens[i] = (int64_t)flen;
+  }
 
   PolyModel *inst = poly_hf_load_into(
       get_external(env, argv[5]), (const char *)cfg_data, (int)cfg_len, file_ptrs, file_lens,

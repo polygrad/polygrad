@@ -908,27 +908,15 @@ static void uop_storage_free(PolyCtx *ctx, PolyUOp *uop) {
   uop_storage_dispose(storage);
 }
 
-typedef struct {
-  PolyUOpStorage **items;
-  size_t count;
-} UOpStorageRows;
-
-static void collect_uop_storage(const void *key, void *value, void *userdata) {
+static void dispose_uop_storage_entry(const void *key, void *value, void *userdata) {
   (void)key;
-  UOpStorageRows *rows = userdata;
-  rows->items[rows->count++] = value;
+  (void)userdata;
+  uop_storage_dispose(value);
 }
 
 void poly_uop_storage_destroy_all(PolyCtx *ctx) {
   if (!ctx || !ctx->uop_storage) return;
-  size_t count = poly_map_len(ctx->uop_storage);
-  PolyUOpStorage **items = count ? malloc(count * sizeof(*items)) : NULL;
-  if (count && !items) abort();
-  UOpStorageRows rows = {.items = items};
-  poly_map_foreach(ctx->uop_storage, collect_uop_storage, &rows);
-  for (size_t i = 0; i < rows.count; i++)
-    uop_storage_dispose(rows.items[i]);
-  free(items);
+  poly_map_foreach(ctx->uop_storage, dispose_uop_storage_entry, NULL);
   poly_map_clear(ctx->uop_storage);
   ctx->uop_storage_bytes = 0;
 }

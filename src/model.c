@@ -4009,7 +4009,15 @@ uint8_t *poly_model_export_ir(PolyModel *inst, int *out_len) {
   }
 
   /* Build PolyIrSpec from model state */
-  PolyIrBufEntry *bufs = malloc(inst->n_bufs * sizeof(PolyIrBufEntry));
+  PolyIrBufEntry *bufs = inst->n_bufs > 0 ? malloc((size_t)inst->n_bufs * sizeof(*bufs)) : NULL;
+  PolyIrEntrypoint *eps =
+      inst->n_entrypoints > 0 ? malloc((size_t)inst->n_entrypoints * sizeof(*eps)) : NULL;
+  if ((inst->n_bufs > 0 && !bufs) || (inst->n_entrypoints > 0 && !eps)) {
+    free(bufs);
+    free(eps);
+    *out_len = 0;
+    return NULL;
+  }
   for (int i = 0; i < inst->n_bufs; i++) {
     bufs[i].name = inst->bufs[i].name;
     bufs[i].role = inst->bufs[i].role;
@@ -4018,10 +4026,9 @@ uint8_t *poly_model_export_ir(PolyModel *inst, int *out_len) {
     bufs[i].trainable = inst->bufs[i].trainable;
     bufs[i].trainable_set = true;
     bufs[i].transient_zero = (inst->bufs[i].flags & POLY_BIND_F_TRANSIENT_ZERO) != 0;
-    memcpy(bufs[i].shape, inst->bufs[i].shape, inst->bufs[i].ndim * sizeof(int64_t));
+    memcpy(bufs[i].shape, inst->bufs[i].shape, (size_t)inst->bufs[i].ndim * sizeof(int64_t));
   }
 
-  PolyIrEntrypoint *eps = malloc(inst->n_entrypoints * sizeof(PolyIrEntrypoint));
   for (int i = 0; i < inst->n_entrypoints; i++) {
     eps[i].name = inst->entrypoints[i].name;
     eps[i].sink = inst->entrypoints[i].logical_sink;

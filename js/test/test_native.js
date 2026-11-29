@@ -78,12 +78,26 @@ async function runNativeTensorUOpContextOwnership() {
   }
 }
 
+async function runNativeNapiCleanupErrors(pg) {
+  const binding = require('../build/Release/polygrad_napi.node')
+  assert.throws(
+    () => binding.poly_hf_load_into(Buffer.from('{}'), ['not-a-buffer'], 1, 1, 0, pg._core.ctx),
+    /Buffer|expected/
+  )
+  assert.throws(
+    () => binding.poly_detokenize(null, ['not-an-int']),
+    /integer|number|expected/
+  )
+  console.log('  [PASS] native N-API rejects invalid array elements cleanly')
+}
+
 async function main() {
   await checkLogicalRuntimeOption(polygrad, 'native')
   await runNativeDeviceSelectionSmoke()
   await runNativeCrossContextEinsumReject()
   await runNativeTensorUOpContextOwnership()
   const pg = await polygrad.create({ core: 'native' })
+  await runNativeNapiCleanupErrors(pg)
   await runDiskCopy(pg)
   const syncResult = await runSyncContractTests(polygrad, pg, { core: 'native' })
   const tensorResult = await runTensorTests(pg, () => polygrad.create({ core: 'native', device: pg.device }))

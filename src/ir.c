@@ -56,34 +56,52 @@ typedef struct {
   uint8_t *data;
   int len;
   int cap;
+  bool failed;
 } ByteBuf;
 
 static void bb_init(ByteBuf *b) {
   b->cap = 4096;
-  b->data = malloc(b->cap);
+  b->data = malloc((size_t)b->cap);
   b->len = 0;
+  b->failed = (b->data == NULL);
 }
 
-static void bb_ensure(ByteBuf *b, int need) {
-  while (b->len + need > b->cap) {
-    b->cap *= 2;
-    b->data = realloc(b->data, b->cap);
+static bool bb_ensure(ByteBuf *b, int need) {
+  if (b->failed || need < 0) return false;
+  if (need > INT_MAX - b->len) {
+    b->failed = true;
+    return false;
   }
+  while (b->len + need > b->cap) {
+    if (b->cap > INT_MAX / 2) {
+      b->failed = true;
+      return false;
+    }
+    int next_cap = b->cap * 2;
+    uint8_t *next = realloc(b->data, (size_t)next_cap);
+    if (!next) {
+      b->failed = true;
+      return false;
+    }
+    b->data = next;
+    b->cap = next_cap;
+  }
+  return true;
 }
 
 static void bb_u8(ByteBuf *b, uint8_t v) {
-  bb_ensure(b, 1);
+  if (!bb_ensure(b, 1)) return;
   b->data[b->len++] = v;
 }
 
 static void bb_u16(ByteBuf *b, uint16_t v) {
-  bb_ensure(b, 2);
+  if (!bb_ensure(b, 2)) return;
   b->data[b->len++] = v & 0xFF;
   b->data[b->len++] = (v >> 8) & 0xFF;
 }
 
 static void bb_u32(ByteBuf *b, uint32_t v) {
-  bb_ensure(b, 4);
+  if (!bb_ensure(b, 4)) return;
   for (int i = 0; i < 4; i++)
     b->data[b->len++] = (v >> (i * 8)) & 0xFF;
 }
@@ -93,7 +111,7 @@ static void bb_i32(ByteBuf *b, int32_t v) {
 }
 
 static void bb_i64(ByteBuf *b, int64_t v) {
-  bb_ensure(b, 8);
+  if (!bb_ensure(b, 8)) return;
   uint64_t u = (uint64_t)v;
   for (int i = 0; i < 8; i++)
     b->data[b->len++] = (u >> (i * 8)) & 0xFF;
@@ -106,8 +124,8 @@ static void bb_f64(ByteBuf *b, double v) {
 }
 
 static void bb_bytes(ByteBuf *b, const uint8_t *src, int n) {
-  bb_ensure(b, n);
-  memcpy(b->data + b->len, src, n);
+  if (n <= 0 || !bb_ensure(b, n)) return;
+  memcpy(b->data + b->len, src, (size_t)n);
   b->len += n;
 }
 
@@ -259,30 +277,56 @@ typedef struct {
   char **strs;
   int n;
   int cap;
+  bool failed;
 } StringTable;
 
 static void st_init(StringTable *st) {
   st->cap = 64;
-  st->strs = calloc(st->cap, sizeof(char *));
+  st->strs = calloc((size_t)st->cap, sizeof(char *));
   st->n = 0;
+  st->failed = (st->strs == NULL);
 }
 
 static uint32_t st_add(StringTable *st, const char *s) {
+  if (st->failed || !s) {
+    st->failed = true;
+    return 0;
+  }
   /* Linear search for dedup (small N expected) */
   for (int i = 0; i < st->n; i++)
     if (strcmp(st->strs[i], s) == 0) return (uint32_t)i;
   if (st->n >= st->cap) {
-    st->cap *= 2;
-    st->strs = realloc(st->strs, st->cap * sizeof(char *));
+    if (st->cap > INT_MAX / 2) {
+      st->failed = true;
+      return 0;
+    }
+    int next_cap = st->cap * 2;
+    char **next = realloc(st->strs, (size_t)next_cap * sizeof(char *));
+    if (!next) {
+      st->failed = true;
+      return 0;
+    }
+    st->strs = next;
+    st->cap = next_cap;
   }
-  st->strs[st->n] = strdup(s);
+  char *copy = strdup(s);
+  if (!copy) {
+    st->failed = true;
+    return 0;
+  }
+  st->strs[st->n] = copy;
   return (uint32_t)st->n++;
 }
 
 static void st_free(StringTable *st) {
-  for (int i = 0; i < st->n; i++)
-    free(st->strs[i]);
-  free(st->strs);
+  if (st->strs) {
+    for (int i = 0; i < st->n; i++)
+      free(st->strs[i]);
+    free(st->strs);
+  }
+  st->strs = NULL;
+  st->n = 0;
+  st->cap = 0;
 }
 
 /* Final backend PROGRAMs use tag_arg only for immutable scalar/register/label
@@ -964,6 +1008,13 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
     st_add(&strings, spec->requirements[i].entrypoint);
     st_add(&strings, spec->requirements[i].message);
   }
+  if (strings.failed) {
+    free(node_map);
+    if (topo_is_heap) free(topo);
+    st_free(&strings);
+    *out_len = 0;
+    return NULL;
+  }
   uint32_t flags = 0;
   for (int i = 0; i < spec->n_entrypoints; i++) {
     if (strcmp(spec->entrypoints[i].name, "loss") == 0) flags |= 1; /* has_loss */
@@ -1304,7 +1355,13 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
 
   free(node_map);
   if (topo_is_heap) free(topo);
+  bool failed = strings.failed || buf.failed;
   st_free(&strings);
+  if (failed) {
+    free(buf.data);
+    *out_len = 0;
+    return NULL;
+  }
 
   *out_len = buf.len;
   return buf.data;

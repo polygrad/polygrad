@@ -308,7 +308,26 @@ test-qr: build/polygrad_test build/libpolygrad.so
 	$(SAN_RUN) ./build/polygrad_test --filter qr
 	PYTHONPATH=py POLY_LIB=$(abspath build/libpolygrad.so) $(PYTHON) -m pytest -q py/tests/test_qr_dynamic.py py/tests/test_tensor.py -k qr
 
-test: build/polygrad_test
+.PHONY: test-alloc-failures
+ALLOC_FAILURE_TESTS := build/test_ir_alloc_failures
+ifeq ($(HAS_X86),1)
+  ALLOC_FAILURE_TESTS += build/test_x86_alloc_failures
+endif
+
+# Each probe instruments allocations only in its included C owner. The static
+# library supplies the rest of the core without interposing on the test process.
+$(ALLOC_FAILURE_TESTS): build/test_%: test/test_%.c build/libpolygrad.a $(PROJECT_HEADERS) Makefile
+	$(CC) $(CFLAGS_DEBUG) -UNDEBUG -o $@ $< build/libpolygrad.a $(LDFLAGS_DEBUG)
+build/test_ir_alloc_failures: src/ir.c
+build/test_x86_alloc_failures: src/renderer/isa/x86.c
+
+test-alloc-failures: $(ALLOC_FAILURE_TESTS)
+	$(SAN_RUN) ./build/test_ir_alloc_failures
+ifeq ($(HAS_X86),1)
+	$(SAN_RUN) ./build/test_x86_alloc_failures
+endif
+
+test: build/polygrad_test test-alloc-failures
 	$(SAN_RUN) ./build/polygrad_test
 
 test-fast: build/polygrad_test

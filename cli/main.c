@@ -200,7 +200,7 @@ static int run(
   PolySafetensorViewEx *views = NULL;
   PolyIOBinding *bindings = NULL;
   PolySafetensorEntry *entries = NULL;
-  int64_t(*shapes)[8] = NULL;
+  int64_t(*shapes)[POLY_IR_MAX_DIMS] = NULL;
   void **outputs = NULL;
   size_t *sizes = NULL;
   uint8_t *encoded = NULL;
@@ -223,14 +223,22 @@ static int run(
   }
   if (n_inputs) {
     bindings = calloc((size_t)n_inputs, sizeof(*bindings));
-    if (!bindings) goto done;
+    if (!bindings) {
+      error("out of memory preparing input bindings");
+      goto done;
+    }
   }
   for (int i = 0; i < n_inputs; i++) {
     int width = poly_safetensor_dtype_size(views[i].dtype);
-    if (width <= 0 || views[i].numel < 0 || (uint64_t)views[i].numel > SIZE_MAX / (unsigned)width)
+    if (width <= 0 || views[i].numel < 0 || (uint64_t)views[i].numel > SIZE_MAX / (unsigned)width) {
+      error("input tensor size or dtype is invalid");
       goto done;
+    }
     PolyDType dtype;
-    if (!poly_safetensor_to_dtype(views[i].dtype, &dtype)) goto done;
+    if (!poly_safetensor_to_dtype(views[i].dtype, &dtype)) {
+      error("unsupported input tensor dtype");
+      goto done;
+    }
     bindings[i] = (PolyIOBinding
     ){.name = views[i].name,
       .data = views[i].raw_data,
@@ -240,13 +248,19 @@ static int run(
       .ndim = views[i].ndim};
   }
   n_outputs = poly_model_entrypoint_output_count(model, entry);
-  if (n_outputs < 0) goto done;
+  if (n_outputs < 0) {
+    error("cannot query entrypoint outputs");
+    goto done;
+  }
   if (n_outputs) {
     outputs = calloc((size_t)n_outputs, sizeof(*outputs));
     sizes = calloc((size_t)n_outputs, sizeof(*sizes));
     shapes = calloc((size_t)n_outputs, sizeof(*shapes));
     entries = calloc((size_t)n_outputs, sizeof(*entries));
-    if (!outputs || !sizes || !shapes || !entries) goto done;
+    if (!outputs || !sizes || !shapes || !entries) {
+      error("out of memory preparing outputs");
+      goto done;
+    }
   }
   for (int i = 0; i < n_outputs; i++) {
     entries[i].name = poly_model_entrypoint_output_name(model, entry, i);
@@ -275,8 +289,11 @@ static int run(
   }
   for (int i = 0; i < n_outputs; i++) {
     int b = poly_model_find_buf(model, entries[i].name);
-    entries[i].ndim = poly_model_buf_current_shape(model, b, shapes[i], 8);
-    if (entries[i].ndim < 0) goto done;
+    entries[i].ndim = poly_model_buf_current_shape(model, b, shapes[i], POLY_IR_MAX_DIMS);
+    if (entries[i].ndim < 0) {
+      error("cannot read output tensor shape");
+      goto done;
+    }
     entries[i].shape = shapes[i];
     entries[i].data = outputs[i];
   }
