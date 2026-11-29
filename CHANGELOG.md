@@ -17,6 +17,8 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 - Fix `isclose` for mixed signed and unsigned integers and for floating-point
   comparisons against the minimum signed integer. Adjacent large integers
   remain distinguishable at zero tolerance.
+- Browser bundlers now resolve CommonJS `require('polygrad')` and its async
+  entry point to the packaged browser bundles without custom aliases.
 - Allow independent CUDA runtimes on different host threads, synchronizing
   initialization and restoring the caller's CUDA context after each operation.
 - Keep CPU compiled-library handles valid after failed symbol lookup or

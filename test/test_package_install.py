@@ -135,6 +135,77 @@ rt.dispose();
                 args.append('--conditions=browser')
             label = (subpath.replace('/', '-') or '-root') + ('-browser' if condition else '-node')
             run(args + ['-e', code], prefix, env, work / f'{lane}{label}.log')
+        # Verify browser CommonJS require() exports and esbuild browser bundling
+        # against the installed release tarball without consumer aliases.
+        esbuild = ROOT / 'js/node_modules/.bin' / ('esbuild.cmd' if os.name == 'nt' else 'esbuild')
+        for subpath in ('', '/browser', '/async', '/browser/async'):
+            is_async = subpath.endswith('/async')
+            slug = subpath.replace('/', '-') or '-root'
+            cjs_code = (
+                f"const assert = require('node:assert/strict');\n"
+                f"const pg = require('polygrad{subpath}');\n"
+                + (
+                    "pg.createAsync({core:'wasm'}).then(rt => {\n"
+                    "  assert.deepEqual(Array.from(new rt.Tensor([1,2,3]).mul(2).toArray()), [2,4,6]);\n"
+                    "  rt.dispose();\n"
+                    "}).catch(e => { console.error(e); process.exitCode = 1; });\n"
+                    if is_async else
+                    "const rt = pg.create({core:'wasm'});\n"
+                    "assert.deepEqual(Array.from(new rt.Tensor([1,2,3]).mul(2).toArray()), [2,4,6]);\n"
+                    "rt.dispose();\n"
+                )
+            )
+            run([node, '--conditions=browser', '-e', cjs_code], prefix, env,
+                work / f'{lane}{slug}-browser-cjs.log')
+        if esbuild.exists():
+            esbuild_check = '''
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const esbuild = process.argv[1];
+const cases = [
+  ['polygrad', false],
+  ['polygrad/browser', false],
+  ['polygrad/async', true],
+  ['polygrad/browser/async', true],
+];
+for (const [spec, isAsync] of cases) {
+  for (const mode of ['import', 'require']) {
+    const slug = `${mode}-${spec.replace(/\\//g, '_')}`;
+    const entry = path.resolve(`esbuild-${slug}.${mode === 'import' ? 'mjs' : 'cjs'}`);
+    const out = path.resolve(`esbuild-${slug}.bundle.js`);
+    const src = mode === 'import'
+      ? (isAsync
+        ? `import { createAsync } from '${spec}'; export const run = () => createAsync({core:'wasm'});\\n`
+        : `import { create } from '${spec}'; export const run = () => create({core:'wasm'});\\n`)
+      : (isAsync
+        ? `const { createAsync } = require('${spec}'); globalThis.__pg = () => createAsync({core:'wasm'});\\n`
+        : `const { create } = require('${spec}'); globalThis.__pg = () => create({core:'wasm'});\\n`);
+    fs.writeFileSync(entry, src);
+    try {
+      const fmt = mode === 'import' ? '--format=esm' : '--format=iife';
+      const r = spawnSync(esbuild, [entry, '--bundle', '--platform=browser', fmt, `--outfile=${out}`], {
+        encoding: 'utf8',
+      });
+      if (r.status !== 0) {
+        throw new Error(`${mode} ${spec} failed:\\n${r.stderr || r.stdout}`);
+      }
+      const bundled = fs.readFileSync(out, 'utf8');
+      const expected = isAsync ? 'core.async.js' : 'core.sync.js';
+      const forbidden = isAsync ? 'core.sync.js' : 'core.async.js';
+      if (!bundled.includes(expected) || bundled.includes(forbidden)) {
+        throw new Error(`${mode} ${spec} bundled wrong browser core`);
+      }
+      console.log(`OK ${mode} ${spec}`);
+    } finally {
+      fs.rmSync(entry, { force: true });
+      fs.rmSync(out, { force: true });
+    }
+  }
+}
+'''
+            run([node, '-e', esbuild_check, str(esbuild)], prefix, env,
+                work / f'{lane}-browser-esbuild.log')
     # Publication must use the tarball installed above, not a rebuild of js/.
     if hashlib.sha256(artifact.read_bytes()).hexdigest() != artifact_hash:
         raise RuntimeError('npm tarball changed during package checks')

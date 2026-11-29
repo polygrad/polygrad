@@ -127,6 +127,35 @@ function testBrowserAsyncSubpath() {
   assert.strictEqual(out, '7,14,21')
 }
 
+function testBrowserCjsExports() {
+  for (const [spec, isAsync] of [
+    ['polygrad', false],
+    ['polygrad/browser', false],
+    ['polygrad/async', true],
+    ['polygrad/browser/async', true]
+  ]) {
+    const code = isAsync
+      ? `(async () => {
+          const pg = require(${JSON.stringify(spec)})
+          let threw = false
+          try { pg.create({core:'wasm'}) } catch (e) { threw = e && e.name === 'PolyWasmSyncUnsupported' }
+          if (!threw) throw new Error('async browser require create() did not throw PolyWasmSyncUnsupported')
+          const rt = await pg.createAsync({core:'wasm'})
+          const y = new rt.Tensor([1,2,3]).mul(8)
+          console.log(Array.from(y.toArray()).join(','))
+          rt.dispose()
+        })().catch(e => { console.error(e); process.exitCode = 1 })`
+      : `const pg = require(${JSON.stringify(spec)})
+        const rt = pg.create({core:'wasm'})
+        if (rt && typeof rt.then === 'function') throw new Error('sync browser require create() returned Promise')
+        const y = new rt.Tensor([1,2,3]).mul(8)
+        console.log(Array.from(y.toArray()).join(','))
+        pg.disposeDefault(); rt.dispose()`
+    const out = nodeEval(code, ['--conditions=browser'])
+    assert.strictEqual(out, '8,16,24', `${spec} browser CJS export`)
+  }
+}
+
 function testEsbuildBundleSelection() {
   const esbuild = path.join(pkgDir, 'node_modules', '.bin', process.platform === 'win32' ? 'esbuild.cmd' : 'esbuild')
   if (!fs.existsSync(esbuild)) throw new Error('esbuild binary missing; run npm install in js/')
@@ -134,22 +163,37 @@ function testEsbuildBundleSelection() {
   fs.mkdirSync(tmpRoot, { recursive: true })
   const tmp = fs.mkdtempSync(path.join(tmpRoot, 'package-exports-'))
   try {
-    const syncEntry = path.join(tmp, 'sync.mjs')
-    const asyncEntry = path.join(tmp, 'async.mjs')
-    const syncBundle = path.join(tmp, 'sync.bundle.mjs')
-    const asyncBundle = path.join(tmp, 'async.bundle.mjs')
-    fs.writeFileSync(syncEntry, `import { Tensor } from 'polygrad'; console.log(new Tensor([1,2,3]).mul(2).toArray()[0]);\n`)
-    fs.writeFileSync(asyncEntry, `import { createAsync } from 'polygrad/async'; const pg = await createAsync({core:'wasm'}); console.log(new pg.Tensor([1,2,3]).mul(2).toArray()[0]); pg.dispose();\n`)
-    run(esbuild, [syncEntry, '--bundle', '--platform=browser', '--format=esm', `--outfile=${syncBundle}`])
-    run(esbuild, [asyncEntry, '--bundle', '--platform=browser', '--format=esm', `--outfile=${asyncBundle}`])
-    const syncText = fs.readFileSync(syncBundle, 'utf8')
-    const asyncText = fs.readFileSync(asyncBundle, 'utf8')
-    assertIncludes(syncText, 'core.sync.js', 'sync browser bundle')
-    assertIncludes(syncText, 'sync-only', 'sync browser bundle')
-    assertExcludes(syncText, 'core.async.js', 'sync browser bundle')
-    assertIncludes(asyncText, 'core.async.js', 'async browser bundle')
-    assertIncludes(asyncText, 'async-only', 'async browser bundle')
-    assertExcludes(asyncText, 'core.sync.js', 'async browser bundle')
+    const cases = [
+      ['polygrad', false],
+      ['polygrad/browser', false],
+      ['polygrad/async', true],
+      ['polygrad/browser/async', true]
+    ]
+    for (const [spec, isAsync] of cases) {
+      for (const mode of ['import', 'require']) {
+        const slug = `${mode}-${spec.replace(/\//g, '_')}`
+        const ext = mode === 'import' ? 'mjs' : 'cjs'
+        const entry = path.join(tmp, `${slug}.${ext}`)
+        const bundle = path.join(tmp, `${slug}.bundle.js`)
+        const source = mode === 'import'
+          ? (isAsync
+            ? `import { createAsync } from '${spec}'; const pg = await createAsync({core:'wasm'}); console.log(new pg.Tensor([1,2,3]).mul(2).toArray()[0]); pg.dispose();\n`
+            : `import { Tensor } from '${spec}'; console.log(new Tensor([1,2,3]).mul(2).toArray()[0]);\n`)
+          : (isAsync
+            ? `const { createAsync } = require('${spec}'); createAsync({core:'wasm'}).then(pg => { console.log(new pg.Tensor([1,2,3]).mul(2).toArray()[0]); pg.dispose(); });\n`
+            : `const { Tensor } = require('${spec}'); console.log(new Tensor([1,2,3]).mul(2).toArray()[0]);\n`)
+        fs.writeFileSync(entry, source)
+        const format = mode === 'import' ? '--format=esm' : '--format=iife'
+        run(esbuild, [entry, '--bundle', '--platform=browser', format, `--outfile=${bundle}`])
+        const text = fs.readFileSync(bundle, 'utf8')
+        const expectedCore = isAsync ? 'core.async.js' : 'core.sync.js'
+        const forbiddenCore = isAsync ? 'core.sync.js' : 'core.async.js'
+        const expectedMarker = isAsync ? 'async-only' : 'sync-only'
+        assertIncludes(text, expectedCore, `${mode} ${spec}`)
+        assertIncludes(text, expectedMarker, `${mode} ${spec}`)
+        assertExcludes(text, forbiddenCore, `${mode} ${spec}`)
+      }
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -263,6 +307,7 @@ function main() {
     ['browser condition sync subpath', testBrowserSubpathSync],
     ['browser condition async root', testBrowserConditionAsync],
     ['browser async subpath', testBrowserAsyncSubpath],
+    ['browser cjs exports', testBrowserCjsExports],
     ['esbuild bundle selection', testEsbuildBundleSelection]
   ]
   let failed = 0

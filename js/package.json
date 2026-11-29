@@ -9,7 +9,7 @@
     ".": {
       "browser": {
         "import": "./dist/polygrad.sync.mjs",
-        "require": "./src/browser.sync.js",
+        "require": "./dist/polygrad.sync.js",
         "default": "./dist/polygrad.sync.mjs"
       },
       "node": {
@@ -23,17 +23,17 @@
     "./browser": {
       "browser": {
         "import": "./dist/polygrad.sync.mjs",
-        "require": "./src/browser.sync.js",
+        "require": "./dist/polygrad.sync.js",
         "default": "./dist/polygrad.sync.mjs"
       },
       "import": "./dist/polygrad.sync.mjs",
-      "require": "./src/browser.sync.js",
+      "require": "./dist/polygrad.sync.js",
       "default": "./dist/polygrad.sync.mjs"
     },
     "./async": {
       "browser": {
         "import": "./dist/polygrad.async.mjs",
-        "require": "./src/browser.async.js",
+        "require": "./dist/polygrad.async.js",
         "default": "./dist/polygrad.async.mjs"
       },
       "node": {
@@ -47,11 +47,11 @@
     "./browser/async": {
       "browser": {
         "import": "./dist/polygrad.async.mjs",
-        "require": "./src/browser.async.js",
+        "require": "./dist/polygrad.async.js",
         "default": "./dist/polygrad.async.mjs"
       },
       "import": "./dist/polygrad.async.mjs",
-      "require": "./src/browser.async.js",
+      "require": "./dist/polygrad.async.js",
       "default": "./dist/polygrad.async.mjs"
     },
     "./package.json": "./package.json",

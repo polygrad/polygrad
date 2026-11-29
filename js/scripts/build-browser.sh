@@ -59,6 +59,10 @@ build_entry() {
     --format=iife \
     --global-name="${global_name}" \
     --outfile="${DIST_DIR}/${PKG_NAME}.${suffix}.js"
+  # Keep the browser <script> global while also exposing CommonJS module.exports
+  # so browser bundlers and Node require() resolve without node:* aliases.
+  echo "if(typeof module===\"object\"&&module&&typeof exports===\"object\"&&module.exports===exports){module.exports=${global_name};}" >> "${DIST_DIR}/${PKG_NAME}.${suffix}.js"
+  node --check "${DIST_DIR}/${PKG_NAME}.${suffix}.js"
 
   local internal="__${PKG_NAME}_${suffix//./_}"
   "${ESBUILD[@]}" "${entry}" \
