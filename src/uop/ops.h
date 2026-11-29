@@ -415,6 +415,19 @@ int poly_uop_substitute_many(
     PolyUOp **out
 );
 
+/* Single-pass substitution matching pinned UOp.substitute(..., walk=True):
+ * matched nodes map directly to their replacement without traversing into
+ * replacements or re-matching rebuilt parents against the substitution map. */
+int poly_uop_substitute_many_walk(
+    PolyCtx *ctx,
+    PolyUOp **roots,
+    int n_roots,
+    PolyUOp **from,
+    PolyUOp **to,
+    int n,
+    PolyUOp **out
+);
+
 #ifdef POLY_TESTING
 /* Fail one nonempty substitution after count successful calls; -1 disables. */
 void poly_uop_test_substitute_fail_after(int count);

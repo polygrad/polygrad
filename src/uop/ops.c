@@ -3935,128 +3935,18 @@ static bool sub_stack_push(SubFrame **stack, int *n, int *cap, SubFrame f) {
   return true;
 }
 
-static bool substitute_opaque_body_op(PolyOps op) {
-  return op == POLY_OP_CALL || op == POLY_OP_FUNCTION;
+/* Pinned uop/ops.py:1179,1662,1704: FUNCTION bodies and opaque CALL bodies
+ * stay pinned when enter_calls is false; a CALL of an address/dataflow node is
+ * not an opaque body. */
+static bool substitute_is_opaque_call_body(PolyOps op) {
+  return op == POLY_OP_SINK || op == POLY_OP_PROGRAM || op == POLY_OP_LINEAR ||
+         op == POLY_OP_COPY || op == POLY_OP_CUSTOM_FUNCTION;
 }
 
-/* Discover only the identity pins that pinned RewriteContext will eventually
- * install while traversing these roots in order. This dry traversal follows
- * substitutions and shared-memo visibility but creates no UOps. Preinstalling
- * the final pins prevents an earlier standalone body root from allocating a
- * rebuilt UOp that a later CALL/FUNCTION owner overwrites with body->body.
- *
- * This is deliberately ordered rather than a whole-graph opaque-body scan: if
- * an outer owner pins its body before that body is exposed as a later root,
- * nested owners inside it are not visited, matching the pinned probe. */
-static bool substitute_collect_opaque_pins(
-    PolyUOp **roots,
-    int n_roots,
-    PolyMap *sub_map,
-    PolyUOp ***out_pins,
-    int *out_n_pins
-) {
-  if (!roots || n_roots < 0 || !sub_map || !out_pins || !out_n_pins) return false;
-  *out_pins = NULL;
-  *out_n_pins = 0;
-
-  PolyMap *done = poly_map_new(256);
-  PolyMap *visiting = poly_map_new(256);
-  PolyMap *pin_seen = poly_map_new(64);
-  SubFrame *stack = NULL;
-  PolyUOp **pins = NULL;
-  int n_stack = 0, cap_stack = 0, n_pins = 0, pins_cap = 0;
-  bool ok = done && visiting && pin_seen;
-
-  for (int root_idx = 0; ok && root_idx < n_roots; root_idx++) {
-    PolyUOp *root = roots[root_idx];
-    if (!root) {
-      ok = false;
-      break;
-    }
-    if (poly_map_get(done, poly_ptr_hash(root), root, poly_ptr_eq)) continue;
-    ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){root, NULL, 0});
-
-    while (ok && n_stack > 0) {
-      SubFrame f = stack[--n_stack];
-      PolyUOp *u = f.u;
-      if (!u) {
-        ok = false;
-        break;
-      }
-      uint32_t h = poly_ptr_hash(u);
-
-      if (f.stage == 0) {
-        if (poly_map_get(done, h, u, poly_ptr_eq)) continue;
-        if (poly_map_get(visiting, h, u, poly_ptr_eq)) {
-          ok = false;
-          break;
-        }
-        poly_map_set(visiting, h, u, (void *)(uintptr_t)1, poly_ptr_eq);
-
-        PolyUOp *sub = poly_map_get(sub_map, h, u, poly_ptr_eq);
-        if (sub) {
-          ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, sub, 2}) &&
-               sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){sub, NULL, 0});
-          continue;
-        }
-
-        int first_src = 0;
-        if (substitute_opaque_body_op(u->op) && u->n_src > 0) {
-          PolyUOp *body = u->src[0];
-          if (!body || (poly_map_get(visiting, poly_ptr_hash(body), body, poly_ptr_eq) &&
-                        !poly_map_get(done, poly_ptr_hash(body), body, poly_ptr_eq))) {
-            ok = false;
-            break;
-          }
-          if (!poly_map_get(pin_seen, poly_ptr_hash(body), body, poly_ptr_eq)) {
-            if (n_pins >= pins_cap) {
-              int new_cap = pins_cap ? pins_cap * 2 : 16;
-              PolyUOp **new_pins = realloc(pins, (size_t)new_cap * sizeof(*new_pins));
-              if (!new_pins) {
-                ok = false;
-                break;
-              }
-              pins = new_pins;
-              pins_cap = new_cap;
-            }
-            pins[n_pins++] = body;
-            poly_map_set(pin_seen, poly_ptr_hash(body), body, (void *)(uintptr_t)1, poly_ptr_eq);
-          }
-          /* A later owner overwrites any earlier rewritten result for body. */
-          poly_map_set(done, poly_ptr_hash(body), body, (void *)(uintptr_t)1, poly_ptr_eq);
-          first_src = 1;
-        }
-
-        ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, NULL, 1});
-        for (int i = u->n_src - 1; ok && i >= first_src; i--) {
-          PolyUOp *src = u->src[i];
-          if (!src || poly_map_get(done, poly_ptr_hash(src), src, poly_ptr_eq)) continue;
-          ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){src, NULL, 0});
-        }
-        continue;
-      }
-
-      if (f.stage == 2 &&
-          (!f.link || !poly_map_get(done, poly_ptr_hash(f.link), f.link, poly_ptr_eq))) {
-        ok = false;
-        break;
-      }
-      poly_map_set(done, h, u, (void *)(uintptr_t)1, poly_ptr_eq);
-      poly_map_remove(visiting, h, u, poly_ptr_eq);
-    }
-  }
-
-  poly_map_destroy(pin_seen);
-  poly_map_destroy(visiting);
-  poly_map_destroy(done);
-  free(stack);
-  if (!ok) {
-    free(pins);
-    return false;
-  }
-  *out_pins = pins;
-  *out_n_pins = n_pins;
-  return true;
+static bool substitute_has_opaque_body(const PolyUOp *u) {
+  if (!u || u->n_src <= 0 || !u->src[0]) return false;
+  if (u->op == POLY_OP_FUNCTION) return true;
+  return u->op == POLY_OP_CALL && substitute_is_opaque_call_body(u->src[0]->op);
 }
 
 static bool substitute_iter(
@@ -4064,6 +3954,7 @@ static bool substitute_iter(
     PolyUOp *root,
     PolyMap *sub_map,
     PolyMap *memo,
+    bool walk,
     PolyUOp **out
 ) {
   if (!ctx || !root || !sub_map || !memo || !out) return false;
@@ -4092,6 +3983,11 @@ static bool substitute_iter(
 
       PolyUOp *sub = poly_map_get(sub_map, h, u, poly_ptr_eq);
       if (sub) {
+        if (walk) {
+          poly_map_set(memo, h, u, sub, poly_ptr_eq);
+          poly_map_remove(visiting, h, u, poly_ptr_eq);
+          continue;
+        }
         PolyUOp *cached = poly_map_get(memo, poly_ptr_hash(sub), sub, poly_ptr_eq);
         if (cached) {
           poly_map_set(memo, h, u, cached, poly_ptr_eq);
@@ -4105,16 +4001,12 @@ static bool substitute_iter(
 
       ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, NULL, 1});
       int first_src = 0;
-      if (substitute_opaque_body_op(u->op) && u->n_src > 0) {
-        /* Pinned graph_rewrite keeps a CALL/FUNCTION's code body opaque unless
-         * enter_calls is explicitly enabled. Scope discovery still enters the
-         * body, but default substitution preserves source zero exactly and
-         * rewrites only the external arguments. */
+      if (substitute_has_opaque_body(u)) {
+        /* Pinned graph_rewrite installs replace[body] = body only when visiting
+         * the CALL/FUNCTION node itself (not in a pre-pass), so an earlier
+         * direct consumer of body still rewrites its own view while the body
+         * inside CALL/FUNCTION and any later reads remain pinned. */
         PolyUOp *body = u->src[0];
-        if (!body) {
-          ok = false;
-          break;
-        }
         poly_map_set(memo, poly_ptr_hash(body), body, body, poly_ptr_eq);
         first_src = 1;
       }
@@ -4171,10 +4063,11 @@ static bool substitute_iter(
                    : poly_uop(ctx, u->op, u->dtype, new_srcs, u->n_src, u->arg);
     }
     if (new_srcs != src_buf) free(new_srcs);
-    /* Pinned graph_rewrite also matches the rebuilt parent. In particular,
-     * restoring a child RANGE can restore a placeholder parent's identity;
-     * matching only before source substitution leaks that PLACEHOLDER. */
-    if (result != u && poly_map_get(sub_map, poly_ptr_hash(result), result, poly_ptr_eq)) {
+    /* Pinned unified_rewrite (walk=False) also matches the rebuilt parent. In
+     * particular, restoring a child RANGE can restore a placeholder parent's
+     * identity; walk_rewrite (walk=True) is strictly single-pass and must not
+     * re-match rebuilt nodes against sub_map. */
+    if (!walk && result != u && poly_map_get(sub_map, poly_ptr_hash(result), result, poly_ptr_eq)) {
       ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, result, 2}) &&
            sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){result, NULL, 0});
       continue;
@@ -4200,13 +4093,14 @@ void poly_uop_test_substitute_fail_after(int count) {
 }
 #endif
 
-int poly_uop_substitute_many(
+static int uop_substitute_many_impl(
     PolyCtx *ctx,
     PolyUOp **roots,
     int n_roots,
     PolyUOp **from,
     PolyUOp **to,
     int n,
+    bool walk,
     PolyUOp **out
 ) {
   if (!ctx || n_roots < 0 || n < 0 || (n_roots > 0 && (!roots || !out)) ||
@@ -4248,17 +4142,6 @@ int poly_uop_substitute_many(
       out[i] = roots[i];
     }
   } else {
-    PolyUOp **opaque_pins = NULL;
-    int n_opaque_pins = 0;
-    if (!substitute_collect_opaque_pins(roots, n_roots, sub_map, &opaque_pins, &n_opaque_pins)) {
-      rc = -1;
-    }
-    for (int i = 0; rc == 0 && i < n_opaque_pins; i++) {
-      PolyUOp *body = opaque_pins[i];
-      poly_map_set(memo, poly_ptr_hash(body), body, body, poly_ptr_eq);
-    }
-    free(opaque_pins);
-
     for (int i = 0; rc == 0 && i < n_roots; i++) {
       PolyUOp *root = roots[i];
       if (!root) {
@@ -4266,15 +4149,16 @@ int poly_uop_substitute_many(
         break;
       }
       PolyUOp *rewritten = poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq);
-      if (!rewritten && (!substitute_iter(ctx, root, sub_map, memo, &rewritten) || !rewritten)) {
+      if (!rewritten &&
+          (!substitute_iter(ctx, root, sub_map, memo, walk, &rewritten) || !rewritten)) {
         rc = -1;
         break;
       }
     }
     /* Pinned UOp.sink(*roots).substitute(...) owns one shared RewriteContext
      * and reads every SINK source only after the complete ordered traversal.
-     * A later CALL/FUNCTION can therefore identity-pin a body that was also an
-     * earlier root. Read outputs from that final shared memo. */
+     * A later CALL/FUNCTION overwrites memo[body] = body in-place, while any
+     * earlier parent wrapping body already materialized its rewritten copy. */
     for (int i = 0; rc == 0 && i < n_roots; i++) {
       out[i] = poly_map_get(memo, poly_ptr_hash(roots[i]), roots[i], poly_ptr_eq);
       if (!out[i]) rc = -1;
@@ -4284,6 +4168,30 @@ int poly_uop_substitute_many(
   poly_map_destroy(sub_map);
   poly_map_destroy(memo);
   return rc;
+}
+
+int poly_uop_substitute_many(
+    PolyCtx *ctx,
+    PolyUOp **roots,
+    int n_roots,
+    PolyUOp **from,
+    PolyUOp **to,
+    int n,
+    PolyUOp **out
+) {
+  return uop_substitute_many_impl(ctx, roots, n_roots, from, to, n, false, out);
+}
+
+int poly_uop_substitute_many_walk(
+    PolyCtx *ctx,
+    PolyUOp **roots,
+    int n_roots,
+    PolyUOp **from,
+    PolyUOp **to,
+    int n,
+    PolyUOp **out
+) {
+  return uop_substitute_many_impl(ctx, roots, n_roots, from, to, n, true, out);
 }
 
 PolyUOp *poly_uop_substitute(PolyCtx *ctx, PolyUOp *root, PolyUOp **from, PolyUOp **to, int n) {

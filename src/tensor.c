@@ -590,7 +590,12 @@ int poly_tensor_apply_realize_map_tracked(
     rc = 0;
     goto cleanup;
   }
-  if (poly_uop_substitute_many(ctx, rewrite_roots, n_rewrite, from, to, n, rewrite_results) != 0)
+  /* Pinned tensor.py:257 _apply_map_to_tensors uses substitute(..., walk=True):
+   * single-pass substitution without re-matching rebuilt parents (otherwise
+   * sequential realization of lazy RNG counters collapses independent tensors
+   * onto the same buffer). */
+  if (poly_uop_substitute_many_walk(ctx, rewrite_roots, n_rewrite, from, to, n, rewrite_results) !=
+      0)
     goto cleanup;
 
   for (int rewrite = 0; rewrite < n_rewrite; rewrite++) {

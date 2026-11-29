@@ -3401,6 +3401,18 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('sequential uniform realizations keep distinct storage', isolatedRuntime(async runtime => {
+    runtime.Tensor.manual_seed(17)
+    const weights = Array.from({length: 4}, () => runtime.Tensor.uniform(16, 4, {low: -0.5, high: 0.5}))
+    for (const t of weights) await t.realize()
+    const before = await Promise.all(weights.map(t => t.toArray()))
+    const bumped = Float32Array.from(before[2], v => v + 0.25)
+    await weights[2].assign(new runtime.Tensor(bumped).reshape([16, 4])).realize()
+    const after = await Promise.all(weights.map(t => t.toArray()))
+    const changed = after.map((arr, i) => arr.some((v, j) => v !== before[i][j]) ? i : -1).filter(i => i >= 0)
+    assert(JSON.stringify(changed) === '[2]', `expected only [2] changed, got ${JSON.stringify(changed)}`)
+  }))
+
   await test('logaddexp tails and mixed curvature', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const relative = (actual, expected, tolerance = 1e-5) => {

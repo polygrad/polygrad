@@ -298,10 +298,11 @@ PolyUOp *poly_memory_plan_rewrite(
     from[i] = buffers[i].buffer;
     to[i] = buffers[i].replacement;
   }
-  /* Like memory_plan_rewrite's final substitute, publish only a completed
-   * rewrite. The convenience API returns its input on failure. */
+  /* Like memory_plan_rewrite's final substitute(..., walk=True), publish only
+   * a completed single-pass rewrite. The convenience API returns its input on
+   * failure. */
   PolyUOp *planned = NULL;
-  if (poly_uop_substitute_many(ctx, &linear, 1, from, to, buffer_count, &planned) != 0)
+  if (poly_uop_substitute_many_walk(ctx, &linear, 1, from, to, buffer_count, &planned) != 0)
     planned = NULL;
   free(from);
   free(to);

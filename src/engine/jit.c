@@ -720,9 +720,11 @@ PolyUOp *poly_jit_lower(
   }
   PolyUOp *parameterized = linear;
   /* jit_lower must not compile captured storage when input parameterization
-   * failed: that would silently replay against the original inputs. */
-  int rc =
-      poly_uop_substitute_many(ctx, &linear, 1, input_uops, params, n_input_uops, &parameterized);
+   * failed: that would silently replay against the original inputs.
+   * Matches pinned engine/jit.py:70 walk=True. */
+  int rc = poly_uop_substitute_many_walk(
+      ctx, &linear, 1, input_uops, params, n_input_uops, &parameterized
+  );
   free(params);
   if (rc != 0) return NULL;
   PolyUOp *planned = poly_memory_plan_rewrite(ctx, parameterized, held_bufs, n_held_bufs);

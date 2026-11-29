@@ -3098,6 +3098,109 @@ TEST(uop, substitute_nested_replacements_rewrite_replacement_graph) {
   PASS();
 }
 
+TEST(uop, substitute_many_walk_is_single_pass) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *y = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *z = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *one = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(1.0));
+  PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(2.0));
+
+  /* 1. Replacement values are not traversed in walk mode. */
+  PolyUOp *replacement = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, y, one, poly_arg_none());
+  PolyUOp *expr = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, x, two, poly_arg_none());
+  PolyUOp *from1[2] = {x, y};
+  PolyUOp *to1[2] = {replacement, z};
+  PolyUOp *out1 = NULL;
+  ASSERT_INT_EQ(poly_uop_substitute_many_walk(ctx, &expr, 1, from1, to1, 2, &out1), 0);
+  ASSERT_NOT_NULL(out1);
+  ASSERT_INT_EQ(out1->op, POLY_OP_MUL);
+  ASSERT_PTR_EQ(out1->src[1], two);
+  ASSERT_PTR_EQ(out1->src[0], replacement);
+  ASSERT_PTR_EQ(out1->src[0]->src[0], y);
+
+  /* 2. Rebuilt parents are not re-matched against sub_map in walk mode.
+   * When c1 = x + 1 and c2 = c1 + 1, substituting {c1 -> x} must rewrite c2
+   * into x + 1 (== c1) rather than re-matching c1 and collapsing c2 to x. */
+  PolyUOp *c1 = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, x, one, poly_arg_none());
+  PolyUOp *c2 = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, c1, one, poly_arg_none());
+  PolyUOp *c3 = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, c2, one, poly_arg_none());
+  PolyUOp *roots[2] = {c2, c3};
+  PolyUOp *out2[2] = {NULL, NULL};
+  PolyUOp *from2[1] = {c1};
+  PolyUOp *to2[1] = {x};
+  ASSERT_INT_EQ(poly_uop_substitute_many_walk(ctx, roots, 2, from2, to2, 1, out2), 0);
+  ASSERT_PTR_EQ(out2[0], c1);
+  ASSERT_PTR_EQ(out2[1], c2);
+  ASSERT_PTR_NEQ(out2[0], out2[1]);
+
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(uop, substitute_direct_read_before_function_body_matches_pin) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *c1 = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(1));
+  PolyUOp *c2 = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(2));
+  PolyUOp *tup = poly_uop(ctx, POLY_OP_TUPLE, POLY_VOID, &c1, 1, poly_arg_none());
+  PolyUOp *wrap = poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, &tup, 1, poly_arg_none());
+  PolyUOp *fn_src[2] = {tup, c1};
+  PolyUOp *fn = poly_uop(ctx, POLY_OP_FUNCTION, POLY_VOID, fn_src, 2, poly_arg_none());
+  PolyUOp *from[1] = {c1};
+  PolyUOp *to[1] = {c2};
+
+  for (int walk = 0; walk < 2; walk++) {
+    /* 1. Direct consumer before FUNCTION: consumer gets 2, FUNCTION body stays 1. */
+    PolyUOp *sink_wrap_first_src[2] = {wrap, fn};
+    PolyUOp *sink_wrap_first =
+        poly_uop(ctx, POLY_OP_SINK, POLY_VOID, sink_wrap_first_src, 2, poly_arg_none());
+    PolyUOp *out_single = NULL;
+    int rc = walk
+                 ? poly_uop_substitute_many_walk(ctx, &sink_wrap_first, 1, from, to, 1, &out_single)
+                 : poly_uop_substitute_many(ctx, &sink_wrap_first, 1, from, to, 1, &out_single);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_NOT_NULL(out_single);
+    ASSERT_PTR_EQ(out_single->src[0]->src[0]->src[0], c2);
+    ASSERT_PTR_EQ(out_single->src[1]->src[0]->src[0], c1);
+    ASSERT_PTR_EQ(out_single->src[1]->src[1], c2);
+
+    /* Multi-root form matches single SINK order. */
+    PolyUOp *roots_wrap_first[2] = {wrap, fn};
+    PolyUOp *out_multi[2] = {NULL, NULL};
+    rc = walk ? poly_uop_substitute_many_walk(ctx, roots_wrap_first, 2, from, to, 1, out_multi)
+              : poly_uop_substitute_many(ctx, roots_wrap_first, 2, from, to, 1, out_multi);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_PTR_EQ(out_multi[0]->src[0]->src[0], c2);
+    ASSERT_PTR_EQ(out_multi[1]->src[0]->src[0], c1);
+    ASSERT_PTR_EQ(out_multi[1]->src[1], c2);
+
+    /* 2. FUNCTION before direct consumer: FUNCTION pins tup -> tup so both stay 1. */
+    PolyUOp *sink_fn_first_src[2] = {fn, wrap};
+    PolyUOp *sink_fn_first =
+        poly_uop(ctx, POLY_OP_SINK, POLY_VOID, sink_fn_first_src, 2, poly_arg_none());
+    PolyUOp *out_fn_first = NULL;
+    rc = walk ? poly_uop_substitute_many_walk(ctx, &sink_fn_first, 1, from, to, 1, &out_fn_first)
+              : poly_uop_substitute_many(ctx, &sink_fn_first, 1, from, to, 1, &out_fn_first);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_PTR_EQ(out_fn_first->src[0]->src[0]->src[0], c1);
+    ASSERT_PTR_EQ(out_fn_first->src[0]->src[1], c2);
+    ASSERT_PTR_EQ(out_fn_first->src[1]->src[0]->src[0], c1);
+
+    /* 3. Non-opaque CALL (dataflow callee) rewrites src[0] like pinned ops.py:1662. */
+    PolyUOp *call_src[2] = {c1, c1};
+    PolyUOp *dataflow_call = poly_uop(ctx, POLY_OP_CALL, POLY_INT32, call_src, 2, poly_arg_none());
+    PolyUOp *out_call = NULL;
+    rc = walk ? poly_uop_substitute_many_walk(ctx, &dataflow_call, 1, from, to, 1, &out_call)
+              : poly_uop_substitute_many(ctx, &dataflow_call, 1, from, to, 1, &out_call);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_PTR_EQ(out_call->src[0], c2);
+    ASSERT_PTR_EQ(out_call->src[1], c2);
+  }
+
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, substitute_keeps_call_and_function_bodies_opaque) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *old = poly_test_buffer(ctx, POLY_FLOAT32, 1);

@@ -4587,6 +4587,36 @@ TEST(tensor, einsum_c_api_rejects_oversized_formula_parts) {
   PASS();
 }
 
+TEST(tensor, sequential_rand_realizations_keep_distinct_storage) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  poly_tensor_manual_seed(ctx, 17);
+
+  int64_t shape[2] = {16, 4};
+  PolyTensor *weights[4];
+  PolyTensor *realized[4] = {0};
+  for (int i = 0; i < 4; i++) {
+    weights[i] = poly_tensor_rand(ctx, shape, 2, POLY_FLOAT32, POLY_DEVICE_CPU, 0);
+    ASSERT_NOT_NULL(weights[i]);
+  }
+  for (int i = 0; i < 4; i++) {
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, &weights[i], 1, &realized[i]), 0);
+    ASSERT_NOT_NULL(realized[i]);
+  }
+  for (int i = 0; i < 4; i++) {
+    for (int j = i + 1; j < 4; j++) {
+      ASSERT_PTR_NEQ(weights[i]->uop_physical, weights[j]->uop_physical);
+      ASSERT_PTR_NEQ(realized[i]->uop_physical, realized[j]->uop_physical);
+    }
+  }
+  for (int i = 0; i < 4; i++) {
+    if (realized[i] != weights[i]) poly_tensor_release(realized[i]);
+    poly_tensor_release(weights[i]);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, einsum_c_api_matmul_shape_matches_tinygrad) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = make_buf(ctx, (int64_t[]){2, 2}, 2);

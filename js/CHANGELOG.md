@@ -6,6 +6,9 @@ This release corrects explicit backward gradients and floating-point results,
 and fixes a WebGPU readback hang when mixing runtime types.
 
 - Preserve embedded NUL when encoding and decoding text, and leading U+FEFF in Wasm decoding.
+- Keep independently initialized parameters in separate storage during
+  realization. Updating one LSTM weight could overwrite another when training
+  with Adam in eager or JIT mode.
 - Allow independent CUDA runtimes on different host threads, synchronizing
   initialization and restoring the caller's CUDA context after each operation.
 - Keep CPU compiled-library handles valid after failed symbol lookup or

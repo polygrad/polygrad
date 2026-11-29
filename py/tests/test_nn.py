@@ -337,6 +337,80 @@ def test_lstm_cell_state_and_gradients():
     assert cell.weight_ih.grad is not None
     assert np.isfinite(cell.weight_ih.grad.numpy()).all()
 
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize'])
+def test_sequential_uniform_realizations_keep_distinct_storage(logical):
+    from polygrad import create
+    with create(device='CPU', logical=logical) as rt:
+        rt.Tensor.manual_seed(17)
+        weights = [rt.Tensor.uniform(16, 4, low=-0.5, high=0.5) for _ in range(4)]
+        for t in weights:
+            t.realize().is_param_(True)
+        bases = [t.uop.base.raw for t in weights]
+        assert len(set(bases)) == 4
+        before = [t.numpy().copy() for t in weights]
+        weights[2].copy_from(before[2] + np.float32(0.25))
+        changed = [i for i, t in enumerate(weights) if not np.array_equal(before[i], t.numpy())]
+        assert changed == [2]
+        for t in weights:
+            t.dispose()
+
+
+def test_lstm_cell_independent_parameters_and_adam_eager_jit():
+    from polygrad import create, Jit
+    rng = np.random.default_rng(17)
+    inputs = [rng.standard_normal((2, 4)).astype(np.float32) for _ in range(3)]
+
+    def run_training(capture):
+        with create(device='CPU', logical='always') as rt:
+            rt.Tensor.manual_seed(17)
+            actor = rt.nn.LSTMCell(4, 4)
+            critic = rt.nn.LSTMCell(4, 4)
+            params = []
+            for cell in (actor, critic):
+                for tensor in rt.nn.state.get_state_dict(cell).values():
+                    params.append(tensor.realize().is_param_(True))
+            # Verify independently initialized parameters never alias storage.
+            assert len({p.uop.base.raw for p in params}) == len(params)
+            before_hh = critic.weight_hh.numpy().copy()
+            before_ih = critic.weight_ih.numpy().copy()
+            critic.weight_ih.copy_from(before_ih + np.float32(0.25))
+            np.testing.assert_array_equal(before_hh, critic.weight_hh.numpy())
+            critic.weight_ih.copy_from(before_ih)
+
+            optim = rt.nn.optim.Adam(params, lr=1e-3, eps=1e-5)
+
+            def step(x):
+                optim.zero_grad()
+                with Context(TRAINING=1):
+                    ha, ca = actor(x)
+                    hc, cc = critic(ha)
+                    loss = (ha.square().mean() + ca.square().mean() +
+                            hc.square().mean() + cc.square().mean())
+                    loss.backward()
+                    return tuple(optim.schedule_step())
+
+            fn = Jit(step) if capture else step
+            try:
+                for arr in inputs:
+                    x = rt.Tensor(arr).realize()
+                    out = fn(x)
+                    out[0].realize(*out[1:])
+                    x.dispose()
+                return [p.numpy().copy() for p in params]
+            finally:
+                if capture:
+                    fn.reset()
+                optim.dispose()
+                for p in params:
+                    p.dispose()
+
+    eager_params = run_training(capture=False)
+    jit_params = run_training(capture=True)
+    for eager, jitted in zip(eager_params, jit_params):
+        assert np.isfinite(eager).all()
+        np.testing.assert_allclose(jitted, eager, rtol=1e-5, atol=1e-6)
+
 def test_dropout_module_uses_tensor_contract():
     x = Tensor([1., 2., 3.])
     with Context(TRAINING=1):
