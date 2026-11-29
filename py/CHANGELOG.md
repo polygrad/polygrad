@@ -5,6 +5,7 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
+- Encode strings containing embedded NUL through the length-aware C tokenizer.
 - Allow independent CUDA runtimes on different host threads, synchronizing
   initialization and restoring the caller's CUDA context after each operation.
 - Keep CPU compiled-library handles valid after failed symbol lookup or

@@ -9,6 +9,7 @@
 #ifndef POLY_TOKENIZER_H
 #define POLY_TOKENIZER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -60,10 +61,19 @@ void poly_tokenizer_free(PolyTokenizer *tok);
 /* Encode / Decode */
 
 /*
- * Encode UTF-8 text to token IDs. Returns number of tokens written, or -1
- * for invalid UTF-8, missing byte tokens or allocation failure.
- * If ids_out is NULL, returns the count without writing.
+ * Encode text_len UTF-8 bytes, including embedded NULs, to at most max_ids
+ * tokens. text may be NULL for zero bytes; text_len must be below INT32_MAX.
+ * If ids_out is NULL, return the count without writing. Return -1 on error.
  */
+int poly_tokenize_utf8(
+    const PolyTokenizer *tok,
+    const char *text,
+    size_t text_len,
+    int *ids_out,
+    int max_ids
+);
+
+/* Convenience entry point for NUL-terminated C strings. */
 int poly_tokenize(const PolyTokenizer *tok, const char *text, int *ids_out, int max_ids);
 
 /*

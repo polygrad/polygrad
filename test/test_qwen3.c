@@ -310,6 +310,18 @@ TEST(qwen3, tokenizer_json_byte_bpe) {
             diagnostic[0] == '\0' && poly_tokenizer_bos_id(tok) == -1;
   char text[32];
   ok &= poly_detokenize(tok, ids, count, text, sizeof(text)) == 10 && !strcmp(text, "abc<end>ab");
+  /* A byte span need not end in NUL; the legacy ABI still stops at the first NUL. */
+  const char span[] = {'A', 0, 'B'};
+  ok &= poly_tokenize_utf8(tok, span, sizeof(span), NULL, 8) == 3;
+  ok &= poly_tokenize_utf8(tok, span, sizeof(span), ids, 8) == 3 && ids[0] == 65 && ids[1] == 0 &&
+        ids[2] == 66;
+  ok &= poly_detokenize(tok, ids, 3, text, sizeof(text)) == 3 && !memcmp(text, span, 3);
+  ok &= poly_tokenize_utf8(tok, span, sizeof(span), ids, 2) == 2 && ids[1] == 0;
+  ok &= poly_tokenize(tok, span, ids, 8) == 1 && ids[0] == 65;
+  ok &= poly_tokenize_utf8(tok, NULL, 0, NULL, 8) == 0;
+  ok &= poly_tokenize_utf8(tok, NULL, 1, NULL, 8) == -1;
+  ok &= poly_tokenize_utf8(tok, span, SIZE_MAX, NULL, 8) == -1;
+  ok &= poly_tokenize_utf8(tok, "A\0\xff", 3, NULL, 8) == -1;
   poly_tokenizer_free(tok);
   ASSERT_TRUE(ok);
   cJSON *config = cJSON_ParseWithLength(raw, n);

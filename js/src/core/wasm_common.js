@@ -2395,28 +2395,44 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     },
 
     tokenize(tokPtr, text) {
-      const textPtr = allocString(text)
+      const bytes = new TextEncoder().encode(String(text))
+      if (bytes.length >= 0x7fffffff) throw new RangeError('polygrad: tokenize input too large')
+      const textPtr = malloc(bytes.length || 1)
+      if (!textPtr) throw new Error('polygrad: tokenize allocation failed')
       let idsPtr = 0
       try {
-        const n = Module._poly_tokenize(tokPtr, textPtr, 0, 0x7fffffff)
+        heapU8().set(bytes, textPtr)
+        const n = Module._poly_tokenize_utf8(tokPtr, textPtr, bytes.length, 0, 0x7fffffff)
         if (n < 0) throw new Error('polygrad: tokenization failed')
-        idsPtr = malloc((n + 1) * 4)
-        if (Module._poly_tokenize(tokPtr, textPtr, idsPtr, n) !== n)
+        if (n > 0xffffffff / 4) throw new RangeError('polygrad: token array too large')
+        idsPtr = malloc((n || 1) * 4)
+        if (!idsPtr) throw new Error('polygrad: tokenize allocation failed')
+        if (Module._poly_tokenize_utf8(tokPtr, textPtr, bytes.length, idsPtr, n) !== n)
           throw new Error('polygrad: tokenization failed')
         return new Int32Array(heap32().subarray(idsPtr >>> 2, (idsPtr >>> 2) + n))
       } finally {Module._free(idsPtr); Module._free(textPtr)}
     },
 
     detokenize(tokPtr, ids) {
-      const idsPtr = malloc(ids.length * 4)
-      for (let i = 0; i < ids.length; i++) heap32()[(idsPtr >>> 2) + i] = ids[i]
-      const size = Module._poly_detokenize(tokPtr, idsPtr, ids.length, 0, 0) + 1
-      if (size <= 0) {Module._free(idsPtr); throw new Error('polygrad: decode failed')}
-      const bufPtr = malloc(size)
-      Module._poly_detokenize(tokPtr, idsPtr, ids.length, bufPtr, size)
-      const text = readCString(bufPtr)
-      Module._free(bufPtr); Module._free(idsPtr)
-      return text
+      if (ids.length > 0x7fffffff || ids.length > Math.floor(0x7fffffff / 4))
+        throw new RangeError('polygrad: token array too large')
+      const idsPtr = malloc((ids.length || 1) * 4)
+      if (!idsPtr) throw new Error('polygrad: decode allocation failed')
+      let bufPtr = 0
+      try {
+        for (let i = 0; i < ids.length; i++) heap32()[(idsPtr >>> 2) + i] = ids[i]
+        const len = Module._poly_detokenize(tokPtr, idsPtr, ids.length, 0, 0)
+        if (len < 0 || len >= 0x7fffffff) throw new Error('polygrad: decode failed')
+        bufPtr = malloc(len + 1)
+        if (!bufPtr) throw new Error('polygrad: decode allocation failed')
+        if (Module._poly_detokenize(tokPtr, idsPtr, ids.length, bufPtr, len + 1) !== len)
+          throw new Error('polygrad: decode failed')
+        // The first U+FEFF is token content, including at the start of a string.
+        return new TextDecoder('utf-8', {ignoreBOM:true}).decode(heapU8().subarray(bufPtr, bufPtr + len))
+      } finally {
+        if (bufPtr) Module._free(bufPtr)
+        Module._free(idsPtr)
+      }
     },
 
     tokenizerFree(tokPtr) { Module._poly_tokenizer_free(tokPtr) },

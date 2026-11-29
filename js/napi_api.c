@@ -4964,25 +4964,49 @@ static napi_value napi_poly_tokenize(napi_env env, napi_callback_info info) {
   PolyTokenizer *tok = get_external(env, argv[0]);
   size_t text_len;
   NAPI_CALL(env, napi_get_value_string_utf8(env, argv[1], NULL, 0, &text_len));
+  if (text_len >= INT32_MAX) {
+    napi_throw_range_error(env, NULL, "polygrad: tokenize input too large");
+    return NULL;
+  }
   char *text = malloc(text_len + 1);
-  NAPI_CALL(env, napi_get_value_string_utf8(env, argv[1], text, text_len + 1, &text_len));
-  int n = poly_tokenize(tok, text, NULL, INT32_MAX);
-  int *ids = n >= 0 ? malloc(((size_t)n + 1) * sizeof(*ids)) : NULL;
-  if (!ids || poly_tokenize(tok, text, ids, n) != n) {
+  if (!text) {
+    napi_throw_error(env, NULL, "polygrad: tokenize allocation failed");
+    return NULL;
+  }
+  if (napi_get_value_string_utf8(env, argv[1], text, text_len + 1, &text_len) != napi_ok) {
+    free(text);
+    bool pending = false;
+    napi_is_exception_pending(env, &pending);
+    if (!pending) napi_throw_error(env, NULL, "polygrad: failed to read tokenize input");
+    return NULL;
+  }
+  int n = poly_tokenize_utf8(tok, text, text_len, NULL, INT32_MAX);
+  int *ids = (n >= 0 && (size_t)n < SIZE_MAX / sizeof(*ids))
+                 ? malloc(((size_t)n + 1) * sizeof(*ids))
+                 : NULL;
+  if (!ids || poly_tokenize_utf8(tok, text, text_len, ids, n) != n) {
     free(text);
     free(ids);
     napi_throw_error(env, NULL, "polygrad: tokenization failed");
     return NULL;
   }
   free(text);
-  napi_value result;
-  NAPI_CALL(env, napi_create_array_with_length(env, (size_t)n, &result));
-  for (int i = 0; i < n; i++) {
+  napi_value result = NULL;
+  bool ok = napi_create_array_with_length(env, (size_t)n, &result) == napi_ok;
+  for (int i = 0; ok && i < n; i++) {
     napi_value v;
-    NAPI_CALL(env, napi_create_int32(env, ids[i], &v));
-    NAPI_CALL(env, napi_set_element(env, result, (uint32_t)i, v));
+    if (napi_create_int32(env, ids[i], &v) != napi_ok ||
+        napi_set_element(env, result, (uint32_t)i, v) != napi_ok) {
+      ok = false;
+    }
   }
   free(ids);
+  if (!ok) {
+    bool pending = false;
+    napi_is_exception_pending(env, &pending);
+    if (!pending) napi_throw_error(env, NULL, "polygrad: failed to build token array");
+    return NULL;
+  }
   return result;
 }
 
@@ -4993,14 +5017,28 @@ static napi_value napi_poly_detokenize(napi_env env, napi_callback_info info) {
   PolyTokenizer *tok = get_external(env, argv[0]);
   uint32_t n;
   NAPI_CALL(env, napi_get_array_length(env, argv[1], &n));
-  int *ids = malloc(n * sizeof(int));
+  if (n > (uint32_t)INT32_MAX || (size_t)n >= SIZE_MAX / sizeof(int)) {
+    napi_throw_range_error(env, NULL, "polygrad: token array too large");
+    return NULL;
+  }
+  int *ids = malloc(((size_t)n + 1) * sizeof(*ids));
+  if (!ids) {
+    napi_throw_error(env, NULL, "polygrad: decode allocation failed");
+    return NULL;
+  }
   for (uint32_t i = 0; i < n; i++) {
     napi_value el;
-    NAPI_CALL(env, napi_get_element(env, argv[1], i, &el));
-    NAPI_CALL(env, napi_get_value_int32(env, el, &ids[i]));
+    if (napi_get_element(env, argv[1], i, &el) != napi_ok ||
+        napi_get_value_int32(env, el, &ids[i]) != napi_ok) {
+      free(ids);
+      bool pending = false;
+      napi_is_exception_pending(env, &pending);
+      if (!pending) napi_throw_type_error(env, NULL, "polygrad: expected integer token id");
+      return NULL;
+    }
   }
   int len = poly_detokenize(tok, ids, (int)n, NULL, 0);
-  if (len < 0) {
+  if (len < 0 || len >= INT_MAX || (size_t)len == SIZE_MAX) {
     free(ids);
     napi_throw_error(env, NULL, "polygrad: decode failed");
     return NULL;
@@ -5011,11 +5049,22 @@ static napi_value napi_poly_detokenize(napi_env env, napi_callback_info info) {
     napi_throw_error(env, NULL, "polygrad: decode allocation failed");
     return NULL;
   }
-  poly_detokenize(tok, ids, (int)n, buf, len + 1);
+  int written = poly_detokenize(tok, ids, (int)n, buf, len + 1);
   free(ids);
-  napi_value result;
-  NAPI_CALL(env, napi_create_string_utf8(env, buf, NAPI_AUTO_LENGTH, &result));
+  if (written != len) {
+    free(buf);
+    napi_throw_error(env, NULL, "polygrad: decode failed");
+    return NULL;
+  }
+  napi_value result = NULL;
+  napi_status status = napi_create_string_utf8(env, buf, (size_t)len, &result);
   free(buf);
+  if (status != napi_ok) {
+    bool pending = false;
+    napi_is_exception_pending(env, &pending);
+    if (!pending) napi_throw_error(env, NULL, "polygrad: failed to create decoded string");
+    return NULL;
+  }
   return result;
 }
 

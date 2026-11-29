@@ -243,6 +243,8 @@ byte-level BPE pipelines; unsupported normalizers and tokenizer algorithms
 reject. Explicit Python `strict=False` / JS `{strict:false}` (C:
 `poly_tokenizer_from_json_ex`) can skip NFC with a warning, at the cost of
 potentially different token IDs. Both frontends also expose GGUF tokenization.
+Embedded NUL and leading U+FEFF are token content in Python and JavaScript.
+C callers can pass an explicit UTF-8 byte length to `poly_tokenize_utf8`.
 See [tokenizer support](js/README.md#pretrained-and-configured-models).
 
 HF import accepts safetensors and a restricted subset of PyTorch ZIP state

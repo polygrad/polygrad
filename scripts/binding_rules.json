@@ -748,6 +748,7 @@
   "poly_to_program_cache_clear": {"exclude":"C-only"},
   "poly_to_program_cache_len": {"exclude":"C-only"},
   "poly_tokenize": {"manual":["python","native"]},
+  "poly_tokenize_utf8": {"manual":["python"]},
   "poly_tokenizer_bos_id": {"manual":["python","native"]},
   "poly_tokenizer_create": {"exclude":"C-only"},
   "poly_tokenizer_eos_id": {"manual":["python","native"]},

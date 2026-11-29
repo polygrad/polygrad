@@ -776,6 +776,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tokenize
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    if only is None or only == 'poly_tokenize_utf8':
+        fn = lib.poly_tokenize_utf8
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
     if only is None or only == 'poly_tokenizer_bos_id':
         fn = lib.poly_tokenizer_bos_id
         fn.restype = ctypes.c_int

@@ -448,6 +448,7 @@ without `single_word`, `lstrip` or `rstrip`). Unsupported pipeline stages fail
 with a specific error.
 JSON does not infer BOS/EOS roles, insert special tokens, pad or truncate;
 decode retains special tokens.
+Encoding accepts embedded NUL, and decoding preserves both NUL and leading U+FEFF.
 
 `pg.Tokenizer.fromJSON(jsonBytes, {strict:false})` additionally permits a
 declared NFC normalizer to be skipped, with a console warning at load time.

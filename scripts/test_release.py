@@ -46,7 +46,7 @@ def release_gates():
         test test-x86 test-interp test-cuda test-qwen3 test-examples
         test-harness-skip-accounting test-release-gates test-cli test-cli-cuda
         test-py test-py-x86 test-hf-e2e test-llama-pretrained test-onnx-encoder test-kernels test-extension
-        test-special-math test-qwen35 test-gated-delta test-extension-sdk
+        test-special-math test-tokenizer-parity test-qwen35 test-gated-delta test-extension-sdk
         test-js-native-cpu test-js-native-x86 test-js-native-interp
         test-js-native-cuda test-js-native-gc
         test-bigint-wasm test-runtime-wasm test-autograd-wasm test-nn-wasm

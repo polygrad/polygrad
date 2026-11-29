@@ -8,6 +8,15 @@ import pytest
 from polygrad._ffi import get_lib
 
 
+def test_public_tokenizer_text_cases():
+    import polygrad as pg
+    fixtures = Path(__file__).resolve().parents[2] / 'test/fixtures'
+    with pg.Tokenizer.from_json((fixtures / 'tokenizer_byte_bpe.json').read_bytes()) as tok:
+        for case in json.loads((fixtures / 'tokenizer_text_cases.json').read_bytes()):
+            assert tok.decode(case['ids']) == case['text']
+            assert tok.encode(case['text']) == case['ids']
+
+
 def test_public_tokenizer_json_lifetime_and_warning():
     import polygrad as pg
     raw = (Path(__file__).resolve().parents[2] / 'test/fixtures/tokenizer_byte_bpe.json').read_bytes()

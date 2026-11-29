@@ -66,14 +66,12 @@ class Tokenizer:
     def encode(self, text):
         if not isinstance(text, str):
             raise TypeError('text must be a string')
-        if '\0' in text:
-            raise ValueError('tokenizer text cannot contain NUL')
         handle, raw = self._live(), text.encode('utf-8')
-        count = self._lib.poly_tokenize(handle, raw, None, 2**31 - 1)
+        count = self._lib.poly_tokenize_utf8(handle, raw, len(raw), None, 2**31 - 1)
         if count < 0:
             raise ValueError('tokenization failed')
         ids = (C.c_int * count)()
-        if self._lib.poly_tokenize(handle, raw, ids, count) != count:
+        if self._lib.poly_tokenize_utf8(handle, raw, len(raw), ids, count) != count:
             raise RuntimeError('tokenization failed')
         return list(ids)
 

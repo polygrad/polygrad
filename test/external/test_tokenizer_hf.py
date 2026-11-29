@@ -43,7 +43,7 @@ def test_hf_byte_bpe(repo, revision, digest):
         texts += [a + b + c for a in ['a', 'hello', '世界', ' ', '.', '123']
                   for b in ['🙂', '。', '—', '\u0301', '\u00a0', '\u2003', '１２', '١٢', '\r\n', "'RE"]
                   for c in ['b', 'world', '你好', ' ', '.', '456']]
-        texts += ['ab<end>' * 5000, 'hello ' * 5000]
+        texts += ['ab<end>' * 5000, 'hello ' * 5000, 'A\0B', '\ufeffA']
         texts += ['hello' + t['content'] + 'cafe\u0301' for t in spec['added_tokens']]
         rng = random.Random(0)
         alphabet = "abcXYZ'sſtrevlmd 123\t\n\r\u00a0\u2003\u0085\u2028éß世🙂—。\u0301\u0315\u0300１２١٢"
@@ -56,12 +56,13 @@ def test_hf_byte_bpe(repo, revision, digest):
                 assert expected == original_ids
             normalization_differences += expected != original_ids
             out = (C.c_int * (len(text.encode()) * 3 + 1))()
-            n = lib.poly_tokenize(handle, text.encode(), out, len(out))
+            raw = text.encode()
+            n = lib.poly_tokenize_utf8(handle, raw, len(raw), out, len(out))
             assert n >= 0 and list(out[:n]) == expected, (repo, repr(text), list(out[:max(n, 0)]), expected)
             size = lib.poly_detokenize(handle, out, n, None, 0)
             decoded = C.create_string_buffer(size + 1)
             assert lib.poly_detokenize(handle, out, n, decoded, size + 1) == size
-            assert decoded.value.decode(errors='replace') == reference.decode(expected, skip_special_tokens=False)
+            assert decoded.raw[:size].decode(errors='replace') == reference.decode(expected, skip_special_tokens=False)
         if spec.get('normalizer'):
             assert normalization_differences > 0, 'the best-effort warning must describe a real difference'
     finally:
@@ -78,9 +79,10 @@ def test_synthetic_bpe_against_hf(regex, prefix):
     handle, diagnostic = load_json(lib, spec)
     assert handle and not diagnostic
     try:
-        for text in ['abc', 'ab bc', 'abc<end>ab', 'é e\u0301', '  a\n\nb', '', '<end>abc']:
+        for text in ['abc', 'ab bc', 'abc<end>ab', 'é e\u0301', '  a\n\nb', '', '<end>abc', 'A\0B', '\ufeffA']:
             out = (C.c_int * 100)()
-            n = lib.poly_tokenize(handle, text.encode(), out, len(out))
+            raw = text.encode()
+            n = lib.poly_tokenize_utf8(handle, raw, len(raw), out, len(out))
             assert list(out[:n]) == reference.encode(text).ids, repr(text)
     finally:
         lib.poly_tokenizer_free(handle)

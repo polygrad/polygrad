@@ -653,6 +653,49 @@ async function runWasmOwnershipTests() {
     }
   })
 
+  await test('detokenize enforces byte length, bounds, and cleanup', async () => {
+    const pg = polygrad.create({ core: 'wasm' })
+    const core = pg._core, Module = core.Module
+    const keys = ['_malloc', '_free', 'HEAP32', 'HEAPU8', '_poly_detokenize']
+    const saved = Object.fromEntries(keys.map(key => [key, Module[key]]))
+    try {
+      const allocs = new Set()
+      let nextAddr = 0x80000000
+      Module.HEAP32 = {}
+      Module.HEAPU8 = {
+        subarray(start, end) {
+          if (start !== 0x80000020 || end !== 0x80000023) throw new Error(`wrong slice [${start}, ${end})`)
+          return new Uint8Array([65, 0, 66])
+        }
+      }
+      Module._malloc = () => { nextAddr += 16; const p = nextAddr >>> 0; allocs.add(p); return p | 0 }
+      Module._free = p => { allocs.delete(p >>> 0) }
+      Module._poly_detokenize = (_tok, _ids, _n, out, maxLen) => {
+        if (!out) return 3
+        if (maxLen !== 4) throw new Error(`wrong maxLen ${maxLen}`)
+        return 3
+      }
+      const text = core.model.detokenize(1, new Int32Array([65, 0, 66]))
+      if (text !== 'A\u0000B') throw new Error(`unexpected decoded text ${JSON.stringify(text)}`)
+      if (allocs.size !== 0) throw new Error(`leaked ${allocs.size} wasm buffers`)
+
+      // INT_MAX output length must fail before len + 1 overflow and free idsPtr.
+      Module._poly_detokenize = () => 0x7fffffff
+      let threw = false
+      try { core.model.detokenize(1, new Int32Array([1])) } catch (_) { threw = true }
+      if (!threw || allocs.size !== 0) throw new Error('INT_MAX detokenize length was not rejected cleanly')
+
+      // Second-pass length mismatch must throw and free both buffers.
+      Module._poly_detokenize = (_tok, _ids, _n, out) => out ? 2 : 3
+      threw = false
+      try { core.model.detokenize(1, new Int32Array([1])) } catch (_) { threw = true }
+      if (!threw || allocs.size !== 0) throw new Error('second-pass detokenize mismatch was not rejected cleanly')
+    } finally {
+      for (const key of keys) Module[key] = saved[key]
+      pg.dispose()
+    }
+  })
+
   return { passed, failed }
 }
 

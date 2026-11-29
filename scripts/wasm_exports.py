@@ -11,6 +11,8 @@ roots = [pathlib.Path(arg) for arg in sys.argv[1:]] or [pathlib.Path("js/src")]
 exports = {"malloc", "free"}
 # Keep the strict C entry point available alongside JS's diagnostic/options form.
 exports.add("poly_tokenizer_from_json")
+# Preserve the C-string ABI for existing Wasm callers of the tokenizer.
+exports.add("poly_tokenize")
 exports.update(json.loads((pathlib.Path(__file__).resolve().parents[1] / 'js/src/extension_api.json').read_text()))
 for root in roots:
   for path in root.rglob("*.js"):

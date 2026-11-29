@@ -46,7 +46,7 @@ def test_release_manifest_covers_required_lanes_once(runner):
     assert 'test-native-install' in targets
     assert {'test-cli', 'test-cli-cuda'} <= set(targets)
     assert {'test-model-workloads', 'test-generative-soak'} <= set(targets)
-    assert {'test-special-math', 'test-extension-sdk', 'test-qwen35', 'test-gated-delta'} <= set(targets)
+    assert {'test-special-math', 'test-tokenizer-parity', 'test-extension-sdk', 'test-qwen35', 'test-gated-delta'} <= set(targets)
     assert {'test-kernels', 'test-extension', 'test-examples', 'test-llama-pretrained', 'test-onnx-encoder'} <= set(targets)
     assert targets.index('test-release-py-performance') < targets.index('test')
     perf = next(g for g in runner['release_gates']() if g['target'] == 'test-release-py-performance')

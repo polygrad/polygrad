@@ -121,42 +121,57 @@ static uint32_t hash_bytes(const uint8_t *data, int len) {
   return h;
 }
 
-static void vocab_map_init(VocabMap *m, int capacity) {
-  m->capacity = capacity;
+static bool vocab_map_init(VocabMap *m, int capacity) {
+  m->capacity = 0;
   m->count = 0;
+  m->entries = NULL;
+  if (capacity <= 0) return false;
   m->entries = calloc((size_t)capacity, sizeof(VocabEntry));
+  if (!m->entries) return false;
+  m->capacity = capacity;
+  return true;
 }
 
 static void vocab_map_free(VocabMap *m) {
   for (int i = 0; m->entries && i < m->capacity; i++)
     free(m->entries[i].key);
   free(m->entries);
+  m->entries = NULL;
+  m->capacity = 0;
+  m->count = 0;
 }
 
 static bool vocab_map_insert(VocabMap *m, const uint8_t *key, int key_len, int token_id) {
+  if (!m || !m->entries || m->capacity <= 0 || key_len < 0 || (key_len > 0 && !key)) return false;
   uint32_t h = hash_bytes(key, key_len) % (uint32_t)m->capacity;
-  while (m->entries[h].key != NULL) {
-    if (m->entries[h].key_len == key_len && memcmp(m->entries[h].key, key, (size_t)key_len) == 0) {
+  for (int probe = 0; probe < m->capacity; probe++) {
+    if (m->entries[h].key == NULL) {
+      m->entries[h].key = malloc(key_len > 0 ? (size_t)key_len : 1);
+      if (!m->entries[h].key) return false;
+      if (key_len > 0) memcpy(m->entries[h].key, key, (size_t)key_len);
+      m->entries[h].key_len = key_len;
+      m->entries[h].token_id = token_id;
+      m->count++;
+      return true;
+    }
+    if (m->entries[h].key_len == key_len &&
+        (key_len == 0 || memcmp(m->entries[h].key, key, (size_t)key_len) == 0)) {
       m->entries[h].token_id = token_id;
       return true;
     }
     h = (h + 1) % (uint32_t)m->capacity;
   }
-  m->entries[h].key = malloc((size_t)key_len);
-  if (!m->entries[h].key) return false;
-  memcpy(m->entries[h].key, key, (size_t)key_len);
-  m->entries[h].key_len = key_len;
-  m->entries[h].token_id = token_id;
-  m->count++;
-  return true;
+  return false;
 }
 
 /* Returns token_id or -1 if not found */
 static int vocab_map_find(const VocabMap *m, const uint8_t *key, int key_len) {
+  if (!m || !m->entries || m->capacity <= 0 || key_len < 0 || (key_len > 0 && !key)) return -1;
   uint32_t h = hash_bytes(key, key_len) % (uint32_t)m->capacity;
   for (int probe = 0; probe < m->capacity; probe++) {
     if (m->entries[h].key == NULL) return -1;
-    if (m->entries[h].key_len == key_len && memcmp(m->entries[h].key, key, (size_t)key_len) == 0)
+    if (m->entries[h].key_len == key_len &&
+        (key_len == 0 || memcmp(m->entries[h].key, key, (size_t)key_len) == 0))
       return m->entries[h].token_id;
     h = (h + 1) % (uint32_t)m->capacity;
   }
@@ -294,6 +309,8 @@ static int split_to_words(
     void *ctx
 ) {
   /* Offsets retain the exact original byte slices used by byte-level BPE. */
+  if ((size_t)text_len >= SIZE_MAX / sizeof(int32_t) || (size_t)text_len >= SIZE_MAX / sizeof(int))
+    return -1;
   int32_t *cp = malloc(((size_t)text_len + 1) * sizeof(*cp));
   int *off = malloc(((size_t)text_len + 1) * sizeof(*off));
   if (!cp || !off) {
@@ -356,9 +373,9 @@ static int split_to_words(
     if (end == i) {
       int j = i;
       if (preset == POLY_TOK_PRESET_GPT2 && cp[j] == ' ') j++;
-      int limit = preset == POLY_TOK_PRESET_GPT2 ? n : j + (preset == POLY_TOK_PRESET_QWEN ? 1 : 3);
+      int limit = preset == POLY_TOK_PRESET_GPT2 ? n : (preset == POLY_TOK_PRESET_QWEN ? 1 : 3);
       int k = j;
-      while (k < n && k < limit && is_digit(cp[k]))
+      while (k < n && k - j < limit && is_digit(cp[k]))
         k++;
       if (k > j) end = k;
     }
@@ -410,8 +427,9 @@ PolyTokenizer *poly_tokenizer_create(const char **tokens, const int *types, int 
   tok->id_to_len = calloc((size_t)n_tokens, sizeof(int));
 
   /* Build normal token map (2x capacity for low collision rate) */
-  vocab_map_init(&tok->normal, n_tokens * 2 + 1);
-  if (!tok->id_to_bytes || !tok->id_to_len || !tok->normal.entries) goto fail;
+  if (!tok->id_to_bytes || !tok->id_to_len || n_tokens > (INT32_MAX - 1) / 2 ||
+      !vocab_map_init(&tok->normal, n_tokens * 2 + 1))
+    goto fail;
 
   for (int i = 0; i < n_tokens; i++) {
     if (!tokens[i]) continue;
@@ -690,17 +708,16 @@ PolyTokenizer *poly_tokenizer_from_json_ex(
     }
   }
   error = "invalid BPE merge table";
-  vocab_map_init(&names, n_tokens * 2 + 1);
-  if (!names.entries) goto fail;
+  if (n_tokens > (INT32_MAX - 1) / 2 || !vocab_map_init(&names, n_tokens * 2 + 1)) goto fail;
   for (int i = 0; i < n_tokens; i++)
     if (types[i] == 1 &&
         !vocab_map_insert(&names, (const uint8_t *)tokens[i], (int)strlen(tokens[i]), i))
       goto fail;
   int count = cJSON_GetArraySize(merges);
-  if (count > INT32_MAX / 2 - 1) goto fail;
-  vocab_map_init(&tok->merges, count * 2 + 1);
+  if (count < 0 || count > INT32_MAX / 2 - 1) goto fail;
+  if (!vocab_map_init(&tok->merges, count * 2 + 1)) goto fail;
   tok->merge_ids = calloc((size_t)count + 1, sizeof(*tok->merge_ids));
-  if (!tok->merges.entries || !tok->merge_ids) goto fail;
+  if (!tok->merge_ids) goto fail;
   tok->explicit_merges = true;
   int rank = 0;
   cJSON_ArrayForEach(item, merges) {
@@ -870,7 +887,7 @@ static int find_special(
     const char *needle = tok->specials[s].text;
     int nlen = tok->specials[s].text_len;
     /* Search for needle starting at pos */
-    for (int j = pos; j + nlen <= end; j++) {
+    for (int j = pos; j <= end - nlen; j++) {
       if (memcmp(text + j, needle, (size_t)nlen) == 0) {
         if (j < best_pos || (j == best_pos && nlen > best_len)) {
           best_pos = j;
@@ -889,8 +906,19 @@ static int find_special(
 }
 
 int poly_tokenize(const PolyTokenizer *tok, const char *text, int *ids_out, int max_ids) {
-  if (!tok || !text || max_ids < 0 || strlen(text) >= INT32_MAX) return -1;
-  int text_len = (int)strlen(text);
+  if (!tok || !text || max_ids < 0) return -1;
+  return poly_tokenize_utf8(tok, text, strlen(text), ids_out, max_ids);
+}
+
+int poly_tokenize_utf8(
+    const PolyTokenizer *tok,
+    const char *text,
+    size_t nbytes,
+    int *ids_out,
+    int max_ids
+) {
+  if (!tok || (!text && nbytes) || nbytes >= INT32_MAX || max_ids < 0) return -1;
+  int text_len = (int)nbytes;
   int count = 0;
   int pos = 0;
 

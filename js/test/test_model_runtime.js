@@ -1936,6 +1936,10 @@ function checkTokenizerJSON(pg) {
   try {
     assertClose(jsonTok.encode('abc ab'), [97,257,32,256], 0)
     assert(jsonTok.decode(jsonTok.encode('é e\u0301')) === 'é e\u0301', 'JSON byte roundtrip')
+    for (const {text, ids} of require('../../test/fixtures/tokenizer_text_cases.json')) {
+      assert(jsonTok.decode(ids) === text, 'tokenizer decode ' + JSON.stringify(text))
+      assertClose(jsonTok.encode(text), ids, 0)
+    }
     assert(jsonTok.bosId === -1 && jsonTok.eosId === -1, 'JSON must not guess special-token roles')
   } finally {jsonTok.free()}
   config.normalizer = {type:'NFC'}
