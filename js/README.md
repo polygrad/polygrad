@@ -682,10 +682,11 @@ console.log(y.toArray())
 pg.dispose()
 ```
 
-Node workers can each create their own CPU/INTERP runtime (or Wasm instance);
-dispose it before the worker exits, and do not transfer native handles between
-workers. Concurrent GPU startup has not been validated. The Linux native
-addon remains loaded until process exit so
+Node workers can each create their own CPU/INTERP/CUDA runtime (or Wasm
+instance); dispose it before the worker exits, and do not transfer native
+handles between workers. Concurrent CUDA worker startup and teardown are
+covered by the native CUDA worker check (`test-js-native-cuda`). The Linux
+native addon remains loaded until process exit so
 worker teardown cannot unload code still needed by compiler thread-local cleanup.
 
 Wasm matmuls use strict no-pack UOp kernels by default for supported fixed FP32
