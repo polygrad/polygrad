@@ -2706,14 +2706,44 @@ def integral_bce_logits_graph(dtype, weighted):
     return {'physical': out.uop, 'logical': logical(out)}
 
 
+def integral_hyperbolic_graph(op, dtype):
+    x = Tensor.empty(2, 3, dtype=dtype, device='CPU').realize()
+    out = getattr(x, op)()
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
+def integral_bce_graph(x_dtype, target_dtype):
+    x = Tensor.empty(2, 3, dtype=x_dtype, device='CPU').realize()
+    target = Tensor.empty(2, 1, dtype=target_dtype, device='CPU').realize()
+    out = x.binary_crossentropy(target, reduction='none')
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
+def integral_isclose_graph(a_dtype, b_dtype):
+    a = Tensor.empty(2, 3, dtype=a_dtype, device='CPU').realize()
+    b = Tensor.empty(2, 1, dtype=b_dtype, device='CPU').realize()
+    out = a.isclose(b)
+    return {'physical': out.uop, 'logical': logical(out)}
+
+
 for _dtype in ('bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64'):
     CASES[f'integral_logsigmoid_{_dtype}'] = ('tensor', lambda d=_dtype: integral_logsigmoid_graph(d))
+    for _op in ('atanh', 'asinh', 'acosh', 'sinh', 'cosh', 'softsign'):
+        CASES[f'integral_{_op}_{_dtype}'] = ('tensor', lambda op=_op, d=_dtype: integral_hyperbolic_graph(op, d))
+    CASES[f'integral_bce_f32_{_dtype}'] = ('tensor', lambda d=_dtype: integral_bce_graph('float32', d))
+    CASES[f'integral_isclose_{_dtype}'] = ('tensor', lambda d=_dtype: integral_isclose_graph(d, d))
     for _weighted in (False, True):
         CASES[f'integral_bce_logits_{_dtype}_{_weighted}'] = (
             'tensor', lambda d=_dtype, w=_weighted: integral_bce_logits_graph(d, w))
     for _scalar in (False, True):
         CASES[f'integral_logaddexp_{_dtype}_{_scalar}'] = (
             'tensor', lambda d=_dtype, s=_scalar: integral_logaddexp_graph(d, s))
+
+CASES['integral_bce_u8_u8'] = ('tensor', lambda: integral_bce_graph('uint8', 'uint8'))
+CASES['integral_isclose_i64_u64'] = ('tensor', lambda: integral_isclose_graph('int64', 'uint64'))
+CASES['integral_isclose_i32_u64'] = ('tensor', lambda: integral_isclose_graph('int32', 'uint64'))
+CASES['integral_isclose_u64_i32'] = ('tensor', lambda: integral_isclose_graph('uint64', 'int32'))
+CASES['integral_isclose_f32_i32'] = ('tensor', lambda: integral_isclose_graph('float32', 'int32'))
 
 
 def variance_graph(dtype, axis, correction):

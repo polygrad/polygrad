@@ -1532,6 +1532,306 @@ TEST(nn, special_math_bce_logits_integral_inputs) {
   PASS();
 }
 
+TEST(nn, special_math_hyperbolic_and_bce_integral_inputs) {
+  PolyUOp *(*ops[6])(PolyCtx *, PolyUOp *) = {poly_uop_atanh, poly_uop_asinh, poly_uop_acosh,
+                                              poly_uop_sinh,  poly_uop_cosh,  poly_uop_softsign};
+  uint8_t u8_in[4] = {0, 1, 20, 255};
+  int8_t i8_in[4] = {-128, 0, 1, 127};
+  uint8_t bool_in[4] = {0, 1, 0, 1};
+  for (int op = 0; op < 6; op++) {
+    PolyDType dtypes[3] = {POLY_UINT8, POLY_INT8, POLY_BOOL};
+    const void *ptrs[3] = {u8_in, i8_in, bool_in};
+    for (int d = 0; d < 3; d++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *x = poly_test_buffer(ctx, dtypes[d], 4);
+      PolyUOp *y = ops[op](ctx, x);
+      bool same_graph = y && y == ops[op](ctx, poly_uop_cast(ctx, x, POLY_FLOAT32));
+      PolyUOp *out = poly_uop_buffer_f32(ctx, 4);
+      float values[4] = {0};
+      PolyTestBufferView binds[] = {
+          POLY_TEST_HOST_VIEW(x, (void *)ptrs[d]), POLY_TEST_HOST_VIEW(out, values)};
+      int rc = poly_test_realize_buffer_views(
+          ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 2
+      );
+      poly_ctx_destroy(ctx);
+      ASSERT_INT_EQ(rc, 0);
+      /* asinh/acosh use overflow-free integral scaling instead of raw FP32 squaring. */
+      if (op != 1 && op != 2) ASSERT_TRUE(same_graph);
+      for (int i = 0; i < 4; i++) {
+        double v = d == 0 ? (double)u8_in[i] : (d == 1 ? (double)i8_in[i] : (double)bool_in[i]);
+        double exp_val = op == 0   ? atanh(v)
+                         : op == 1 ? asinh(v)
+                         : op == 2 ? acosh(v)
+                         : op == 3 ? sinh(v)
+                         : op == 4 ? cosh(v)
+                                   : v / (1.0 + fabs(v));
+        if (isnan(exp_val)) {
+          ASSERT_TRUE(isnan(values[i]));
+        } else if (isinf(exp_val) || fabs(exp_val) > 3.4e38) {
+          ASSERT_TRUE(isinf(values[i]) && ((values[i] > 0) == (exp_val > 0)));
+        } else {
+          ASSERT_TRUE(fabs(values[i] - exp_val) <= fmax(fabs(exp_val) * 2e-5, 1e-5));
+        }
+      }
+    }
+  }
+
+  /* asinh/acosh at UINT64_MAX must remain finite (~45.05456674), not overflow FP32 squaring,
+   * and acosh on large negative integers must stay NaN rather than cancelling to -inf. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *u64 = poly_test_buffer(ctx, POLY_UINT64, 2);
+    PolyUOp *out_asinh = poly_uop_buffer_f32(ctx, 2);
+    PolyUOp *out_acosh = poly_uop_buffer_f32(ctx, 2);
+    uint64_t uv[2] = {UINT64_MAX, UINT64_C(1) << 63};
+    float av[2] = {0}, cv[2] = {0};
+    PolyUOp *stores[2] = {
+        poly_test_store_to_buffer(ctx, out_asinh, poly_uop_asinh(ctx, u64)),
+        poly_test_store_to_buffer(ctx, out_acosh, poly_uop_acosh(ctx, u64))};
+    PolyTestBufferView binds[3] = {
+        POLY_TEST_HOST_VIEW(u64, uv), POLY_TEST_HOST_VIEW(out_asinh, av),
+        POLY_TEST_HOST_VIEW(out_acosh, cv)};
+    int rc = poly_test_realize_buffer_views(ctx, poly_uop_sink(ctx, stores, 2), binds, 3);
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_FLOAT_EQ(av[0], 45.05456674f, 1e-4f);
+    ASSERT_FLOAT_EQ(cv[0], 45.05456674f, 1e-4f);
+    ASSERT_FLOAT_EQ(av[1], 44.36141956f, 1e-4f);
+    ASSERT_FLOAT_EQ(cv[1], 44.36141956f, 1e-4f);
+  }
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *i64 = poly_test_buffer(ctx, POLY_INT64, 2);
+    PolyUOp *out_asinh = poly_uop_buffer_f32(ctx, 2);
+    PolyUOp *out_acosh = poly_uop_buffer_f32(ctx, 2);
+    int64_t iv[2] = {INT64_MIN, -100000};
+    float av[2] = {0}, cv[2] = {0};
+    PolyUOp *stores[2] = {
+        poly_test_store_to_buffer(ctx, out_asinh, poly_uop_asinh(ctx, i64)),
+        poly_test_store_to_buffer(ctx, out_acosh, poly_uop_acosh(ctx, i64))};
+    PolyTestBufferView binds[3] = {
+        POLY_TEST_HOST_VIEW(i64, iv), POLY_TEST_HOST_VIEW(out_asinh, av),
+        POLY_TEST_HOST_VIEW(out_acosh, cv)};
+    int rc = poly_test_realize_buffer_views(ctx, poly_uop_sink(ctx, stores, 2), binds, 3);
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_FLOAT_EQ(av[0], -44.36141956f, 1e-4f);
+    ASSERT_TRUE(isnan(cv[0]));
+    ASSERT_TRUE(isnan(cv[1]));
+  }
+
+  /* Ordinary BCE with unsigned/bool target promotes before negation. */
+  PolyDType target_types[2] = {POLY_UINT8, POLY_BOOL};
+  uint8_t labels[4] = {0, 1, 0, 1};
+  float probs[4] = {0.25f, 0.5f, 0.75f, 0.25f};
+  for (int t = 0; t < 2; t++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *x = poly_uop_buffer_f32(ctx, 4);
+    PolyUOp *target = poly_test_buffer(ctx, target_types[t], 4);
+    PolyUOp *y = poly_uop_binary_crossentropy(ctx, x, target, 0);
+    bool same_graph =
+        y && y == poly_uop_binary_crossentropy(ctx, x, poly_uop_cast(ctx, target, POLY_FLOAT32), 0);
+    PolyUOp *out = poly_uop_buffer_f32(ctx, 4);
+    float values[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(x, probs), POLY_TEST_HOST_VIEW(target, labels),
+        POLY_TEST_HOST_VIEW(out, values)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_TRUE(same_graph);
+    for (int i = 0; i < 4; i++) {
+      double expected = labels[i] ? -log((double)probs[i]) : -log(1.0 - (double)probs[i]);
+      ASSERT_TRUE(fabs(values[i] - expected) <= 1e-5);
+    }
+  }
+  PASS();
+}
+
+TEST(nn, special_math_isclose_integral_inputs) {
+  /* Unsigned wraparound prevention: uint8(0) vs uint8(1) with atol=2 must be true. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *a = poly_test_buffer(ctx, POLY_UINT8, 4);
+    PolyUOp *b = poly_test_buffer(ctx, POLY_UINT8, 4);
+    PolyUOp *y = poly_uop_isclose(
+        ctx, a, b, poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0),
+        poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 2.0), false
+    );
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 4);
+    uint8_t av[4] = {0, 1, 0, 255}, bv[4] = {1, 0, 3, 253}, got[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(a, av), POLY_TEST_HOST_VIEW(b, bv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 1);
+    ASSERT_INT_EQ(got[1], 1);
+    ASSERT_INT_EQ(got[2], 0);
+    ASSERT_INT_EQ(got[3], 1);
+  }
+  /* Large int32/int64 values must remain distinguishable even at float32 precision limits. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *a = poly_test_buffer(ctx, POLY_INT32, 4);
+    PolyUOp *b = poly_test_buffer(ctx, POLY_INT32, 4);
+    PolyUOp *y = poly_uop_isclose(
+        ctx, a, b, poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0),
+        poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0), false
+    );
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 4);
+    int32_t av[4] = {16777216, 16777216, INT32_MIN, INT32_MIN};
+    int32_t bv[4] = {16777217, 16777216, INT32_MAX, INT32_MIN};
+    uint8_t got[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(a, av), POLY_TEST_HOST_VIEW(b, bv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 0);
+    ASSERT_INT_EQ(got[1], 1);
+    ASSERT_INT_EQ(got[2], 0);
+    ASSERT_INT_EQ(got[3], 1);
+  }
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *a = poly_test_buffer(ctx, POLY_INT64, 4);
+    PolyUOp *b = poly_test_buffer(ctx, POLY_INT64, 4);
+    PolyUOp *y = poly_uop_isclose(
+        ctx, a, b, poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0),
+        poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0), false
+    );
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 4);
+    int64_t big = INT64_C(1) << 60;
+    int64_t av[4] = {big, big, INT64_MIN, INT64_MIN};
+    int64_t bv[4] = {big + 1, big, INT64_MAX, INT64_MIN};
+    uint8_t got[4] = {0};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(a, av), POLY_TEST_HOST_VIEW(b, bv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 0);
+    ASSERT_INT_EQ(got[1], 1);
+    ASSERT_INT_EQ(got[2], 0);
+    ASSERT_INT_EQ(got[3], 1);
+  }
+  /* NaN tolerance must evaluate false, never true. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *a = poly_test_buffer(ctx, POLY_INT32, 2);
+    PolyUOp *b = poly_test_buffer(ctx, POLY_INT32, 2);
+    PolyUOp *y = poly_uop_isclose(
+        ctx, a, b, poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0),
+        poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, NAN), false
+    );
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 2);
+    int32_t av[2] = {0, 5}, bv[2] = {0, 5};
+    uint8_t got[2] = {1, 1};
+    PolyTestBufferView binds[] = {
+        POLY_TEST_HOST_VIEW(a, av), POLY_TEST_HOST_VIEW(b, bv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, y)), binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 0);
+    ASSERT_INT_EQ(got[1], 0);
+  }
+  /* Narrower signed int paired with uint64 in both operand orders. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *s32 = poly_test_buffer(ctx, POLY_INT32, 2);
+    PolyUOp *u64 = poly_test_buffer(ctx, POLY_UINT64, 2);
+    PolyUOp *zero = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0);
+    PolyUOp *out_fwd = poly_test_buffer(ctx, POLY_BOOL, 2);
+    PolyUOp *out_rev = poly_test_buffer(ctx, POLY_BOOL, 2);
+    int32_t sv[2] = {16777217, 16777216};
+    uint64_t uv[2] = {16777216, 16777216};
+    uint8_t gf[2] = {1, 0}, gr[2] = {1, 0};
+    PolyUOp *stores[2] = {
+        poly_test_store_to_buffer(ctx, out_fwd, poly_uop_isclose(ctx, s32, u64, zero, zero, false)),
+        poly_test_store_to_buffer(
+            ctx, out_rev, poly_uop_isclose(ctx, u64, s32, zero, zero, false)
+        )};
+    PolyTestBufferView binds[4] = {
+        POLY_TEST_HOST_VIEW(s32, sv), POLY_TEST_HOST_VIEW(u64, uv),
+        POLY_TEST_HOST_VIEW(out_fwd, gf), POLY_TEST_HOST_VIEW(out_rev, gr)};
+    int rc = poly_test_realize_buffer_views(ctx, poly_uop_sink(ctx, stores, 2), binds, 4);
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(gf[0], 0);
+    ASSERT_INT_EQ(gf[1], 1);
+    ASSERT_INT_EQ(gr[0], 0);
+    ASSERT_INT_EQ(gr[1], 1);
+  }
+  /* Carry boundary at 2^64: int64(-2) vs uint64(2^64-1) is 2^64+1 apart (> 2^64). */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *s64 = poly_test_buffer(ctx, POLY_INT64, 2);
+    PolyUOp *u64 = poly_test_buffer(ctx, POLY_UINT64, 2);
+    PolyUOp *zero = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0);
+    PolyUOp *atol_2p64 = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, ldexp(1.0, 64));
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 2);
+    int64_t sv[2] = {-2, -1};
+    uint64_t uv[2] = {UINT64_MAX, UINT64_MAX};
+    uint8_t got[2] = {1, 0};
+    PolyTestBufferView binds[3] = {
+        POLY_TEST_HOST_VIEW(s64, sv), POLY_TEST_HOST_VIEW(u64, uv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx,
+        poly_uop_sink1(
+            ctx, poly_test_store_to_buffer(
+                     ctx, out, poly_uop_isclose(ctx, s64, u64, zero, atol_2p64, false)
+                 )
+        ),
+        binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 0);
+    ASSERT_INT_EQ(got[1], 1);
+  }
+  /* Mixed float / signed-min integer must not overflow abs(b) into negative tolerance. */
+  {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *af = poly_uop_buffer_f32(ctx, 2);
+    PolyUOp *bi = poly_test_buffer(ctx, POLY_INT32, 2);
+    PolyUOp *out = poly_test_buffer(ctx, POLY_BOOL, 2);
+    float fv[2] = {-2147483648.0f, 0.0f};
+    int32_t iv[2] = {INT32_MIN, 0};
+    uint8_t got[2] = {0, 0};
+    PolyTestBufferView binds[3] = {
+        POLY_TEST_HOST_VIEW(af, fv), POLY_TEST_HOST_VIEW(bi, iv), POLY_TEST_HOST_VIEW(out, got)};
+    int rc = poly_test_realize_buffer_views(
+        ctx,
+        poly_uop_sink1(
+            ctx, poly_test_store_to_buffer(
+                     ctx, out,
+                     poly_uop_isclose(
+                         ctx, af, bi, poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 1e-5),
+                         poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 1e-8), false
+                     )
+                 )
+        ),
+        binds, 3
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(got[0], 1);
+    ASSERT_INT_EQ(got[1], 1);
+  }
+  PASS();
+}
+
 TEST(nn, special_math_logsigmoid_curvature) {
   double values[] = {-60, -30, 0, 30, 60};
   for (int i = 0; i < 5; i++) {

@@ -238,3 +238,144 @@ def test_softplus_nonfinite_limits_and_tie(runtime, precision):
         # NaN derivatives are unspecified. Include both infinite limits and ties.
         np.testing.assert_allclose(g.numpy()[:-1], dg[:-1], rtol=tol, atol=0)
         np.testing.assert_allclose(h.numpy()[:-1], curvature[:-1], rtol=tol*3, atol=0)
+
+
+@pytest.mark.parametrize('op', ['atanh', 'asinh', 'acosh', 'sinh', 'cosh', 'softsign'])
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                   'int32', 'uint32', 'int64', 'uint64'])
+def test_hyperbolic_integral_inputs_promote_before_arithmetic(runtime, op, dtype):
+    if dtype == 'bool':
+        values = np.array([False, True], dtype=dtype)
+    elif dtype.startswith('u'):
+        hi = int(np.iinfo(dtype).max)
+        values = np.array([0, 1, 2, 16, 20, min(255, hi), hi], dtype=dtype)
+    else:
+        info = np.iinfo(dtype)
+        values = np.array([info.min, -20, -2, -1, 0, 1, 2, 20, info.max], dtype=dtype)
+    x = runtime.Tensor(values).realize()
+    y = getattr(x, op)()
+    if op not in ('asinh', 'acosh'):
+        promoted = getattr(x.cast('float32'), op)()
+        assert y.uop.raw == promoted.uop.raw
+        assert y.uop_logical.raw == promoted.uop_logical.raw
+        assert y.dtype == promoted.dtype
+    wide = values.astype(np.float64)
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        if op == 'softsign':
+            expected = (wide / (1.0 + np.abs(wide))).astype(np.float32)
+        elif op in ('asinh', 'acosh'):
+            expected = getattr(np, 'arc' + op[1:])(wide).astype(np.float32)
+        else:
+            expected = getattr(np, op)(values.astype(np.float32))
+    actual = y.numpy()
+    np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5, equal_nan=True)
+
+
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                   'int32', 'uint32', 'int64', 'uint64'])
+def test_bce_integral_targets_promote_before_negation(runtime, dtype):
+    labels = np.array([False, True] if dtype == 'bool' else [0, 1], dtype=dtype)
+    probs = np.array([0.25, 0.5], dtype=np.float32)
+    x = runtime.Tensor(probs).realize()
+    target = runtime.Tensor(labels).realize()
+    expected = -(labels.astype(float) * np.log(probs.astype(float)) +
+                 (1.0 - labels.astype(float)) * np.log(1.0 - probs.astype(float)))
+    for reduction in ('none', 'sum', 'mean'):
+        y = x.binary_crossentropy(target, reduction=reduction)
+        promoted = x.binary_crossentropy(target.cast('float32'), reduction=reduction)
+        assert y.uop.raw == promoted.uop.raw
+        assert y.uop_logical.raw == promoted.uop_logical.raw
+        want = expected if reduction == 'none' else getattr(expected, reduction)()
+        np.testing.assert_allclose(y.numpy(), np.asarray(want, dtype=np.float32), rtol=2e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize('x_dtype,t_dtype,out_dtype', [
+    ('float16', 'uint8', 'float16'),
+    ('float64', 'uint8', 'float64'),
+    ('uint8', 'uint8', 'float32'),
+    ('bool', 'bool', 'float32'),
+])
+def test_bce_mixed_and_both_integral_dtypes(runtime, x_dtype, t_dtype, out_dtype):
+    x_val = np.array([0.5, 0.25], dtype=x_dtype) if x_dtype.startswith('float') else np.array([1, 0], dtype=x_dtype)
+    t_val = np.array([1, 0], dtype=t_dtype)
+    x = runtime.Tensor(x_val).realize()
+    target = runtime.Tensor(t_val).realize()
+    y = x.binary_crossentropy(target, reduction='none')
+    assert y.dtype == x.cast(out_dtype).dtype
+    if x_dtype.startswith('float'):
+        wide_x = x_val.astype(float)
+        wide_t = t_val.astype(float)
+        expected = -(wide_t * np.log(wide_x) + (1.0 - wide_t) * np.log(1.0 - wide_x))
+        tol = 2e-3 if out_dtype == 'float16' else 1e-6
+        np.testing.assert_allclose(y.cast('float64').numpy(), expected, rtol=tol, atol=tol)
+
+
+def test_isclose_integral_preserves_large_integers_and_prevents_wrap(runtime):
+    # Unsigned subtraction wraparound: uint8(0) vs uint8(1) with atol=2 must be True.
+    a = runtime.Tensor(np.array([0, 1, 0, 255], dtype=np.uint8)).realize()
+    b = runtime.Tensor(np.array([1, 0, 3, 253], dtype=np.uint8)).realize()
+    np.testing.assert_array_equal(a.isclose(b, rtol=0.0, atol=2.0).numpy(), [True, True, False, True])
+    np.testing.assert_array_equal(a.isclose(b, rtol=0.0, atol=0.5).numpy(), [False, False, False, False])
+
+    # Signed extremes must not overflow in subtraction or abs(b).
+    a8 = runtime.Tensor(np.array([-128, -128, 127], dtype=np.int8)).realize()
+    b8 = runtime.Tensor(np.array([127, -128, -128], dtype=np.int8)).realize()
+    np.testing.assert_array_equal(a8.isclose(b8, rtol=0.0, atol=254.0).numpy(), [False, True, False])
+    np.testing.assert_array_equal(a8.isclose(b8, rtol=0.0, atol=255.0).numpy(), [True, True, True])
+
+    # Large int32 values beyond float32 exact integer range remain distinguishable.
+    a32 = runtime.Tensor(np.array([16777216, 16777216, 0, 0], dtype=np.int32)).realize()
+    b32 = runtime.Tensor(np.array([16777217, 16777216, 16777217, 16777216], dtype=np.int32)).realize()
+    np.testing.assert_array_equal(a32.isclose(b32, rtol=0.0, atol=0.0).numpy(), [False, True, False, False])
+    np.testing.assert_array_equal(a32.isclose(b32, rtol=0.0, atol=16777216.0).numpy(), [True, True, False, True])
+
+    # Large int64 / uint64 values remain distinguishable, including mixed int64/uint64.
+    big = 1 << 60
+    a64 = runtime.Tensor(np.array([big, big, -(1 << 63)], dtype=np.int64)).realize()
+    b64 = runtime.Tensor(np.array([big + 1, big, (1 << 63) - 1], dtype=np.int64)).realize()
+    np.testing.assert_array_equal(a64.isclose(b64, rtol=0.0, atol=0.0).numpy(), [False, True, False])
+    np.testing.assert_array_equal(a64.isclose(b64, rtol=0.0, atol=1e20).numpy(), [True, True, True])
+
+    s64 = runtime.Tensor(np.array([big, -1, -(1 << 63)], dtype=np.int64)).realize()
+    u64 = runtime.Tensor(np.array([big + 1, 1, (1 << 64) - 1], dtype=np.uint64)).realize()
+    np.testing.assert_array_equal(s64.isclose(u64, rtol=0.0, atol=0.0).numpy(), [False, False, False])
+    np.testing.assert_array_equal(s64.isclose(u64, rtol=0.0, atol=2.0).numpy(), [True, True, False])
+    np.testing.assert_array_equal(s64.isclose(u64, rtol=0.0, atol=1e20).numpy(), [True, True, True])
+
+    # Narrower signed integers paired with uint64 in both operand orders.
+    for s_dtype, s_vals, u_vals, want_exact in [
+        (np.int32, [16777217, 16777216, -1], [16777216, 16777216, 0], [False, True, False]),
+        (np.int16, [100, -1], [100, 0], [True, False]),
+        (np.int8, [-128, 5], [0, 5], [False, True]),
+    ]:
+        st = runtime.Tensor(np.array(s_vals, dtype=s_dtype)).realize()
+        ut = runtime.Tensor(np.array(u_vals, dtype=np.uint64)).realize()
+        np.testing.assert_array_equal(st.isclose(ut, rtol=0.0, atol=0.0).numpy(), want_exact)
+        np.testing.assert_array_equal(ut.isclose(st, rtol=0.0, atol=0.0).numpy(), want_exact)
+
+    # Carry boundary at 2^64: -2 vs 2^64-1 is 2^64+1 apart (> 2^64), -1 vs 2^64-1 is exactly 2^64.
+    carry_s = runtime.Tensor(np.array([-2, -1, -(1 << 63)], dtype=np.int64)).realize()
+    carry_u = runtime.Tensor(np.array([(1 << 64) - 1, (1 << 64) - 1, (1 << 64) - 1], dtype=np.uint64)).realize()
+    np.testing.assert_array_equal(carry_s.isclose(carry_u, rtol=0.0, atol=float(1 << 64)).numpy(), [False, True, False])
+    # Next representable float32 above 2^64 is 2^64 + 2^41; float64 resolves 2^64 + 2^40 too.
+    np.testing.assert_array_equal(carry_s.isclose(carry_u, rtol=0.0, atol=float((1 << 64) + (1 << 41))).numpy(), [True, True, False])
+    atol_f64 = runtime.Tensor(np.array([(1 << 64) + (1 << 40)], dtype=np.float64)).realize()
+    np.testing.assert_array_equal(carry_s.isclose(carry_u, rtol=0.0, atol=atol_f64).numpy(), [True, True, False])
+    np.testing.assert_array_equal(carry_s.isclose(carry_u, rtol=0.0, atol=float(3 << 63)).numpy(), [True, True, True])
+
+    # Mixed float / signed-min integer must not overflow abs(b) into negative tolerance.
+    f32_min = runtime.Tensor(np.array([-2147483648.0, -128.0], dtype=np.float32)).realize()
+    i32_min = runtime.Tensor(np.array([-2147483648, -128], dtype=np.int32)).realize()
+    np.testing.assert_array_equal(f32_min.isclose(i32_min).numpy(), [True, True])
+    f32_i8 = runtime.Tensor(np.array([-128.0], dtype=np.float32)).realize()
+    i8_min = runtime.Tensor(np.array([-128], dtype=np.int8)).realize()
+    np.testing.assert_array_equal(f32_i8.isclose(i8_min).numpy(), [True])
+
+    # Bool and negative/NaN/Inf tolerances.
+    ab = runtime.Tensor(np.array([False, True], dtype=np.bool_)).realize()
+    bb = runtime.Tensor(np.array([True, True], dtype=np.bool_)).realize()
+    np.testing.assert_array_equal(ab.isclose(bb, rtol=0.0, atol=0.5).numpy(), [False, True])
+    np.testing.assert_array_equal(ab.isclose(bb, rtol=0.0, atol=1.0).numpy(), [True, True])
+    np.testing.assert_array_equal(ab.isclose(bb, rtol=0.0, atol=-1.0).numpy(), [False, False])
+    np.testing.assert_array_equal(ab.isclose(bb, rtol=0.0, atol=float('nan')).numpy(), [False, False])
+    np.testing.assert_array_equal(ab.isclose(bb, rtol=0.0, atol=float('inf')).numpy(), [True, True])

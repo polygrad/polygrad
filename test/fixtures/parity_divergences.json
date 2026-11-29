@@ -1631,7 +1631,6 @@
         "pointwise_owner_asin_int32": {"tinygrad": "ad0e33215519f33e6e9d5cccc5a7d24f9131a46e42f5b16a9319f9a6c4f1863f", "polygrad": "b5626f1485b386bffe0e4b54bee3b4efb7d2996b968acf331c7b6fadf605db50"},
         "pointwise_owner_asinh_float16": {"tinygrad": "2584ba310c3d5a8483c0a56af5805242df288efc7a31382c0bad56b798e346e9", "polygrad": "4c17cd782fcb4a58a890dde64095e5b43d1a4df960d36720d4847fe4747d7b78"},
         "pointwise_owner_asinh_float32": {"tinygrad": "ac1500d6d8ce88356bc2e4d711350c7d8878c606a1ff6f3e3dc5cc501144ba43", "polygrad": "ee14f4f5fb52d062cfc5f3bf98b16bc488871d26af372b762970915a7b8cb81e"},
-        "pointwise_owner_asinh_int32": {"tinygrad": "5f95a855af40516f7972dcfb843a6f220b6f28086d386c7bd41f81b954c63138", "polygrad": "043301b613a7261a41cdce9e18af4e2858941df8634ec92a8658629a9325bfb1"},
         "pointwise_owner_celu_float16": {"tinygrad": "ba64807d493acaf2a8bf2877cb5ee688c3df7b7303d164052dc18e3e390a3432", "polygrad": "211a8995b621cc9d09c5fc20df71befa390482d59b3550b47322ed553890c6b7"},
         "pointwise_owner_celu_float32": {"tinygrad": "0415b74e27cd6a4e19eff59413773901333f9f1abcca5b12a62c04f3425724eb", "polygrad": "58e56d2edd5c9bdc1269eaef32589b7cd3b64d8e2f78fbc00126d03c94bba6df"},
         "pointwise_owner_celu_int32": {"tinygrad": "cae3baf3c4c6fa88d247f900fefdd5b736c28398cb7f8da9c7cca1d8f5a1a5a4", "polygrad": "087b7f041b51cbf94481a65000310cd940869b1cddedfa1fe2c54211181d3302"},
@@ -1682,11 +1681,11 @@
         "graph",
         "value"
       ],
-      "area": "Floating computation before integral logaddexp differences and log-probability negation",
-      "tinygrad": "The v0.14 logaddexp composition subtracts integral operands before exp converts to floating point. Its PYTHON interpreter wraps uint8(0)-uint8(1) and overflows int8(-128)-int8(127), producing incorrect results. Its CPU renderer avoids the uint8 wrap by C integer promotion before the float conversion. Its logsigmoid also negates before floating promotion: boolean negation inverts the value and signed minima/unsigned values can wrap. The recorded upstream 82fbca43c5abad14a671714f2276f1b8d610a78c has the same composition and reproduced failures.",
-      "polygrad": "Select the common floating compute dtype and promote both operands before ordering or subtraction in shared logaddexp. Existing floating and mixed floating input graphs remain unchanged. Integral inputs use the PG-DIV-064 stable formula after promotion; integer arithmetic, renderers and the interpreter are unchanged. Logsigmoid promotes its input to its least upper floating dtype before negation. Floating logsigmoid and softplus graphs are unchanged. BCE-with-logits promotes its logit once before constructing either log-probability, including the negative-logit branch. This leaves floating loss graphs unchanged.",
+      "area": "Floating computation before integral logaddexp, log-probability, hyperbolic, softsign and BCE arithmetic",
+      "tinygrad": "The v0.14 logaddexp composition subtracts integral operands before exp converts to floating point. Its PYTHON interpreter wraps uint8(0)-uint8(1) and overflows int8(-128)-int8(127), producing incorrect results. Its CPU renderer avoids the uint8 wrap by C integer promotion before the float conversion. Its logsigmoid also negates before floating promotion: boolean negation inverts the value and signed minima/unsigned values can wrap. The recorded upstream 82fbca43c5abad14a671714f2276f1b8d610a78c has the same composition and reproduced failures. Its atanh, asinh, acosh, sinh, cosh, softsign and binary_crossentropy also perform subtraction, squaring, addition or negation in the integral/boolean input dtype before floating promotion, wrapping unsigned inputs (e.g., softsign(uint8(255)) -> 255/0 = inf), inverting booleans or overflowing fixed-width arithmetic.",
+      "polygrad": "Select the common floating compute dtype and promote both operands before ordering or subtraction in shared logaddexp. Existing floating and mixed floating input graphs remain unchanged. Integral inputs use the PG-DIV-064 stable formula after promotion; integer arithmetic, renderers and the interpreter are unchanged. Logsigmoid promotes its input to its least upper floating dtype before negation. Floating logsigmoid and softplus graphs are unchanged. BCE-with-logits promotes its logit once before constructing either log-probability, including the negative-logit branch. This leaves floating loss graphs unchanged. atanh, sinh, cosh and softsign promote integral/boolean inputs to their least upper floating dtype before arithmetic. Integral/boolean asinh and acosh promote to their least upper floating dtype and use the reciprocal identity log(|x|)+log(1+sqrt(1+1/x^2)) (with domain guard x<1->NaN for acosh) so large integers such as UINT64_MAX avoid float32 squaring overflow and negative integers in acosh yield NaN instead of cancelling to -inf. Ordinary binary_crossentropy promotes non-floating x and target to the least upper floating dtype of their common dtype before negation/subtraction. All floating-point graphs remain unchanged.",
       "rationale": "The exponential sum requires floating differences, including for boolean and fixed-width integer inputs. Converting only at exp is too late to prevent wraparound. This is a shared composition correction rather than a change to fixed-width integer semantics. Logsigmoid likewise requires a floating negation rather than boolean inversion or fixed-width overflow.",
-      "approval": "User 2026-11-28: proceed after the review proposed a separate integer compute-dtype repair before refreshing the release candidate. User 2026-11-28: investigate, probe, fix if confirmed and you agree, after the review explicitly proposed promoting integral logsigmoid before negation. User 2026-11-28: fix the introduced BCE-with-logits regression and stale graph approvals before refreshing the candidate.",
+      "approval": "User 2026-11-28: proceed after the review proposed a separate integer compute-dtype repair before refreshing the release candidate. User 2026-11-28: investigate, probe, fix if confirmed and you agree, after the review explicitly proposed promoting integral logsigmoid before negation. User 2026-11-28: fix the introduced BCE-with-logits regression and stale graph approvals before refreshing the candidate. User 2026-11-28: fix the integral math compositions (atanh/asinh/acosh/sinh/cosh/softsign/binary_crossentropy) in the focused correctness batch before the next release run, and proceed on follow-up review counterexamples (softsign promotion and uint64/negative-int asinh/acosh stability).",
       "evidence": [
         "src/mixin/elementwise.c:poly_uop_logaddexp",
         "test/test_nn.c:special_math_logaddexp_integral_inputs",
@@ -1704,13 +1703,283 @@
         "src/tensor.c:poly_uop_binary_crossentropy_logits",
         "py/tests/test_logaddexp.py:test_bce_logits_integral_inputs_promote_before_negation",
         "test/tensor_graph_cases.py:integral_bce_logits_graph",
-        "temp/runtime-followup-20261128/report.txt"
+        "temp/runtime-followup-20261128/report.txt",
+        "src/mixin/elementwise.c:poly_uop_atanh",
+        "src/mixin/elementwise.c:poly_uop_asinh",
+        "src/mixin/elementwise.c:poly_uop_acosh",
+        "src/mixin/elementwise.c:poly_uop_sinh",
+        "src/mixin/elementwise.c:poly_uop_cosh",
+        "src/tensor.c:poly_uop_binary_crossentropy",
+        "test/test_nn.c:special_math_hyperbolic_and_bce_integral_inputs",
+        "py/tests/test_logaddexp.py:test_hyperbolic_integral_inputs_promote_before_arithmetic",
+        "py/tests/test_logaddexp.py:test_bce_integral_targets_promote_before_negation",
+        "test/tensor_graph_cases.py:integral_hyperbolic_graph",
+        "test/tensor_graph_cases.py:integral_bce_graph",
+        "temp/correctness-batch-20261128/red_baseline.log",
+        "src/mixin/elementwise.c:poly_uop_softsign",
+        "test/tensor_graph_cases.py:integral_softsign_graph"
       ],
       "close_when": "The pin computes logaddexp differences in the appropriate floating dtype and passes integral extremes on both compiled and interpreter backends. Recheck exact graph pairs and mixed floating dtype controls before closing. Also require logsigmoid boolean/unsigned/signed-minimum values and floating promotion before negation.",
       "graph_pairs": {
         "composite_logaddexp_integer": {
           "tinygrad": "0519a177a064558d5dbab56245776eacc9f6bf4a4f7c1bc8893983142e01cffb",
           "polygrad": "a40b3b256e5449d0e2fe1071c84f9696473c6a094a818fc8ec668ad2fcbbedee"
+        },
+        "integral_acosh_bool": {
+          "tinygrad": "4f0191bf0cffa772c7a67eb4993b6708b3eb51f7af07a2eebc2091fe0fd1193b",
+          "polygrad": "65e5a1167c832e709012cc89c41fd4330520007bc78addf8ed743c51fb4c2721"
+        },
+        "integral_acosh_int16": {
+          "tinygrad": "06136520bfd6422a9cbf32d3e5b78fd4b90cbff44ebd6e816b8dc4c5e6dded22",
+          "polygrad": "5bc1f5865ec548c94e62bc7c9ecf857bd4669752a8d7d32099688c67e0881dd8"
+        },
+        "integral_acosh_int32": {
+          "tinygrad": "1d11bdafe38466f64ec2209ae40bddaaab68369ad05c431939ed8586e9179d56",
+          "polygrad": "3005779724b471e23c46e393d36171570f889197340c1703e5df92010a3b00f1"
+        },
+        "integral_acosh_int64": {
+          "tinygrad": "aab9e6913b192ba501fa42fdc1c7a67f96dff7a5812d041c0ac741afda7fc29c",
+          "polygrad": "42e804d4c2ac973e7eea82a91f413b7b03515a79dcc7648c460e660ca98137ef"
+        },
+        "integral_acosh_int8": {
+          "tinygrad": "537d7493694ddf220a4a32e415c822b67743fd1afdd1a51f59c2cbd46b0da98f",
+          "polygrad": "883f1592338f135e0d643e1632b60e20f5befd5fbeae095faaeeb25761a2c750"
+        },
+        "integral_acosh_uint16": {
+          "tinygrad": "b1eb6297a8bdc9ca22a9b1fb55f865bfdb988fdfb45680e892f23d85de5fd0b0",
+          "polygrad": "36b6fbbdff04ae0e5edcac69d32ae832ae6445cce1f36968a0cd286bf4d17059"
+        },
+        "integral_acosh_uint32": {
+          "tinygrad": "d5bca93a52aefa62e5d3f0eb02412b4d4aace1ee1a72f9942ef8df1f3ddf9ce7",
+          "polygrad": "d18f5d90b0f03184539f2cc3a19085eeb659ea35de83321219b80f42113ea7e8"
+        },
+        "integral_acosh_uint64": {
+          "tinygrad": "ce4696c83856903f18a070a42ac05e65ea9379983e0cdb957c19c20ec5eb5df5",
+          "polygrad": "fc8232c95642901ac26021a87d84526e7f6f5a6d75102e63c7dec91b16ecfd43"
+        },
+        "integral_acosh_uint8": {
+          "tinygrad": "6e8aac94baaa6435592bfb659410963020b077fc0ae76979385629bcf1f8a061",
+          "polygrad": "10fa68b2e419fe5b9d5c40fc4cf175a5f0cb341f51c4e22d471382a0d9c21551"
+        },
+        "integral_asinh_bool": {
+          "tinygrad": "6d9cd7aad3beec53db797c8523b6909cedd050c682849dea96af49fd54834c57",
+          "polygrad": "7e8f18e5826fdd829ce2319c443b5c58113816b9746204ccdf028586d5978335"
+        },
+        "integral_asinh_int16": {
+          "tinygrad": "01e3bac336d719e2bb209b8a671e95b21829227d487636645f68d939c9fb5eed",
+          "polygrad": "811acd3dd37c081ac6c59dd9d363f09fce9cf6c8d64342f90cb0bfdbbfb3fc2e"
+        },
+        "integral_asinh_int32": {
+          "tinygrad": "5f95a855af40516f7972dcfb843a6f220b6f28086d386c7bd41f81b954c63138",
+          "polygrad": "6a6d9cadd8ba36ab235b748bd628fff9c70121cfb48566df4f438bdb0d31599d"
+        },
+        "integral_asinh_int64": {
+          "tinygrad": "d7e436ff213951872ab66d409b94f4b040b31de10c99744721eb472caa7dd927",
+          "polygrad": "97b02ca0efcbc143ea271920161383f09ddfd757b6a2fac9a8249cc5d796bde0"
+        },
+        "integral_asinh_int8": {
+          "tinygrad": "e0880ea5dc5719afc866939e7cde947c4c987451a798c3948adb97c73b0bbe11",
+          "polygrad": "a2c039be9ade5af17b0da70a0b1912008dd1bf69aee2219932468e189a2f2931"
+        },
+        "integral_asinh_uint16": {
+          "tinygrad": "5841ffc443412ab1e8cfbb1f4c125c7449b110bb2858cf3eca701cd0623544a0",
+          "polygrad": "7aa0f11ee104ec919adfe57331b13866502a5855560c9882733ac78358e7db43"
+        },
+        "integral_asinh_uint32": {
+          "tinygrad": "d67353fd6a9f8c6427d5f93ac7acb2deb6b334d100b1e8db20104972823bb0a3",
+          "polygrad": "12dc74626ff298d4ee86b0a7c6f10f09d023011a6427244270e967b7558a64f0"
+        },
+        "integral_asinh_uint64": {
+          "tinygrad": "9de91a132dd327b186afacbaef5cd5c5c79527018a869ebde6e496e06e1ed785",
+          "polygrad": "5b405f16b282f3a34a765ed81c3caf9fcd443afa03b42067e420066bd158204c"
+        },
+        "integral_asinh_uint8": {
+          "tinygrad": "e40307572745302c8eac60ae4a4efca4fd54efd47417025498d40dbc3ff43527",
+          "polygrad": "ac823cbcda0961bbcca308c43529f3cf0de3d2dee275a6e4b41b4d01d1618fa4"
+        },
+        "integral_atanh_bool": {
+          "tinygrad": "b93599bfaa81a560e3462a352a5bac65e48b82fb2bf12bde26a6a5c008e4e3e4",
+          "polygrad": "46022175a620a07ff0525687f794cf5e936184189d4a69dc733f306a72a9d5d9"
+        },
+        "integral_atanh_int16": {
+          "tinygrad": "7fa9c55b2c917f3cd4163c250279550e0d179d65893151866b93538a370b17af",
+          "polygrad": "9b64f8572611c82e0189b62bd8615ccf791823fd6ca0d182e98c43efe82ad0d6"
+        },
+        "integral_atanh_int32": {
+          "tinygrad": "45bd60a8e0b5233fd83bb96a74e426dc7e3be6385e9745042f533b418aacee25",
+          "polygrad": "e1be0913e89ba7140af3a442cfa715bd33c5630ed3cdb8cadfb0da7b1186dd74"
+        },
+        "integral_atanh_int64": {
+          "tinygrad": "df17aa5611db6e0e49f335a94179a845c139b2b75e20cd74506ed77da095b683",
+          "polygrad": "f114c3fd0a07cd3950db6b58ee244875fef84ad62142eacebe9162170451699f"
+        },
+        "integral_atanh_int8": {
+          "tinygrad": "839d19035d6924dba8a70cc4f63dd714f0ebbfcf78099a2fca4e5d6aaddd550f",
+          "polygrad": "097e453f1d7d851579a792f218fc481fadb0e7eedf05e4fa915666c9ea39b437"
+        },
+        "integral_atanh_uint16": {
+          "tinygrad": "10e536c1a158004ff395c1968d4f493db11cd76e7614670258d45af747c83800",
+          "polygrad": "a86ee6c785ddca3298932f650b6043dc56f6d8df72d936e063001f95f635a3d6"
+        },
+        "integral_atanh_uint32": {
+          "tinygrad": "395f664ed854afa945b359cba5b9d3c77d1f5da05cde31ab8d16b01a50064612",
+          "polygrad": "3c9c9e4ad2d3163c6269524944314c3823454661cb17bab928d9d2c0d49e6757"
+        },
+        "integral_atanh_uint64": {
+          "tinygrad": "9cf65409c5e8a7a523a26012a01c322d9140cd86ed3353c6e6700b3fd45e4144",
+          "polygrad": "40a9235f89d1b725d1c8057c352027d983122335ebae6046f4cac3df17a8134a"
+        },
+        "integral_atanh_uint8": {
+          "tinygrad": "e0d015297318b1f82af3e2c101eaae5cc2139e668f3b9fd0c9ca58b83fdf77ff",
+          "polygrad": "6afe513e143794522709e69cdd8e14fee168b631b5d7ce7afab2431cdecb5e8c"
+        },
+        "integral_bce_f32_bool": {
+          "tinygrad": "fb63b7914d14cf5968d137523907bd9bc6b89edcaa9fd81de5ee15dd1138bb47",
+          "polygrad": "35f78d2f1ad919eaca48597657c895fa053ec53a4895a5b3113fe0c061a96f66"
+        },
+        "integral_bce_f32_int16": {
+          "tinygrad": "c4324e05cb016559f37fd35e6dfade3c3471012f32ea244d2caf68c65b6a8697",
+          "polygrad": "3f440c27a8718e8f8238152c81c3eaf17670d10115084de3c4dc2326e00bb30b"
+        },
+        "integral_bce_f32_int32": {
+          "tinygrad": "bde7aac213db42fd8d693e7c04ed9fcccba52e87dcb734667f4b4525516931e6",
+          "polygrad": "3e2a96fee90d1482e1cdbdee23b9d17a36b70611a419aac6e470627434bb0eca"
+        },
+        "integral_bce_f32_int64": {
+          "tinygrad": "d80ccb7939afc1277155cee980db2dc085019889393691df52409409f3c2dfcb",
+          "polygrad": "24269f5b4dbb07a9961f7b745c975a3987e78836dc60d507134cf0c1f6694173"
+        },
+        "integral_bce_f32_int8": {
+          "tinygrad": "b68ba05b6749ba0b5998ea0bd6ab942d3b498cbe5380fb9f8562891980d2fc8c",
+          "polygrad": "0cff1a22e5839ad41328d05b55aa1cf1d218eb939e200a91f67e6104608e41e4"
+        },
+        "integral_bce_f32_uint16": {
+          "tinygrad": "fb116467ec2e74df3c56a6fcfa75278164fc37d13c13c0bd8f343bd02d847e6e",
+          "polygrad": "c216bdd8b2ff48701c7fe1ec69b3685411116729b09ee7d4461c63b5ffdea623"
+        },
+        "integral_bce_f32_uint32": {
+          "tinygrad": "8de2df4653cbf1d9d041c492f8fcb04054966fdfcdde4def41e6bf5003f773eb",
+          "polygrad": "1f55f42a8c4c05a83cbb701a824041b1d4f16e6446d743ed4eead778d699f713"
+        },
+        "integral_bce_f32_uint64": {
+          "tinygrad": "3bb50e6a2f6802551dd6ba96e1f946b4c840df4e0910f996d6e72e361bf27888",
+          "polygrad": "2e40c0ddef8df6365aee4c739001a7b5bcdc54a8eb0d902d13742e3b138ce56b"
+        },
+        "integral_bce_f32_uint8": {
+          "tinygrad": "e606eba2e740aa294dd3858ce11a5d12927003d75719c094f02d33beace42af8",
+          "polygrad": "6e91c577e74cc53e5c073730bb34db8cb5a7584454796f93e1ebc80f545458ac"
+        },
+        "integral_bce_logits_bool_False": {
+          "tinygrad": "d579ae1481a4b95b7382de1b3668a335679fd323e951e0356d4aec3c62d91f45",
+          "polygrad": "dfa8d0dbd861f9da0246dd79db82f793608cf86122065c4579f18c8dcc7322b1"
+        },
+        "integral_bce_logits_bool_True": {
+          "tinygrad": "e24af645322ce8420cd2b54d84cd72399fef314112f84ef0df9c35f9b6bcc6b5",
+          "polygrad": "ff1e8b713bb0dc792f2c411fb3ac75adac9bec21d9f5b080eca1f1957fad900b"
+        },
+        "integral_bce_logits_int16_False": {
+          "tinygrad": "5eff9538dda143519cb05908e0ddf18cd06b7b8e6cb06bbaf9da335e3bd9611a",
+          "polygrad": "cc5273a12b8fb2a738c40077d4321f64d42e1759ed62199eaf11e9f081d5ffd6"
+        },
+        "integral_bce_logits_int16_True": {
+          "tinygrad": "9039a45de5275a68b9113226b5dbd5941653f616d330835b840d8f46988cd282",
+          "polygrad": "82081c304975c912381d969fdb132d8bd1f966bdd18adafda6a2cc7938d9f0a1"
+        },
+        "integral_bce_logits_int32_False": {
+          "tinygrad": "4a9a5a8fd26c5c6b13b22aab22baf41190687fefc9e975738ec844f02475daa1",
+          "polygrad": "c1bbe4af83c7a4b983e50acc262e2e68486005bac7b889e155f0c97e3530e8eb"
+        },
+        "integral_bce_logits_int32_True": {
+          "tinygrad": "bdc0324fbea4dd7e283c91d08d8462c0bdd3309c37e8421abd70d2ea5a9c10d0",
+          "polygrad": "96ed18be1a494bc85036016122ba8cd8f4cc2c1611aef8ff0595d562e5eb8ab6"
+        },
+        "integral_bce_logits_int64_False": {
+          "tinygrad": "195e5332c83d79e54100ed3218b1bf196d4d63fa01f77c6e6315c17f17f6074f",
+          "polygrad": "d8e2d7db3399f8b8f221396bffcb65ca0acafd2b7b02907dd0aa89ad0c707838"
+        },
+        "integral_bce_logits_int64_True": {
+          "tinygrad": "dc5eb3e80b39001448151473a9f34c7887f87d6626acdd0f10c3923250ab0bde",
+          "polygrad": "3e67f4672c1905ee5826e368f2ed4110efa3bf1e81603d353eae85bf713f8c8f"
+        },
+        "integral_bce_logits_int8_False": {
+          "tinygrad": "170da308d62eb439fb1aed0084ccf12a3407da8b3663caf25b79a610c8f15e90",
+          "polygrad": "dd765f5abced02f4860bcd8c9de8df539b5896b25db0e6d443a5a6a64827d86a"
+        },
+        "integral_bce_logits_int8_True": {
+          "tinygrad": "c7f81546e5ccc09f4f82f447b91233d8fc8673c4951bf8629572b4d63003cac0",
+          "polygrad": "3960d9d062e6d312eb2ded6aa648591c71ed101001b130b8c6dc58812ee7019a"
+        },
+        "integral_bce_logits_uint16_False": {
+          "tinygrad": "aaaeff94dbd732a4eb3969612c82b8d68b7337089d9a956a9627a054ae1e75ac",
+          "polygrad": "e70aa9517eb14e10052ac7530c3b116db909f8de9ea38cb40038e3c4fa61a371"
+        },
+        "integral_bce_logits_uint16_True": {
+          "tinygrad": "c070444f8a265678016db13a79311caae190ac3f7c3d893af30ee5023587d2c1",
+          "polygrad": "24d8444e1d8a1400b5b1f9395e84412f98002d40482d8ddda99674f705ad87cf"
+        },
+        "integral_bce_logits_uint32_False": {
+          "tinygrad": "194bcaac6cc40b63b5c5275ac07001c0d618126c2beb5e3456fafebb197f049e",
+          "polygrad": "fa4e58c2e3f225907f98878c63fe1b522a7318600733dc8ca583ae21a3d14cf3"
+        },
+        "integral_bce_logits_uint32_True": {
+          "tinygrad": "8dad645b5f0f2e9b543414cd45bd3446ae9aabb24844ace69111e79e9f403aa2",
+          "polygrad": "14782291b1492d4d74b6958b01e921050c6ee51b95ea8c6cbaa1882d0fc2a264"
+        },
+        "integral_bce_logits_uint64_False": {
+          "tinygrad": "ed058ac107da1c27d5aa02e4ccfe0f0b204ef28ab86a7581de11dd0709340d24",
+          "polygrad": "9d5272876808b1343530c024c7e786a14262c00d332f549cb5789483bfe44448"
+        },
+        "integral_bce_logits_uint64_True": {
+          "tinygrad": "031cf070fe28f800c2cac2f9b185bb603c217841dc0852a7dfee741707d76a6c",
+          "polygrad": "d87e10e303cc34f4368222cc1da9380dbb3bf5b638fe6e085729483a367ea132"
+        },
+        "integral_bce_logits_uint8_False": {
+          "tinygrad": "0eb3df147a690185e998a3bceffcd50b1a37cb47e151ebc3d5c56627301ac961",
+          "polygrad": "8e2749e49cfb4694135dbdcc7de57a17464f665d7afcc08c7771577b9cd3edc9"
+        },
+        "integral_bce_logits_uint8_True": {
+          "tinygrad": "be70c62f0fe0d269dbd513e77d9e9270122bc74b33db8561144046a637f74088",
+          "polygrad": "0e3e249ae15dbd19f5f053526c5ca26adcf78fdcf9ab271d4bfc36d7b1ff569e"
+        },
+        "integral_bce_u8_u8": {
+          "tinygrad": "45ef96aed8d4ba5e1845e321a79750e36eb48b6566ef4670cf61076fb7052268",
+          "polygrad": "d9cbf74f08aa1cb7e67abb1201795a5b688019d5efe24e7db5e1928e1f0a60b0"
+        },
+        "integral_cosh_bool": {
+          "tinygrad": "445bf7826f53a7f58898068109514473f2c758f5288f62cac534eff571ca30cb",
+          "polygrad": "f974cd754e44f8f3e1bc47681b20587d16cfd6d5d2c6019b309bd481c4245b95"
+        },
+        "integral_cosh_int16": {
+          "tinygrad": "95f9e4b1284dc38385186eed3a21956c1de399b17c8a699a385eb697a8964268",
+          "polygrad": "4068a55ca4c0fc297516e067f4efe57e212332e968926bdab72f7bb40e8e49d6"
+        },
+        "integral_cosh_int32": {
+          "tinygrad": "0191ac1837b21beab8e81bf9dd06433d277b120059d72d4455b460342493c513",
+          "polygrad": "7cbf882da65f083a9b4e229575b396589966b7fb3e5fd3770f6df3357c5828b7"
+        },
+        "integral_cosh_int64": {
+          "tinygrad": "3d60add47b5525713da280461e1bf8cf033ace9783d22cad0e7d2023de7afc00",
+          "polygrad": "3df895818e8a0f7cab3d4165a1f419938fa240e7937740f4e06bb3ffcdf96482"
+        },
+        "integral_cosh_int8": {
+          "tinygrad": "0308f6935597a483181edf0931609810aa6a9e4b62aad595b0150b2555d5be0a",
+          "polygrad": "98da61814b96e55675af89d5d9dc328e8b7d538eeb3f487cbe62f2ae00484381"
+        },
+        "integral_cosh_uint16": {
+          "tinygrad": "12abffe05bfe341fd3847abb5da734723f0f84e038d69f0aa0d4f167813201a3",
+          "polygrad": "ceeeadb5f02e8a547bb2794709799d134a777e5fc620517606d46659c4c8b6ea"
+        },
+        "integral_cosh_uint32": {
+          "tinygrad": "9a2d9b539a94197bdebd23b32307dd07f8db296cb53cc5140ebde99b6378ffe4",
+          "polygrad": "258ec6a380d6bc8b8bed1c0e5147a9c52b8710b1e9711873cedbdf5cfae044d3"
+        },
+        "integral_cosh_uint64": {
+          "tinygrad": "777fba4e26ec8e938e96607636e0ccd8444aa26022c129cd535e812a9e050fe1",
+          "polygrad": "d5d9e1257abeaa749af677b00e59ebd3baafd9ac25ba8dadb0ebdb0995dbd4c2"
+        },
+        "integral_cosh_uint8": {
+          "tinygrad": "19f60b99507f277659510e7dd6ce68d09d088ac3ec6fc7a25a89ac295f00a84b",
+          "polygrad": "eef010422bc954a45aada3594182e37d0e2266921a5bf858d0f683040902a4ef"
         },
         "integral_logaddexp_bool_False": {
           "tinygrad": "5134914dc01a1e0e9fa416703393c20e835309eef68ee2c4eacaaca10bfefb68",
@@ -1784,10 +2053,6 @@
           "tinygrad": "9b9e532fc34e2d65fb45f4f616cca8f99d81c4d0522b455fc73501c8d86d5c64",
           "polygrad": "005dd021f3a7afefb2a8bc03ef479150748d0b8d8d8caf339c0eaa9cf93267d1"
         },
-        "pointwise_owner_logsigmoid_int32": {
-          "tinygrad": "f17fbb7bc1e645d17f116fcd2baca073a246e70c477265f88dfd32f50b21b76b",
-          "polygrad": "26680cbff0932ccb3e7d0ae33d547ec6ee7bdb501399e7c863d7abc476f89ec5"
-        },
         "integral_logsigmoid_bool": {
           "tinygrad": "9d581d1ba65c07c9762c12867a02b6b72fe2603c33ddd1aa0e1e39b68bf97157",
           "polygrad": "bab34bf02ccb0e792131f80c8aa941e1938ace616ab4c345ec41515e6e5732e7"
@@ -1824,77 +2089,182 @@
           "tinygrad": "8759653dca2c10b0c4c58e29ba519d9bf33fafce679dfa12d037c4b9bfcb5854",
           "polygrad": "4575f6fb867dda2836bdfcf21bbcc234515f78cba01b1d8e1767f0c80086ea8f"
         },
-        "integral_bce_logits_bool_False": {
-          "tinygrad": "d579ae1481a4b95b7382de1b3668a335679fd323e951e0356d4aec3c62d91f45",
-          "polygrad": "dfa8d0dbd861f9da0246dd79db82f793608cf86122065c4579f18c8dcc7322b1"
+        "integral_sinh_bool": {
+          "tinygrad": "ceb96ff1e3b896de039094699b55940e60c182191248aba38436f37d48e14e20",
+          "polygrad": "dee164913e38d4dfb8c2773224237915afbdf6eb2d0afa6b55119523e48c0009"
         },
-        "integral_bce_logits_bool_True": {
-          "tinygrad": "e24af645322ce8420cd2b54d84cd72399fef314112f84ef0df9c35f9b6bcc6b5",
-          "polygrad": "ff1e8b713bb0dc792f2c411fb3ac75adac9bec21d9f5b080eca1f1957fad900b"
+        "integral_sinh_int16": {
+          "tinygrad": "66b76defa010c72e7780f3d45b639c6b0b36e306a2ec54d4132edea53d0598b8",
+          "polygrad": "5eaca0b8f1712729c4ee29230b9edea81ccf1629b52c8ca8ff9a48f2b65fa717"
         },
-        "integral_bce_logits_int16_False": {
-          "tinygrad": "5eff9538dda143519cb05908e0ddf18cd06b7b8e6cb06bbaf9da335e3bd9611a",
-          "polygrad": "cc5273a12b8fb2a738c40077d4321f64d42e1759ed62199eaf11e9f081d5ffd6"
+        "integral_sinh_int32": {
+          "tinygrad": "5e64d93f212709d00f41bd5fbfae9f6c4bd4c104aaf5c074f8fdacb9f131fe0d",
+          "polygrad": "c9fa7b3acbbfd3acb4219417545fe07cddd3ebeddf907f671141ad1161d81615"
         },
-        "integral_bce_logits_int16_True": {
-          "tinygrad": "9039a45de5275a68b9113226b5dbd5941653f616d330835b840d8f46988cd282",
-          "polygrad": "82081c304975c912381d969fdb132d8bd1f966bdd18adafda6a2cc7938d9f0a1"
+        "integral_sinh_int64": {
+          "tinygrad": "febc923f15b06f57d20b9bca01736adfc565a4b5e21e8ba76b6fd99a81258e9d",
+          "polygrad": "70848fb39fc1c5b5dbfcb23a0a77bd9fd0ce85847bdae726e5ff6e65fd1f5dc5"
         },
-        "integral_bce_logits_int32_False": {
-          "tinygrad": "4a9a5a8fd26c5c6b13b22aab22baf41190687fefc9e975738ec844f02475daa1",
-          "polygrad": "c1bbe4af83c7a4b983e50acc262e2e68486005bac7b889e155f0c97e3530e8eb"
+        "integral_sinh_int8": {
+          "tinygrad": "f4c9717c8ebab4d5bfba537ae6c88bd5f74c419370848cd43012c85b97750bcd",
+          "polygrad": "217d72705b89a36fe997cb699db371bf4f13e30ff22a31180650e76e401d23ba"
         },
-        "integral_bce_logits_int32_True": {
-          "tinygrad": "bdc0324fbea4dd7e283c91d08d8462c0bdd3309c37e8421abd70d2ea5a9c10d0",
-          "polygrad": "96ed18be1a494bc85036016122ba8cd8f4cc2c1611aef8ff0595d562e5eb8ab6"
+        "integral_sinh_uint16": {
+          "tinygrad": "6fe2e99ed132700f88cba5cf3e9ba68cb10ff6a2458a3bc3b2c214a714e46098",
+          "polygrad": "404ddcfc5c3404c61d55fad7c4d4ee1182c5678bb47d3b35b2f22f6f6c558251"
         },
-        "integral_bce_logits_int64_False": {
-          "tinygrad": "195e5332c83d79e54100ed3218b1bf196d4d63fa01f77c6e6315c17f17f6074f",
-          "polygrad": "d8e2d7db3399f8b8f221396bffcb65ca0acafd2b7b02907dd0aa89ad0c707838"
+        "integral_sinh_uint32": {
+          "tinygrad": "e922347a751c567c1b29ff018cf547e755273a18a7c170349f265aec2316a7aa",
+          "polygrad": "59e54a273e5579a4f9b0c85121d848e884de969af26a850c32f4bacbd5bfbf93"
         },
-        "integral_bce_logits_int64_True": {
-          "tinygrad": "dc5eb3e80b39001448151473a9f34c7887f87d6626acdd0f10c3923250ab0bde",
-          "polygrad": "3e67f4672c1905ee5826e368f2ed4110efa3bf1e81603d353eae85bf713f8c8f"
+        "integral_sinh_uint64": {
+          "tinygrad": "44d0714f2131e128f567b806dd38507b55c79c56ae95c03fc2e9aef2a9dac6d8",
+          "polygrad": "d131d12adb6a2fb875c9a9a1cbfb092f3f09a001a0668c2ed6f40630c3786014"
         },
-        "integral_bce_logits_int8_False": {
-          "tinygrad": "170da308d62eb439fb1aed0084ccf12a3407da8b3663caf25b79a610c8f15e90",
-          "polygrad": "dd765f5abced02f4860bcd8c9de8df539b5896b25db0e6d443a5a6a64827d86a"
+        "integral_sinh_uint8": {
+          "tinygrad": "0051955e40d81ad01c74ee3c559759d12151e004a68cfc1d55636703ec72c0f4",
+          "polygrad": "f54a34b27ac286803414ce331c12623e943b7e14062d6411e7fe39b45d58295c"
         },
-        "integral_bce_logits_int8_True": {
-          "tinygrad": "c7f81546e5ccc09f4f82f447b91233d8fc8673c4951bf8629572b4d63003cac0",
-          "polygrad": "3960d9d062e6d312eb2ded6aa648591c71ed101001b130b8c6dc58812ee7019a"
+        "integral_softsign_bool": {
+          "tinygrad": "17b8e771db83d501c55f64cd5a2c24f060e4eaf7ad4e60f34130192a9368b7ab",
+          "polygrad": "3ae5217c9cb335c3903c113a27ba0acdaf7d6c1d500bdb1d85809fcdac149f10"
         },
-        "integral_bce_logits_uint16_False": {
-          "tinygrad": "aaaeff94dbd732a4eb3969612c82b8d68b7337089d9a956a9627a054ae1e75ac",
-          "polygrad": "e70aa9517eb14e10052ac7530c3b116db909f8de9ea38cb40038e3c4fa61a371"
+        "integral_softsign_int16": {
+          "tinygrad": "3d9a4b9d2b9e98049687e3a8c7ed795d5ea943174103ae70fa5f7544c75d73c9",
+          "polygrad": "19a37cde754cb7aee673f4ab818578ca470b1194b2445902309978502ad7eb13"
         },
-        "integral_bce_logits_uint16_True": {
-          "tinygrad": "c070444f8a265678016db13a79311caae190ac3f7c3d893af30ee5023587d2c1",
-          "polygrad": "24d8444e1d8a1400b5b1f9395e84412f98002d40482d8ddda99674f705ad87cf"
+        "integral_softsign_int32": {
+          "tinygrad": "0844fd948b70a032815575e3a9a92b4591e849584252119bee0b1f0fb204fb7e",
+          "polygrad": "cc198dbfd9ffe3ca8e214462757f49565e1f2f6cf92c3b96189faafb57b7acfb"
         },
-        "integral_bce_logits_uint32_False": {
-          "tinygrad": "194bcaac6cc40b63b5c5275ac07001c0d618126c2beb5e3456fafebb197f049e",
-          "polygrad": "fa4e58c2e3f225907f98878c63fe1b522a7318600733dc8ca583ae21a3d14cf3"
+        "integral_softsign_int64": {
+          "tinygrad": "df6bb1c542aba3d617e9856ea92a750f6ba670dfee3addd2d0adba232d96f266",
+          "polygrad": "3de08a364041ca40b2f8c8fb8c9381f585561625d3aef9d65f32e259e1d42bba"
         },
-        "integral_bce_logits_uint32_True": {
-          "tinygrad": "8dad645b5f0f2e9b543414cd45bd3446ae9aabb24844ace69111e79e9f403aa2",
-          "polygrad": "14782291b1492d4d74b6958b01e921050c6ee51b95ea8c6cbaa1882d0fc2a264"
+        "integral_softsign_int8": {
+          "tinygrad": "1324f2517f9913db4830143e389d199a730471f4c6769d0180e35efaabdc4178",
+          "polygrad": "34477c757d3b7bdef02c84c8d4f0c0de91683b81cee3a5908178feba2a5168af"
         },
-        "integral_bce_logits_uint64_False": {
-          "tinygrad": "ed058ac107da1c27d5aa02e4ccfe0f0b204ef28ab86a7581de11dd0709340d24",
-          "polygrad": "9d5272876808b1343530c024c7e786a14262c00d332f549cb5789483bfe44448"
+        "integral_softsign_uint16": {
+          "tinygrad": "eb3f39ebb7b82432f39c301a745b898ffb50a76102f35080358d6358d093a02f",
+          "polygrad": "0a5e0124d1c4f1fcbc9e29f68d62a5a44387325b168d3ee971dad4f3c86cb385"
         },
-        "integral_bce_logits_uint64_True": {
-          "tinygrad": "031cf070fe28f800c2cac2f9b185bb603c217841dc0852a7dfee741707d76a6c",
-          "polygrad": "d87e10e303cc34f4368222cc1da9380dbb3bf5b638fe6e085729483a367ea132"
+        "integral_softsign_uint32": {
+          "tinygrad": "c7edfd8382e2df183d9bd605fe3ba3fd639b7255d32be0418fa6de956477a9d6",
+          "polygrad": "3de14cf6008a7ad68818fed9702e44fcd4cf48350ab29e0cb1a8bb432cc597b5"
         },
-        "integral_bce_logits_uint8_False": {
-          "tinygrad": "0eb3df147a690185e998a3bceffcd50b1a37cb47e151ebc3d5c56627301ac961",
-          "polygrad": "8e2749e49cfb4694135dbdcc7de57a17464f665d7afcc08c7771577b9cd3edc9"
+        "integral_softsign_uint64": {
+          "tinygrad": "08f175e3d5a05ba08583fcf2df6d43a1dda363ffb1ae58933dddb80595f3f111",
+          "polygrad": "544cbfff542d62136c5e032591434e79f13b89dede28d72f1538de27d9f41cfb"
         },
-        "integral_bce_logits_uint8_True": {
-          "tinygrad": "be70c62f0fe0d269dbd513e77d9e9270122bc74b33db8561144046a637f74088",
-          "polygrad": "0e3e249ae15dbd19f5f053526c5ca26adcf78fdcf9ab271d4bfc36d7b1ff569e"
+        "integral_softsign_uint8": {
+          "tinygrad": "c727caadd703ecef562f34bc530d65de3699db25ead12df7765bd830131db95a",
+          "polygrad": "c57a73b2042c35e7ffc0e2a6e28eb9562e9149479c776e3903625bdc65a16a65"
+        },
+        "pointwise_owner_acosh_int32": {
+          "tinygrad": "1d11bdafe38466f64ec2209ae40bddaaab68369ad05c431939ed8586e9179d56",
+          "polygrad": "3005779724b471e23c46e393d36171570f889197340c1703e5df92010a3b00f1"
+        },
+        "pointwise_owner_asinh_int32": {
+          "tinygrad": "5f95a855af40516f7972dcfb843a6f220b6f28086d386c7bd41f81b954c63138",
+          "polygrad": "6a6d9cadd8ba36ab235b748bd628fff9c70121cfb48566df4f438bdb0d31599d"
+        },
+        "pointwise_owner_atanh_int32": {
+          "tinygrad": "45bd60a8e0b5233fd83bb96a74e426dc7e3be6385e9745042f533b418aacee25",
+          "polygrad": "e1be0913e89ba7140af3a442cfa715bd33c5630ed3cdb8cadfb0da7b1186dd74"
+        },
+        "pointwise_owner_cosh_int32": {
+          "tinygrad": "0191ac1837b21beab8e81bf9dd06433d277b120059d72d4455b460342493c513",
+          "polygrad": "7cbf882da65f083a9b4e229575b396589966b7fb3e5fd3770f6df3357c5828b7"
+        },
+        "pointwise_owner_logsigmoid_int32": {
+          "tinygrad": "f17fbb7bc1e645d17f116fcd2baca073a246e70c477265f88dfd32f50b21b76b",
+          "polygrad": "26680cbff0932ccb3e7d0ae33d547ec6ee7bdb501399e7c863d7abc476f89ec5"
+        },
+        "pointwise_owner_sinh_int32": {
+          "tinygrad": "5e64d93f212709d00f41bd5fbfae9f6c4bd4c104aaf5c074f8fdacb9f131fe0d",
+          "polygrad": "c9fa7b3acbbfd3acb4219417545fe07cddd3ebeddf907f671141ad1161d81615"
+        },
+        "pointwise_owner_softsign_int32": {
+          "tinygrad": "0844fd948b70a032815575e3a9a92b4591e849584252119bee0b1f0fb204fb7e",
+          "polygrad": "cc198dbfd9ffe3ca8e214462757f49565e1f2f6cf92c3b96189faafb57b7acfb"
+        }
+      }
+    },
+    {
+      "id": "PG-DIV-066",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "graph",
+        "value"
+      ],
+      "area": "Overflow-free unsigned-distance integral isclose preserving large-integer distinguishability",
+      "tinygrad": "The v0.14 isclose composition evaluates (self - other).abs() in the integral input dtype, so unsigned differences such as uint8(0) - uint8(1) wrap to 255 and fail atol=2, and signed extremes overflow subtraction and abs. For mixed float/signed-integer inputs, other.abs() also runs in the signed integer dtype before float promotion, overflowing signed minima such as INT32_MIN or INT8_MIN.",
+      "polygrad": "For pure floating or non-signed-min-overflowing floating inputs, poly_uop_isclose retains the exact v0.14 graph. For mixed float/concrete signed-integer inputs (excluding weakint), b is promoted to the common float dtype before abs(b) so signed minima such as INT32_MIN and INT8_MIN do not overflow. When both operands are integral or boolean, isclose computes the exact overflow-free unsigned magnitude |a - b| and |b| at integer width (widening any mixed signed/uint64 pair to int64/uint64 with Sterbenz-exact 2^64 carry-boundary comparison) and compares against truncated nonnegative floating tolerance with ordered NaN/overflow bounds. This prevents unsigned/signed-min wraparound without promoting operands to float32, so large int32/int64/uint64 values remain distinguishable and WebGPU does not introduce float64.",
+      "rationale": "Naive floating promotion would collapse distinct large integers (such as int32 2^24 vs 2^24+1 or int64 2^60 vs 2^60+1) before differencing, while raw integer subtraction wraps unsigned values and overflows signed extremes. Exact unsigned-distance comparison fixes both defects.",
+      "approval": "User 2026-11-28: fix the integral math compositions, treating isclose separately so large integers remain distinguishable; proceed on follow-up review counterexamples (narrow signed/uint64 symmetry, 2^64 carry boundary, and mixed float/signed-min abs promotion).",
+      "evidence": [
+        "src/mixin/elementwise.c:poly_uop_isclose",
+        "test/test_nn.c:special_math_isclose_integral_inputs",
+        "py/tests/test_logaddexp.py:test_isclose_integral_preserves_large_integers_and_prevents_wrap",
+        "js/test/test_tensor.js",
+        "test/tensor_graph_cases.py:integral_isclose_graph",
+        "temp/correctness-batch-20261128/red_baseline.log"
+      ],
+      "close_when": "The pin avoids unsigned wraparound and signed overflow in integral isclose while keeping large int32/int64/uint64 values distinguishable.",
+      "graph_pairs": {
+        "integral_isclose_bool": {
+          "tinygrad": "5339c726333cac65941b866f2120c2dd02d0f4f681d7028543d2ddf44a358ffc",
+          "polygrad": "371a1ffbbcd00839b86c876dc873c040b2e81e91233cae7f67be4fb143e1507a"
+        },
+        "integral_isclose_f32_i32": {
+          "tinygrad": "9b34d6993023a2eebab6dd1c732763e33eb117c2f22a5ab54690e707e3509cbb",
+          "polygrad": "2795709dcbb7bc42f63f88822e24980cefaecd742776782d0e49c84e73eff2ae"
+        },
+        "integral_isclose_i32_u64": {
+          "tinygrad": "d2590f927c2b98aea35347331b71aef8718e8cc85e3478105b3cb8a7ba780367",
+          "polygrad": "2bd301e859bc3269808f6d9ba5dbe3ab632407e06da36459024f54f43c5fc36f"
+        },
+        "integral_isclose_i64_u64": {
+          "tinygrad": "a250c1cfa52ce3de33ca4a857c9f4ea93ed698b77a4866f98dae8ecdc3e10bcd",
+          "polygrad": "2d4188573553f75530c640d16a2d037d54c5cedfa23f04701ac95e4da2225037"
+        },
+        "integral_isclose_int16": {
+          "tinygrad": "a28f6fea6f9fb633b42dc3a849d0cd8807eb22e32a6c70e0abf7d5c80da51aa7",
+          "polygrad": "3fe6f8141eb31302071e37ec43004302c98d9c3e7eb1fd8eb8fecbb805d6f52f"
+        },
+        "integral_isclose_int32": {
+          "tinygrad": "c60e570b66bc8d278f2abf0090e1cc439f76ace7c0919fc2e3a403bfe708c3be",
+          "polygrad": "47de2694512a4ab6eac3924208ffd4388c5896a0cb91c417433fa1e7042c279b"
+        },
+        "integral_isclose_int64": {
+          "tinygrad": "0be57395a5d0ce9c65df7e027143cdf6cb9c4bd06f6f94608f3288e99705c9e3",
+          "polygrad": "8d430dcc80a9ad842a67f5c7c7bb1a4da9284418671ca996e612adfb25a8b8ef"
+        },
+        "integral_isclose_int8": {
+          "tinygrad": "56ea2c8acaff870ea3bdaa44796ac9dfd55645f5f50d573e21c74568888a48ae",
+          "polygrad": "eb107c7a8b6cfd30397c43ef3fa6962bda554d65a2ef49dbd4a30f4fef380c68"
+        },
+        "integral_isclose_u64_i32": {
+          "tinygrad": "8c9396e2ebc883d81316dca442f5449ce3e3005624e980bff68110334f67cb83",
+          "polygrad": "983d91ae40c4ea4255452aa72d2a11a48df2ab8d1915452d870d8b2f4081fad6"
+        },
+        "integral_isclose_uint16": {
+          "tinygrad": "2015520dc08556f01fda9d31ddcf639364af940db534d97cc704d180c5f845ed",
+          "polygrad": "a3591f5c661854474ad68f7fb2850c35808a9246216743c570abe569470e2c27"
+        },
+        "integral_isclose_uint32": {
+          "tinygrad": "9862f5674e66f5896431ff7578442c3e4e0d4979afeaa36baac5a5b6e44a6b86",
+          "polygrad": "c32cdfcf7b596f58d73879fec132ad26161ec3bd5f6e116b49b2e382af2538b0"
+        },
+        "integral_isclose_uint64": {
+          "tinygrad": "e221fc9d5d63f3ae2bf0d88e6364808451c3b42dcfcb3480fa6a3eb24aa8c82c",
+          "polygrad": "0e2ce0de080b9befd0cfd13ca3a3c9e659c9e09f7608bdf67406938d958fefa3"
+        },
+        "integral_isclose_uint8": {
+          "tinygrad": "6cf3d46068d4df206e393860249295117d43decdde067bbcbb4a12cfb66f805c",
+          "polygrad": "c3566f5d0ae4555cb023ad3e6a28b2e2a3e47f5b607d25743ac762b7ce6ebf48"
         }
       }
     },

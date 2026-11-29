@@ -586,7 +586,17 @@ PolyUOp *poly_uop_log10(PolyCtx *ctx, PolyUOp *x) {
   );
 }
 
+static PolyUOp *promote_to_least_upper_float(PolyCtx *ctx, PolyUOp *x) {
+  PolyDType dtype;
+  if (!ctx || !x || !poly_dtype_least_upper_float(x->dtype, &dtype)) return NULL;
+  return poly_uop_elementwise_promote(ctx, x, dtype);
+}
+
 PolyUOp *poly_uop_atanh(PolyCtx *ctx, PolyUOp *x) {
+  /* Integral/boolean inputs must promote before 1+x / 1-x so unsigned
+   * subtraction does not wrap or boolean arithmetic invert. */
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
   PolyUOp *a = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_ADD, x, POLY_INT32, 1, true);
   PolyUOp *b = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_SUB, x, POLY_INT32, 1, true);
   return poly_uop_elementwise_scalar_binop(
@@ -594,7 +604,81 @@ PolyUOp *poly_uop_atanh(PolyCtx *ctx, PolyUOp *x) {
   );
 }
 
+static PolyUOp *asinh_integral(PolyCtx *ctx, PolyUOp *x) {
+  /* Promote and use the reciprocal identity log(|x|) + log(1 + sqrt(1 + 1/x^2))
+   * for |x| > 1 so squaring uint64 values near UINT64_MAX never overflows FP32. */
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
+  PolyDType dt = x->dtype;
+  PolyUOp *zero = cdt(ctx, dt, 0.0);
+  PolyUOp *one = cdt(ctx, dt, 1.0);
+  PolyUOp *neg_one = cdt(ctx, dt, -1.0);
+  PolyUOp *negative = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, zero);
+  PolyUOp *sign = poly_uop_where(ctx, negative, neg_one, one);
+  PolyUOp *ax = poly_uop_mul(ctx, x, sign);
+  PolyUOp *large = poly_uop_alu2(ctx, POLY_OP_CMPLT, one, ax);
+  PolyUOp *big_ax = poly_uop_where(ctx, large, ax, one);
+  PolyUOp *inv = poly_uop_div(ctx, one, big_ax);
+  PolyUOp *res_large = poly_uop_add(
+      ctx, poly_uop_log(ctx, big_ax),
+      poly_uop_log(
+          ctx,
+          poly_uop_add(
+              ctx, one,
+              poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, one, poly_uop_mul(ctx, inv, inv)))
+          )
+      )
+  );
+  PolyUOp *small_ax = poly_uop_where(ctx, large, one, ax);
+  PolyUOp *res_small = poly_uop_log(
+      ctx,
+      poly_uop_add(
+          ctx, small_ax,
+          poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, poly_uop_square(ctx, small_ax), one))
+      )
+  );
+  return poly_uop_mul(ctx, sign, poly_uop_where(ctx, large, res_large, res_small));
+}
+
+static PolyUOp *acosh_integral(PolyCtx *ctx, PolyUOp *x) {
+  /* Domain-guard x < 1 to NaN (preventing negative-int cancellation to -inf)
+   * and use the reciprocal identity for x > 2 so UINT64_MAX never overflows FP32. */
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
+  PolyDType dt = x->dtype;
+  PolyUOp *one = cdt(ctx, dt, 1.0);
+  PolyUOp *two = cdt(ctx, dt, 2.0);
+  PolyUOp *invalid = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, one);
+  PolyUOp *safe_x = poly_uop_where(ctx, invalid, one, x);
+  PolyUOp *large = poly_uop_alu2(ctx, POLY_OP_CMPLT, two, safe_x);
+  PolyUOp *big_x = poly_uop_where(ctx, large, safe_x, two);
+  PolyUOp *inv = poly_uop_div(ctx, one, big_x);
+  PolyUOp *res_large = poly_uop_add(
+      ctx, poly_uop_log(ctx, big_x),
+      poly_uop_log(
+          ctx,
+          poly_uop_add(
+              ctx, one,
+              poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_sub(ctx, one, poly_uop_mul(ctx, inv, inv)))
+          )
+      )
+  );
+  PolyUOp *small_x = poly_uop_where(ctx, large, two, safe_x);
+  PolyUOp *res_small = poly_uop_log(
+      ctx,
+      poly_uop_add(
+          ctx, small_x,
+          poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_sub(ctx, poly_uop_square(ctx, small_x), one))
+      )
+  );
+  return poly_uop_where(
+      ctx, invalid, cdt(ctx, dt, NAN), poly_uop_where(ctx, large, res_large, res_small)
+  );
+}
+
 PolyUOp *poly_uop_asinh(PolyCtx *ctx, PolyUOp *x) {
+  if (!ctx || !x) return NULL;
+  if (!poly_dtype_is_float(x->dtype)) return asinh_integral(ctx, x);
   PolyUOp *negative =
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_CMPLT, x, POLY_INT32, 0, false);
   PolyUOp *sign =
@@ -611,6 +695,8 @@ PolyUOp *poly_uop_asinh(PolyCtx *ctx, PolyUOp *x) {
 }
 
 PolyUOp *poly_uop_acosh(PolyCtx *ctx, PolyUOp *x) {
+  if (!ctx || !x) return NULL;
+  if (!poly_dtype_is_float(x->dtype)) return acosh_integral(ctx, x);
   PolyUOp *a = poly_uop_elementwise_scalar_binop(
       ctx, POLY_OP_SUB, poly_uop_square(ctx, x), POLY_INT32, 1, false
   );
@@ -701,18 +787,26 @@ PolyUOp *poly_uop_selu(PolyCtx *ctx, PolyUOp *x, PolyUOp *alpha, PolyUOp *gamma)
 }
 
 PolyUOp *poly_uop_sinh(PolyCtx *ctx, PolyUOp *x) {
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
   PolyUOp *a =
       poly_uop_sub(ctx, poly_uop_exp(ctx, x), poly_uop_exp(ctx, poly_uop_elementwise_neg(ctx, x)));
   return poly_uop_elementwise_scalar_binop(ctx, POLY_OP_FDIV, a, POLY_INT32, 2, false);
 }
 
 PolyUOp *poly_uop_cosh(PolyCtx *ctx, PolyUOp *x) {
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
   PolyUOp *a =
       poly_uop_add(ctx, poly_uop_exp(ctx, x), poly_uop_exp(ctx, poly_uop_elementwise_neg(ctx, x)));
   return poly_uop_elementwise_scalar_binop(ctx, POLY_OP_FDIV, a, POLY_INT32, 2, false);
 }
 
 PolyUOp *poly_uop_softsign(PolyCtx *ctx, PolyUOp *x) {
+  /* Promote integral/boolean inputs before abs(x) + 1 so uint8(255) + 1 does
+   * not wrap to 0 and signed minima do not overflow abs. */
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
   return poly_uop_div(
       ctx, x,
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_ADD, poly_uop_abs(ctx, x), POLY_INT32, 1, true)
@@ -1189,6 +1283,151 @@ PolyUOp *poly_uop_isfinite(PolyCtx *ctx, PolyUOp *x) {
   );
 }
 
+static PolyDType unsigned_dtype_for_integral(PolyDType dt) {
+  if (poly_dtype_eq(dt, POLY_BOOL) || poly_dtype_eq(dt, POLY_INT8) || poly_dtype_eq(dt, POLY_UINT8))
+    return POLY_UINT8;
+  if (poly_dtype_eq(dt, POLY_INT16) || poly_dtype_eq(dt, POLY_UINT16)) return POLY_UINT16;
+  if (poly_dtype_eq(dt, POLY_INT32) || poly_dtype_eq(dt, POLY_UINT32) ||
+      poly_dtype_eq(dt, POLY_WEAKINT))
+    return POLY_UINT32;
+  if (poly_dtype_eq(dt, POLY_INT64) || poly_dtype_eq(dt, POLY_UINT64)) return POLY_UINT64;
+  return POLY_VOID;
+}
+
+static PolyUOp *cast_if_needed(PolyCtx *ctx, PolyUOp *x, PolyDType dt) {
+  if (!x) return NULL;
+  return poly_dtype_eq(x->dtype, dt) ? x : poly_uop_cast(ctx, x, dt);
+}
+
+static PolyUOp *isclose_integral(
+    PolyCtx *ctx,
+    PolyUOp *a,
+    PolyUOp *b,
+    PolyUOp *rtol,
+    PolyUOp *atol
+) {
+  /* Compute exact overflow-free unsigned distance |a - b| and |b| before
+   * comparing against floating tolerance so unsigned/signed-min wraparound is
+   * prevented while large int32/int64/uint64 values remain distinguishable. */
+  PolyDType common, tol_dt;
+  if (!poly_dtype_least_upper(a->dtype, b->dtype, &common) ||
+      !poly_dtype_least_upper(rtol->dtype, atol->dtype, &tol_dt) ||
+      !poly_dtype_least_upper_float(tol_dt, &tol_dt) ||
+      !poly_dtype_least_upper(poly_dtype_strong(tol_dt), POLY_FLOAT32, &tol_dt))
+    return NULL;
+  PolyUOp *rtol_f = poly_uop_elementwise_promote(ctx, rtol, tol_dt);
+  PolyUOp *atol_f = poly_uop_elementwise_promote(ctx, atol, tol_dt);
+  if (!rtol_f || !atol_f) return NULL;
+
+  PolyUOp *zero_f = poly_uop_const_exact_float(ctx, tol_dt, 0.0);
+
+  if (!poly_dtype_is_float(common)) {
+    if (poly_dtype_eq(common, POLY_WEAKINT)) common = POLY_INT32;
+    PolyDType udt = unsigned_dtype_for_integral(common);
+    if (poly_dtype_eq(udt, POLY_VOID)) return NULL;
+    a = poly_uop_elementwise_promote(ctx, a, common);
+    b = poly_uop_elementwise_promote(ctx, b, common);
+    if (!a || !b) return NULL;
+
+    PolyUOp *a_lt_b = poly_uop_binop(ctx, POLY_OP_CMPLT, a, b);
+    PolyUOp *hi = poly_uop_where(ctx, a_lt_b, b, a);
+    PolyUOp *lo = poly_uop_where(ctx, a_lt_b, a, b);
+    PolyUOp *diff_u = poly_uop_sub(ctx, cast_if_needed(ctx, hi, udt), cast_if_needed(ctx, lo, udt));
+
+    PolyUOp *abs_b_u = cast_if_needed(ctx, b, udt);
+    if (poly_dtype_is_int(common) && !poly_dtype_is_unsigned(common)) {
+      PolyUOp *zero_c = poly_uop_const_exact_int(ctx, common, 0);
+      PolyUOp *zero_u = poly_uop_const_exact_int(ctx, udt, 0);
+      abs_b_u = poly_uop_where(
+          ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, b, zero_c), poly_uop_sub(ctx, zero_u, abs_b_u),
+          abs_b_u
+      );
+    }
+
+    PolyUOp *tolerance =
+        poly_uop_add(ctx, atol_f, poly_uop_mul(ctx, rtol_f, poly_uop_cast(ctx, abs_b_u, tol_dt)));
+    PolyUOp *limit_f = poly_uop_const_exact_float(ctx, tol_dt, ldexp(1.0, udt.bitsize));
+    /* Ordered checks ensure NaN tolerance evaluates false rather than true. */
+    PolyUOp *always_true = poly_uop_binop(
+        ctx, POLY_OP_OR, poly_uop_binop(ctx, POLY_OP_CMPLT, limit_f, tolerance),
+        poly_uop_eq(ctx, limit_f, tolerance)
+    );
+    PolyUOp *nonneg = poly_uop_binop(
+        ctx, POLY_OP_OR, poly_uop_binop(ctx, POLY_OP_CMPLT, zero_f, tolerance),
+        poly_uop_eq(ctx, zero_f, tolerance)
+    );
+    PolyUOp *in_range = poly_uop_binop(
+        ctx, POLY_OP_AND, nonneg, poly_uop_binop(ctx, POLY_OP_CMPLT, tolerance, limit_f)
+    );
+    PolyUOp *safe_tol = poly_uop_where(ctx, in_range, tolerance, zero_f);
+    PolyUOp *tol_u = poly_uop_cast(ctx, safe_tol, udt);
+    PolyUOp *in_range_close =
+        poly_uop_binop(ctx, POLY_OP_AND, in_range, poly_uop_le(ctx, diff_u, tol_u));
+    return poly_uop_binop(ctx, POLY_OP_OR, always_true, in_range_close);
+  }
+
+  /* Mixed signed integer (int8/int16/int32/int64) and uint64 (the integral
+   * pairs whose least-upper dtype is weakfloat): widen signed to int64 and
+   * compute exact unsigned magnitude with explicit 2^64 carry tracking. */
+  bool a_is_signed = poly_dtype_is_int(a->dtype) && !poly_dtype_is_unsigned(a->dtype);
+  PolyUOp *s = cast_if_needed(ctx, a_is_signed ? a : b, POLY_INT64);
+  PolyUOp *u = cast_if_needed(ctx, a_is_signed ? b : a, POLY_UINT64);
+  if (!s || !u) return NULL;
+  PolyUOp *zero_i64 = poly_uop_const_exact_int(ctx, POLY_INT64, 0);
+  PolyUOp *zero_u64 = poly_uop_const_exact_int(ctx, POLY_UINT64, 0);
+  PolyUOp *s_neg = poly_uop_binop(ctx, POLY_OP_CMPLT, s, zero_i64);
+  PolyUOp *s_u = poly_uop_cast(ctx, s, POLY_UINT64);
+  PolyUOp *abs_s = poly_uop_where(ctx, s_neg, poly_uop_sub(ctx, zero_u64, s_u), s_u);
+
+  PolyUOp *s_lt_u = poly_uop_binop(ctx, POLY_OP_CMPLT, s_u, u);
+  PolyUOp *nonneg_diff =
+      poly_uop_sub(ctx, poly_uop_where(ctx, s_lt_u, u, s_u), poly_uop_where(ctx, s_lt_u, s_u, u));
+  PolyUOp *neg_sum = poly_uop_add(ctx, abs_s, u);
+  PolyUOp *overflow =
+      poly_uop_binop(ctx, POLY_OP_AND, s_neg, poly_uop_binop(ctx, POLY_OP_CMPLT, neg_sum, u));
+  PolyUOp *diff_u = poly_uop_where(ctx, s_neg, neg_sum, nonneg_diff);
+
+  PolyUOp *abs_b_u = a_is_signed ? u : abs_s;
+  PolyUOp *tolerance =
+      poly_uop_add(ctx, atol_f, poly_uop_mul(ctx, rtol_f, poly_uop_cast(ctx, abs_b_u, tol_dt)));
+  PolyUOp *limit_f = poly_uop_const_exact_float(ctx, tol_dt, ldexp(1.0, 64));
+  PolyUOp *upper_f = poly_uop_const_exact_float(ctx, tol_dt, ldexp(1.5, 64));
+  PolyUOp *ge_limit = poly_uop_binop(
+      ctx, POLY_OP_OR, poly_uop_binop(ctx, POLY_OP_CMPLT, limit_f, tolerance),
+      poly_uop_eq(ctx, limit_f, tolerance)
+  );
+  PolyUOp *ge_upper = poly_uop_binop(
+      ctx, POLY_OP_OR, poly_uop_binop(ctx, POLY_OP_CMPLT, upper_f, tolerance),
+      poly_uop_eq(ctx, upper_f, tolerance)
+  );
+  PolyUOp *nonneg = poly_uop_binop(
+      ctx, POLY_OP_OR, poly_uop_binop(ctx, POLY_OP_CMPLT, zero_f, tolerance),
+      poly_uop_eq(ctx, zero_f, tolerance)
+  );
+  PolyUOp *in_range = poly_uop_binop(
+      ctx, POLY_OP_AND, nonneg, poly_uop_binop(ctx, POLY_OP_CMPLT, tolerance, limit_f)
+  );
+  PolyUOp *safe_tol = poly_uop_where(ctx, in_range, tolerance, zero_f);
+  PolyUOp *tol_u = poly_uop_cast(ctx, safe_tol, POLY_UINT64);
+  PolyUOp *no_ovf_close = poly_uop_binop(
+      ctx, POLY_OP_OR, ge_limit,
+      poly_uop_binop(ctx, POLY_OP_AND, in_range, poly_uop_le(ctx, diff_u, tol_u))
+  );
+  /* When overflow is true, exact distance is 2^64 + neg_sum with neg_sum in
+   * [0, 2^63 - 1]. For 2^64 <= tolerance < 1.5*2^64, tolerance - 2^64 is exact
+   * in IEEE-754 (Sterbenz) and fits losslessly in uint64. */
+  PolyUOp *ovf_in_range = poly_uop_binop(
+      ctx, POLY_OP_AND, ge_limit, poly_uop_binop(ctx, POLY_OP_CMPLT, tolerance, upper_f)
+  );
+  PolyUOp *safe_ovf_tol = poly_uop_where(ctx, ovf_in_range, tolerance, limit_f);
+  PolyUOp *excess_u = poly_uop_cast(ctx, poly_uop_sub(ctx, safe_ovf_tol, limit_f), POLY_UINT64);
+  PolyUOp *ovf_close = poly_uop_binop(
+      ctx, POLY_OP_OR, ge_upper,
+      poly_uop_binop(ctx, POLY_OP_AND, ovf_in_range, poly_uop_le(ctx, neg_sum, excess_u))
+  );
+  return poly_uop_where(ctx, overflow, ovf_close, no_ovf_close);
+}
+
 PolyUOp *poly_uop_isclose(
     PolyCtx *ctx,
     PolyUOp *a,
@@ -1197,7 +1436,24 @@ PolyUOp *poly_uop_isclose(
     PolyUOp *atol,
     bool equal_nan
 ) {
-  PolyUOp *tolerance = poly_uop_add(ctx, atol, poly_uop_mul(ctx, rtol, poly_uop_abs(ctx, b)));
+  if (!ctx || !a || !b || !rtol || !atol) return NULL;
+  if (!poly_dtype_is_float(a->dtype) && !poly_dtype_is_float(b->dtype))
+    return isclose_integral(ctx, a, b, rtol, atol);
+  /* Concrete signed integer b (e.g. INT8_MIN / INT32_MIN) overflows abs(b)
+   * into a negative tolerance if evaluated before floating promotion. Leave
+   * float and weakint operands untouched so existing float graphs are unchanged. */
+  PolyUOp *b_for_abs = b;
+  if (poly_dtype_is_int(b->dtype) && !poly_dtype_is_unsigned(b->dtype) &&
+      !poly_dtype_eq(b->dtype, POLY_WEAKINT)) {
+    PolyDType common;
+    if (!poly_dtype_least_upper(a->dtype, b->dtype, &common) ||
+        !poly_dtype_least_upper_float(common, &common))
+      return NULL;
+    b_for_abs = poly_uop_elementwise_promote(ctx, b, common);
+    if (!b_for_abs) return NULL;
+  }
+  PolyUOp *tolerance =
+      poly_uop_add(ctx, atol, poly_uop_mul(ctx, rtol, poly_uop_abs(ctx, b_for_abs)));
   PolyUOp *finite =
       poly_uop_binop(ctx, POLY_OP_AND, poly_uop_isfinite(ctx, a), poly_uop_isfinite(ctx, b));
   finite = poly_uop_binop(

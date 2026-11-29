@@ -11,6 +11,12 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
   realization. Updating one LSTM weight could overwrite another when training
   with Adam in eager or JIT mode.
 - Fix a one-byte stack overrun when parsing a rank-64 `einsum` operand.
+- Prevent integer wraparound in `sinh`, `cosh`, `asinh`, `acosh`, `atanh`,
+  and `softsign` on integer and boolean inputs. Correct binary cross-entropy
+  for integer and boolean targets.
+- Fix `isclose` for mixed signed and unsigned integers and for floating-point
+  comparisons against the minimum signed integer. Adjacent large integers
+  remain distinguishable at zero tolerance.
 - Allow independent CUDA runtimes on different host threads, synchronizing
   initialization and restoring the caller's CUDA context after each operation.
 - Keep CPU compiled-library handles valid after failed symbol lookup or

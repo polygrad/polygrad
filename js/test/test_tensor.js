@@ -3401,6 +3401,79 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('integral hyperbolic, softsign, BCE, and overflow-safe isclose', isolatedRuntime(async runtime => {
+    const u8 = await new runtime.Tensor([0, 1, 2, 20, 255], {dtype: 'uint8'}).realize()
+    for (const [op, fn] of [
+      ['atanh', Math.atanh], ['asinh', Math.asinh], ['acosh', Math.acosh],
+      ['sinh', Math.sinh], ['cosh', Math.cosh], ['softsign', v => v / (1 + Math.abs(v))]
+    ]) {
+      const y = u8[op]()
+      if (op !== 'asinh' && op !== 'acosh') {
+        const promoted = u8.cast('float32')[op]()
+        assert(y.uop.key === promoted.uop.key, `uint8 ${op} physical promotion graph differs`)
+        assert(y.uopLogical.key === promoted.uopLogical.key, `uint8 ${op} logical promotion graph differs`)
+      }
+      const got = await y.toArray()
+      ;[0, 1, 2, 20, 255].forEach((v, i) => {
+        const exp = fn(v)
+        if (Number.isNaN(exp)) assert(Number.isNaN(got[i]), `uint8 ${op}[${i}] expected NaN, got ${got[i]}`)
+        else if (!Number.isFinite(exp) || Math.abs(exp) > 3.4e38) assert(got[i] === (exp > 0 ? Infinity : -Infinity), `uint8 ${op}[${i}] expected Inf, got ${got[i]}`)
+        else assert(Math.abs(got[i] - exp) <= Math.max(Math.abs(exp) * 1e-4, 1e-4),
+          `uint8 ${op}[${i}]: ${got[i]} vs ${exp}`)
+      })
+    }
+
+    const i8 = await new runtime.Tensor([-128, 0, 127], {dtype: 'int8'}).realize()
+    assertClose(await i8.softsign().toArray(), [-128 / 129, 0, 127 / 128], 1e-5)
+
+    const probs = await new runtime.Tensor([0.25, 0.5], {dtype: 'float32'}).realize()
+    for (const [dtype, vals] of [['uint8', [0, 1]], ['bool', [false, true]]]) {
+      const target = await new runtime.Tensor(vals, {dtype}).realize()
+      const y = probs.binaryCrossEntropy(target, 'none')
+      const promoted = probs.binaryCrossEntropy(target.cast('float32'), 'none')
+      assert(y.uop.key === promoted.uop.key, `${dtype} BCE physical promotion graph differs`)
+      assertClose(await y.toArray(), [-Math.log(0.75), -Math.log(0.5)], 1e-5)
+    }
+
+    const a8 = await new runtime.Tensor([0, 1, 0, 255], {dtype: 'uint8'}).realize()
+    const b8 = await new runtime.Tensor([1, 0, 3, 253], {dtype: 'uint8'}).realize()
+    const got8 = Array.from(await a8.isclose(b8, {rtol: 0, atol: 2}).toArray(), v => Number(Boolean(v)))
+    assert(JSON.stringify(got8) === '[1,1,0,1]', `uint8 isclose got ${JSON.stringify(got8)}`)
+
+    const a32 = await new runtime.Tensor([16777216, 16777216, 0, 0], {dtype: 'int32'}).realize()
+    const b32 = await new runtime.Tensor([16777217, 16777216, 16777217, 16777216], {dtype: 'int32'}).realize()
+    const got32Exact = Array.from(await a32.isclose(b32, {rtol: 0, atol: 0}).toArray(), v => Number(Boolean(v)))
+    const got32Atol = Array.from(await a32.isclose(b32, {rtol: 0, atol: 16777216}).toArray(), v => Number(Boolean(v)))
+    assert(JSON.stringify(got32Exact) === '[0,1,0,0]', `int32 isclose exact got ${JSON.stringify(got32Exact)}`)
+    assert(JSON.stringify(got32Atol) === '[1,1,0,1]', `int32 isclose atol got ${JSON.stringify(got32Atol)}`)
+
+    const fMin = await new runtime.Tensor([-2147483648.0], {dtype: 'float32'}).realize()
+    const iMin = await new runtime.Tensor([-2147483648], {dtype: 'int32'}).realize()
+    const gotMixMin = Array.from(await fMin.isclose(iMin).toArray(), v => Number(Boolean(v)))
+    assert(JSON.stringify(gotMixMin) === '[1]', `f32/i32 min isclose got ${JSON.stringify(gotMixMin)}`)
+
+    if (pg.device !== 'webgpu') {
+      const uMax = await new runtime.Tensor(new BigUint64Array([18446744073709551615n]), {dtype: 'uint64'}).realize()
+      assertClose(await uMax.asinh().toArray(), [45.05456674], 1e-4)
+      assertClose(await uMax.acosh().toArray(), [45.05456674], 1e-4)
+
+      const s32 = await new runtime.Tensor([16777217], {dtype: 'int32'}).realize()
+      const u64 = await new runtime.Tensor(new BigUint64Array([16777216n]), {dtype: 'uint64'}).realize()
+      const fwd = Array.from(await s32.isclose(u64, {rtol: 0, atol: 0}).toArray(), v => Number(Boolean(v)))
+      const rev = Array.from(await u64.isclose(s32, {rtol: 0, atol: 0}).toArray(), v => Number(Boolean(v)))
+      assert(JSON.stringify(fwd) === '[0]' && JSON.stringify(rev) === '[0]', `i32/u64 isclose got ${fwd}/${rev}`)
+
+      const neg2 = await new runtime.Tensor(new BigInt64Array([-2n, -1n]), {dtype: 'int64'}).realize()
+      const uMax2 = await new runtime.Tensor(new BigUint64Array([18446744073709551615n, 18446744073709551615n]), {dtype: 'uint64'}).realize()
+      const atol2p64 = new runtime.Tensor([2 ** 64], {dtype: 'float32'})
+      const carry = Array.from(await neg2.isclose(uMax2, {rtol: 0, atol: atol2p64}).toArray(), v => Number(Boolean(v)))
+      assert(JSON.stringify(carry) === '[0,1]', `i64/u64 carry boundary got ${JSON.stringify(carry)}`)
+      const atolAbove = new runtime.Tensor([2 ** 64 + 2 ** 41], {dtype: 'float32'})
+      const carryAbove = Array.from(await neg2.isclose(uMax2, {rtol: 0, atol: atolAbove}).toArray(), v => Number(Boolean(v)))
+      assert(JSON.stringify(carryAbove) === '[1,1]', `i64/u64 carry above got ${JSON.stringify(carryAbove)}`)
+    }
+  }))
+
   await test('sequential uniform realizations keep distinct storage', isolatedRuntime(async runtime => {
     runtime.Tensor.manual_seed(17)
     const weights = Array.from({length: 4}, () => runtime.Tensor.uniform(16, 4, {low: -0.5, high: 0.5}))
@@ -5707,12 +5780,14 @@ async function runTensorTests(pg, createRuntime) {
       ceil: x => x.gt(x.trunc()).where(x.trunc().add(1), x.trunc()),
       floor: x => x.lt(x.trunc()).where(x.trunc().sub(1), x.trunc()),
       leakyRelu: x => x.lt(0).where(x.mul(.01, true), x),
-      // Preserve Python's floating beta=1.0 and logaddexp(0.0), which JS
-      // Number cannot distinguish from integer literals in the old wrapper.
+      // Preserve Python's floating beta=1.0 and specialized zero-operand softplus,
+      // which JS Number cannot distinguish from integer literals in the old wrapper.
       mish: x => {
         const one = new Tensor(1, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
         const zero = new Tensor(0, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
-        return x.mul(x.mul(one).logaddexp(zero).mul(one, true).tanh())
+        const z = x.mul(one), positive = z.gt(zero)
+        const sp = positive.where(z, zero).add(positive.where(z.neg(), z).exp().log1p())
+        return x.mul(sp.mul(one, true).tanh())
       },
       hardswish: x => x.mul(x.add(3).relu6()).mul(1 / 6),
       sigmoid: x => x.mul(-1 / Math.log(2)).exp2().add(1, true).reciprocal(),

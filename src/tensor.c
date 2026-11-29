@@ -10213,9 +10213,23 @@ static PolyUOp *pointwise_loss_reduce(PolyCtx *ctx, PolyUOp *x, int reduction) {
 }
 
 /* Pinned mixin/op.py:1696-1708: negation is on Y before multiplication;
- * moving it outside the final sum changes the physical graph and rounding. */
+ * moving it outside the final sum changes the physical graph and rounding.
+ * Integral/boolean operands promote to the common floating dtype before
+ * negation/subtraction so unsigned/boolean targets do not wrap or invert. */
 PolyUOp *poly_uop_binary_crossentropy(PolyCtx *ctx, PolyUOp *x, PolyUOp *target, int reduction) {
   if (!ctx || !x || !target || reduction < 0 || reduction > 2) return NULL;
+  PolyDType common;
+  if (!poly_dtype_least_upper(x->dtype, target->dtype, &common) ||
+      !poly_dtype_least_upper_float(common, &common))
+    return NULL;
+  if (!poly_dtype_is_float(x->dtype)) {
+    x = poly_uop_elementwise_promote(ctx, x, common);
+    if (!x) return NULL;
+  }
+  if (!poly_dtype_is_float(target->dtype)) {
+    target = poly_uop_elementwise_promote(ctx, target, common);
+    if (!target) return NULL;
+  }
   PolyUOp *positive =
       poly_uop_mul(ctx, poly_uop_elementwise_neg(ctx, target), poly_uop_log(ctx, x));
   PolyUOp *negative = poly_uop_mul(
