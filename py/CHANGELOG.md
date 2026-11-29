@@ -9,6 +9,7 @@ of reading Tensor results into independent NumPy arrays.
 - Keep independently initialized parameters in separate storage during
   realization. Updating one LSTM weight could overwrite another when training
   with Adam in eager or JIT mode.
+- Fix a one-byte stack overrun when parsing a rank-64 `einsum` operand.
 - Allow independent CUDA runtimes on different host threads, synchronizing
   initialization and restoring the caller's CUDA context after each operation.
 - Keep CPU compiled-library handles valid after failed symbol lookup or

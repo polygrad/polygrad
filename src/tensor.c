@@ -9439,7 +9439,9 @@ static bool einsum_expand_ellipsis(char *formula, size_t capacity, const int *ra
   for (const char *p = ascii_letters; *p; p++)
     if (!strchr(formula, *p)) unused[nu++] = *p;
   unused[nu] = 0;
-  memcpy(input, formula, strlen(formula) + 1);
+  size_t formula_len = strlen(formula);
+  if (formula_len >= sizeof(input)) return false;
+  memcpy(input, formula, formula_len + 1);
   char *arrow = strstr(input, "->"), *rhs = arrow ? arrow + 2 : NULL;
   if (arrow) *arrow = 0;
   char *specs[MAX_EINSUM_TENSORS];
@@ -9533,7 +9535,7 @@ PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, i
   clean[ci] = '\0';
   if (!einsum_expand_ellipsis(clean, sizeof(clean), ndims, n_tensors)) return NULL;
 
-  char lhs_buf[256], rhs_buf[64];
+  char lhs_buf[256], rhs_buf[POLY_MAX_DIMS + 1];
   char *arrow = strstr(clean, "->");
   if (arrow) {
     int lhs_len = (int)(arrow - clean);
@@ -9589,13 +9591,15 @@ PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, i
   }
 
   /* Trace: extract diagonal when a letter repeats in a single input. */
-  char trace_specs[MAX_EINSUM_TENSORS][64];
+  char trace_specs[MAX_EINSUM_TENSORS][POLY_MAX_DIMS + 1];
   PolyUOp *trace_tensors[MAX_EINSUM_TENSORS];
   int trace_ndims[MAX_EINSUM_TENSORS];
   int64_t trace_shapes[MAX_EINSUM_TENSORS][POLY_MAX_DIMS];
 
   for (int t = 0; t < n_tensors; t++) {
-    strcpy(trace_specs[t], input_specs[t]);
+    size_t spec_len = strlen(input_specs[t]);
+    if (spec_len > POLY_MAX_DIMS) return NULL;
+    memcpy(trace_specs[t], input_specs[t], spec_len + 1);
     trace_tensors[t] = tensors[t];
     trace_ndims[t] = ndims[t];
     for (int d = 0; d < ndims[t]; d++)

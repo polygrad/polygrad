@@ -4587,6 +4587,55 @@ TEST(tensor, einsum_c_api_rejects_oversized_formula_parts) {
   PASS();
 }
 
+TEST(tensor, einsum_rank64_last_row_boundary) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+
+  int64_t dims64[POLY_MAX_DIMS];
+  for (int i = 0; i < POLY_MAX_DIMS; i++)
+    dims64[i] = 1;
+
+  PolyUOp *scalar1 = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *rank64 = poly_uop_reshape(ctx, scalar1, dims64, POLY_MAX_DIMS);
+  ASSERT_NOT_NULL(rank64);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, rank64), POLY_MAX_DIMS);
+
+  /* Place the rank-64 operand in the final row (index 7 of MAX_EINSUM_TENSORS=8)
+   * so any 1-byte NUL overflow past trace_specs[7] hits the ASan redzone. */
+  PolyUOp *inputs[8] = {scalar1, scalar1, scalar1, scalar1, scalar1, scalar1, scalar1, rank64};
+  char formula[128];
+  size_t pos = 0;
+  for (int i = 0; i < 7; i++) {
+    formula[pos++] = 'a';
+    formula[pos++] = ',';
+  }
+  for (int i = 0; i < POLY_MAX_DIMS; i++)
+    formula[pos++] = 'a';
+  formula[pos++] = '-';
+  formula[pos++] = '>';
+  formula[pos++] = 'a';
+  formula[pos] = '\0';
+
+  PolyUOp *out = poly_uop_einsum(ctx, formula, inputs, 8);
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, out), 1);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, out)[0], 1);
+
+  float input_val = 2.0f;
+  float out_val = 0.0f;
+  PolyUOp *out_buf = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out_buf, out));
+  PolyTestBufferView bindings[2] = {
+      POLY_TEST_HOST_VIEW(scalar1, &input_val),
+      POLY_TEST_HOST_VIEW(out_buf, &out_val),
+  };
+  ASSERT_INT_EQ(poly_test_realize_buffer_views(ctx, sink, bindings, 2), 0);
+  ASSERT_FLOAT_EQ(out_val, 256.0f, 1e-5f);
+
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, sequential_rand_realizations_keep_distinct_storage) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
