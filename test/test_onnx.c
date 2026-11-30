@@ -210,14 +210,14 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
     /* Imported graphs use normal logical arithmetic/reduction roots, never an
      * opaque foreign execution node or retained protobuf interpreter. */
     int count = 0;
-    PolyUOp **nodes = poly_uop_toposort(ctx, poly_model_get_sink(m, "forward"), &count);
+    PolyUOp *sink = poly_model_get_sink(m, "forward");
+    PolyUOp **nodes = poly_uop_toposort(ctx, sink, &count);
     ASSERT_TRUE(count > 0);
-    int reductions = 0, selections = 0, materializations = 0;
+    int reductions = 0, selections = 0;
     for (int i = 0; i < count; i++) {
       ASSERT_TRUE(nodes[i]->op != POLY_OP_CUSTOM);
       if (nodes[i]->op == POLY_OP_REDUCE) reductions++;
       if (nodes[i]->op == POLY_OP_WHERE) selections++;
-      if (nodes[i]->op == POLY_OP_CONTIGUOUS) materializations++;
     }
     if (!strcmp(cJSON_GetObjectItem(row, "name")->valuestring, "mlp")) {
       ASSERT_EQ(reductions, 2);
@@ -226,10 +226,18 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
     if (!strncmp(cJSON_GetObjectItem(row, "name")->valuestring, "if_", 3))
       ASSERT_EQ(selections, 1); /* Tinygrad If selects equal-shaped branch values with WHERE. */
     const char *fixture_name = cJSON_GetObjectItem(row, "name")->valuestring;
-    if (!strcmp(fixture_name, "scatter_computed_budget"))
-      /* The functional scatter must finish before its consumer reduction.
-       * Fusing this boundary repeats wide index predicates inside the reduction. */
-      ASSERT_TRUE(materializations > 0);
+    if (!strcmp(fixture_name, "scatter_computed_budget")) {
+      /* Follow the output through views to its sum and the staged scatter selection. */
+      ASSERT_TRUE(sink->n_src == 1 && sink->src[0]->op == POLY_OP_STORE);
+      PolyUOp *store = sink->src[0];
+      ASSERT_EQ(store->n_src, 2);
+      PolyUOp *sum = poly_uop_base(store->src[1]);
+      ASSERT_TRUE(sum && sum->op == POLY_OP_REDUCE && sum->n_src == 1);
+      ASSERT_TRUE(sum->arg.kind == POLY_ARG_REDUCE && sum->arg.reduce.op == POLY_OP_ADD);
+      PolyUOp *scatter = poly_uop_base(sum->src[0]);
+      ASSERT_TRUE(scatter && scatter->op == POLY_OP_CONTIGUOUS && scatter->n_src == 1);
+      ASSERT_EQ(scatter->src[0]->op, POLY_OP_WHERE);
+    }
     if (!strncmp(fixture_name, "scatter_grid_", 13) && strcmp(fixture_name, "scatter_grid_large"))
       ASSERT_EQ(reductions, 0); /* Grid writes must not construct one-hot gather reductions. */
     int maps = 0;
