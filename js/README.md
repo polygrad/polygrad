@@ -883,7 +883,7 @@ import { create } from 'polygrad'
 const pg = create({ core: 'wasm', device: 'webgpu' })
 const y = new pg.Tensor([1, 2, 3]).mul(2)
 console.log(await y.toArrayAsync())
-pg.dispose()
+await pg.dispose()
 ```
 
 Bundlers should resolve the bare `polygrad` import to the browser bundle
@@ -930,7 +930,7 @@ Local browser ESM with WebGPU:
   const pg = create({ core: 'wasm', device: 'webgpu' })
   const y = new pg.Tensor([1, 2, 3]).mul(2)
   console.log(await y.toArrayAsync())
-  pg.dispose()
+  await pg.dispose()
 </script>
 ```
 
