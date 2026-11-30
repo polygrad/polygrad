@@ -1669,6 +1669,9 @@ PolyUOp *poly_uop_hardtanh(PolyCtx *ctx, PolyUOp *x, double min_val, double max_
 }
 
 PolyUOp *poly_uop_hardswish(PolyCtx *ctx, PolyUOp *x) {
+  /* Keep x+3 and the product in the floating result dtype before either can wrap. */
+  x = promote_to_least_upper_float(ctx, x);
+  if (!x) return NULL;
   PolyUOp *shifted = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_ADD, x, POLY_INT32, 3, false);
   PolyUOp *product = poly_uop_mul(ctx, x, poly_uop_relu6(ctx, shifted));
   return poly_uop_elementwise_scalar_binop(

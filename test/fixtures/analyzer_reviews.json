@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-11-30",
-  "basis": "Full 103-unit Clang 14 scan after the integer arithmetic and ONNX changes. Of 89 diagnostics, 60 matched their previous locations, 28 moved with unchanged statements, and one runner variable-index report was reviewed against its initialization path. The raw log and reviewed result are in temp/release-fixes-20261129/analyzer-final-reviewed/.",
+  "basis": "Full Clang 14 scan of the 103 release translation units after the integral hardswish promotion. Raw output and review result: temp/hardswish-release-20261130/analyzer/raw.log and report.json.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -194,7 +194,7 @@
       "src/loaders/torch_decode.h": "ba82b463370fc8d7526b0ca06415a322eb031c1e0a0b33c34b2aa3af30afc613",
       "src/mixin/composite.h": "fbd3a922ce2324d2b4c5fcf32bee2d34be46c0e7c20631db16ab2a7f43d090f9",
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
-      "src/mixin/elementwise.c": "2e370f8ea0db2bf47835ee5bde16a370d7243a9cd78b0da65709115a3011999b",
+      "src/mixin/elementwise.c": "3d990abbabd8e409666a96ddff1526be2e131d5c323ef1a07493018e74804aff",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
       "src/mixin/gradient.c": "ef335758150d67810d625914dc36c1ba5467f119d8ae9ba80646516b4ae91c4a",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",

@@ -1533,12 +1533,13 @@ TEST(nn, special_math_bce_logits_integral_inputs) {
 }
 
 TEST(nn, special_math_hyperbolic_and_bce_integral_inputs) {
-  PolyUOp *(*ops[6])(PolyCtx *, PolyUOp *) = {poly_uop_atanh, poly_uop_asinh, poly_uop_acosh,
-                                              poly_uop_sinh,  poly_uop_cosh,  poly_uop_softsign};
+  PolyUOp *(*ops[])(PolyCtx *, PolyUOp *) = {poly_uop_atanh,    poly_uop_asinh, poly_uop_acosh,
+                                             poly_uop_sinh,     poly_uop_cosh,  poly_uop_softsign,
+                                             poly_uop_hardswish};
   uint8_t u8_in[4] = {0, 1, 20, 255};
   int8_t i8_in[4] = {-128, 0, 1, 127};
   uint8_t bool_in[4] = {0, 1, 0, 1};
-  for (int op = 0; op < 6; op++) {
+  for (size_t op = 0; op < sizeof(ops) / sizeof(ops[0]); op++) {
     PolyDType dtypes[3] = {POLY_UINT8, POLY_INT8, POLY_BOOL};
     const void *ptrs[3] = {u8_in, i8_in, bool_in};
     for (int d = 0; d < 3; d++) {
@@ -1564,7 +1565,8 @@ TEST(nn, special_math_hyperbolic_and_bce_integral_inputs) {
                          : op == 2 ? acosh(v)
                          : op == 3 ? sinh(v)
                          : op == 4 ? cosh(v)
-                                   : v / (1.0 + fabs(v));
+                         : op == 5 ? v / (1.0 + fabs(v))
+                                   : v * fmin(6, fmax(0, v + 3)) / 6;
         if (isnan(exp_val)) {
           ASSERT_TRUE(isnan(values[i]));
         } else if (isinf(exp_val) || fabs(exp_val) > 3.4e38) {

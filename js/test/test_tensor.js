@@ -3405,7 +3405,8 @@ async function runTensorTests(pg, createRuntime) {
     const u8 = await new runtime.Tensor([0, 1, 2, 20, 255], {dtype: 'uint8'}).realize()
     for (const [op, fn] of [
       ['atanh', Math.atanh], ['asinh', Math.asinh], ['acosh', Math.acosh],
-      ['sinh', Math.sinh], ['cosh', Math.cosh], ['softsign', v => v / (1 + Math.abs(v))]
+      ['sinh', Math.sinh], ['cosh', Math.cosh], ['softsign', v => v / (1 + Math.abs(v))],
+      ['hardswish', v => v >= 3 ? v : v * (v + 3) / 6]
     ]) {
       const y = u8[op]()
       if (op !== 'asinh' && op !== 'acosh') {
@@ -3425,6 +3426,7 @@ async function runTensorTests(pg, createRuntime) {
 
     const i8 = await new runtime.Tensor([-128, 0, 127], {dtype: 'int8'}).realize()
     assertClose(await i8.softsign().toArray(), [-128 / 129, 0, 127 / 128], 1e-5)
+    assertClose(await i8.hardswish().toArray(), [0, 0, 127], 1e-5)
 
     const probs = await new runtime.Tensor([0.25, 0.5], {dtype: 'float32'}).realize()
     for (const [dtype, vals] of [['uint8', [0, 1]], ['bool', [false, true]]]) {
@@ -5789,7 +5791,10 @@ async function runTensorTests(pg, createRuntime) {
         const sp = positive.where(z, zero).add(positive.where(z.neg(), z).exp().log1p())
         return x.mul(sp.mul(one, true).tanh())
       },
-      hardswish: x => x.mul(x.add(3).relu6()).mul(1 / 6),
+      hardswish: x => {
+        const z = /^(u?int|bool)/.test(x.dtype) ? x.cast('float32') : x
+        return z.mul(z.add(3).relu6()).mul(1 / 6)
+      },
       sigmoid: x => x.mul(-1 / Math.log(2)).exp2().add(1, true).reciprocal(),
       abs: x => x.mul(x.sign()),
       sign: x => x.ne(0).where(x.lt(0).where(x.constLike(-1), x.constLike(1)), x.constLike(0)),

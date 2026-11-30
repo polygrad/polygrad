@@ -273,6 +273,26 @@ def test_hyperbolic_integral_inputs_promote_before_arithmetic(runtime, op, dtype
 
 @pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
                                    'int32', 'uint32', 'int64', 'uint64'])
+def test_hardswish_integral_inputs(runtime, dtype):
+    if dtype == 'bool':
+        values = [False, True]
+    else:
+        info = np.iinfo(dtype)
+        values = [v for v in (info.min, -3, -2, -1, 0, 1, 2, 3, 125, info.max)
+                  if int(info.min) <= v <= int(info.max)]
+    x = runtime.Tensor(np.array(values, dtype=dtype)).realize()
+    y = x.hardswish()
+    promoted = x.cast('float32').hardswish()
+    assert y.uop.raw == promoted.uop.raw
+    assert y.uop_logical.raw == promoted.uop_logical.raw
+    assert y.dtype == promoted.dtype
+    # Python integers keep the activation's endpoints independent of tensor overflow.
+    expected = [0 if v <= -3 else v if v >= 3 else v * (v + 3) / 6 for v in values]
+    np.testing.assert_allclose(y.numpy(), np.asarray(expected, dtype='float32'), rtol=2e-7, atol=0)
+
+
+@pytest.mark.parametrize('dtype', ['bool', 'int8', 'uint8', 'int16', 'uint16',
+                                   'int32', 'uint32', 'int64', 'uint64'])
 def test_bce_integral_targets_promote_before_negation(runtime, dtype):
     labels = np.array([False, True] if dtype == 'bool' else [0, 1], dtype=dtype)
     probs = np.array([0.25, 0.5], dtype=np.float32)

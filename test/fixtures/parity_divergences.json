@@ -1687,8 +1687,6 @@
         "core_elu_int64": {"tinygrad": "44e4ced894140bddea5bde06168323727e6094215d25e62388274fd4aaf939fc", "polygrad": "62ea75efbf33c6f95e3e67cfed8afc8b9f3c801239f3fd5c479bd89d29d0fc5b"},
         "core_hardswish_float32": {"tinygrad": "fe43053dd10f19c8a893ed395a066fb733b23f161091e394787a1f14a4094ba0", "polygrad": "5e3d0b1d3dcd67cb8687e7c534d99129c44e93498e4bb2a9c3fce878330a8ed4"},
         "core_hardswish_float64": {"tinygrad": "8d6c4449e56d3f3514eb78b544bca836c12f29f74733c8de1ab2b3433b831dfd", "polygrad": "78bf3d0ac97271ccb5f5268d1ec1d3716a76fb95b7b4d180ab20bd54f2e42ef7"},
-        "core_hardswish_int32": {"tinygrad": "216554418fb4821d691c4d0806bf974cf699a2664d24bad3af219bc2f5fb73cc", "polygrad": "dfc7563050563cd0cdea7a61593eeae15928247c1c252e902ba71061d8d37b30"},
-        "core_hardswish_int64": {"tinygrad": "62bfdb632cba830b25d89b92c658746d002bee5600061cf5a374de57f32dc075", "polygrad": "c0c808232c41f4245f54301bd1d1edd6225e2148b4f804478dba090edd08b71c"},
         "core_relu6_float32": {"tinygrad": "9e652cf7808a497ac9f0139bd4ee34160c8e386c4fa54fe0fa863fc5e112d615", "polygrad": "1e55252e0b591369c7ffaf8812a286a38fcddcb7bb80a38e462b59b7f722005e"},
         "core_relu6_float64": {"tinygrad": "65b6e925e79e638ef1ad62d1628996d606b693e513f09fde5ca5f8eaea8da515", "polygrad": "3fc8b150a77943d9f1f70f1ff58ca983894315cb43fb50c118422c75a6c0f23f"},
         "core_relu6_int32": {"tinygrad": "eaca08ec6255117a4f201e2bf3f9f66d3fa745b11d45b8ea438861d3a2cae31a", "polygrad": "50de28895bb60ac845562e8d9c960dd467bac69bc277e65452cd7af8f61acec0"},
@@ -1783,11 +1781,11 @@
         "graph",
         "value"
       ],
-      "area": "Floating computation before integral logaddexp, log-probability, hyperbolic, softsign and BCE arithmetic",
-      "tinygrad": "The v0.14 logaddexp composition subtracts integral operands before exp converts to floating point. Its PYTHON interpreter wraps uint8(0)-uint8(1) and overflows int8(-128)-int8(127), producing incorrect results. Its CPU renderer avoids the uint8 wrap by C integer promotion before the float conversion. Its logsigmoid also negates before floating promotion: boolean negation inverts the value and signed minima/unsigned values can wrap. The recorded upstream 82fbca43c5abad14a671714f2276f1b8d610a78c has the same composition and reproduced failures. Its atanh, asinh, acosh, sinh, cosh, softsign and binary_crossentropy also perform subtraction, squaring, addition or negation in the integral/boolean input dtype before floating promotion, wrapping unsigned inputs (e.g., softsign(uint8(255)) -> 255/0 = inf), inverting booleans or overflowing fixed-width arithmetic.",
-      "polygrad": "Select the common floating compute dtype and promote both operands before ordering or subtraction in shared logaddexp. Existing floating and mixed floating input graphs remain unchanged. Integral inputs use the PG-DIV-064 stable formula after promotion; integer arithmetic, renderers and the interpreter are unchanged. Logsigmoid promotes its input to its least upper floating dtype before negation. Floating logsigmoid and softplus graphs are unchanged. BCE-with-logits promotes its logit once before constructing either log-probability, including the negative-logit branch. This leaves floating loss graphs unchanged. atanh, sinh, cosh and softsign promote integral/boolean inputs to their least upper floating dtype before arithmetic. Integral/boolean asinh and acosh promote to their least upper floating dtype and use the reciprocal identity log(|x|)+log(1+sqrt(1+1/x^2)) (with domain guard x<1->NaN for acosh) so large integers such as UINT64_MAX avoid float32 squaring overflow and negative integers in acosh yield NaN instead of cancelling to -inf. Ordinary binary_crossentropy promotes non-floating x and target to the least upper floating dtype of their common dtype before negation/subtraction. All floating-point graphs remain unchanged.",
+      "area": "Floating computation before integral logaddexp, log-probability, hyperbolic, softsign, hardswish and BCE arithmetic",
+      "tinygrad": "The v0.14 logaddexp composition subtracts integral operands before exp converts to floating point. Its PYTHON interpreter wraps uint8(0)-uint8(1) and overflows int8(-128)-int8(127), producing incorrect results. Its CPU renderer avoids the uint8 wrap by C integer promotion before the float conversion. Its logsigmoid also negates before floating promotion: boolean negation inverts the value and signed minima/unsigned values can wrap. The recorded upstream 82fbca43c5abad14a671714f2276f1b8d610a78c has the same composition and reproduced failures. Its atanh, asinh, acosh, sinh, cosh, softsign and binary_crossentropy also perform subtraction, squaring, addition or negation in the integral/boolean input dtype before floating promotion, wrapping unsigned inputs (e.g., softsign(uint8(255)) -> 255/0 = inf), inverting booleans or overflowing fixed-width arithmetic. Hardswish shifts and multiplies before applying the floating scale. The v0.14 CPU probe returns -2541.66675 for int8(125). Upstream c7e0307 returns zero. The activation value is 125.",
+      "polygrad": "Select the common floating compute dtype and promote both operands before ordering or subtraction in shared logaddexp. Existing floating and mixed floating input graphs remain unchanged. Integral inputs use the PG-DIV-064 stable formula after promotion; integer arithmetic, renderers and the interpreter are unchanged. Logsigmoid promotes its input to its least upper floating dtype before negation. Floating logsigmoid and softplus graphs are unchanged. BCE-with-logits promotes its logit once before constructing either log-probability, including the negative-logit branch. This leaves floating loss graphs unchanged. atanh, sinh, cosh, softsign and hardswish promote integral/boolean inputs to their least upper floating dtype before arithmetic. Integral/boolean asinh and acosh promote to their least upper floating dtype and use the reciprocal identity log(|x|)+log(1+sqrt(1+1/x^2)) (with domain guard x<1->NaN for acosh) so large integers such as UINT64_MAX avoid float32 squaring overflow and negative integers in acosh yield NaN instead of cancelling to -inf. Ordinary binary_crossentropy promotes non-floating x and target to the least upper floating dtype of their common dtype before negation/subtraction. All floating-point graphs remain unchanged.",
       "rationale": "The exponential sum requires floating differences, including for boolean and fixed-width integer inputs. Converting only at exp is too late to prevent wraparound. This is a shared composition correction rather than a change to fixed-width integer semantics. Logsigmoid likewise requires a floating negation rather than boolean inversion or fixed-width overflow.",
-      "approval": "User 2026-11-28: proceed after the review proposed a separate integer compute-dtype repair before refreshing the release candidate. User 2026-11-28: investigate, probe, fix if confirmed and you agree, after the review explicitly proposed promoting integral logsigmoid before negation. User 2026-11-28: fix the introduced BCE-with-logits regression and stale graph approvals before refreshing the candidate. User 2026-11-28: fix the integral math compositions (atanh/asinh/acosh/sinh/cosh/softsign/binary_crossentropy) in the focused correctness batch before the next release run, and proceed on follow-up review counterexamples (softsign promotion and uint64/negative-int asinh/acosh stability).",
+      "approval": "User 2026-11-28: proceed after the review proposed a separate integer compute-dtype repair before refreshing the release candidate. User 2026-11-28: investigate, probe, fix if confirmed and you agree, after the review explicitly proposed promoting integral logsigmoid before negation. User 2026-11-28: fix the introduced BCE-with-logits regression and stale graph approvals before refreshing the candidate. User 2026-11-28: fix the integral math compositions (atanh/asinh/acosh/sinh/cosh/softsign/binary_crossentropy) in the focused correctness batch before the next release run, and proceed on follow-up review counterexamples (softsign promotion and uint64/negative-int asinh/acosh stability). User 2026-11-30 approved integral hardswish promotion and scoped graph updates before release.",
       "evidence": [
         "src/mixin/elementwise.c:poly_uop_logaddexp",
         "test/test_nn.c:special_math_logaddexp_integral_inputs",
@@ -1819,13 +1817,51 @@
         "test/tensor_graph_cases.py:integral_bce_graph",
         "temp/correctness-batch-20261128/red_baseline.log",
         "src/mixin/elementwise.c:poly_uop_softsign",
-        "test/tensor_graph_cases.py:integral_softsign_graph"
+        "src/mixin/elementwise.c:poly_uop_hardswish",
+        "py/tests/test_logaddexp.py:test_hardswish_integral_inputs",
+        "test/tensor_graph_cases.py:core_composite_graph"
       ],
-      "close_when": "The pin computes logaddexp differences in the appropriate floating dtype and passes integral extremes on both compiled and interpreter backends. Recheck exact graph pairs and mixed floating dtype controls before closing. Also require logsigmoid boolean/unsigned/signed-minimum values and floating promotion before negation.",
+      "close_when": "Before retiring this entry, verify the pinned implementation on compiled and interpreter backends across boolean, unsigned and signed extrema. Check logaddexp differences and logsigmoid negation. Cover BCE probabilities with integral targets and BCE-with-logits with both label values and weighting. Verify hyperbolic domains, infinities and large asinh/acosh inputs. Exercise softsign at signed minima and unsigned maxima, and hardswish in both tails and between its breakpoints. Require value and domain assertions, exact graph comparisons and mixed/floating controls.",
       "graph_pairs": {
         "composite_logaddexp_integer": {
           "tinygrad": "0519a177a064558d5dbab56245776eacc9f6bf4a4f7c1bc8893983142e01cffb",
           "polygrad": "a40b3b256e5449d0e2fe1071c84f9696473c6a094a818fc8ec668ad2fcbbedee"
+        },
+        "core_hardswish_bool": {
+          "tinygrad": "e0f98f448920fa57104b408b17e020efee5c891caa5561761ece87d8e40fefa3",
+          "polygrad": "219530c9e09a837884cb3eefea66aad4d3daa8c815c4afcc6800530841cb9abd"
+        },
+        "core_hardswish_int16": {
+          "tinygrad": "adcac282954dfb932c675b255af58409764c978b01b70fb83cdf6b06a930ccde",
+          "polygrad": "1e8e9ee548b240f6d213360e3dbc30b5d7572f7c569fc6307b2098c59d120c33"
+        },
+        "core_hardswish_int32": {
+          "tinygrad": "216554418fb4821d691c4d0806bf974cf699a2664d24bad3af219bc2f5fb73cc",
+          "polygrad": "072056a7d5ae0625d0e3311456434a029d35e81778232db84cb6cf0d12ec2c0b"
+        },
+        "core_hardswish_int64": {
+          "tinygrad": "62bfdb632cba830b25d89b92c658746d002bee5600061cf5a374de57f32dc075",
+          "polygrad": "b31976a65d1e10bf535db5b50c1c1723e74272ee139d31ed641ec7e99e6a5c70"
+        },
+        "core_hardswish_int8": {
+          "tinygrad": "6875a02e9130399a1312bda9fd71dfcb22e0d243fe48f740a948c74a3b389d8c",
+          "polygrad": "171ea809e8f46a59b6562b41281c63101bc29e28f089b5da2aa98cfb784f44d5"
+        },
+        "core_hardswish_uint16": {
+          "tinygrad": "e32f566011c1169760b31db167f253cf3c64cf8de028c9b6894748898dd36ee4",
+          "polygrad": "ed577998914ae9e8c4f99abcf1930353747d2c2626b8053bdd3a32974ed62a02"
+        },
+        "core_hardswish_uint32": {
+          "tinygrad": "d8d049ca20940990a7792ebc5000203f8d3c31c792b735633be7ee6b7cda7df4",
+          "polygrad": "07d53ebc0df78c5b42a838d80b92800f00b724f77cb5e46fb4eb2782dbdf27a5"
+        },
+        "core_hardswish_uint64": {
+          "tinygrad": "c0cf1c0536e4250976d3c5510863c124667b2ba1734635516094de21ac945c00",
+          "polygrad": "18fe6263f53daae7711bd59935d885d36197b66d338d5df54a1a9347df8202d8"
+        },
+        "core_hardswish_uint8": {
+          "tinygrad": "3791f2acc3130b807c928aeb876370099013adf76592d425c2b8e3976a5dd28c",
+          "polygrad": "f4a2d13a44a17f33f7e7ecde5d6c0b7cd19876f40c67244c20a9a37acb89bba6"
         },
         "integral_acosh_bool": {
           "tinygrad": "4f0191bf0cffa772c7a67eb4993b6708b3eb51f7af07a2eebc2091fe0fd1193b",

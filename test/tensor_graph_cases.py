@@ -2667,6 +2667,10 @@ for _method in ('relu', 'ceil', 'floor', 'leaky_relu', 'hardswish', 'elu', 'sigm
 # Mish contains the separately approved tanh composition; its ordinary graph
 # case already checks that scoped divergence. The other five require exact IR.
 
+for _dtype in ('bool', 'int8', 'uint8', 'int16', 'uint16', 'uint32', 'uint64'):
+    CASES[f'core_hardswish_{_dtype}'] = (
+        'tensor', lambda d=_dtype: core_composite_graph('hardswish', d))
+
 
 def parameter_composite_graph(method, variant):
     x = typed_realized_empty('int64')
