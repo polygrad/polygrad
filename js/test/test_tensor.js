@@ -6592,6 +6592,126 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('signed arithmetic preserves wrapping before consumers', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    for (const bits of [8, 16, 32]) {
+      const half = 2 ** (bits - 1), modulus = 2 ** bits
+      const values = [-half, -half + 1, -11, -1, 0, 1, half - 10, half - 1]
+      const wrap = value => ((value + half) % modulus + modulus) % modulus - half
+      const x = new T(values, {dtype: `int${bits}`})
+      for (const [operation, oracle] of [
+        [v => v.add(10), v => v + 10], [v => v.sub(10), v => v - 10],
+        [v => v.mul(2), v => v * 2], [v => v.neg(), v => -v],
+        [v => v.lshift(1), v => v * 2],
+      ]) {
+        const expected = values.map(v => wrap(oracle(v)))
+        const fused = operation(x).lt(0)
+        const widened = operation(x).cast('int32')
+        const stored = operation(x)
+        try {
+          assertClose(await fused.toArray(), expected.map(v => Number(v < 0)), 0)
+          assertClose(await widened.toArray(), expected, 0)
+          await stored.realize()
+          const materialized = stored.lt(0)
+          try { assertClose(await materialized.toArray(), expected.map(v => Number(v < 0)), 0) }
+          finally { materialized.dispose() }
+        } finally { fused.dispose(); widened.dispose(); stored.dispose() }
+      }
+      x.dispose()
+    }
+  }))
+
+  const integerDivisionOps = [
+    ['trunc', (x, y) => x.div(y, 'trunc')], ['floor', (x, y) => x.floorDiv(y)],
+    ['mod', (x, y) => x.mod(y)], ['fmod', (x, y) => x.fmod(y)],
+  ]
+  async function rejectsIntegerExecution(fn, label) {
+    let error = null
+    try { await fn() } catch (e) { error = e }
+    assert(error instanceof Error, `${label}: invalid integer arithmetic must fail`)
+  }
+
+  await test('integer arithmetic errors: zero divisors and continued Runtime use', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    for (const [name, op] of integerDivisionOps) {
+      for (const kind of ['tensor', 'literal', 'full', 'computed']) {
+        const x = new T(new Int32Array([7, -7]))
+        const source = new T(new Int32Array([2, 2]))
+        const zero = kind === 'literal' ? 0 : kind === 'full' ? T.full([2], 0, {dtype:'int32'})
+          : kind === 'computed' ? source.sub(source) : new T(new Int32Array([0, 0]))
+        const out = op(x, zero)
+        try {
+          await rejectsIntegerExecution(() => out.toArray(), `${name}/${kind}`)
+          assertClose(await x.add(1).toArray(), [8, -6], 0)
+        } finally {
+          out.dispose(); if (zero && typeof zero !== 'number') zero.dispose()
+          source.dispose(); x.dispose()
+        }
+      }
+    }
+  }))
+
+  await test('integer arithmetic errors: signed minimum overflow and nearby controls', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    for (const dtype of ['int8', 'int16', 'int32']) {
+      const bits = Number(dtype.slice(3)), minimum = -(2 ** (bits - 1))
+      for (const [name, op] of integerDivisionOps) {
+        const x = new T([minimum], {dtype}), y = new T([-1], {dtype})
+        const out = op(x, y)
+        try {
+          await rejectsIntegerExecution(() => out.toArray(), `${dtype}/${name}`)
+          const valid = new T([minimum + 1], {dtype}), divisor = new T([-1], {dtype})
+          const control = op(valid, divisor)
+          try { assertClose(await control.toArray(), [name === 'mod' || name === 'fmod' ? 0 : -minimum - 1], 0) }
+          finally { control.dispose(); divisor.dispose(); valid.dispose() }
+        } finally { out.dispose(); y.dispose(); x.dispose() }
+      }
+    }
+  }))
+
+  await test('integer arithmetic errors: captured JIT and failed output storage', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const x = new T(new Int32Array([7, -7])), y = new T(new Int32Array([2, 2]))
+    const fn = rt.jit((a, b) => a.div(b, 'trunc'))
+    try {
+      for (let i = 0; i < 3; i++) assertClose(await (await fn(x, y)).toArray(), [3, -3], 0)
+      await y.copyFrom(new Int32Array([0, 0]))
+      await rejectsIntegerExecution(async () => (await fn(x, y)).toArray(), 'JIT replay')
+      assertClose(await x.add(1).toArray(), [8, -6], 0)
+    } finally { fn.dispose(); y.dispose(); x.dispose() }
+  }))
+
+  await test('integer arithmetic errors: mutation and aliases fail closed', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const x = new T(new Int32Array([7, -7, 7, -7, 7]))
+    const y = new T(new Int32Array([2, 2, 2, 2, 0]))
+    const target = new T(new Int32Array([99, 99, 99, 99, 99]))
+    await target.realize()
+    const alias = target.detach(); await alias.realize()
+    const quotient = x.div(y, 'trunc')
+    try {
+      target.assign(quotient)
+      await rejectsIntegerExecution(() => target.realize(), 'assignment')
+      await rejectsIntegerExecution(() => target.toArray(), 'failed destination')
+      await rejectsIntegerExecution(() => alias.toArray(), 'failed alias')
+      assertClose(await x.add(1).toArray(), [8, -6, 8, -6, 8], 0)
+    } finally { quotient.dispose(); alias.dispose(); target.dispose(); y.dispose(); x.dispose() }
+  }))
+
+  await test('integer arithmetic errors: live identities and lazy dead values', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    for (const kind of ['divide-self', 'mod-self', 'minimum-literal']) {
+      const x = new T(new Int32Array([kind === 'minimum-literal' ? -2147483648 : 0]))
+      const out = kind === 'divide-self' ? x.floorDiv(x) : kind === 'mod-self' ? x.mod(x) : x.floorDiv(-1)
+      try { await rejectsIntegerExecution(() => out.toArray(), kind) }
+      finally { out.dispose(); x.dispose() }
+    }
+    const x = new T(new Int32Array([7])), y = new T(new Int32Array([0]))
+    const dead = x.div(y, 'trunc').mul(0)
+    try { assertClose(await dead.toArray(), [0], 0) }
+    finally { dead.dispose(); y.dispose(); x.dispose() }
+  }))
+
   await test('clip finite bounds', async () => {
     const x = new Tensor([-2, 0, 0.5, 1, 2], {dtype: 'float32'})
     const out = x.clip(0, 1)
@@ -7393,14 +7513,10 @@ async function runTensorTests(pg, createRuntime) {
         assertClose(await floats.cast(dtype).cast('int32').toArray(), expected)
       }
     }
-    if (['interp', 'wasm', 'webgpu'].includes(pg.device)) {
-      // These register backends implement dtype.truncate at each ALU result;
-      // unlike C integer promotion, widening cannot expose overflow bits.
-      for (const [dtype, input, expected] of [
-        ['int8', 127, -128], ['uint8', 255, 0],
-        ['int16', 32767, -32768], ['uint16', 65535, 0],
-      ]) assertClose(await new Tensor([input], {dtype}).add(1).cast('int32').toArray(), [expected])
-    }
+    for (const [dtype, input, expected] of [
+      ['int8', 127, -128], ['uint8', 255, 0],
+      ['int16', 32767, -32768], ['uint16', 65535, 0],
+    ]) assertClose(await new Tensor([input], {dtype}).add(1).cast('int32').toArray(), [expected])
   })
 
   for (const reduction of ['none', 'sum', 'mean']) {

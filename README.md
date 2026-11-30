@@ -197,13 +197,18 @@ See [Python runtimes](py/README.md#devices-and-runtimes),
 - Do not use one Python runtime concurrently from multiple threads, including
   the default runtime. Overlapping calls can crash the process; use a runtime
   per thread or serialize all use and cleanup.
-- Integer division by zero at valid coordinates can terminate native Python
-  or Node. Validate divisors supplied by users.
+- Live integer division/remainder by zero, or signed minimum divided by `-1`,
+  fails realization or readback. Failed output storage and aliases remain
+  unusable. Recreate affected Tensor/Model/JIT state; there is no rollback.
+  Untouched inputs and fresh work can use the same runtime. Dead lazy
+  expressions need not report an error. Potentially failing HIP kernels are
+  rejected before execution; HIP remains unqualified.
 - Structured linear algebra uses portable Tensor compositions, not vendor
   BLAS/LAPACK kernels.
-- Bounds-based symbolic simplification can produce incorrect results when
-  signed-integer arithmetic overflows. Strict wraparound semantics are not
-  fully supported in those rewrites.
+- Signed add/subtract/multiply/negate/left-shift results retain their dtype's
+  wrapping value before comparison or widening. Complete fixed-width symbolic
+  proof remains outside release acceptance, including a raw unsigned-constant
+  negation/division counterexample. See [release scope](test/fixtures/release_scope.json).
 
 See [compatibility](#tinygrad-relationship) for backend and API gaps, and the
 [Python](py/README.md#troubleshooting) or [JS](js/README.md#troubleshooting)

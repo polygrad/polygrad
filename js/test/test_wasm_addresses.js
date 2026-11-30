@@ -318,10 +318,107 @@ async function checkWebgpuAliases(address, batched) {
   return cases.length
 }
 
+async function checkArithmeticReadback(failure) {
+  const heap = new Uint8Array(256).fill(99), buffers = []
+  let release, started, status, settled = false
+  const gate = new Promise(resolve => { release = resolve })
+  const mapping = new Promise(resolve => { started = resolve })
+  const device = {
+    pushErrorScope() {}, async popErrorScope() {
+      if (failure === 'scope') throw Error('injected arithmetic scope rejection')
+      return null
+    },
+    createBuffer({size}) {
+      const buffer = {size, bytes:new Uint8Array(size), destroyed:false, destroy(){this.destroyed=true},
+        unmap(){}, getMappedRange(){return this.bytes.buffer}, async mapAsync(){
+          if (this.arithmetic) {
+            started(); await gate
+            if (failure === 'map') throw Error('injected arithmetic mapping failure')
+          }
+        }}
+      buffers.push(buffer); return buffer
+    },
+    createCommandEncoder(){const copies=[];return {
+      copyBufferToBuffer(src,srcOffset,dst,dstOffset,size){copies.push(()=>{
+        dst.arithmetic = src === status
+        dst.bytes.set(src.bytes.subarray(srcOffset,srcOffset+size),dstOffset)
+      })}, finish(){return copies}, beginComputePass(){return {end(){}}}
+    }},
+    queue:{submit(commands){for(const command of commands)for(const copy of command)copy()}}
+  }
+  const output=device.createBuffer({size:4}); output.bytes.fill(7)
+  const st={device,buffers:new Map([[1,output]])}
+  const env={Module:{__polygradWebGpuState:st,__polygradEnsureWebGPU:async()=>st},
+    HEAPU8:heap,HEAP32:new Int32Array(heap.buffer),GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(){}}}
+  assert.equal(bridge('runtime_webgpu.c','js_webgpu_prepare_arithmetic_checks','',env)(),0)
+  const begin=bridge('runtime_webgpu.c','poly_webgpu_batch_begin','',env)
+  begin();begin();st.batch.ensureScope()
+  status=device.createBuffer({size:4}); new Uint32Array(status.bytes.buffer)[0]=failure==='arithmetic' ? 1 : 0
+  st.batch.arithmetic=status
+  assert.equal(st.batch.end(true),0,'nested batch must not read or release status')
+  st.batch.computePass();st.batch.flush()
+  assert.equal(st.batch.arithmetic,status,'a submitted chunk discarded arithmetic status')
+  assert.equal(status.destroyed,false)
+  const read=bridge('runtime_webgpu.c','js_webgpu_read_buffer',
+    'dst,handle,nbytes,host_key,items,count,execution_status',env)
+  const pending=read(128,1,4,0,0,0,16).then(rc=>{settled=true;return rc})
+  await mapping;await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(settled,false);assert.equal(heap[128],99,'output escaped before arithmetic validation')
+  assert.equal(status.destroyed,false,'pending arithmetic source was destroyed')
+  assert(buffers.filter(b=>b.arithmetic).every(b=>!b.destroyed),'pending arithmetic staging was destroyed')
+  // Existing Asyncify readback must refresh its status pointer after a grow.
+  env.HEAPU8=heap.slice();env.HEAP32=new Int32Array(env.HEAPU8.buffer)
+  release();assert.equal(await pending,failure ? -1 : 0)
+  assert.equal(env.HEAP32[4],failure ? -1 : 0)
+  assert.equal(env.HEAPU8[128],failure ? 99 : 7)
+  assert.equal(status.destroyed,true)
+  assert(buffers.filter(b=>b.arithmetic).every(b=>b.destroyed))
+  assert.equal(st.batch.arithmetic,null);assert.equal(st.batch.depth,0)
+  st.readbackStaging?.destroy()
+  failure = null
+  begin();st.batch.ensureScope()
+  const next=device.createBuffer({size:4});st.batch.arithmetic=next
+  assert.equal(await st.batch.end(true),0,'a failed batch poisoned the next status check')
+  assert.equal(next.destroyed,true)
+}
+
+async function checkArithmeticDispatch(failure) {
+  const allocated=[]
+  let entries, dispatches=0
+  const device={limits:{maxComputeWorkgroupsPerDimension:65535},
+    pushErrorScope(){},async popErrorScope(){if(failure==='scope')throw Error('injected scope rejection');return null},
+    createBuffer({size}){const b={size,bytes:new Uint8Array(size),destroyed:false,
+      destroy(){this.destroyed=true},unmap(){},getMappedRange(){return this.bytes.buffer},
+      async mapAsync(){if(failure==='map')throw Error('injected arithmetic mapping failure')}}
+      allocated.push(b);return b},
+    createBindGroup(group){entries=group.entries;return {}},
+    createCommandEncoder(){const copies=[];return {
+      copyBufferToBuffer(src,srcOffset,dst,dstOffset,size){copies.push(()=>
+        dst.bytes.set(src.bytes.subarray(srcOffset,srcOffset+size),dstOffset))},
+      beginComputePass(){return {setPipeline(){},setBindGroup(){},end(){},dispatchWorkgroups(){
+        dispatches++;new Uint32Array(entries.at(-1).resource.buffer.bytes.buffer)[0]=failure==='arithmetic' ? 1 : 0
+      }}},finish(){return copies}}},
+    queue:{submit(commands){for(const command of commands)for(const copy of command)copy()}}}
+  const st={device,pipelines:new Map([[1,{arithmeticChecks:true}]])}
+  const env={Module:{__polygradWebGpuState:st},GPUBufferUsage:{},GPUMapMode:{READ:1},
+    Asyncify:{state:0,State:{Rewinding:2},handleAsync:fn=>fn()},console:{error(){}}}
+  bridge('runtime_webgpu.c','js_webgpu_prepare_arithmetic_checks','',env)()
+  const dispatch=bridge('runtime_webgpu.c','js_webgpu_dispatch',
+    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats',env)
+  assert.equal(await dispatch(1,0,0,0,0,1,1,1,0,0,0),failure ? -1 : 0)
+  assert.equal(dispatches,1);assert.equal(entries.at(-1).binding,1)
+  assert.equal(allocated.length,2)
+  assert(allocated.every(b=>b.destroyed),'standalone arithmetic check retained storage')
+}
+
 ;(async () => {
   let aliasCases=0
   for (const policy of ['batched-reuse','separate-fresh']) await checkCheckedReadback(policy)
   await checkReadbackStaging()
+  for (const failure of [null,'arithmetic','map','scope']) {
+    await checkArithmeticReadback(failure)
+    await checkArithmeticDispatch(failure)
+  }
   for (const address of [1024, 0x80000400, 0x80000400 | 0]) {
     for(const batched of [false,true])aliasCases+=await checkWebgpuAliases(address,batched)
     await checkHostCopies(address)
@@ -339,5 +436,5 @@ async function checkWebgpuAliases(address, batched) {
     for (let count = 0; count <= 9; count++) checkWasm(address, count)
   }
   for (const policy of ['batched-reuse','separate-fresh']) await checkGroupedReadback(policy)
-  console.log(`Wasm addresses, timing and readback staging: 97 scenarios passed; ${aliasCases} alias scenarios passed`)
+  console.log(`Wasm addresses, timing and readback staging: 105 scenarios passed; ${aliasCases} alias scenarios passed`)
 })().catch(error => { console.error(error); process.exitCode = 1 })

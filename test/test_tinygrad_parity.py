@@ -758,25 +758,25 @@ def main() -> int:
             if set(reports) != {case for case, _ in secondary_cases}:
                 raise ValueError("secondary reference returned different cases")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            failures.extend((case, f"PG-DIV-061 secondary reference error: {exc}") for case, _ in secondary_cases)
+            failures.extend((case, f"{ir_backport.SECONDARY} secondary reference error: {exc}") for case, _ in secondary_cases)
         else:
             for case, candidate in secondary_cases:
                 secondary = reports[case]
                 if args.dump:
-                    dump_ops(f"{case} PG-DIV-061", candidate, secondary)
+                    dump_ops(f"{case} {ir_backport.SECONDARY}", candidate, secondary)
                 match, msg = compare_kernel_reports(candidate, secondary)
                 if match:
                     secondary_passed += 1
-                    print(f"[PASS_BACKPORT] {case}: exact PG-DIV-061 IR")
+                    print(f"[PASS_SECONDARY] {case}: exact {ir_backport.SECONDARY} IR")
                 else:
-                    ir_diverged.append((case, f"PG-DIV-061 secondary: {msg}"))
+                    ir_diverged.append((case, f"{ir_backport.SECONDARY} secondary: {msg}"))
 
     total = len(selected)
     if args.mode == "values":
         print(f"\nSummary: {passed} passed, {len(failures)} failed, {total} total")
     else:
         if secondary_cases:
-            print(f"IR matches: {passed} exact pin, {secondary_passed} exact PG-DIV-061")
+            print(f"IR matches: {passed} exact pin, {secondary_passed} exact {ir_backport.SECONDARY}")
         print(
             f"\nSummary: {passed + secondary_passed} passed, {len(ir_diverged)} ir_diverge, "
             f"{len(failures)} failed, {total} total"

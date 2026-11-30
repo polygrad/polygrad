@@ -274,11 +274,50 @@ def test_tanh_accuracy_and_finite_gradients(dtype):
         assert np.isnan(special[2])
 
 
-@pytest.mark.parametrize('diagonal', [2**32, 2**31-1, -2**32])
+@pytest.mark.parametrize('diagonal', [2**32, 2**31-2, 2**31-1, -2**32, 2**63-2, 2**63-1, -2**63])
 def test_shared_triangular_diagonal_is_not_narrowed(diagonal):
     x = Tensor.ones(2, 2)
-    np.testing.assert_array_equal(x.tril(diagonal).numpy(), np.tril(np.ones((2, 2)), diagonal))
-    np.testing.assert_array_equal(x.triu(diagonal).numpy(), np.triu(np.ones((2, 2)), diagonal))
+    # NumPy's own tri() overflows its arange at INT64_MIN. Coordinate
+    # differences give an independent exact-integer oracle for all offsets.
+    lower = [[float(c - r <= diagonal) for c in range(2)] for r in range(2)]
+    upper = [[float(c - r >= diagonal) for c in range(2)] for r in range(2)]
+    np.testing.assert_array_equal(x.tril(diagonal).numpy(), lower)
+    np.testing.assert_array_equal(x.triu(diagonal).numpy(), upper)
+
+
+@pytest.mark.parametrize('dtype', ['int32', 'int64', 'uint32', 'uint64', 'float32', 'float64', 'bool'])
+@pytest.mark.parametrize('operation', ['triu', 'tril'])
+def test_shared_triangular_tensor_diagonal_preserves_index_offsets(dtype, operation):
+    if np.issubdtype(np.dtype(dtype), np.integer):
+        info = np.iinfo(dtype)
+        diagonals = [0, 1, info.max, [[info.min, 0, info.max]]]
+        if dtype == 'uint64': diagonals += [2**63, [[1, 2**63, info.max]]]
+    elif dtype == 'bool':
+        diagonals = [False, True, [[False, True, False]]]
+    else:
+        diagonals = [.5, [[-.5, 0., .5]]]
+    with Runtime(device=os.environ.get('POLY_DEV', 'CPU')) as rt:
+        data = np.arange(1, 10, dtype=np.float32).reshape(3, 3)
+        row = np.arange(3, dtype=object).reshape(3, 1)
+        col = np.arange(3, dtype=object)
+        for diagonal in diagonals:
+            # A one-element array keeps scalar offsets as runtime inputs;
+            # a zero-dimensional NumPy value can become a typed constant.
+            storage = np.atleast_1d(np.array(diagonal, dtype=dtype))
+            offset = rt.Tensor(storage).realize()
+            exact = np.array(diagonal, dtype=object)
+            mask = row + exact <= col if operation == 'triu' else ~(row + exact + 1 <= col)
+            actual = getattr(rt.Tensor(data), operation)(offset).numpy()
+            np.testing.assert_array_equal(actual, np.where(mask, data, 0))
+
+
+@pytest.mark.parametrize('diagonal', [-2**80, 2**80])
+def test_shared_triangular_weak_diagonal_beyond_int64(diagonal):
+    # Tensor.const is the existing arbitrary-width UOp adapter. Plain Tensor
+    # scalar construction still has its separate int64 admission contract.
+    x, offset = Tensor.ones(2, 2), Tensor.const(diagonal)
+    np.testing.assert_array_equal(x.triu(offset).numpy(), np.full((2, 2), diagonal < 0))
+    np.testing.assert_array_equal(x.tril(offset).numpy(), np.full((2, 2), diagonal > 0))
 
 
 def test_shared_repeat_preserves_shape_errors_and_unit_axes():

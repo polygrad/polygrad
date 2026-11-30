@@ -295,6 +295,10 @@ static bool graph_cuda_supports_call(PolyCtx *ctx, PolyUOp *call) {
   if (!ctx || !call || call->op != POLY_OP_CALL || call->n_src < 2 || !call->src[0] ||
       (call->src[0]->op != POLY_OP_PROGRAM && call->src[0]->op != POLY_OP_COPY))
     return false;
+  /* Checked integer kernels must report their status before a dependent
+   * launch. Keep ordinary PROGRAMs in the existing CUDA graph batches. */
+  if (call->src[0]->op == POLY_OP_PROGRAM && poly_program_checks_arithmetic(ctx, call->src[0]))
+    return false;
   bool saw_device = false;
   for (int i = 1; i < call->n_src; i++) {
     if (poly_uop_is_bound_var(call->src[i])) continue;

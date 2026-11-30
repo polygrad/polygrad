@@ -43,6 +43,7 @@ SRC += src/uop/key.c
 FILC_SRC += src/uop/key.c
 CODEC_SRC = vendor/cjson/cJSON.c src/safetensors.c src/wlrn.c src/ir.c src/bundle.c src/model.c src/tokenizer.c src/models/compose.c src/models/layers.c src/models/mlp.c src/models/tabm.c src/models/nam.c src/models/registry.c src/models/gpt2.c src/models/distilgpt2.c src/models/qwen3.c src/models/llama.c src/models/transformer.c src/models/hf_loader.c $(LOADER_SRC)
 TEST_SRC = test/test_main.c test/test_spec.c test/test_uop.c test/test_utils.c test/test_dtype.c test/test_bigint.c test/test_pat.c test/test_sym.c test/test_shape.c test/test_schedule_engine.c test/test_autograd.c test/test_codegen.c test/test_wasm.c test/test_rangeify.c test/test_reduce_simplify.c test/test_nn.c test/test_tensor.c test/test_fusion_fuzzer.c test/test_future_passes.c test/test_safetensors.c test/test_wlrn.c test/test_ir.c test/test_model.c test/test_program.c test/test_mlp.c test/test_tabm.c test/test_nam.c test/test_hf.c test/test_qwen3.c test/test_f16.c test/test_schedule_runtime.c test/test_bundle.c test/test_placement.c test/test_realize.c test/test_threading.c
+TEST_SRC += test/test_arithmetic_errors.c
 TEST_SRC += test/test_llama.c
 TEST_SRC += test/test_torch.c
 CODEC_SRC += src/models/embeddinggemma2.c src/models/gemma.c src/models/gemma4_vision.c src/models/gemma4_audio.c
@@ -1149,6 +1150,12 @@ test-py-runtime: verify-source-mirrors build/libpolygrad.so
 
 test-py-x86: verify-source-mirrors build/libpolygrad.so
 	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 DEV=X86 POLY_DEV=x86 POLY_LIB=build/libpolygrad.so PYTHONPATH=py $(PYTHON) -m pytest py/tests/test_tensor.py py/tests/test_nn.py py/tests/test_model.py py/tests/test_hf.py py/tests/test_hf_e2e.py -v
+
+INTEGER_TEST_DEVICES ?= CPU INTERP X86
+.PHONY: test-py-integer-safety
+test-py-integer-safety: verify-source-mirrors build/libpolygrad.so
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 INTEGER_ERROR_TEST_DEVICES='$(INTEGER_TEST_DEVICES)' OVERFLOW_TEST_DEVICES='$(INTEGER_TEST_DEVICES)' \
+		POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PARITY_PY) -m pytest -q py/tests/test_integer_errors.py py/tests/test_signed_overflow.py
 
 test-js: test-js-wasm test-js-native test-js-package
 

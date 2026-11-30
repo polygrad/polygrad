@@ -11,6 +11,7 @@
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
+#include "uop/symbolic.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -362,15 +363,28 @@ static PolyUOp *cast_via_float(PolyCtx *ctx, PolyUOp *root, const PolyBindings *
 
 /* Upstream 51f657643: C integer promotions and WGSL's u32 arithmetic
  * must not erase uint8/uint16 overflow between operations. */
-static PolyUOp *narrow_uint_alu(PolyCtx *ctx, PolyUOp *u, const PolyBindings *bindings) {
+static PolyUOp *wrapping_integer_alu(PolyCtx *ctx, PolyUOp *u, const PolyBindings *bindings) {
   (void)bindings;
+  /* Preserve proven-safe index arithmetic. A fitting signed SHL also needs
+   * a nonnegative lhs; the root proof rejects unknown/out-of-width shifts.
+   * NEG and MULACC retain wrapping, since a fitting fallback bound cannot
+   * establish NEG's domain or MULACC's intermediate product. */
+  bool direct_signed = u->op == POLY_OP_ADD || u->op == POLY_OP_SUB || u->op == POLY_OP_MUL;
+  if (u->op == POLY_OP_SHL && u->n_src == 2) {
+    int64_t lo, hi;
+    poly_uop_minmax(ctx, u->src[0], &lo, &hi);
+    direct_signed = lo >= 0;
+  }
+  if (!poly_dtype_is_unsigned(u->dtype) && direct_signed && poly_uop_signed_arithmetic_fits(ctx, u))
+    return NULL;
   PolyUOp *src[3];
+  PolyDType wide_dtype = u->dtype.bitsize == 64 ? POLY_UINT64 : POLY_UINT32;
   if (u->n_src < 1 || u->n_src > 3) return NULL;
   for (int i = 0; i < u->n_src; i++) {
-    src[i] = poly_uop_cast(ctx, u->src[i], POLY_UINT32);
+    src[i] = poly_uop_cast(ctx, u->src[i], wide_dtype);
     if (!src[i]) return NULL;
   }
-  PolyUOp *wide = poly_uop(ctx, u->op, POLY_UINT32, src, u->n_src, u->arg);
+  PolyUOp *wide = poly_uop(ctx, u->op, wide_dtype, src, u->n_src, u->arg);
   return wide ? poly_uop_cast(ctx, wide, u->dtype) : NULL;
 }
 
@@ -383,9 +397,32 @@ PolyPatternMatcher *poly_pm_narrow_uint(void) {
   for (size_t i = 0; i < sizeof(list) / sizeof(list[0]); i++)
     ops = poly_opset_add(ops, list[i]);
   const PolyDType types[] = {POLY_UINT8, POLY_UINT16};
-  PolyNamedRule rule =
-      POLY_RULE(poly_upat_set_dtype(poly_upat_ops(ops, NULL, 0, "x"), types, 2), narrow_uint_alu);
+  PolyNamedRule rule = POLY_RULE(
+      poly_upat_set_dtype(poly_upat_ops(ops, NULL, 0, "x"), types, 2), wrapping_integer_alu
+  );
   pm = poly_pm_thread_cache(poly_pm_new_named(&rule, 1));
+  return pm;
+}
+
+/* C promotes narrow scalar arithmetic to int and permits signed overflow
+ * optimizations at full width. Perform the ring operation unsigned, then
+ * restore its dtype before any consumer. The graph casts also cover vectors
+ * and the CUDA/HIP renderers; source-expression casts alone would not. */
+static PolyPatternMatcher *c_wrapping_integer_matcher(void) {
+  static _Thread_local PolyPatternMatcher *pm = NULL;
+  if (pm) return pm;
+  PolyOpSet ops = {{0, 0}};
+  const PolyOps list[] = {POLY_OP_ADD, POLY_OP_SUB, POLY_OP_MUL,
+                          POLY_OP_NEG, POLY_OP_SHL, POLY_OP_MULACC};
+  for (size_t i = 0; i < sizeof(list) / sizeof(list[0]); i++)
+    ops = poly_opset_add(ops, list[i]);
+  const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64};
+  PolyNamedRule rule = POLY_RULE(
+      poly_upat_set_dtype(poly_upat_ops(ops, NULL, 0, "x"), types, 4), wrapping_integer_alu
+  );
+  PolyPatternMatcher *signed_alu = poly_pm_new_named(&rule, 1);
+  pm = poly_pm_thread_cache(poly_pm_concat(poly_pm_narrow_uint(), signed_alu));
+  poly_pm_destroy(signed_alu);
   return pm;
 }
 
@@ -423,7 +460,8 @@ PolyPatternMatcher *poly_clang_renderer_extra_matcher(void) {
   poly_pm_destroy(casts);
   poly_pm_destroy(non_native);
   poly_pm_destroy(with_non_native);
-  g_clang_renderer_extra = poly_pm_thread_cache(poly_pm_concat(poly_pm_narrow_uint(), complete));
+  g_clang_renderer_extra =
+      poly_pm_thread_cache(poly_pm_concat(c_wrapping_integer_matcher(), complete));
   poly_pm_destroy(complete);
   return g_clang_renderer_extra;
 }
@@ -479,7 +517,8 @@ PolyPatternMatcher *poly_cuda_renderer_extra_matcher(void) {
   PolyPatternMatcher *complete = poly_pm_concat(non_native, casts);
   poly_pm_destroy(non_native);
   poly_pm_destroy(casts);
-  g_cuda_renderer_extra = poly_pm_thread_cache(poly_pm_concat(poly_pm_narrow_uint(), complete));
+  g_cuda_renderer_extra =
+      poly_pm_thread_cache(poly_pm_concat(c_wrapping_integer_matcher(), complete));
   poly_pm_destroy(complete);
   return g_cuda_renderer_extra;
 }
@@ -506,7 +545,8 @@ PolyPatternMatcher *poly_hip_renderer_extra_matcher(void) {
   PolyPatternMatcher *complete = poly_pm_concat(non_native, hip);
   poly_pm_destroy(non_native);
   poly_pm_destroy(hip);
-  g_hip_renderer_extra = poly_pm_thread_cache(poly_pm_concat(poly_pm_narrow_uint(), complete));
+  g_hip_renderer_extra =
+      poly_pm_thread_cache(poly_pm_concat(c_wrapping_integer_matcher(), complete));
   poly_pm_destroy(complete);
   return g_hip_renderer_extra;
 }
@@ -998,6 +1038,9 @@ typedef struct {
 
 char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (!ctx || n < 0 || (n && !uops)) return NULL;
+  bool arithmetic_checks = false;
+  for (int i = 0; i < n; i++)
+    arithmetic_checks |= poly_uop_integer_division_may_fault(ctx, uops[i]);
   /* Raw BF16 storage is not a C arithmetic type. All arithmetic and numeric
    * casts must have passed through the Clang BF16 lowering before rendering. */
   for (int i = 0; i < n; i++) {
@@ -1524,14 +1567,42 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         }
       }
       const char *s0 = sources[0], *s1 = sources[1], *s2 = sources[2];
-      char *expr = render_alu(u->op, u->dtype, render_uop_lanes(ctx, u), s0, s1, s2);
+      bool checked_division = poly_uop_integer_division_may_fault(ctx, u);
+      char *expr = NULL;
+      if (checked_division) {
+        int lanes = render_uop_lanes(ctx, u);
+        StrBuf checked;
+        sb_init(&checked);
+        if (lanes > 1) {
+          char dtype_s[128];
+          render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
+          sb_printf(&checked, "((%s){", dtype_s);
+        }
+        for (int lane = 0; lane < lanes; lane++) {
+          if (lane) sb_puts(&checked, ",");
+          sb_printf(
+              &checked, "poly_checked_%s((%s)", poly_dtype_is_unsigned(u->dtype) ? "udiv" : "sdiv",
+              s0
+          );
+          if (render_uop_lanes(ctx, u->src[0]) > 1) sb_printf(&checked, "[%d]", lane);
+          sb_printf(&checked, ",(%s)", s1);
+          if (render_uop_lanes(ctx, u->src[1]) > 1) sb_printf(&checked, "[%d]", lane);
+          sb_printf(
+              &checked, ",%d,%d,poly_arithmetic_status)", u->dtype.bitsize, u->op == POLY_OP_MOD
+          );
+        }
+        if (lanes > 1) sb_puts(&checked, "})");
+        expr = checked.buf;
+      } else {
+        expr = render_alu(u->op, u->dtype, render_uop_lanes(ctx, u), s0, s1, s2);
+      }
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
       if (!expr) goto fail;
 
       /* Pinned cstyle.py:232-237 keeps WHERE materialized but directly embeds
        * a one-use ALU expression in its consumer by default. */
-      if (u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa) {
+      if (!checked_division && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa) {
         smap_set(&names, u, expr);
         continue;
       }
@@ -1630,6 +1701,25 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   sb_puts(&out, "#include <stdint.h>\n");
   sb_puts(&out, "#include <stdbool.h>\n");
   sb_puts(&out, "#include <string.h>\n");
+  if (arithmetic_checks) {
+    /* Only the invalid lane publishes. Atomic publication also covers CPU
+     * THREAD kernels, whose workers share one invocation's private word. */
+    sb_puts(
+        &out, "static int64_t poly_checked_sdiv(int64_t a, int64_t b, int bits, int rem, uint32_t "
+              "*status) {\n"
+              "  int64_t minimum = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));\n"
+              "  if (b == 0 || (a == minimum && b == -1)) { __atomic_fetch_or(status, 1u, "
+              "__ATOMIC_RELAXED); return 0; }\n"
+              "  return rem ? a % b : a / b;\n"
+              "}\n"
+              "static uint64_t poly_checked_udiv(uint64_t a, uint64_t b, int bits, int rem, "
+              "uint32_t *status) {\n"
+              "  (void)bits;\n"
+              "  if (b == 0) { __atomic_fetch_or(status, 1u, __ATOMIC_RELAXED); return 0; }\n"
+              "  return rem ? a % b : a / b;\n"
+              "}\n"
+    );
+  }
 
   /* function signature */
   sb_printf(&out, "void %s(", fn_name);
@@ -1637,6 +1727,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     if (i > 0) sb_puts(&out, ", ");
     sb_printf(&out, "%s %s", params[i].type, params[i].name);
   }
+  if (arithmetic_checks)
+    sb_printf(&out, "%suint32_t *poly_arithmetic_status", n_params ? ", " : "");
   sb_puts(&out, ") {\n");
   if (decls.len > 0) sb_puts(&out, decls.buf);
   sb_puts(&out, body.buf);
@@ -1667,6 +1759,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_printf(&out, "*(int64_t*)args[%d]", arg_idx);
     }
   }
+  if (arithmetic_checks)
+    sb_printf(&out, "%s(uint32_t*)args[%d]", n_params ? ", " : "", n_buffer_params + var_arg);
   sb_puts(&out, ");\n}\n");
 
   /* _call_core wrapper: same ABI as tinygrad's CPU runtimevars path. The
@@ -1693,6 +1787,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_printf(&out, "*(int64_t*)args[%d]", arg_idx);
     }
   }
+  if (arithmetic_checks)
+    sb_printf(&out, "%s(uint32_t*)args[%d]", n_params ? ", " : "", n_buffer_params + var_arg);
   sb_puts(&out, ");\n}\n");
 
   /* cleanup */

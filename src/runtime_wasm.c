@@ -175,7 +175,14 @@ EM_JS(int, js_exec_wasm_kernel, (int kernel_id, const int *args, int n_args), {
   n_args = n_args | 0;
   var entry = Module._polyKernelCache && Module._polyKernelCache[kernel_id];
   if (!entry || !entry.launch) return -1;
-  entry.launch(args);
+  try {
+    entry.launch(args);
+  } catch (error) {
+    /* Return through C so LINEAR poisons attempted writes and balances its
+     * retained roots/scratch. An escaping Wasm trap bypasses that cleanup. */
+    if (error instanceof WebAssembly.RuntimeError) return -1;
+    throw error;
+  }
   return 0;
 });
 

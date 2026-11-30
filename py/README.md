@@ -1007,6 +1007,13 @@ it does not use relaxed multiply-add.
 
 ## Troubleshooting
 
+Live integer division or remainder by zero, and signed minimum divided by
+`-1`, raise `RuntimeError` at realization or readback. Failed output storage
+and its aliases cannot be reused, including affected Model/JIT output state.
+Recreate that state after failure. Untouched inputs and fresh expressions can
+still use the same Runtime. Writes are not rolled back, and fully discarded
+lazy expressions need not raise. Inactive padding remains guarded separately.
+
 - **`unknown type name '__fp16'`:** float16 CPU kernels require Clang.
   Install it and select `CC=clang`; check that `CC` is not forcing GCC.
 - **`args mismatch in jit`:** the call must match the traced input shapes,

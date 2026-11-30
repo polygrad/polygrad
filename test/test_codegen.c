@@ -6160,9 +6160,9 @@ TEST(codegen, renderer_float_final_matchers_match_current_topology) {
   ASSERT_INT_EQ(poly_uop_max_numel(ctx, fp8_wmma_rewritten->src[0]), 1);
   ASSERT_TRUE(fp8_wmma_rewritten->src[2] == fp8_acc);
 
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_clang_renderer_extra_matcher()), 11);
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_cuda_renderer_extra_matcher()), 5);
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_hip_renderer_extra_matcher()), 8);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_clang_renderer_extra_matcher()), 12);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_cuda_renderer_extra_matcher()), 6);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_hip_renderer_extra_matcher()), 9);
   ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_manual_bf16_cast()), 2);
 
   poly_ctx_destroy(ctx);
@@ -8049,6 +8049,376 @@ TEST(codegen, wgsl_unsigned_negative_constant_wraps_before_rendering) {
   ASSERT_TRUE(correct);
   PASS();
 }
+
+TEST(codegen, signed_safe_arithmetic_keeps_pinned_index_graph) {
+  const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64};
+  const PolyOps ops[] = {POLY_OP_ADD, POLY_OP_SUB, POLY_OP_MUL, POLY_OP_SHL};
+  PolyPatternMatcher *matchers[] = {
+      poly_clang_renderer_extra_matcher(), poly_cuda_renderer_extra_matcher(),
+      poly_hip_renderer_extra_matcher()};
+  bool unchanged = true;
+  for (int t = 0; t < 4; t++)
+    for (int lanes = 1; lanes <= 4; lanes *= 4) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *x =
+          poly_uop_variable(ctx, "safe_index", poly_arg_int(0), poly_arg_int(7), types[t], 1, true);
+      PolyUOp *two = poly_uop_const(ctx, poly_arg_int(2), types[t]);
+      if (lanes > 1) {
+        PolyUOp *values[] = {x, x, x, x}, *constants[] = {two, two, two, two};
+        x = poly_uop_stack(ctx, values, 4);
+        two = poly_uop_stack(ctx, constants, 4);
+      }
+      for (int o = 0; o < 4; o++) {
+        PolyUOp *value = poly_uop2(ctx, ops[o], types[t], x, two, poly_arg_none());
+        for (int m = 0; m < 3; m++)
+          unchanged &= poly_graph_rewrite(ctx, value, matchers[m]) == value;
+      }
+      poly_ctx_destroy(ctx);
+    }
+  ASSERT_TRUE(unchanged);
+  PASS();
+}
+
+TEST(codegen, signed_shift_and_mulacc_require_defined_intermediates) {
+  PolyPatternMatcher *matchers[] = {
+      poly_clang_renderer_extra_matcher(), poly_cuda_renderer_extra_matcher(),
+      poly_hip_renderer_extra_matcher()};
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *negative = poly_uop_variable(
+      ctx, "negative_index", poly_arg_int(-8), poly_arg_int(-1), POLY_INT32, 1, true
+  );
+  PolyUOp *zero =
+      poly_uop_variable(ctx, "zero_index", poly_arg_int(0), poly_arg_int(0), POLY_INT32, 1, true);
+  PolyUOp *one = poly_uop_const(ctx, poly_arg_int(1), POLY_INT32);
+  PolyUOp *large = poly_uop_variable(
+      ctx, "large_index", poly_arg_int(1 << 30), poly_arg_int(1 << 30), POLY_INT32, 1, true
+  );
+  PolyUOp *values[] = {
+      poly_uop2(ctx, POLY_OP_SHL, POLY_INT32, negative, one, poly_arg_none()),
+      poly_uop2(
+          ctx, POLY_OP_SHL, POLY_INT32, zero, poly_uop_const(ctx, poly_arg_int(32), POLY_INT32),
+          poly_arg_none()
+      ),
+      poly_uop2(ctx, POLY_OP_SHL, POLY_INT32, large, one, poly_arg_none()),
+      poly_uop3(
+          ctx, POLY_OP_MULACC, POLY_INT32, large, poly_uop_const(ctx, poly_arg_int(2), POLY_INT32),
+          poly_uop_const(ctx, poly_arg_int(-(1 << 30)), POLY_INT32), poly_arg_none()
+      )};
+  bool wrapped = true;
+  for (int i = 0; i < 4; i++)
+    for (int m = 0; m < 3; m++) {
+      PolyUOp *out = poly_graph_rewrite(ctx, values[i], matchers[m]);
+      wrapped &= out && out->op == POLY_OP_CAST && poly_dtype_eq(out->dtype, POLY_INT32) &&
+                 poly_dtype_eq(out->src[0]->dtype, POLY_UINT32);
+    }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(wrapped);
+  PASS();
+}
+
+TEST(codegen, signed_raw_constants_cannot_prove_safe_arithmetic) {
+  PolyPatternMatcher *matchers[] = {
+      poly_clang_renderer_extra_matcher(), poly_cuda_renderer_extra_matcher(),
+      poly_hip_renderer_extra_matcher()};
+  const PolyDType types[] = {POLY_INT8, POLY_INT32};
+  bool wrapped = true;
+  for (int t = 0; t < 2; t++) {
+    PolyCtx *ctx = poly_ctx_new();
+    int64_t limit = INT64_C(1) << (types[t].bitsize - 1);
+    PolyUOp *raw = poly_uop_const(ctx, poly_arg_int(limit), types[t]);
+    PolyUOp *negative = poly_uop_variable(
+        ctx, "negative_limit", poly_arg_int(-limit), poly_arg_int(-limit), types[t], 1, true
+    );
+    /* Mathematical cancellation would fit, but raw is not representable in
+     * its own dtype. Its eventual typed value is the negative minimum. */
+    PolyUOp *sum = poly_uop2(ctx, POLY_OP_ADD, types[t], raw, negative, poly_arg_none());
+    for (int m = 0; m < 3; m++) {
+      PolyUOp *out = poly_graph_rewrite(ctx, sum, matchers[m]);
+      wrapped &= out && out->op == POLY_OP_CAST && poly_dtype_eq(out->src[0]->dtype, POLY_UINT32);
+    }
+    poly_ctx_destroy(ctx);
+  }
+  ASSERT_TRUE(wrapped);
+  PASS();
+}
+
+TEST(codegen, signed_raw_descendant_cannot_hide_overflow) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *output = program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *x = poly_uop_variable(
+      ctx, "raw_descendant_x", poly_arg_int(INT32_MAX), poly_arg_int(INT32_MAX), POLY_INT32, 1, true
+  );
+  PolyParamArg pa = *x->arg.param;
+  pa.slot = 1;
+  x = poly_uop(ctx, x->op, x->dtype, x->src, x->n_src, poly_arg_param(&pa));
+  PolyUOp *raw = poly_uop_const(ctx, poly_arg_int(128), POLY_INT8);
+  PolyUOp *test = poly_uop2(
+      ctx, POLY_OP_CMPLT, POLY_BOOL, raw, poly_uop_const(ctx, poly_arg_int(0), POLY_INT8),
+      poly_arg_none()
+  );
+  PolyUOp *sum = poly_uop2(
+      ctx, POLY_OP_ADD, POLY_INT32, x, poly_uop_cast(ctx, test, POLY_INT32), poly_arg_none()
+  );
+  /* The raw int8 leaf becomes -128 when rendered, so test is true. Its
+   * mathematical bound incorrectly says false; root children alone look safe. */
+  PolyPatternMatcher *matchers[] = {
+      poly_clang_renderer_extra_matcher(), poly_cuda_renderer_extra_matcher(),
+      poly_hip_renderer_extra_matcher()};
+  bool correct = true;
+  for (int m = 0; m < 3; m++) {
+    PolyUOp *out = poly_graph_rewrite(ctx, sum, matchers[m]);
+    correct &= out && out->op == POLY_OP_CAST && poly_dtype_eq(out->src[0]->dtype, POLY_UINT32);
+  }
+  PolyUOp *negative = poly_uop2(
+      ctx, POLY_OP_CMPLT, POLY_BOOL, sum, poly_uop_const(ctx, poly_arg_int(0), POLY_INT32),
+      poly_arg_none()
+  );
+  PolyUOp *index = poly_uop_const_int(ctx, 0);
+  PolyUOp *sink = poly_uop_sink1(
+      ctx, poly_uop_store(
+               ctx, poly_uop_index(ctx, output, &index, 1), poly_uop_cast(ctx, negative, POLY_INT32)
+           )
+  );
+  sink = poly_graph_rewrite(ctx, sink, poly_clang_renderer_extra_matcher());
+  int n = 0;
+  PolyUOp **linear = poly_do_linearize(ctx, sink, &n);
+  char *source = linear ? poly_render_c(ctx, linear, n, "raw_descendant") : NULL;
+  PolyProgram *program = source ? poly_compile_c(source, "raw_descendant") : NULL;
+  int32_t value = 99;
+  int64_t input = INT32_MAX;
+  if (program) {
+    void *args[] = {&value, &input};
+    poly_program_call(program, args, 2);
+  }
+  correct &= program && value == 1;
+  if (program) poly_program_destroy(program);
+  free(source);
+  free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(correct);
+  PASS();
+}
+
+TEST(codegen, signed_wrapping_alu_matches_scalar_and_vector_consumers) {
+  const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64};
+  const PolyOps ops[] = {POLY_OP_ADD, POLY_OP_SUB, POLY_OP_MUL,
+                         POLY_OP_NEG, POLY_OP_SHL, POLY_OP_MULACC};
+  PolyPatternMatcher *matchers[] = {
+      poly_clang_renderer_extra_matcher(), poly_cuda_renderer_extra_matcher(),
+      poly_hip_renderer_extra_matcher()};
+  bool correct = true;
+  for (int t = 0; t < 4; t++)
+    for (int lanes = 1; lanes <= 4; lanes *= 4)
+      for (int o = 0; o < 6; o++) {
+        PolyCtx *ctx = poly_ctx_new();
+        PolyUOp *out = program_param(ctx, POLY_INT64, lanes, 0);
+        PolyUOp *input = program_param(ctx, types[t], lanes, 1);
+        PolyUOp *zero = poly_uop_const_int(ctx, 0);
+        PolyUOp *count = poly_uop_const_int(ctx, lanes);
+        PolyUOp *address =
+            poly_uop3(ctx, POLY_OP_SHRINK, types[t], input, zero, count, poly_arg_none());
+        PolyUOp *load = poly_uop_load(ctx, address);
+        int64_t multiplier = ops[o] == POLY_OP_SHL                               ? 1
+                             : ops[o] == POLY_OP_MUL || ops[o] == POLY_OP_MULACC ? 2
+                                                                                 : 10;
+        PolyUOp *rhs[4], *addend[4];
+        for (int j = 0; j < lanes; j++) {
+          rhs[j] = poly_uop_const(ctx, poly_arg_int(multiplier), types[t]);
+          addend[j] = poly_uop_const(ctx, poly_arg_int(10), types[t]);
+        }
+        PolyUOp *sources[] = {
+            load, lanes == 1 ? rhs[0] : poly_uop_stack(ctx, rhs, lanes),
+            lanes == 1 ? addend[0] : poly_uop_stack(ctx, addend, lanes)};
+        int arity = ops[o] == POLY_OP_NEG ? 1 : ops[o] == POLY_OP_MULACC ? 3 : 2;
+        PolyUOp *value = poly_uop(ctx, ops[o], types[t], sources, arity, poly_arg_none());
+        PolyUOp *rewritten = NULL;
+        for (int m = 0; m < 3; m++) {
+          PolyUOp *r = poly_graph_rewrite(ctx, value, matchers[m]);
+          correct &= r && r->op == POLY_OP_CAST && poly_dtype_eq(r->dtype, types[t]) &&
+                     r->src[0]->op == ops[o] &&
+                     poly_dtype_eq(r->src[0]->dtype, t == 3 ? POLY_UINT64 : POLY_UINT32) &&
+                     poly_uop_max_numel(ctx, r) == lanes;
+          if (m == 0) rewritten = r;
+        }
+        PolyUOp *dest =
+            poly_uop3(ctx, POLY_OP_SHRINK, POLY_INT64, out, zero, count, poly_arg_none());
+        PolyUOp *sink = poly_uop_sink1(
+            ctx, poly_uop_store(ctx, dest, poly_uop_cast(ctx, rewritten, POLY_INT64))
+        );
+        int n = 0;
+        PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+        char *source = poly_render_c(ctx, linear, n, "signed_wrap");
+        PolyProgram *program = source ? poly_compile_c(source, "signed_wrap") : NULL;
+        correct &= program != NULL;
+        if (program) {
+          unsigned char data[32] = {0};
+          int64_t result[4] = {0};
+          int bits = types[t].bitsize, size = bits / 8;
+          uint64_t sign = UINT64_C(1) << (bits - 1),
+                   mask = t == 3 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+          uint64_t values[] = {sign - 8, sign, sign - 1, sign + 1};
+          for (int j = 0; j < lanes; j++) {
+            if (size == 1) {
+              uint8_t v = (uint8_t)values[j];
+              memcpy(data + j * size, &v, size);
+            } else if (size == 2) {
+              uint16_t v = (uint16_t)values[j];
+              memcpy(data + j * size, &v, size);
+            } else if (size == 4) {
+              uint32_t v = (uint32_t)values[j];
+              memcpy(data + j * size, &v, size);
+            } else
+              memcpy(data + j * size, &values[j], size);
+          }
+          void *args[] = {result, data};
+          poly_program_call(program, args, 2);
+          for (int j = 0; j < lanes; j++) {
+            uint64_t a = values[j], b = (uint64_t)multiplier;
+            uint64_t expected = ops[o] == POLY_OP_ADD   ? a + b
+                                : ops[o] == POLY_OP_SUB ? a - b
+                                : ops[o] == POLY_OP_MUL ? a * b
+                                : ops[o] == POLY_OP_NEG ? -a
+                                : ops[o] == POLY_OP_SHL ? a << b
+                                                        : a * b + 10;
+            expected &= mask;
+            if (expected & sign) expected |= ~mask;
+            int64_t signed_expected;
+            memcpy(&signed_expected, &expected, sizeof(signed_expected));
+            correct &= result[j] == signed_expected;
+          }
+          poly_program_destroy(program);
+        }
+        free(source);
+        poly_ctx_destroy(ctx);
+      }
+  ASSERT_TRUE(correct);
+  PASS();
+}
+
+#ifdef POLY_HAS_CUDA
+TEST(codegen, cuda_checked_division_keeps_private_status_after_parameters) {
+  const PolyDType types[] = {POLY_INT8,  POLY_UINT8,  POLY_INT16, POLY_UINT16,
+                             POLY_INT32, POLY_UINT32, POLY_INT64, POLY_UINT64};
+  bool correct = true;
+  for (int t = 0; t < 8; t++)
+    for (int lanes = 1; lanes <= 4; lanes *= 4)
+      for (int safe = 0; safe <= 1; safe++) {
+        /* Raw CUDA vectors use native int4/uint4 here; other arithmetic
+         * widths reach this renderer through the normal scalarization. */
+        if (lanes > 1 && t != 4 && t != 5) continue;
+        PolyCtx *ctx = poly_ctx_new();
+        PolyUOp *out = program_param(ctx, types[t], lanes, 0);
+        PolyUOp *a = program_param(ctx, types[t], lanes, 1);
+        PolyUOp *b = program_param(ctx, types[t], lanes, 2);
+        PolyUOp *zero = poly_uop_const_int(ctx, 0), *count = poly_uop_const_int(ctx, lanes);
+        PolyUOp *lhs = poly_uop_load(
+            ctx, poly_uop3(ctx, POLY_OP_SHRINK, types[t], a, zero, count, poly_arg_none())
+        );
+        PolyUOp *rhs = poly_uop_load(
+            ctx, poly_uop3(ctx, POLY_OP_SHRINK, types[t], b, zero, count, poly_arg_none())
+        );
+        if (safe) {
+          PolyUOp *twos[4];
+          for (int i = 0; i < lanes; i++)
+            twos[i] = poly_uop_const(ctx, poly_arg_int(2), types[t]);
+          rhs = lanes == 1 ? twos[0] : poly_uop_stack(ctx, twos, lanes);
+        }
+        PolyUOp *div = poly_uop2(ctx, POLY_OP_CDIV, types[t], lhs, rhs, poly_arg_none());
+        PolyUOp *dest = poly_uop3(ctx, POLY_OP_SHRINK, types[t], out, zero, count, poly_arg_none());
+        PolyUOp *barrier = poly_uop0(ctx, POLY_OP_BARRIER, POLY_VOID, poly_arg_none());
+        PolyParamArg arg = {.slot = 9, .addrspace = POLY_ADDR_ALU, .name = "control"};
+        PolyUOp *control = poly_uop0(ctx, POLY_OP_PARAM, POLY_INT32, poly_arg_param(&arg));
+        PolyUOp *roots[] = {poly_uop_store(ctx, dest, div), barrier, control};
+        PolyUOp *sink = poly_uop_sink(ctx, roots, 3);
+        int n = 0;
+        PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+        char *source = poly_render_cuda(ctx, linear, n, "checked_division", 32);
+        correct &= source != NULL;
+        if (source) {
+          const char *status = strstr(source, "unsigned int *poly_arithmetic_status) {");
+          correct &= safe ? status == NULL : status != NULL;
+          correct &= strstr(source, "__syncthreads()") != NULL;
+          if (!safe) {
+            const char *parameter = strstr(source, "const int data9_");
+            correct &= parameter && parameter < status;
+            correct &= strstr(source, "atomicExch(status, 1u)") != NULL;
+            correct &= strstr(source, "b = invalid ? 1 : b;") != NULL;
+            correct &= strstr(
+                           source, poly_dtype_is_unsigned(types[t]) ? "poly_checked_udiv(("
+                                                                    : "poly_checked_sdiv(("
+                       ) != NULL;
+          }
+        }
+        free(source);
+        poly_ctx_destroy(ctx);
+      }
+  ASSERT_TRUE(correct);
+  PASS();
+}
+#endif
+
+#ifdef POLY_HAS_CUDA
+TEST_BACKEND(cuda, checked_integer_division_reports_status_and_retries) {
+  if (!poly_cuda_available()) SKIP("CUDA runtime unavailable");
+  const PolyDType types[] = {POLY_INT8,  POLY_UINT8,  POLY_INT16, POLY_UINT16,
+                             POLY_INT32, POLY_UINT32, POLY_INT64, POLY_UINT64};
+  bool correct = true;
+  for (int t = 0; t < 8; t++)
+    for (int mod = 0; mod < 2; mod++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *out = program_param(ctx, types[t], 1, 0);
+      PolyUOp *a = program_param(ctx, types[t], 1, 1);
+      PolyUOp *b = program_param(ctx, types[t], 1, 2);
+      PolyUOp *zero = poly_uop_const_int(ctx, 0);
+      PolyUOp *lhs = poly_uop_load(ctx, poly_uop_index(ctx, a, &zero, 1));
+      PolyUOp *rhs = poly_uop_load(ctx, poly_uop_index(ctx, b, &zero, 1));
+      PolyUOp *value =
+          poly_uop2(ctx, mod ? POLY_OP_CMOD : POLY_OP_CDIV, types[t], lhs, rhs, poly_arg_none());
+      PolyUOp *roots[] = {
+          poly_uop_store(ctx, poly_uop_index(ctx, out, &zero, 1), value),
+          poly_uop0(ctx, POLY_OP_BARRIER, POLY_VOID, poly_arg_none())};
+      PolyUOp *sink = poly_uop_sink(ctx, roots, 2);
+      int n = 0;
+      PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+      char *source = poly_render_cuda(ctx, linear, n, "checked_retry", 1);
+      PolyCudaProgram *program = source ? poly_compile_cuda(source, "checked_retry") : NULL;
+      correct &= program != NULL;
+      unsigned long long pointers[4] = {0};
+      for (int i = 0; i < 4; i++)
+        pointers[i] = poly_cuda_alloc(sizeof(uint64_t));
+      bool allocated = pointers[0] && pointers[1] && pointers[2] && pointers[3];
+      correct &= allocated;
+      if (program && allocated) {
+        void *args[] = {&pointers[0], &pointers[1], &pointers[2], &pointers[3]};
+        for (int retry = 0; retry < (poly_dtype_is_unsigned(types[t]) ? 2 : 3); retry++) {
+          uint64_t dividend = retry == 2 ? UINT64_C(1) << (types[t].bitsize - 1) : 7;
+          uint64_t divisor = retry == 2 ? UINT64_MAX : retry ? 2 : 0;
+          uint64_t result = 0;
+          uint32_t status = 0;
+          size_t bytes = (size_t)poly_dtype_itemsize(types[t]);
+          correct &= poly_cuda_copy_htod(pointers[0], &result, sizeof(result)) == 0;
+          correct &= poly_cuda_copy_htod(pointers[1], &dividend, bytes) == 0;
+          correct &= poly_cuda_copy_htod(pointers[2], &divisor, bytes) == 0;
+          correct &= poly_cuda_copy_htod(pointers[3], &status, sizeof(status)) == 0;
+          correct &= poly_cuda_launch(program, args, 4, 1, 1, 1, 1, 1, 1) == 0;
+          correct &= poly_cuda_copy_dtoh(&status, pointers[3], sizeof(status)) == 0;
+          correct &= status == (retry == 1 ? 0u : 1u);
+          if (retry == 1) {
+            correct &= poly_cuda_copy_dtoh(&result, pointers[0], bytes) == 0;
+            correct &= result == (mod ? 1u : 3u);
+          }
+        }
+      }
+      for (int i = 0; i < 4; i++)
+        if (pointers[i]) poly_cuda_free(pointers[i]);
+      if (program) poly_cuda_program_destroy(program);
+      free(source);
+      poly_ctx_destroy(ctx);
+    }
+  ASSERT_TRUE(correct);
+  PASS();
+}
+#endif
 
 TEST(codegen, renderer_narrow_unsigned_arithmetic_is_explicit) {
   const PolyDType types[] = {POLY_UINT8, POLY_UINT16};

@@ -45,7 +45,7 @@ def release_gates():
         test-release-preflight format-check verify-source-mirrors test-headers test-native-install test-release-py-performance test-analyze-reviewed
         test test-x86 test-interp test-cuda test-qwen3 test-examples
         test-harness-skip-accounting test-release-gates test-cli test-cli-cuda
-        test-py test-py-x86 test-hf-e2e test-llama-pretrained test-onnx-encoder test-kernels test-extension
+        test-py test-py-x86 test-py-integer-safety test-hf-e2e test-llama-pretrained test-onnx-encoder test-kernels test-extension
         test-special-math test-tokenizer-parity test-qwen35 test-gated-delta test-extension-sdk
         test-js-native-cpu test-js-native-x86 test-js-native-interp
         test-js-native-cuda test-js-native-gc
@@ -65,6 +65,8 @@ def release_gates():
     for gate in gates:
         if gate['target'] == 'test-llama-pretrained':
             gate['variables']['LLAMA_TEST_DEVICES'] = 'cpu cuda'
+        elif gate['target'] == 'test-py-integer-safety':
+            gate['variables']['INTEGER_TEST_DEVICES'] = 'CPU INTERP X86 CUDA'
         elif gate['target'] == 'test-release-py-performance':
             gate['variables']['PY_PERF_OUTPUT'] = '{output}/python-performance/report.json'
         elif gate['target'] == 'test-release-c-performance':

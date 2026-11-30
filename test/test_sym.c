@@ -158,6 +158,43 @@ TEST(sym, signed_reassociation_preserves_safe_intermediates) {
   PASS();
 }
 
+TEST(sym, signed_wrapping_bounds_reach_exact_queries_and_comparisons) {
+  const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64};
+  const int64_t minima[] = {INT8_MIN, INT16_MIN, INT32_MIN, INT64_MIN};
+  const int64_t maxima[] = {INT8_MAX, INT16_MAX, INT32_MAX, INT64_MAX};
+  for (int i = 0; i < 4; i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *x = poly_uop_variable(
+        ctx, "x", poly_arg_int(maxima[i] - 7), poly_arg_int(maxima[i] - 6), types[i], 1, true
+    );
+    PolyUOp *sum = poly_uop_add(ctx, x, poly_uop_const(ctx, poly_arg_int(10), types[i]));
+    int64_t lo, hi;
+    poly_uop_minmax(ctx, sum, &lo, &hi);
+    ASSERT_INT_EQ(lo, minima[i]);
+    ASSERT_INT_EQ(hi, maxima[i]);
+    PolyUOp *bounds = poly_uop_variable_like_bounds(ctx, "bounds", sum);
+    ASSERT_NOT_NULL(bounds);
+    ASSERT_INT_EQ(bounds->arg.param->min_val.i, minima[i]);
+    ASSERT_INT_EQ(bounds->arg.param->max_val.i, maxima[i]);
+    PolyUOp *cmp = poly_uop2(
+        ctx, POLY_OP_CMPLT, POLY_BOOL, sum, poly_uop_const(ctx, poly_arg_int(0), types[i]),
+        poly_arg_none()
+    );
+    PolyUOp *simplified = poly_graph_rewrite(ctx, cmp, poly_symbolic());
+    ASSERT_INT_EQ(simplified->op, POLY_OP_CMPLT);
+    ASSERT_INT_EQ(simplified->src[0]->op, POLY_OP_ADD);
+    /* A cast must carry the child's wrapped domain, not its mathematical
+     * interval. Otherwise a later comparison can reintroduce the bad fold. */
+    PolyUOp *wide = poly_uop_cast(ctx, sum, POLY_INT64);
+    PolyUOp *wide_bounds = poly_uop_variable_like_bounds(ctx, "wide", wide);
+    ASSERT_NOT_NULL(wide_bounds);
+    ASSERT_INT_EQ(wide_bounds->arg.param->min_val.i, minima[i]);
+    ASSERT_INT_EQ(wide_bounds->arg.param->max_val.i, maxima[i]);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(sym, variable_divmod_factors_remainder) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *p =
@@ -3427,9 +3464,7 @@ TEST(sym, minmax_sub_int64_overflow_falls_back_to_dtype) {
   PASS();
 }
 
-/* Upstream 928d228da wraps unsigned intervals conservatively. Signed bounds
- * retain the pin's mathematical semantics; this is not a signed-overflow fix. */
-TEST(sym, minmax_unsigned_wrap_keeps_signed_mathematical_bounds) {
+TEST(sym, minmax_signed_and_unsigned_wrap_keep_typed_bounds) {
   PolyCtx *ctx = poly_ctx_new();
 
   PolyUOp *u8 = Variable(ctx, "u8", 250, 251, POLY_UINT8);
@@ -3450,14 +3485,13 @@ TEST(sym, minmax_unsigned_wrap_keeps_signed_mathematical_bounds) {
       ctx, POLY_OP_ADD, POLY_INT8, i8, poly_uop0(ctx, POLY_OP_CONST, POLY_INT8, poly_arg_int(10)),
       poly_arg_none()
   );
-  check_mm(ctx, i8_add, 130, 131, "int8 mathematical add");
+  check_mm(ctx, i8_add, INT8_MIN, INT8_MAX, "int8 wrapping add");
   PolyUOp *i8_cmp = poly_uop2(
       ctx, POLY_OP_CMPLT, POLY_BOOL, i8_add,
       poly_uop0(ctx, POLY_OP_CONST, POLY_INT8, poly_arg_int(0)), poly_arg_none()
   );
   PolyUOp *i8_cmp_simplified = poly_graph_rewrite(ctx, i8_cmp, poly_symbolic());
-  ASSERT_INT_EQ(i8_cmp_simplified->op, POLY_OP_CONST);
-  ASSERT_FALSE(i8_cmp_simplified->arg.b);
+  ASSERT_INT_EQ(i8_cmp_simplified->op, POLY_OP_CMPLT);
 
   PolyUOp *u8_sub = poly_uop2(
       ctx, POLY_OP_SUB, POLY_UINT8, Variable(ctx, "u8s", 0, 1, POLY_UINT8),
@@ -3469,7 +3503,7 @@ TEST(sym, minmax_unsigned_wrap_keeps_signed_mathematical_bounds) {
       ctx, POLY_OP_MUL, POLY_INT8, Variable(ctx, "i8m", 64, 65, POLY_INT8),
       poly_uop0(ctx, POLY_OP_CONST, POLY_INT8, poly_arg_int(2)), poly_arg_none()
   );
-  check_mm(ctx, i8_mul, 128, 130, "int8 mathematical mul");
+  check_mm(ctx, i8_mul, INT8_MIN, INT8_MAX, "int8 wrapping mul");
 
   PolyUOp *u8_shl = poly_uop2(
       ctx, POLY_OP_SHL, POLY_UINT8, Variable(ctx, "u8l", 128, 129, POLY_UINT8),

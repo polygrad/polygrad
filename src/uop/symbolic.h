@@ -24,6 +24,16 @@ PolyUOp *poly_uop_variable_like_bounds(PolyCtx *ctx, const char *name, PolyUOp *
  * Unknown bounds (including allocation failure) never authorize a rewrite. */
 bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype);
 
+/* Whether signed ADD/SUB/MUL or an in-width constant SHL result fits its dtype, using
+ * already-typed child values. Unsupported signed roots and unknown bounds
+ * cannot authorize rewrites. Weak/unsigned arithmetic is exempt. */
+bool poly_uop_signed_arithmetic_fits(PolyCtx *ctx, PolyUOp *u);
+
+/* Live fixed-width integer div/rem must retain possible execution errors.
+ * False is a proof that zero and signed minimum/-1 are excluded. Missing
+ * context/range information is conservative; weak index algebra is separate. */
+bool poly_uop_integer_division_may_fault(PolyCtx *ctx, PolyUOp *u);
+
 #ifdef POLY_TESTING
 void poly_test_exact_int_range_alloc_fail(bool fail);
 #endif

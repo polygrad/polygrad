@@ -25,6 +25,108 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-067",
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen",
+        "renderer-source",
+        "value",
+        "tensor",
+        "graph",
+        "model",
+        "import"
+      ],
+      "area": "Preserve fixed-width signed arithmetic before comparison and widening and preserve mathematical triangular-mask indices",
+      "tinygrad": "Both the v0.14 pin and the existing November13 ccc9578 snapshot can simplify int8(x+10)<0 to false for x=120 although the stored sum is -126. The newer snapshot explicitly assumes signed overflow is undefined, applies wrapped intervals only to unsigned values, and lowers only narrow unsigned C arithmetic through wider unsigned operations. Runtime uint32/uint64 MAX diagonals in tril also overflow diagonal+1 on the pin (four scalar/broadcast cases in the paired probe); the newer snapshot additionally fails signed MAX Tensor diagonals.",
+      "polygrad": "Fixed-width signed intervals conservatively describe wrapped child values. Reassociation and moving addition across a comparison use a separate unwrapped-root proof, and a new comparison threshold must fit. C/CUDA/HIP renderer matchers execute potentially overflowing signed ADD/SUB/MUL/NEG/SHL/MULACC through uint32 or uint64 and restore the original dtype before consumers. ADD/SUB/MUL proven representable retain their original graph; SHL additionally requires a nonnegative left operand and an in-width constant shift. The proof validates typed descendants before comparison/cast bounds can hide an unnormalized raw constant. NEG and MULACC keep wrapping because a fitting final bound does not prove every intermediate defined. CUDA integer-to-int8/int16 casts explicitly sign-extend in a 32-bit register to avoid the qualified NVRTC12.8 narrow-negation/widening miscompile. Weak index arithmetic and floating conversion policy are unchanged. Triangular masks keep the pinned row+diagonal graph when its endpoints fit. Otherwise they compare weak column-row against the diagonal, and tril uses a strict comparison when diagonal+1 would overflow. This preserves mathematical indices under the repaired signed semantics, including bounded shapes and broadcast diagonal Tensors. Floating diagonal graphs retain their existing promotion policy. The ONNX ScatterND fallback materializes its completed functional write, as the existing grid path already does, before downstream reductions. This prevents correct emulated int64 comparisons from being repeated inside a large fused reduction shader. Empty scatters retain their original result. This importer boundary is a Polygrad repair, not an upstream backport.",
+      "rationale": "Fusion must not change a supported Tensor result compared with materializing its typed intermediate. This extends the established unsigned lowering pattern but is a deliberate Polygrad contract, not an upstream backport. It does not claim all raw fixed-width symbolic identities are proved. Integration caught wide triangular-mask regressions from the new wrapping semantics. Their repair belongs in the coordinate composition; relaxing typed signed bounds would reintroduce the original defect.",
+      "approval": "User 2026-11-29: stopped. fix issues. also check partial pre-release test results (there are errors there). makes sense to fix them too. This followed the demonstrated public signed-overflow counterexample and the request for independent probes against pinned and local newer Tinygrad.",
+      "evidence": [
+        "src/uop/symbolic.c:minmax_wrapped",
+        "src/uop/symbolic.c:exact_int_range_query",
+        "src/uop/symbolic.c:poly_uop_signed_arithmetic_fits",
+        "src/uop/symbolic.c:rule_cmplt_add_const_bound",
+        "src/renderer/cstyle.c:c_wrapping_integer_matcher",
+        "src/renderer/cuda.c:poly_render_cuda",
+        "test/test_sym.c",
+        "test/test_codegen.c",
+        "py/tests/test_signed_overflow.py",
+        "temp/release-fixes-20261129/overflow/report.txt",
+        "temp/release-fixes-20261129/overflow/upstream-nov13.json",
+        "src/tensor.c:tri_compare",
+        "test/test_tensor.c:triangular_safe_offsets_keep_pinned_graph",
+        "test/test_tensor.c:triangular_wide_offsets_use_index_comparisons",
+        "py/tests/test_tensor.py:test_shared_triangular_diagonal_is_not_narrowed",
+        "py/tests/test_tensor.py:test_shared_triangular_tensor_diagonal_preserves_index_offsets",
+        "temp/release-fixes-20261129/overflow/triangle-report.txt",
+        "temp/release-fixes-20261129/overflow/triangle-summary.json",
+        "test/ir_backport.py",
+        "test/test_ir_backport.py",
+        "test/test_tinygrad_parity.py",
+        "temp/release-fixes-20261129/division-design/safe-index-review/root-confirm.json",
+        "src/loaders/onnx_loader.c:onnx_operation",
+        "test/test_onnx.c:reference_graphs_preserve_context_and_storage",
+        "temp/release-fixes-20261129/browser-instance/matrix.json",
+        "temp/release-fixes-20261129/browser-instance/fresh-matrix.json"
+      ],
+      "close_when": "The pin preserves the same typed intermediates and the scoped graph/value regressions pass. This row grants no allowance for unrelated symbolic rewrites, raw constant policies, unsupported shifts or the remaining strict-proof counterexample. Exact CPU IR retains the original pin as its first comparison. Only exp2_1d, grad_exp2_sum and cross_entropy_nonlast_axis may use the source-locked composite PG-DIV-061 + PG-DIV-067 reference; it requires both approvals and grants no case-name mismatch waiver.",
+      "graph_pairs": {
+        "composite_tril_-4294967296": {
+          "tinygrad": "07cc5ed631df5fcc195d682126e788fe72b626accdce84889e5ba64170c32e09",
+          "polygrad": "fd22dfb3d65efc7a3a1d1e322168027f7f32f931a1341fc50aece8daced81f93"
+        },
+        "composite_tril_2147483647": {
+          "tinygrad": "8cb5eb509a5bee5989f2210e635edacde7fd2dafa7d70880c62ff3ea707ce1d4",
+          "polygrad": "3e396202a5f85a2211084f8f45f1eed65d1286f46e0e4fae5ffd2670ca43d0c7"
+        },
+        "composite_tril_4294967296": {
+          "tinygrad": "dcc2dc2f1d2e9f0b1ed705a890399844f5db077125e62046f551b6c959404e96",
+          "polygrad": "b8b71fa2df8c9dbf4a3c134390809112909856daaa6c29d37f49629801821e6a"
+        },
+        "composite_triu_-4294967296": {
+          "tinygrad": "e21dce76e65bcdd032b6d0cdacb9989ecdafb4f1d85e9d0db467c24853ba203d",
+          "polygrad": "49a8b28af01c2a26c6ae6bd258b9ee9635251a7d7d391bb1ccbd54a060df601d"
+        },
+        "composite_triu_2147483647": {
+          "tinygrad": "56a785b9f9558df1767146cb1d421de3d50f9fb94ede0f099cbae7a5bdb8c014",
+          "polygrad": "52b13fd3254ba9991d96ea8d9671d501504ce111e76f85c18cc558632d10950b"
+        },
+        "composite_triu_4294967296": {
+          "tinygrad": "ced0253beced86863286f7e1148b40fb39972621a89ccc1135c2e8977fd80936",
+          "polygrad": "1aa6ba26509a73466fa5fb115ce692887ba92f91de8c2efa7e33c057ee9b3396"
+        }
+      }
+    },
+    {
+      "id": "PG-DIV-068",
+      "status": "approved",
+      "stages": [
+        "symbolic",
+        "codegen",
+        "runtime"
+      ],
+      "area": "Recoverable errors for live invalid fixed-width integer division and remainder",
+      "tinygrad": "The v0.14 pin and the existing November13 ccc9578 snapshot emit raw native C division/remainder. Ordinary zero divisors and signed minimum/-1 can terminate the process. Scalar helper, interpreter and compiled remainder-by-zero behavior differ; neither reference provides this recoverable-error contract.",
+      "polygrad": "A live fixed-width integer division/remainder with zero divisor or signed dtype minimum/-1 fails realization or readback through the existing runtime error path. Symbolic folding retains these live invalid operations, including constants and self-division with no nonzero proof. Supported renderers/interpreter report errors without process termination. A private runner status is separate from public PROGRAM arguments and saved graph metadata. Failed writes poison attempted output storage and its aliases through existing buffer failure handling. Untouched inputs and fresh work on the same caller-serialized Runtime remain usable.",
+      "rationale": "An ordinary Tensor input must not kill its Python or Node host. Error handling does not promise rollback, retry of failed output/Model/JIT state, or eager errors from dead lazy expressions. Required custom writes still need explicit SINK dependencies. Padded inactive-coordinate guards remain separate. HIP validation is excluded and potentially faulting HIP kernels fail admission.",
+      "approval": "User 2026-11-29 requested fixing the confirmed issues after the review recommended recoverable zero-divisor errors if consistently testable, then stopped release acceptance and said: stopped. fix issues. also check partial pre-release test results (there are errors there). makes sense to fix them too.",
+      "evidence": [
+        "src/uop/symbolic.c:poly_uop_integer_division_may_fault",
+        "src/engine/schedule.c:poly_program_checks_arithmetic",
+        "src/engine/jit.c:graph_cuda_supports_call",
+        "src/runtime_wasm.c",
+        "src/runtime_webgpu.c",
+        "test/test_arithmetic_errors.c",
+        "py/tests/test_integer_errors.py",
+        "js/test/test_tensor.js",
+        "js/test/test_webgpu_policy.js",
+        "temp/release-risk-probes-20261129/report.txt",
+        "temp/release-fixes-20261129/reference/nov13-division.json"
+      ],
+      "close_when": "Reconsider if the pin adopts an equivalent tested runtime error contract. No numeric result, graph mismatch or unsupported backend is authorized outside the named invalid domain."
+    },
+    {
       "id": "PG-DIV-064",
       "status": "approved",
       "stages": [

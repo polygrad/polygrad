@@ -43,6 +43,8 @@ def test_release_manifest_covers_required_lanes_once(runner):
     assert targets.index('test-analyze-reviewed') < targets.index('bench-hlb-cuda-semantic')
     assert 'test-symbolic-z3-supported' in targets
     assert 'test-release-py-performance' in targets
+    integer = next(g for g in runner['release_gates']() if g['target'] == 'test-py-integer-safety')
+    assert integer['variables']['INTEGER_TEST_DEVICES'] == 'CPU INTERP X86 CUDA'
     assert 'test-native-install' in targets
     assert {'test-cli', 'test-cli-cuda'} <= set(targets)
     assert {'test-model-workloads', 'test-generative-soak'} <= set(targets)

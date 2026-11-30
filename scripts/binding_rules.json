@@ -420,6 +420,7 @@
   "poly_program_call": {"exclude":"C-only"},
   "poly_program_call_serial": {"exclude":"C-only"},
   "poly_program_call_threaded": {"exclude":"C-only"},
+  "poly_program_checks_arithmetic": {"exclude":"C-only compiler execution policy"},
   "poly_program_destroy": {"exclude":"C-only"},
   "poly_program_estimated_size": {"exclude":"C-only"},
   "poly_program_from_call": {"exclude":"C-only"},

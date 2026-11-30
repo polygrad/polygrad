@@ -9817,6 +9817,58 @@ TEST(pe, triu_frontend_uses_int_mask_and_broadcast_zero) {
   PASS();
 }
 
+TEST(pe, triangular_safe_offsets_keep_pinned_graph) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {3, 4};
+  PolyUOp *x = make_buf(ctx, shape, 2);
+  PolyUOp *rows = poly_uop_reshape(
+      ctx, poly_uop_arange_int_dtype(ctx, 0, 3, 1, POLY_INT32), (int64_t[]){3, 1}, 2
+  );
+  PolyUOp *cols = poly_uop_arange_int_dtype(ctx, 0, 4, 1, POLY_INT32);
+  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
+  bool same = x && rows && cols && zero;
+  for (int d = -1; d <= 1; d++) {
+    PolyUOp *upper_mask =
+        poly_uop_le(ctx, poly_uop_add(ctx, rows, poly_uop_const_int(ctx, d)), cols);
+    PolyUOp *lower_mask =
+        poly_uop_le(ctx, poly_uop_add(ctx, rows, poly_uop_const_int(ctx, d + 1)), cols);
+    same &= poly_uop_triu(ctx, x, d) == poly_uop_where(ctx, upper_mask, x, zero);
+    same &= poly_uop_tril(ctx, x, d) == poly_uop_where(ctx, lower_mask, zero, x);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(same);
+  PASS();
+}
+
+TEST(pe, triangular_wide_offsets_use_index_comparisons) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {3, 4};
+  PolyUOp *x = make_buf(ctx, shape, 2);
+  PolyUOp *diagonals[] = {
+      poly_uop_const_int(ctx, INT32_MAX),
+      poly_uop_const_int_decimal(ctx, "1208925819614629174706176"),
+      poly_uop_variable(
+          ctx, "triangle_offset", poly_arg_int(INT64_MIN), poly_arg_int(INT64_MAX), POLY_INT64, 1,
+          true
+      )};
+  bool valid = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *out = poly_uop_triu_uop(ctx, x, diagonals[i]);
+    PolyUOp *cmp = out && out->src[0]->op == POLY_OP_CMPNE ? out->src[0]->src[0] : NULL;
+    valid &= cmp && cmp->op == POLY_OP_CMPLT && poly_dtype_eq(cmp->src[0]->dtype, POLY_WEAKINT) &&
+             poly_dtype_eq(cmp->src[1]->dtype, POLY_WEAKINT);
+  }
+  /* The lower mask must not form a fixed-width diagonal+1 at INT64_MAX. */
+  PolyUOp *lower = poly_uop_tril_uop(ctx, x, diagonals[2]);
+  PolyUOp *strict = lower ? lower->src[0] : NULL;
+  valid &= strict && strict->op == POLY_OP_CMPLT &&
+           poly_dtype_eq(strict->src[0]->dtype, POLY_WEAKINT) &&
+           strict->src[0]->op == POLY_OP_CAST && strict->src[0]->src[0] == diagonals[2];
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
 TEST(pe, zero_dimension_broadcast_matches_tinygrad) {
   /* Current _broadcast_shape chooses zero when either aligned dimension is
    * zero. CreationMixin.full first reshapes the scalar to rank-many ones;

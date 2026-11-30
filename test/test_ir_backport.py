@@ -47,7 +47,7 @@ class TestBackportIR(unittest.TestCase):
         secondary.assert_called_once()
         self.assertEqual(secondary.call_args.args[-2:], (["exp2_1d"], True))
         self.assertIn("vecadd: kernel 0 first op mismatch", output.getvalue())
-        self.assertIn("exp2_1d: PG-DIV-061 secondary: kernel 0 first op mismatch", output.getvalue())
+        self.assertIn("exp2_1d: PG-DIV-061 + PG-DIV-067 secondary: kernel 0 first op mismatch", output.getvalue())
         self.assertIn("grad_exp2_sum: first mismatch at index", output.getvalue())
 
     def test_registry_must_approve_exact_stage_and_backport(self):
@@ -64,6 +64,24 @@ class TestBackportIR(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "locked pin"):
             ir_backport.require_approval(register)
 
+    def test_signed_lowering_requires_its_own_approval_and_scope(self):
+        registry = (parity.ROOT / "test/fixtures/parity_divergences.json").read_text()
+        for field, value in (("status", "open_debt"), ("stages", ["value"]),
+                             ("stages", ["codegen"]), ("stages", ["renderer-source"])):
+            with self.subTest(signed_field=field, value=value):
+                register = json.loads(registry)
+                row = next(r for r in register["entries"] if r["id"] == "PG-DIV-067")
+                row[field] = value
+                with self.assertRaisesRegex(ValueError, "PG-DIV-067 lacks codegen approval"):
+                    ir_backport.require_approval(register)
+        register = json.loads(registry)
+        register["entries"] = [r for r in register["entries"] if r["id"] != "PG-DIV-067"]
+        with self.assertRaisesRegex(ValueError, "PG-DIV-067 lacks codegen approval"):
+            ir_backport.require_approval(register)
+        with self.assertRaisesRegex(ValueError, "outside.*exact-IR scope"):
+            ir_backport.reference_reports(parity.TG_ROOT, parity.ROOT / "test/test_tinygrad_parity.py",
+                                          json.loads(registry), ["vecadd"], True)
+
     def test_source_and_transformed_hashes_are_locked(self):
         source = (parity.TG_ROOT / ir_backport.SYMBOLIC).read_bytes()
         with self.assertRaisesRegex(ValueError, "pinned symbolic.py hash"):
@@ -71,6 +89,12 @@ class TestBackportIR(unittest.TestCase):
         with patch.object(ir_backport, "BACKPORT_SHA256", "0" * 64):
             with self.assertRaisesRegex(ValueError, "secondary symbolic.py hash"):
                 ir_backport.backport_symbolic(source)
+        renderer = (parity.TG_ROOT / ir_backport.RENDERER).read_bytes()
+        with self.assertRaisesRegex(ValueError, "pinned cstyle.py hash"):
+            ir_backport.apply_signed_renderer(renderer + b"\n")
+        with patch.object(ir_backport, "SIGNED_RENDERER_SHA256", "0" * 64):
+            with self.assertRaisesRegex(ValueError, "secondary cstyle.py hash"):
+                ir_backport.apply_signed_renderer(renderer)
 
     def test_truncated_reference_cannot_match(self):
         report = {"n_kernels": 1, "kernels": [{"ops": ["ADD"]}]}

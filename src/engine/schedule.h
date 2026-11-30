@@ -35,6 +35,9 @@ typedef struct {
   bool wait;
   bool cpu_adaptive; /* Native CPU/X86 only; never changes the compiled share count. */
   bool cpu_serial;
+  /* Derived from the executable PROGRAM. Checked backends append a private
+   * status argument after public buffers/scalars; it is not a CALL argument. */
+  bool arithmetic_checks;
   PolyUOp *cpu_ops; /* Borrowed from the retained runtime-cache estimate owner. */
   double elapsed_us; /* Device timestamps when wait is requested; otherwise unused. */
   int timing_repeats; /* Scratch timing: 0=once, positive=burst, -1=adaptive with rotated storage.
@@ -111,6 +114,7 @@ int poly_call_get_outs_ins(PolyCtx *ctx, PolyUOp *call, bool *outs, bool *ins, i
 PolyUOp *poly_program_from_call(PolyCtx *ctx, PolyUOp *call, const char *name);
 const PolyProgramInfo *poly_program_info(PolyCtx *ctx, PolyUOp *program);
 PolyUOp *poly_program_linear(PolyUOp *program);
+bool poly_program_checks_arithmetic(PolyCtx *ctx, PolyUOp *program);
 PolyUOp *poly_compile_linear(PolyCtx *ctx, PolyUOp *linear, int beam);
 #ifdef POLY_TESTING
 bool poly_test_optimize_local_size(

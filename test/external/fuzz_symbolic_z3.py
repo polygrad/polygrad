@@ -12,9 +12,8 @@ proof check, not a replacement for sanitizer-backed libFuzzer or structural
 tinygrad parity probes.
 
 Fixed-width mode is deliberately stricter than the pinned symbolic interval
-rules. Polygrad's unsigned-arithmetic backport fixes uint8_add_wrap_cmp;
-int8_add_wrap_cmp still fails here and in Tinygrad v0.14.0.
-Keep the signed-overflow failure visible.
+rules. The named signed/unsigned boundary cases remain regressions even when
+the pinned Tinygrad reference does not preserve their wrapped values.
 """
 
 from __future__ import annotations
@@ -549,6 +548,19 @@ class Z3Translator:
             self.solver.add(0 <= out, out < bound)
         else:
             src = [self.translate(node.src[i]) for i in range(node.n_src)]
+            weak_comparison = False
+            if self.fixed_width and op != "CAST":
+                weak = [dtype_name(node.src[i].contents.dtype) == "weakint" for i in range(node.n_src)]
+                if any(weak):
+                    # Rewrites may introduce weak scalar coefficients into a
+                    # typed ALU (x+x -> x*2). Arithmetic consumes the result
+                    # width; comparisons must retain an out-of-range literal's
+                    # mathematical value instead of truncating its threshold.
+                    weak_comparison = op in ("CMPLT", "CMPNE", "CMPEQ")
+                    target = self.poly.weakint if weak_comparison else node.dtype
+                    src = [bv_cast(value, node.src[i].contents.dtype, target)
+                           if z3.is_bv(value) and (weak[i] or weak_comparison) else value
+                           for i, value in enumerate(src)]
             if op == "NEG":
                 out = -src[0]
             elif op == "ADD":
@@ -592,7 +604,7 @@ class Z3Translator:
                 src_dtype = node.src[0].contents.dtype
                 out = (
                     z3.ULT(src[0], src[1])
-                    if self.fixed_width and dtype_is_unsigned(src_dtype)
+                    if self.fixed_width and not weak_comparison and dtype_is_unsigned(src_dtype)
                     else src[0] < src[1]
                 )
             elif op == "CMPNE":
@@ -708,6 +720,10 @@ def fixed_regressions(poly: Poly) -> list[tuple[str, PolyUOpPtr]]:
 
     i8_add = poly.alu2("ADD", poly.var_typed(i8, "i8_add", 120, 121), poly.const_typed(i8, 10))
     cases.append(("int8_add_wrap_cmp", poly.alu2("CMPLT", i8_add, poly.const_typed(i8, 0))))
+
+    i32 = poly.fixed_dtypes["int32"]
+    repeated = poly.var_typed(i32, "repeated", (1 << 31) - 8, (1 << 31) - 1)
+    cases.append(("int32_repeated_add_weak_coefficient", poly.alu2("ADD", repeated, repeated)))
 
     u8_sub = poly.alu2("SUB", poly.var_typed(u8, "u8_sub", 0, 1), poly.const_typed(u8, 2))
     cases.append(("uint8_sub_wrap_cmp", poly.alu2("CMPLT", u8_sub, poly.const_typed(u8, 5))))

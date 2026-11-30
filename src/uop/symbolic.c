@@ -288,10 +288,12 @@ static int64_t dtype_max(PolyDType dt) {
   return INT64_MAX / 2;
 }
 
-/* Upstream 928d228da: an unsigned interval is only valid before wrapping.
- * Signed and weak integers retain the pin's mathematical interval rules. */
+/* Bounds describe the typed value consumed by the next operation. Once an
+ * interval crosses a fixed-width boundary it need not remain contiguous.
+ * Weak index arithmetic is unbounded and retains mathematical intervals. */
 static void minmax_wrapped(PolyUOp *u, int64_t lo, int64_t hi, int64_t *vmin, int64_t *vmax) {
-  bool wrapped = poly_dtype_is_unsigned(u->dtype) && (lo < 0 || hi > dtype_max(u->dtype));
+  bool wrapped = poly_dtype_is_int(u->dtype) && !poly_dtype_is_weak(u->dtype) &&
+                 (lo < dtype_min(u->dtype) || hi > dtype_max(u->dtype));
   *vmin = wrapped ? dtype_min(u->dtype) : lo;
   *vmax = wrapped ? dtype_max(u->dtype) : hi;
 }
@@ -1097,15 +1099,17 @@ static PolyUOp *rule_bitcast_twice(PolyCtx *ctx, PolyUOp *root, const PolyBindin
 /* x+0 -> x, x*1 -> x, x^0 -> x, x//1 -> x */
 /* All use rule_identity — pattern does the matching */
 
-/* x//x -> 1 */
+/* x//x -> 1 only when the live division cannot report a domain error. */
 static PolyUOp *rule_div_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 1);
 }
 
 /* x//-1 -> -x for FLOORDIV, matching tinygrad's `//` rule. For unsigned
  * dtypes an arg of -1 is the all-ones value, not the numeric divisor -1. */
 static PolyUOp *rule_div_neg1(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  if (poly_dtype_is_unsigned(root->dtype)) return NULL;
+  if (poly_dtype_is_unsigned(root->dtype) || poly_uop_integer_division_may_fault(ctx, root))
+    return NULL;
   PolyUOp *x = poly_bind(b, "x");
   int64_t x_min = 0, x_max = 0;
   poly_uop_minmax(ctx, x, &x_min, &x_max);
@@ -1154,6 +1158,7 @@ static PolyUOp *rule_cmpne_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
 
 /* x % x -> 0 */
 static PolyUOp *rule_mod_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 0);
 }
 
@@ -1214,6 +1219,7 @@ static PolyUOp *rule_bool_or_const(PolyCtx *ctx, PolyUOp *root, const PolyBindin
  */
 static PolyUOp *rule_const_when_minmax_point(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
+  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
   PolyTypedMinMax bounds = poly_uop_typed_minmax(ctx, root);
   /* PyConst equality precedes dtype.const. A floating projection can merge
    * adjacent integer endpoints on wasm32 and cannot carry a uint64 point. */
@@ -1422,6 +1428,7 @@ static PolyUOp *rule_const_fold_unary(PolyCtx *ctx, PolyUOp *root, const PolyBin
 /* Constant folding: Binary(CONST/STACK, CONST/STACK) -> CONST/STACK */
 static PolyUOp *rule_const_fold_binary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *a = poly_bind(b, "a");
+  if (poly_uop_integer_division_may_fault(ctx, a)) return NULL;
   for (int i = 0; i < 2; i++)
     if (const_arg_lane_count(a->src[i], NULL) < 0) return NULL;
   if (const_alu_has_lanes(a, 2)) return build_const_alu_fold(ctx, a, a->op, 2);
@@ -1736,7 +1743,13 @@ done:
   return ok;
 }
 
-static bool exact_int_range_node(PolyCtx *ctx, PolyUOp *u, PolyMap *memo, ExactIntRange *out) {
+static bool exact_int_range_node(
+    PolyCtx *ctx,
+    PolyUOp *u,
+    PolyMap *memo,
+    ExactIntRange *out,
+    bool unwrapped
+) {
   if (!u || !out) return false;
 
   if (u->op == POLY_OP_CONST && (u->arg.kind == POLY_ARG_INT || u->arg.kind == POLY_ARG_BIGINT ||
@@ -1981,7 +1994,8 @@ static bool exact_int_range_node(PolyCtx *ctx, PolyUOp *u, PolyMap *memo, ExactI
             u->op == POLY_OP_ADD || u->op == POLY_OP_SUB || u->op == POLY_OP_MUL ||
             u->op == POLY_OP_SHL ||
             (u->op == POLY_OP_XOR && exact_int_is_i64(&b->lo, -1) && exact_int_is_i64(&b->hi, -1));
-        if (wrapping_op && poly_dtype_is_unsigned(u->dtype)) {
+        if (wrapping_op && !unwrapped && poly_dtype_is_int(u->dtype) &&
+            !poly_dtype_is_weak(u->dtype)) {
           ExactIntRange limits = {0};
           bool bounded = exact_int_range_dtype(&limits, u->dtype);
           bool wrapped =
@@ -2018,7 +2032,16 @@ void poly_test_exact_int_range_alloc_fail(bool fail) {
 }
 #endif
 
-static bool exact_int_range(PolyCtx *ctx, PolyUOp *root, ExactIntRange *out) {
+/* A proof about the root operation must inspect its mathematical result,
+ * while every child contributes its actual, possibly wrapped, typed value.
+ * Using semantic root bounds here would make every overflow proof circular. */
+static bool exact_int_range_query(
+    PolyCtx *ctx,
+    PolyUOp *root,
+    ExactIntRange *out,
+    bool unwrapped_root,
+    bool validate_typed_bounds
+) {
   if (!ctx || !root || !out) return false;
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
@@ -2032,8 +2055,22 @@ static bool exact_int_range(PolyCtx *ctx, PolyUOp *root, ExactIntRange *out) {
   PolyMap *memo = poly_map_new((size_t)n * 2 + 16);
   bool ok = topo && ranges && memo;
   for (int i = 0; ok && i < n; i++) {
-    ok = exact_int_range_node(ctx, topo[i], memo, &ranges[i]);
-    if (ok) poly_map_set(memo, poly_ptr_hash(topo[i]), topo[i], &ranges[i], poly_ptr_eq);
+    PolyUOp *u = topo[i];
+    ok = exact_int_range_node(ctx, u, memo, &ranges[i], unwrapped_root && u == root);
+    /* Raw typed leaves can precede normalization. Validate every descendant
+     * before a comparison/cast can turn an invalid leaf bound into an
+     * apparently valid range and authorize skipping arithmetic safeguards.
+     * Only an explicitly unwrapped proof root uses mathematical bounds. */
+    if (ok && validate_typed_bounds && !(unwrapped_root && u == root) &&
+        (poly_dtype_is_int(u->dtype) || poly_dtype_is_bool(u->dtype)) &&
+        !poly_dtype_is_weak(u->dtype)) {
+      ExactIntRange limits = {0};
+      ok = ranges[i].valid && exact_int_range_dtype(&limits, u->dtype) &&
+           poly_int_cmp(&limits.lo, &ranges[i].lo) <= 0 &&
+           poly_int_cmp(&ranges[i].hi, &limits.hi) <= 0;
+      exact_int_range_free(&limits);
+    }
+    if (ok) poly_map_set(memo, poly_ptr_hash(u), u, &ranges[i], poly_ptr_eq);
   }
   ExactIntRange *found = ok ? exact_int_range_get(memo, root) : NULL;
   if (!found || !found->valid || !exact_int_range_copy(out, &found->lo, &found->hi)) ok = false;
@@ -2045,6 +2082,37 @@ static bool exact_int_range(PolyCtx *ctx, PolyUOp *root, ExactIntRange *out) {
   free(ranges);
   free(topo);
   return ok;
+}
+
+static bool exact_int_range(PolyCtx *ctx, PolyUOp *root, ExactIntRange *out) {
+  return exact_int_range_query(ctx, root, out, false, false);
+}
+
+bool poly_uop_integer_division_may_fault(PolyCtx *ctx, PolyUOp *u) {
+  if (!u || u->n_src != 2 ||
+      (u->op != POLY_OP_CDIV && u->op != POLY_OP_CMOD && u->op != POLY_OP_FLOORDIV &&
+       u->op != POLY_OP_FLOORMOD) ||
+      (!poly_dtype_is_int(u->dtype) && !poly_dtype_is_bool(u->dtype)) ||
+      poly_dtype_is_weak(u->dtype))
+    return false;
+  ExactIntRange a = {0}, b = {0};
+  bool fault = true;
+  if (!exact_int_range_query(ctx, u->src[1], &b, false, true)) goto done;
+  PolyArg bmin = poly_int_as_arg(&b.lo), bmax = poly_int_as_arg(&b.hi);
+  if (bound_cmp(bmin, bound_int(0)) <= 0 && bound_cmp(bmax, bound_int(0)) >= 0) goto done;
+  if (poly_dtype_is_unsigned(u->dtype) || poly_dtype_is_bool(u->dtype) ||
+      bound_cmp(bmin, bound_int(-1)) > 0 || bound_cmp(bmax, bound_int(-1)) < 0) {
+    fault = false;
+    goto done;
+  }
+  if (!exact_int_range_query(ctx, u->src[0], &a, false, true)) goto done;
+  PolyArg minimum = bound_int(dtype_min(u->dtype));
+  fault = bound_cmp(poly_int_as_arg(&a.lo), minimum) <= 0 &&
+          bound_cmp(poly_int_as_arg(&a.hi), minimum) >= 0;
+done:
+  exact_int_range_free(&a);
+  exact_int_range_free(&b);
+  return fault;
 }
 
 static bool exact_int_minmax_i64(PolyCtx *ctx, PolyUOp *u, int64_t *lo, int64_t *hi) {
@@ -2087,10 +2155,28 @@ bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype) {
 
 /* Upstream 6a404871b: reassociation may introduce a signed overflow even when
  * every original intermediate fits. Weak integers and unsigned rings are exempt. */
-static bool signed_intermediate_fits(PolyCtx *ctx, PolyUOp *u) {
-  return u &&
-         (!poly_dtype_is_int(u->dtype) || poly_dtype_is_unsigned(u->dtype) ||
-          poly_dtype_eq(u->dtype, POLY_WEAKINT) || exact_int_range_fits_dtype(ctx, u, u->dtype));
+bool poly_uop_signed_arithmetic_fits(PolyCtx *ctx, PolyUOp *u) {
+  if (!u) return false;
+  if (!poly_dtype_is_int(u->dtype) || poly_dtype_is_unsigned(u->dtype) ||
+      poly_dtype_is_weak(u->dtype))
+    return true;
+  /* Unsupported roots have a full-dtype fallback range, which is useful for
+   * value bounds but cannot prove the root arithmetic itself does not wrap. */
+  if (u->n_src != 2) return false;
+  if (u->op == POLY_OP_SHL) {
+    int64_t lo, hi;
+    if (!exact_int_minmax_i64(ctx, u->src[1], &lo, &hi) || lo != hi || lo < 0 ||
+        hi >= u->dtype.bitsize)
+      return false;
+  } else if (u->op != POLY_OP_ADD && u->op != POLY_OP_SUB && u->op != POLY_OP_MUL)
+    return false;
+  ExactIntRange value = {0}, limits = {0};
+  bool fits = exact_int_range_query(ctx, u, &value, true, true) &&
+              exact_int_range_dtype(&limits, u->dtype) &&
+              poly_int_cmp(&limits.lo, &value.lo) <= 0 && poly_int_cmp(&value.hi, &limits.hi) <= 0;
+  exact_int_range_free(&value);
+  exact_int_range_free(&limits);
+  return fits;
 }
 
 /* Pinned tinygrad/uop/symbolic.py:297-299 performs signed-long binary
@@ -3309,7 +3395,7 @@ static PolyUOp *rule_combine_mul_coefficients(PolyCtx *ctx, PolyUOp *root, const
   PolyUOp *sum = c0 && c1 ? poly_uop_binop(ctx, POLY_OP_ADD, c0, c1) : NULL;
   PolyUOp *scaled = sum ? poly_uop_binop(ctx, POLY_OP_MUL, x, sum) : NULL;
   PolyUOp *y = poly_bind(b, "y");
-  if (y && !signed_intermediate_fits(ctx, scaled)) return NULL;
+  if (y && !poly_uop_signed_arithmetic_fits(ctx, scaled)) return NULL;
   return scaled && y ? poly_uop_binop(ctx, POLY_OP_ADD, y, scaled) : scaled;
 }
 
@@ -3328,7 +3414,7 @@ static PolyUOp *rule_combine_one_plus_coefficient(
   PolyUOp *coefficient = one ? poly_uop_binop(ctx, POLY_OP_ADD, c, one) : NULL;
   PolyUOp *scaled = coefficient ? poly_uop_binop(ctx, POLY_OP_MUL, x, coefficient) : NULL;
   PolyUOp *y = poly_bind(b, "y");
-  if (y && !signed_intermediate_fits(ctx, scaled)) return NULL;
+  if (y && !poly_uop_signed_arithmetic_fits(ctx, scaled)) return NULL;
   return scaled && y ? poly_uop_binop(ctx, POLY_OP_ADD, y, scaled) : scaled;
 }
 
@@ -3360,8 +3446,9 @@ static PolyUOp *rule_combine_where_binary(PolyCtx *ctx, PolyUOp *root, const Pol
 static PolyUOp *rule_combine_where_add_assoc(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *y = poly_bind(b, "y");
   PolyUOp *merged = rule_combine_where_binary(ctx, root, b);
-  return y && signed_intermediate_fits(ctx, merged) ? poly_uop_binop(ctx, POLY_OP_ADD, y, merged)
-                                                    : NULL;
+  return y && poly_uop_signed_arithmetic_fits(ctx, merged)
+             ? poly_uop_binop(ctx, POLY_OP_ADD, y, merged)
+             : NULL;
 }
 
 static PolyUOp *rule_combine_complementary_where(
@@ -3422,7 +3509,8 @@ static PolyUOp *rule_add_assoc_self(PolyCtx *ctx, PolyUOp *root, const PolyBindi
   PolyUOp *x = poly_bind(b, "x");
   PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
   PolyUOp *mul = two ? poly_uop_binop(ctx, POLY_OP_MUL, x, two) : NULL;
-  return signed_intermediate_fits(ctx, mul) ? poly_uop_binop(ctx, POLY_OP_ADD, y, mul) : NULL;
+  return poly_uop_signed_arithmetic_fits(ctx, mul) ? poly_uop_binop(ctx, POLY_OP_ADD, y, mul)
+                                                   : NULL;
 }
 
 static bool is_scalar_const_uop(PolyUOp *u) {
@@ -3528,8 +3616,10 @@ static PolyUOp *rule_cmplt_add_const_bound(PolyCtx *ctx, PolyUOp *root, const Po
   PolyUOp *x = poly_bind(b, "x");
   PolyUOp *c0 = poly_bind(b, "c0");
   PolyUOp *c1 = poly_bind(b, "c1");
-  /* Upstream 53f48f0bf: moving an add across < is invalid under unsigned wrap. */
-  if (!x || !c0 || !c1 || poly_dtype_is_unsigned(x->dtype)) return NULL;
+  /* Order is not preserved across either signed or unsigned wrapping. */
+  if (!x || !c0 || !c1 || poly_dtype_is_unsigned(x->dtype) ||
+      !poly_uop_signed_arithmetic_fits(ctx, root->src[0]))
+    return NULL;
 
   PolyArg operands[2] = {c1->arg, c0->arg};
   PolyArg folded;
@@ -3539,7 +3629,11 @@ static PolyUOp *rule_cmplt_add_const_bound(PolyCtx *ctx, PolyUOp *root, const Po
     poly_int_free(&owned);
     return NULL;
   }
-  PolyUOp *bound = poly_uop_const_like(ctx, c1, folded);
+  /* Do not create a new typed comparison literal that itself wraps. */
+  bool fits =
+      poly_dtype_is_weak(x->dtype) || (bound_cmp(bound_int(dtype_min(x->dtype)), folded) <= 0 &&
+                                       bound_cmp(folded, bound_dtype_max(x->dtype)) <= 0);
+  PolyUOp *bound = fits ? poly_uop_const_like(ctx, c1, folded) : NULL;
   poly_int_free(&owned);
   return bound ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, x, bound, poly_arg_none()) : NULL;
 }
@@ -3890,7 +3984,7 @@ static PolyUOp *rule_move_const_to_end(PolyCtx *ctx, PolyUOp *root, const PolyBi
     PolyUOp *c = NULL;
     if (!match_binary_one_const(inner, &x, &c)) continue;
     PolyUOp *xy = poly_uop2(ctx, root->op, root->dtype, x, y, poly_arg_none());
-    if (!signed_intermediate_fits(ctx, xy)) continue;
+    if (!poly_uop_signed_arithmetic_fits(ctx, xy)) continue;
     return poly_uop2(ctx, root->op, root->dtype, xy, c, poly_arg_none());
   }
   return NULL;

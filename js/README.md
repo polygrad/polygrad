@@ -1252,6 +1252,14 @@ and ownership are part of the extension ABI; callers serialize the context.
 
 ## Troubleshooting
 
+Live integer division or remainder by zero, and signed minimum divided by
+`-1`, throw at execution/readback (or reject the async operation). Failed
+output storage and its aliases cannot be reused, including affected Model/JIT
+output state. Recreate that state after failure. Untouched inputs and fresh
+expressions can still use the same runtime. Writes are not rolled back, and
+fully discarded lazy expressions need not throw. Inactive padding remains
+guarded separately.
+
 - **`unknown type name '__fp16'`:** float16 CPU kernels require Clang.
   Install it and select `CC=clang`; check that `CC` is not forcing GCC.
 - **`args mismatch in jit`:** the call must match the traced input shapes,

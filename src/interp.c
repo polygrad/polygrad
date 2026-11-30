@@ -405,6 +405,20 @@ static InterpLane eval_alu(PolyOps op, PolyDType dt, InterpLane *srcs, int n_src
     cu = (uint64_t)ci;
   }
 
+  /* Native compiled kernels report these same execution errors. Reject
+   * before evaluating in C, including narrow signed result overflow. */
+  if ((poly_dtype_is_int(dt) || poly_dtype_is_bool(dt)) && !poly_dtype_is_index(dt) &&
+      dt.bitsize > 0 && dt.bitsize <= 64 &&
+      (op == POLY_OP_IDIV || op == POLY_OP_MOD || op == POLY_OP_FLOORDIV || op == POLY_OP_FLOORMOD
+      )) {
+    int bits = dt.bitsize;
+    int64_t minimum = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
+    if ((is_uns ? bu == 0 : bi == 0 || (ai == minimum && bi == -1))) {
+      *ok = false;
+      return il_int(0);
+    }
+  }
+
   switch (op) {
   /* Unary */
   case POLY_OP_NEG:

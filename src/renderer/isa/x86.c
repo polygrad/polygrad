@@ -12,6 +12,7 @@
 #include "bigint.h"
 #include "ctx.h"
 #include "engine/schedule.h"
+#include "uop/symbolic.h"
 #include "utils.h"
 
 #ifdef POLY_HAS_X86
@@ -1264,6 +1265,12 @@ static PolyUOp *rule_x86_cmod_to_cdiv(PolyCtx *ctx, PolyUOp *u, const PolyBindin
   return poly_uop2(ctx, POLY_OP_SUB, u->dtype, u->src[0], prod, poly_arg_none());
 }
 
+static PolyUOp *rule_x86_cmod_safe_to_cdiv(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  /* x - (x / 0) * 0 folds to x. Preserve a live failing remainder until
+   * backend instrumentation has made its status write an explicit effect. */
+  return poly_uop_integer_division_may_fault(ctx, u) ? NULL : rule_x86_cmod_to_cdiv(ctx, u, b);
+}
+
 static _Thread_local PolyPatternMatcher *g_pm_x86_extra = NULL;
 static PolyPatternMatcher *poly_pm_x86_extra(void) {
   if (g_pm_x86_extra) return g_pm_x86_extra;
@@ -1284,7 +1291,7 @@ static PolyPatternMatcher *poly_pm_x86_extra(void) {
       {poly_upat_op(POLY_OP_CMPNE, NULL, 0, NULL), rule_x86_packed_int_cmpne_legalize},
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, NULL), rule_x86_float_where_mask_legalize},
       {poly_upat_op(POLY_OP_NEG, NULL, 0, NULL), rule_x86_neg_to_sub},
-      {poly_upat_op(POLY_OP_CMOD, NULL, 0, NULL), rule_x86_cmod_to_cdiv},
+      {poly_upat_op(POLY_OP_CMOD, NULL, 0, NULL), rule_x86_cmod_safe_to_cdiv},
   };
   /* Pinned tinygrad renderer/isa/x86.py:933 excludes bfloat16 from X86
    * supported_dtypes, and codegen/__init__.py:121 runs pm_dtype_decomps
@@ -1435,6 +1442,8 @@ static PolyPatternMatcher *poly_pm_x86_pre_isel(void) {
   if (g_pm_x86_pre_isel) return g_pm_x86_pre_isel;
   PolyRule rules[] = {
       {poly_upat_op(POLY_OP_NEG, NULL, 0, NULL), rule_x86_neg_to_sub},
+      {poly_upat_op(POLY_OP_CMOD, NULL, 0, NULL), rule_x86_cmod_to_cdiv},
+      {poly_upat_op(POLY_OP_MUL, NULL, 0, NULL), rule_x86_int8_mul_legalize},
       {poly_upat_op(POLY_OP_CAST, NULL, 0, NULL), rule_x86_pre_isel_cast_noop},
       {poly_upat_op(POLY_OP_BITCAST, NULL, 0, NULL), rule_x86_pre_isel_bitcast_noop},
       {poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL), rule_x86_pre_isel_gated_load},
@@ -1457,6 +1466,7 @@ typedef struct {
 
 static int x86_func_arg_key0(PolyUOp *u) {
   if (!u) return 3;
+  if (poly_x86_is_arithmetic_status_param(u)) return 3;
   if (u->op == POLY_OP_SPECIAL) return 2;
   if (u->op == POLY_OP_PARAM && poly_program_buffer_slot(u) >= 0) return 0;
   return 1;
@@ -5414,7 +5424,113 @@ PolyUOp *poly_rewrite_x86(PolyCtx *ctx, PolyUOp *sink) {
   return poly_full_rewrite_to_sink_ex(ctx, sink, opts);
 }
 
+bool poly_x86_is_arithmetic_status_param(const PolyUOp *u) {
+  return u && u->op == POLY_OP_PARAM && u->n_src == 1 && u->arg.kind == POLY_ARG_PARAM &&
+         u->arg.param && poly_dtype_eq(u->arg.param->dtype, POLY_UINT32) &&
+         u->arg.param->addrspace == POLY_ADDR_GLOBAL && u->arg.param->name &&
+         strcmp(u->arg.param->name, "__poly_arithmetic_status") == 0;
+}
+
+/* Backend-only instrumentation after ordinary optimization, before isel.
+ * Each CPU share owns a separate flag word, so ordinary STORE is race-free.
+ * The PARAM is absent from the retained kernel body and public ProgramInfo. */
+static PolyUOp *x86_checked_arithmetic(PolyCtx *ctx, PolyUOp *sink) {
+  int n = 0, slot = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n);
+  if (!topo) return NULL;
+  bool checked = false;
+  PolyUOp *core_id = NULL;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    checked |= poly_uop_integer_division_may_fault(ctx, u);
+    if (u->op == POLY_OP_PARAM) {
+      int64_t s = poly_program_buffer_slot(u);
+      if (s >= INT_MAX) {
+        poly_uop_toposort_free(topo);
+        return NULL;
+      }
+      if (s >= slot) slot = (int)s + 1;
+      const char *name = poly_uop_expr(u);
+      if (name && strcmp(name, "__poly_arithmetic_status") == 0) {
+        fprintf(stderr, "polygrad: reserved X86 arithmetic status parameter in kernel body\n");
+        poly_uop_toposort_free(topo);
+        return NULL;
+      }
+      if (name && strcmp(name, "core_id") == 0) core_id = u;
+    } else if (u->op == POLY_OP_SPECIAL) {
+      core_id = u;
+    }
+  }
+  if (!checked) {
+    poly_uop_toposort_free(topo);
+    return sink;
+  }
+  PolyParamArg pa = {
+      .slot = slot,
+      .dtype = POLY_UINT32,
+      .name = "__poly_arithmetic_status",
+      .addrspace = POLY_ADDR_GLOBAL,
+      .device = "X86"};
+  PolyUOp *one_dim = poly_uop_const_int(ctx, 1);
+  PolyUOp *flag = poly_uop1(ctx, POLY_OP_PARAM, POLY_UINT32, one_dim, poly_arg_param(&pa));
+  PolyUOp *index = core_id ? core_id : x86_cconst(ctx, POLY_INT32, poly_arg_int(0));
+  PolyUOp *address = poly_uop2(ctx, POLY_OP_INDEX, POLY_UINT32, flag, index, poly_arg_none());
+  PolyMap *replacements = poly_map_new((size_t)n * 2 + 16);
+  PolyUOp *result = NULL;
+  if (!flag || !address || !replacements) goto cleanup;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    PolyUOp **src = u->n_src ? malloc((size_t)u->n_src * sizeof(*src)) : NULL;
+    if (u->n_src && !src) goto cleanup;
+    bool changed = false;
+    for (int j = 0; j < u->n_src; j++) {
+      src[j] = poly_map_get(replacements, poly_ptr_hash(u->src[j]), u->src[j], poly_ptr_eq);
+      if (!src[j]) src[j] = u->src[j];
+      changed |= src[j] != u->src[j];
+    }
+    PolyUOp *replacement =
+        changed
+            ? poly_uop_tagged_arg(ctx, u->op, u->dtype, src, u->n_src, u->arg, u->tag, u->tag_arg)
+            : u;
+    if (u->n_src == 2 && poly_uop_integer_division_may_fault(ctx, u)) {
+      PolyUOp *zero = x86_cconst(ctx, u->dtype, poly_arg_int(0));
+      PolyUOp *one = x86_cconst(ctx, u->dtype, poly_arg_int(1));
+      PolyUOp *bad = poly_uop2(ctx, POLY_OP_CMPEQ, POLY_BOOL, src[1], zero, poly_arg_none());
+      if (!poly_dtype_is_unsigned(u->dtype) && !poly_dtype_is_bool(u->dtype)) {
+        int bits = u->dtype.bitsize;
+        int64_t minimum = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
+        PolyUOp *lo = x86_cconst(ctx, u->dtype, poly_arg_int(minimum));
+        PolyUOp *minus_one = x86_cconst(ctx, u->dtype, poly_arg_int(-1));
+        PolyUOp *a = poly_uop2(ctx, POLY_OP_CMPEQ, POLY_BOOL, src[0], lo, poly_arg_none());
+        PolyUOp *b = poly_uop2(ctx, POLY_OP_CMPEQ, POLY_BOOL, src[1], minus_one, poly_arg_none());
+        PolyUOp *overflow = poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, a, b, poly_arg_none());
+        bad = poly_uop2(ctx, POLY_OP_OR, POLY_BOOL, bad, overflow, poly_arg_none());
+      }
+      PolyUOp *den = poly_uop3(ctx, POLY_OP_WHERE, u->dtype, bad, one, src[1], poly_arg_none());
+      PolyUOp *value = poly_uop2(ctx, u->op, u->dtype, src[0], den, u->arg);
+      PolyUOp *mark = poly_uop3(
+          ctx, POLY_OP_STORE, POLY_VOID, address, x86_cconst(ctx, POLY_UINT32, poly_arg_int(1)),
+          bad, poly_arg_none()
+      );
+      replacement = poly_uop_after(ctx, value, mark);
+    }
+    free(src);
+    if (!replacement) goto cleanup;
+    poly_map_set(replacements, poly_ptr_hash(u), u, replacement, poly_ptr_eq);
+  }
+  result = poly_map_get(replacements, poly_ptr_hash(sink), sink, poly_ptr_eq);
+cleanup:
+  poly_map_destroy(replacements);
+  poly_uop_toposort_free(topo);
+  return result;
+}
+
 PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
+  sink = x86_checked_arithmetic(ctx, sink);
+  if (!sink) {
+    if (n_out) *n_out = 0;
+    return NULL;
+  }
   double t0 = poly_now_ms();
   if (poly_debug_at_least(4)) fprintf(stderr, "x86 linearize: pre-isel rewrite begin\n");
   int next_scratch_slot = -1;

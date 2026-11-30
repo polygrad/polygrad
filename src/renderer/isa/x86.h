@@ -164,6 +164,7 @@ typedef enum {
 } PolyX86Op;
 
 PolyUOp *poly_rewrite_x86(PolyCtx *ctx, PolyUOp *sink);
+bool poly_x86_is_arithmetic_status_param(const PolyUOp *u);
 PolyUOp *poly_x86_isel(PolyCtx *ctx, PolyUOp *root);
 PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out);
 PolyUOp **poly_linearize_x86(PolyCtx *ctx, PolyUOp *sink, int *n_out);

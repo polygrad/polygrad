@@ -12,6 +12,7 @@
 #include "ctx.h"
 #include "utils.h"
 #include "uop/upat.h"
+#include "uop/symbolic.h"
 #include "placer.h"
 #include "codegen/codegen.h"
 #include "renderer/cstyle.h"
@@ -139,6 +140,29 @@ PolyUOp *poly_program_linear(PolyUOp *program) {
   if (!program || program->op != POLY_OP_PROGRAM || program->n_src < 2) return NULL;
   PolyUOp *linear = program->src[1];
   return (linear && linear->op == POLY_OP_LINEAR) ? linear : NULL;
+}
+
+bool poly_program_checks_arithmetic(PolyCtx *ctx, PolyUOp *program) {
+  PolyUOp *linear = poly_program_linear(program);
+  bool instructions = false;
+  if (linear) {
+    for (int i = 0; i < linear->n_src; i++) {
+      instructions |= linear->src[i]->op == POLY_OP_INS;
+      if (poly_uop_integer_division_may_fault(ctx, linear->src[i])) return true;
+    }
+    if (!instructions) return false;
+  }
+  /* X86's LINEAR has already selected machine instructions. Its retained
+   * kernel body is the source of the private checked-call ABI property. */
+  PolyUOp *body = poly_program_kernel_body(program);
+  int n = 0;
+  PolyUOp **topo = body ? poly_uop_toposort_alloc(ctx, body, &n) : NULL;
+  if (!topo) return body != NULL; /* A failed proof must never omit checking. */
+  bool checked = false;
+  for (int i = 0; i < n && !checked; i++)
+    checked = poly_uop_integer_division_may_fault(ctx, topo[i]);
+  poly_uop_toposort_free(topo);
+  return checked;
 }
 
 static PolyUOp *poly_program_source(PolyUOp *program) {
@@ -1821,6 +1845,9 @@ typedef struct {
 #ifdef POLY_HAS_CUDA
 typedef struct {
   PolyCudaProgram *prog;
+  /* Private execution status, not graph/model storage. Checked kernels alone
+   * allocate and synchronize this word; ordinary launches remain asynchronous. */
+  unsigned long long arithmetic_status;
 } CudaRunnerHandle;
 #endif
 
@@ -1949,6 +1976,23 @@ static bool program_call_indices_valid(const PolyProgramInfo *info, int n_args) 
   return true;
 }
 
+static bool program_param_is_bound(const PolyProgramInfo *info, PolyUOp *u, int n_args) {
+  if (poly_uop_is_alu_param(u)) {
+    if (!info) return true;
+    for (int j = 0; j < info->n_vars; j++)
+      if (schedule_same_var(u, info->vars[j])) return true;
+    return false;
+  }
+  int64_t slot = u->arg.kind == POLY_ARG_INT                     ? u->arg.i
+                 : u->arg.kind == POLY_ARG_PARAM && u->arg.param ? u->arg.param->slot
+                                                                 : -1;
+  if (slot < 0 || slot >= n_args) return false;
+  if (!info) return true;
+  for (int j = 0; j < info->n_globals; j++)
+    if (info->globals[j] == slot) return true;
+  return false;
+}
+
 /* ProgramInfo.from_sink preserves every PARAM slot; exec_kernel then indexes
  * CALL arguments with those slots. C must reject an unbound slot, not discard
  * it while building access masks and pass a short void** to compiled code.
@@ -1959,6 +2003,31 @@ static bool program_call_params_valid(PolyCtx *ctx, PolyUOp *call, PolyUOp *ast)
   if (!program_call_indices_valid(info, n_args)) goto invalid;
   PolyUOp *root = poly_program_linear(ast);
   if (!root) root = poly_program_body(ast);
+#ifdef POLY_HAS_X86
+  bool private_status = info && info->target &&
+                        poly_device_by_name(info->target) == POLY_DEVICE_X86 && ast &&
+                        ast->op == POLY_OP_PROGRAM && poly_program_linear(ast) &&
+                        poly_program_checks_arithmetic(ctx, ast);
+  int64_t private_slot = 0;
+  if (private_status) {
+    int count = 0;
+    PolyUOp **body = poly_uop_toposort_alloc(ctx, poly_program_kernel_body(ast), &count);
+    if (!body) return false;
+    bool bound = true;
+    for (int i = 0; i < count && bound; i++) {
+      PolyUOp *u = body[i];
+      if (u->op != POLY_OP_PARAM) continue;
+      /* The retained public body has no backend status argument. It is also
+       * the regeneration input for an older executable artifact. */
+      bound = !poly_x86_is_arithmetic_status_param(u) && program_param_is_bound(info, u, n_args);
+      int64_t slot = poly_program_buffer_slot(u);
+      if (slot >= INT_MAX) bound = false;
+      if (slot >= private_slot) private_slot = slot + 1;
+    }
+    poly_uop_toposort_free(body);
+    if (!bound) goto invalid;
+  }
+#endif
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
   if (!topo) return false;
@@ -1966,25 +2035,15 @@ static bool program_call_params_valid(PolyCtx *ctx, PolyUOp *call, PolyUOp *ast)
   for (int i = 0; i < n && valid; i++) {
     PolyUOp *u = topo[i];
     if (u->op != POLY_OP_PARAM) continue;
-    if (poly_uop_is_alu_param(u)) {
-      if (info) {
-        bool found = false;
-        for (int j = 0; j < info->n_vars; j++)
-          found |= schedule_same_var(u, info->vars[j]);
-        valid = found;
-      }
+#ifdef POLY_HAS_X86
+    /* Only the expected extra slot in this checked PROGRAM's selected
+     * instructions is private. Public PARAM validation is never waived. */
+    if (private_status && poly_x86_is_arithmetic_status_param(u)) {
+      valid = poly_program_buffer_slot(u) == private_slot;
       continue;
     }
-    int64_t slot = u->arg.kind == POLY_ARG_INT                     ? u->arg.i
-                   : u->arg.kind == POLY_ARG_PARAM && u->arg.param ? u->arg.param->slot
-                                                                   : -1;
-    valid = slot >= 0 && slot < n_args;
-    if (valid && info) {
-      bool found = false;
-      for (int j = 0; j < info->n_globals; j++)
-        found |= info->globals[j] == slot;
-      valid = found;
-    }
+#endif
+    valid = program_param_is_bound(info, u, n_args);
   }
   poly_uop_toposort_free(topo);
   if (valid) return true;
@@ -2157,7 +2216,7 @@ static int poly_lower_compute_call_cached(
     char fn_name[64];
     stable_kernel_fn_name(ctx, fn_name, sizeof(fn_name), device, program);
 
-    PolyRunner lowered = {0};
+    PolyRunner lowered = {.arithmetic_checks = poly_program_checks_arithmetic(ctx, program)};
     if (backend->lower_item(ctx, program, fn_name, &lowered) != 0) return -1;
     poly_runner_apply_program_launch_info(ctx, program, &lowered);
 
@@ -2426,6 +2485,7 @@ int poly_time_call_prepare(PolyCtx *ctx, PolyUOp *call, PolyDevice device, PolyR
   int limit = poly_getenv_int("BEAM_UOPS_MAX", 3000);
   if (!program || !linear) return -1;
   out->capture_binary = true;
+  out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
   int status = backend->lower_item(ctx, program, "test", out);
   if (status != 0) {
     poly_runner_cleanup(out, device);
@@ -2590,7 +2650,9 @@ static int cpu_lower_item_impl(
   int cpu_threads =
       program_info && program_info->global_size[0] > 1 ? program_info->global_size[0] : 1;
 
-  const char *src = poly_program_source_text(program);
+  /* A retained SOURCE from an older PROGRAM may use the unchecked ABI.
+   * Re-render checked kernels from their existing executable UOps. */
+  const char *src = out->arithmetic_checks ? NULL : poly_program_source_text(program);
   char *src_owned = NULL;
   if (!src) {
     src_owned = cpu_render_source_impl(ctx, program, fn_name);
@@ -2647,19 +2709,31 @@ static int cpu_lower_item_impl(
 }
 
 static int cpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
+  out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
   return cpu_lower_item_impl(ctx, program, fn_name, out);
 }
 
 static int cpu_execute_fn(void *self, void **args, int n_args) {
   PolyRunner *runner = (PolyRunner *)self;
+  uint32_t arithmetic_status = 0;
+  void *stack_args[64];
+  void **checked_args = args;
+  if (runner->arithmetic_checks) {
+    if (n_args < 0 || n_args == INT_MAX) return POLY_RUNNER_NOT_STARTED;
+    checked_args = n_args < 64 ? stack_args : malloc((size_t)(n_args + 1) * sizeof(void *));
+    if (!checked_args) return POLY_RUNNER_NOT_STARTED;
+    memcpy(checked_args, args, (size_t)n_args * sizeof(void *));
+    checked_args[n_args++] = &arithmetic_status;
+  }
   int threads = runner->grid[0] > 1 ? runner->grid[0] : 1;
   if (threads > 1 && runner->cpu_serial)
-    poly_program_call_serial((PolyProgram *)runner->handle, args, n_args, threads);
+    poly_program_call_serial((PolyProgram *)runner->handle, checked_args, n_args, threads);
   else if (threads > 1)
-    poly_program_call_threaded((PolyProgram *)runner->handle, args, n_args, threads);
+    poly_program_call_threaded((PolyProgram *)runner->handle, checked_args, n_args, threads);
   else
-    poly_program_call((PolyProgram *)runner->handle, args, n_args);
-  return 0;
+    poly_program_call((PolyProgram *)runner->handle, checked_args, n_args);
+  if (checked_args != args && checked_args != stack_args) free(checked_args);
+  return arithmetic_status ? -1 : 0;
 }
 static int cpu_execute(PolyRunner *runner, void **args, int n_args) {
   return cpu_execute_fn(runner, args, n_args);
@@ -2835,6 +2909,7 @@ static char *cuda_render_source(PolyCtx *ctx, PolyUOp *program, const char *fn_n
 }
 
 static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
+  out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
   PolyUOp *scheduled_root = poly_program_kernel_body(program);
   if (!scheduled_root) return -1;
   int n_lin;
@@ -2850,7 +2925,9 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   PolyUOp *grid_exprs[3], *block_exprs[3];
   cuda_extract_dims(ctx, lin, n_lin, grid, local, grid_exprs, block_exprs, &launch_bounds);
 
-  const char *src = poly_program_source_text(program);
+  /* Older saved PROGRAM source may predate checked arithmetic. Its retained
+   * UOps, rather than the cached source, define the current private call ABI. */
+  const char *src = out->arithmetic_checks ? NULL : poly_program_source_text(program);
   char *src_owned = NULL;
   if (!src) {
     src_owned = poly_render_cuda(ctx, lin, n_lin, fn_name, launch_bounds);
@@ -2891,6 +2968,7 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
     return -1;
   }
   ch->prog = prog;
+  ch->arithmetic_status = 0;
 
   out->kind = POLY_RUNNER_COMPILED;
   out->handle = ch;
@@ -2910,18 +2988,28 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
 
 static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
   CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
+  if (n_args < 0 || n_args == INT_MAX) return POLY_RUNNER_NOT_STARTED;
+  uint32_t arithmetic_status = 0;
+  int abi_args = n_args + (runner->arithmetic_checks ? 1 : 0);
+  if (runner->arithmetic_checks) {
+    if (!ch->arithmetic_status) ch->arithmetic_status = poly_cuda_alloc(sizeof(arithmetic_status));
+    if (!ch->arithmetic_status ||
+        poly_cuda_copy_htod(ch->arithmetic_status, &arithmetic_status, sizeof(arithmetic_status)) !=
+            0)
+      return POLY_RUNNER_NOT_STARTED;
+  }
 
   /* cuLaunchKernel kernelParams: each element points TO the arg value.
    * Buffer params (0..n_params-1): args[i] is a device ptr; cast to CUdeviceptr.
    * Scalars arrive as int64 bindings. Like ops_cuda.encode_args, copy the
    * value into storage wide enough for the kernel's declared integer dtype;
    * cuLaunchKernel copies that dtype's width, not the host binding's width. */
-  unsigned long long *dptrs = malloc((size_t)n_args * sizeof(unsigned long long));
-  void **cuda_args = malloc((size_t)n_args * sizeof(void *));
+  unsigned long long *dptrs = malloc((size_t)abi_args * sizeof(unsigned long long));
+  void **cuda_args = malloc((size_t)abi_args * sizeof(void *));
   if (!dptrs || !cuda_args) {
     free(dptrs);
     free(cuda_args);
-    return -1;
+    return POLY_RUNNER_NOT_STARTED;
   }
   for (int i = 0; i < runner->n_params; i++) {
     dptrs[i] = (unsigned long long)(uintptr_t)args[i];
@@ -2931,18 +3019,29 @@ static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
     dptrs[i] = (uint64_t) * (int64_t *)args[i];
     cuda_args[i] = &dptrs[i];
   }
+  if (runner->arithmetic_checks) {
+    dptrs[n_args] = ch->arithmetic_status;
+    cuda_args[n_args] = &dptrs[n_args];
+  }
 
   int ret = runner->wait ? poly_cuda_launch_timed(
-                               ch->prog, cuda_args, n_args, runner->grid[0], runner->grid[1],
+                               ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
                                runner->grid[2], runner->block[0], runner->block[1],
                                runner->block[2], &runner->elapsed_us
                            )
                          : poly_cuda_launch(
-                               ch->prog, cuda_args, n_args, runner->grid[0], runner->grid[1],
+                               ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
                                runner->grid[2], runner->block[0], runner->block[1], runner->block[2]
                            );
   /* Waited launches already synchronize their end event. Ordinary launches
    * only enqueue; host readback remains a separate completion boundary. */
+  if (ret == 0 && runner->arithmetic_checks) {
+    ret = poly_cuda_copy_dtoh(&arithmetic_status, ch->arithmetic_status, sizeof(arithmetic_status));
+    if (ret == 0 && arithmetic_status) {
+      fprintf(stderr, "polygrad: integer division or remainder outside its dtype domain\n");
+      ret = -1;
+    }
+  }
 
   free(dptrs);
   free(cuda_args);
@@ -2952,6 +3051,7 @@ static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
 static void cuda_free_runner(PolyRunner *runner) {
   if (runner->handle) {
     CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
+    if (ch->arithmetic_status) poly_cuda_free(ch->arithmetic_status);
     poly_cuda_program_destroy(ch->prog);
     free(ch);
   }
@@ -2998,6 +3098,12 @@ static char *hip_render_source(PolyCtx *ctx, PolyUOp *program, const char *fn_na
 }
 
 static int hip_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
+  /* HIP has no qualified arithmetic-error transport. Do not execute a
+   * potentially failing operation through its unchecked kernel ABI. */
+  if (poly_program_checks_arithmetic(ctx, program)) {
+    fprintf(stderr, "polygrad: HIP integer division error recovery is unsupported\n");
+    return -1;
+  }
   PolyUOp *scheduled_root = poly_program_kernel_body(program);
   if (!scheduled_root) return -1;
   int n_lin;
@@ -3131,6 +3237,11 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
     if (poly_program_var_is_runtime(var)) core_id_slot = slot;
   }
 
+  int status_slot = abi_n_args;
+  if (runner->arithmetic_checks) {
+    if (abi_n_args == INT_MAX) return POLY_RUNNER_NOT_STARTED;
+    abi_n_args++;
+  }
   void *stack_args[64] = {0};
   void **abi_args = abi_n_args <= (int)(sizeof(stack_args) / sizeof(stack_args[0]))
                         ? stack_args
@@ -3150,6 +3261,16 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
   }
 
   int threads = runner->grid[0] > 1 ? runner->grid[0] : 1;
+  uint32_t stack_status[64] = {0};
+  uint32_t *status = stack_status;
+  if (runner->arithmetic_checks) {
+    if (threads > 64) status = calloc((size_t)threads, sizeof(*status));
+    if (!status) {
+      if (abi_args != stack_args) free(abi_args);
+      return POLY_RUNNER_NOT_STARTED;
+    }
+    abi_args[status_slot] = status;
+  }
   int ret = core_id_slot >= 0 && runner->cpu_serial
                 ? poly_x86_program_call_serial(
                       (PolyX86Program *)runner->handle, abi_args, abi_n_args, core_id_slot, threads
@@ -3160,6 +3281,13 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
                   )
                 : poly_x86_program_call((PolyX86Program *)runner->handle, abi_args, abi_n_args);
   if (abi_args != stack_args) free(abi_args);
+  if (runner->arithmetic_checks)
+    for (int i = 0; i < threads; i++)
+      if (status[i]) {
+        ret = -1;
+        break;
+      }
+  if (status != stack_status) free(status);
   return ret;
 }
 
@@ -3269,12 +3397,22 @@ static PolyUOp *poly_prepare_x86_program_for_backend(
 }
 
 static int x86_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
-  (void)ctx;
   (void)fn_name;
   PolyX86Program *prog = NULL;
   int code_size = 0;
+  out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
   PolyUOp *binary = poly_program_binary(program);
-  if (binary && binary->arg.kind == POLY_ARG_BYTES && binary->arg.bytes.data &&
+  if (out->arithmetic_checks) {
+    /* Old serialized binaries have no checked-call ABI. The retained body
+     * is sufficient to regenerate current isel without touching public slots. */
+    int n_linear = 0;
+    PolyUOp **linear =
+        poly_linearize_x86_rewritten(ctx, poly_program_kernel_body(program), &n_linear);
+    uint8_t *code = linear ? poly_render_x86(linear, n_linear, &code_size) : NULL;
+    free(linear);
+    if (code) prog = poly_compile_x86(code, code_size);
+    free(code);
+  } else if (binary && binary->arg.kind == POLY_ARG_BYTES && binary->arg.bytes.data &&
       binary->arg.bytes.n > 0) {
     code_size = binary->arg.bytes.n;
     prog = poly_compile_x86(binary->arg.bytes.data, binary->arg.bytes.n);
@@ -4488,6 +4626,19 @@ static int poly_exec_linear_graph(
                         ? function->src[0]
                         : NULL;
   if (!linear || linear->op != POLY_OP_LINEAR || linear->n_src <= 0) return -1;
+
+  /* Retained graph calls can bypass today's JIT splitter. This graph ABI has
+   * no private status arguments or per-kernel arithmetic readback. Reject
+   * checked programs before resolving storage, including cached graph replays. */
+  for (int node = 0; node < linear->n_src; node++) {
+    PolyUOp *inner = linear->src[node];
+    if (inner && inner->op == POLY_OP_CALL && inner->n_src > 0 &&
+        inner->src[0]->op == POLY_OP_PROGRAM &&
+        poly_program_checks_arithmetic(ctx, inner->src[0])) {
+      fprintf(stderr, "polygrad: CUDA graph cannot execute checked integer division\n");
+      return -1;
+    }
+  }
 
   PolyGraphCacheEntry *entry =
       poly_map_get(ctx->graph_cache, poly_ptr_hash(function), function, poly_ptr_eq);

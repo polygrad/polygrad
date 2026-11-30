@@ -27,11 +27,36 @@ typedef struct {
 
 /* Embedded JavaScript is not C; keep its operators out of clang-format. */
 // clang-format off
+EM_JS(int, js_webgpu_prepare_arithmetic_checks, (), {
+  const st = Module.__polygradWebGpuState;
+  if (!st || !st.device) return -1;
+  if (!st.checkArithmetic) st.checkArithmetic = async buffer => {
+    let staging = null;
+    try {
+      staging = st.device.createBuffer({size: 4,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+      const encoder = st.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(buffer, 0, staging, 0, 4);
+      st.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const failed = new Uint32Array(staging.getMappedRange())[0] !== 0;
+      staging.unmap();
+      return failed ? new Error('integer division or remainder by zero or signed overflow') : null;
+    } catch (error) {
+      return error;
+    } finally {
+      if (staging) staging.destroy();
+    }
+  };
+  return 0;
+});
+
 EM_JS(void, poly_webgpu_batch_begin, (), {
   const st = Module.__polygradWebGpuState;
   if (!st || !st.device) return;
   if (!st.batch) st.batch = {
     depth: 0, encoder: null, pass: null, retired: [], failed: false, scoped: false, dispatches: 0,
+    arithmetic: null,
     closePass() { if (this.pass) { this.pass.end(); this.pass = null; } },
     flush(commit = true) {
       try {
@@ -63,10 +88,25 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
       this.flush(success);
       const failed = this.failed;
       this.failed = false;
-      if (!this.scoped) return failed ? -1 : 0;
+      // One zero-initialized status buffer belongs to the outer batch, including
+      // every submitted chunk. Keep it alive through mapping and never reset it
+      // between dispatches: a later valid kernel must not erase an earlier fault.
+      const arithmetic = this.arithmetic;
+      this.arithmetic = null;
+      let arithmeticCheck = null;
+      if (arithmetic) {
+        if (failed) arithmetic.destroy();
+        else arithmeticCheck = st.checkArithmetic(arithmetic).finally(() => arithmetic.destroy());
+      }
+      if (!this.scoped && !arithmeticCheck) return failed ? -1 : 0;
+      const checks = this.scoped ?
+        [st.device.popErrorScope(), st.device.popErrorScope(), st.device.popErrorScope()] : [];
       this.scoped = false;
-      const checks = [st.device.popErrorScope(), st.device.popErrorScope(), st.device.popErrorScope()];
-      return Promise.all(checks).then(errors => {
+      if (arithmeticCheck) checks.push(arithmeticCheck);
+      // A rejected scope must still join pending arithmetic mapping before C
+      // releases the admitted call's owners or another call enters Asyncify.
+      return Promise.all(checks.map(check => Promise.resolve(check).catch(error =>
+        error || new Error('WebGPU validation promise rejected')))).then(errors => {
         const error = errors.find(error => error);
         if (error) console.error('polygrad: WebGPU batch validation failed:', error.message);
         return failed || error ? -1 : 0;
@@ -419,7 +459,8 @@ EM_JS(int, js_webgpu_memset_zero_impl, (uintptr_t handle, int nbytes), {
 EM_JS(
     uintptr_t,
     js_webgpu_get_or_create_pipeline,
-    (const char *wgsl_ptr, const char *entry_ptr, int n_args, int n_params, int debug_level, int cache,
+    (const char *wgsl_ptr, const char *entry_ptr, int n_args, int n_params, int arithmetic_checks,
+     int debug_level, int cache,
      int lx, int ly, int lz),
     {
       if (Asyncify.state === Asyncify.State.Rewinding)
@@ -445,7 +486,7 @@ EM_JS(
       if (lx < 1 || ly < 1 || lz < 1 ||
           lx > limits.maxComputeWorkgroupSizeX || ly > limits.maxComputeWorkgroupSizeY ||
           lz > limits.maxComputeWorkgroupSizeZ || lx * ly * lz > limits.maxComputeInvocationsPerWorkgroup ||
-          n_params > limits.maxStorageBuffersPerShaderStage ||
+          n_params + arithmetic_checks > limits.maxStorageBuffersPerShaderStage ||
           n_args - n_params + 1 > limits.maxUniformBuffersPerShaderStage) return 0;
       if (debug_level >= 7) {
         console.log(
@@ -475,6 +516,8 @@ EM_JS(
             buffer : {type : i < n_params ? 'storage' : 'uniform'}
           });
         }
+        if (arithmetic_checks) entries.push({binding: n_args + 1,
+          visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}});
         bindGroupLayout = st.device.createBindGroupLayout({entries});
         const pipelineLayout =
             st.device.createPipelineLayout({bindGroupLayouts : [bindGroupLayout]});
@@ -501,7 +544,7 @@ EM_JS(
       }
 
       const id = st.nextPipelineId++;
-      st.pipelines.set(id, {pipeline, bindGroupLayout, entry, wgsl});
+      st.pipelines.set(id, {pipeline, bindGroupLayout, entry, wgsl, arithmeticChecks: !!arithmetic_checks});
       if (cache) st.pipelineKeyToId.set(key, id);
       if (debug_level >= 7) {
         console.log(
@@ -552,6 +595,7 @@ EM_JS(
       const tempUniforms = [];
       const tempCopies = [];
       let querySet = null, queryBuffer = null, queryReadback = null;
+      let arithmeticBuffer = null, arithmeticOwned = false;
       const adaptiveTiming = elapsed_us && timing_repeats < 0;
       let repeats = adaptiveTiming ? 1 : Math.max(1, timing_repeats);
       let timingGroups = null;
@@ -559,6 +603,7 @@ EM_JS(
       // -2 is POLY_RUNNER_NOT_STARTED. Scratch copies do not modify model state.
       let submitted = false;
       const cleanup = () => {
+        if (arithmeticOwned && arithmeticBuffer) arithmeticBuffer.destroy();
         if (queryReadback) queryReadback.destroy();
         if (queryBuffer) queryBuffer.destroy();
         if (querySet) querySet.destroy();
@@ -616,6 +661,17 @@ EM_JS(
         st.device.queue.writeBuffer(ubuf, 0, new Int32Array([value]));
         tempUniforms.push(ubuf);
         bgEntries.push({binding : i + 1, resource : {buffer : ubuf}});
+      }
+      if (rec.arithmeticChecks) {
+        const batched = !elapsed_us && debug_level < 8 && st.batch && st.batch.depth;
+        arithmeticBuffer = batched ? st.batch.arithmetic : null;
+        if (!arithmeticBuffer) {
+          arithmeticBuffer = st.device.createBuffer({size: 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+          if (batched) st.batch.arithmetic = arithmeticBuffer;
+          else arithmeticOwned = true;
+        }
+        bgEntries.push({binding: n_args + 1, resource: {buffer: arithmeticBuffer}});
       }
 
       if (debug_level >= 7) {
@@ -740,7 +796,7 @@ EM_JS(
 
       // Ordinary launches only enqueue, like pinned WebGPUProgram(wait=False).
       // Keep Asyncify for actual host readback: diagnostics and BEAM timestamps.
-      if (elapsed_us || debug_level >= 8) {
+      if (elapsed_us || debug_level >= 8 || arithmeticOwned) {
         deferredCleanup = true;
         return Asyncify.handleAsync(async () => {
           try {
@@ -754,9 +810,11 @@ EM_JS(
             st.device.pushErrorScope('validation');
             let failure = null;
             try { submit(); } catch (error) { failure = error; }
+            const arithmeticCheck = !failure && arithmeticOwned ? st.checkArithmetic(arithmeticBuffer) : null;
             const errors = await Promise.all([
-              st.device.popErrorScope(), st.device.popErrorScope(), st.device.popErrorScope()
-            ]);
+              st.device.popErrorScope(), st.device.popErrorScope(), st.device.popErrorScope(), arithmeticCheck
+            ].map(check => Promise.resolve(check).catch(error =>
+              error || new Error('WebGPU validation promise rejected'))));
             failure = failure || errors.find(error => error);
             if (failure) throw failure;
             if (elapsed_us) {
@@ -975,7 +1033,10 @@ int poly_webgpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   int grid[3], local[3];
   webgpu_extract_dims(ctx, lin, n_lin, grid, local);
 
-  const char *source = webgpu_program_source_text(program);
+  /* Imported programs may retain source from before checked arithmetic was
+   * added. Re-render flagged bodies so the private binding matches this runner. */
+  bool arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
+  const char *source = arithmetic_checks ? NULL : webgpu_program_source_text(program);
   char *wgsl = source ? webgpu_strdup(source) : poly_render_wgsl(ctx, lin, n_lin, fn_name);
   if (lin_owned) free(lin);
   if (!wgsl) return -1;
@@ -1014,6 +1075,7 @@ int poly_webgpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
       if (info->globals[i] == info->outs[j]) wh->writes[i] = 1;
 
   out->kind = POLY_RUNNER_COMPILED;
+  out->arithmetic_checks = arithmetic_checks;
   out->handle = wh;
   out->handle_size = (int)(sizeof(*wh) + strlen(wgsl) + strlen(fn_name) + 1 + info->n_globals);
   out->grid[0] = grid[0];
@@ -1035,6 +1097,8 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
     if (value < INT32_MIN || value > UINT32_MAX) return POLY_RUNNER_NOT_STARTED;
   }
   PolyWebGpuRunnerHandle *wh = (PolyWebGpuRunnerHandle *)runner->handle;
+  if (runner->arithmetic_checks && js_webgpu_prepare_arithmetic_checks() != 0)
+    return POLY_RUNNER_NOT_STARTED;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
   if (!wh->pipeline_id || wh->n_bindings != n_args) {
@@ -1047,8 +1111,9 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
       fflush(stderr);
     }
     wh->pipeline_id = js_webgpu_get_or_create_pipeline(
-        wh->wgsl, wh->entry, n_args, runner->n_params, poly_debug_level(), !runner->capture_binary,
-        runner->block[0], runner->block[1], runner->block[2]
+        wh->wgsl, wh->entry, n_args, runner->n_params, runner->arithmetic_checks,
+        poly_debug_level(), !runner->capture_binary, runner->block[0], runner->block[1],
+        runner->block[2]
     );
     wh->n_bindings = n_args;
     if (!wh->pipeline_id) return POLY_RUNNER_NOT_STARTED;

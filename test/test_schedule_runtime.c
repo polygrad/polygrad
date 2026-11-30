@@ -2892,6 +2892,43 @@ TEST(schedule_runtime, create_graph_call_deduplicates_params) {
   PASS();
 }
 
+#ifdef POLY_HAS_CUDA
+TEST(schedule_runtime, retained_graph_rejects_checked_arithmetic_before_storage) {
+  PolyCtx *ctx = poly_ctx_new();
+  int32_t numerator = 7, denominator = 2, got = 0;
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
+  bool ok = poly_buffer_write(ctx, a, &numerator, sizeof(numerator)) == 0 &&
+            poly_buffer_write(ctx, b, &denominator, sizeof(denominator)) == 0;
+  PolyUOp *value = poly_uop_alu2(ctx, POLY_OP_CDIV, a, b);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, value));
+  PolyUOp *linear = poly_compile_linear(ctx, poly_test_create_linear(ctx, sink), -1);
+  ok &= linear && linear->n_src == 1 &&
+        poly_program_checks_arithmetic(ctx, linear->src[0]->src[0]) && !poly_buffer_get(ctx, out);
+  PolyUOp *graph = linear ? runtime_test_graph(ctx, linear) : NULL;
+  /* CPU storage makes this retained CUDA-graph boundary probe safe on hosts
+   * without CUDA. Previously it allocated the output before rejecting its
+   * device. Checked graphs must fail before touching any bound storage. */
+  for (int replay = 0; ok && replay < 2; replay++) {
+    int rc = graph ? poly_run_linear(ctx, graph, NULL, 0, NULL, 0, true, true, false) : 0;
+    bool allocated = poly_buffer_get(ctx, out) != NULL;
+    ok = rc == -1 && !allocated && ctx->execution_write_epoch == 0;
+    if (!ok)
+      fprintf(
+          stderr, "checked graph replay %d: rc=%d allocated=%d writes=%llu\n", replay, rc,
+          allocated, (unsigned long long)ctx->execution_write_epoch
+      );
+  }
+  if (ok)
+    ok = poly_run_linear(ctx, linear, NULL, 0, NULL, 0, true, true, false) == 0 &&
+         poly_buffer_read(ctx, out, &got, sizeof(got)) == 0 && got == 3;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+#endif
+
 TEST(schedule_runtime, multi_kernel_independent_values_execute_linear) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

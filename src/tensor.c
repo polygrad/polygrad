@@ -13,6 +13,7 @@
 #include "ctx.h"
 #include "device.h"
 #include "uop/ops.h"
+#include "uop/symbolic.h"
 #include "uop/upat.h"
 #include "utils.h"
 #include <assert.h>
@@ -5559,18 +5560,52 @@ PolyUOp *poly_uop_eye(PolyCtx *ctx, int64_t n) {
   return poly_uop_eye_dtype(ctx, n, n, poly_dtype_strong(POLY_WEAKFLOAT));
 }
 
+/* Triangular offsets are mathematical indices. Keep the pinned graph when
+ * adding any row is representable, but do not rely on signed overflow to
+ * simplify an out-of-range diagonal. Endpoint arithmetic stays exact. */
+static bool tri_offset_fits(PolyCtx *ctx, PolyUOp *diagonal, int64_t rows, PolyDType dtype) {
+  if (poly_dtype_is_weak(dtype) || rows == 0) return true;
+  if (poly_uop_overflows(ctx, diagonal, dtype)) return false;
+  PolyUOp *last = poly_uop_const_int(ctx, rows - 1);
+  PolyUOp *end = poly_uop_add(ctx, poly_uop_cast(ctx, diagonal, POLY_WEAKINT), last);
+  return end && !poly_uop_overflows(ctx, end, dtype);
+}
+
+static PolyUOp *tri_compare(
+    PolyCtx *ctx,
+    PolyUOp *rows,
+    PolyUOp *cols,
+    PolyUOp *diagonal,
+    int64_t row_count,
+    bool strict
+) {
+  if (!rows || !cols || !diagonal) return NULL;
+  PolyUOp *shifted = poly_uop_add(ctx, rows, diagonal);
+  if (!shifted) return NULL;
+  if (!strict && (!poly_dtype_is_int(shifted->dtype) ||
+                  tri_offset_fits(ctx, diagonal, row_count, shifted->dtype)))
+    return poly_uop_le(ctx, shifted, cols);
+  /* column-row is bounded by the dimensions. Comparing it directly with the
+   * offset avoids overflowing row+offset, including offsets beyond int64. */
+  PolyUOp *difference = poly_uop_sub(
+      ctx, poly_uop_cast(ctx, cols, POLY_WEAKINT), poly_uop_cast(ctx, rows, POLY_WEAKINT)
+  );
+  PolyUOp *offset = poly_uop_cast(ctx, diagonal, POLY_WEAKINT);
+  return strict ? poly_uop_binop(ctx, POLY_OP_CMPLT, offset, difference)
+                : poly_uop_le(ctx, offset, difference);
+}
+
 /* tinygrad Tensor._tri -- mixin/op.py:233-234
  *   arange(r).unsqueeze(-1) + diagonal <= arange(c)
  *   Returns a bool mask of shape (r, c). */
-static PolyUOp *poly_tri_mask(PolyCtx *ctx, int64_t r, int64_t c, PolyUOp *diagonal) {
+static PolyUOp *poly_tri_mask(PolyCtx *ctx, int64_t r, int64_t c, PolyUOp *diagonal, bool strict) {
   PolyUOp *rows = poly_uop_reshape(ctx, arange_default_int(ctx, 0, r, 1), (int64_t[]){r, 1}, 2);
   /* Current _tri leaves the column arange rank one. UOp elementwise shape
    * inference broadcasts it against only the row arange's unsqueeze
    * (mixin/op.py:233-234). */
   PolyUOp *cols = arange_default_int(ctx, 0, c, 1);
   /* Even diagonal zero is an ADD at construction, not an eager rewrite. */
-  PolyUOp *rows_shifted = poly_uop_add(ctx, rows, diagonal);
-  return poly_uop_le(ctx, rows_shifted, cols);
+  return tri_compare(ctx, rows, cols, diagonal, r, strict);
 }
 
 static bool uop_extent_concrete(PolyUOp *u, int64_t *out) {
@@ -5580,12 +5615,18 @@ static bool uop_extent_concrete(PolyUOp *u, int64_t *out) {
 /* mixin/op.py:233-234 with sint r, c, and diagonal. Unbound extents use a
  * concrete vmax arange, then shrink the compared mask so scheduling does not
  * have to pool a symbolic window. */
-static PolyUOp *poly_tri_mask_uop(PolyCtx *ctx, PolyUOp *r, PolyUOp *c, PolyUOp *diagonal) {
+static PolyUOp *poly_tri_mask_uop(
+    PolyCtx *ctx,
+    PolyUOp *r,
+    PolyUOp *c,
+    PolyUOp *diagonal,
+    bool strict
+) {
   if (!ctx || !r || !c || !diagonal) return NULL;
   int64_t r_bound = 0, c_bound = 0;
   if (uop_extent_concrete(r, &r_bound) && uop_extent_concrete(c, &c_bound)) {
     if (r_bound < 0 || c_bound < 0) return NULL;
-    return poly_tri_mask(ctx, r_bound, c_bound, diagonal);
+    return poly_tri_mask(ctx, r_bound, c_bound, diagonal, strict);
   }
   int64_t rmin = 0, rmax = 0, cmin = 0, cmax = 0;
   poly_uop_minmax(ctx, r, &rmin, &rmax);
@@ -5596,8 +5637,7 @@ static PolyUOp *poly_tri_mask_uop(PolyCtx *ctx, PolyUOp *r, PolyUOp *c, PolyUOp 
   if (!rows || !cols) return NULL;
   rows = poly_uop_reshape(ctx, rows, (int64_t[]){rmax, 1}, 2);
   if (!rows) return NULL;
-  PolyUOp *rows_shifted = poly_uop_add(ctx, rows, diagonal);
-  PolyUOp *mask = rows_shifted ? poly_uop_le(ctx, rows_shifted, cols) : NULL;
+  PolyUOp *mask = tri_compare(ctx, rows, cols, diagonal, rmax, strict);
   if (!mask) return NULL;
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
   if (!zero) return NULL;
@@ -5633,7 +5673,9 @@ PolyUOp *poly_uop_tril_uop(PolyCtx *ctx, PolyUOp *x, PolyUOp *diagonal) {
    * diagonals keep their ADD; weak constants retain arbitrary integer width. */
   if (diag1 && diagonal->op == POLY_OP_CONST && poly_dtype_is_weak(diagonal->dtype))
     diag1 = poly_graph_rewrite_ex(ctx, diag1, poly_symbolic_simple(), false);
-  PolyUOp *mask = diag1 ? poly_tri_mask_uop(ctx, r, c, diag1) : NULL;
+  bool strict =
+      diag1 && poly_dtype_is_int(diag1->dtype) && !tri_offset_fits(ctx, diagonal, 2, diag1->dtype);
+  PolyUOp *mask = diag1 ? poly_tri_mask_uop(ctx, r, c, strict ? diagonal : diag1, strict) : NULL;
   PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
   return (mask && zero) ? poly_uop_where(ctx, mask, zero, x) : NULL;
 }
@@ -5644,7 +5686,7 @@ PolyUOp *poly_uop_triu_uop(PolyCtx *ctx, PolyUOp *x, PolyUOp *diagonal) {
   if (ndim < 2) return NULL;
   PolyUOp *r = poly_uop_shape_dim(ctx, x, ndim - 2);
   PolyUOp *c = poly_uop_shape_dim(ctx, x, ndim - 1);
-  PolyUOp *mask = poly_tri_mask_uop(ctx, r, c, diagonal);
+  PolyUOp *mask = poly_tri_mask_uop(ctx, r, c, diagonal, false);
   PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
   return (mask && zero) ? poly_uop_where(ctx, mask, x, zero) : NULL;
 }
