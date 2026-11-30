@@ -12,13 +12,13 @@ import math
 import operator
 import pathlib
 import inspect
-import weakref
 import numpy as np
 from . import _ffi
+from .runtime.owners import ContextOwners
 from .device import _device_id
 
 _get_lib = _ffi.get_lib
-_live_models = weakref.WeakSet()
+_live_models = ContextOwners()
 _capture_contexts = set()
 
 
@@ -48,12 +48,8 @@ def _import_context(runtime):
 
 def _dispose_models_for_ctx(ctx):
     """Free borrowed-context Models before their PolyCtx is destroyed."""
-    from .tensor import _ptr_value
+    _live_models.dispose(ctx, lambda model: model.free())
 
-    ctx_key = _ptr_value(ctx)
-    for inst in list(_live_models):
-        if inst._ptr and _ptr_value(inst._ctx) == ctx_key:
-            inst.free()
 
 _MODEL_DTYPE_NAMES = (
     'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32',
@@ -378,7 +374,7 @@ class Model:
         model._ptr, model._ctx = ptr, ctx
         model._output_specs = {}
         if ctx:
-            _live_models.add(model)
+            _live_models.add(ctx, model)
         return model
 
     def _adopt(self, built):
@@ -387,7 +383,7 @@ class Model:
         built._output_specs = {}
         built._ptr = built._ctx = None
         if self._ctx:
-            _live_models.add(self)
+            _live_models.add(self._ctx, self)
 
     def dispose(self):
         """Release this Model's C ownership; safe to call repeatedly."""

@@ -9,6 +9,7 @@ import math
 import pathlib
 import sys
 import weakref
+import threading
 from typing import cast as cast
 
 import numpy as np
@@ -27,6 +28,7 @@ all_tensors: dict[weakref.ref, None] = {}
 _custom_kernel_grad_keys = weakref.WeakKeyDictionary()
 _custom_kernel_grad_fxns = {}
 _next_custom_kernel_grad_key = 1
+_custom_kernel_grad_lock = threading.Lock()
 
 
 def _custom_kernel_grad_key(ctx, grad_fxn):
@@ -35,12 +37,18 @@ def _custom_kernel_grad_key(ctx, grad_fxn):
         return 0
     key = _custom_kernel_grad_keys.get(grad_fxn)
     if key is None:
-        if _next_custom_kernel_grad_key > 0xFFFFFFFF:
-            raise OverflowError('custom kernel gradient key space exhausted')
-        key = _next_custom_kernel_grad_key
-        _next_custom_kernel_grad_key += 1
-        _custom_kernel_grad_keys[grad_fxn] = key
-    _custom_kernel_grad_fxns[(_ptr_value(ctx), key)] = grad_fxn
+        # Callable hashing/equality can execute Python. Reserve a number under
+        # the lock, then publish the winning key with a single dict setdefault.
+        with _custom_kernel_grad_lock:
+            if _next_custom_kernel_grad_key > 0xFFFFFFFF:
+                raise OverflowError('custom kernel gradient key space exhausted')
+            candidate = _next_custom_kernel_grad_key
+            _next_custom_kernel_grad_key += 1
+        key = _custom_kernel_grad_keys.setdefault(grad_fxn, candidate)
+    ctx_key = _ptr_value(ctx)
+    with _custom_kernel_grad_lock:
+        callbacks = _custom_kernel_grad_fxns.setdefault(ctx_key, {})
+    callbacks[key] = grad_fxn
     return key
 
 
@@ -53,15 +61,17 @@ def _dispose_tensors_for_ctx(ctx):
         elif _ptr_value(tensor._ctx) == ctx_key:
             tensor.dispose()
             tensor._ctx = None
-    for key in [key for key in _custom_kernel_grad_fxns if key[0] == ctx_key]:
-        _custom_kernel_grad_fxns.pop(key, None)
+    with _custom_kernel_grad_lock:
+        callbacks = _custom_kernel_grad_fxns.pop(ctx_key, None)
+    # Dropping the last reference can run a caller's __del__.
+    del callbacks
+
 
 # Strong frontend owner registry keyed by the C-side PolyBuffer* address value.
 # This is intentionally keyed by the retired/imported residency object, not by
 # BUFFER UOp identity. The core explicitly calls frontend_buffer_release(buffer)
 # when a HOST PolyBuffer is retired, and only then do we drop the owner entry.
 _host_buffers: dict[int, np.ndarray] = {}
-_frontend_buffer_release_cb = None
 
 _POLY_TENSOR_VALUE = 0
 
@@ -71,10 +81,10 @@ def frontend_buffer_release(buffer_key):
     _host_buffers.pop(int(buffer_key), None)
 
 
+_frontend_buffer_release_cb = _ffi.PolyFrontendBufferReleaseFn(frontend_buffer_release)
+
+
 def _ensure_frontend_buffer_release_registered(ctx=None):
-    global _frontend_buffer_release_cb
-    if _frontend_buffer_release_cb is None:
-        _frontend_buffer_release_cb = _ffi.PolyFrontendBufferReleaseFn(frontend_buffer_release)
     if ctx is not None and hasattr(_ffi._lib, 'poly_ctx_set_frontend_buffer_release'):
         _ffi._lib.poly_ctx_set_frontend_buffer_release(ctx, _frontend_buffer_release_cb)
     else:
@@ -1225,7 +1235,7 @@ class Tensor:
             rec_active = by_call.get(call_key)
             if rec_active is None:
                 grad_key = int(lib.poly_uop_call_grad_fxn_key(call))
-                grad_fxn = _custom_kernel_grad_fxns.get((ctx_key, grad_key)) if grad_key else None
+                grad_fxn = _custom_kernel_grad_fxns.get(ctx_key, {}).get(grad_key) if grad_key else None
                 if grad_key and grad_fxn is None:
                     raise RuntimeError('custom_kernel gradient callback is unavailable')
                 rec_active = ({'grad_fxn': grad_fxn}, [])

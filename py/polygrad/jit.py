@@ -4,9 +4,9 @@ import functools
 import ctypes
 import time
 import threading
-import weakref
 
 from . import _ffi
+from .runtime.owners import ContextOwners
 from .tensor import BoundVariable, Tensor, Variable, all_tensors
 from polygrad.uop.ops import UOp
 
@@ -19,7 +19,7 @@ def _active_capture():
     return getattr(_author, 'jit', None)
 
 
-_live_jits = weakref.WeakSet()
+_live_jits = ContextOwners()
 
 
 class JitError(RuntimeError):
@@ -112,10 +112,7 @@ def _raw_int(raw):
 
 def _dispose_jits_for_ctx(ctx):
     """Drop retained C captures before their owning PolyCtx is destroyed."""
-    ctx_key = _raw_int(ctx)
-    for jit in list(_live_jits):
-        if jit._jit and _raw_int(jit._ctx) == ctx_key:
-            jit.reset()
+    _live_jits.dispose(ctx, lambda jit: jit.reset())
 
 
 def _merge_var_bindings(*binding_lists):
@@ -247,7 +244,6 @@ class TinyJit:
         self.call_count = 0
         self.replay_count = 0
         self.last_call_ms = 0.0
-        _live_jits.add(self)
 
     def reset(self):
         if self._jit:
@@ -335,6 +331,7 @@ class TinyJit:
                 if not self._jit:
                     raise JitError('poly_jit_new failed')
                 self._ctx = ctx
+                _live_jits.add(ctx, self)
                 if _ffi._lib.poly_jit_set_prune(self._jit, self.prune) != 0:
                     raise JitError('poly_jit_set_prune failed')
                 if _ffi._lib.poly_jit_set_strict_shapes(self._jit, True) != 0:
