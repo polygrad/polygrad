@@ -842,6 +842,7 @@ PolyUOp *poly_reindex(PolyCtx *ctx, PolyUOp *idx, int off, int mul) {
       (idx->op == POLY_OP_SHRINK && mul != 1))
     return NULL;
   PolyUOp *offset = idx->src[1];
+  if (!offset) return NULL;
   PolyUOp *next = binary(
       ctx, POLY_OP_ADD, offset->dtype,
       idx->op == POLY_OP_SHRINK

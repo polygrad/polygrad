@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-11-30",
-  "basis": "Full Clang 14 scan of the 103 release translation units after the integral hardswish promotion. Raw output and review result: temp/hardswish-release-20261130/analyzer/raw.log and report.json.",
+  "basis": "Full Clang 14 scan of 103 release translation units after the floating-order, acosh, X86 signed-zero and emulated-index fixes. Raw output and exact diagnostic review in temp/release-repair-f052d24/analyzer-release/raw.log and report.json.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -133,7 +133,7 @@
       "src/bundle.h": "b09db26900c99533b46dd3193546ab63523c79f1312f41cb03101fed8d997523",
       "src/codegen/codegen.c": "67f9327578838bd8f7549a5265103badd5228e57eb78083fabab7b14e7b9e03e",
       "src/codegen/codegen.h": "321b76b37fd4c54a2cc6683da5cfd649f9a35a0e274f9240ac2cfccfdbb33a86",
-      "src/codegen/decomp/dtype.c": "43d3d46d2965f6ea5a23b87cf333165782e09e08ac6a57c8e649e529d0999bbe",
+      "src/codegen/decomp/dtype.c": "84b07c42446b01cf3406f54c999eed876ecdba99110970a32aa035044f55d8fa",
       "src/codegen/decomp/dtype.h": "8af2dbab4872edc2864b1ba3826c7832337fabe1e1d11f39d1bf954c9de78c78",
       "src/codegen/gpudims.c": "22f1bb2f68c0a756ae2fc14808fa19ee931cde9f565c321fde8369ff62e0a6c2",
       "src/codegen/late/coalesce.c": "27d51e186b146dad7e075f881f0849d706bc33b0ed40fd3fba05e4e1cc4d4ed1",
@@ -165,7 +165,7 @@
       "src/hashmap.c": "633d112cba4a866ea1f50ca67b62e343e1c1d52b122541fb24d388782f2808ed",
       "src/interp.c": "acc2d9de08d97801c01dff196701ad8ed5015839cb18a80698151662ed4542b0",
       "src/interp.h": "f7e9fc227c39afc4548582d2ff9878911638a5cab7d867547972ce0672afffab",
-      "src/ir.c": "61e1df7ec0cdb63033e1c1262d88e948017e9714c4fa73d292553d450e7d4dba",
+      "src/ir.c": "f8fb09ef3ad289120b9136b30a4db8e7b1e12ef2e2b13053428c3f70d5569b7e",
       "src/ir.h": "21061b6f977da63f09a15fac5fd9ed7d37f51b6028bd9bd1f9ee7fafe3e9a0fb",
       "src/kernels/cpu.c": "e34b78f8449134e2191c8907edb2f9154802bda39c2d8a9d11ca3a26cc15f58e",
       "src/kernels/gemm.c": "c09920b57984e703a1de79d012b3bcfb907f7447db67198bc09474d113a304fb",
@@ -194,7 +194,7 @@
       "src/loaders/torch_decode.h": "ba82b463370fc8d7526b0ca06415a322eb031c1e0a0b33c34b2aa3af30afc613",
       "src/mixin/composite.h": "fbd3a922ce2324d2b4c5fcf32bee2d34be46c0e7c20631db16ab2a7f43d090f9",
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
-      "src/mixin/elementwise.c": "3d990abbabd8e409666a96ddff1526be2e131d5c323ef1a07493018e74804aff",
+      "src/mixin/elementwise.c": "7d0d29b06e89ab05dfcc1cf070415fc79d20402b5709378a6a7c83dbc634b9e8",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
       "src/mixin/gradient.c": "ef335758150d67810d625914dc36c1ba5467f119d8ae9ba80646516b4ae91c4a",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
@@ -250,7 +250,7 @@
       "src/renderer/cstyle.c": "552995877fb3e85663f3f52e5570e4d81386f6a4634c7db4156bafcb4f848270",
       "src/renderer/cstyle.h": "4fee3a31354594c99b6873ec14a000bad3fdf69feac46cae84718588531dbb89",
       "src/renderer/cuda.c": "dce6898382d603480554099f14baf94455335d5e3e688ea04be7b819375b9732",
-      "src/renderer/isa/x86.c": "dde9212b535665e5ada6b0cd778cb589607c1f131d3c4662d862f4a2d8dc0519",
+      "src/renderer/isa/x86.c": "e8f092e7ee66638ab3d714d091d020c7d955b7101ce8928843e3ad33021f0064",
       "src/renderer/isa/x86.h": "73b761006e61a853d61c17797dc1d65c71d0f79a5897b068333ee74ba3666474",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "de6f778706b8dfe21738c29c04ce25db6a823d89ee0c779f837aa55bb26d9482",
@@ -280,7 +280,7 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "277d687eb5f52df1f81abb5a76abbd132e2d3ad004573164c00bdfa98b9efccd",
-      "src/tensor.c": "40637110aac751b2142380aa8c20d9bbe30f8e89502a1f2a7e9fd1ec1f7e7eee",
+      "src/tensor.c": "76ffdaf0d76035b6330405f8fa6a8116b9ac3db1e28d54e5b1a4d40497da5b99",
       "src/tensor.h": "511ad0eac3e751d9e38a9657c710353b179878ce005d3c075b32bb9f10e4ff78",
       "src/tokenizer.c": "b73fc23bddc0d7b26172b0a731348e1a177a62f5cd45768990cd0fbccb6bf3b2",
       "src/tokenizer.h": "8e49d9a0ec72b79b00a4a8d5ecc52da03f6b399977cbb458f1cf14effa793522",
@@ -391,7 +391,7 @@
     },
     {
       "path": "src/codegen/decomp/dtype.c",
-      "line": 778,
+      "line": 802,
       "column": 72,
       "message": "The result of the left shift is undefined because the right operand is negative",
       "checker": "core.UndefinedBinaryOperatorResult",
@@ -490,7 +490,7 @@
     },
     {
       "path": "src/ir.c",
-      "line": 2087,
+      "line": 2086,
       "column": 12,
       "message": "Potential memory leak",
       "checker": "unix.Malloc",
@@ -499,7 +499,7 @@
     },
     {
       "path": "src/ir.c",
-      "line": 2088,
+      "line": 2087,
       "column": 13,
       "message": "Potential memory leak",
       "checker": "unix.Malloc",
@@ -1012,7 +1012,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9668,
+      "line": 9797,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1021,7 +1021,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9760,
+      "line": 9889,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1030,7 +1030,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10138,
+      "line": 10267,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1039,7 +1039,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10390,
+      "line": 10519,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
