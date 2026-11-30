@@ -106,8 +106,10 @@ def test_header_changes_invalidate_native_artifacts():
     result = subprocess.run(
         ['make', '-n', '-W', 'src/tensor.h', 'build/libpolygrad.so', 'build/polygrad_test'],
         cwd=root, capture_output=True, text=True, encoding='utf-8', check=True)
-    for target in ('build/libpolygrad.so', 'build/polygrad_test'):
+    soname = f'libpolygrad.so.{_ffi.POLYGRAD_ABI_VERSION}'
+    for target in (f'build/{soname}', 'build/polygrad_test'):
         assert '-o ' + target + ' ' in result.stdout
+    assert f'ln -sf {soname} build/libpolygrad.so' in result.stdout.splitlines()
 
 
 def test_c_graph_diagnostic_includes_dependencies_once():

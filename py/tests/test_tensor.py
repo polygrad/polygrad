@@ -11,7 +11,7 @@ import sys
 import weakref
 
 from polygrad import Device, Jit, JitError, Runtime, Tensor, Variable, _ffi, can_run, compile as pg_compile, jit, stats as pg_stats
-from polygrad.dtype import dtypes
+from polygrad.dtype import dtypes, least_upper_float
 from polygrad.helpers import Context
 from polygrad.uop.ops import AxisType, KernelInfo, UOp, _dispose_uops_for_ctx
 
@@ -203,13 +203,17 @@ def test_remaining_core_composites_match_frontend(dtype, name):
 @pytest.mark.parametrize('name', ['relu', 'floor', 'ceil', 'leaky_relu', 'mish', 'hardswish', 'elu'])
 def test_core_composites_match_scalar_program(dtype, name):
     # Exercise the C entrypoints even before a frontend delegates to them.
+    def hardswish(x):
+        x = x.cast(least_upper_float(x.dtype))
+        return x * (x + 3).relu6() * (1 / 6)
+
     programs = {
         'relu': lambda x: (x > 0).where(x, 0),
         'floor': lambda x: (x < x.trunc()).where(x.trunc() - 1, x.trunc()),
         'ceil': lambda x: (x > x.trunc()).where(x.trunc() + 1, x.trunc()),
         'leaky_relu': lambda x: (x < 0).where(.01 * x, x),
         'mish': lambda x: x * x.softplus().tanh(),
-        'hardswish': lambda x: x * (x + 3).relu6() * (1 / 6),
+        'hardswish': hardswish,
         'elu': lambda x: (x > 0).where(x, 1.0 * ((x - x.relu()).exp() - 1)),
     }
     with Runtime(device=os.environ.get('POLY_DEV', 'CPU')) as rt:
