@@ -682,3 +682,10 @@ def test_partial_store_gradients(mode, expected):
     gx, gv = y.sum().gradient(x, value)
     np.testing.assert_array_equal(gx.numpy(), expected)
     np.testing.assert_array_equal(gv.numpy(), np.ones(value.shape))
+
+def test_x86_floating_negation_flips_both_zeros():
+    from polygrad import Runtime
+    with Runtime(device='X86') as rt:
+        x = rt.Tensor([0., -0., 1., -1.]).realize()
+        np.testing.assert_array_equal((-x).numpy().view(np.uint32),
+                                      np.array([-0., 0., -1., 1.], dtype=np.float32).view(np.uint32))

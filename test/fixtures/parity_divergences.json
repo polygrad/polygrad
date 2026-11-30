@@ -25,6 +25,30 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-071",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "03c31f37a70f279874ce4a969627d1850afe2822"
+      ],
+      "status": "approved",
+      "stages": [
+        "codegen",
+        "execution",
+        "value"
+      ],
+      "area": "X86 floating negation of signed zero",
+      "tinygrad": "The pinned X86 renderer lowers NEG(x) to positive zero minus x. At x = +0 this returns +0.",
+      "polygrad": "Use negative zero as the floating subtraction operand in the X86 renderer, following the NEG hunk of upstream #19069. Keep integer negation unchanged.",
+      "rationale": "IEEE floating negation flips the sign of either zero. Floating sort also needs to preserve the signs of its selected input values.",
+      "approval": "User 2026-11-30 requested fixes and measured comparisons for the release findings.",
+      "evidence": [
+        "src/renderer/isa/x86.c:rule_x86_neg_to_sub",
+        "py/tests/test_upstream_backports.py:test_x86_floating_negation_flips_both_zeros",
+        "py/tests/test_float_order.py"
+      ],
+      "close_when": "Retire after a new pin includes the floating NEG rule and the signed-zero and sort regressions pass on X86."
+    },
+    {
       "id": "PG-DIV-067",
       "status": "approved",
       "stages": [

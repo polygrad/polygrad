@@ -1247,10 +1247,10 @@ static PolyUOp *rule_x86_float_where_mask_legalize(
 static PolyUOp *rule_x86_neg_to_sub(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (!u || u->op != POLY_OP_NEG || u->n_src != 1) return NULL;
-  /* tinygrad UOp.const_like uses dtype.base, so a vector NEG is legalized with
-   * a scalar zero that graph isel broadcasts before linearization. */
+  /* Tinygrad 03c31f37: -0 - x preserves the sign flip for either zero.
+   * Graph isel broadcasts this scalar constant for vector NEG. */
   PolyDType zero_dtype = u->dtype;
-  PolyArg zero_arg = poly_dtype_is_float(zero_dtype)  ? poly_arg_float(0.0)
+  PolyArg zero_arg = poly_dtype_is_float(zero_dtype)  ? poly_arg_float(-0.0)
                      : poly_dtype_is_bool(zero_dtype) ? poly_arg_bool(false)
                                                       : poly_arg_int(0);
   PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, zero_dtype, zero_arg);
