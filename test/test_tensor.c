@@ -6122,6 +6122,42 @@ TEST(pe, sort_large_vector_internal_rank) {
   PASS();
 }
 
+TEST(pe, floating_order_preserves_nan_and_stable_indices) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {NAN, 1, INFINITY, NAN, -0.0f, 0.0f, -INFINITY};
+  PolyUOp *x = poly_uop_buffer_f32(ctx, 7), *leaves[] = {x};
+  float *inputs[] = {data};
+  PolyUOp *values = NULL, *indices = NULL;
+  int32_t got[7], best = -1;
+  float sorted[7];
+  int expected[] = {6, 4, 5, 1, 2, 0, 3};
+  ASSERT_INT_EQ(poly_uop_sort(ctx, x, 0, 0, &values, &indices), 0);
+  ASSERT_INT_EQ(
+      realize_uop(ctx, indices, poly_test_buffer(ctx, POLY_INT32, 7), got, leaves, inputs, 1), 0
+  );
+  ASSERT_INT_EQ(
+      realize_uop(ctx, values, poly_uop_buffer_f32(ctx, 7), sorted, leaves, inputs, 1), 0
+  );
+  for (int i = 0; i < 7; i++) {
+    ASSERT_INT_EQ(got[i], expected[i]);
+    float original = data[expected[i]];
+    ASSERT_TRUE(
+        isnan(original) ? isnan(sorted[i])
+                        : sorted[i] == original && signbit(sorted[i]) == signbit(original)
+    );
+  }
+  ASSERT_INT_EQ(
+      realize_uop(
+          ctx, poly_uop_argmax(ctx, x, 0, 0), poly_test_buffer(ctx, POLY_INT32, 1), &best, leaves,
+          inputs, 1
+      ),
+      0
+  );
+  ASSERT_INT_EQ(best, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(pe, sort_topk_e2e_matches_tinygrad_probe) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = make_buf(ctx, (int64_t[]){2, 5}, 2);

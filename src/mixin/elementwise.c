@@ -694,10 +694,29 @@ PolyUOp *poly_uop_asinh(PolyCtx *ctx, PolyUOp *x) {
 PolyUOp *poly_uop_acosh(PolyCtx *ctx, PolyUOp *x) {
   if (!ctx || !x) return NULL;
   if (!poly_dtype_is_float(x->dtype)) return acosh_integral(ctx, x);
-  PolyUOp *a = poly_uop_elementwise_scalar_binop(
-      ctx, POLY_OP_SUB, poly_uop_square(ctx, x), POLY_INT32, 1, false
-  );
-  return poly_uop_log(ctx, poly_uop_add(ctx, x, poly_uop_alu1(ctx, POLY_OP_SQRT, a)));
+  PolyDType result;
+  x = special_float(ctx, x, &result);
+  if (!x) return NULL;
+  PolyDType dt = x->dtype;
+  bool wide = poly_dtype_eq(dt, POLY_FLOAT64);
+  PolyUOp *one = cdt(ctx, dt, 1), *two = cdt(ctx, dt, 2);
+  /* acosh(x) = 2*asinh(sqrt(d)), d=(x-1)/2. Both square roots and
+   * their sum stay finite up to the largest finite input. Below one
+   * sqrt(d) produces the domain error without a cancellation at -inf. */
+  PolyUOp *d = poly_uop_mul(ctx, poly_uop_sub(ctx, x, one), cdt(ctx, dt, 0.5));
+  PolyUOp *a = poly_uop_alu1(ctx, POLY_OP_SQRT, d);
+  PolyUOp *b = poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, d, one));
+  PolyUOp *far = poly_uop_mul(ctx, two, poly_uop_log(ctx, poly_uop_add(ctx, a, b)));
+  /* Near one, adding a to b loses relative precision. The first omitted
+   * terms of asinh(a)/a are -5*d^3/112 (float) and 35*d^4/1152 (double).
+   * Bound the inactive polynomial too, so its gradient stays finite. */
+  PolyUOp *near = poly_uop_alu2(ctx, POLY_OP_CMPLT, d, cdt(ctx, dt, wide ? 0x1p-11 : 0x1p-6));
+  PolyUOp *z = poly_uop_where(ctx, near, d, cdt(ctx, dt, 0));
+  PolyUOp *c = cdt(ctx, dt, 3.0 / 20);
+  if (wide) c = poly_uop_sub(ctx, c, poly_uop_mul(ctx, z, cdt(ctx, dt, 5.0 / 56)));
+  c = poly_uop_add(ctx, cdt(ctx, dt, -1.0 / 3), poly_uop_mul(ctx, z, c));
+  PolyUOp *small = poly_uop_mul(ctx, a, poly_uop_add(ctx, two, poly_uop_mul(ctx, z, c)));
+  return poly_uop_cast(ctx, poly_uop_where(ctx, near, small, far), result);
 }
 
 /* helpers.polyN starts at 0.0, including the first multiply/add in the graph. */

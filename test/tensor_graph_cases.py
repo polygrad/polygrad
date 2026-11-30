@@ -182,23 +182,29 @@ def normalize_arg(node, arg):
 def canonical_graph(root):
     ids, records = {}, []
 
-    def visit(node):
+    # Postorder preserves the pinned operand traversal and node numbering.
+    # An explicit stack also handles packed sort graphs deeper than Python's
+    # recursion limit without changing any golden graph fingerprints.
+    stack = [(root, None)]
+    while stack:
+        node, children = stack.pop()
         key = node_key(node)
         if key in ids:
-            return ids[key]
-        src_ids = [visit(src) for src in node.src]
-        node_id = len(records)
-        ids[key] = node_id
+            continue
+        if children is None:
+            children = node.src
+            stack.append((node, children))
+            stack.extend((child, None) for child in reversed(children))
+            continue
+        ids[key] = len(records)
         records.append({
-            "id": node_id,
+            "id": ids[key],
             "op": op_name(node),
             "dtype": dtype_name(node),
             "arg": normalize_arg(node, node_arg(node)),
-            "src": src_ids,
+            "src": [ids[node_key(child)] for child in children],
         })
-        return node_id
-
-    return {"root": visit(root), "nodes": records}
+    return {"root": ids[node_key(root)], "nodes": records}
 
 
 def logical(tensor):
@@ -1085,6 +1091,13 @@ def case_clamp_int_float_bounds():
 
 def case_sort_float32():
     values, indices = realized_empty(4).sort()
+    out = values + indices.cast(values.dtype)
+    return {"physical": out.uop, "logical": logical(out)}
+
+
+def sort_axis_graph(dtype, shape, dim):
+    x = Tensor.empty(*shape, dtype=dtype, device="CPU").realize()
+    values, indices = x.sort(dim=dim, descending=True)
     out = values + indices.cast(values.dtype)
     return {"physical": out.uop, "logical": logical(out)}
 
@@ -2312,6 +2325,10 @@ for _op in ("sign", "erf", "softplus", "isinf"):
         CASES[f"pointwise_raw_{_op}_{_dtype}"] = ("tensor", lambda op=_op, dt=_dtype: pointwise_owner_graph(op, dt, True))
 
 
+CASES["pointwise_owner_acosh_float64"] = ("tensor", lambda: pointwise_owner_graph("acosh", "float64"))
+CASES["sort_float32_packed"] = ("tensor", lambda: sort_axis_graph("float32", (65,), -1))
+CASES["sort_float64_packed"] = ("tensor", lambda: sort_axis_graph("float64", (65,), -1))
+CASES["sort_integral_first_axis"] = ("tensor", lambda: sort_axis_graph("int32", (3, 2), 0))
 CASES["pointwise_owner_atan_float64"] = ("tensor", lambda: pointwise_owner_graph("atan", "float64"))
 
 

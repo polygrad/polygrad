@@ -4877,6 +4877,29 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('floating order preserves NaNs, signed zeros and stable indices', async () => {
+    const t = new Tensor([3, NaN, -0, Infinity, -Infinity, 0, NaN], {dtype:'float32'})
+    const [values, indices] = t.sort()
+    assertClose(await indices.toArray(), [4,2,5,0,3,1,6], 0)
+    const v = await values.toArray()
+    assert(v[0] === -Infinity && Object.is(v[1], -0) && Object.is(v[2], 0) &&
+      v[3] === 3 && v[4] === Infinity && Number.isNaN(v[5]) && Number.isNaN(v[6]), 'sort changed a value')
+    assert((await t.argmax().item()) === 1, 'argmax should select the first NaN')
+    const bits = new Tensor(new Uint32Array([0xffc00123, 0x7f800000, 0x7fc00876, 0x80000000, 0]))
+    const [ordered] = bits.bitcast('float32').sort()
+    assertClose(await ordered.bitcast('uint32').toArray(), [0x80000000, 0, 0x7f800000, 0xffc00123, 0x7fc00876], 0)
+    const data = Float32Array.from({length: 65}, (_, i) => i % 11 === 0 ? NaN : (i * 3) % 7)
+    const expected = Array.from(data.keys()).sort((i, j) => {
+      if (Number.isNaN(data[i])) return Number.isNaN(data[j]) ? i - j : -1
+      return Number.isNaN(data[j]) ? 1 : data[j] - data[i] || i - j
+    })
+    assertClose(await new Tensor(data).argsort(-1, true).toArray(), expected, 0)
+    const columns = new Tensor([[3, 0], [1, 0], [3, 1]], {dtype: 'int32'})
+    assertClose(await columns.argsort(0).toArray(), [1, 0, 0, 1, 2, 2], 0)
+    const invalid = await new Tensor([-32768], {dtype:'float32'}).acosh().item()
+    assert(Number.isNaN(invalid), 'acosh outside its domain')
+  })
+
   await test('sort argsort topk match tinygrad probe', async () => {
     const x = new Tensor([[0.1, 0.5, 1.2, 3.4, 2.1], [2.2, 1.9, 0.3, 4.5, 0.8]])
     let pair = x.sort(1, false)

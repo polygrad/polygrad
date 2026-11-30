@@ -9181,6 +9181,191 @@ static bool poly_sort_bound_arg(PolyDType dt, bool use_min, PolyArg *out) {
   return true;
 }
 
+/* Value network from the pinned Tensor.sort. Stable rank records reuse it
+ * directly without constructing the integer sort's occurrence-count graph. */
+static PolyUOp *bitonic_values(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    int64_t *orig_shape,
+    int orig_ndim,
+    int dim,
+    bool descending,
+    int n_stages,
+    int64_t padded_len
+) {
+  if (!x) return NULL;
+  int64_t orig_len = orig_shape[dim];
+  if (orig_ndim + n_stages - 1 > POLY_MAX_DIMS) return NULL;
+
+  PolyArg pad_value;
+  if (!poly_sort_bound_arg(x->dtype, descending != 0, &pad_value)) return NULL;
+
+  int64_t pads[POLY_MAX_DIMS][2];
+  for (int i = 0; i < orig_ndim; i++) {
+    pads[i][0] = 0;
+    pads[i][1] = (i == dim) ? (padded_len - orig_len) : 0;
+  }
+  PolyUOp *cur = pad_value_arg(ctx, x, pads, orig_ndim, pad_value);
+  if (!cur) return NULL;
+
+  int64_t unflat_shape[POLY_MAX_DIMS];
+  int un = 0;
+  for (int i = 0; i < dim; i++)
+    unflat_shape[un++] = orig_shape[i];
+  for (int i = 0; i < n_stages; i++)
+    unflat_shape[un++] = 2;
+  for (int i = dim + 1; i < orig_ndim; i++)
+    unflat_shape[un++] = orig_shape[i];
+  cur = poly_uop_reshape(ctx, cur, unflat_shape, un);
+  if (!cur) return NULL;
+
+  for (int stage = 1; stage <= n_stages; stage++) {
+    int crossover_dim = dim + n_stages - stage - 1;
+    int64_t flip_axes[POLY_MAX_DIMS];
+    int n_flip_axes = 0;
+    if (stage != n_stages) {
+      PolyUOp *blue = NULL, *green = NULL;
+      if (!poly_split_two_ones(ctx, cur, crossover_dim, &blue, &green)) return NULL;
+      for (int i = 1; i < stage + 1 + (orig_ndim - dim); i++)
+        flip_axes[n_flip_axes++] = -i;
+      if (poly_resolve_sort_flip_axes(flip_axes, n_flip_axes, un) != 0) return NULL;
+      PolyUOp *flipped = poly_uop_flip(ctx, green, flip_axes, n_flip_axes);
+      PolyUOp *parts[2] = {blue, flipped};
+      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, crossover_dim));
+      if (!cur) return NULL;
+    }
+
+    for (int substage = stage - 1; substage >= 0; substage--) {
+      int partner_dim = dim + n_stages - substage - 1;
+      PolyUOp *top = NULL, *bottom = NULL;
+      if (!poly_split_two_ones(ctx, cur, partner_dim, &top, &bottom)) return NULL;
+      PolyUOp *larger = poly_uop_maximum(ctx, top, bottom);
+      PolyUOp *smaller = poly_uop_minimum(ctx, top, bottom);
+      PolyUOp *parts[2] = {descending ? larger : smaller, descending ? smaller : larger};
+      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, partner_dim));
+      if (!cur) return NULL;
+    }
+
+    if (stage != n_stages) {
+      PolyUOp *blue = NULL, *flipped_green = NULL;
+      if (!poly_split_two_ones(ctx, cur, crossover_dim, &blue, &flipped_green)) return NULL;
+      PolyUOp *green = poly_uop_flip(ctx, flipped_green, flip_axes, n_flip_axes);
+      PolyUOp *parts[2] = {blue, green};
+      cur = poly_uop_cat(ctx, parts, 2, crossover_dim);
+      if (!cur) return NULL;
+    }
+  }
+
+  cur = poly_flatten_axes(ctx, cur, dim, dim + n_stages - 1);
+  if (!cur) return NULL;
+  return poly_uop_shrink_to(ctx, cur, orig_shape, orig_ndim);
+}
+
+/* Signed keys order finite values monotonically, give both zeros the same
+ * rank, and place every NaN above +inf, including on finite-math shaders. */
+static PolyUOp *float_order_key(PolyCtx *ctx, PolyUOp *x, PolyUOp **sign) {
+  if (!x) return NULL;
+  bool wide = poly_dtype_eq(x->dtype, POLY_FLOAT64);
+  PolyDType it = wide ? POLY_INT64 : POLY_INT32;
+  PolyUOp *bits = poly_uop_bitcast(ctx, wide ? x : poly_uop_cast(ctx, x, POLY_FLOAT32), it);
+  PolyUOp *highest = poly_uop_const(ctx, poly_arg_int(wide ? INT64_MAX : INT32_MAX), it);
+  PolyUOp *inf =
+      poly_uop_const(ctx, poly_arg_int(wide ? INT64_C(0x7ff0000000000000) : 0x7f800000), it);
+  PolyUOp *zero = poly_uop_const(ctx, poly_arg_int(0), it);
+  PolyUOp *mag = poly_uop_alu2(ctx, POLY_OP_AND, bits, highest);
+  PolyUOp *negative = poly_uop_alu2(ctx, POLY_OP_CMPLT, bits, zero);
+  if (sign) *sign = negative;
+  PolyUOp *value = poly_uop_where(ctx, negative, poly_uop_elementwise_neg(ctx, mag), mag);
+  return poly_uop_where(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, inf, mag), highest, value);
+}
+
+/* Small rows obtain their stable permutation directly: rank each element by
+ * (value key, source position), then invert that permutation. */
+static PolyUOp *sort_short_indices(PolyCtx *ctx, PolyUOp *key, PolyUOp *slots) {
+  PolyUOp *i = poly_unsqueeze_axis(ctx, slots, 1);
+  PolyUOp *a = poly_unsqueeze_axis(ctx, key, 2), *b = poly_unsqueeze_axis(ctx, key, 1);
+  PolyUOp *before = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
+  PolyUOp *tie = poly_uop_alu2(
+      ctx, POLY_OP_AND, poly_uop_eq(ctx, a, b), poly_uop_alu2(ctx, POLY_OP_CMPLT, i, slots)
+  );
+  PolyUOp *rank = poly_uop_sum_reduce(
+      ctx, poly_uop_cast(ctx, poly_uop_alu2(ctx, POLY_OP_OR, before, tie), slots->dtype), 1, 0
+  );
+  PolyUOp *match = poly_uop_eq(ctx, poly_unsqueeze_axis(ctx, rank, 2), slots);
+  return poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, match, i), 1, 0);
+}
+
+static int sort_floating(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    int64_t *shape,
+    int ndim,
+    int dim,
+    int shift,
+    bool descending,
+    PolyUOp **values,
+    PolyUOp **indices
+) {
+  int64_t n = shape[dim], rows = 1, perm[POLY_MAX_DIMS], moved[POLY_MAX_DIMS];
+  for (int d = 0; d < ndim; d++) {
+    perm[d] = d == dim ? ndim - 1 : d == ndim - 1 ? dim : d;
+    moved[d] = shape[perm[d]];
+    if (d != dim && __builtin_mul_overflow(rows, shape[d], &rows)) return -1;
+  }
+  PolyUOp *v = poly_uop_reshape(ctx, poly_uop_permute(ctx, x, perm, ndim), (int64_t[]){rows, n}, 2);
+  PolyUOp *negative = NULL;
+  PolyUOp *key = float_order_key(ctx, v, &negative), *slots = arange_default_int(ctx, 0, n, 1);
+  if (!v || !key || !slots) return -1;
+  if (descending) key = poly_uop_elementwise_inverse(ctx, key);
+  if (!key) return -1;
+  PolyUOp *pos = NULL;
+  if (n <= 64) {
+    pos = sort_short_indices(ctx, key, slots);
+  } else {
+    /* Sort signed integer records (digit, slot) on the existing bitonic
+     * network. The original slot makes every pass stable. Wide float keys
+     * use least-significant-digit passes so the records always fit in int64. */
+    int width = 63 - shift, bits = key->dtype.bitsize;
+    int64_t radix = INT64_C(1) << shift;
+    PolyUOp *scale = poly_uop_const(ctx, poly_arg_int(radix), POLY_INT64);
+    PolyUOp *mask = poly_uop_const(ctx, poly_arg_int(radix - 1), POLY_INT64);
+    PolyUOp *offset = poly_uop_cast(ctx, slots, POLY_INT64);
+    for (int start = 0; start < bits; start += width) {
+      PolyUOp *digit = poly_uop_cast(ctx, key, POLY_INT64);
+      if (start)
+        digit = poly_uop_alu2(
+            ctx, POLY_OP_SHR, digit, poly_uop_const(ctx, poly_arg_int(start), POLY_INT64)
+        );
+      if (start + width < bits)
+        digit = poly_uop_alu2(
+            ctx, POLY_OP_AND, digit,
+            poly_uop_const(ctx, poly_arg_int((INT64_C(1) << width) - 1), POLY_INT64)
+        );
+      if (pos) digit = poly_uop_gather_dim(ctx, digit, 1, pos);
+      PolyUOp *packed = poly_uop_add(ctx, poly_uop_mul(ctx, digit, scale), offset);
+      PolyUOp *sorted =
+          bitonic_values(ctx, packed, (int64_t[]){rows, n}, 2, 1, false, shift, radix);
+      if (!sorted) return -1;
+      PolyUOp *p = poly_uop_cast(ctx, poly_uop_alu2(ctx, POLY_OP_AND, sorted, mask), slots->dtype);
+      pos = pos ? poly_uop_gather_dim(ctx, pos, 1, p) : p;
+      if (!pos) return -1;
+    }
+  }
+  if (!pos) return -1;
+  /* Gather uses a masked sum. Carry the sign independently so its additive
+   * identity preserves signed zero. Both conditional negations cancel in
+   * the backward pass, including at a selected zero. */
+  PolyUOp *mag = poly_uop_where(ctx, negative, poly_uop_elementwise_neg(ctx, v), v);
+  mag = poly_uop_gather_dim(ctx, mag, 1, pos);
+  negative = poly_uop_cast(
+      ctx, poly_uop_gather_dim(ctx, poly_uop_cast(ctx, negative, POLY_INT32), 1, pos), POLY_BOOL
+  );
+  v = poly_uop_where(ctx, negative, poly_uop_elementwise_neg(ctx, mag), mag);
+  *values = poly_uop_permute(ctx, poly_uop_reshape(ctx, v, moved, ndim), perm, ndim);
+  *indices = poly_uop_permute(ctx, poly_uop_reshape(ctx, pos, moved, ndim), perm, ndim);
+  return *values && *indices ? 0 : -1;
+}
+
 static PolyUOp *poly_sort_count_equal_before(PolyCtx *ctx, PolyUOp *mask, PolyUOp *t, int dim) {
   PolyUOp *lhs = poly_unsqueeze_axis(ctx, t, dim);
   PolyUOp *rhs = poly_unsqueeze_axis(ctx, t, dim + 1);
@@ -9224,70 +9409,14 @@ int poly_uop_sort(
     padded_len *= 2;
     n_stages++;
   }
-  if (orig_ndim + n_stages - 1 > POLY_MAX_DIMS) return -1;
-
-  PolyArg pad_value;
-  if (!poly_sort_bound_arg(x->dtype, descending != 0, &pad_value)) return -1;
-
-  int64_t pads[POLY_MAX_DIMS][2];
-  for (int i = 0; i < orig_ndim; i++) {
-    pads[i][0] = 0;
-    pads[i][1] = (i == dim) ? (padded_len - orig_len) : 0;
-  }
-  PolyUOp *cur = pad_value_arg(ctx, x, pads, orig_ndim, pad_value);
-  if (!cur) return -1;
-
-  int64_t unflat_shape[POLY_MAX_DIMS];
-  int un = 0;
-  for (int i = 0; i < dim; i++)
-    unflat_shape[un++] = orig_shape[i];
-  for (int i = 0; i < n_stages; i++)
-    unflat_shape[un++] = 2;
-  for (int i = dim + 1; i < orig_ndim; i++)
-    unflat_shape[un++] = orig_shape[i];
-  cur = poly_uop_reshape(ctx, cur, unflat_shape, un);
-  if (!cur) return -1;
-
-  for (int stage = 1; stage <= n_stages; stage++) {
-    int crossover_dim = dim + n_stages - stage - 1;
-    int64_t flip_axes[POLY_MAX_DIMS];
-    int n_flip_axes = 0;
-    if (stage != n_stages) {
-      PolyUOp *blue = NULL, *green = NULL;
-      if (!poly_split_two_ones(ctx, cur, crossover_dim, &blue, &green)) return -1;
-      for (int i = 1; i < stage + 1 + (orig_ndim - dim); i++)
-        flip_axes[n_flip_axes++] = -i;
-      if (poly_resolve_sort_flip_axes(flip_axes, n_flip_axes, un) != 0) return -1;
-      PolyUOp *flipped = poly_uop_flip(ctx, green, flip_axes, n_flip_axes);
-      PolyUOp *parts[2] = {blue, flipped};
-      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, crossover_dim));
-      if (!cur) return -1;
-    }
-
-    for (int substage = stage - 1; substage >= 0; substage--) {
-      int partner_dim = dim + n_stages - substage - 1;
-      PolyUOp *top = NULL, *bottom = NULL;
-      if (!poly_split_two_ones(ctx, cur, partner_dim, &top, &bottom)) return -1;
-      PolyUOp *larger = poly_uop_maximum(ctx, top, bottom);
-      PolyUOp *smaller = poly_uop_minimum(ctx, top, bottom);
-      PolyUOp *parts[2] = {descending ? larger : smaller, descending ? smaller : larger};
-      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, partner_dim));
-      if (!cur) return -1;
-    }
-
-    if (stage != n_stages) {
-      PolyUOp *blue = NULL, *flipped_green = NULL;
-      if (!poly_split_two_ones(ctx, cur, crossover_dim, &blue, &flipped_green)) return -1;
-      PolyUOp *green = poly_uop_flip(ctx, flipped_green, flip_axes, n_flip_axes);
-      PolyUOp *parts[2] = {blue, green};
-      cur = poly_uop_cat(ctx, parts, 2, crossover_dim);
-      if (!cur) return -1;
-    }
-  }
-
-  cur = poly_flatten_axes(ctx, cur, dim, dim + n_stages - 1);
-  if (!cur) return -1;
-  cur = poly_uop_shrink_to(ctx, cur, orig_shape, orig_ndim);
+  if (poly_dtype_is_float(x->dtype))
+    return sort_floating(
+        ctx, x, orig_shape, orig_ndim, dim, n_stages, descending != 0, out_values, out_indices
+    );
+  /* The pinned occurrence count unsqueezes one additional axis. */
+  if (orig_ndim == POLY_MAX_DIMS) return -1;
+  PolyUOp *cur =
+      bitonic_values(ctx, x, orig_shape, orig_ndim, dim, descending, n_stages, padded_len);
   if (!cur) return -1;
 
   int64_t mask_shape[POLY_MAX_DIMS];
@@ -9296,9 +9425,10 @@ int poly_uop_sort(
   mask_shape[mask_ndim++] = orig_len;
   for (int i = 0; i < orig_ndim - dim - 1; i++)
     mask_shape[mask_ndim++] = 1;
-  PolyUOp *mask = poly_uop_full_int_dtype(ctx, mask_shape, mask_ndim, 1, POLY_BOOL);
+  PolyUOp *mask = poly_uop_full_int_dtype(ctx, mask_shape, 2, 1, POLY_BOOL);
   if (!mask) return -1;
   mask = poly_uop_tril(ctx, mask, 0);
+  if (mask_ndim > 2) mask = poly_uop_reshape(ctx, mask, mask_shape, mask_ndim);
   if (!mask) return -1;
 
   PolyUOp *count_orig = poly_sort_count_equal_before(ctx, mask, x, dim);
@@ -10766,6 +10896,7 @@ PolyUOp *poly_uop_argmax(PolyCtx *ctx, PolyUOp *x, int axis, int keepdim) {
   if (axis < 0) axis += ndim;
   if (axis < 0 || axis >= ndim) return NULL;
 
+  if (poly_dtype_is_float(x->dtype) && shape[axis] > 0) x = float_order_key(ctx, x, NULL);
   int64_t N = shape[axis];
 
   int64_t max_shape[POLY_MAX_DIMS];

@@ -767,6 +767,10 @@ helpers.
 Tensor shapes support at most 64 dimensions. Portable Model inputs and outputs
 support at most 8 dimensions.
 
+Floating-point sort is stable for equal values, including signed zeros. NaNs
+come last in ascending order and first in descending order. On a nonempty axis,
+`argmax` and `argmin` return the first NaN index when a NaN is present.
+
 WebGPU does not guarantee NaN truthiness or preservation through clipping under
 WGSL finite-math rules. Unsupported features and reviewed divergences are listed
 in the [register](test/fixtures/parity_divergences.json).

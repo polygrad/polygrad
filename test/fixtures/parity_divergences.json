@@ -69,6 +69,90 @@
       "close_when": "Retire after a new pin includes the floating NEG rule and the signed-zero and sort regressions pass on X86."
     },
     {
+      "id": "PG-DIV-070",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "value"
+      ],
+      "area": "Floating order statistics with NaNs and stable ties",
+      "tinygrad": "Pinned v0.14.0 and CPU snapshot 7bb6492b9 can duplicate a numeric value during floating sort and can return the axis length from argmax when no value matches the reduced maximum.",
+      "polygrad": "Order floating inputs using monotone signed keys. All zeros compare equal and NaNs compare above infinity. Sort preserves original positions in ties, and argmax/argmin select the first NaN. Short rows compare ranks directly. Longer rows sort stable integer records with the existing bitonic network.",
+      "rationale": "Sort must return a permutation consistent with its indices. A nonempty argmax must select a valid input position.",
+      "evidence": [
+        "src/tensor.c:sort_floating",
+        "src/tensor.c:poly_uop_argmax",
+        "py/tests/test_float_order.py",
+        "test/test_tensor.c:floating_order_preserves_nan_and_stable_indices",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "Verify permutation and index correspondence on multiple axes, NaNs, signed zeros, infinities, ties, stable topk, packed passes, gradients and JIT replay before retiring the exact graph pairs.",
+      "approval": "User 2026-11-30 requested fixes after the review identified these public numerical counterexamples and proposed the floating-point contract.",
+      "graph_pairs": {
+        "argmax_occurrence": {
+          "tinygrad": "635ec74ba1c8512bebe0934f3c891145b610c0a0d5b53d304eba36c9f428c75c",
+          "polygrad": "e50e7966d66df601a357db296c943128cb465bb7820be46b5fad5bde1fee48e6"
+        },
+        "argmax_singleton_occurrence": {
+          "tinygrad": "fb1d0e1c8d7d45bf3c981ff3b762c612d269381e799d740aa94a36e98421bc45",
+          "polygrad": "a38827bc964dea1cbaef0bd1883b690e4b3e89aa95dc2537489d859d6d7295c4"
+        },
+        "sort_float32": {
+          "tinygrad": "84ca237bfc24d775620337d41606eda41c8b90f2827d10a01ca56633b113374d",
+          "polygrad": "a8633f979b70dd0f13a4f40282549b5185bba469ba1515ba838e300e878baedb"
+        },
+        "sort_float32_packed": {
+          "tinygrad": "6086f17beac54a006f7e416bd71b879f125621ae01581ec45bb0d272e4c5534f",
+          "polygrad": "c8b3923e30f3e096a76738051a62d843112c4d079437650eed6840aa1f703088"
+        },
+        "sort_float64_packed": {
+          "tinygrad": "eb0a7dc94a4d67d4985b60e0000af51aa6e8a9b9b6271409836902085e6f8a42",
+          "polygrad": "57530c912e44278b833a8745f2168abfcf19077a7fe0acc4670bb2f19c8d9a42"
+        },
+        "surface_owner_argmin": {
+          "tinygrad": "b62e06794addd039e67cef9bf87cd7dfcc0a92d8d86718795329a4d3d9670acf",
+          "polygrad": "1555b406c4f9cd0fca90f8a73ce60fdfd3d860c706bd3878f9987fcd61e48f5f"
+        },
+        "topk_occurrence": {
+          "tinygrad": "6e4d64787c434f829b70000b5e7a99552653989dba6ffe5881c93b1bd5bb2fa7",
+          "polygrad": "3fdd97c5b3a4e6b1daa69edc0194a2092cc32cde7cbe9be857ad77a304d91c3b"
+        }
+      }
+    },
+    {
+      "id": "PG-DIV-069",
+      "status": "approved",
+      "stages": [
+        "tensor",
+        "value"
+      ],
+      "area": "Floating acosh domain and finite range",
+      "tinygrad": "The pinned floating composition log(x+sqrt(x*x-1)) produces -infinity at float32 -32768 and overflows the square at large finite positive inputs. The later CPU snapshot 7bb6492b9 also returns -infinity at -32768.",
+      "polygrad": "For floating inputs use twice the inverse hyperbolic sine of sqrt((x-1)/2). Use its small-argument series near one and a sum of square roots elsewhere. The existing integral path is unchanged.",
+      "rationale": "Invalid reals below one yield NaN. Positive finite inputs up to the dtype maximum have finite acosh.",
+      "evidence": [
+        "src/mixin/elementwise.c:poly_uop_acosh",
+        "py/tests/test_float_order.py:test_floating_acosh_domain_and_extrema",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "Check both sides of one, tiny positive outputs, dtype extrema, infinities, NaNs and gradients against an independent oracle before retiring the exact graph pairs.",
+      "approval": "User 2026-11-30 requested fixes after the review identified these public numerical counterexamples and proposed the floating-point contract.",
+      "graph_pairs": {
+        "pointwise_owner_acosh_float16": {
+          "tinygrad": "f65e08508bed025310946743fa936d31f28959568a644a76d3ebf552a13f5690",
+          "polygrad": "2da493f44d2b802822312e40f9fbaa0b7eb046bd5fff07a97bbda79c7c12d778"
+        },
+        "pointwise_owner_acosh_float32": {
+          "tinygrad": "22abe26821732bdcc0fd8712f12a4f9cb3b1dca66c9e8e2b36370599745b9b98",
+          "polygrad": "8919a363fe89ebb82e907374bc462fa37752ecf0681b46239b1adea332dd782e"
+        },
+        "pointwise_owner_acosh_float64": {
+          "tinygrad": "4cdfe883470659915f268c321168c40b8ac0a8ff0f33826184ff8246d751f7b5",
+          "polygrad": "eb0dee610c9f718bdf4e3faed83c1987acc2851c146d327e8080e96d9cabbb9d"
+        }
+      }
+    },
+    {
       "id": "PG-DIV-067",
       "status": "approved",
       "stages": [
