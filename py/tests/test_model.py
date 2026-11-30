@@ -3832,3 +3832,66 @@ class TestModelTensorParity:
         for i in range(5):
             np.testing.assert_allclose(inst_losses[i], tensor_losses[i], rtol=1e-4,
                                        err_msg=f'step {i} loss mismatch')
+
+
+def test_training_capture_isolated_from_eager_and_saved_inference():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from polygrad import Runtime
+    from polygrad.helpers import Context, TRAINING
+
+    entered, finish = Event(), Event()
+    data = np.array([1., 2.], np.float32)
+
+    def train_author():
+        with Runtime(device='CPU', logical='always') as rt:
+            modes = []
+            x = rt.Tensor(data).realize()
+            w = rt.Tensor(np.ones(2, np.float32)).realize()
+
+            def fn(x):
+                modes.append(bool(TRAINING))
+                if TRAINING:
+                    entered.set()
+                    assert finish.wait(15)
+                return x * w
+
+            model = rt.Model.from_callable(fn, inputs={'x': x}, params={'w': w}, loss=lambda out: out.sum())
+            model.dispose()
+            return modes
+
+    with Context(TRAINING=0), Runtime(device='CPU', logical='always') as rt, ThreadPoolExecutor(1) as pool:
+        x = rt.Tensor(data).realize()
+        def predict(x):
+            return {'y': x + x.dropout(1.0)}
+        future = pool.submit(train_author)
+        try:
+            assert entered.wait(15)
+            eager = predict(x)['y'].numpy()
+            model = rt.Model.from_callable(predict, inputs={'x': x})
+        finally:
+            finish.set()
+        assert future.result(timeout=15) == [False, True]
+        np.testing.assert_array_equal(eager, [2, 4])
+        restored = rt.Model.load(model.save())
+        for instance in (model, restored):
+            np.testing.assert_array_equal(instance.call('forward', x=data)['y'], [2, 4])
+            instance.dispose()
+
+
+def test_training_capture_restores_nested_override_on_interrupt():
+    from polygrad import Runtime
+    from polygrad.helpers import Context, TRAINING
+    modes = []
+    error = KeyboardInterrupt('author interrupted')
+    with Context(TRAINING=1), Runtime(device='CPU', logical='always') as rt:
+        x = rt.Tensor([1.])
+        def fn(x):
+            modes.append(bool(TRAINING))
+            with Context(TRAINING=1):
+                modes.append(bool(TRAINING))
+            modes.append(bool(TRAINING))
+            raise error
+        with pytest.raises(KeyboardInterrupt) as caught:
+            rt.Model.from_callable(fn, inputs={'x': x}, loss=lambda y: y.sum())
+        assert caught.value is error and modes == [False, True, False] and bool(TRAINING)

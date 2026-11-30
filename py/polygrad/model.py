@@ -582,12 +582,12 @@ class Model:
         try:
             result, losses, initial_params = None, None, None
             for training in ([False, True] if loss is not None else [bool(mode)]):
-                TRAINING.value = int(training)
-                produced = _synchronous_result(fn(**inputs, **controls))
-                values = _normalize_named_tensors(
-                    _synchronous_result(loss(produced, **targets)) if training and loss is not None else produced,
-                    'loss' if training and loss is not None else 'output')
-                if collect_object: params = dict(_param_items(fn))
+                with TRAINING.author_mode(training):
+                    produced = _synchronous_result(fn(**inputs, **controls))
+                    values = _normalize_named_tensors(
+                        _synchronous_result(loss(produced, **targets)) if training and loss is not None else produced,
+                        'loss' if training and loss is not None else 'output')
+                    if collect_object: params = dict(_param_items(fn))
                 for name, tensor in params.items():
                     if any(tensor is t for t in (*inputs.values(), *targets.values())):
                         raise ValueError(f'{name!r} is both input/target and model state; supply a params override')
@@ -648,13 +648,12 @@ class Model:
                         if handle: lib.poly_tensor_release(handle)
                 if training and loss is not None: losses = completed
                 else: result = completed
-        except Exception:
+        except BaseException:
             for tensor in owned: tensor.dispose()
             raise
         finally:
             lib.poly_tensor_capture_end(capture)
             _capture_contexts.discard(_ptr_value(ctx))
-            TRAINING.value = mode
             lib.poly_ctx_set_logical_policy(ctx, policy)
         try:
             return Model.from_tensors(inputs=inputs, targets=targets, outputs=result,

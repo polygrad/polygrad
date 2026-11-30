@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, ClassVar, Generic, Iterable, Iterator, Optional, TypeVar
@@ -249,6 +250,37 @@ class ContextVar(Generic[T]):
             for value in self.value.split(",")
             if value
         ]
+
+
+class _TrainingMode(ContextVar):
+    def __init__(self):
+        self._author = threading.local()
+        super().__init__('TRAINING', 0)
+
+    @property
+    def value(self):
+        return getattr(self._author, 'value', self._default)
+
+    @value.setter
+    def value(self, value):
+        # Explicit settings retain their ambient scope outside Model authoring.
+        if hasattr(self._author, 'value'):
+            self._author.value = value
+        else:
+            self._default = value
+
+    @contextlib.contextmanager
+    def author_mode(self, training):
+        nested = hasattr(self._author, 'value')
+        previous = self.value
+        self._author.value = int(training)
+        try:
+            yield
+        finally:
+            if nested:
+                self._author.value = previous
+            else:
+                del self._author.value
 
 
 @dataclass(frozen=True)
@@ -483,7 +515,7 @@ WINO = _WINO("WINO", 0)
 NO_COLOR = ContextVar("NO_COLOR", 0)
 # Current tinygrad/helpers.py:237. Dropout, BatchNorm, and optimizers share one
 # scoped training-mode owner rather than storing mode on Tensor.
-TRAINING = ContextVar("TRAINING", 0)
+TRAINING = _TrainingMode()
 LOGICAL = ContextVar("LOGICAL", "")
 
 

@@ -296,7 +296,8 @@ Names referring to the same storage share one copy within each Model.
   independent of later child writes or disposal;
   both copies occupy memory until the child is disposed.
 - Set the seed before construction. BatchNorm/RNG updates affect Model-owned
-  state. Authoring Tensor roots and training mode are restored even on failure;
+  state. The temporary train/eval setting applies only to the thread authoring
+  the Model. Authoring Tensor roots and training mode are restored even on failure;
   arbitrary Python side effects are not. Capture rejects parameter/input
   assignments and effectful reads.
 - Variable-size calls support bounded dimensions, including `[N, N]` and
