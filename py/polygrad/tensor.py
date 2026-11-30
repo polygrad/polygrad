@@ -95,9 +95,9 @@ def _uop_wrap(ctx, raw):
 
 
 def _check_buffer_access():
-    from .jit import capturing, JitError
+    from .jit import _active_capture, JitError
     from .helpers import getenv
-    if capturing and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+    if _active_capture() is not None and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
         raise JitError('cannot access tensor data during JIT capture, the value will be baked in')
 
 

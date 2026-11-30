@@ -122,3 +122,95 @@ def test_failed_captures_release_native_handle_and_retry(monkeypatch, failure):
             for handle in list(active):
                 counted_free(handle)
         assert not active
+
+
+@pytest.mark.parametrize('error_type', [RuntimeError, KeyboardInterrupt, SystemExit])
+def test_capture_interruption_releases_native_owner(error_type):
+    with Runtime(device='CPU') as rt:
+        x = rt.Tensor([1.]).realize()
+        error = error_type('author interrupted')
+        fail = False
+
+        @rt.jit
+        def author(x):
+            if fail:
+                raise error
+            return x + 1
+
+        peer = rt.jit(lambda x: x + 2)
+        assert author(x).item() == 2 and peer(x).item() == 3
+        fail = True
+        with pytest.raises(error_type) as caught:
+            author(x)
+        assert caught.value is error
+        assert peer(x).item() == 3
+        fail = False
+        assert author(x).item() == 2
+        assert author(rt.Tensor([5.])).item() == 6 and author.replay_count == 1
+
+
+@pytest.mark.parametrize('first', [0, 1])
+@pytest.mark.parametrize('abort_first', [False, True])
+def test_independent_capture_authors(first, abort_first):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from polygrad import JitError
+
+    entered, finish = [Event(), Event()], [Event(), Event()]
+
+    def worker(i):
+        with Runtime(device='CPU') as rt:
+            x = rt.Tensor([3 + i]).realize()
+            recording = False
+
+            @rt.jit
+            def fn(v):
+                if recording:
+                    entered[i].set()
+                    assert finish[i].wait(15)
+                    with pytest.raises(JitError, match='baked in'):
+                        v.item()
+                    if abort_first and first == i:
+                        raise ValueError('author failed')
+                return v + 1
+
+            assert fn(x).item() == 4 + i
+            recording = True
+            if abort_first and first == i:
+                with pytest.raises(ValueError, match='author failed'):
+                    fn(x)
+                recording = False
+            assert fn(x).item() == 4 + i
+            assert fn(rt.Tensor([10 + i])).item() == 11 + i
+            assert fn.replay_count == 1
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(worker, 0)
+        try:
+            assert entered[0].wait(15)
+            b = pool.submit(worker, 1)
+            # If B fails during warmup or capture admission, surface its actual error.
+            while not entered[1].wait(.05):
+                if b.done() or a.done():
+                    (b if b.done() else a).result()
+                    pytest.fail('author exited before capture')
+            futures = [a, b]
+            finish[first].set()
+            futures[first].result(timeout=15)
+            finish[1 - first].set()
+            futures[1 - first].result(timeout=15)
+        finally:
+            for event in finish:
+                event.set()
+
+
+def test_foreign_scalar_read_in_capture_author_rejects():
+    from polygrad import JitError
+    with Runtime(device='CPU') as a, Runtime(device='CPU') as b:
+        x, other = a.Tensor([1]), b.Tensor([10])
+        fn = a.jit(lambda x: x + other.item())
+        assert fn(x).item() == 11
+        with pytest.raises(JitError, match='baked in'):
+            fn(x)
+        assert not fn.captured
+        assert (other + 10).item() == 20

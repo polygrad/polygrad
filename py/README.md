@@ -720,9 +720,11 @@ release the GIL, and overlapping context mutations can crash the process.
 The default runtime is process-global. For parallel work, create one runtime
 per thread, construct through `rt.Tensor` and `rt.Model`, and keep its objects
 in that thread, including cleanup.
-Separate-runtime CPU, INTERP and X86 execution is tested; concurrent GPU
-initialization is not validated. Alternatively, serialize all use and cleanup
-of a shared runtime yourself. Global configuration changes still need coordination.
+Separate-runtime tests cover CPU, INTERP, X86 and CUDA, including concurrent
+CUDA startup, capture and replay. A Python JIT author may not read Tensor data
+from any runtime during capture: a scalar read would be frozen into replay.
+A different thread can use its own runtime while that author is capturing.
+Alternatively, serialize all use and cleanup of a shared runtime yourself. Global configuration changes still need coordination.
 Call `collect()` and `dispose()` only when no other thread is using the runtime.
 
 ### Runtime Inspection

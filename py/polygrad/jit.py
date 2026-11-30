@@ -3,6 +3,7 @@
 import functools
 import ctypes
 import time
+import threading
 import weakref
 
 from . import _ffi
@@ -10,7 +11,14 @@ from .tensor import BoundVariable, Tensor, Variable, all_tensors
 from polygrad.uop.ops import UOp
 
 
-capturing = []
+# Host reads on the synchronous author stack can bake values from any Runtime.
+_author = threading.local()
+
+
+def _active_capture():
+    return getattr(_author, 'jit', None)
+
+
 _live_jits = weakref.WeakSet()
 
 
@@ -309,11 +317,8 @@ class TinyJit:
             sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
-            if capturing:
-                raise RuntimeError(
-                    f'having TinyJit inside another TinyJit is not supported '
-                    f'{len(capturing)=} {capturing=}'
-                )
+            if _active_capture() is not None:
+                raise RuntimeError('having TinyJit inside another TinyJit is not supported')
             if self._runtime is not None:
                 # State-only programs have no input Tensor from which to infer
                 # a PolyCtx. Runtime.jit supplies its explicit context owner.
@@ -325,45 +330,35 @@ class TinyJit:
             else:
                 raise JitError('JIT requires at least one Tensor input')
 
-            self._jit = _ffi._lib.poly_jit_new(ctx)
-            if not self._jit:
-                raise JitError('poly_jit_new failed')
-            self._ctx = ctx
-            if _ffi._lib.poly_jit_set_prune(self._jit, self.prune) != 0:
-                _ffi._lib.poly_jit_free(self._jit)
-                self._jit = None
-                self._ctx = None
-                raise JitError('poly_jit_set_prune failed')
-            if _ffi._lib.poly_jit_set_strict_shapes(self._jit, True) != 0:
-                _ffi._lib.poly_jit_free(self._jit)
-                self._jit = None
-                self._ctx = None
-                raise JitError('poly_jit_set_strict_shapes failed')
-            if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
-                _ffi._lib.poly_jit_free(self._jit)
-                self._jit = None
-                self._ctx = None
-                raise JitError('poly_jit_begin_capture failed')
-            capturing.append(self)
             try:
+                self._jit = _ffi._lib.poly_jit_new(ctx)
+                if not self._jit:
+                    raise JitError('poly_jit_new failed')
+                self._ctx = ctx
+                if _ffi._lib.poly_jit_set_prune(self._jit, self.prune) != 0:
+                    raise JitError('poly_jit_set_prune failed')
+                if _ffi._lib.poly_jit_set_strict_shapes(self._jit, True) != 0:
+                    raise JitError('poly_jit_set_strict_shapes failed')
+                if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
+                    raise JitError('poly_jit_begin_capture failed')
+                _author.jit = self
                 ret = self.fxn(*args, **kwargs)
                 _realize_return(ret, ctx if self._runtime is not None else None)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
                     raise JitError("didn't JIT anything")
-            except Exception:
-                _ffi._lib.poly_jit_cancel_capture(self._jit)
+                self.ret = ret
+                self.signature = sig
+                self._shape_binding_keys = shape_binding_keys
+                self.captured = True
+            except BaseException:
+                # free also detaches this handle if native capture is still active.
+                # Preserve cnt=1 so an interrupted call can retry capture.
                 _ffi._lib.poly_jit_free(self._jit)
-                self._jit = None
-                self._ctx = None
-                # Keep cnt=1: the next call retries capture, not warmup.
+                self._jit = self._ctx = None
                 raise
             finally:
-                capturing.clear()
-            self.ret = ret
-            self.signature = sig
-            self._shape_binding_keys = shape_binding_keys
-            self.captured = True
+                _author.jit = None
         else:
             if not self.captured or not self._jit:
                 raise JitError('JIT has not captured')
