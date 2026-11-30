@@ -422,6 +422,32 @@ static PolyUOp *long_define(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
 
 static PolyUOp *long_index(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   (void)b;
+  /* A masked 64-bit coordinate can survive bounds-based elimination of an
+   * int32 cast. Split its producer before rewriting the buffer definitions:
+   * every bit selected by this mask belongs to the low word. Keep the wide
+   * path intact if the sign bit or any high word can affect the address. */
+  PolyUOp *coord = x->n_src >= 2 ? x->src[1] : NULL;
+  if (coord && coord->op == POLY_OP_AND && coord->n_src == 2 && l2i_is_long(coord->dtype)) {
+    for (int i = 0; i < 2; i++) {
+      PolyUOp *mask = coord->src[i];
+      if (mask->op != POLY_OP_CONST || mask->arg.kind != POLY_ARG_INT || mask->arg.i < 0 ||
+          mask->arg.i > INT32_MAX || !poly_dtype_eq(mask->dtype, coord->dtype) ||
+          !poly_dtype_eq(coord->src[1 - i]->dtype, coord->dtype))
+        continue;
+      PolyUOp *low = l2i_cast(ctx, coord->src[1 - i], POLY_INT32);
+      PolyUOp *offset = l2i_binary(
+          ctx, POLY_OP_AND, POLY_INT32, low, l2i_const(ctx, POLY_INT32, (uint32_t)mask->arg.i)
+      );
+      if (!offset) return NULL;
+      PolyUOp **src = malloc((size_t)x->n_src * sizeof(*src));
+      if (!src) return NULL;
+      memcpy(src, x->src, (size_t)x->n_src * sizeof(*src));
+      src[1] = offset;
+      PolyUOp *index = poly_uop_replace_src(ctx, x, src);
+      free(src);
+      return index;
+    }
+  }
   int lane = 0;
   PolyDType dtype;
   if (!l2i_is_long(x->dtype) || !l2i_lane(x, &lane, &dtype)) return NULL;
@@ -609,9 +635,7 @@ PolyPatternMatcher *poly_pm_long_decomp(void) {
           ),
           long_define
       ),
-      POLY_RULE(
-          poly_upat_set_dtype(poly_upat_op(POLY_OP_INDEX, NULL, 0, "x"), longs, 2), long_index
-      ),
+      POLY_RULE(poly_upat_op(POLY_OP_INDEX, NULL, 0, "x"), long_index),
       POLY_RULE(
           poly_upat_op2(
               POLY_OP_STORE, poly_upat_dtype("idx", longs, 2), poly_upat_any("val"), "st"

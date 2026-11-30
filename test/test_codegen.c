@@ -10699,6 +10699,40 @@ TEST(codegen, lower_weak_alu_resource_preserves_tag) {
   PASS();
 }
 
+TEST(codegen, emulated_long_masked_address_only_narrows_proven_low_bits) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *shape = poly_shape_to_shape_arg(ctx, NULL, 0);
+  PolyParamArg arg = {.slot = 1, .dtype = POLY_INT64, .addrspace = POLY_ADDR_ALU};
+  PolyUOp *coord = poly_uop1(ctx, POLY_OP_PARAM, POLY_INT64, shape, poly_arg_param(&arg));
+  PolyUOp *buf = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+  const int64_t masks[] = {3, INT32_MAX, (int64_t)INT32_MAX + 1, INT64_C(1) << 35, -1};
+  bool ok = true;
+  for (int i = 0; i < 5; i++) {
+    PolyUOp *mask = poly_uop_const(ctx, poly_arg_int(masks[i]), POLY_INT64);
+    for (int swapped = 0; swapped < 2; swapped++) {
+      PolyUOp *offset = poly_uop2(
+          ctx, POLY_OP_AND, POLY_INT64, swapped ? mask : coord, swapped ? coord : mask,
+          poly_arg_none()
+      );
+      PolyUOp *src[] = {buf, offset};
+      PolyUOp *idx = poly_uop_tagged_arg(
+          ctx, POLY_OP_INDEX, POLY_FLOAT32, src, 2, poly_arg_none(), 93, poly_arg_str("address")
+      );
+      PolyUOp *out = poly_pm_rewrite(poly_pm_long_decomp(), ctx, idx);
+      if (i >= 2) {
+        ok &= out == NULL;
+        continue;
+      }
+      ok &= out && out->tag == 93 && out->src[0] == buf && out->src[1]->op == POLY_OP_AND &&
+            poly_dtype_eq(out->src[1]->dtype, POLY_INT32) &&
+            out->src[1]->src[0]->op == POLY_OP_CAST && out->src[1]->src[0]->src[0] == coord;
+    }
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(codegen, lower_gated_index_preserves_tag_and_width_boundary) {
   /* pm_lower_index_dtype narrows through n-1 <= INT32_MAX and replaces
    * INDEX/SHRINK without erasing their identity tags or SHRINK extent. */

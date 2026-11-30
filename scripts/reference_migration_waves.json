@@ -528,6 +528,8 @@
     },
     {
       "id": "long_dtype_decomposition",
+      "divergence_id": "PG-DIV-072", "stage": "codegen",
+      "notes": "long_index also narrows literal-masked coordinates that fit in a signed word when emulating long. The original tagged buffer indexing rule remains in the same callback.",
       "tinygrad": {
         "path": "tinygrad/codegen/decomp/dtype.py",
         "matcher": "pm_long_decomp",

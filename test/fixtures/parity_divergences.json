@@ -25,6 +25,26 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-072",
+      "status": "approved",
+      "stages": [
+        "codegen",
+        "execution"
+      ],
+      "area": "Emulated 64-bit masked gather coordinates",
+      "tinygrad": "With long emulation, the pin and later snapshot 7bb6492b9 can decompose the buffer load to an int while leaving its bounded AND index long. The program verifier rejects the mixed operands.",
+      "polygrad": "During 64-bit index decomposition, take the low word when an AND coordinate has a same-dtype literal mask between zero and INT32_MAX. Keep other masks on their existing paths.",
+      "rationale": "All selected bits of such a coordinate are in the signed 32-bit index range, regardless of the runtime value of its wide operand. This also repairs the composed top-k threshold gather on WebGPU.",
+      "approval": "User requested fixes and verification of the release findings on 2026-11-30. This scopes the lowering needed for floating sort on the supported WebGPU backend.",
+      "evidence": [
+        "src/codegen/decomp/dtype.c:long_index",
+        "test/test_codegen.c:emulated_long_masked_address_only_narrows_proven_low_bits",
+        "py/tests/test_tensor.py:test_masked_int64_gather_preserves_low_word_with_emulation",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "Confirm on a new pin that runtime high bits, negative inputs and the masked WebGPU top-k threshold gather work. Retain the high-mask controls."
+    },
+    {
       "id": "PG-DIV-071",
       "kind": "upstream_backport",
       "upstream_commits": [

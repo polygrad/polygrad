@@ -776,6 +776,14 @@ def test_emulated_dtype_looped_min(dtype):
         np.testing.assert_array_equal(x.min(axis=1).float().numpy(), [0, 4])
 
 
+def test_masked_int64_gather_preserves_low_word_with_emulation():
+    with Context(EMULATED_DTYPES='int64'):
+        table = Tensor(np.arange(1024, dtype='float32'))
+        codes = np.array([2**36+23, -(2**40)+31, 1024, -1], dtype='int64')
+        indices = (Tensor(codes) & 1023).cast('int32')
+        np.testing.assert_array_equal(table.gather(0, indices).numpy(), codes & 1023)
+
+
 def test_emulated_bfloat16_symbolic_attention_prefix():
     with Runtime(device='CPU') as rt:
         q_data = np.arange(16, dtype=np.float32).reshape(1, 1, 2, 8) / 16
