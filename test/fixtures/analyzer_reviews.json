@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-11-29",
-  "basis": "Full 103-unit Clang 14 scan on 2026-11-29 after the tokenizer UTF-8 changes. All 90 reviewed diagnostics were present, with no new diagnostics. The raw log is temp/tokenizer-port-20261129-qqjg7x/analyzer/raw.log and the reviewed result is temp/tokenizer-port-20261129-qqjg7x/analyzer-reviewed.json.",
+  "reviewed_on": "2026-11-30",
+  "basis": "Full 103-unit Clang 14 scan after the integer arithmetic and ONNX changes. Of 89 diagnostics, 60 matched their previous locations, 28 moved with unchanged statements, and one runner variable-index report was reviewed against its initialization path. The raw log and reviewed result are in temp/release-fixes-20261129/analyzer-final-reviewed/.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -153,17 +153,17 @@
       "src/device.h": "1b1372d9e5d2937a4caddb3b5af5ef3019f39082e58bdc8bc32ff08fc0e20236",
       "src/dtype.c": "605e4215137911b90f4aca27aab970b34b3ddfc989f7276c1319122c4c00a655",
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
-      "src/engine/jit.c": "93feffddcd70fce9d1cb4a613142afe898284ae8e608168895671cf7f7442160",
+      "src/engine/jit.c": "f06b1a09b5738ddd7b3d3d1367621107d59f56f11da8232dc47fb39b5f3eb4b8",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "44baa5ce941fddf4f49c6f03866547864b90df6da6fdbf269026a5388d2a218f",
       "src/engine/realize.h": "0efb03179b956db6da7005b5ef2094237cacd641837d2bf4b86a36d5e06366c1",
-      "src/engine/schedule.c": "7cebc4bbea6a0d798b81ed6ac2850229b87d03b491b79621c88fe723b9e978de",
-      "src/engine/schedule.h": "52a5f6c559f1ec883d53f8b660a16559b73885c8a1277cabc4b12f4c6166e611",
+      "src/engine/schedule.c": "be6838a4d72da02654f50ddb19544137feaebfb5ae88183eaaa6e01f178d51ea",
+      "src/engine/schedule.h": "f63a347c434a7727ffe1c29dc2ae5e9d223bb0605b74359e49c5d1419a7ef1be",
       "src/frontend.c": "473096068303aa1f52f69fbd9337ff00c8376df5d1367ad9d10ebea90709670d",
       "src/frontend.h": "12b27d9ec996b806d9fd05fc01b71fc356856c765f61b65bc0f8579d67a66a12",
       "src/frontend_exports.h": "e84435794b93455cd1981a2755524d1e255768a7b084cf81b84ac3641195023c",
       "src/hashmap.c": "633d112cba4a866ea1f50ca67b62e343e1c1d52b122541fb24d388782f2808ed",
-      "src/interp.c": "6babbde35f3a3a652a8bdeb95d3c35d4f6b03dfb1d1f3bb2c4d414a982f50d56",
+      "src/interp.c": "acc2d9de08d97801c01dff196701ad8ed5015839cb18a80698151662ed4542b0",
       "src/interp.h": "f7e9fc227c39afc4548582d2ff9878911638a5cab7d867547972ce0672afffab",
       "src/ir.c": "61e1df7ec0cdb63033e1c1262d88e948017e9714c4fa73d292553d450e7d4dba",
       "src/ir.h": "21061b6f977da63f09a15fac5fd9ed7d37f51b6028bd9bd1f9ee7fafe3e9a0fb",
@@ -188,7 +188,7 @@
       "src/loaders/hf_stream.c": "4e9c203b4520ed524fd3bfd5c7f8c6126c76b03b543e963a7126df42eda4936c",
       "src/loaders/import_error.c": "605f94e230c281e1793df540fb4bb8d9cb99e8c2b7424f2cacacf6c4001eca80",
       "src/loaders/import_error.h": "223babc596de80f66bfd78cd24157b5ce7b3b4e3b9bc72ffa9483ac00d43de96",
-      "src/loaders/onnx_loader.c": "07d1cdde497a00840aa49e6ac3c10e1c63d1ed24a888bfbd15676b4e64218427",
+      "src/loaders/onnx_loader.c": "da3b5ec3d88bc3463cd0012390d2cd8fb3ee240065b54b13f6408337b35d32d7",
       "src/loaders/onnx_loader.h": "4b14de3bf5e39740a4783ba65cd97e16bfce41a0fdd3548791a98bd13cdeb08a",
       "src/loaders/torch_decode.c": "6d737fbd991ff5b34ba842a26dccd4462066f53bd35ba52bd6e67d8fb8327ced",
       "src/loaders/torch_decode.h": "ba82b463370fc8d7526b0ca06415a322eb031c1e0a0b33c34b2aa3af30afc613",
@@ -247,22 +247,22 @@
       "src/placer.c": "e46b0630d799b2cc8045d8df258035237df090f411145739e3a3341d37c09f2b",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
-      "src/renderer/cstyle.c": "74ddbaa8c1805d3292449bd38231a8b52d83b7d8fbe831e1dbf18c20f2a42f67",
+      "src/renderer/cstyle.c": "552995877fb3e85663f3f52e5570e4d81386f6a4634c7db4156bafcb4f848270",
       "src/renderer/cstyle.h": "4fee3a31354594c99b6873ec14a000bad3fdf69feac46cae84718588531dbb89",
-      "src/renderer/cuda.c": "af4e7672b52321d1f77d5cb4794be814b72d9f0429b2e49420fa707ed4cab402",
-      "src/renderer/isa/x86.c": "8ec5abf8b31f2af478c2603929b100473007bb8db46174bfe76b6b467c2cc44c",
-      "src/renderer/isa/x86.h": "4c7466b0e5a4e6ffeb7541235978f2e636236fd4fc47dc28d91055cad318f969",
+      "src/renderer/cuda.c": "dce6898382d603480554099f14baf94455335d5e3e688ea04be7b819375b9732",
+      "src/renderer/isa/x86.c": "dde9212b535665e5ada6b0cd778cb589607c1f131d3c4662d862f4a2d8dc0519",
+      "src/renderer/isa/x86.h": "73b761006e61a853d61c17797dc1d65c71d0f79a5897b068333ee74ba3666474",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
-      "src/renderer/wasm.c": "fb6a6757fbfde6823417f76e0e60e4d92800e3a6b70a0fefb38d3be6bb45d619",
-      "src/renderer/wgsl.c": "0a7e85a2eedff9ffc3875f108ed97d0cf704af11c1bb4ca97945238e77ce7d02",
+      "src/renderer/wasm.c": "de6f778706b8dfe21738c29c04ce25db6a823d89ee0c779f837aa55bb26d9482",
+      "src/renderer/wgsl.c": "65393353e6e238b1747646b239437108494a9847e9409441fd0d98dc3bee36cd",
       "src/runtime/graph/cuda.h": "86c4c21518996e21505c2e42c6e1e547a03c73958e6b4ec8298a4c6123b54020",
       "src/runtime/support/memory.c": "640fb8043a74a50bf4bbf0f815aa38779d655f8b0158f0bd17bf90cd5fbf79ba",
       "src/runtime/support/memory.h": "e38f9c0dfe8102ecf8e8e91e65b6cce7e9a713f2034b122e27b53816c6de3d9f",
       "src/runtime_cpu.c": "2828803b4f5bb46375a02e2670c0a0302a62f4939f930a918e91b93c88980dd7",
       "src/runtime_cuda.c": "38f07dd61d2dfad678d662151f11e87ece69e35c6633d4e42c92b0bdcc8a16ec",
-      "src/runtime_wasm.c": "5af2eed3b5b3e7bfd6d1ecdf74d943d53f01febce2cd218147f6e77ee9a6b9c9",
+      "src/runtime_wasm.c": "827d664b13082613a9e25562a33536d0fe1278e9a4f84f63729ffe46d09e8882",
       "src/runtime_wasm.h": "318f72d83264bf1050d8c5038b3fcfb4d67172093e1b34b7d636dd9153dfb465",
-      "src/runtime_webgpu.c": "1612f1b194bae9fba0ffcb6ac8ccc9207a3808420742dc74016d70afe3191018",
+      "src/runtime_webgpu.c": "5f4a85739f93f751e3fd8a6bad3132f2b2b132ef4f8081baa540b808a1091296",
       "src/runtime_webgpu.h": "6c04a458bd6a27e0d0f02a43adf83b8d1678ad37f21645f0ee61f357ae026fb8",
       "src/safetensors.c": "ab64c02dd06e6ebca44d76dc5bcddbb925ff1102af1d30c09de5f5f78ddd0973",
       "src/safetensors.h": "939e40ae71c1b6d6e45f59ec55d3b515f6ddd07abfdc8e927567a14ccbdb17c7",
@@ -280,7 +280,7 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "277d687eb5f52df1f81abb5a76abbd132e2d3ad004573164c00bdfa98b9efccd",
-      "src/tensor.c": "d2705ae33f683f107336b8c58939e8940c74e5e056c67d5b33ac1a93947ff8e9",
+      "src/tensor.c": "40637110aac751b2142380aa8c20d9bbe30f8e89502a1f2a7e9fd1ec1f7e7eee",
       "src/tensor.h": "511ad0eac3e751d9e38a9657c710353b179878ce005d3c075b32bb9f10e4ff78",
       "src/tokenizer.c": "b73fc23bddc0d7b26172b0a731348e1a177a62f5cd45768990cd0fbccb6bf3b2",
       "src/tokenizer.h": "8e49d9a0ec72b79b00a4a8d5ecc52da03f6b399977cbb458f1cf14effa793522",
@@ -292,8 +292,8 @@
       "src/uop/ops.h": "c6121fd47d81ba9bc80f240c21546d230515323c26bbc1d75afd88746a2eb0f0",
       "src/uop/spec.c": "c1db817a69ca17d3d11447b126d5c348270e7265c4109aff2c0b5c9eda982478",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "9eca3d11f166d5fbd21cff21eedf4179ae43042cd937bf9893c2e156c0a780ca",
-      "src/uop/symbolic.h": "f37cb0cd406eaf39adba163e5f9065bace3e4b2d513d5bf489abaaf02e070717",
+      "src/uop/symbolic.c": "6378252726fe6bddc6577ec6711b8564470823adae135f44e81c2e49023732e2",
+      "src/uop/symbolic.h": "8d090de546afcbc9df90ca7f64a4691884487959d464fcf9d5583cfb30f27f21",
       "src/uop/upat.c": "51d13a98a2d5c1203461b143563cb5fa1d1c076064943bcfa2c8a3316491a12e",
       "src/uop/upat.h": "bde5bb8a272201997d9d9d18cf319ebe026201e944eae2842f99ccc461c539d2",
       "src/uop/weak.c": "6b0ad43667bd9bb41869512020e50f9bff654be08bfffb6ab0f9139b0a17d59c",
@@ -418,21 +418,21 @@
     },
     {
       "path": "src/engine/jit.c",
-      "line": 755,
+      "line": 759,
       "column": 7,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",
       "disposition": "false_positive",
-      "rationale": "Checked sum of immutable LINEAR arities; zero sum means no memcpy executes."
+      "rationale": "poly_jit_build_captured_linear sums the immutable captured LINEAR arities with an INT_MAX guard, allocates calls iff the sum is positive, and rejects allocation failure. Each memcpy is guarded by that same LINEAR having positive arity. Therefore a zero total cannot reach memcpy and every positive copy has allocated capacity. The function body is unchanged from the prior review; only four preceding lines moved it."
     },
     {
       "path": "src/engine/jit.c",
-      "line": 1051,
+      "line": 1055,
       "column": 5,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "poly_jit_run_with_vars rejects n_inputs != jit->n_inputs and initializes every admitted current_inputs slot before replay. The trace assumes n_inputs<=0, skips initialization, then assumes jit->n_inputs>0 after poly_jit_written_uops. That helper and its callees do not change the captured input count or invoke user callbacks. The count changes only during capture/clear, outside serialized replay. Thus the reported uninitialized read requires incompatible input counts. Trace: temp/jit-correctness-20260913.pw0c5c/analyzer-trace.log."
+      "rationale": "poly_jit_run_with_vars rejects n_inputs != jit->n_inputs and initializes current_inputs[i] for every i < n_inputs before calling poly_jit_run_captured_linear. poly_jit_written_uops and override binding helpers do not mutate jit->n_inputs or invoke user callbacks. Caller-serialized replay therefore cannot skip initialization with n_inputs<=0 and later enter a positive jit->n_inputs loop. Same source statement and unchanged owning functions as prior review; four-line shift."
     },
     {
       "path": "src/engine/realize.c",
@@ -454,30 +454,39 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 686,
+      "line": 710,
       "column": 36,
       "message": "The left operand of '==' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
       "disposition": "false_positive",
-      "rationale": "poly_program_info_build calloc-initializes n_vars to zero. collect_launch assigns each vars[n_vars] before incrementing n_vars; at most one append per topo node. Dedup and insertion sort read only this initialized prefix, bounded by n_topo capacity."
+      "rationale": "poly_program_info_build calloc-initializes info->n_vars to zero. collect_launch allocates n_topo slots, appends at most one variable per topo node, and writes vars[n_vars] before incrementing n_vars. Dedup reads only the initialized prefix. Current focused Clang14 trace loses the initialized-prefix relation across the loops; no new write or ownership path was introduced here."
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 718,
+      "line": 742,
       "column": 5,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "poly_program_info_build calloc-initializes n_vars to zero. collect_launch assigns each vars[n_vars] before incrementing n_vars; at most one append per topo node. Dedup and insertion sort read only this initialized prefix, bounded by n_topo capacity."
+      "rationale": "poly_program_info_build calloc-initializes info->n_vars. collect_launch fills vars[0..n_vars-1] before insertion sort, with n_vars bounded by the allocated n_topo capacity. The sort reads and moves only that initialized prefix. Statement and count/fill ownership match the previous review; moved by the new arithmetic predicate helper."
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4569,
+      "line": 4325,
+      "column": 7,
+      "message": "Assigned value is garbage or undefined",
+      "checker": "core.uninitialized.Assign",
+      "disposition": "false_positive",
+      "rationale": "poly_bind_runner_vars counts runtime variables and fills var_indices with the same predicate over the same immutable ProgramInfo entries. It returns on allocation failure. Every index below runner.n_vars has been written when poly_exec_linear_program reads it. The Clang path assumes inconsistent results for poly_program_var_is_runtime on the same entry. See temp/release-fixes-20261129/analyzer-audit/src_engine_schedule.c.trace.log."
+    },
+    {
+      "path": "src/engine/schedule.c",
+      "line": 4720,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "Successful argument resolution publishes storage; PROGRAM globals are bounds-checked before indexing."
+      "rationale": "poly_call_get_outs_ins validates PROGRAM globals against item->n_args before resolution. Every admitted argument is then successfully resolved, publishing a nonnull items array with exactly one CUDA item, or execution exits. Cached runner n_params must equal info->n_globals. The fresh Clang14 trace assumes n_args<=0 and skips all resolution, then assumes n_params/n_globals>0; that metadata would have failed the initial bounds check. The reported storage dereference is the same as old line4569. Trace: temp/release-fixes-20261129/analyzer-audit/src_engine_schedule.c.trace.log."
     },
     {
       "path": "src/ir.c",
@@ -688,7 +697,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2328,
+      "line": 2331,
       "column": 28,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'y')",
       "checker": "core.NullDereference",
@@ -697,7 +706,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2531,
+      "line": 2534,
       "column": 12,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'y')",
       "checker": "core.NullDereference",
@@ -706,7 +715,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2538,
+      "line": 2541,
       "column": 24,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -715,7 +724,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2554,
+      "line": 2557,
       "column": 38,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -724,7 +733,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2555,
+      "line": 2558,
       "column": 34,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -733,7 +742,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2568,
+      "line": 2571,
       "column": 28,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -742,7 +751,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2569,
+      "line": 2572,
       "column": 30,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -751,7 +760,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2645,
+      "line": 2648,
       "column": 25,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'y')",
       "checker": "core.NullDereference",
@@ -760,7 +769,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 2869,
+      "line": 2872,
       "column": 32,
       "message": "Access to field 'uop_physical' results in a dereference of a null pointer (loaded from variable 'x')",
       "checker": "core.NullDereference",
@@ -769,7 +778,7 @@
     },
     {
       "path": "src/loaders/onnx_loader.c",
-      "line": 3829,
+      "line": 3832,
       "column": 25,
       "message": "1st function call argument is an uninitialized value",
       "checker": "core.CallAndMessage",
@@ -867,67 +876,49 @@
       "rationale": "A nonnegative binding index implies n_bindings>0 and checked table allocations."
     },
     {
-      "path": "src/renderer/cstyle.c",
-      "line": 1385,
-      "column": 26,
-      "message": "Access to field 'dtype' results in a dereference of a null pointer",
-      "checker": "core.NullDereference",
-      "disposition": "false_positive",
-      "rationale": "The trace assumes a published STORE has a NULL child. poly_uop_internal rejects every NULL source before publication and copies immutable sources. The destination-dtype check uses that same invariant as existing renderer source accesses; no accepted graph supplies this NULL."
-    },
-    {
-      "path": "src/renderer/cstyle.c",
-      "line": 1519,
-      "column": 28,
-      "message": "Access to field 'op' results in a dereference of a null pointer",
-      "checker": "core.NullDereference",
-      "disposition": "false_positive",
-      "rationale": "Published immutable source pointers cannot be NULL."
-    },
-    {
       "path": "src/renderer/isa/x86.c",
-      "line": 5301,
+      "line": 5311,
       "column": 29,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "NULL/empty label table cannot yield a successful label lookup: label_pos_add increments n only after allocation succeeds, and label_pos_find returns -1 for n=0. The caller rejects li<0 before indexing. October7 full scan has the same diagnostic shifted four lines by the SysV compile guard; the new call bridge emits no diagnostics. All other source inputs and 109 diagnostics match the October6 review. Evidence: temp/release-prep-20261007/analyzer/report.json."
+      "rationale": "label_pos_add only increments n_labels after successful allocation and assignment. label_pos_find returns -1 for an empty table, and the caller rejects negative lookup results before labels[li]. Thus a null label table cannot yield the successful lookup needed for this read. Statement and table ownership are unchanged from old line5301; focused current Clang14 trace retained under temp/release-fixes-20261129/analyzer-audit/src_renderer_isa_x86.c.trace.log."
     },
     {
       "path": "src/renderer/wasm.c",
-      "line": 1770,
+      "line": 1805,
       "column": 22,
       "message": "The left operand of '==' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
       "disposition": "false_positive",
-      "rationale": "wasm_reg_bank_layout fills every values[j] for j < width, or frees values and returns on an incomplete store sequence. The reported path skips that loop by assuming width <= 0, then enters bank < width/4, which requires width >= 4. Width and the source UOps are unchanged between these loops. Trace: temp/release-analysis-20261021/wasm-analyzer-paths.log."
+      "rationale": "wasm_reg_bank_layout assigns every values[j] for j<width, or frees values and returns when the required store sequence is incomplete. A caller into wasm_lane_gather_cost exists only for bank<width/4, requiring width>=4; both adjacent and strided four-lane arrays are then fully initialized. Recursive gather calls also fill all four source entries before use. Width and UOps stay immutable. This is the unchanged old line1770 warning shifted by new arithmetic guard code; prior detailed trace remains temp/release-analysis-20261021/wasm-analyzer-paths.log."
     },
     {
       "path": "src/renderer/wasm.c",
-      "line": 1921,
+      "line": 1956,
       "column": 26,
       "message": "Potential leak of memory pointed to by 'owners'",
       "checker": "unix.Malloc",
       "disposition": "false_positive",
-      "rationale": "Only positive, multiple-of-four register widths enter v->buffers. wasm_reg_storage_size reads the same immutable input UOps when computing banks, so an admitted buffer has banks > 0 and a nonnull key. rlm_set owns owners, freeing it on replacement/capacity exhaustion or through rlm_destroy. The trace loses this admission invariant and assumes banks <= 0 at rlm_set. Trace: temp/release-analysis-20261021/wasm-analyzer-paths.log. October24: the admission lookup now uses lm_find; it has identical found/miss return values to lm_get, without the optional diagnostic. Positive-width admission and ownership are unchanged."
+      "rationale": "Only BUFFERs with positive widths divisible by four enter v->buffers. The later owners allocation recomputes banks from the same immutable UOps, so banks>0 and the buffer key is nonnull. rlm_set owns the allocation: it frees previous storage on replacement, frees the new allocation when capacity is exhausted, or stores it for rlm_destroy. Its size<=0/key-null early return is unreachable for these admitted buffers. Ownership and admission statements are unchanged from old line1921; prior detailed trace remains temp/release-analysis-20261021/wasm-analyzer-paths.log."
     },
     {
       "path": "src/renderer/wgsl.c",
-      "line": 117,
+      "line": 118,
       "column": 89,
       "message": "Access to field 'op' results in a dereference of a null pointer (loaded from variable 'key')",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "The full trace assumes CAST has n_src == 1 but src[0] == NULL. The immutable UOp constructor rejects every NULL source (uop/ops.c:1414-1416) and requires exactly one CAST/BITCAST source (1429-1433). WGSL receives these constructed UOps. The nullable branch is infeasible for a valid graph; both warnings share it. Evidence: temp/wgsl-parity-completion-20261026/wgsl-analyzer-traces.txt."
+      "rationale": "This reported key comes from a CAST/BITCAST source. poly_uop_internal rejects every NULL source before interning and requires exactly one source for CAST/BITCAST (src/uop/ops.c:1404-1405 and1420-1423). These immutable UOps are the renderer input, so a published CAST with null src[0] cannot call wsm_get with a null key. Same operand invariant and statement as prior line117; prior detailed path: temp/wgsl-parity-completion-20261026/wgsl-analyzer-traces.txt."
     },
     {
       "path": "src/renderer/wgsl.c",
-      "line": 892,
+      "line": 897,
       "column": 26,
       "message": "Access to field 'dtype' results in a dereference of a null pointer",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "The full trace assumes CAST has n_src == 1 but src[0] == NULL. The immutable UOp constructor rejects every NULL source (uop/ops.c:1414-1416) and requires exactly one CAST/BITCAST source (1429-1433). WGSL receives these constructed UOps. The nullable branch is infeasible for a valid graph; both warnings share it. Evidence: temp/wgsl-parity-completion-20261026/wgsl-analyzer-traces.txt."
+      "rationale": "The CAST/BITCAST renderer reads its sole immutable source. poly_uop_internal rejects NULL sources and enforces exactly one CAST/BITCAST source before publication (src/uop/ops.c:1404-1405 and1420-1423). The earlier special-literal branch does not mutate that source. The prior trace assumed n_src==1 with src[0]==NULL, contrary to the constructor. Same source access as old line892; prior detailed path: temp/wgsl-parity-completion-20261026/wgsl-analyzer-traces.txt."
     },
     {
       "path": "src/schedule/indexing.c",
@@ -1021,75 +1012,75 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9626,
+      "line": 9668,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Einsum/rearrange token/rank invariants and successful shape extraction initialize consumed dimensions."
+      "rationale": "poly_uop_einsum first obtains each complete shape through uop_shape and rejects negative rank. It requires the input specification length to equal that rank, copies all dimensions into trace_shapes, and keeps trace specification length and x_ndim synchronized whenever a repeated axis is removed. Thus ci2<slen indexes the initialized x_shape prefix. The complete einsum owner is unchanged from the previous line9626 review; only the earlier triangular helper grew."
     },
     {
       "path": "src/tensor.c",
-      "line": 9718,
+      "line": 9760,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Einsum/rearrange token/rank invariants and successful shape extraction initialize consumed dimensions."
+      "rationale": "Each einsum trace_shapes row is initialized for its validated input specification length. Diagonal extraction replaces both the specification and shape with final_ndim entries, preserving their equal lengths. The rebuilding loop reads only d<strlen(input_specs[t]), which is that initialized prefix. Same unchanged einsum owner and statement as old line9718."
     },
     {
       "path": "src/tensor.c",
-      "line": 10096,
+      "line": 10138,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Einsum/rearrange token/rank invariants and successful shape extraction initialize consumed dimensions."
+      "rationale": "Rearrange starts with all ndim entries copied by successful uop_shape, then each unflatten step fills every new_shape entry before copying and updating cur_ndim. The token bijection and cur_ndim==n_lt check bound permutation indices. Each flatten group validates gs/ge against cur_ndim, reads only its initialized prefix, fills all nn result slots, then updates the stored prefix/count together. Statement and shape bookkeeping are unchanged from old line10096."
     },
     {
       "path": "src/tensor.c",
-      "line": 10348,
+      "line": 10390,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
       "disposition": "false_positive",
-      "rationale": "poly_pad_to_scatter_self requires uop_shape to return ndim+1. A positive uop_shape return validates dims/out_shape and copies every dimension, so indices below ndim are initialized. This is scatter shape extraction, not an einsum token invariant."
+      "rationale": "poly_pad_to_scatter_self requires uop_shape to return ndim+1. For every positive rank, uop_shape validates cached dims/out_shape and copies all shape.ndim dimensions before returning. Therefore i<ndim accesses initialized cur_shape and the caller-provided self_shape. This is the unchanged scatter owner from old line10348, not an einsum invariant."
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 4844,
+      "line": 4938,
       "column": 38,
       "message": "Array access (from variable 'b_parts') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "Division/modulo op and allocation predicates; GROUP/SINK flattening checks uint16 arity before immutable count/fill."
+      "rationale": "try_nest_by_factor is reached only for FLOORDIV/FLOORMOD from fold_divmod_general. It allocates n_terms+1 zeroed b_parts entries exactly when root is FLOORMOD and returns on allocation failure. The FLOORDIV branch continues before the reported else branch, so every b_parts write has the allocation. At most one remainder per term plus one additive remainder fits that capacity. Root opcode and n_terms are immutable. Same statement and owner as old line4844."
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 4848,
+      "line": 4942,
       "column": 24,
       "message": "Array access (from variable 'b_parts') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "Division/modulo op and allocation predicates; GROUP/SINK flattening checks uint16 arity before immutable count/fill."
+      "rationale": "try_nest_by_factor allocates n_terms+1 b_parts entries for the FLOORMOD path and returns if allocation fails. The alternate FLOORDIV branch continues before this write. At most n_terms term remainders have been appended, leaving the extra slot for const_rem. Root opcode and term count are unchanged during recursion. Same statement and owner as old line4848."
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5697,
+      "line": 5791,
       "column": 19,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "Division/modulo op and allocation predicates; GROUP/SINK flattening checks uint16 arity before immutable count/fill."
+      "rationale": "rule_clean_up_group_sink counts the exact flattened sources from immutable child arities, rejecting totals above UINT16_MAX. If n_src>0, malloc failure returns; if n_src==0, every flattenable child has zero arity and no copy loop executes. A positive child copy therefore implies successful allocation. Fill uses the same immutable classification/counts as the count pass. Same statement and owner as old line5697."
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5699,
+      "line": 5793,
       "column": 17,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "Division/modulo op and allocation predicates; GROUP/SINK flattening checks uint16 arity before immutable count/fill."
+      "rationale": "Every nonflattenable child contributes one in rule_clean_up_group_sink counting pass. Reaching this fill branch therefore implies n_src>0 and a successful checked allocation. Immutable source/classification data make the count and fill passes agree; zero total cannot reach this write. Same statement and owner as old line5699."
     },
     {
       "path": "src/uop/upat.c",
