@@ -172,9 +172,13 @@ def validate_pair(pair):
             raise ValueError('Baseline and candidate must use independent package/library installations')
         if not Path(baseline[key]).resolve().is_relative_to(Path(baseline['prefix']).resolve()):
             raise ValueError('baseline must load from its isolated environment')
-    if (Path(candidate['package']).resolve() != ROOT / 'py/polygrad/__init__.py' or
-            Path(candidate['library']).resolve() != ROOT / 'build/libpolygrad.so'):
-        raise ValueError('candidate loaded outside checkout')
+    for key, expected in (('package', ROOT / 'py/polygrad/__init__.py'),
+                          ('library', ROOT / 'build/libpolygrad.so')):
+        actual = Path(candidate[key]).resolve()
+        # The maintained build exposes a SONAME file through libpolygrad.so.
+        # Compare canonical identities, while still rejecting escaping symlinks.
+        if actual != expected.resolve() or not actual.is_relative_to(ROOT):
+            raise ValueError('candidate loaded outside checkout')
     if any(baseline[key] != candidate[key] for key in ('python', 'numpy_version')):
         raise ValueError('baseline and candidate require the same Python and NumPy versions')
 

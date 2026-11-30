@@ -140,6 +140,29 @@ def test_tampered_archive_is_rejected_before_install(bench, tmp_path, monkeypatc
     assert not (tmp_path / 'baseline/venv').exists()
 
 
+@pytest.mark.parametrize('outside', [False, True])
+def test_candidate_versioned_library_identity(bench, tmp_path, monkeypatch, outside):
+    checkout = tmp_path / 'checkout'
+    package = checkout / 'py/polygrad/__init__.py'
+    package.parent.mkdir(parents=True)
+    package.touch()
+    build = checkout / 'build'
+    build.mkdir()
+    target = (tmp_path if outside else build) / 'libpolygrad.so.108'
+    target.touch()
+    (build / 'libpolygrad.so').symlink_to(target)
+    monkeypatch.setitem(bench['validate_pair'].__globals__, 'ROOT', checkout)
+    pair = pair_metadata()
+    pair[1].update(package=str(package), library=str(target))
+    if outside:
+        with pytest.raises(ValueError, match='candidate loaded outside checkout'):
+            bench['validate_pair'](pair)
+    else:
+        # The loader reports the real SONAME file; the Makefile exposes its
+        # unversioned symlink. Both must identify this checkout's exact build.
+        bench['validate_pair'](pair)
+
+
 def test_existing_baseline_directory_is_not_reused(bench, tmp_path):
     with pytest.raises(FileExistsError):
         bench['prepare_baseline'](tmp_path)
