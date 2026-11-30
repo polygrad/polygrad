@@ -5835,13 +5835,18 @@ TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_
   uint32_t flags[] = {0, POLY_BIND_F_OPTIM, POLY_BIND_F_TRANSIENT_ZERO};
   float initial[] = {5, 6, 0};
   PolyTensor *offset = NULL;
+  int64_t shape[] = {1};
+  PolyDevice device = test_ctx_execution_device(ctx);
   for (int i = 0; i < 3; i++) {
-    PolyTensor *value = test_cpu_f32_tensor(ctx, 1, &initial[i], NULL);
+    /* AUX values and the model-created parameter must share placement. */
+    PolyTensor *value = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, device);
     ASSERT_NOT_NULL(value);
+    ASSERT_INT_EQ(
+        poly_buffer_write(ctx, poly_tensor_uop_physical(value), &initial[i], sizeof(float)), 0
+    );
     ASSERT_INT_EQ(poly_model_aux(model, names[i], value, flags[i]), POLY_STATUS_OK);
     if (i == 0) offset = value;
   }
-  int64_t shape[] = {1};
   PolyTensor *bias = poly_model_param(model, "bias", POLY_FLOAT32, shape, 1);
   PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, offset, bias);
   ASSERT_INT_EQ(poly_model_output(model, "output", sum), POLY_STATUS_OK);

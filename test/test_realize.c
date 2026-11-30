@@ -3487,8 +3487,14 @@ TEST(realize, multi_root_substitution_matches_ordered_opaque_body_pins) {
         roots[i] = nodes[permutation[i]];
 
       PolyCtxStats before = {0}, after_stats = {0};
+      ASSERT_INT_EQ(poly_uop_retain(ctx, outer), 0);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, replacement), 0);
+      ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
       ASSERT_INT_EQ(poly_ctx_stats(ctx, &before), 0);
       ASSERT_INT_EQ(poly_uop_substitute_many(ctx, roots, 4, from, to, 1, out), 0);
+      for (int i = 0; i < 4; i++)
+        ASSERT_INT_EQ(poly_uop_retain(ctx, out[i]), 0);
+      ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
       ASSERT_INT_EQ(poly_ctx_stats(ctx, &after_stats), 0);
       for (int i = 0; i < 4; i++)
         mapped[permutation[i]] = out[i];
@@ -3500,9 +3506,14 @@ TEST(realize, multi_root_substitution_matches_ordered_opaque_body_pins) {
       ASSERT_PTR_EQ(mapped[3]->src[0], outer_body);
       ASSERT_PTR_EQ(mapped[3]->src[1], mapped[1]);
       ASSERT_PTR_EQ(mapped[3]->src[2], replacement);
-      /* Only the rebuilt inner and outer owners are retained, independent of
-       * root order; no overwritten body rewrite remains in the CSE. */
+      /* Ordered traversal can first rewrite a body and later pin the original.
+       * Those superseded weak CSE entries must disappear at collection; only
+       * the rebuilt inner and outer owners remain reachable. */
       ASSERT_TRUE(after_stats.cse_entries == before.cse_entries + 2);
+      for (int i = 0; i < 4; i++)
+        poly_uop_release(ctx, out[i]);
+      poly_uop_release(ctx, replacement);
+      poly_uop_release(ctx, outer);
       poly_ctx_destroy(ctx);
     } while (realize_next_permutation(permutation, 4));
 
@@ -3528,8 +3539,14 @@ TEST(realize, multi_root_substitution_matches_ordered_opaque_body_pins) {
         roots[i] = nodes[hidden_permutation[i]];
 
       PolyCtxStats before = {0}, after_stats = {0};
+      ASSERT_INT_EQ(poly_uop_retain(ctx, outer), 0);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, replacement), 0);
+      ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
       ASSERT_INT_EQ(poly_ctx_stats(ctx, &before), 0);
       ASSERT_INT_EQ(poly_uop_substitute_many(ctx, roots, 3, from, to, 1, out), 0);
+      for (int i = 0; i < 3; i++)
+        ASSERT_INT_EQ(poly_uop_retain(ctx, out[i]), 0);
+      ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
       ASSERT_INT_EQ(poly_ctx_stats(ctx, &after_stats), 0);
       for (int i = 0; i < 3; i++)
         mapped[hidden_permutation[i]] = out[i];
@@ -3546,6 +3563,10 @@ TEST(realize, multi_root_substitution_matches_ordered_opaque_body_pins) {
       ASSERT_PTR_EQ(mapped[1], outer_body);
       ASSERT_PTR_EQ(mapped[2]->src[0], outer_body);
       ASSERT_TRUE(after_stats.cse_entries == before.cse_entries + (inner_body_frozen ? 0 : 1));
+      for (int i = 0; i < 3; i++)
+        poly_uop_release(ctx, out[i]);
+      poly_uop_release(ctx, replacement);
+      poly_uop_release(ctx, outer);
       poly_ctx_destroy(ctx);
     } while (realize_next_permutation(hidden_permutation, 3));
   }
