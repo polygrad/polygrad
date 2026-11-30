@@ -2321,7 +2321,10 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
       out = value ? onnx_index_axes(d, out, indices, 0, (int)count, value) : NULL;
       if (!out) return NULL;
     }
-    return out;
+    /* As in the grid path, stage the complete write before a downstream
+     * reduction repeats the index predicates in its inner loop. In particular,
+     * emulated int64 comparisons can make that fused shader too costly to compile. */
+    return is[0] ? poly_tensor_contiguous(ctx, out) : out;
   }
   if (!strcmp(op, "ScatterElements") || !strcmp(op, "Scatter")) {
     if (!arity(d, n, 3, 3) || !attrs(d, n, "|axis||reduction|") ||

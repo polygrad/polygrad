@@ -212,11 +212,12 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
     int count = 0;
     PolyUOp **nodes = poly_uop_toposort(ctx, poly_model_get_sink(m, "forward"), &count);
     ASSERT_TRUE(count > 0);
-    int reductions = 0, selections = 0;
+    int reductions = 0, selections = 0, materializations = 0;
     for (int i = 0; i < count; i++) {
       ASSERT_TRUE(nodes[i]->op != POLY_OP_CUSTOM);
       if (nodes[i]->op == POLY_OP_REDUCE) reductions++;
       if (nodes[i]->op == POLY_OP_WHERE) selections++;
+      if (nodes[i]->op == POLY_OP_CONTIGUOUS) materializations++;
     }
     if (!strcmp(cJSON_GetObjectItem(row, "name")->valuestring, "mlp")) {
       ASSERT_EQ(reductions, 2);
@@ -225,6 +226,10 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
     if (!strncmp(cJSON_GetObjectItem(row, "name")->valuestring, "if_", 3))
       ASSERT_EQ(selections, 1); /* Tinygrad If selects equal-shaped branch values with WHERE. */
     const char *fixture_name = cJSON_GetObjectItem(row, "name")->valuestring;
+    if (!strcmp(fixture_name, "scatter_computed_budget"))
+      /* The functional scatter must finish before its consumer reduction.
+       * Fusing this boundary repeats wide index predicates inside the reduction. */
+      ASSERT_TRUE(materializations > 0);
     if (!strncmp(fixture_name, "scatter_grid_", 13) && strcmp(fixture_name, "scatter_grid_large"))
       ASSERT_EQ(reductions, 0); /* Grid writes must not construct one-hot gather reductions. */
     int maps = 0;
