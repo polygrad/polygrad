@@ -2382,28 +2382,6 @@ static int count_ops(PolyCtx *ctx, PolyUOp *sink, PolyOps op) {
   return count;
 }
 
-static int count_buffer_addrspace(PolyCtx *ctx, PolyUOp *sink, PolyAddrSpace addrspace) {
-  int n_topo = 0, count = 0;
-  PolyUOp **topo = poly_uop_toposort(ctx, sink, &n_topo);
-  for (int i = 0; i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    if (u->op == POLY_OP_BUFFER && u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
-        u->arg.param->addrspace == addrspace)
-      count++;
-  }
-  return count;
-}
-
-static int count_stage_addrspace(PolyCtx *ctx, PolyUOp *sink, PolyAddrSpace addrspace) {
-  int n_topo = 0, count = 0;
-  PolyUOp **topo = poly_uop_toposort(ctx, sink, &n_topo);
-  for (int i = 0; i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    if (u->op == POLY_OP_STAGE && poly_bufferize_arg_addrspace(u->arg) == addrspace) count++;
-  }
-  return count;
-}
-
 TEST(tc, structural_matmul_ast_shape) {
   /* Verify the test AST has the expected structure: REDUCE(ADD, CAST(MUL(f16,f16))) */
   PolyCtx *ctx = poly_ctx_new();

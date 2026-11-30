@@ -344,10 +344,6 @@ static const char *cuda_source_illegal_wide_f32_vector(const char *src) {
   return NULL;
 }
 
-static bool cuda_source_has_illegal_wide_f32_vector(const char *src) {
-  return cuda_source_illegal_wide_f32_vector(src) != NULL;
-}
-
 /* Render tests */
 
 TEST_BACKEND(cuda, native_fp8_types_match_current_renderer) {
