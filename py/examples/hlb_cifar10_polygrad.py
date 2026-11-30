@@ -480,7 +480,8 @@ def main() -> None:
 
     for step in range(steps):
         xb, yb = next(batches)
-        opt.lr = lr_for_step(step, steps, lr, final_lr_ratio)
+        step_lr = lr_for_step(step, steps, lr, final_lr_ratio)
+        opt.lr.assign(step_lr).realize()
         before = polygrad.stats()
         st = time.perf_counter()
         with Context(TRAINING=1):
@@ -496,7 +497,7 @@ def main() -> None:
         schedules = stat_delta(before, after, "runtime_cache_misses")
         print(
             f"{step:3d} {elapsed_ms:8.2f} ms run, "
-            f"{loss_value:8.4f} loss, {opt.lr:.6f} LR, "
+            f"{loss_value:8.4f} loss, {step_lr:.6f} LR, "
             f"{launches} launches, {schedules} schedule misses"
         )
 
