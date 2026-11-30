@@ -6414,3 +6414,26 @@ def test_kaiming_uniform_matches_pinned_uniform_formula(shape):
         rt.Tensor.manual_seed(17)
         expected = rt.Tensor.uniform(shape, low=-bound, high=bound).numpy()
         np.testing.assert_array_equal(actual, expected)
+
+
+def test_tensor_registry_releases_dead_wrappers_without_a_sweep():
+    import copy
+    from polygrad.tensor import all_tensors
+
+    gc.collect()
+    # Retain earlier tests' live owners while measuring changes to the registry.
+    initial = [obj for ref in list(all_tensors) if (obj := ref()) is not None]
+    with Runtime(device='CPU') as rt:
+        a = rt.Tensor([1., 2.]).realize()
+        foreign = Tensor([2., 1.]).realize()
+        for _ in range(64):
+            (a + 1).numpy()
+            (foreign + 1) * 2
+        b = copy.copy(a)
+        b.cycle = b
+        observed = weakref.ref(b)
+        del b
+        gc.collect()
+        assert observed() is None
+        registered = {id(ref()) for ref in list(all_tensors)}
+        assert registered == {id(t) for t in [*initial, a, foreign]}

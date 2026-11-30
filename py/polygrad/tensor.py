@@ -31,6 +31,14 @@ _next_custom_kernel_grad_key = 1
 _custom_kernel_grad_lock = threading.Lock()
 
 
+def _remove_tensor_ref(ref):
+    all_tensors.pop(ref, None)
+
+
+def _register_tensor(tensor):
+    all_tensors[weakref.ref(tensor, _remove_tensor_ref)] = None
+
+
 def _custom_kernel_grad_key(ctx, grad_fxn):
     global _next_custom_kernel_grad_key
     if grad_fxn is None:
@@ -863,7 +871,7 @@ class Tensor:
         self._is_param = True
         if isinstance(_uop, UOp) and _uop._owned:
             self._root_wrappers = {'current': weakref.ref(_uop)}
-        all_tensors[weakref.ref(self)] = None
+        _register_tensor(self)
 
     def _replace_core_tensor(self, tensor):
         old = getattr(self, '_tensor', None)
@@ -1668,7 +1676,7 @@ class Tensor:
         ret._dtype_str = _uop_dtype_name(self._ctx, current, self._dtype_str)
         ret._grad = None
         ret._is_param = True
-        all_tensors[weakref.ref(ret)] = None
+        _register_tensor(ret)
         return ret
 
     def _resolve_dim(self, dim, *, extra=False):
