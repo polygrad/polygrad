@@ -9148,7 +9148,6 @@ static int poly_resolve_sort_flip_axes(int64_t *axes, int n_axes, int ndim) {
 
 static bool poly_sort_bound_arg(PolyDType dt, bool use_min, PolyArg *out) {
   if (!out) return false;
-  dt = dt;
   if (poly_dtype_is_float(dt)) {
     double bound = poly_dtype_float_max(dt);
     *out = poly_arg_float(use_min ? -bound : bound);

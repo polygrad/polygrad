@@ -265,7 +265,6 @@ static const PolyDType *dtype_table[N_DTYPES] = {
 };
 
 static int dtype_to_index(PolyDType dt) {
-  dt = dt;
   for (int i = 0; i < N_DTYPES; i++)
     if (poly_dtype_eq(dt, *dtype_table[i])) return i;
   return -1;

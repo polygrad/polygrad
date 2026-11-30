@@ -164,21 +164,18 @@ static inline PolyUOp *cdt(PolyCtx *ctx, PolyDType dt, double v) {
 }
 
 PolyUOp *poly_uop_const_exact_int(PolyCtx *ctx, PolyDType dt, int64_t value) {
-  dt = dt;
   if (poly_dtype_is_bool(dt)) return poly_uop0(ctx, POLY_OP_CONST, dt, poly_arg_bool(value != 0));
   if (!poly_dtype_is_int(dt)) return NULL;
   return poly_uop0(ctx, POLY_OP_CONST, dt, poly_arg_int(value));
 }
 
 PolyUOp *poly_uop_const_exact_float(PolyCtx *ctx, PolyDType dt, double value) {
-  dt = dt;
   if (!poly_dtype_is_float(dt)) return NULL;
   return poly_uop0(ctx, POLY_OP_CONST, dt, poly_arg_float(value));
 }
 
 bool poly_dtype_bound_const(PolyCtx *ctx, PolyDType dt, bool use_min, PolyUOp **out) {
   if (!ctx || !out) return false;
-  dt = dt;
   if (poly_dtype_is_float(dt)) {
     double bound = poly_dtype_float_max(dt);
     *out = poly_uop_const_exact_float(ctx, dt, use_min ? -bound : bound);
