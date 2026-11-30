@@ -1017,6 +1017,11 @@ await pg.dispose()
 
 Async capture requires an idle Runtime: await earlier work, including pending
 readbacks and disposal, before starting it.
+During the synchronous part of a capture callback, reading Tensor data from
+any runtime is rejected, including starting an async read. After an `await`,
+independent runtimes can make progress. Keep values from their host reads out
+of the captured computation: replay cannot observe a later change to a JS scalar.
+Pass changing values as Tensor inputs on the capturing runtime.
 During capture, start intermediate realizations before the callback's first
 `await`, or build lazily and return the Tensors. Realization after yielding is
 rejected. Other execution, readback and Model calls on that Runtime must wait

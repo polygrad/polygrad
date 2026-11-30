@@ -485,6 +485,12 @@ function createBoundTensorClass(runtime) {
       for (const tensor of owners) tensor._pendingAsync.delete(run)
     })
   }
+  function withTensorReadback(tensors, fn) {
+    // Check where the read is requested, before work can yield to another author.
+    try { assertJitBufferAccess(_runtime) }
+    catch (error) { return Promise.reject(error) }
+    return withTensorAsync(tensors, fn)
+  }
   const uopKey = (uop) => {
     if (!uop) return '0'
     if (ffi.poly_uop_key) return String(ffi.poly_uop_key(uop))
@@ -1222,7 +1228,7 @@ function createBoundTensorClass(runtime) {
     }
 
     toArrayAsync() {
-      return withTensorAsync([this], () => this._toArrayAsyncUnleased())
+      return withTensorReadback([this], () => this._toArrayAsyncUnleased())
     }
 
     toTypedArray() {
@@ -1269,7 +1275,7 @@ function createBoundTensorClass(runtime) {
       for (const t of tensors) {
         if (t._rt !== rt) throw new Error('Tensor.toTypedArraysAsync tensors must share a runtime')
       }
-      return withTensorAsync(tensors, async () => {
+      return withTensorReadback(tensors, async () => {
         const owned = []
         try {
           const prepared = tensors.map(t => t._prepareReadback(owned))
@@ -1299,7 +1305,7 @@ function createBoundTensorClass(runtime) {
     }
 
     itemAsync() {
-      return withTensorAsync([this], async () => {
+      return withTensorReadback([this], async () => {
         const shape = this.shape
         const arr = await this._toArrayAsyncUnleased()
         if (arr.length !== 1) {
@@ -1315,7 +1321,7 @@ function createBoundTensorClass(runtime) {
     }
 
     tolistAsync() {
-      return withTensorAsync([this], async () => {
+      return withTensorReadback([this], async () => {
         const shape = this.shape
         return _buildNested(await this._toArrayAsyncUnleased(), shape, 0, 0).value
       })

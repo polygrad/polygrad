@@ -2,6 +2,19 @@
 
 const { PolyAsyncRequired } = require('./errors')
 
+// The sync and async browser bundles can coexist in one realm. Share only
+// the synchronous author stack; suspended captures still belong to a Runtime.
+const authorKey = Symbol.for('polygrad.jit.captureAuthor')
+function callCaptureAuthor(author) {
+  const previous = globalThis[authorKey]
+  globalThis[authorKey] = true
+  try { return author() }
+  finally {
+    if (previous === undefined) delete globalThis[authorKey]
+    else globalThis[authorKey] = previous
+  }
+}
+
 function assertJitExecution(runtime) {
   if (runtime._jitCapture && !runtime._jitCapture._callbackActive) {
     throw new Error('execution during JIT capture must start before the callback\'s first await; ' +
@@ -12,7 +25,7 @@ function assertJitExecution(runtime) {
 
 // Tinygrad Tensor._buffer rejects reads whose values would be baked into capture.
 function assertJitBufferAccess(runtime) {
-  if (runtime._jitCapture) {
+  if (runtime._jitCapture || globalThis[authorKey]) {
     throw new Error('cannot access tensor data during JIT capture, the value will be baked in')
   }
 }
@@ -279,7 +292,7 @@ function createBoundJit(runtime) {
         runtime._jitCapture = this
         this._callbackActive = true
         try {
-          ret = resolveUserReturn(this.fxn(...args))
+          ret = resolveUserReturn(callCaptureAuthor(() => this.fxn(...args)))
           realizeReturn(ret, Tensor)
           const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
           if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
@@ -385,7 +398,7 @@ function createBoundJit(runtime) {
           // Only the callback's initial stack may admit execution. Promise
           // continuations have no portable browser-local ownership identity.
           this._callbackActive = true
-          try { ret = this._invokeAsyncCallback(args) } finally { this._callbackActive = false }
+          try { ret = callCaptureAuthor(() => this._invokeAsyncCallback(args)) } finally { this._callbackActive = false }
           if (ret && typeof ret.then === 'function') ret = await ret
           if (this._capturePending.length) await Promise.all(this._capturePending)
           if (runtime._usesAsyncHostBridge()) {

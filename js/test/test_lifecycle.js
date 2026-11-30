@@ -114,6 +114,52 @@ async function runLifecycleTests(create, {filter = ''} = {}) {
     } finally { await f.dispose(); await x.dispose() }
   })
 
+  await test('synchronous capture rejects a foreign scalar and retries', async rt => {
+    const other = await create({device:'cpu'})
+    const x = new rt.Tensor([1]), scalar = new other.Tensor([10])
+    let foreign = true
+    const author = v => v.add(foreign ? scalar.item() : 2)
+    const f = rt._usesAsyncHostBridge() ? rt.jitAsync(author) : rt.jit(author)
+    const run = async () => (await f(x)).itemAsync()
+    try {
+      await x.realizeAsync()
+      equal(await run(), 11)
+      await reject(run, /baked in/)
+      scalar.copyFrom(new Int32Array([20]))
+      equal(scalar.item(), 20)
+      foreign = false
+      equal(await run(), 3)
+      equal(await run(), 3)
+    } finally { await f.dispose(); await x.dispose(); await other.dispose() }
+  })
+
+  await test('async capture rejects foreign readback at admission', async rt => {
+    const other = await create(), x = await input(rt)
+    const scalar = new other.Tensor([10])
+    await scalar.realizeAsync()
+    let check = false
+    const f = rt.jitAsync(async v => {
+      if (check) {
+        const reads = [scalar.itemAsync(), scalar.toArrayAsync(), scalar.tolistAsync(),
+          scalar.toTypedArrayAsync(), other.Tensor.toTypedArraysAsync(scalar)]
+        for (const result of await Promise.allSettled(reads)) {
+          assert(result.status === 'rejected' && /baked in/.test(result.reason.message),
+            'foreign read was admitted on the capture author stack')
+        }
+        throw Error('author retry')
+      }
+      return v.add(1)
+    })
+    try {
+      await f(x)
+      check = true
+      await reject(() => f(x), /author retry/)
+      equal(await scalar.itemAsync(), 10)
+      check = false
+      for (let i = 0; i < 2; i++) equal(Array.from(await (await f(x)).toArrayAsync()), [2,3,4])
+    } finally { await f.dispose(); await x.dispose(); await other.dispose() }
+  })
+
   await test('capture in one runtime permits another runtime read', async rt => {
     const other = await create(), x = await input(rt), y = await input(other)
     let release, began, hold = false

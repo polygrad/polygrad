@@ -118,8 +118,18 @@ function testBrowserConditionAsync() {
 
 function testBrowserAsyncSubpath() {
   const out = nodeModuleEval(`
+    import { create } from 'polygrad/browser'
     import { createAsync } from 'polygrad/browser/async'
+    import assert from 'node:assert/strict'
     const rt = await createAsync({core:'wasm'})
+    const peer = create({core:'wasm'})
+    const scalar = new peer.Tensor([10]), x = new rt.Tensor([1])
+    const f = rt.jit(v => v.add(scalar.item()))
+    try {
+      assert.equal(f(x).item(), 11)
+      assert.throws(() => f(x), /baked in/)
+      assert.equal(scalar.item(), 10)
+    } finally { f.dispose(); peer.dispose() }
     const y = new rt.Tensor([1,2,3]).mul(7)
     console.log(Array.from(y.toArray()).join(','))
     rt.dispose()
