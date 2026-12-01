@@ -2066,6 +2066,39 @@ TEST(codegen, scheduler_control_flow_rejects_cyclic_siblings) {
   PASS();
 }
 
+TEST(codegen, linearizer_control_sets_cross_word_boundaries) {
+  enum { LOOPS = 67 };
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *ends[LOOPS];
+  for (int i = 0; i < LOOPS; i++) {
+    PolyUOp *range = poly_uop_range(ctx, 8, i, POLY_AXIS_LOOP);
+    PolyUOp *body = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_int(i));
+    ends[i] = poly_uop_end(ctx, body, &range, 1);
+  }
+  PolyUOp *sink =
+      poly_apply_control_flow(ctx, poly_test_kernel_sink(ctx, ends, LOOPS, "many_loops"));
+  int n = 0, closed = 0;
+  PolyUOp **linear = sink ? poly_linearize(ctx, sink, &n) : NULL;
+  PolyUOp *active = NULL, *last_end = NULL;
+  bool valid = linear != NULL;
+  for (int i = 0; valid && i < n; i++) {
+    PolyUOp *u = linear[i];
+    if (u->op == POLY_OP_RANGE) {
+      valid = !active && (last_end ? u->n_src == 2 && u->src[1] == last_end : u->n_src == 1);
+      active = u;
+    } else if (u->op == POLY_OP_END) {
+      valid = active && u->n_src == 2 && u->src[1] == active;
+      last_end = u;
+      active = NULL;
+      closed++;
+    }
+  }
+  free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid && !active && closed == LOOPS);
+  PASS();
+}
+
 TEST(codegen, scheduler_range_tuple_orders_split_before_type) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t apath = 5, bpath = 0;

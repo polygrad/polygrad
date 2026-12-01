@@ -188,6 +188,17 @@ static inline void bitset_clear(uint64_t *bs, int bit) {
   bs[(unsigned)bit >> 6] &= ~((uint64_t)1 << (bit & 63));
 }
 
+/* Rows follow topological order, but only RANGE (and, for CFG, END) nodes
+ * can be members. A large arithmetic kernel may have only one loop. */
+static int control_columns(PolyUOp **topo, int n, bool include_ends, int *column) {
+  int members = 0;
+  for (int i = 0; i < n; i++) {
+    PolyOps op = topo[i]->op;
+    column[i] = (op == POLY_OP_RANGE || (include_ends && op == POLY_OP_END)) ? members++ : -1;
+  }
+  return members ? 1 + (members - 1) / 64 : 1;
+}
+
 /* UOp.ended_ranges / _ranges, using the shared current range_start table.
  * STORE predicates do not end their ranges; treating them as END operands
  * changes run-count priorities and can reset an accumulator inside its loop. */
@@ -197,12 +208,13 @@ static void apply_uop_ended_ranges(
     PolyUOp **topo,
     IntMap *idx,
     uint64_t *all_ranges,
+    const int *column,
     int words
 ) {
   int rs = poly_range_start(u->op);
   if (u->op == POLY_OP_AFTER) {
     for (int j = 1; j < u->n_src; j++)
-      apply_uop_ended_ranges(r, u->src[j], topo, idx, all_ranges, words);
+      apply_uop_ended_ranges(r, u->src[j], topo, idx, all_ranges, column, words);
     return;
   }
   if (rs < 0) return;
@@ -210,7 +222,7 @@ static void apply_uop_ended_ranges(
     int si = imap_try_get(idx, u->src[j]);
     if (si < 0) continue;
     if (topo[si]->op == POLY_OP_RANGE) {
-      bitset_clear(r, si);
+      bitset_clear(r, column[si]);
     } else {
       const uint64_t *er = all_ranges + (size_t)si * (size_t)words;
       for (int w = 0; w < words; w++)
@@ -224,12 +236,13 @@ static int dep_count_in_siblings(
     int words,
     int idx,
     const int *siblings,
+    const int *column,
     int n_siblings
 ) {
   const uint64_t *d = deps + (size_t)idx * (size_t)words;
   int cnt = 0;
   for (int i = 0; i < n_siblings; i++)
-    if (bitset_has(d, siblings[i])) cnt++;
+    if (bitset_has(d, column[siblings[i]])) cnt++;
   return cnt;
 }
 
@@ -243,8 +256,14 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
     extra_dep[i] = -1;
   if (n == 0) return extra_dep;
 
-  int words = n / 64 + (n % 64 != 0);
+  int *column = linearizer_malloc((size_t)n * sizeof(*column));
+  if (!column) {
+    free(extra_dep);
+    return NULL;
+  }
+  int words = control_columns(topo, n, true, column);
   if ((size_t)n > SIZE_MAX / sizeof(uint64_t) / (size_t)words) {
+    free(column);
     free(extra_dep);
     return NULL;
   }
@@ -257,6 +276,7 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
     free(nest_parent);
     free(siblings);
     free(scores);
+    free(column);
     free(extra_dep);
     return NULL;
   }
@@ -283,22 +303,23 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
 
       for (int x = 0; x < n; x++) {
         if (nest_parent[x] != -1 || topo[x]->op != POLY_OP_END) continue;
-        if (!bitset_has(du, x)) continue;
+        if (!bitset_has(du, column[x])) continue;
 
         bool ok = (u->op == POLY_OP_SINK);
-        if (!ok && parent_rng_idx >= 0) {
+        if (!ok && parent_rng_idx >= 0 && column[parent_rng_idx] >= 0) {
           const uint64_t *dx = deps + (size_t)x * (size_t)words;
-          ok = bitset_has(dx, parent_rng_idx);
+          ok = bitset_has(dx, column[parent_rng_idx]);
         }
         if (ok) nest_parent[x] = i;
       }
     }
 
-    if (u->op == POLY_OP_RANGE || u->op == POLY_OP_END) bitset_set(du, i);
+    if (u->op == POLY_OP_RANGE || u->op == POLY_OP_END) bitset_set(du, column[i]);
   }
 
   /* For each parent, order sibling ENDs and create RANGE -> dependency edge. */
   for (int parent = 0; parent < n; parent++) {
+    if (topo[parent]->op != POLY_OP_END && topo[parent]->op != POLY_OP_SINK) continue;
     int n_siblings = 0;
     for (int j = 0; j < n; j++) {
       if (nest_parent[j] == parent) siblings[n_siblings++] = j;
@@ -306,7 +327,7 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
     if (n_siblings <= 0) continue;
 
     for (int i = 0; i < n_siblings; i++)
-      scores[i] = dep_count_in_siblings(deps, words, siblings[i], siblings, n_siblings);
+      scores[i] = dep_count_in_siblings(deps, words, siblings[i], siblings, column, n_siblings);
 
     /* Sort siblings by dependency count (stable insertion sort). */
     for (int i = 1; i < n_siblings; i++) {
@@ -330,7 +351,7 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
         int y_range = imap_try_get(idx, y->src[1]);
         if (y_range < 0 || topo[y_range]->op != POLY_OP_RANGE) continue;
         const uint64_t *dx = deps + (size_t)x_idx * (size_t)words;
-        if (x_idx == y_range || bitset_has(dx, y_range)) goto cyclic;
+        if (x_idx == y_range || bitset_has(dx, column[y_range])) goto cyclic;
         if (extra_dep[y_range] < 0) extra_dep[y_range] = x_idx;
       }
     } else if (topo[parent]->op == POLY_OP_END && topo[parent]->n_src > 1) {
@@ -343,7 +364,7 @@ static int *build_control_edges(PolyUOp **topo, int n, IntMap *idx) {
         int y_range = imap_try_get(idx, y->src[1]);
         if (y_range < 0 || topo[y_range]->op != POLY_OP_RANGE) continue;
         const uint64_t *dx = deps + (size_t)x_idx * (size_t)words;
-        if (x_idx == y_range || bitset_has(dx, y_range)) goto cyclic;
+        if (x_idx == y_range || bitset_has(dx, column[y_range])) goto cyclic;
         if (extra_dep[y_range] < 0) extra_dep[y_range] = x_idx;
       }
     }
@@ -357,6 +378,7 @@ cyclic:
   free(extra_dep);
   extra_dep = NULL;
 done:
+  free(column);
   free(deps);
   free(nest_parent);
   free(siblings);
@@ -851,16 +873,22 @@ static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
   return ret;
 }
 
-static void tuplize_merge_sort_rec(TuplizeCmpCtx *tc, int *arr, int *tmp, int lo, int hi) {
+typedef bool (*IndexAfter)(void *state, int left, int right);
+
+static bool tuplize_after(void *state, int left, int right) {
+  return tuplize_cmp_idx(state, left, right) == 1;
+}
+
+static void stable_sort_indices(int *arr, int *tmp, int lo, int hi, IndexAfter after, void *state) {
   if (hi - lo <= 1) return;
   int mid = lo + (hi - lo) / 2;
-  tuplize_merge_sort_rec(tc, arr, tmp, lo, mid);
-  tuplize_merge_sort_rec(tc, arr, tmp, mid, hi);
+  stable_sort_indices(arr, tmp, lo, mid, after, state);
+  stable_sort_indices(arr, tmp, mid, hi, after, state);
 
   int i = lo, j = mid, k = lo;
   while (i < mid && j < hi) {
     /* Python's sorted is stable, so equal tuplize keys keep topo order. */
-    if (tuplize_cmp_idx(tc, arr[i], arr[j]) != 1)
+    if (!after(state, arr[i], arr[j]))
       tmp[k++] = arr[i++];
     else
       tmp[k++] = arr[j++];
@@ -888,7 +916,7 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
     order[i] = i;
 
   TuplizeCmpCtx tc = {.topo = topo, .idx = idx, .memo = &memo};
-  tuplize_merge_sort_rec(&tc, order, tmp, 0, n);
+  stable_sort_indices(order, tmp, 0, n, tuplize_after, &tc);
 
   /* tinygrad enumerates the stable sorted list directly:
    *   nkey = {u:i for i,u in enumerate(sorted(... + x.tuplize))}
@@ -901,6 +929,21 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
   free(order);
   free(tmp);
   return rank;
+}
+
+typedef struct {
+  const int *range_count, *priority, *tuplize_rank;
+  const int64_t *extra;
+} LinearPriority;
+
+static bool priority_after(void *state, int left, int right) {
+  const LinearPriority *key = state;
+  if (key->range_count[left] != key->range_count[right])
+    return key->range_count[left] > key->range_count[right];
+  if (key->priority[left] != key->priority[right])
+    return key->priority[left] > key->priority[right];
+  if (key->extra[left] != key->extra[right]) return key->extra[left] > key->extra[right];
+  return key->tuplize_rank && key->tuplize_rank[left] > key->tuplize_rank[right];
 }
 
 PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
@@ -918,7 +961,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   Heap heap = {0};
   uint64_t *ranges = NULL;
   int *out_deg = NULL, *prio = NULL, *tuplize_rank = NULL, *ideal = NULL, *nkey = NULL;
-  int *range_count = NULL;
+  int *range_count = NULL, *column = NULL;
   int64_t *extra = NULL;
   PolyUOp **result = NULL;
   int rlen = 0;
@@ -931,7 +974,9 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   /* 3. Compute ranges bitset per UOp (forward pass).
    * Mirrors tinygrad's UOp.ranges property: the set of RANGE ops
    * each UOp is "inside". Empty loops still contribute one nesting level. */
-  int words = n / 64 + (n % 64 != 0);
+  column = linearizer_malloc((size_t)n * sizeof(*column));
+  if (!column) goto fail;
+  int words = control_columns(topo, n, false, column);
   if ((size_t)n > SIZE_MAX / sizeof(uint64_t) / (size_t)words) goto fail;
   ranges = linearizer_calloc((size_t)n * (size_t)words, sizeof(uint64_t));
   if (!ranges) goto fail;
@@ -947,13 +992,13 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
         r[w] |= sr[w];
     }
     /* Remove ended ranges */
-    apply_uop_ended_ranges(r, u, topo, &idx, ranges, words);
+    apply_uop_ended_ranges(r, u, topo, &idx, ranges, column, words);
     /* RANGE source 0 is any same-dtype sint bound expression; additional
      * sources are control-flow ordering only (uop/spec.py:73-76). */
     if (u->op == POLY_OP_RANGE) {
       assert(u->n_src >= 1 && "RANGE must have at least one source (bound)");
       assert(poly_dtype_eq(u->dtype, u->src[0]->dtype) && "RANGE bound dtype must match");
-      bitset_set(r, i);
+      bitset_set(r, column[i]);
     }
   }
 
@@ -994,54 +1039,12 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   for (int i = 0; i < n; i++)
     ideal[i] = i;
 
-  /* Insertion sort (stable, sufficient for kernel sizes).
-   * Sort key: (range_count, priority, extra, tuplize).
-   * Matches tinygrad's sorted(lst, key=lambda x: priorities[x]+x.tuplize). */
-  for (int i = 1; i < n; i++) {
-    int ki = ideal[i];
-    int kp = prio[ki];
-    int64_t ke = extra[ki];
-    int j = i - 1;
-    while (j >= 0) {
-      int ji = ideal[j];
-      int rc = (range_count[ji] > range_count[ki]) - (range_count[ji] < range_count[ki]);
-      if (rc > 0) {
-        ideal[j + 1] = ideal[j];
-        j--;
-        continue;
-      }
-      if (rc < 0) break;
-      if (prio[ji] > kp) {
-        ideal[j + 1] = ideal[j];
-        j--;
-        continue;
-      }
-      if (prio[ji] < kp) break;
-      if (extra[ji] > ke) {
-        ideal[j + 1] = ideal[j];
-        j--;
-        continue;
-      }
-      if (extra[ji] < ke) break;
-      if (tuplize_rank && tuplize_rank[ji] > tuplize_rank[ki]) {
-        ideal[j + 1] = ideal[j];
-        j--;
-        continue;
-      }
-      if (tuplize_rank && tuplize_rank[ji] < tuplize_rank[ki]) break;
-      /* Final tiebreak: topo index */
-      if (ji > ki) {
-        ideal[j + 1] = ideal[j];
-        j--;
-      } else
-        break;
-    }
-    ideal[j + 1] = ki;
-  }
-
-  /* nkey[i] = position of topo[i] in ideal order */
+  /* Start in topo order so equal priority tuples retain that order. nkey
+   * doubles as merge scratch before it is filled with the inverse permutation. */
   nkey = linearizer_malloc((size_t)n * sizeof(int));
   if (!nkey) goto fail;
+  LinearPriority key = {range_count, prio, tuplize_rank, extra};
+  stable_sort_indices(ideal, nkey, 0, n, priority_after, &key);
   for (int i = 0; i < n; i++)
     nkey[ideal[i]] = i;
 
@@ -1104,6 +1107,7 @@ cleanup:
   imap_destroy(&idx);
   heap_destroy(&heap);
   free(ranges);
+  free(column);
   free(out_deg);
   free(range_count);
   free(prio);
