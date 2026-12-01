@@ -278,7 +278,9 @@ also completes the update. Dropping the moments skips it. `norm.call(x)` always
 uses frozen statistics. Consume JIT results before the next replay.
 
 Correction starts after more than `warmupSteps` accepted batches (default
-100,000). Each column uses sample variance, epsilon defaults to 0.001 and
+100,000). As in SB3-Contrib, once correction is active a constant feature can
+have a NaN input gradient even when its output is finite. Each column uses
+sample variance, epsilon defaults to 0.001 and
 momentum to 0.01. Checkpoints use the same names as Python: `ra_mean`,
 `ra_var`, `steps`, and, with affine enabled, `scale` and `bias`.
 

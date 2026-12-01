@@ -254,7 +254,9 @@ Call `norm.commit(moments)` once on acceptance. Dropping the moments leaves
 the running state intact. `norm(x)` always uses frozen statistics, including
 during training. Consume JIT results before replay reuses their output buffers.
 
-Each column uses sample variance. Detached corrections are enabled when the number
+Each column uses sample variance. A constant feature has finite training gradients
+during warmup. After correction starts, its input gradient can be NaN because
+the Contrib correction differentiates the square root of the raw batch variance. Detached corrections are enabled when the number
 of committed batches exceeds `warmup_steps` (default 100,000). The default
 epsilon is 0.001 and momentum is 0.01. State dictionaries contain `ra_mean`,
 `ra_var`, `steps` and, with affine enabled, `scale` and `bias`. Restore them
