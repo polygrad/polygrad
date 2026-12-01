@@ -299,12 +299,10 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     if mode == "semantic":
         tinygrad["steps"] = tinygrad["steps"][:1]
     polygrad = copy.deepcopy(tinygrad)
-    polygrad["counters"].update(kernel_count=190, global_mem=749818132, global_ops=76138097953)
+    polygrad["counters"].update(kernel_count=170, global_mem=749812628, global_ops=76138091665)
     for window in polygrad["timing_windows"]:
-        window["counters"]["global_mem"] += 16
-        window["counters"]["global_ops"] = 76138097953 if window["step"] == 0 else 76132000905
-        if window["step"] == 0:
-            window["counters"]["kernel_count"] += 1
+        window["counters"].update(polygrad["counters"] if window["step"] == 0 else
+                                  {"kernel_count": 4, "global_mem": 749215020, "global_ops": 76131994617})
 
     for engine in ("tinygrad", "polygrad"):
         root = tmp_path / engine
@@ -336,7 +334,7 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     result = check(polygrad)
     assert not result["findings"], result["findings"]
     records = [result] if mode == "semantic" else result["steps"]
-    assert all(record["approved_schedule_difference"] == "PG-DIV-043, PG-DIV-061" for record in records)
+    assert all(record["approved_schedule_difference"] == "PG-DIV-043, PG-DIV-061, PG-DIV-070" for record in records)
     # The raw inequality must remain visible; approval is not numeric equality.
     assert not records[0]["counters"]["kernel_count"]["equal"]
 
@@ -350,7 +348,7 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
         for index in range(len(hlb.TIMING_PHASES)):
             for field in fields:
                 changed = copy.deepcopy(polygrad)
-                changed["timing_windows"][index]["counters"][field] += 1
+                changed["timing_windows"][index]["counters"][field] += 2
                 assert any(f'steps[{index}].counter.{field}:' in finding
                            for finding in check(changed)["findings"]), (index, field)
     else:
@@ -362,8 +360,10 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     policy_path = tmp_path / "test/fixtures/parity_divergences.json"
     policy_path.parent.mkdir(parents=True)
     monkeypatch.setattr(hlb, "ROOT", tmp_path)
-    for divergence in ("PG-DIV-043", "PG-DIV-061"):
+    for divergence in ("PG-DIV-043", "PG-DIV-061", "PG-DIV-070"):
         for field, value in (("status", "open_debt"), ("stages", ["value"]), ("upstream_commits", [])):
+            if divergence == "PG-DIV-070" and field == "upstream_commits":
+                continue  # Local sort policy has no upstream commit.
             revoked = copy.deepcopy(registry)
             row = next(row for row in revoked["entries"] if row["id"] == divergence)
             row[field] = value

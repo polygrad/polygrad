@@ -865,17 +865,18 @@ def approved_schedule_difference(
     # PG-DIV-043 stages Tensor._next_counter's two uint32 words before updating
     # them for randperm: one extra eager launch, 8 bytes read + 8 written.
     # PG-DIV-061 retains floating zero products, increasing estimated ops.
-    # Pin + exactly f0abe5fa7 and the x*0 restriction from 9972be777 reproduces
-    # the complete tuples in all eight windows. Replay batches the extra copy.
+    # PG-DIV-070 changes the length-32 argsort in randperm: 22 -> 2 kernels,
+    # 5504 fewer bytes and 6288 fewer ops than the old eager schedule. CUDA
+    # graph replay counts the captured batches and saves one reported launch.
     # This is an exact workload allowance, not a general +1-kernel tolerance.
     if config not in (SEMANTIC_CONFIG, TIMING_CONFIG):
         return None
     if phase == "eager":
         expected = (189, 749818116, 75322305825)
-        corrected = (190, 749818132, 76138097953)
+        corrected = (170, 749812628, 76138091665)
     elif config == TIMING_CONFIG and phase in TIMING_PHASES[1:]:
         expected = (5, 749220508, 75316208777)
-        corrected = (5, 749220524, 76132000905)
+        corrected = (4, 749215020, 76131994617)
     else:
         return None
     names = ("kernel_count", "global_mem", "global_ops")
@@ -894,7 +895,10 @@ def approved_schedule_difference(
            rows[0].get("kind") != "upstream_backport" or stage not in rows[0].get("stages", []) or \
            commit not in rows[0].get("upstream_commits", []):
             return None
-    return "PG-DIV-043, PG-DIV-061"
+    sort = [row for row in registry["entries"] if row["id"] == "PG-DIV-070"]
+    if len(sort) != 1 or sort[0]["status"] != "approved" or "tensor" not in sort[0]["stages"]:
+        return None
+    return "PG-DIV-043, PG-DIV-061, PG-DIV-070"
 
 
 def compare_results(
