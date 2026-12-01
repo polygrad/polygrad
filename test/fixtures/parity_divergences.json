@@ -77,7 +77,7 @@
       ],
       "area": "Floating order statistics with NaNs and stable ties",
       "tinygrad": "Pinned v0.14.0 and CPU snapshot 7bb6492b9 can duplicate a numeric value during floating sort and can return the axis length from argmax when no value matches the reduced maximum.",
-      "polygrad": "Order floating inputs using monotone signed keys. All zeros compare equal and NaNs compare above infinity. Sort preserves original positions in ties, and argmax/argmin select the first NaN. Short rows compare ranks directly. Longer rows sort stable integer records with the existing bitonic network.",
+      "polygrad": "Order floating inputs using monotone signed keys. All zeros compare equal and NaNs compare above infinity. Sort preserves original positions in ties, and argmax/argmin select the first NaN. Short rows compare ranks directly. Longer rows sort stable integer records with the existing bitonic network. The crossover permutation feeds the next comparison directly, and the final two comparison levels can share a kernel.",
       "rationale": "Sort must return a permutation consistent with its indices. A nonempty argmax must select a valid input position.",
       "evidence": [
         "src/tensor.c:sort_floating",
@@ -103,11 +103,11 @@
         },
         "sort_float32_packed": {
           "tinygrad": "6086f17beac54a006f7e416bd71b879f125621ae01581ec45bb0d272e4c5534f",
-          "polygrad": "c8b3923e30f3e096a76738051a62d843112c4d079437650eed6840aa1f703088"
+          "polygrad": "35d6d2a672efceb6f12554804b294acdcb67a4f8ae120811201d92787d2ff8fa"
         },
         "sort_float64_packed": {
           "tinygrad": "eb0a7dc94a4d67d4985b60e0000af51aa6e8a9b9b6271409836902085e6f8a42",
-          "polygrad": "57530c912e44278b833a8745f2168abfcf19077a7fe0acc4670bb2f19c8d9a42"
+          "polygrad": "aa15e3af9f0c86b5a535d1021033ff0dc0766a92dc5ac48f5c2ff8450aec1dea"
         },
         "surface_owner_argmin": {
           "tinygrad": "b62e06794addd039e67cef9bf87cd7dfcc0a92d8d86718795329a4d3d9670acf",

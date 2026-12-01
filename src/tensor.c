@@ -9191,7 +9191,8 @@ static PolyUOp *bitonic_values(
     int dim,
     bool descending,
     int n_stages,
-    int64_t padded_len
+    int64_t padded_len,
+    bool packed_float_records
 ) {
   if (!x) return NULL;
   int64_t orig_len = orig_shape[dim];
@@ -9231,7 +9232,10 @@ static PolyUOp *bitonic_values(
       if (poly_resolve_sort_flip_axes(flip_axes, n_flip_axes, un) != 0) return NULL;
       PolyUOp *flipped = poly_uop_flip(ctx, green, flip_axes, n_flip_axes);
       PolyUOp *parts[2] = {blue, flipped};
-      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, crossover_dim));
+      cur = poly_uop_cat(ctx, parts, 2, crossover_dim);
+      /* Packed records can read this permutation in the next compare-exchange.
+       * The integer value network retains the pinned materialization points. */
+      if (!packed_float_records) cur = poly_uop_contiguous(ctx, cur);
       if (!cur) return NULL;
     }
 
@@ -9242,7 +9246,10 @@ static PolyUOp *bitonic_values(
       PolyUOp *larger = poly_uop_maximum(ctx, top, bottom);
       PolyUOp *smaller = poly_uop_minimum(ctx, top, bottom);
       PolyUOp *parts[2] = {descending ? larger : smaller, descending ? smaller : larger};
-      cur = poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, partner_dim));
+      cur = poly_uop_cat(ctx, parts, 2, partner_dim);
+      /* The last two substages of a merge operate on independent groups of
+       * four records. Materialize after both to avoid an intermediate write. */
+      if (!packed_float_records || substage != 1) cur = poly_uop_contiguous(ctx, cur);
       if (!cur) return NULL;
     }
 
@@ -9344,7 +9351,7 @@ static int sort_floating(
       if (pos) digit = poly_uop_gather_dim(ctx, digit, 1, pos);
       PolyUOp *packed = poly_uop_add(ctx, poly_uop_mul(ctx, digit, scale), offset);
       PolyUOp *sorted =
-          bitonic_values(ctx, packed, (int64_t[]){rows, n}, 2, 1, false, shift, radix);
+          bitonic_values(ctx, packed, (int64_t[]){rows, n}, 2, 1, false, shift, radix, true);
       if (!sorted) return -1;
       PolyUOp *p = poly_uop_cast(ctx, poly_uop_alu2(ctx, POLY_OP_AND, sorted, mask), slots->dtype);
       pos = pos ? poly_uop_gather_dim(ctx, pos, 1, p) : p;
@@ -9416,7 +9423,7 @@ int poly_uop_sort(
   /* The pinned occurrence count unsqueezes one additional axis. */
   if (orig_ndim == POLY_MAX_DIMS) return -1;
   PolyUOp *cur =
-      bitonic_values(ctx, x, orig_shape, orig_ndim, dim, descending, n_stages, padded_len);
+      bitonic_values(ctx, x, orig_shape, orig_ndim, dim, descending, n_stages, padded_len, false);
   if (!cur) return -1;
 
   int64_t mask_shape[POLY_MAX_DIMS];

@@ -90,6 +90,20 @@ def test_sort_gradient_uses_original_stable_position():
     np.testing.assert_array_equal(x.grad.numpy(), [4, 1, 2, 3])
 
 
+def test_packed_sort_gradient_follows_stable_indices():
+    # Cross several merge stages and padding with equal keys and distinct upstream gradients.
+    a = np.resize(np.array([2., 0., -0., 1., -1.], dtype=np.float32), 129)
+    weights = np.arange(1, a.size + 1, dtype=np.float32)
+    order = np.argsort(a, kind='stable')
+    expected_grad = np.empty_like(weights)
+    expected_grad[order] = weights
+    x = Tensor(a)
+    values, indices = x.sort()
+    (values * Tensor(weights)).sum().backward()
+    np.testing.assert_array_equal(indices.numpy(), order)
+    np.testing.assert_array_equal(x.grad.numpy(), expected_grad)
+
+
 def test_nan_arg_extrema_singleton_and_payloads():
     a = np.array([0xffc00123, 0x7f800000, 0x7fc00876, 0x80000000, 0], np.uint32).view(np.float32)
     x = Tensor(a)
