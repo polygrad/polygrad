@@ -56,25 +56,29 @@ def file_hash(path):
 
 
 def prepare(work, spec, cc, env):
-    # Isolated small source trees avoid changing the checkout or using a stale
-    # executable. Both builds use the current benchmark and identical CPU flags.
+    # Each Makefile must see its own includes and parse-time inputs. Both
+    # revisions use the current benchmark driver and identical CPU flags.
     work.mkdir(parents=True, exist_ok=False)
     baseline, candidate = work / 'baseline', work / 'candidate'
     baseline.mkdir()
     archive = work / 'baseline.tar'
-    subprocess.run(['git', 'archive', '--format=tar', f'--output={archive}', spec['commit'],
-                    'Makefile', 'src', 'vendor', 'scripts/wasm_exports.py'], cwd=ROOT, check=True)
+    subprocess.run(['git', 'archive', '--format=tar', f'--output={archive}', spec['commit']],
+                   cwd=ROOT, check=True)
     subprocess.run(['tar', '-xf', str(archive), '-C', str(baseline)], check=True)
-    candidate.mkdir()
-    for directory in ('src', 'vendor'):
-        shutil.copytree(ROOT / directory, candidate / directory)
-    shutil.copyfile(ROOT / 'Makefile', candidate / 'Makefile')
-    (candidate / 'scripts').mkdir()
-    shutil.copyfile(ROOT / 'scripts/wasm_exports.py', candidate / 'scripts/wasm_exports.py')
+    # Read the candidate from disk so tracked edits, deletions and new kernel
+    # sources are exercised without copying local builds or benchmark outputs.
+    tracked = subprocess.check_output(['git', 'ls-files', '--cached', '-z'], cwd=ROOT)
+    new_sources = subprocess.check_output(
+        ['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'src', 'vendor'], cwd=ROOT)
+    for path in os.fsdecode(tracked + new_sources).split('\0'):
+        source = ROOT / path
+        if source.is_file() or source.is_symlink():
+            dest = candidate / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest, follow_symlinks=False)
     builds = {}
     for label, tree in [('baseline', baseline), ('candidate', candidate)]:
-        (tree / 'bench').mkdir()
-        (tree / 'test').mkdir()
+        (tree / 'bench').mkdir(exist_ok=True)
         shutil.copyfile(ROOT / 'bench/bench_smoke.c', tree / 'bench/bench_smoke.c')
         command = ['make', '-j1', 'build/bench_smoke', f'CC={cc}', f'PYTHON={sys.executable}',
                    'HAS_CUDA=0', 'HAS_HIP=0', 'HAS_X86=0',
@@ -85,8 +89,8 @@ def prepare(work, spec, cc, env):
             subprocess.run(command, cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         builds[label] = dict(command=command, executable=str(tree / 'build/bench_smoke'),
                              sha256=file_hash(tree / 'build/bench_smoke'),
-                             sources={str(p.relative_to(tree)): file_hash(p)
-                                      for p in sorted(tree.rglob('*')) if p.suffix in ('.c', '.h')})
+                             sources={str(p.relative_to(tree)): file_hash(p) for p in sorted(tree.rglob('*'))
+                                      if p.name == 'Makefile' or p.suffix in ('.c', '.h', '.mk')})
     return builds
 
 

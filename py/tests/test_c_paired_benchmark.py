@@ -1,8 +1,10 @@
 """Paired C acceptance must retain failures and reject incomplete evidence."""
 
 import copy
+import os
 from pathlib import Path
 import runpy
+import subprocess
 
 import pytest
 
@@ -58,3 +60,38 @@ def test_invalid_evidence_fails_closed(bench, mutation):
     else: data[0]['benchmarks']['matmul_16']['threshold_pct'] = 999
     with pytest.raises(ValueError):
         bench['summarize'](data)
+
+
+def test_prepare_uses_each_revisions_build_dependencies_and_one_driver(bench, tmp_path, monkeypatch):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=repo, text=True).strip()
+
+    git('init', '-q')
+    for name in ('bench', 'src', 'vendor', 'scripts', 'config'):
+        (repo / name).mkdir()
+    (repo / 'src/example.c').write_text('/* kernel */')
+    (repo / 'vendor/example.h').write_text('/* header */')
+    (repo / 'scripts/wasm_exports.py').write_text('')
+    # The included Makefile is outside the runtime directories. Working-tree
+    # changes and newly authored kernels must remain visible to the candidate.
+    (repo / 'Makefile').write_text(
+        'include config/smoke.mk\nbuild/bench_smoke: bench/bench_smoke.c\n'
+        '\tmkdir -p build\n\tcat $(INPUTS) $< > $@\n')
+    (repo / 'config/smoke.mk').write_text('INPUTS := src/example.c\n')
+    (repo / 'bench/bench_smoke.c').write_text('old driver')
+    git('add', '--', 'Makefile', 'src', 'vendor', 'scripts', 'config', 'bench')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        'commit', '-qm', 'baseline')
+    rev = git('rev-parse', 'HEAD')
+    (repo / 'config/smoke.mk').write_text('INPUTS := src/new.c\n')
+    (repo / 'src/new.c').write_text('/* new kernel */')
+    (repo / 'bench/bench_smoke.c').write_text('current driver')
+    prepare = bench['prepare']
+    monkeypatch.setitem(prepare.__globals__, 'ROOT', repo)
+    builds = prepare(tmp_path / 'builds', {'commit': rev}, 'cc', os.environ.copy())
+    assert Path(builds['baseline']['executable']).read_text() == '/* kernel */current driver'
+    assert Path(builds['candidate']['executable']).read_text() == '/* new kernel */current driver'
+    assert builds['baseline']['sources']['config/smoke.mk'] != builds['candidate']['sources']['config/smoke.mk']
