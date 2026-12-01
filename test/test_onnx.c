@@ -236,7 +236,23 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
       ASSERT_TRUE(sum->arg.kind == POLY_ARG_REDUCE && sum->arg.reduce.op == POLY_OP_ADD);
       PolyUOp *scatter = poly_uop_base(sum->src[0]);
       ASSERT_TRUE(scatter && scatter->op == POLY_OP_CONTIGUOUS && scatter->n_src == 1);
-      ASSERT_EQ(scatter->src[0]->op, POLY_OP_WHERE);
+      PolyUOp *selection = poly_uop_base(scatter->src[0]);
+      ASSERT_TRUE(selection && selection->op == POLY_OP_WHERE && selection->n_src == 3);
+      /* The selected update is guarded by a live, staged last-row map. A
+       * final CONTIGUOUS alone still leaves an unbounded overwrite shader. */
+      int parents = 0;
+      PolyUOp **deps = poly_uop_toposort_alloc(ctx, selection->src[0], &parents);
+      bool last_write = false;
+      for (int j = 0; deps && j < parents; j++) {
+        PolyUOp *node = deps[j];
+        if (node->op != POLY_OP_CONTIGUOUS || node->n_src != 1) continue;
+        PolyUOp *r = poly_uop_base(node->src[0]);
+        if (r && r->op == POLY_OP_REDUCE && r->arg.kind == POLY_ARG_REDUCE &&
+            r->arg.reduce.op == POLY_OP_MAX && poly_dtype_eq(r->dtype, POLY_INT32))
+          last_write = true;
+      }
+      free(deps);
+      ASSERT_TRUE(last_write);
     }
     if (!strncmp(fixture_name, "scatter_grid_", 13) && strcmp(fixture_name, "scatter_grid_large"))
       ASSERT_EQ(reductions, 0); /* Grid writes must not construct one-hot gather reductions. */

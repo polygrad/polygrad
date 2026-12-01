@@ -1638,15 +1638,107 @@ static PolyTensor *onnx_scatter_grid(Import *d, Node *n, int depth, bool *handle
   return result ? poly_tensor_contiguous(d->ctx, result) : NULL;
 }
 
+/* Map each output slice to its last update row; a negative entry keeps the base. */
+static PolyTensor *onnx_scatter_from_map(
+    Import *d,
+    Node *n,
+    PolyTensor *map,
+    int depth,
+    int64_t rows,
+    int64_t prefix
+) {
+  PolyTensor *x = n->inputs[0]->tensor, *updates = n->inputs[2]->tensor;
+  int nx = rank(d, x);
+  const int64_t *xs = shape(d, x);
+  PolyTensor *zero = poly_tensor_cast(d->ctx, onnx_int(d, 0), POLY_INT32);
+  PolyTensor *valid = poly_tensor_alu2(
+      d->ctx, POLY_OP_CMPLT, poly_tensor_cast(d->ctx, onnx_int(d, -1), POLY_INT32), map
+  );
+  PolyTensor *safe = poly_tensor_alu2(d->ctx, POLY_OP_MAX, map, zero);
+  int nr = nx - depth + 1;
+  int64_t dims[ONNX_RANK], mask_dims[ONNX_RANK];
+  dims[0] = rows;
+  mask_dims[0] = prefix;
+  for (int i = 1; i < nr; i++) {
+    dims[i] = xs[depth + i - 1];
+    mask_dims[i] = 1;
+  }
+  PolyTensor *value =
+      poly_tensor_index_select(d->ctx, poly_tensor_reshape(d->ctx, updates, dims, nr), 0, safe);
+  dims[0] = prefix;
+  PolyTensor *base = poly_tensor_reshape(d->ctx, x, dims, nr);
+  value = poly_tensor_alu3(
+      d->ctx, POLY_OP_WHERE, poly_tensor_reshape(d->ctx, valid, mask_dims, nr), value, base
+  );
+  return value ? poly_tensor_reshape(d->ctx, value, xs, nx) : NULL;
+}
+
+/* A wide irregular overwrite otherwise expands to a chain of scalar WHEREs.
+ * Compute an inverse map on device: for each destination, the last matching
+ * row wins. Reads of indices and updates remain live across Model calls. */
+static PolyTensor *onnx_scatter_last_write(Import *d, Node *n, int depth, int64_t rows) {
+  PolyCtx *ctx = d->ctx;
+  PolyTensor *x = n->inputs[0]->tensor;
+  if (!n->inputs[0]->nbytes) return x;
+  const int64_t *sizes = shape(d, x);
+  int64_t index_shape[] = {rows, depth}, prefix = 1;
+  PolyTensor *indices = poly_tensor_reshape(ctx, n->inputs[1]->tensor, index_shape, 2);
+  PolyTensor *destination = NULL, *valid = NULL;
+  if (!indices) return NULL;
+  for (int axis = 0; axis < depth; axis++) {
+    if (sizes[axis] < 1 || sizes[axis] > INT_MAX / prefix) return NULL;
+    prefix *= sizes[axis];
+    int64_t pairs[2][2] = {{0, rows}, {axis, axis + 1}};
+    PolyTensor *index = poly_tensor_shrink(ctx, indices, pairs, 2);
+    PolyTensor *size = onnx_int(d, sizes[axis]);
+    PolyTensor *negative = poly_tensor_alu2(ctx, POLY_OP_CMPLT, index, onnx_int(d, 0));
+    index = poly_tensor_alu3(
+        ctx, POLY_OP_WHERE, negative, poly_tensor_alu2(ctx, POLY_OP_ADD, index, size), index
+    );
+    /* Check both bounds before narrowing: even extreme int64 indices must not
+     * wrap onto a valid destination. The importer byte budget bounds valid offsets. */
+    PolyTensor *in_range = poly_tensor_alu2(
+        ctx, POLY_OP_CMPLT, poly_tensor_cast(ctx, index, POLY_UINT64),
+        poly_tensor_cast(ctx, size, POLY_UINT64)
+    );
+    if (!in_range) return NULL;
+    valid = valid ? poly_tensor_alu2(ctx, POLY_OP_AND, valid, in_range) : in_range;
+    index = poly_tensor_cast(ctx, index, POLY_INT32);
+    if (!index || !valid) return NULL;
+    if (destination) {
+      PolyTensor *stride = poly_tensor_cast(ctx, size, POLY_INT32);
+      destination = poly_tensor_alu2(ctx, POLY_OP_MUL, destination, stride);
+      index = poly_tensor_alu2(ctx, POLY_OP_ADD, destination, index);
+      if (!index) return NULL;
+    }
+    destination = index;
+  }
+  PolyTensor *missing = poly_tensor_cast(ctx, onnx_int(d, -1), POLY_INT32);
+  destination = poly_tensor_alu3(ctx, POLY_OP_WHERE, valid, destination, missing);
+  destination = destination ? poly_tensor_reshape(ctx, destination, &rows, 1) : NULL;
+  destination = destination ? poly_tensor_contiguous(ctx, destination) : NULL;
+  int64_t column[] = {prefix, 1}, axis = 1;
+  PolyTensor *output_rows = poly_tensor_arange_int(ctx, 0, prefix, 1, POLY_INT32, x->device);
+  output_rows = output_rows ? poly_tensor_reshape(ctx, output_rows, column, 2) : NULL;
+  if (!destination || !output_rows) return NULL;
+  PolyTensor *match = poly_tensor_alu2(ctx, POLY_OP_CMPEQ, output_rows, destination);
+  PolyTensor *slots = poly_tensor_arange_int(ctx, 0, rows, 1, POLY_INT32, x->device);
+  PolyTensor *chosen = poly_tensor_alu3(ctx, POLY_OP_WHERE, match, slots, missing);
+  PolyTensor *map = chosen ? poly_tensor_max(ctx, chosen, &axis, 1, false) : NULL;
+  map = map ? poly_tensor_contiguous(ctx, map) : NULL;
+  PolyTensor *selected = map ? onnx_scatter_from_map(d, n, map, depth, rows, prefix) : NULL;
+  return selected ? poly_tensor_contiguous(ctx, selected) : NULL;
+}
+
 /* PG-DIV-020: unique closed overwrite indices define a partial permutation
  * of update slices. One source map avoids an OR of whole-output equality
- * masks. Dynamic indices, duplicates and reductions keep the pinned lowering. */
+ * masks. Other writes continue through the irregular scatter paths. */
 static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *handled) {
   *handled = false;
   Value *iv = n->inputs[1];
   if (!iv->constant) return NULL;
   if (!iv->host && iv->nbytes > ONNX_SCATTER_COMPUTED_BYTES) return NULL;
-  PolyTensor *x = n->inputs[0]->tensor, *updates = n->inputs[2]->tensor;
+  PolyTensor *x = n->inputs[0]->tensor;
   int nx = rank(d, x);
   int64_t xs[ONNX_RANK];
   memcpy(xs, shape(d, x), (size_t)nx * sizeof(*xs));
@@ -1733,27 +1825,7 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
   if (!text(d, (Bytes){(const uint8_t *)name, strlen(name)}, &v->binding, false)) return NULL;
   v->tensor = poly_model_aux_from_host(d->model, v->binding, v->dtype, v->shape, 1, map, map_bytes);
   if (!v->tensor) return NULL;
-  PolyTensor *zero = poly_tensor_cast(d->ctx, onnx_int(d, 0), POLY_INT32);
-  PolyTensor *valid = poly_tensor_alu2(
-      d->ctx, POLY_OP_CMPLT, poly_tensor_cast(d->ctx, onnx_int(d, -1), POLY_INT32), v->tensor
-  );
-  PolyTensor *safe = poly_tensor_alu2(d->ctx, POLY_OP_MAX, v->tensor, zero);
-  int nr = nx - depth + 1;
-  int64_t dims[ONNX_RANK], mask_dims[ONNX_RANK];
-  dims[0] = rows;
-  mask_dims[0] = prefix;
-  for (int i = 1; i < nr; i++) {
-    dims[i] = xs[depth + i - 1];
-    mask_dims[i] = 1;
-  }
-  PolyTensor *value =
-      poly_tensor_index_select(d->ctx, poly_tensor_reshape(d->ctx, updates, dims, nr), 0, safe);
-  dims[0] = prefix;
-  PolyTensor *base = poly_tensor_reshape(d->ctx, x, dims, nr);
-  value = poly_tensor_alu3(
-      d->ctx, POLY_OP_WHERE, poly_tensor_reshape(d->ctx, valid, mask_dims, nr), value, base
-  );
-  return value ? poly_tensor_reshape(d->ctx, value, xs, nx) : NULL;
+  return onnx_scatter_from_map(d, n, v->tensor, depth, rows, prefix);
 }
 
 static PolyTensor *onnx_operation(Import *d, Node *n) {
@@ -2276,6 +2348,9 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
       if (handled) return grid;
       PolyTensor *mapped = onnx_scatter_constant(d, n, (int)count, &handled);
       if (handled) return mapped;
+      int64_t coordinates = (int64_t)(n->inputs[1]->nbytes / sizeof(int64_t)) / count;
+      if (is[0] > 0 && coordinates / is[0] > 32)
+        return onnx_scatter_last_write(d, n, (int)count, coordinates);
     }
     /* The pin updates one axis-0 slice at a time via _getitem(indices, value).
      * Keep the functional result: ONNX values are immutable, not mutable state. */

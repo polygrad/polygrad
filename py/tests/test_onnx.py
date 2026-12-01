@@ -147,6 +147,39 @@ def test_scatter_constant_map_matches_dynamic_lowering(constant):
             mapped.dispose()
 
 
+@pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+def test_wide_dynamic_scatter_recomputes_last_update_rows(device):
+    onnx = pytest.importorskip('onnx')
+    h, typ = onnx.helper, onnx.TensorProto
+    shapes = {'base': (3, 5, 2), 'indices': (2, 3, 21, 2), 'updates': (2, 3, 21, 2)}
+    inputs = [h.make_tensor_value_info(k, typ.FLOAT, list(v)) for k, v in shapes.items()]
+    output = h.make_tensor_value_info('y', typ.FLOAT, list(shapes['base']))
+    nodes = [h.make_node('Cast', ['indices'], ['i'], to=typ.INT64),
+             h.make_node('ScatterND', ['base', 'i', 'updates'], ['y'])]
+    graph = h.make_graph(nodes, 'wide_dynamic', inputs, [output])
+    raw = h.make_model(graph, opset_imports=[h.make_opsetid('', 18)], ir_version=9).SerializeToString()
+    update = np.arange(252, dtype=np.float32).reshape(shapes['updates'])
+    update.reshape(-1, 2)[-1] = np.array([0xffc00123, 0x80000000], np.uint32).view(np.float32)
+    base = np.full(shapes['base'], -0., np.float32)
+    with pg.Runtime(device=device) as rt:
+        model = rt.Model.from_onnx(raw)
+        try:
+            for shift in (0, 3):
+                n = np.arange(126) + shift
+                indices = np.stack((n % 2 - 1, n % 5 - 2), axis=-1).astype(np.float32)
+                # Out-of-range runtime indices must not alias valid slots after an
+                # int32 cast or by carrying into the neighboring coordinate.
+                indices[-4:-1] = [[2**40, 0], [1, -6], [-2**40, 0]]
+                expected = base.copy()
+                for (i, j), val in zip(indices.astype(np.int64), update.reshape(-1, 2)):
+                    if -3 <= i < 3 and -5 <= j < 5:
+                        expected[i, j] = val
+                actual = model.call('forward', {'base': base, 'indices': indices.reshape(shapes['indices']),
+                                                'updates': update})['y']
+                np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+        finally:
+            model.dispose()
+
 def test_onnx_inferred_outputs_still_validate_explicit_dimensions():
     case = next(c for c in CASES if c['name'] == 'inferred_output_dimension')
     raw = base64.b64decode(case['onnx'])
