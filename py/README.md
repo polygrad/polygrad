@@ -236,7 +236,7 @@ from polygrad.nn.optim import SGD, Adam, AdamW, RMSprop
 
 Layers include `Linear`, `LayerNorm`, `LayerNorm2d`, `RMSNorm`, `Embedding`,
 `Dropout`, `GroupNorm`, `Conv1d`, `Conv2d`, `ConvTranspose1d`, `ConvTranspose2d`,
-`InstanceNorm`, `LSTMCell`, `BatchNorm` and `BatchRenorm`. Optimizers include `SGD`, `Adam`, and
+`InstanceNorm`, `LSTMCell`, and `BatchNorm`. Optimizers include `SGD`, `Adam`, and
 `AdamW`, `LARS`, `LAMB`, `Muon` and `RMSprop`; each provides `step()` and
 `zero_grad()`. Standalone `RMSprop` implements the uncentered update with zero
 square averages and epsilon outside the square root. Options are `lr`, `alpha`,
@@ -246,23 +246,6 @@ square averages and epsilon outside the square root. Options are `lr`, `alpha`,
 parameters, their gradients, nonparameter buffers and supplied learning-rate
 Tensors. Replacing `optimizer.lr` does not transfer ownership to the optimizer.
 `OptimizerGroup.dispose()` closes every contained optimizer and is safe to repeat.
-
-For a learner that can reject a batch, construct `norm = nn.BatchRenorm(features)`.
-Call `y, moments = norm.prepare(x)` for a float32 matrix with at least two rows
-for every permitted batch size. Build the loss and any gradients used for admission
-first, then realize them together with the output and moments before checking
-finiteness. For a forward-only decision, use `y.realize(moments)`.
-Call `norm.commit(moments)` once on acceptance. Dropping the moments leaves
-the running state intact. `norm(x)` always uses frozen statistics, including
-during training. Consume JIT results before replay reuses their output buffers.
-
-Each column uses sample variance. A constant feature has finite training gradients
-during warmup. After correction starts, its input gradient can be NaN because
-the Contrib correction differentiates the square root of the raw batch variance. Detached corrections are enabled when the number
-of committed batches exceeds `warmup_steps` (default 100,000). The default
-epsilon is 0.001 and momentum is 0.01. State dictionaries contain `ra_mean`,
-`ra_var`, `steps` and, with affine enabled, `scale` and `bias`. Restore them
-into a module constructed with the same options.
 
 `nn.gated_delta_rule(q, k, v, log_decay, beta, state=None)` returns the causal
 attention output and final state without mutating the supplied state. It supports

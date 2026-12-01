@@ -4596,6 +4596,47 @@ TEST(model, failed_from_bindings_does_not_snapshot_lazy_state) {
   PASS();
 }
 
+TEST(model, rejected_from_bindings_preserves_realized_named_state) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS), 0);
+  int64_t shape[] = {2};
+  float init[] = {1.0f, 2.0f};
+  float bias[] = {3.0f, 3.0f};
+  PolyTensor *host_x = poly_tensor_from_host(ctx, init, sizeof(init), POLY_FLOAT32, shape, 1);
+  PolyTensor *x = poly_tensor_to_device(ctx, host_x, POLY_DEVICE_CPU);
+  PolyTensor *host_b = poly_tensor_from_host(ctx, bias, sizeof(bias), POLY_FLOAT32, shape, 1);
+  PolyTensor *three = poly_tensor_to_device(ctx, host_b, POLY_DEVICE_CPU);
+  PolyTensor *w = poly_tensor_alu2(ctx, POLY_OP_ADD, x, three);
+  ASSERT_NOT_NULL(x);
+  ASSERT_NOT_NULL(w);
+  PolyTensor *realize_list[] = {x, w}, *realized[2] = {0};
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, realize_list, 2, realized), 0);
+  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, x, w);
+  ASSERT_NOT_NULL(out);
+
+  PolyBindingSpec bindings[] = {
+      {.name = "x", .role = POLY_ROLE_INPUT, .tensor = x},
+      {.name = "w", .role = POLY_ROLE_PARAM, .tensor = w},
+      {.name = "output", .role = POLY_ROLE_OUTPUT, .tensor = out},
+  };
+  const char *inputs[] = {"x"};
+  const char *outputs[] = {"output"};
+  PolyEntrypointSpec entrypoints[] = {
+      {.name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = outputs, .n_outputs = 1},
+  };
+  /* Repeated rejection before snapshotting must not remove w's live residency. */
+  for (int attempt = 0; attempt < 2; attempt++) {
+    ASSERT_EQ(poly_model_from_bindings(ctx, bindings, 3, entrypoints, 1, NULL, NULL), NULL);
+    float got[2] = {0};
+    ASSERT_INT_EQ(poly_buffer_read(ctx, poly_uop_base(w->uop_physical), got, sizeof(got)), 0);
+    ASSERT_FLOAT_EQ(got[0], 4.0f, 1e-6f);
+    ASSERT_FLOAT_EQ(got[1], 5.0f, 1e-6f);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(model, later_build_failure_unwinds_named_value_snapshot_and_residency) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

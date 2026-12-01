@@ -7270,52 +7270,35 @@ async function runTensorTests(pg, createRuntime) {
     } finally { Tensor.training = previous }
   })
 
-  await test('nn BatchRenorm rejects invalid state and training batch ranges', isolatedRuntime(async rt => {
-    const layer = rt.withLogical('always', () => new rt.nn.BatchRenorm(2, {momentum:.5}))
-    const batch = lower => rt.Tensor.empty([rt.uop.variable('batch_' + lower, lower, 8).bind(4), 2], {dtype:'float32'})
-    let error
-    try { layer.prepare(batch(1)) } catch (e) { error = e }
-    assert(error, 'sample variance admitted a batch range containing one')
-    const [, prepared] = layer.prepare(batch(2))
-    assertShape(prepared.shape, [2, 2])
-
-    const moments = rt.withLogical('never', () => new rt.Tensor([8, 6, 3, 5], {dtype:'float32'}).reshape(2, 2))
-    layer.ra_mean.setLogicalPolicy('never')
-    layer.ra_var.setLogicalPolicy('never')
-    error = null
-    try { await layer.commitAsync(moments) } catch (e) { error = e }
-    assert(error, 'commit accepted incompatible step state')
-    assertClose(await layer.ra_mean.toArrayAsync(), [0, 0], 0)
-    assertClose(await layer.ra_var.toArrayAsync(), [1, 1], 0)
-    assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [0], 0)
-    layer.steps.setLogicalPolicy('never')
-    await layer.commitAsync(moments)
-    assertClose(await layer.ra_mean.toArrayAsync(), [4, 3], 0)
-    assertClose(await layer.ra_var.toArrayAsync(), [2, 3], 0)
-    assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [1], 0)
-  }))
-
-  await test('nn BatchRenorm accepted phases, JIT replay and frozen inference', isolatedRuntime(async rt => {
-    const ref = require('../../test/fixtures/batchrenorm.json')
-    const layer = new rt.nn.BatchRenorm(2, {eps:.125, momentum:.25, warmupSteps:1})
-    const tensor = a => new rt.Tensor(a.flat(), {dtype:'float32'}).reshape([a.length, a[0].length])
-    await layer.scale.assign(new rt.Tensor([1.5, -.5], {dtype:'float32'})).realizeAsync()
-    await layer.bias.assign(new rt.Tensor([.25, .75], {dtype:'float32'})).realizeAsync()
-    await layer.steps.realizeAsync(layer.ra_mean, layer.ra_var)
-    const forward = rt.jitAsync(x => layer.prepare(x)), commit = rt.jitAsync(stats => layer.commitAsync(stats))
+  await test('rejected Model.fromTensors preserves realized named state and alias', isolatedRuntime(async rt => {
+    const [x, w] = rt.withLogical('always', () => {
+      const input = new rt.Tensor([1, 2], {dtype: 'float32'})
+      return [input, input.add(3)]
+    })
+    await x.realizeAsync(w)
+    const view = w.shrink([[0, 1]])
+    for (let i = 0; i < 2; i++) {
+      let error = null
+      try {
+        await rt.Model.fromTensors({inputs: {x}, params: {w}, outputs: {y: rt.withLogical('always', () => x.add(w))}})
+      } catch (e) { error = e }
+      assert(error && /depends on an input or target/.test(error.message),
+        'expected rejected Model.fromTensors when param depends on input: ' + (error && error.message))
+      assertClose(await w.toArrayAsync(), [4, 5], 0)
+      assertClose(await view.toArrayAsync(), [4], 0)
+    }
+    const [other, y] = rt.withLogical('always', () => {
+      const fresh = rt.Tensor.empty([2], {dtype: 'float32'})
+      return [fresh, fresh.add(w)]
+    })
+    const model = await rt.Model.fromTensors({inputs: {x: other}, params: {w}, outputs: {y}})
     try {
-      for (const row of ref.cases) {
-        const x = await tensor(row.x).realizeAsync()
-        const [y, moments] = await forward(x)
-        assertClose(await y.toArrayAsync(), row.y.flat(), 3e-5)
-        if (row.admit) await commit(moments)
-        assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [row.steps], 0)
-        assertClose(await layer.ra_mean.toArrayAsync(), row.mean, 2e-5)
-        assertClose(await layer.ra_var.toArrayAsync(), row.var, 2e-5)
-      }
-      assertClose(await layer.call(tensor(ref.eval_input)).toArrayAsync(), ref.eval_output.flat(), 3e-5)
-      assertShape(Object.keys(rt.nn.getStateDict(layer)).sort(), ['bias','ra_mean','ra_var','scale','steps'])
-    } finally { await forward.dispose(); await commit.dispose() }
+      const bundle = await model.saveBundleAsync({includeOptimizer: false})
+      const restored = await rt.Model.fromBundle(bundle)
+      try {
+        assertClose((await restored.forward({x: new Float32Array([1, 1])})).y, [5, 6], 1e-6)
+      } finally { await restored.dispose() }
+    } finally { await model.dispose() }
   }))
 
   await test('nn BatchNorm training state and eval share one module', async () => {

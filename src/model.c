@@ -1606,23 +1606,14 @@ static void release_build_named_value_snapshots(PolyCtx *ctx, PolyModelBuildStat
   if (!ctx || !build) return;
   for (int i = 0; i < build->n_bindings; i++) {
     BuildBinding *binding = &build->bindings[i];
-    if (!binding->needs_snapshot || !binding->physical_buffer) continue;
-    bool first = true;
-    for (int j = 0; j < i; j++) {
-      BuildBinding *prior = &build->bindings[j];
-      if (prior->needs_snapshot && prior->physical_buffer == binding->physical_buffer) {
-        first = false;
-        break;
-      }
-    }
-    if (first) {
-      if (binding->snapshot_residency_retained) poly_uop_release(ctx, binding->physical_buffer);
-      poly_buffer_remove(ctx, binding->physical_buffer);
-    }
-  }
-  for (int i = 0; i < build->n_bindings; i++) {
-    BuildBinding *binding = &build->bindings[i];
     if (!binding->needs_snapshot) continue;
+    /* Before evaluation physical_buffer can still be the caller's residency.
+     * Only the binding that acquired a fresh snapshot owns its removal.
+     * Aliases borrow that snapshot and never acquire its retain. */
+    if (binding->snapshot_residency_retained) {
+      poly_buffer_remove(ctx, binding->physical_buffer);
+      poly_uop_release(ctx, binding->physical_buffer);
+    }
     binding->buffer = NULL;
     binding->physical_buffer = NULL;
     binding->initial_data_buffer = NULL;

@@ -268,24 +268,6 @@ Tensors. Replacing `optimizer.lr` does not transfer ownership to the
 optimizer. `await optimizerGroup.dispose()` closes every contained optimizer,
 waits for pending cleanup, and is safe to repeat.
 
-Use `new pg.nn.BatchRenorm(features, {warmupSteps, eps, momentum})` when a
-learner decides which batches count toward running statistics. For a float32
-matrix whose batch range starts at two or more rows, `const [y, moments] = norm.prepare(x)`
-computes the training output and detached sample statistics. Build the loss and
-any gradients used for admission first, then realize them with the output and
-moments before checking finiteness. For a forward-only decision, use
-`await y.realizeAsync(moments)`. On acceptance call
-`await norm.commitAsync(moments)` once. On synchronous devices `norm.commit(moments)`
-also completes the update. Dropping the moments skips it. `norm.call(x)` always
-uses frozen statistics. Consume JIT results before the next replay.
-
-Correction starts after more than `warmupSteps` accepted batches (default
-100,000). As in SB3-Contrib, once correction is active a constant feature can
-have a NaN input gradient even when its output is finite. Each column uses
-sample variance, epsilon defaults to 0.001 and
-momentum to 0.01. Checkpoints use the same names as Python: `ra_mean`,
-`ra_var`, `steps`, and, with affine enabled, `scale` and `bias`.
-
 For long eager training loops, dispose each temporary Tensor when it is no
 longer needed; anonymous expression chains otherwise wait for JavaScript GC.
 `zeroGrad()` and `Tensor.dispose()` release gradients kept private by the

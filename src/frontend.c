@@ -165,7 +165,7 @@ PolyUOp *poly_uop_variable_by_id(
 }
 
 int64_t poly_tensor_static_dim(PolyCtx *ctx, PolyTensor *tensor, int axis) {
-  if (!ctx || !tensor || axis < 0) return -1;
+  if (!ctx || !tensor || tensor->owner_ctx != ctx || axis < 0) return -1;
   PolyUOp *u = poly_tensor_uop_physical(tensor);
   if (!u || axis >= poly_uop_ndim(ctx, u)) return -1;
   PolyUOp *dim = poly_uop_shape_dim(ctx, u, axis);

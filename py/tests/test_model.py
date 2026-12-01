@@ -132,6 +132,30 @@ def test_training_diagnostic_is_separate_from_execution_status(target):
             model.dispose()
 
 
+def test_rejected_model_preserves_realized_named_state_and_its_alias():
+    from polygrad import Runtime
+    with Runtime(device='CPU', logical='always') as rt:
+        x = rt.Tensor(np.array([1., 2.], np.float32)).realize()
+        w = (x + 3).realize()
+        view = w[:1]
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match='depends on an input or target'):
+                rt.Model.from_tensors(inputs={'x':x}, params={'w':w}, outputs={'y':x+w})
+            np.testing.assert_array_equal(w.numpy(), [4., 5.])
+            np.testing.assert_array_equal(view.numpy(), [4.])
+        # A fresh inference input permits snapshotting the same live state.
+        other = rt.Tensor.empty(2)
+        model = rt.Model.from_tensors(inputs={'x':other}, params={'w':w}, outputs={'y':other+w})
+        try:
+            restored = rt.Model.from_bundle(model.save_bundle(include_optimizer=False))
+            try:
+                np.testing.assert_array_equal(restored.forward(x=np.ones(2, np.float32))['y'], [5., 6.])
+            finally:
+                restored.free()
+        finally:
+            model.free()
+
+
 def test_checkpoint_rejects_reserved_state_name():
     from polygrad import create
     with create(device='interp', logical='always') as rt:

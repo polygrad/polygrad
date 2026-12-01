@@ -92,32 +92,6 @@ PolyTensor *poly_tensor_batchnorm_apply(
     double momentum
 );
 
-/* Pure training forward for FP32 [batch, features]. Both outputs are owned.
- * stats contains detached [mean, sample variance] rows; preparing never writes state. */
-int poly_tensor_batchrenorm_prepare(
-    PolyCtx *ctx,
-    PolyTensor *x,
-    PolyTensor *scale,
-    PolyTensor *bias,
-    PolyTensor *mean,
-    PolyTensor *var,
-    PolyTensor *steps,
-    int warmup_steps,
-    double eps,
-    PolyTensor **output,
-    PolyTensor **stats
-);
-
-/* Apply accepted moments to the three caller-owned state tensors with Tensor.assign. */
-int poly_tensor_batchrenorm_commit(
-    PolyCtx *ctx,
-    PolyTensor *mean,
-    PolyTensor *var,
-    PolyTensor *steps,
-    PolyTensor *stats,
-    double momentum
-);
-
 /* RMSNorm: x * rsqrt(mean(x^2) + eps) * w */
 
 PolyUOp *poly_uop_rmsnorm_apply(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, double eps);

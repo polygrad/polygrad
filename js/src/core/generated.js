@@ -53,8 +53,6 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   },
   poly_tensor_batchnorm_apply: (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) => Module._poly_tensor_batchnorm_apply((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), (a5 || 0), (a6 || 0), +!!a7, a8, a9),
   poly_tensor_batchnorm_stats: (a0, a1, a2, a3, a4) => callTensorPair(Module._poly_tensor_batchnorm_stats, [(a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), +!!a4], 'poly_tensor_batchnorm_stats'),
-  poly_tensor_batchrenorm_commit: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_batchrenorm_commit((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), a5),
-  poly_tensor_batchrenorm_prepare: (a0, a1, a2, a3, a4, a5, a6, a7, a8) => callTensorPair(Module._poly_tensor_batchrenorm_prepare, [(a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), (a5 || 0), (a6 || 0), Number(a7), a8], 'poly_tensor_batchrenorm_prepare'),
   poly_tensor_binary_crossentropy: (a0, a1, a2, a3) => Module._poly_tensor_binary_crossentropy((a0 || 0), (a1 || 0), (a2 || 0), Number(a3)),
   poly_tensor_binary_crossentropy_logits: (a0, a1, a2, a3, a4) => Module._poly_tensor_binary_crossentropy_logits((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), Number(a4)),
   poly_tensor_bitcast_by_id: (a0, a1, a2) => Module._poly_tensor_bitcast_by_id((a0 || 0), (a1 || 0), Number(a2)),

@@ -80,60 +80,6 @@ TEST(nn, gated_delta_state_ownership_and_validation) {
   PASS();
 }
 
-TEST(nn, batchrenorm_pair_ownership_and_commit_validation) {
-  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
-  float values[] = {2, 4}, zero = 0, one = 1;
-  int64_t count = 0, shape[] = {2, 1};
-  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, shape, 2);
-  PolyTensor *m = poly_tensor_from_host(ctx, &zero, sizeof(zero), POLY_FLOAT32, shape + 1, 1);
-  PolyTensor *v = poly_tensor_from_host(ctx, &one, sizeof(one), POLY_FLOAT32, shape + 1, 1);
-  PolyTensor *count_vector =
-      poly_tensor_from_host(ctx, &count, sizeof(count), POLY_INT64, shape + 1, 1);
-  PolyTensor *step = poly_tensor_reshape(ctx, count_vector, NULL, 0);
-  poly_tensor_release(count_vector);
-  PolyTensor *y = NULL, *stats = NULL;
-  ASSERT_INT_EQ(
-      poly_tensor_batchrenorm_prepare(other, x, NULL, NULL, m, v, step, 0, .1, &y, &stats), -1
-  );
-  ASSERT_TRUE(!y && !stats);
-  ASSERT_INT_EQ(
-      poly_tensor_batchrenorm_prepare(ctx, x, NULL, NULL, m, v, step, 0, .1, &y, &stats), 0
-  );
-  ASSERT_TRUE(y && stats && y != stats);
-  PolyUOp *old_step = step->uop_physical;
-  ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(other, m, v, step, stats, .5), -1);
-  ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(ctx, m, v, step, y, NAN), -1);
-  ASSERT_TRUE(step->uop_physical == old_step);
-  poly_tensor_release(x);
-  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
-  PolyTensor *both[] = {y, stats}, *realized[2] = {0};
-  ASSERT_INT_EQ(poly_realize_tensors(ctx, both, 2, realized), 0);
-  /* A physical-only counter update cannot be assigned to the portable step.
-   * Roll back both earlier assignments, including their exact root identities. */
-  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, m, POLY_LOGICAL_NEVER), 0);
-  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, v, POLY_LOGICAL_NEVER), 0);
-  PolyUOp *old_m = m->uop_physical, *old_v = v->uop_physical;
-  old_step = step->uop_physical;
-  ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(ctx, m, v, step, stats, .5), -1);
-  ASSERT_TRUE(
-      m->uop_physical == old_m && v->uop_physical == old_v && step->uop_physical == old_step
-  );
-  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, step, POLY_LOGICAL_NEVER), 0);
-  ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(ctx, m, v, step, stats, .5), 0);
-  poly_tensor_release(y);
-  poly_tensor_release(stats);
-  poly_tensor_release(m);
-  poly_tensor_release(v);
-  poly_tensor_release(step);
-  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
-  PolyCtxStats live = {0};
-  ASSERT_INT_EQ(poly_ctx_stats(ctx, &live), 0);
-  ASSERT_INT_EQ(live.tensor_records, 0);
-  poly_ctx_destroy(other);
-  poly_ctx_destroy(ctx);
-  PASS();
-}
-
 TEST(nn, sample_logits_ownership_and_validation) {
   PolyCtx *ctx = poly_ctx_new(), *foreign = poly_ctx_new();
   float data[8] = {1, 2, 3, 4, 4, 3, 2, 1};
