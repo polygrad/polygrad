@@ -334,14 +334,12 @@ class BatchRenorm:
 
     def prepare(self, x):
         self._check_input(x)
-        if x.shape[0] < 2:
-            raise ValueError('BatchRenorm training needs at least two samples')
         out, stats = _ffi._ptr(), _ffi._ptr()
         if _ffi._lib.poly_tensor_batchrenorm_prepare(x._ctx, x._tensor,
                 self.scale._tensor if self.scale is not None else None, self.bias._tensor if self.bias is not None else None,
                 self.ra_mean._tensor, self.ra_var._tensor, self.steps._tensor, self.warmup_steps, self.eps,
                 ctypes.byref(out), ctypes.byref(stats)) != 0:
-            raise RuntimeError('poly_tensor_batchrenorm_prepare failed')
+            raise ValueError('BatchRenorm prepare requires a training batch of at least two samples throughout its declared range and compatible state')
         return x._make_result_from_core(out, x.shape), x._make_result_from_core(stats, (2, x.shape[1]))
 
     def commit(self, stats):

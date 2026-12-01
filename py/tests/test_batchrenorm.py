@@ -124,3 +124,60 @@ def test_batchrenorm_bundle_restores_admitted_state(tmp_path):
             assert int(restored.read_buffer('steps').item()) == 3
         finally:
             restored.free()
+
+
+def test_batchrenorm_disposed_runtime_rejects_both_phases():
+    with Runtime(device='CPU') as rt:
+        layer = rt.nn.BatchRenorm(2)
+        x = rt.Tensor.ones(2, 2)
+        _, stats = layer.prepare(x=x)
+    with pytest.raises(RuntimeError, match='runtime has been disposed'):
+        layer.prepare(x=x)
+    with pytest.raises(RuntimeError, match='runtime has been disposed'):
+        layer.commit(stats=stats)
+
+
+@pytest.mark.parametrize('kept', ['ra_var', 'steps'])
+def test_batchrenorm_failed_commit_preserves_all_state(kept):
+    with Runtime(device='CPU', logical='always') as rt:
+        layer = rt.nn.BatchRenorm(2, momentum=.5)
+        for name in ('ra_mean', 'ra_var', 'steps'):
+            if name != kept:
+                getattr(layer, name).set_logical_policy('never')
+        # A view assignment would also change its live parent.
+        parent = rt.Tensor([0., 0., 7.], dtype='float32', logical='never').realize()
+        layer.ra_mean = parent[:2]
+        stats = rt.Tensor([[8., 6.], [3., 5.]], dtype='float32', logical='never')
+        with pytest.raises(ValueError):
+            layer.commit(stats)
+        np.testing.assert_array_equal(parent.numpy(), [0., 0., 7.])
+        np.testing.assert_array_equal(layer.ra_mean.numpy(), [0., 0.])
+        np.testing.assert_array_equal(layer.ra_var.numpy(), [1., 1.])
+        assert layer.steps.item() == 0
+        getattr(layer, kept).set_logical_policy('never')
+        layer.commit(stats)
+        np.testing.assert_array_equal(parent.numpy(), [4., 3., 7.])
+        np.testing.assert_array_equal(layer.ra_var.numpy(), [2., 3.])
+        assert layer.steps.item() == 1
+
+
+def test_batchrenorm_symbolic_training_domain():
+    with Runtime(device='CPU', logical='always') as rt:
+        layer = rt.nn.BatchRenorm(2)
+        unsafe = rt.Tensor.empty(rt.Variable('small', 1, 8).bind(4), 2)
+        with pytest.raises(ValueError):
+            layer.prepare(unsafe)
+        x = rt.Tensor.empty(rt.Variable('batch', 2, 8).bind(4), 2)
+        y, stats = layer.prepare(x)
+        model = rt.Model.from_tensors(inputs={'x': x}, params=rt.nn.get_state_dict(layer),
+                                      outputs={'y': y, 'stats': stats})
+        try:
+            for n in (2, 4, 8):
+                data = np.arange(n * 2, dtype=np.float32).reshape(n, 2)
+                out = model.forward(x=data)
+                mean, var = data.mean(axis=0), data.var(axis=0, ddof=1)
+                np.testing.assert_allclose(out['stats'], [mean, var], rtol=2e-6)
+                np.testing.assert_allclose(out['y'], (data - mean) / np.sqrt(var + layer.eps), atol=2e-6)
+        finally:
+            model.free()
+        assert layer(rt.Tensor.ones(1, 2)).numpy().shape == (1, 2)

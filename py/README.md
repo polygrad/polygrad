@@ -248,8 +248,10 @@ Tensors. Replacing `optimizer.lr` does not transfer ownership to the optimizer.
 `OptimizerGroup.dispose()` closes every contained optimizer and is safe to repeat.
 
 For a learner that can reject a batch, construct `norm = nn.BatchRenorm(features)`.
-Call `y, moments = norm.prepare(x)` for a float32 matrix with at least two rows,
-then `y.realize(moments)` before deciding whether to accept the batch.
+Call `y, moments = norm.prepare(x)` for a float32 matrix with at least two rows
+for every permitted batch size. Build the loss and any gradients used for admission
+first, then realize them together with the output and moments before checking
+finiteness. For a forward-only decision, use `y.realize(moments)`.
 Call `norm.commit(moments)` once on acceptance. Dropping the moments leaves
 the running state intact. `norm(x)` always uses frozen statistics, including
 during training. Consume JIT results before replay reuses their output buffers.

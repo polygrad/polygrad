@@ -500,6 +500,7 @@
   "poly_tensor_asin": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_asinh": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_assign": {"extension":{"cleanup":false,"failure":0,"ownership":"borrowed"},"frontend":"direct"},
+  "poly_tensor_assign_many": {"exclude":"C-only"},
   "poly_tensor_assign_after": {"extension":{"cleanup":false,"failure":0,"ownership":"borrowed"},"frontend":"direct"},
   "poly_tensor_atan": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_atanh": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},

@@ -108,6 +108,17 @@ TEST(nn, batchrenorm_pair_ownership_and_commit_validation) {
   ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
   PolyTensor *both[] = {y, stats}, *realized[2] = {0};
   ASSERT_INT_EQ(poly_realize_tensors(ctx, both, 2, realized), 0);
+  /* A physical-only counter update cannot be assigned to the portable step.
+   * Roll back both earlier assignments, including their exact root identities. */
+  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, m, POLY_LOGICAL_NEVER), 0);
+  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, v, POLY_LOGICAL_NEVER), 0);
+  PolyUOp *old_m = m->uop_physical, *old_v = v->uop_physical;
+  old_step = step->uop_physical;
+  ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(ctx, m, v, step, stats, .5), -1);
+  ASSERT_TRUE(
+      m->uop_physical == old_m && v->uop_physical == old_v && step->uop_physical == old_step
+  );
+  ASSERT_INT_EQ(poly_tensor_set_logical_policy(ctx, step, POLY_LOGICAL_NEVER), 0);
   ASSERT_INT_EQ(poly_tensor_batchrenorm_commit(ctx, m, v, step, stats, .5), 0);
   poly_tensor_release(y);
   poly_tensor_release(stats);

@@ -145,6 +145,8 @@ PolyTensor *poly_tensor_to_device(PolyCtx *ctx, PolyTensor *tensor, PolyDevice d
 PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const char *device);
 
 PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *value);
+/* Ordered lazy assignments. A rejected group restores all touched roots, including views. */
+int poly_tensor_assign_many(PolyCtx *ctx, PolyTensor **targets, PolyTensor **values, int n);
 
 PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor *source);
 

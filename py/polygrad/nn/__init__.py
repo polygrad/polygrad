@@ -65,7 +65,7 @@ def _bind_runtime(runtime):
         def call(self, *args, **kwargs):
             runtime._check_live()
             if tensor_input:
-                x = args[0] if args else kwargs.get('x', kwargs.get('idx'))
+                x = args[0] if args else kwargs.get('x', kwargs.get('idx', kwargs.get('stats')))
                 if x is not None and x._ctx != runtime._ctx:
                     raise ValueError('NN input belongs to another Runtime')
             return function(self, *args, **kwargs)
@@ -81,8 +81,9 @@ def _bind_runtime(runtime):
         attrs = {'_Tensor': runtime.Tensor, '__module__': cls.__module__,
                  '__init__': bind_method(cls.__init__),
                  '__call__': bind_method(cls.__call__, tensor_input=True)}
-        if hasattr(cls, 'calc_stats'):
-            attrs['calc_stats'] = bind_method(cls.calc_stats, tensor_input=True)
+        for method in ('calc_stats', 'prepare', 'commit'):
+            if hasattr(cls, method):
+                attrs[method] = bind_method(getattr(cls, method), tensor_input=True)
         entries[name] = type(name, (cls,), attrs)
     entries['Conv1d'] = functools.partial(modules.Conv1d, _factory=entries['Conv2d'])
     entries['ConvTranspose1d'] = functools.partial(modules.ConvTranspose1d, _factory=entries['ConvTranspose2d'])

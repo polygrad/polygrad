@@ -7270,6 +7270,31 @@ async function runTensorTests(pg, createRuntime) {
     } finally { Tensor.training = previous }
   })
 
+  await test('nn BatchRenorm rejects invalid state and training batch ranges', isolatedRuntime(async rt => {
+    const layer = rt.withLogical('always', () => new rt.nn.BatchRenorm(2, {momentum:.5}))
+    const batch = lower => rt.Tensor.empty([rt.uop.variable('batch_' + lower, lower, 8).bind(4), 2], {dtype:'float32'})
+    let error
+    try { layer.prepare(batch(1)) } catch (e) { error = e }
+    assert(error, 'sample variance admitted a batch range containing one')
+    const [, prepared] = layer.prepare(batch(2))
+    assertShape(prepared.shape, [2, 2])
+
+    const moments = rt.withLogical('never', () => new rt.Tensor([8, 6, 3, 5], {dtype:'float32'}).reshape(2, 2))
+    layer.ra_mean.setLogicalPolicy('never')
+    layer.ra_var.setLogicalPolicy('never')
+    error = null
+    try { await layer.commitAsync(moments) } catch (e) { error = e }
+    assert(error, 'commit accepted incompatible step state')
+    assertClose(await layer.ra_mean.toArrayAsync(), [0, 0], 0)
+    assertClose(await layer.ra_var.toArrayAsync(), [1, 1], 0)
+    assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [0], 0)
+    layer.steps.setLogicalPolicy('never')
+    await layer.commitAsync(moments)
+    assertClose(await layer.ra_mean.toArrayAsync(), [4, 3], 0)
+    assertClose(await layer.ra_var.toArrayAsync(), [2, 3], 0)
+    assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [1], 0)
+  }))
+
   await test('nn BatchRenorm accepted phases, JIT replay and frozen inference', isolatedRuntime(async rt => {
     const ref = require('../../test/fixtures/batchrenorm.json')
     const layer = new rt.nn.BatchRenorm(2, {eps:.125, momentum:.25, warmupSteps:1})

@@ -270,9 +270,11 @@ waits for pending cleanup, and is safe to repeat.
 
 Use `new pg.nn.BatchRenorm(features, {warmupSteps, eps, momentum})` when a
 learner decides which batches count toward running statistics. For a float32
-matrix with two or more rows, `const [y, moments] = norm.prepare(x)` computes
-the training output and detached sample statistics. Run
-`await y.realizeAsync(moments)` before deciding. On acceptance call
+matrix whose batch range starts at two or more rows, `const [y, moments] = norm.prepare(x)`
+computes the training output and detached sample statistics. Build the loss and
+any gradients used for admission first, then realize them with the output and
+moments before checking finiteness. For a forward-only decision, use
+`await y.realizeAsync(moments)`. On acceptance call
 `await norm.commitAsync(moments)` once. On synchronous devices `norm.commit(moments)`
 also completes the update. Dropping the moments skips it. `norm.call(x)` always
 uses frozen statistics. Consume JIT results before the next replay.

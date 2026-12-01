@@ -5,7 +5,7 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
-- Add BatchRenorm with separate training preparation and running-statistics updates.
+- Add BatchRenorm with separate training preparation and running-statistics updates. Symbolic training batches require at least two rows across their declared range. A rejected statistics assignment preserves the mean, variance and step counter.
   Python and JavaScript share the same named state and frozen inference behavior.
 - Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
   Large floating sorts combine compare-exchange steps to reduce intermediate writes.

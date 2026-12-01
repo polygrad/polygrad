@@ -792,8 +792,12 @@ int poly_tensor_batchrenorm_prepare(
       !poly_dtype_eq(steps->uop_physical->dtype, POLY_INT64))
     return -1;
   const int64_t *sizes = poly_uop_max_shape_dims(ctx, x->uop_physical);
-  if (!sizes || sizes[0] < 2 || sizes[1] < 1 ||
-      !poly_dtype_eq(x->uop_physical->dtype, POLY_FLOAT32))
+  PolyUOp *batch = poly_uop_shape_dim(ctx, x->uop_physical, 0);
+  int64_t lower, upper;
+  if (!batch) return -1;
+  /* Sample variance divides by batch - 1. Export can rebind the training batch. */
+  poly_uop_minmax(ctx, batch, &lower, &upper);
+  if (!sizes || lower < 2 || sizes[1] < 1 || !poly_dtype_eq(x->uop_physical->dtype, POLY_FLOAT32))
     return -1;
   for (int i = 1; i < 5; i++) {
     if (!inputs[i]) continue;
@@ -870,9 +874,7 @@ int poly_tensor_batchrenorm_commit(
     updates[i] = nn_tensor_result(ctx, next[1][i], next[0][i], inputs, 4);
     if (!updates[i]) goto done;
   }
-  for (int i = 0; i < 3; i++)
-    if (!poly_tensor_assign(ctx, inputs[i], updates[i])) goto done;
-  rc = 0;
+  rc = poly_tensor_assign_many(ctx, inputs, updates, 3);
 done:
   for (int i = 0; i < 3; i++)
     poly_tensor_release(updates[i]);
