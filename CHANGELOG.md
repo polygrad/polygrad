@@ -5,9 +5,13 @@
 This release corrects gradients and floating-point results, speeds up Python
 NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 
+- Add BatchRenorm with separate training preparation and running-statistics updates.
+  Python and JavaScript share the same named state and frozen inference behavior.
 - Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
   Large floating sorts combine compare-exchange steps to reduce intermediate writes.
-  Correct off-axis integer sort indices, floating `acosh` domain and range, and X86 negation of zero.
+  Correct off-axis integer sort indices and X86 negation of zero.
+  For floating `acosh`, inputs below −1 return NaN in the forward pass and
+  the same backward result as Tinygrad and PyTorch. The gradient at −1 is +infinity.
 - Lower bounded 64-bit masked gather indices correctly on WebGPU and other devices
   using integer emulation. This fixes top-k threshold sampling at width 1,024.
 - Isolate Python JIT authors, training-mode overrides and context teardown across independent runtimes. Interrupted captures release their native owner.
@@ -19,8 +23,10 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
 - Preserve signed wrapping before comparisons and widening, including fused,
   JIT and Model execution. Keep triangular-mask index offsets mathematical
   at signed and unsigned limits. Work around an NVRTC 12.8 narrow-negation cast bug.
-- Materialize irregular ONNX ScatterND results before downstream reductions
-  to keep emulated integer-index comparisons out of large fused reduction loops.
+- Compute the last update for each destination of a wide irregular ONNX ScatterND
+  on device. This avoids oversized WebGPU shaders and preserves duplicate-index ordering.
+- Reduce compilation time and peak memory for large kernels with few loops by
+  sizing control-flow tables to their loop counts and using a stable merge sort.
 - Preserve embedded NUL and leading U+FEFF in tokenized text across frontends.
   C callers can pass UTF-8 spans to `poly_tokenize_utf8`.
 - Keep independently initialized parameters in separate storage during
