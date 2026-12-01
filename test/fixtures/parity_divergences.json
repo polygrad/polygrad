@@ -128,7 +128,7 @@
       ],
       "area": "Floating acosh domain and finite range",
       "tinygrad": "The pinned floating composition log(x+sqrt(x*x-1)) produces -infinity at float32 -32768 and overflows the square at large finite positive inputs. The later CPU snapshot 7bb6492b9 also returns -infinity at -32768.",
-      "polygrad": "For floating inputs use twice the inverse hyperbolic sine of sqrt((x-1)/2). Use its small-argument series near one and a sum of square roots elsewhere. The existing integral path is unchanged.",
+      "polygrad": "For floating inputs use twice the inverse hyperbolic sine of sqrt((x-1)/2). Use its small-argument series near one and a sum of square roots elsewhere. The existing integral path is unchanged. Reflect x at and below -1 and subtract the positive magnitude from a constant NaN. This preserves the NaN forward and the pinned positive backward at finite negative inputs outside [-1,1], including +infinity at -1.",
       "rationale": "Invalid reals below one yield NaN. Positive finite inputs up to the dtype maximum have finite acosh.",
       "evidence": [
         "src/mixin/elementwise.c:poly_uop_acosh",
@@ -140,15 +140,15 @@
       "graph_pairs": {
         "pointwise_owner_acosh_float16": {
           "tinygrad": "f65e08508bed025310946743fa936d31f28959568a644a76d3ebf552a13f5690",
-          "polygrad": "2da493f44d2b802822312e40f9fbaa0b7eb046bd5fff07a97bbda79c7c12d778"
+          "polygrad": "340cd22c161dd5d82a0749244981c5571e8d955c0580c8ed30f3f364e127112f"
         },
         "pointwise_owner_acosh_float32": {
           "tinygrad": "22abe26821732bdcc0fd8712f12a4f9cb3b1dca66c9e8e2b36370599745b9b98",
-          "polygrad": "8919a363fe89ebb82e907374bc462fa37752ecf0681b46239b1adea332dd782e"
+          "polygrad": "54828c4bacad35e501c043a5261e9a6be833440189358eea8427be88340f6d8d"
         },
         "pointwise_owner_acosh_float64": {
           "tinygrad": "4cdfe883470659915f268c321168c40b8ac0a8ff0f33826184ff8246d751f7b5",
-          "polygrad": "eb0dee610c9f718bdf4e3faed83c1987acc2851c146d327e8080e96d9cabbb9d"
+          "polygrad": "c303942d6943618780f4cb796b6f0bec756ad26c33949ff5057ae66e2fd04fbf"
         }
       }
     },

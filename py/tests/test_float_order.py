@@ -61,6 +61,29 @@ def test_floating_acosh_domain_and_extrema(dtype):
     assert np.all(np.isfinite(actual_grad[~normal]))
 
 
+@pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])
+def test_acosh_backward_reference_on_negative_inputs(dtype):
+    t = np.dtype(dtype).type
+    data = np.array([-np.inf, -300., -2., np.nextafter(t(-1), t(-2)), -1., -.5, 0.,
+                     np.nextafter(t(1), t(0)), 1., 2., 300., np.inf, np.nan], dtype=t)
+    x = Tensor(data)
+    y = x.acosh()
+    y.sum().backward()
+    absolute = np.abs(data.astype(np.float64))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        expected = (1/np.sqrt(absolute - 1))/np.sqrt(absolute + 1)
+    np.testing.assert_allclose(x.grad.numpy(), expected,
+                               rtol=max(.002, 8*np.finfo(t).eps), atol=0)
+    assert np.isnan(y.numpy()[data < 1]).all()
+
+
+def test_acosh_preserves_curvature_on_both_branches():
+    data = np.array([-2., -1.25, 1.25, 2.], np.float32)
+    x = Tensor(data)
+    g, = x.acosh().sum().gradient(x)
+    h, = g.sum().gradient(x)
+    np.testing.assert_allclose(h.numpy(), -data/(data**2-1)**1.5, rtol=2e-5)
+
 
 @pytest.mark.parametrize('length', [32, 63, 64, 65, 129, 256])
 @pytest.mark.parametrize('descending', [False, True])

@@ -700,6 +700,11 @@ PolyUOp *poly_uop_acosh(PolyCtx *ctx, PolyUOp *x) {
   PolyDType dt = x->dtype;
   bool wide = poly_dtype_eq(dt, POLY_FLOAT64);
   PolyUOp *one = cdt(ctx, dt, 1), *two = cdt(ctx, dt, 2);
+  /* On x <= -1 the real forward is NaN, but the pinned/PyTorch backward
+   * uses +1/sqrt(x*x-1). Reflect the argument and subtract its magnitude
+   * from a constant NaN: the two minus signs cancel in the derivative. */
+  PolyUOp *negative = poly_uop_le(ctx, x, cdt(ctx, dt, -1));
+  x = poly_uop_where(ctx, negative, poly_uop_elementwise_neg(ctx, x), x);
   /* acosh(x) = 2*asinh(sqrt(d)), d=(x-1)/2. Both square roots and
    * their sum stay finite up to the largest finite input. Below one
    * sqrt(d) produces the domain error without a cancellation at -inf. */
@@ -716,7 +721,12 @@ PolyUOp *poly_uop_acosh(PolyCtx *ctx, PolyUOp *x) {
   if (wide) c = poly_uop_sub(ctx, c, poly_uop_mul(ctx, z, cdt(ctx, dt, 5.0 / 56)));
   c = poly_uop_add(ctx, cdt(ctx, dt, -1.0 / 3), poly_uop_mul(ctx, z, c));
   PolyUOp *small = poly_uop_mul(ctx, a, poly_uop_add(ctx, two, poly_uop_mul(ctx, z, c)));
-  return poly_uop_cast(ctx, poly_uop_where(ctx, near, small, far), result);
+  PolyUOp *magnitude = poly_uop_where(ctx, near, small, far);
+  return poly_uop_cast(
+      ctx,
+      poly_uop_where(ctx, negative, poly_uop_sub(ctx, cdt(ctx, dt, NAN), magnitude), magnitude),
+      result
+  );
 }
 
 /* helpers.polyN starts at 0.0, including the first multiply/add in the graph. */

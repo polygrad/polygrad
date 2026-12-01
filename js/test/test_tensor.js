@@ -4898,6 +4898,11 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await columns.argsort(0).toArray(), [1, 0, 0, 1, 2, 2], 0)
     const invalid = await new Tensor([-32768], {dtype:'float32'}).acosh().item()
     assert(Number.isNaN(invalid), 'acosh outside its domain')
+    const x = new Tensor([-2, -1, 0, 1, 2], {dtype:'float32'})
+    await x.acosh().sum().backward()
+    const g = await x.grad.toArray()
+    assertClose([g[0], g[4]], [1 / Math.sqrt(3), 1 / Math.sqrt(3)], 2e-6)
+    assert(g[1] === Infinity && Number.isNaN(g[2]) && g[3] === Infinity, 'acosh boundary gradients')
   })
 
   await test('sort argsort topk match tinygrad probe', async () => {
