@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-11-30",
-  "basis": "Full Clang 14 scan of 103 release translation units after the floating-order, acosh, X86 signed-zero and emulated-index fixes. Raw output and exact diagnostic review in temp/release-repair-f052d24/analyzer-release/raw.log and report.json.",
+  "reviewed_on": "2026-12-01",
+  "basis": "Clang 14 scanned 103 release translation units after the packed floating sort change. All 89 diagnostic sites retain their reviewed statements and rationales. Raw log and evaluation in temp/sort-fusion-20261201-lf2xk588/analyzer/raw.log and reviewed.json.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -280,7 +280,7 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "277d687eb5f52df1f81abb5a76abbd132e2d3ad004573164c00bdfa98b9efccd",
-      "src/tensor.c": "76ffdaf0d76035b6330405f8fa6a8116b9ac3db1e28d54e5b1a4d40497da5b99",
+      "src/tensor.c": "b1c62ca3daa935e57f736e602d474cc265393e2642f70dc0d02416c11b9c8be0",
       "src/tensor.h": "511ad0eac3e751d9e38a9657c710353b179878ce005d3c075b32bb9f10e4ff78",
       "src/tokenizer.c": "b73fc23bddc0d7b26172b0a731348e1a177a62f5cd45768990cd0fbccb6bf3b2",
       "src/tokenizer.h": "8e49d9a0ec72b79b00a4a8d5ecc52da03f6b399977cbb458f1cf14effa793522",
@@ -1012,7 +1012,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9797,
+      "line": 9804,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1021,7 +1021,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9889,
+      "line": 9896,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1030,7 +1030,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10267,
+      "line": 10274,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1039,7 +1039,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10519,
+      "line": 10526,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
