@@ -507,6 +507,8 @@
   "poly_tensor_batchnorm": {"arrays":{"axes":{"direction":"in","length":"n_axes","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_batchnorm_apply": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_batchnorm_stats": {"frontend":"pair"},
+  "poly_tensor_batchrenorm_commit": {"frontend":"status"},
+  "poly_tensor_batchrenorm_prepare": {"frontend":"pair"},
   "poly_tensor_binary_crossentropy": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_binary_crossentropy_logits": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_bitcast": {"exclude":"C-only"},

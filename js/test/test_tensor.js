@@ -7270,6 +7270,29 @@ async function runTensorTests(pg, createRuntime) {
     } finally { Tensor.training = previous }
   })
 
+  await test('nn BatchRenorm accepted phases, JIT replay and frozen inference', isolatedRuntime(async rt => {
+    const ref = require('../../test/fixtures/batchrenorm.json')
+    const layer = new rt.nn.BatchRenorm(2, {eps:.125, momentum:.25, warmupSteps:1})
+    const tensor = a => new rt.Tensor(a.flat(), {dtype:'float32'}).reshape([a.length, a[0].length])
+    await layer.scale.assign(new rt.Tensor([1.5, -.5], {dtype:'float32'})).realizeAsync()
+    await layer.bias.assign(new rt.Tensor([.25, .75], {dtype:'float32'})).realizeAsync()
+    await layer.steps.realizeAsync(layer.ra_mean, layer.ra_var)
+    const forward = rt.jitAsync(x => layer.prepare(x)), commit = rt.jitAsync(stats => layer.commitAsync(stats))
+    try {
+      for (const row of ref.cases) {
+        const x = await tensor(row.x).realizeAsync()
+        const [y, moments] = await forward(x)
+        assertClose(await y.toArrayAsync(), row.y.flat(), 3e-5)
+        if (row.admit) await commit(moments)
+        assertClose(Array.from(await layer.steps.toArrayAsync(), Number), [row.steps], 0)
+        assertClose(await layer.ra_mean.toArrayAsync(), row.mean, 2e-5)
+        assertClose(await layer.ra_var.toArrayAsync(), row.var, 2e-5)
+      }
+      assertClose(await layer.call(tensor(ref.eval_input)).toArrayAsync(), ref.eval_output.flat(), 3e-5)
+      assertShape(Object.keys(rt.nn.getStateDict(layer)).sort(), ['bias','ra_mean','ra_var','scale','steps'])
+    } finally { await forward.dispose(); await commit.dispose() }
+  }))
+
   await test('nn BatchNorm training state and eval share one module', async () => {
     const previous = Tensor.training
     try {

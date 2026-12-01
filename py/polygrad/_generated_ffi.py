@@ -58,6 +58,10 @@ def bind(lib):
     lib.poly_tensor_batchnorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.c_double, ctypes.c_double]
     lib.poly_tensor_batchnorm_stats.restype = ctypes.c_int
     lib.poly_tensor_batchnorm_stats.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    lib.poly_tensor_batchrenorm_commit.restype = ctypes.c_int
+    lib.poly_tensor_batchrenorm_commit.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
+    lib.poly_tensor_batchrenorm_prepare.restype = ctypes.c_int
+    lib.poly_tensor_batchrenorm_prepare.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_binary_crossentropy.restype = ctypes.c_void_p
     lib.poly_tensor_binary_crossentropy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_binary_crossentropy_logits.restype = ctypes.c_void_p

@@ -1,6 +1,8 @@
 'use strict'
 
 const { isIntegerDtype } = require('../tensor')
+const { PolyAsyncRequired } = require('../errors')
+const { assertJitExecution } = require('../jit')
 
 function createBoundModules(runtime) {
   const Tensor = runtime.Tensor
@@ -263,9 +265,83 @@ function createBoundModules(runtime) {
     }
   }
 
+  class BatchRenorm {
+    constructor(numFeatures, {eps = 0.001, momentum = 0.01, affine = true, warmupSteps = 100000} = {}) {
+      if (!Number.isSafeInteger(numFeatures) || numFeatures < 1) throw new RangeError('numFeatures must be a positive integer')
+      if (!Number.isInteger(warmupSteps) || warmupSteps < 0 || warmupSteps > 0x7fffffff)
+        throw new RangeError('warmupSteps must be a nonnegative int32')
+      if (!Number.isFinite(eps) || eps <= 0 || !Number.isFinite(momentum) || momentum < 0 || momentum > 1)
+        throw new RangeError('eps must be finite and positive and momentum must be in [0, 1]')
+      this.eps = eps
+      this.momentum = momentum
+      this.warmupSteps = warmupSteps
+      this.ra_mean = Tensor.zeros(numFeatures, {dtype:'float32'}).is_param_(false)
+      this.ra_var = Tensor.ones(numFeatures, {dtype:'float32'}).is_param_(false)
+      this.steps = Tensor.zeros({dtype:'int64'}).is_param_(false)
+      this.scale = affine ? Tensor.ones(numFeatures, {dtype:'float32'}) : null
+      this.bias = affine ? Tensor.zeros(numFeatures, {dtype:'float32'}) : null
+    }
+
+    _checkState() {
+      for (const t of [this.ra_mean, this.ra_var, this.steps, this.scale, this.bias]) {
+        if (t === null) continue
+        if (!(t instanceof Tensor) || t._rt !== runtime) throw new TypeError('BatchRenorm state belongs to another Runtime')
+        t._requireLive()
+      }
+    }
+
+    _checkInput(x) {
+      this._checkState()
+      if (!(x instanceof Tensor) || !x._tensor || x._rt !== runtime) throw new TypeError('expected a live Tensor in this Runtime')
+      if (x.dtype !== 'float32' || x.shape.length !== 2 || x.shape[1] !== this.ra_mean.shape[0])
+        throw new RangeError('BatchRenorm expects float32 [batch, numFeatures]')
+    }
+
+    call(x) {
+      this._checkInput(x)
+      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_batchnorm_apply(x._ctx, x._tensor,
+        this.scale && this.scale._tensor, this.bias && this.bias._tensor, this.ra_mean._tensor, this.ra_var._tensor, this.steps._tensor,
+        false, this.eps, this.momentum))
+    }
+
+    prepare(x) {
+      this._checkInput(x)
+      if (x.shape[0] < 2) throw new RangeError('BatchRenorm training needs at least two samples')
+      return runtime._core.ffi.poly_tensor_batchrenorm_prepare(x._ctx, x._tensor, this.scale && this.scale._tensor,
+        this.bias && this.bias._tensor, this.ra_mean._tensor, this.ra_var._tensor, this.steps._tensor,
+        this.warmupSteps, this.eps).map(handle => x._makeResultFromCore(handle))
+    }
+
+    _assignMoments(stats) {
+      this._checkState()
+      if (!(stats instanceof Tensor) || !stats._tensor || stats._rt !== runtime)
+        throw new TypeError('expected moments in this Runtime')
+      if (runtime._core.ffi.poly_tensor_batchrenorm_commit(stats._ctx, this.ra_mean._tensor, this.ra_var._tensor,
+          this.steps._tensor, stats._tensor, this.momentum) !== 0)
+        throw new RangeError('BatchRenorm commit requires float32 [2, numFeatures] moments')
+      return [this.ra_mean, this.ra_var, this.steps]
+    }
+
+    commit(stats) {
+      assertJitExecution(runtime)
+      if (runtime._usesAsyncHostBridge()) throw new PolyAsyncRequired('BatchRenorm.commit()', 'commitAsync()')
+      const state = this._assignMoments(stats)
+      state[0].realize(state[1], state[2])
+      return state
+    }
+
+    commitAsync(stats) {
+      return runtime._withAsync(async () => {
+        const state = this._assignMoments(stats)
+        await state[0].realizeAsync(state[1], state[2])
+        return state
+      })
+    }
+  }
+
   return { Linear, LayerNorm, LayerNorm2d, Conv1d, Conv2d, ConvTranspose1d, ConvTranspose2d,
     InstanceNorm, LSTMCell, gatedDeltaRule, GroupNorm, RMSNorm, Embedding, Dropout,
-    BatchNorm, BatchNorm2d: BatchNorm, BatchNorm3d: BatchNorm }
+    BatchRenorm, BatchNorm, BatchNorm2d: BatchNorm, BatchNorm3d: BatchNorm }
 }
 
 module.exports = { createBoundModules }

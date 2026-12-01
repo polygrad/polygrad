@@ -27,6 +27,8 @@ DECLARE_NAPI_METHOD("poly_extension_abi_version", napi_poly_extension_abi_versio
     DECLARE_NAPI_METHOD("poly_tensor_batchnorm", napi_poly_tensor_batchnorm),
     DECLARE_NAPI_METHOD("poly_tensor_batchnorm_apply", napi_poly_tensor_batchnorm_apply),
     DECLARE_NAPI_METHOD("poly_tensor_batchnorm_stats", napi_poly_tensor_batchnorm_stats),
+    DECLARE_NAPI_METHOD("poly_tensor_batchrenorm_commit", napi_poly_tensor_batchrenorm_commit),
+    DECLARE_NAPI_METHOD("poly_tensor_batchrenorm_prepare", napi_poly_tensor_batchrenorm_prepare),
     DECLARE_NAPI_METHOD("poly_tensor_binary_crossentropy", napi_poly_tensor_binary_crossentropy),
     DECLARE_NAPI_METHOD(
         "poly_tensor_binary_crossentropy_logits",

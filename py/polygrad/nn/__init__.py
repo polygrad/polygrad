@@ -17,6 +17,7 @@ from .modules import (
     LSTMCell,
     gated_delta_rule,
     BatchNorm,
+    BatchRenorm,
 )
 from .state import get_state_dict, load_state_dict, get_parameters, safe_load, safe_load_metadata
 
@@ -40,6 +41,7 @@ __all__ = [
     "LSTMCell",
     "gated_delta_rule",
     "BatchNorm",
+    "BatchRenorm",
     "BatchNorm2d",
     "BatchNorm3d",
     "datasets",

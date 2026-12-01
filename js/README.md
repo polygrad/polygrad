@@ -268,6 +268,20 @@ Tensors. Replacing `optimizer.lr` does not transfer ownership to the
 optimizer. `await optimizerGroup.dispose()` closes every contained optimizer,
 waits for pending cleanup, and is safe to repeat.
 
+Use `new pg.nn.BatchRenorm(features, {warmupSteps, eps, momentum})` when a
+learner decides which batches count toward running statistics. For a float32
+matrix with two or more rows, `const [y, moments] = norm.prepare(x)` computes
+the training output and detached sample statistics. Run
+`await y.realizeAsync(moments)` before deciding. On acceptance call
+`await norm.commitAsync(moments)` once. On synchronous devices `norm.commit(moments)`
+also completes the update. Dropping the moments skips it. `norm.call(x)` always
+uses frozen statistics. Consume JIT results before the next replay.
+
+Correction starts after more than `warmupSteps` accepted batches (default
+100,000). Each column uses sample variance, epsilon defaults to 0.001 and
+momentum to 0.01. Checkpoints use the same names as Python: `ra_mean`,
+`ra_var`, `steps`, and, with affine enabled, `scale` and `bias`.
+
 For long eager training loops, dispose each temporary Tensor when it is no
 longer needed; anonymous expression chains otherwise wait for JavaScript GC.
 `zeroGrad()` and `Tensor.dispose()` release gradients kept private by the
