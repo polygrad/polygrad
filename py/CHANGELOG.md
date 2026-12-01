@@ -5,13 +5,28 @@
 This release corrects gradients and floating-point results and reduces the cost
 of reading Tensor results into independent NumPy arrays.
 
+- Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
+  Large floating sorts combine compare-exchange steps to reduce intermediate writes.
+  Correct off-axis integer sort indices, floating `acosh` domain and range, and X86 negation of zero.
+- Lower bounded 64-bit masked gather indices correctly on WebGPU and other devices
+  using integer emulation. This fixes top-k threshold sampling at width 1,024.
+- Isolate Python JIT authors, training-mode overrides and context teardown across independent runtimes. Interrupted captures release their native owner.
+- Release dead Python Tensor registry entries during collection and repair the CIFAR example’s learning-rate schedule.
+- Report live integer division/remainder by zero and signed minimum/-1 as
+  runtime errors. Failed output storage and aliases remain unusable; untouched
+  inputs and fresh work can continue in the same runtime. No rollback is promised.
+- Preserve signed wrapping before comparisons and widening, including fused,
+  JIT and Model execution. Keep triangular-mask index offsets mathematical
+  at signed and unsigned limits. Work around an NVRTC 12.8 narrow-negation cast bug.
+- Materialize irregular ONNX ScatterND results before downstream reductions
+  to keep emulated integer-index comparisons out of large fused reduction loops.
 - Encode strings containing embedded NUL through the length-aware C tokenizer.
 - Keep independently initialized parameters in separate storage during
   realization. Updating one LSTM weight could overwrite another when training
   with Adam in eager or JIT mode.
 - Fix a one-byte stack overrun when parsing a rank-64 `einsum` operand.
 - Prevent integer wraparound in `sinh`, `cosh`, `asinh`, `acosh`, `atanh`,
-  and `softsign` on integer and boolean inputs. Correct `binary_crossentropy`
+  `softsign`, and `hardswish` on integer and boolean inputs. Correct `binary_crossentropy`
   for integer and boolean targets.
 - Fix `isclose` for mixed signed and unsigned integers and for floating-point
   comparisons against the minimum signed integer. Adjacent large integers
