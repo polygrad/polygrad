@@ -1113,7 +1113,7 @@ gates unrun. This target never publishes packages.
 For npm publication, use the `.tgz` retained by the successful
 `test-js-package-install` gate. Its log identifies the artifact and its
 `SHA256SUMS` file. Verify that checksum in the artifact directory, then run
-`npm publish /absolute/path/to/polygrad-0.7.3.tgz`. `make publish-js` rebuilds
+`npm publish /absolute/path/to/polygrad-0.8.0.tgz`. `make publish-js` rebuilds
 from `js/`, so it does not upload the exact tarball exercised by that gate.
 
 `make test-release-runner` tests orchestration without running acceptance.

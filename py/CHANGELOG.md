@@ -1,21 +1,25 @@
 # Changelog
 
-## 0.7.3 (Unreleased)
+## 0.8.0 (Unreleased)
 
-This release corrects gradients and floating-point results and reduces the cost
-of reading Tensor results into independent NumPy arrays.
+This release introduces runtime errors for integer division by zero and signed
+overflow, tightens Model checkpoint replacement to require complete persistent
+state, speeds up NumPy readback and JIT input validation, and fixes compiler,
+math, and residency defects.
 
 - Preserve caller-owned realized buffer residency when `Model` construction
   rejects a named state binding before snapshotting.
+- Return `NULL` cleanly on allocation failure in `poly_model_config_new` and
+  `poly_model_config_from_json`.
 - Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
   Large floating sorts combine compare-exchange steps to reduce intermediate writes.
   Correct off-axis integer sort indices and X86 negation of zero.
-  For floating `acosh`, inputs below −1 return NaN in the forward pass and
-  the same backward result as Tinygrad and PyTorch. The gradient at −1 is +infinity.
+  For floating `acosh`, inputs below -1 return NaN in the forward pass and
+  the same backward result as Tinygrad and PyTorch. The gradient at -1 is +infinity.
 - Lower bounded 64-bit masked gather indices correctly on WebGPU and other devices
   using integer emulation. This fixes top-k threshold sampling at width 1,024.
 - Isolate Python JIT authors, training-mode overrides and context teardown across independent runtimes. Interrupted captures release their native owner.
-- Release dead Python Tensor registry entries during collection and repair the CIFAR example’s learning-rate schedule.
+- Release dead Python Tensor registry entries during collection and repair the CIFAR example's learning-rate schedule.
 - Report live integer division/remainder by zero and signed minimum/-1 as
   runtime errors. Failed output storage and aliases remain unusable; untouched
   inputs and fresh work can continue in the same runtime. No rollback is promised.
@@ -61,7 +65,7 @@ of reading Tensor results into independent NumPy arrays.
   name `__metadata__` is rejected during export.
 - Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
   and 1024. New shapes have a work threshold; larger new shapes require a
-  single CPU worker. Existing 4×24 selection stays unchanged.
+  single CPU worker. Existing 4x24 selection stays unchanged.
 - Reduce `numpy()` overhead through shared C readback preparation while
   preserving independent output copies and JIT capture restrictions.
 

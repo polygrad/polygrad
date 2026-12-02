@@ -1,21 +1,31 @@
 # Changelog
 
-## 0.7.3 (Unreleased)
+## 0.8.0 (Unreleased)
 
-This release corrects gradients and floating-point results, speeds up Python
-NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
+This release adds the native `polygrad` CLI and Linux C SDK, introduces runtime
+errors for integer division by zero and signed overflow, tightens Model
+checkpoint replacement to require complete persistent state, adds JavaScript
+WebGPU submission controls, and fixes compiler, math, and residency defects.
 
 - Preserve caller-owned realized buffer residency when `Model` construction
   rejects a named state binding before snapshotting.
+- Reserve one WebGPU storage-buffer slot in the scheduler when a kernel carries
+  a checked integer division or remainder, keeping shaders within the baseline
+  8-buffer WebGPU limit.
+- Publish CLI output files with `0666 & ~umask` permissions and prefer atomic
+  `renameat2(RENAME_NOREPLACE)` before falling back to `link()` when `--force`
+  is unset.
+- Return `NULL` cleanly on allocation failure in `poly_model_config_new` and
+  `poly_model_config_from_json`.
 - Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
   Large floating sorts combine compare-exchange steps to reduce intermediate writes.
   Correct off-axis integer sort indices and X86 negation of zero.
-  For floating `acosh`, inputs below −1 return NaN in the forward pass and
-  the same backward result as Tinygrad and PyTorch. The gradient at −1 is +infinity.
+  For floating `acosh`, inputs below -1 return NaN in the forward pass and
+  the same backward result as Tinygrad and PyTorch. The gradient at -1 is +infinity.
 - Lower bounded 64-bit masked gather indices correctly on WebGPU and other devices
   using integer emulation. This fixes top-k threshold sampling at width 1,024.
 - Isolate Python JIT authors, training-mode overrides and context teardown across independent runtimes. Interrupted captures release their native owner.
-- Release dead Python Tensor registry entries during collection and repair the CIFAR example’s learning-rate schedule.
+- Release dead Python Tensor registry entries during collection and repair the CIFAR example's learning-rate schedule.
 - Reject foreign scalar reads on the synchronous JavaScript JIT author stack.
 - Report live integer division/remainder by zero and signed minimum/-1 as
   runtime errors. Failed output storage and aliases remain unusable; untouched
@@ -86,7 +96,7 @@ NumPy readback, and fixes a WebGPU readback hang when mixing runtime types.
   MLP time to a readable result from 2.85 to 1.50 ms, but eight calls sharing one
   readback were about 8% slower per call. Measure both for your workload.
 - Extend opt-in AVX2 matmul coverage to common output widths such as 32, 256
-  and 1024. Preserve existing 4×24 tiles. New tiles require enough work to
+  and 1024. Preserve existing 4x24 tiles. New tiles require enough work to
   amortize packing; larger new shapes require a single CPU worker.
 - Reduce Python `numpy()` overhead by preparing and copying Tensor output in C.
   Returned arrays still own an independent copy.

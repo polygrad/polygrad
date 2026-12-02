@@ -1,17 +1,22 @@
 # Changelog
 
-## 0.7.3 (Unreleased)
+## 0.8.0 (Unreleased)
 
-This release corrects explicit backward gradients and floating-point results,
-and fixes a WebGPU readback hang when mixing runtime types.
+This release introduces runtime errors for integer division by zero and signed
+overflow, tightens Model checkpoint replacement to require complete persistent
+state, adds `webgpuSubmissionPolicy`, resolves browser CommonJS imports without
+custom aliases, and fixes WebGPU, compiler, and residency defects.
 
 - Preserve caller-owned realized buffer residency when `Model` construction
   rejects a named state binding before snapshotting.
+- Reserve one WebGPU storage-buffer slot in the scheduler when a kernel carries
+  a checked integer division or remainder, keeping shaders within the baseline
+  8-buffer WebGPU limit.
 - Preserve floating sort values and stable indices for NaNs, signed zeros and ties.
   Large floating sorts combine compare-exchange steps to reduce intermediate writes.
   Correct off-axis integer sort indices and X86 negation of zero.
-  For floating `acosh`, inputs below −1 return NaN in the forward pass and
-  the same backward result as Tinygrad and PyTorch. The gradient at −1 is +infinity.
+  For floating `acosh`, inputs below -1 return NaN in the forward pass and
+  the same backward result as Tinygrad and PyTorch. The gradient at -1 is +infinity.
 - Lower bounded 64-bit masked gather indices correctly on WebGPU and other devices
   using integer emulation. This fixes top-k threshold sampling at width 1,024.
 - Reject foreign scalar reads on the synchronous JavaScript JIT author stack.
@@ -76,7 +81,7 @@ and fixes a WebGPU readback hang when mixing runtime types.
   while eight calls sharing one readback were about 8% slower per call.
 - Extend native CPU matmul coverage with `kernels: true` to common output
   widths such as 32, 256 and 1024. New shapes have a work threshold; larger new
-  shapes require a single CPU worker. Existing 4×24 selection stays unchanged.
+  shapes require a single CPU worker. Existing 4x24 selection stays unchanged.
 
 - Honor explicit JavaScript backward seeds, including vector outputs and custom gradients.
 - Preserve float16 rounding when a constant `where` result is widened in a fused kernel.
