@@ -2,8 +2,9 @@
 
 ## 0.8.0 (Unreleased)
 
-This release introduces runtime errors for integer division by zero and signed
-overflow, tightens Model checkpoint replacement to require complete persistent
+This release introduces runtime errors for integer division or remainder with a
+zero divisor or the dtype's signed minimum and -1 as operands, tightens Model
+checkpoint replacement to require complete persistent
 state, speeds up NumPy readback and JIT input validation, and fixes compiler,
 math, and residency defects.
 

@@ -231,14 +231,15 @@
       "status": "approved",
       "stages": [
         "symbolic",
+        "rangeify",
         "codegen",
         "runtime"
       ],
       "area": "Recoverable errors for live invalid fixed-width integer division and remainder",
-      "tinygrad": "The v0.14 pin and the existing November13 ccc9578 snapshot emit raw native C division/remainder. Ordinary zero divisors and signed minimum/-1 can terminate the process. Scalar helper, interpreter and compiled remainder-by-zero behavior differ; neither reference provides this recoverable-error contract.",
-      "polygrad": "A live fixed-width integer division/remainder with zero divisor or signed dtype minimum/-1 fails realization or readback through the existing runtime error path. Symbolic folding retains these live invalid operations, including constants and self-division with no nonzero proof. Supported renderers/interpreter report errors without process termination. A private runner status is separate from public PROGRAM arguments and saved graph metadata. Failed writes poison attempted output storage and its aliases through existing buffer failure handling. Untouched inputs and fresh work on the same caller-serialized Runtime remain usable.",
+      "tinygrad": "The v0.14 pin and the existing November13 ccc9578 snapshot emit raw native C division/remainder. Ordinary zero divisors and signed minimum/-1 can terminate the process. Scalar helper, interpreter and compiled remainder-by-zero behavior differ; neither reference provides this recoverable-error contract. Its WebGPU buffer limiter allows seven inputs plus one output and does not reserve a private arithmetic-status binding.",
+      "polygrad": "A live fixed-width integer division/remainder with zero divisor or signed dtype minimum/-1 fails realization or readback through the existing runtime error path. Symbolic folding retains these live invalid operations, including constants and self-division with no nonzero proof. Supported renderers/interpreter report errors without process termination. A private runner status is separate from public PROGRAM arguments and saved graph metadata. Failed writes poison attempted output storage and its aliases through existing buffer failure handling. Untouched inputs and fresh work on the same caller-serialized Runtime remain usable. WebGPU rangeify reserves one storage-buffer slot per kernel containing a potentially faulting integer division or remainder. When that binding would exceed the kernel buffer budget, existing staging splits elementwise operands, reductions, indirect index expressions or STORE values. This may change kernel boundaries for valid runtime operands when safety cannot be proved statically. Kernels without a checked operation, including floating division and proven-safe integer divisors, keep their existing buffer budget.",
       "rationale": "An ordinary Tensor input must not kill its Python or Node host. Error handling does not promise rollback, retry of failed output/Model/JIT state, or eager errors from dead lazy expressions. Required custom writes still need explicit SINK dependencies. Padded inactive-coordinate guards remain separate. HIP validation is excluded and potentially faulting HIP kernels fail admission.",
-      "approval": "User 2026-11-29 requested fixing the confirmed issues after the review recommended recoverable zero-divisor errors if consistently testable, then stopped release acceptance and said: stopped. fix issues. also check partial pre-release test results (there are errors there). makes sense to fix them too.",
+      "approval": "User 2026-11-29 requested fixing the confirmed issues after the review recommended recoverable zero-divisor errors if consistently testable, then stopped release acceptance and said: stopped. fix issues. also check partial pre-release test results (there are errors there). makes sense to fix them too. User 2026-12-02 approved the bounded WebGPU rangeify scheduling exception (temp/acceptance-scope-20261202/proposed-PG-DIV-068.json) and changelog wording fix by replying: proceed.",
       "evidence": [
         "src/uop/symbolic.c:poly_uop_integer_division_may_fault",
         "src/engine/schedule.c:poly_program_checks_arithmetic",
@@ -250,9 +251,14 @@
         "js/test/test_tensor.js",
         "js/test/test_webgpu_policy.js",
         "temp/release-risk-probes-20261129/report.txt",
-        "temp/release-fixes-20261129/reference/nov13-division.json"
+        "temp/release-fixes-20261129/reference/nov13-division.json",
+        "references/tinygrad_latest/tinygrad/schedule/rangeify.py:_limit_bufs",
+        "src/schedule/rangeify.c:poly_limit_bufs_count",
+        "src/schedule/rangeify.c:poly_limit_bufs",
+        "test/test_rangeify.c:limit_bufs_webgpu_checked_division_respects_status_slot",
+        "js/test/test_tensor.js:execution WebGPU checked integer division fits baseline limit 8"
       ],
-      "close_when": "Reconsider if the pin adopts an equivalent tested runtime error contract. No numeric result, graph mismatch or unsupported backend is authorized outside the named invalid domain."
+      "close_when": "Reconsider if the pin adopts an equivalent tested runtime error contract and WebGPU status-buffer accounting. Outside the named invalid arithmetic domain, only WebGPU rangeify staging and kernel-boundary differences needed to fit the private arithmetic-status buffer are permitted, including valid runtime inputs whose division or remainder cannot be proved safe statically. No numeric-result difference, authoring-graph difference, unrelated scheduling difference or unsupported backend is authorized."
     },
     {
       "id": "PG-DIV-064",
