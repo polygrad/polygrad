@@ -191,3 +191,36 @@ def test_build_file_admission_and_option_errors(tmp_path):
         result = subprocess.run([CLI, *map(str,args)], capture_output=True, text=True, timeout=3)
         assert result.returncode == 1 and 'regular file' in result.stderr
     assert not list(tmp_path.glob('*.tmp.*'))
+
+
+@pytest.mark.parametrize('mask,expected_mode', [(0o002, 0o664), (0o022, 0o644), (0o077, 0o600)])
+def test_cli_output_permissions_follow_umask(tmp_path, mask, expected_mode):
+    config = dict(CONFIGS[1][2], format='poly.modeldef@1', type='sequential')
+    source = tmp_path / 'config.json'
+    source.write_text(json.dumps(config))
+    values = np.array([[1, 2], [3, 4]], np.float32)
+    inputs = tensors(tmp_path / 'inputs.st', {'x': ('F32', values.shape, values.tobytes())})
+    bundle = tmp_path / f'model_{mask:03o}.pgb'
+    result_file = tmp_path / f'out_{mask:03o}.st'
+
+    def run_with_umask(*args):
+        proc = subprocess.run(
+            [CLI, *map(str, args)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            umask=mask,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    # New bundle and run output follow 0666 & ~umask.
+    run_with_umask('build', source, '--device', 'INTERP', '--output', bundle)
+    assert (bundle.stat().st_mode & 0o777) == expected_mode
+    run_with_umask('run', bundle, '--device', 'INTERP', '--inputs', inputs, '--outputs', result_file)
+    assert (result_file.stat().st_mode & 0o777) == expected_mode
+
+    # --force replacement of a prior 0600 file also publishes with 0666 & ~umask.
+    bundle.chmod(0o600)
+    run_with_umask('build', source, '--device', 'INTERP', '--output', bundle, '--force')
+    assert (bundle.stat().st_mode & 0o777) == expected_mode
+    assert not list(tmp_path.glob('*.tmp.*'))

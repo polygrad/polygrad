@@ -455,6 +455,11 @@ def test_package_fallback_proves_compiler_execution_without_verbose_logs(tmp_pat
         install(tmp_path, {}, 'npm', 'node')
         import hashlib
         assert (tmp_path / 'SHA256SUMS').read_text() == f'{hashlib.sha256(b"").hexdigest()}  polygrad-test.tgz\n'
+        assert (tmp_path / 'polygrad-test.tgz').is_file()
+        assert (tmp_path / 'native-install.log').is_file()
+        assert (tmp_path / 'fallback-install.log').is_file()
+        assert not (tmp_path / 'native').exists()
+        assert not (tmp_path / 'fallback').exists()
     else:
         with pytest.raises(RuntimeError, match='forced compiler failure was not observed'):
             install(tmp_path, {}, 'npm', 'node')

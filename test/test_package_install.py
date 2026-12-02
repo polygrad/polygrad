@@ -60,6 +60,11 @@ def python_install(work, env, wheel=False, sdk=False):
         copy_sdk_fixtures(work)
         run([str(interpreter), '-I', str(ROOT / 'test/test_extension_sdk.py'), 'python'],
             work, env, work / 'sdk.log')
+    # Retain logs and provenance; discard the bulky isolated virtualenv on pass.
+    if venv.exists():
+        shutil.rmtree(venv)
+    for scratch in ('author.c', 'check_extension_methods.js'):
+        (work / scratch).unlink(missing_ok=True)
 
 
 def node_install(work, env, npm, node, sdk=False, browser=False):
@@ -210,6 +215,13 @@ for (const [spec, isAsync] of cases) {
     if hashlib.sha256(artifact.read_bytes()).hexdigest() != artifact_hash:
         raise RuntimeError('npm tarball changed during package checks')
     (work / 'SHA256SUMS').write_text(f'{artifact_hash}  {artifact.name}\n', encoding='utf-8')
+    # Retain logs, SHA256SUMS, and the tested tarball; discard bulky install trees on pass.
+    for lane in ('native', 'fallback'):
+        prefix = work / lane
+        if prefix.exists():
+            shutil.rmtree(prefix)
+    for scratch in ('failing-compiler', 'compiler-invoked'):
+        (work / scratch).unlink(missing_ok=True)
     print('Tested npm artifact:', artifact, 'SHA256:', artifact_hash, flush=True)
 
 

@@ -1317,6 +1317,78 @@ async function runTensorTests(pg, createRuntime) {
     }
   }));
 
+  await testIf(pg.device === 'webgpu', 'execution WebGPU checked integer division fits baseline limit 8', async () => {
+    const origRequestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu)
+    let requestedLimit = null
+    navigator.gpu.requestAdapter = async (...args) => {
+      const adapter = await origRequestAdapter(...args)
+      if (!adapter) return adapter
+      const origRequestDevice = adapter.requestDevice.bind(adapter)
+      return new Proxy(adapter, {
+        get(target, prop) {
+          if (prop === 'requestDevice') {
+            return (desc = {}) => {
+              const limits = { ...(desc.requiredLimits || {}), maxStorageBuffersPerShaderStage: 8 }
+              requestedLimit = limits.maxStorageBuffersPerShaderStage
+              return origRequestDevice({ ...desc, requiredLimits: limits })
+            }
+          }
+          const val = target[prop]
+          return typeof val === 'function' ? val.bind(target) : val
+        }
+      })
+    }
+    let rt = null
+    try {
+      const asyncUrl = '/dist/polygrad.async.mjs'
+      const asyncPg = await import(asyncUrl)
+      rt = await asyncPg.createAsync({ core: 'wasm', device: 'webgpu' })
+      const probe = new rt.Tensor(new Int32Array([1, 2, 3, 4]))
+      await probe.realizeAsync()
+      probe.dispose()
+    } finally {
+      navigator.gpu.requestAdapter = origRequestAdapter
+    }
+    try {
+      const dev = rt._core.Module.__polygradWebGpuState.device
+      assert(requestedLimit === 8 && dev.limits.maxStorageBuffersPerShaderStage === 8,
+        'expected WebGPU device capped at maxStorageBuffersPerShaderStage=8, got ' + dev.limits.maxStorageBuffersPerShaderStage)
+      const mk = vals => new rt.Tensor(new Int32Array(vals))
+      const a0 = mk([10, 20, 30, 40]), a1 = mk([1, 2, 3, 4]), a2 = mk([2, 2, 2, 2])
+      const a3 = mk([3, 3, 3, 3]), a4 = mk([4, 4, 4, 4]), a5 = mk([5, 5, 5, 5])
+      const a6 = mk([5, 4, 3, 2]), z6 = mk([5, 0, 3, 2])
+      await a0.realizeAsync(a1, a2, a3, a4, a5, a6, z6)
+      // 7-input checked division: [25/5, 36/4, 47/3, 58/2] = [5, 9, 15, 29]
+      const q1 = a0.add(a1).add(a2).add(a3).add(a4).add(a5).div(a6, 'trunc')
+      assertClose(await q1.toArrayAsync(), [5, 9, 15, 29], 0)
+      // Nested checked division + modulo across 7 inputs: [21/5, 21/4, 21/3, 21/2] = [4, 5, 7, 10]
+      const q2 = a0.div(a1, 'trunc').add(a2.fmod(a3)).add(a4).add(a5).div(a6, 'trunc')
+      assertClose(await q2.toArrayAsync(), [4, 5, 7, 10], 0)
+      // Checked division buried at leaf + 5 more buffers: 10 + 2+3+4+5 + [5,4,3,2] = [29, 28, 27, 26]
+      const q3 = a0.div(a1, 'trunc').add(a2).add(a3).add(a4).add(a5).add(a6)
+      assertClose(await q3.toArrayAsync(), [29, 28, 27, 26], 0)
+      // Safe constant divisor (2): [30/2, 40/2, 50/2, 60/2] = [15, 20, 25, 30]
+      const q4 = a0.add(a1).add(a2).add(a3).add(a4).add(a5).add(a6).div(2, 'trunc')
+      assertClose(await q4.toArrayAsync(), [15, 20, 25, 30], 0)
+      // Float division across 7 inputs still executes cleanly at limit 8
+      const f = vals => new rt.Tensor(new Float32Array(vals))
+      const f0 = f([10, 20, 30, 40]), f1 = f([1, 2, 3, 4]), f2 = f([2, 2, 2, 2])
+      const f3 = f([3, 3, 3, 3]), f4 = f([4, 4, 4, 4]), f5 = f([5, 5, 5, 5]), f6 = f([5, 4, 5, 2])
+      await f0.realizeAsync(f1, f2, f3, f4, f5, f6)
+      const q5 = f0.add(f1).add(f2).add(f3).add(f4).add(f5).div(f6)
+      assertClose(await q5.toArrayAsync(), [5, 9, 9.4, 29], 1e-5)
+      // Division by zero on the 7-input checked division still faults cleanly
+      const bad = a0.add(a1).add(a2).add(a3).add(a4).add(a5).div(z6, 'trunc')
+      let divErr = null
+      try { await bad.toArrayAsync() } catch (e) { divErr = e }
+      assert(divErr, 'expected division by zero error on limit-8 WebGPU device')
+      for (const t of [a0, a1, a2, a3, a4, a5, a6, z6, q1, q2, q3, q4, f0, f1, f2, f3, f4, f5, f6, q5, bad])
+        t.dispose()
+    } finally {
+      if (rt) await rt.dispose()
+    }
+  })
+
   await testIf(pg.device === 'webgpu', 'execution WebGPU rejects invalid first bind group', isolatedRuntime(async rt => {
     const x = new rt.Tensor(new Float32Array([1, 2, 3, 4]));
     await x.realizeAsync();

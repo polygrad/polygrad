@@ -9,6 +9,7 @@
 #include "codegen/simplify.h"
 #include "uop/movement.h"
 #include "uop/spec.h"
+#include "uop/symbolic.h"
 #include "tensor.h"
 #include "kernels/kernels.h"
 #include <assert.h>
@@ -2343,8 +2344,16 @@ static void *limit_bufs_realloc(void *ptr, size_t size) {
 
 /* Current Tinygrad schedule/rangeify.py:_limit_bufs visitor.  STAGE, AFTER,
  * PARAM, MSELECT, and MSTACK are distinct kernel arguments; their sources are
- * intentionally not traversed. */
-static int poly_limit_bufs_count(PolyUOp *root) {
+ * intentionally not traversed.  When check_webgpu_arith is true, also record
+ * whether the current kernel body contains a checked integer division/mod that
+ * requires WebGPU's private poly_arithmetic_status storage binding. */
+static int poly_limit_bufs_count(
+    PolyCtx *ctx,
+    PolyUOp *root,
+    bool check_webgpu_arith,
+    bool *has_checked_div
+) {
+  if (has_checked_div) *has_checked_div = false;
   int cap = 32;
   PolyUOp **stack = limit_bufs_realloc(NULL, (size_t)cap * sizeof(*stack));
   PolyMap *visited = poly_map_new(64);
@@ -2367,6 +2376,10 @@ static int poly_limit_bufs_count(PolyUOp *root) {
       count++;
       continue;
     }
+
+    if (check_webgpu_arith && has_checked_div && !*has_checked_div &&
+        poly_uop_integer_division_may_fault(ctx, u))
+      *has_checked_div = true;
 
     for (int i = u->n_src - 1; i >= 0; i--) {
       if (!rmap_get(visited, u->src[i])) {
@@ -2395,24 +2408,33 @@ static int poly_limit_bufs_count(PolyUOp *root) {
   return count;
 }
 
+static const char *limit_bufs_device_name(PolyUOp *device) {
+  if (!device || device->op != POLY_OP_DEVICE) return NULL;
+  return device->arg.kind == POLY_ARG_STRING ? device->arg.str
+         : device->arg.kind == POLY_ARG_STRING_TUPLE && device->arg.string_tuple.n > 0
+             ? device->arg.string_tuple.vals[0]
+             : NULL;
+}
+
+static bool limit_bufs_is_webgpu(PolyUOp *device) {
+  const char *name = limit_bufs_device_name(device);
+  return name && strncmp(name, "WEBGPU", 6) == 0 && (name[6] == '\0' || name[6] == ':');
+}
+
 /* Current Tinygrad DEVICE_MAX_BUFS in schedule/rangeify.py.  The optional C
  * environment override is the existing spelling of MAX_KERNEL_BUFFERS. */
 static int poly_limit_bufs_max_for_device(PolyUOp *device) {
   const char *override = getenv("POLY_MAX_KERNEL_BUFFERS");
   int configured = override ? atoi(override) : 0;
   if (configured != 0) return configured;
-  if (!device || device->op != POLY_OP_DEVICE) return 0;
-  const char *name = device->arg.kind == POLY_ARG_STRING ? device->arg.str
-                     : device->arg.kind == POLY_ARG_STRING_TUPLE && device->arg.string_tuple.n > 0
-                         ? device->arg.string_tuple.vals[0]
-                         : NULL;
+  const char *name = limit_bufs_device_name(device);
   if (!name) return 0;
   /* tinygrad@2026-08-22/a9069c177a9d keeps CPU renderer selections such as
    * CPU:X86 on device CPU. Polygrad exposes those renderers as C devices. */
   if ((strncmp(name, "CPU", 3) == 0 && (name[3] == '\0' || name[3] == ':')) ||
       strcmp(name, "X86") == 0 || strcmp(name, "INTERP") == 0 || strcmp(name, "WASM") == 0)
     return 31;
-  if (strncmp(name, "WEBGPU", 6) == 0 && (name[6] == '\0' || name[6] == ':')) return 8;
+  if (limit_bufs_is_webgpu(device)) return 8;
   if (strncmp(name, "METAL", 5) == 0 && (name[5] == '\0' || name[5] == ':')) return 31;
   return 0;
 }
@@ -2535,24 +2557,29 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
 
     PolyUOp *result = NULL;
 
-    if (poly_opset_has(POLY_GROUP_BINARY, u->op) || poly_opset_has(POLY_GROUP_TERNARY, u->op)) {
+    if (poly_opset_has(POLY_GROUP_BINARY, u->op) || poly_opset_has(POLY_GROUP_TERNARY, u->op) ||
+        (u->op == POLY_OP_INDEX && n_src >= 2)) {
       PolyUOp *check_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
       if (!check_node) goto fail_node;
       PolyUOp *root_device = poly_bufferize_device_hint(ctx, check_node, device_memo);
+      bool is_webgpu = limit_bufs_is_webgpu(root_device);
       int max_bufs = poly_limit_bufs_max_for_device(root_device);
-      if (!max_bufs) {
+      if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu)) {
         if (src_changed) rmap_set(rmap, u, check_node);
         if (ns != ns_buf) free(ns);
         continue;
       }
-      int buf_count = max_bufs ? poly_limit_bufs_count(check_node) : 0;
+      bool has_checked_div = false;
+      int buf_count = poly_limit_bufs_count(ctx, check_node, is_webgpu, &has_checked_div);
       /* Python raises on failed traversal/allocation. An unknown count is
        * not evidence that this kernel satisfies the device argument limit. */
       if (buf_count < 0) goto fail_node;
 
-      if (buf_count > max_bufs - 1) {
+      int reserved = (is_webgpu && has_checked_div) ? 1 : 0;
+      if ((u->op != POLY_OP_INDEX || reserved > 0) && buf_count + reserved > max_bufs - 1) {
+        int start_i = u->op == POLY_OP_INDEX ? 1 : 0;
         bool any_wrapped = false;
-        for (int i = 0; i < n_src; i++) {
+        for (int i = start_i; i < n_src; i++) {
           PolyUOp *s = ns[i];
           if (!poly_opset_has(POLY_GROUP_ELEMENTWISE, s->op)) continue;
           PolyUOp *source_device = poly_bufferize_device_hint(ctx, s, device_memo);
@@ -2567,6 +2594,30 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           result = poly_uop_replace_src(ctx, u, ns);
           if (!result) goto fail_node;
         }
+        /* WebGPU checked-division kernels may carry a REDUCE operand (not in
+         * POLY_GROUP_ELEMENTWISE) that still pushes bindings past max_bufs. */
+        if (reserved > 0) {
+          PolyUOp *post_node = result ? result : check_node;
+          bool post_checked = false;
+          int post_count = poly_limit_bufs_count(ctx, post_node, true, &post_checked);
+          if (post_count < 0) goto fail_node;
+          if (post_count + (post_checked ? 1 : 0) > max_bufs - 1) {
+            bool wrapped_reduce = false;
+            for (int i = start_i; i < n_src; i++) {
+              PolyUOp *s = ns[i];
+              if (s->op != POLY_OP_REDUCE) continue;
+              PolyUOp *source_device = poly_bufferize_device_hint(ctx, s, device_memo);
+              if (!source_device) continue;
+              ns[i] = limit_bufs_stage(ctx, s, source_device, &next_range);
+              if (!ns[i]) goto fail_node;
+              wrapped_reduce = true;
+            }
+            if (wrapped_reduce) {
+              result = poly_uop_replace_src(ctx, u, ns);
+              if (!result) goto fail_node;
+            }
+          }
+        }
       }
     }
 
@@ -2580,6 +2631,27 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
         if (!ns[1]) goto fail_node;
         result = poly_uop_replace_src(ctx, u, ns);
         if (!result) goto fail_node;
+      } else {
+        PolyUOp *store_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
+        if (!store_node) goto fail_node;
+        PolyUOp *store_device = poly_bufferize_device_hint(ctx, ns[0], device_memo);
+        int max_bufs =
+            limit_bufs_is_webgpu(store_device) ? poly_limit_bufs_max_for_device(store_device) : 0;
+        if (max_bufs > 0 &&
+            (poly_opset_has(POLY_GROUP_ELEMENTWISE, ns[1]->op) || ns[1]->op == POLY_OP_REDUCE)) {
+          bool has_checked_div = false;
+          int buf_count = poly_limit_bufs_count(ctx, store_node, true, &has_checked_div);
+          if (buf_count < 0) goto fail_node;
+          /* STORE already counts its output buffer in ns[0]; reserve +1 for status. */
+          if (has_checked_div && buf_count + 1 > max_bufs) {
+            PolyUOp *val_device = poly_bufferize_device_hint(ctx, ns[1], device_memo);
+            if (!val_device) val_device = store_device;
+            ns[1] = limit_bufs_stage(ctx, ns[1], val_device, &next_range);
+            if (!ns[1]) goto fail_node;
+            result = poly_uop_replace_src(ctx, u, ns);
+            if (!result) goto fail_node;
+          }
+        }
       }
     }
 

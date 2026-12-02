@@ -284,7 +284,12 @@ struct PolyModelConfig {
 
 PolyModelConfig *poly_model_config_new(void) {
   PolyModelConfig *cfg = calloc(1, sizeof(PolyModelConfig));
+  if (!cfg) return NULL;
   cfg->root = cJSON_CreateObject();
+  if (!cfg->root) {
+    free(cfg);
+    return NULL;
+  }
   return cfg;
 }
 
@@ -296,6 +301,10 @@ PolyModelConfig *poly_model_config_from_json(const char *json, int len) {
     return NULL;
   }
   PolyModelConfig *cfg = calloc(1, sizeof(PolyModelConfig));
+  if (!cfg) {
+    cJSON_Delete(root);
+    return NULL;
+  }
   cfg->root = root;
   return cfg;
 }
