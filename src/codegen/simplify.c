@@ -1163,7 +1163,6 @@ static _Thread_local PolyPatternMatcher *g_pm_reduce_collapse = NULL;
 static _Thread_local PolyPatternMatcher *g_pm_reduce_load_collapse = NULL;
 static _Thread_local PolyPatternMatcher *g_pm_reduce_simplify_base = NULL;
 static _Thread_local PolyPatternMatcher *g_pm_reduce_simplify = NULL;
-static _Thread_local PolyPatternMatcher *g_pm_symbolic_reduce_simplify = NULL;
 
 PolyPatternMatcher *poly_pm_reduce_unparented(void) {
   if (g_pm_reduce_unparented) return g_pm_reduce_unparented;
@@ -1328,13 +1327,6 @@ static PolyPatternMatcher *pm_reduce_simplify_get(void) {
   return g_pm_reduce_simplify;
 }
 
-static PolyPatternMatcher *pm_symbolic_reduce_simplify_get(void) {
-  if (g_pm_symbolic_reduce_simplify) return g_pm_symbolic_reduce_simplify;
-  g_pm_symbolic_reduce_simplify =
-      poly_pm_thread_cache(poly_pm_concat(poly_symbolic(), poly_pm_reduce_simplify()));
-  return g_pm_symbolic_reduce_simplify;
-}
-
 /* simplify.py: no_load / pm_load_collapse */
 
 /* C traversal can fail: neither absence nor presence is then established. */
@@ -1393,14 +1385,4 @@ PolyUOp *poly_apply_reduce_unparented_only(PolyCtx *ctx, PolyUOp *sink) {
 PolyUOp *poly_apply_reduce_simplify(PolyCtx *ctx, PolyUOp *sink) {
   if (getenv("POLY_DISABLE_REDUCE_SIMPLIFY")) return sink;
   return poly_graph_rewrite(ctx, sink, pm_reduce_simplify_get());
-}
-
-PolyUOp *poly_apply_symbolic_reduce_simplify(PolyCtx *ctx, PolyUOp *sink) {
-  if (getenv("POLY_DISABLE_REDUCE_SIMPLIFY")) return sink;
-  /* Pinned graph_rewrite keeps CALL/FUNCTION bodies opaque by default; the
-   * recursive scheduler rewrites each retained body separately
-   * (uop/ops.py:1540-1649, schedule/__init__.py:94-105). */
-  return poly_graph_rewrite_ctx_ex2(
-      ctx, sink, pm_symbolic_reduce_simplify_get(), NULL, false, false
-  );
 }

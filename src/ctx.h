@@ -119,8 +119,6 @@ PolyUOp **poly_toposort_ex_user_scratch(
 );
 
 int64_t poly_ctx_next_unique_id(PolyCtx *ctx);
-void poly_ctx_record_memory_alloc(PolyCtx *ctx, PolyDevice device, size_t nbytes);
-void poly_ctx_record_memory_free(PolyCtx *ctx, PolyDevice device, size_t nbytes);
 void poly_ctx_record_memory_alloc_exact(
     PolyCtx *ctx,
     PolyUOp *device_uop,

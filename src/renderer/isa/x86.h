@@ -169,7 +169,6 @@ PolyUOp *poly_x86_isel(PolyCtx *ctx, PolyUOp *root);
 PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out);
 PolyUOp **poly_linearize_x86(PolyCtx *ctx, PolyUOp *sink, int *n_out);
 uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out);
-char *poly_render_x86_source(PolyUOp **uops, int n);
 uint32_t poly_x86_feature_stamp(void);
 
 typedef struct PolyX86Program PolyX86Program;

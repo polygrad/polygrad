@@ -5325,28 +5325,6 @@ uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out) {
   return b.data;
 }
 
-char *poly_render_x86_source(PolyUOp **uops, int n) {
-  int code_size = 0;
-  uint8_t *code = poly_render_x86(uops, n, &code_size);
-  if (!code || code_size <= 0) {
-    free(code);
-    return NULL;
-  }
-  char *hex = malloc((size_t)code_size * 2 + 1);
-  if (!hex) {
-    free(code);
-    return NULL;
-  }
-  static const char digits[] = "0123456789abcdef";
-  for (int i = 0; i < code_size; i++) {
-    hex[2 * i] = digits[code[i] >> 4];
-    hex[2 * i + 1] = digits[code[i] & 0x0f];
-  }
-  hex[(size_t)code_size * 2] = '\0';
-  free(code);
-  return hex;
-}
-
 static PolyRendererCaps poly_x86_caps(void) {
   bool has_threads = poly_getenv_flag_default("THREADS", true);
   int threads = has_threads ? poly_cpu_thread_count() : 0;

@@ -337,27 +337,11 @@ def _normalize_pad_arg(padding, ndim):
     return padding
 
 
-def _flat_to_grouped(padding):
-    return tuple(zip(padding[-2::-2], padding[::-2]))
-
-
 def _prod(vals):
     out = 1
     for v in vals:
         out *= v
     return out
-
-
-def _dtype_min_value(dtype_name):
-    dt = to_dtype(dtype_name)
-    if dtypes.is_float(dt):
-        return -math.inf
-    if dt == dtypes.bool:
-        return 0.0
-    try:
-        return float(np.iinfo(_to_np_dtype(dt)).min)
-    except Exception:
-        return -math.inf
 
 
 def _sum_acc_dtype(dtype):
@@ -446,18 +430,6 @@ def _bound_to_uop(ctx, value):
     if isinstance(value, int):
         return UOp.const(int(value), ctx=ctx)
     raise TypeError(f'unsupported symbolic slice bound {type(value).__name__}')
-
-
-def _bound_to_int(ctx, value):
-    if isinstance(value, BoundVariable):
-        return int(value)
-    if isinstance(value, int):
-        return int(value)
-    if isinstance(value, UOp):
-        out = ctypes.c_int64()
-        if _ffi._lib.poly_uop_bind_value(value.raw, ctypes.byref(out)) == 0:
-            return int(out.value)
-    raise TypeError(f'symbolic slice bound {value!r} is not bound to an integer')
 
 
 def _uop_const_i64(value):
@@ -935,11 +907,6 @@ class Tensor:
         physical_raw = _uop_raw(physical) if physical is not None else None
         return _ffi._lib.poly_tensor_create_with_roots(
             ctx, logical_raw, physical_raw, int(role), _device_id(device)
-        )
-
-    def _core_create_with_roots(self, logical, physical=None, role=_POLY_TENSOR_VALUE, device=None):
-        return Tensor._core_create_with_roots_for(
-            self._ctx, logical, physical, role, self._device if device is None else device
         )
 
     def _core_create_result_like(self, logical, physical, role=_POLY_TENSOR_VALUE, device=None):
@@ -1773,15 +1740,6 @@ class Tensor:
             else:
                 raise IndexError(f'shape mismatch: objects cannot be broadcast to a single shape {(self.shape, other_shape)}')
         return tuple(result)
-
-    def _broadcast_to_tensor(self, target_shape):
-        """Return the ordered Tensor occurrence used by an elementwise ALU.
-
-        Pinned tinygrad's _broadcasted/_broadcast_to first constructs movement
-        Tensor occurrences, then Tensor.alu consumes their current UOps
-        (mixin/__init__.py:439-449, mixin/movement.py:116-128).
-        """
-        return self.expand(tuple(target_shape))
 
     # --- Element-wise arithmetic ---
 
@@ -3526,11 +3484,6 @@ class Tensor:
 
     def ones_like(self, **kwargs):
         return self.full_like(1, **kwargs)
-
-    @staticmethod
-    def _resolve_np_dtype(kwargs):
-        dt = kwargs.get('dtype', 'float32')
-        return np.float64 if dt == 'float64' else np.float32
 
     @staticmethod
     def zeros(*shape, **kwargs):

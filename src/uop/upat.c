@@ -317,12 +317,6 @@ PolyUPat *poly_upat_or_casted(PolyUPat *p) {
   return p;
 }
 
-PolyUPat *poly_upat_set_early_reject(PolyUPat *p, PolyOpSet early_reject) {
-  if (!p) return NULL;
-  p->early_reject = early_reject;
-  return p;
-}
-
 static void upat_free_one(PolyUPat *p) {
   if (!p) return;
   free(p->src);

@@ -985,14 +985,6 @@ void poly_ctx_record_memory_free_exact(
   }
 }
 
-void poly_ctx_record_memory_alloc(PolyCtx *ctx, PolyDevice device, size_t nbytes) {
-  poly_ctx_record_memory_alloc_exact(ctx, poly_device_uop(ctx, device), device, nbytes);
-}
-
-void poly_ctx_record_memory_free(PolyCtx *ctx, PolyDevice device, size_t nbytes) {
-  poly_ctx_record_memory_free_exact(ctx, poly_device_uop(ctx, device), device, nbytes);
-}
-
 #ifdef __EMSCRIPTEN__
 /* wasm_common.js reads this public struct manually. Keep the ABI facts
  * compile-checked instead of relying on an unverified offset table. */

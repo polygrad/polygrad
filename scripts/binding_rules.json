@@ -1148,6 +1148,5 @@
   "poly_upat_ops3": {"exclude":"C-only"},
   "poly_upat_or_casted": {"exclude":"C-only"},
   "poly_upat_repeat_src": {"exclude":"C-only"},
-  "poly_upat_set_dtype": {"exclude":"C-only"},
-  "poly_upat_set_early_reject": {"exclude":"C-only"}
+  "poly_upat_set_dtype": {"exclude":"C-only"}
 }

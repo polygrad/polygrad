@@ -72,7 +72,6 @@ PolyUPat *poly_upat_set_dtype(PolyUPat *p, const PolyDType *dtypes, int n);
 PolyUPat *poly_upat_dtype(const char *name, PolyDType *dtypes, int n);
 PolyUPat *poly_upat_allow_any_len(PolyUPat *p);
 PolyUPat *poly_upat_or_casted(PolyUPat *p);
-PolyUPat *poly_upat_set_early_reject(PolyUPat *p, PolyOpSet early_reject);
 void poly_upat_free(PolyUPat *p);
 
 /* Match */
