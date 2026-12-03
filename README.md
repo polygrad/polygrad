@@ -513,7 +513,7 @@ all providers. Policy is fixed at first compilation; portable bundles keep
 the original operations.
 
 The CPU provider uses complete tiles with 1, 2 or 4 rows and 8, 16 or 24 columns.
-Existing 4×24 choices remain enabled. Additional shapes require a reduction
+Existing 4x24 choices remain enabled. Additional shapes require a reduction
 length divisible by eight, at least 64, and at least 8,192 products. Other cases
 use generic lowering. With more than one CPU worker, additional shapes stay below 262,144
 products because larger threaded cases have not passed performance qualification.

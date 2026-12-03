@@ -449,7 +449,7 @@ Planning does not validate weight contents. For arbitrary `.pt` filenames, pass 
 through `Model.from_hf(config_json=..., weight_bytes_list=[...])`.
 
 The C reader accepts uncompressed ZIP/ZIP64 archives containing a flat mapping
-of names to ordinary tensors (pickle protocols 2–5). It never executes Python
+of names to ordinary tensors (pickle protocols 2-5). It never executes Python
 code. Supported storage types are float32/16, bfloat16, float64, signed integers
 8/16/32/64, uint8 and bool; individual model builders may accept fewer types.
 Storage offsets and nonnegative strides are checked. Non-contiguous views are

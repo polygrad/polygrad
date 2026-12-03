@@ -8,6 +8,16 @@ checkpoint replacement to require complete persistent
 state, speeds up NumPy readback and JIT input validation, and fixes compiler,
 math, and residency defects.
 
+- Share leading-singleton broadcasting normalization across `Tensor.assign` and
+  all optimizers (`SGD`, `Adam`, `AdamW`, `RMSprop`, `LARS`, `LAMB`) while
+  preserving `expand()` left-padding and transactional optimizer validation.
+  Scalar parameters updated with `(1,)` learning rates now emit shape-matched
+  in-place `STORE` updates without an extra copy kernel.
+- Align `POLY_DEBUG=4` and `POLY_DUMP_KERNELS=1` output with Tinygrad: print
+  each compiled kernel source once, move graph and linearizer dumps behind
+  `POLY_DUMP_GRAPHS=1` / `POLY_DEBUG>=5` and `POLY_DUMP_LINEAR=1` /
+  `POLY_DEBUG>=6`, and gate per-pass compiler traces behind higher debug levels
+  or explicit tracing flags.
 - Preserve caller-owned realized buffer residency when `Model` construction
   rejects a named state binding before snapshotting.
 - Return `NULL` cleanly on allocation failure in `poly_model_config_new` and
