@@ -251,9 +251,9 @@ bool poly_dump_kernels_enabled(void) {
 }
 
 bool poly_dump_graph_enabled(void) {
-  return poly_getenv_flag("POLY_DUMP_KERNELS") || poly_debug_at_least(5);
+  return poly_getenv_flag("POLY_DUMP_GRAPHS") || poly_debug_at_least(5);
 }
 
 bool poly_dump_linear_enabled(void) {
-  return poly_getenv_flag("POLY_DUMP_KERNELS") || poly_debug_at_least(6);
+  return poly_getenv_flag("POLY_DUMP_LINEAR") || poly_debug_at_least(6);
 }

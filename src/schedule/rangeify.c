@@ -2831,7 +2831,7 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     return NULL;
   }
 
-  bool timing = poly_debug_at_least(2);
+  bool timing = poly_debug_at_least(5);
   double t0 = timing ? poly_now_ms() : 0.0;
   if (timing) {
     fprintf(
@@ -2865,7 +2865,7 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fprintf(stderr, "[polygrad:get_kernel_graph] stage run_rangeify begin\n");
     fflush(stderr);
   }
-  PolyUOp *rangeified = poly_run_rangeify(ctx, tensor_sink, poly_debug_at_least(4));
+  PolyUOp *rangeified = poly_run_rangeify(ctx, tensor_sink, poly_debug_at_least(5));
   if (!rangeified) return NULL;
   double t_rangeify = timing ? poly_now_ms() : 0.0;
   if (timing) {

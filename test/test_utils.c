@@ -390,10 +390,14 @@ TEST(utils, poly_selftest_runs_python_equivalent_host_path) {
 TEST(utils, dump_thresholds_follow_tinygrad) {
   EnvSave debug = save_env("DEBUG");
   EnvSave poly_debug = save_env("POLY_DEBUG");
-  EnvSave dump = save_env("POLY_DUMP_KERNELS");
+  EnvSave dump_k = save_env("POLY_DUMP_KERNELS");
+  EnvSave dump_g = save_env("POLY_DUMP_GRAPHS");
+  EnvSave dump_l = save_env("POLY_DUMP_LINEAR");
 
   unsetenv("POLY_DEBUG");
   unsetenv("POLY_DUMP_KERNELS");
+  unsetenv("POLY_DUMP_GRAPHS");
+  unsetenv("POLY_DUMP_LINEAR");
 
   setenv("DEBUG", "4", 1);
   ASSERT_TRUE(poly_dump_kernels_enabled());
@@ -410,26 +414,47 @@ TEST(utils, dump_thresholds_follow_tinygrad) {
   ASSERT_TRUE(poly_dump_graph_enabled());
   ASSERT_TRUE(poly_dump_linear_enabled());
 
-  restore_env(&dump);
+  restore_env(&dump_l);
+  restore_env(&dump_g);
+  restore_env(&dump_k);
   restore_env(&poly_debug);
   restore_env(&debug);
   PASS();
 }
 
-TEST(utils, dump_kernels_override_enables_all) {
+TEST(utils, dump_overrides_are_independent) {
   EnvSave debug = save_env("DEBUG");
   EnvSave poly_debug = save_env("POLY_DEBUG");
-  EnvSave dump = save_env("POLY_DUMP_KERNELS");
+  EnvSave dump_k = save_env("POLY_DUMP_KERNELS");
+  EnvSave dump_g = save_env("POLY_DUMP_GRAPHS");
+  EnvSave dump_l = save_env("POLY_DUMP_LINEAR");
 
   unsetenv("DEBUG");
   unsetenv("POLY_DEBUG");
-  setenv("POLY_DUMP_KERNELS", "1", 1);
+  unsetenv("POLY_DUMP_KERNELS");
+  unsetenv("POLY_DUMP_GRAPHS");
+  unsetenv("POLY_DUMP_LINEAR");
 
+  setenv("POLY_DUMP_KERNELS", "1", 1);
   ASSERT_TRUE(poly_dump_kernels_enabled());
+  ASSERT_FALSE(poly_dump_graph_enabled());
+  ASSERT_FALSE(poly_dump_linear_enabled());
+  unsetenv("POLY_DUMP_KERNELS");
+
+  setenv("POLY_DUMP_GRAPHS", "1", 1);
+  ASSERT_FALSE(poly_dump_kernels_enabled());
   ASSERT_TRUE(poly_dump_graph_enabled());
+  ASSERT_FALSE(poly_dump_linear_enabled());
+  unsetenv("POLY_DUMP_GRAPHS");
+
+  setenv("POLY_DUMP_LINEAR", "1", 1);
+  ASSERT_FALSE(poly_dump_kernels_enabled());
+  ASSERT_FALSE(poly_dump_graph_enabled());
   ASSERT_TRUE(poly_dump_linear_enabled());
 
-  restore_env(&dump);
+  restore_env(&dump_l);
+  restore_env(&dump_g);
+  restore_env(&dump_k);
   restore_env(&poly_debug);
   restore_env(&debug);
   PASS();

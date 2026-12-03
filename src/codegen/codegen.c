@@ -257,7 +257,7 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
        strcmp(tag, "lower all index dtypes") == 0 || strcmp(tag, "late decompositions") == 0 ||
        strcmp(tag, "move gates from index") == 0 || strcmp(tag, "final rewrite") == 0))
     poly_debug_print_graph(stderr, u, tag);
-  if ((poly_debug_at_least(3) || trace_this) && u) {
+  if ((poly_debug_at_least(6) || trace_this) && u) {
     PolyMap *seen = poly_map_new(256);
     PolyUOp **stack = malloc(1024 * sizeof(PolyUOp *));
     int stack_cap = stack ? 1024 : 0;
@@ -298,19 +298,17 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
       }
       if (poly_dtype_is_index(x->dtype)) {
         n_index++;
-        if (poly_debug_at_least(4)) {
+        fprintf(
+            stderr, "[polygrad:codegen_stage] %s weak=%p op=%s numel=%lld n_src=%d",
+            tag ? tag : "sink", (void *)x, poly_op_name(x->op),
+            (long long)poly_uop_max_numel(ctx, x), x->n_src
+        );
+        for (int i = 0; i < x->n_src; i++)
           fprintf(
-              stderr, "[polygrad:codegen_stage] %s weak=%p op=%s numel=%lld n_src=%d",
-              tag ? tag : "sink", (void *)x, poly_op_name(x->op),
-              (long long)poly_uop_max_numel(ctx, x), x->n_src
+              stderr, " src%d=%s/%s/%lld", i, poly_op_name(x->src[i]->op),
+              poly_dtype_name(x->src[i]->dtype), (long long)poly_uop_max_numel(ctx, x->src[i])
           );
-          for (int i = 0; i < x->n_src; i++)
-            fprintf(
-                stderr, " src%d=%s/%s/%lld", i, poly_op_name(x->src[i]->op),
-                poly_dtype_name(x->src[i]->dtype), (long long)poly_uop_max_numel(ctx, x->src[i])
-            );
-          fprintf(stderr, "\n");
-        }
+        fprintf(stderr, "\n");
         if (x->op == POLY_OP_RANGE)
           n_weak_range++;
         else if (poly_opset_has(POLY_GROUP_ALU, x->op))
@@ -322,7 +320,7 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
         max_numel_uop = x;
       }
       for (int i = 0; i < x->n_src; i++) {
-        if (poly_debug_at_least(4) && poly_dtype_is_index(x->src[i]->dtype))
+        if (poly_dtype_is_index(x->src[i]->dtype))
           fprintf(
               stderr, "[polygrad:codegen_stage] %s weak_src=%p parent=%p/%s/%s/%lld edge=%d\n",
               tag ? tag : "sink", (void *)x->src[i], (void *)x, poly_op_name(x->op),

@@ -48,15 +48,13 @@ static inline bool poly_compile_timed_out(void) {
   return poly_compile_deadline_ms > 0 && poly_now_ms() >= poly_compile_deadline_ms;
 }
 
-/* Tinygrad-like debug thresholds:
- *   DEBUG >= 4 : rendered kernels
- *   DEBUG >= 5 : rewritten sink / graph
- *   DEBUG >= 6 : linear UOps
- *
- * POLY_DUMP_KERNELS remains a compatibility override and enables all three.
+/* Tinygrad-aligned debug thresholds:
+ *   DEBUG >= 4 : rendered kernels (or POLY_DUMP_KERNELS=1)
+ *   DEBUG >= 5 : rewritten sink / graph (or POLY_DUMP_GRAPHS=1)
+ *   DEBUG >= 6 : linear UOps (or POLY_DUMP_LINEAR=1)
  */
 bool poly_dump_kernels_enabled(void); /* POLY_DUMP_KERNELS or DEBUG >= 4 */
-bool poly_dump_graph_enabled(void); /* POLY_DUMP_KERNELS or DEBUG >= 5 */
-bool poly_dump_linear_enabled(void); /* POLY_DUMP_KERNELS or DEBUG >= 6 */
+bool poly_dump_graph_enabled(void); /* POLY_DUMP_GRAPHS or DEBUG >= 5 */
+bool poly_dump_linear_enabled(void); /* POLY_DUMP_LINEAR or DEBUG >= 6 */
 
 #endif /* POLY_UTILS_H */

@@ -1352,3 +1352,63 @@ def test_runtime_factory_forwards_kernel_policy():
             assert rt.Tensor([1]).add(2).tolist() == [3]
     with pytest.raises(TypeError, match='bool'):
         pg.create(kernels='true')
+
+
+def test_debug4_and_dump_kernels_logging_contract():
+    script = (
+        'from polygrad import Context, Tensor\n'
+        'from polygrad.nn.optim import SGD\n'
+        'x = Tensor([3.0], dtype="float32", device="CPU").reshape(()).realize()\n'
+        'opt = SGD([x], lr=0.1)\n'
+        'with Context(TRAINING=1):\n'
+        '    opt.zero_grad()\n'
+        '    y = x ** 2\n'
+        '    y.backward()\n'
+        '    y0 = float(y.numpy())\n'
+        '    g0 = float(x.grad.numpy())\n'
+        '    opt.step()\n'
+        'print(f"{y0:.6f} {g0:.6f} {float(x.numpy()):.6f}")\n'
+    )
+    scrub = {
+        'DEV', 'POLY_DEV', 'DEBUG', 'POLY_DEBUG', 'POLY_CACHE',
+        'POLY_DUMP_KERNELS', 'POLY_DUMP_GRAPHS', 'POLY_DUMP_LINEAR',
+        'POLY_TRACE_CODEGEN_KERNEL',
+    }
+    kernel_re = re.compile(r'^=== KERNEL (\S+) ===\n(.*?)\n=== END ===$', re.M | re.S)
+
+    def run_case(extra_env):
+        env = {k: v for k, v in os.environ.items() if k not in scrub}
+        env.update(DEV='CPU', POLY_DEV='CPU', POLY_CACHE='0')
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, '-c', script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == '9.000000 6.000000 2.400000'
+        return proc.stderr
+
+    for mode_env in ({'POLY_DEBUG': '4'}, {'POLY_DEBUG': '0', 'POLY_DUMP_KERNELS': '1'}):
+        stderr = run_case(mode_env)
+        kernels = kernel_re.findall(stderr)
+        assert len(kernels) == 3, (mode_env, len(kernels), [name for name, _ in kernels])
+        assert len({name for name, _ in kernels}) == 3
+        assert '=== LOWER KERNEL' not in stderr
+        assert '=== GRAPH' not in stderr
+        assert '=== LINEAR' not in stderr
+        assert '[polygrad:codegen_stage]' not in stderr
+        assert '[polygrad:get_kernel_graph]' not in stderr
+        assert '[polygrad:cpu_lower]' not in stderr
+
+    graphs_only = run_case({'POLY_DEBUG': '0', 'POLY_DUMP_GRAPHS': '1'})
+    assert '=== GRAPH' in graphs_only
+    assert '=== KERNEL ' not in graphs_only
+    assert '=== LINEAR' not in graphs_only
+
+    debug5 = run_case({'POLY_DEBUG': '5'})
+    assert len(kernel_re.findall(debug5)) == 3
+    assert '=== GRAPH' in debug5
+    assert '[polygrad:codegen_stage]' not in debug5

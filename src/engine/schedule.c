@@ -2613,7 +2613,7 @@ static char *cpu_render_source_impl(PolyCtx *ctx, PolyUOp *program, const char *
     lin_owned = true;
   }
   if (!lin) return NULL;
-  if (poly_debug_at_least(3)) {
+  if (poly_debug_at_least(6)) {
     int n_weak = 0;
     for (int i = 0; i < n_lin; i++)
       if (lin[i] && poly_dtype_is_index(lin[i]->dtype)) n_weak++;
@@ -2662,9 +2662,6 @@ static int cpu_lower_item_impl(
     if (lin_owned) free(lin);
     return -1;
   }
-
-  if (poly_dump_kernels_enabled())
-    fprintf(stderr, "=== LOWER KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
 
   PolyProgram *prog = poly_compile_c(src, fn_name);
   if (!prog) {
