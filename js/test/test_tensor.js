@@ -8363,6 +8363,87 @@ async function runTensorTests(pg, createRuntime) {
     assert(composed.key !== String(pg._core.ffi.poly_uop_key(rawSub)), 'composed subtraction emitted a primitive SUB')
   })
 
+  await test('assign and optimizers share leading-singleton normalization', isolatedRuntime(async runtime => {
+    const { Tensor, nn } = runtime
+    const f32 = { dtype: 'float32' }
+    // 1. Direct assign accepts removable leading size-1 dims and rejects non-singleton excess dims.
+    const s = await new Tensor([3.0], f32).reshape([]).realizeAsync()
+    s.assign(new Tensor([7.5], f32))
+    await s.realizeAsync()
+    assertClose(await s.toArrayAsync(), [7.5])
+
+    const v3 = await new Tensor([0, 0, 0], f32).realizeAsync()
+    v3.assign(new Tensor([[[1, 2, 3]]], f32))
+    await v3.realizeAsync()
+    assertClose(await v3.toArrayAsync(), [1, 2, 3])
+
+    const v4 = await new Tensor([0, 0, 0, 0], f32).realizeAsync()
+    v4.assign(new Tensor([[5]], f32))
+    await v4.realizeAsync()
+    assertClose(await v4.toArrayAsync(), [5, 5, 5, 5])
+
+    for (const [target, bad] of [
+      [s, new Tensor([1, 2], f32)],
+      [v3, new Tensor([[1, 2, 3], [4, 5, 6]], f32)],
+      [v3, new Tensor([[1], [2], [3]], f32)],
+    ]) {
+      let threw = false
+      try { target.assign(bad) } catch (e) { threw = /assign shape mismatch/.test(String(e)) }
+      assert(threw, 'expected assign shape mismatch for non-singleton excess dim')
+      bad.dispose()
+    }
+    assertClose(await s.toArrayAsync(), [7.5])
+    assertClose(await v3.toArrayAsync(), [1, 2, 3])
+
+    // 2. Public expand() preserves left-padding and does NOT squeeze leading 1s.
+    const e1 = Tensor.zeros([1, 3]).expand(3)
+    const e2 = Tensor.zeros([1, 1]).expand(4)
+    assert(JSON.stringify(e1.shape) === '[1,3]', `expected [1,3], got ${JSON.stringify(e1.shape)}`)
+    assert(JSON.stringify(e2.shape) === '[1,4]', `expected [1,4], got ${JSON.stringify(e2.shape)}`)
+    e1.dispose(); e2.dispose()
+
+    // 3. All 6 optimizers update scalar [] params with default [1] lr and roll back
+    // transactionally when a later parameter has an incompatible shape.
+    const factories = [
+      ps => new nn.optim.SGD(ps, { lr: 0.1, momentum: 0.5, classic: true }),
+      ps => new nn.optim.Adam(ps, { lr: 0.1 }),
+      ps => new nn.optim.AdamW(ps, { lr: 0.1 }),
+      ps => new nn.optim.RMSprop(ps, { lr: 0.1, momentum: 0.5 }),
+      ps => new nn.optim.LARS(ps, { lr: 0.1, momentum: 0.5 }),
+      ps => new nn.optim.LAMB(ps, { lr: 0.1 }),
+    ]
+    const prevTraining = Tensor.training
+    Tensor.training = true
+    try {
+      for (const makeOpt of factories) {
+        const p = await new Tensor([3.0], f32).reshape([]).realizeAsync()
+        const opt = makeOpt([p])
+        const loss = p.mul(p)
+        loss.backward()
+        await opt.stepAsync()
+        const vals = await p.toArrayAsync()
+        assert(Number.isFinite(vals[0]) && vals[0] < 3.0, `scalar optimizer failed: ${vals[0]}`)
+        loss.dispose(); await opt.dispose(); p.dispose()
+
+        const p0 = await new Tensor([3.0], f32).reshape([]).realizeAsync()
+        const p1 = await new Tensor([1, 2, 3], f32).realizeAsync()
+        const opt2 = makeOpt([p0, p1])
+        p0._grad = await new Tensor([6.0], f32).reshape([]).realizeAsync()
+        p1._grad = await new Tensor([[0.5], [0.5], [0.5]], f32).realizeAsync()
+        const p0Key = p0.uop.key
+        let threw = false
+        try { opt2.scheduleStep() } catch (e) { threw = /optimizer step graph build failed/.test(String(e)) }
+        assert(threw, 'expected transactional multi-param optimizer rejection')
+        assert(p0.uop.key === p0Key, 'param 0 was mutated despite later param failure')
+        assertClose(await p0.toArrayAsync(), [3.0])
+        p0._grad.dispose(); p1._grad.dispose(); await opt2.dispose(); p0.dispose(); p1.dispose()
+      }
+    } finally {
+      Tensor.training = prevTraining
+    }
+    s.dispose(); v3.dispose(); v4.dispose()
+  }))
+
   console.log(`\nResults: ${passed} passed, ${failed} failed, ${skipped} skipped, ${passed + failed + skipped} total`)
   return { passed, failed, skipped }
 }

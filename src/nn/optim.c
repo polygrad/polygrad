@@ -55,6 +55,19 @@ static PolyUOp *optim_assign_uop_target(PolyCtx *ctx, PolyUOp *target_uop, PolyU
   if (!ctx || !target_uop || !value) return NULL;
   if (!poly_dtype_eq(target_uop->dtype, value->dtype)) return NULL;
 
+  /* Share Tensor.assign's exact shape-normalization rule before constructing
+   * STORE so optimizer updates can never emit shape-mismatched STOREs, and
+   * reject invalid updates without mutating any target Tensor. */
+  int target_ndim = poly_uop_ndim(ctx, target_uop);
+  if (target_ndim < 0 || target_ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *target_dims[POLY_MAX_DIMS];
+  for (int i = 0; i < target_ndim; i++) {
+    target_dims[i] = poly_uop_shape_dim(ctx, target_uop, i);
+    if (!target_dims[i]) return NULL;
+  }
+  value = poly_uop_expand_symbolic(ctx, value, target_dims, target_ndim);
+  if (!value) return NULL;
+
   /* Build the same tinygrad effect shape as Tensor.assign without mutating the
    * target yet: AFTER(target, STORE(target, next_value)). */
   PolyUOp *store = poly_uop_store_val(ctx, target_uop, value);

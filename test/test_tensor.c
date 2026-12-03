@@ -10264,3 +10264,277 @@ TEST(pe, arange_range_collapse_structural) {
   poly_ctx_destroy(ctx);
   PASS();
 }
+
+static PolyTensor *make_cpu_f32_tensor(
+    PolyCtx *ctx,
+    const float *data,
+    const int64_t *dims,
+    int ndim
+) {
+  int64_t numel = 1;
+  for (int i = 0; i < ndim; i++)
+    numel *= dims[i];
+  int64_t flat[1] = {numel};
+  PolyTensor *tmp = poly_tensor_from_host(
+      ctx, (void *)data, (size_t)numel * sizeof(float), POLY_FLOAT32, ndim > 0 ? dims : flat,
+      ndim > 0 ? ndim : 1
+  );
+  if (!tmp) return NULL;
+  PolyTensor *cpu = poly_tensor_to_device(ctx, tmp, POLY_DEVICE_CPU);
+  poly_tensor_release(tmp);
+  if (!cpu) return NULL;
+  PolyTensor *realized = NULL;
+  if (poly_realize_tensors(ctx, &cpu, 1, &realized) != 0) {
+    poly_tensor_release(cpu);
+    return NULL;
+  }
+  if (ndim == 0) {
+    PolyTensor *scalar = poly_tensor_reshape(ctx, cpu, NULL, 0);
+    poly_tensor_release(cpu);
+    return scalar;
+  }
+  return cpu;
+}
+
+static PolyTensor *make_scalar_f32_tensor(PolyCtx *ctx, float value) {
+  return make_cpu_f32_tensor(ctx, &value, NULL, 0);
+}
+
+static bool uop_shapes_exact_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
+  if (!ctx || !a || !b) return false;
+  int na = poly_uop_ndim(ctx, a), nb = poly_uop_ndim(ctx, b);
+  if (na != nb || na < 0) return false;
+  for (int i = 0; i < na; i++) {
+    PolyUOp *da = poly_uop_shape_dim(ctx, a, i);
+    PolyUOp *db = poly_uop_shape_dim(ctx, b, i);
+    if (!da || !db) return false;
+    if (da == db) continue;
+    int64_t va = 0, vb = 0;
+    if (poly_uop_const_i64(da, &va) != 0 || poly_uop_const_i64(db, &vb) != 0 || va != vb)
+      return false;
+  }
+  return true;
+}
+
+static bool assert_all_stores_shape_matched(PolyCtx *ctx, PolyUOp *root) {
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
+  if (!topo) return false;
+  int stores = 0;
+  bool ok = true;
+  for (int i = 0; i < n; i++) {
+    if (topo[i]->op == POLY_OP_STORE) {
+      stores++;
+      if (topo[i]->n_src < 2 || !uop_shapes_exact_equal(ctx, topo[i]->src[0], topo[i]->src[1]))
+        ok = false;
+    }
+  }
+  free(topo);
+  return ok && stores > 0;
+}
+
+TEST(tensor, assign_and_optim_share_leading_singleton_broadcast_and_store_shapes) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+
+  /* 1. Direct assign accepts removable excess leading size-1 dims and produces
+   * exact matching STORE(dst, val) shapes. */
+  float s_val = 7.5f;
+  int64_t s1[] = {1}, s3[] = {3}, s113[] = {1, 1, 3}, s11[] = {1, 1}, s4[] = {4};
+  PolyTensor *dst0 = make_scalar_f32_tensor(ctx, 3.0f);
+  PolyTensor *src1 = make_cpu_f32_tensor(ctx, &s_val, s1, 1);
+  PolyTensor *real0 = NULL;
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, dst0, src1));
+  ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_physical(dst0)));
+  ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_logical(dst0)));
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &dst0, 1, &real0), 0);
+  float got0 = 0.0f;
+  ASSERT_INT_EQ(poly_tensor_read(ctx, dst0, &got0, sizeof(got0)), 0);
+  ASSERT_FLOAT_EQ(got0, 7.5f, 1e-6f);
+
+  float v3_init[] = {0, 0, 0}, v3_val[] = {1, 2, 3};
+  PolyTensor *dst3 = make_cpu_f32_tensor(ctx, v3_init, s3, 1);
+  PolyTensor *src113 = make_cpu_f32_tensor(ctx, v3_val, s113, 3);
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, dst3, src113));
+  ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_physical(dst3)));
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &dst3, 1, &real0), 0);
+  float got3[3] = {0};
+  ASSERT_INT_EQ(poly_tensor_read(ctx, dst3, got3, sizeof(got3)), 0);
+  ASSERT_FLOAT_EQ(got3[0], 1.0f, 1e-6f);
+  ASSERT_FLOAT_EQ(got3[1], 2.0f, 1e-6f);
+  ASSERT_FLOAT_EQ(got3[2], 3.0f, 1e-6f);
+
+  float v4_init[] = {0, 0, 0, 0}, v11_val = 5.0f;
+  PolyTensor *dst4 = make_cpu_f32_tensor(ctx, v4_init, s4, 1);
+  PolyTensor *src11 = make_cpu_f32_tensor(ctx, &v11_val, s11, 2);
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, dst4, src11));
+  ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_physical(dst4)));
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &dst4, 1, &real0), 0);
+  float got4[4] = {0};
+  ASSERT_INT_EQ(poly_tensor_read(ctx, dst4, got4, sizeof(got4)), 0);
+  for (int i = 0; i < 4; i++)
+    ASSERT_FLOAT_EQ(got4[i], 5.0f, 1e-6f);
+
+  /* Non-singleton excess dims and trailing singletons must fail closed. */
+  float v2[] = {1, 2}, v6[] = {1, 2, 3, 4, 5, 6};
+  int64_t s2[] = {2}, s23[] = {2, 3}, s31[] = {3, 1};
+  PolyTensor *bad2 = make_cpu_f32_tensor(ctx, v2, s2, 1);
+  PolyTensor *bad23 = make_cpu_f32_tensor(ctx, v6, s23, 2);
+  PolyTensor *bad31 = make_cpu_f32_tensor(ctx, v3_val, s31, 2);
+  PolyUOp *dst0_before = poly_tensor_uop_physical(dst0);
+  PolyUOp *dst3_before = poly_tensor_uop_physical(dst3);
+  ASSERT_TRUE(poly_tensor_assign(ctx, dst0, bad2) == NULL);
+  ASSERT_TRUE(poly_tensor_assign(ctx, dst3, bad23) == NULL);
+  ASSERT_TRUE(poly_tensor_assign(ctx, dst3, bad31) == NULL);
+  ASSERT_PTR_EQ(poly_tensor_uop_physical(dst0), dst0_before);
+  ASSERT_PTR_EQ(poly_tensor_uop_physical(dst3), dst3_before);
+
+  /* Symbolic leading dim cannot be stripped without a proof that it equals 1. */
+  PolyUOp *sym_v =
+      poly_uop_variable(ctx, "sym_lead", poly_arg_int(1), poly_arg_int(4), POLY_WEAKINT, 1, false);
+  int64_t s43[2] = {4, 3};
+  PolyUOp *base43 = poly_uop_reshape(ctx, poly_uop_buffer_f32(ctx, 12), s43, 2);
+  PolyUOp *starts[2] = {poly_uop_const_int(ctx, 0), poly_uop_const_int(ctx, 0)};
+  PolyUOp *sizes[2] = {sym_v, poly_uop_const_int(ctx, 3)};
+  PolyUOp *sym_buf = poly_uop_shrink_symbolic(ctx, base43, starts, sizes, 2);
+  ASSERT_NOT_NULL(sym_buf);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, sym_buf), 2);
+  PolyUOp *t3_dims[1] = {poly_uop_const_int(ctx, 3)};
+  ASSERT_TRUE(poly_uop_expand_symbolic(ctx, sym_buf, t3_dims, 1) == NULL);
+
+  poly_tensor_release(dst0);
+  poly_tensor_release(src1);
+  poly_tensor_release(dst3);
+  poly_tensor_release(src113);
+  poly_tensor_release(dst4);
+  poly_tensor_release(src11);
+  poly_tensor_release(bad2);
+  poly_tensor_release(bad23);
+  poly_tensor_release(bad31);
+
+  /* 2. All 6 optimizers accept scalar () params with shape-(1,) lr, emit exact
+   * shape-matched STORE nodes, AND reject partial multi-param shape failures
+   * transactionally (leaving param 0 and all optimizer state untouched). */
+  PolyOptimConfig cfgs[6] = {
+      {.kind = POLY_OPTIM_SGD, .momentum = 0.5, .classic = true},
+      {.kind = POLY_OPTIM_ADAM, .beta1 = 0.9, .beta2 = 0.999, .eps = 1e-8},
+      {.kind = POLY_OPTIM_ADAMW, .beta1 = 0.9, .beta2 = 0.999, .eps = 1e-8, .weight_decay = 0.01},
+      {.kind = POLY_OPTIM_RMSPROP, .beta2 = 0.99, .eps = 1e-8, .momentum = 0.5},
+      {
+          .kind = POLY_OPTIM_LARS,
+          .momentum = 0.5,
+          .weight_decay = 1e-4,
+          .tcoef = 0.001,
+          .pre_wd = true,
+          .classic = true,
+      },
+      {.kind = POLY_OPTIM_LAMB, .beta1 = 0.9, .beta2 = 0.999, .eps = 1e-6, .weight_decay = 0.01},
+  };
+  for (int c = 0; c < 6; c++) {
+    bool is_adam = cfgs[c].kind == POLY_OPTIM_ADAM || cfgs[c].kind == POLY_OPTIM_ADAMW ||
+                   cfgs[c].kind == POLY_OPTIM_LAMB;
+    bool has_m = is_adam || cfgs[c].momentum > 0.0;
+    bool has_v = is_adam || cfgs[c].kind == POLY_OPTIM_RMSPROP;
+
+    float lr_d = 0.1f, o_d = 1.0f;
+    PolyTensor *lr = make_cpu_f32_tensor(ctx, &lr_d, s1, 1);
+    PolyTensor *p = make_scalar_f32_tensor(ctx, 3.0f);
+    PolyTensor *g = make_scalar_f32_tensor(ctx, 6.0f);
+    PolyTensor *m = has_m ? make_scalar_f32_tensor(ctx, 0.0f) : NULL;
+    PolyTensor *v = has_v ? make_scalar_f32_tensor(ctx, 0.0f) : NULL;
+    PolyTensor *bc1 = is_adam ? make_cpu_f32_tensor(ctx, &o_d, s1, 1) : NULL;
+    PolyTensor *bc2 = is_adam ? make_cpu_f32_tensor(ctx, &o_d, s1, 1) : NULL;
+    PolyTensor *to_real[7];
+    int n_real = 0;
+    to_real[n_real++] = lr;
+    to_real[n_real++] = p;
+    to_real[n_real++] = g;
+    if (m) to_real[n_real++] = m;
+    if (v) to_real[n_real++] = v;
+    if (bc1) to_real[n_real++] = bc1;
+    if (bc2) to_real[n_real++] = bc2;
+
+    PolyTensor *params1[1] = {p}, *grads1[1] = {g}, *ms1[1] = {m}, *vs1[1] = {v};
+    PolyTensor *out_t[8] = {0};
+    int n_out = poly_optim_build_step(
+        ctx, &cfgs[c], lr, params1, grads1, 1, has_m ? ms1 : NULL, has_v ? vs1 : NULL, bc1, bc2,
+        out_t, 8
+    );
+    ASSERT_TRUE(n_out > 0);
+    for (int i = 0; i < n_out; i++) {
+      ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_physical(out_t[i])));
+      ASSERT_TRUE(assert_all_stores_shape_matched(ctx, poly_tensor_uop_logical(out_t[i])));
+    }
+    PolyTensor *realized_step[8] = {0};
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, out_t, n_out, realized_step), 0);
+    float p_after = 0.0f;
+    ASSERT_INT_EQ(poly_tensor_read(ctx, p, &p_after, sizeof(p_after)), 0);
+    ASSERT_TRUE(isfinite(p_after) && p_after < 3.0f);
+
+    for (int i = 0; i < n_real; i++)
+      poly_tensor_release(to_real[i]);
+
+    /* Transactional multi-param rejection: param 0 valid (), param 1 has shape
+     * (3,) with grad shape (3, 1) -> broadcasts to (3, 3), rejected by
+     * optim_assign_uop_target. Param 0 and all optimizer state stay untouched. */
+    float p1_d[3] = {1, 2, 3}, g1_d[3] = {0.5f, 0.5f, 0.5f}, z3[3] = {0, 0, 0};
+    PolyTensor *tlr = make_cpu_f32_tensor(ctx, &lr_d, s1, 1);
+    PolyTensor *tp0 = make_scalar_f32_tensor(ctx, 3.0f);
+    PolyTensor *tg0 = make_scalar_f32_tensor(ctx, 6.0f);
+    PolyTensor *tp1 = make_cpu_f32_tensor(ctx, p1_d, s3, 1);
+    PolyTensor *tg1 = make_cpu_f32_tensor(ctx, g1_d, s31, 2);
+    PolyTensor *tm0 = has_m ? make_scalar_f32_tensor(ctx, 0.0f) : NULL;
+    PolyTensor *tm1 = has_m ? make_cpu_f32_tensor(ctx, z3, s3, 1) : NULL;
+    PolyTensor *tv0 = has_v ? make_scalar_f32_tensor(ctx, 0.0f) : NULL;
+    PolyTensor *tv1 = has_v ? make_cpu_f32_tensor(ctx, z3, s3, 1) : NULL;
+    PolyTensor *tbc1 = is_adam ? make_cpu_f32_tensor(ctx, &o_d, s1, 1) : NULL;
+    PolyTensor *tbc2 = is_adam ? make_cpu_f32_tensor(ctx, &o_d, s1, 1) : NULL;
+    PolyTensor *tinit[11];
+    int nt = 0;
+    tinit[nt++] = tlr;
+    tinit[nt++] = tp0;
+    tinit[nt++] = tg0;
+    tinit[nt++] = tp1;
+    tinit[nt++] = tg1;
+    if (tm0) tinit[nt++] = tm0;
+    if (tm1) tinit[nt++] = tm1;
+    if (tv0) tinit[nt++] = tv0;
+    if (tv1) tinit[nt++] = tv1;
+    if (tbc1) tinit[nt++] = tbc1;
+    if (tbc2) tinit[nt++] = tbc2;
+
+    PolyUOp *tp0_phys = poly_tensor_uop_physical(tp0), *tp0_log = poly_tensor_uop_logical(tp0);
+    PolyUOp *tp1_phys = poly_tensor_uop_physical(tp1);
+    PolyUOp *tm0_phys = tm0 ? poly_tensor_uop_physical(tm0) : NULL;
+    PolyUOp *tv0_phys = tv0 ? poly_tensor_uop_physical(tv0) : NULL;
+    PolyUOp *tbc1_phys = tbc1 ? poly_tensor_uop_physical(tbc1) : NULL;
+    PolyUOp *tbc2_phys = tbc2 ? poly_tensor_uop_physical(tbc2) : NULL;
+
+    PolyTensor *params2[2] = {tp0, tp1}, *grads2[2] = {tg0, tg1};
+    PolyTensor *ms2[2] = {tm0, tm1}, *vs2[2] = {tv0, tv1};
+    PolyTensor *out2[10] = {0};
+    ASSERT_INT_EQ(
+        poly_optim_build_step(
+            ctx, &cfgs[c], tlr, params2, grads2, 2, has_m ? ms2 : NULL, has_v ? vs2 : NULL, tbc1,
+            tbc2, out2, 10
+        ),
+        -1
+    );
+    ASSERT_PTR_EQ(poly_tensor_uop_physical(tp0), tp0_phys);
+    ASSERT_PTR_EQ(poly_tensor_uop_logical(tp0), tp0_log);
+    ASSERT_PTR_EQ(poly_tensor_uop_physical(tp1), tp1_phys);
+    if (tm0) ASSERT_PTR_EQ(poly_tensor_uop_physical(tm0), tm0_phys);
+    if (tv0) ASSERT_PTR_EQ(poly_tensor_uop_physical(tv0), tv0_phys);
+    if (tbc1) ASSERT_PTR_EQ(poly_tensor_uop_physical(tbc1), tbc1_phys);
+    if (tbc2) ASSERT_PTR_EQ(poly_tensor_uop_physical(tbc2), tbc2_phys);
+
+    float check_p0 = 0.0f;
+    ASSERT_INT_EQ(poly_tensor_read(ctx, tp0, &check_p0, sizeof(check_p0)), 0);
+    ASSERT_FLOAT_EQ(check_p0, 3.0f, 1e-6f);
+    for (int i = 0; i < nt; i++)
+      poly_tensor_release(tinit[i]);
+  }
+
+  poly_ctx_destroy(ctx);
+  PASS();
+}

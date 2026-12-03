@@ -6445,3 +6445,118 @@ def test_tensor_registry_releases_dead_wrappers_without_a_sweep():
         assert observed() is None
         registered = {id(ref()) for ref in list(all_tensors)}
         assert registered == {id(t) for t in [*initial, a, foreign]}
+
+
+def test_assign_and_optimizers_share_leading_singleton_normalization():
+    from polygrad import Context, GlobalCounters, Runtime, _ffi
+    from polygrad.tensor import _shape_from_uop
+
+    def collect_stores(tensor):
+        stores, seen, stack = [], set(), [tensor.uop]
+        while stack:
+            u = stack.pop()
+            if u.raw in seen:
+                continue
+            seen.add(u.raw)
+            if u.op == _ffi.OPS['STORE']:
+                dst_shape = _shape_from_uop(tensor._ctx, u.src[0].raw)
+                val_shape = _shape_from_uop(tensor._ctx, u.src[1].raw)
+                stores.append((len(dst_shape), len(val_shape), dst_shape == val_shape))
+            stack.extend(u.src)
+        return stores
+
+    with Runtime(device='CPU') as rt:
+        # 1. Assign accepts removable leading size-1 dims and emits matching STORE shapes.
+        s = rt.Tensor([3.0]).reshape(()).realize()
+        s.assign(rt.Tensor([7.5]))
+        stores = collect_stores(s)
+        assert stores and all(nd == nv == 0 and eq for nd, nv, eq in stores)
+        assert float(s.realize().numpy()) == pytest.approx(7.5)
+
+        v3 = rt.Tensor([0.0, 0.0, 0.0]).realize()
+        v3.assign(rt.Tensor([[[1.0, 2.0, 3.0]]]))
+        stores = collect_stores(v3)
+        assert stores and all(nd == nv == 1 and eq for nd, nv, eq in stores)
+        np.testing.assert_allclose(v3.realize().numpy(), [1.0, 2.0, 3.0])
+
+        v4 = rt.Tensor([0.0, 0.0, 0.0, 0.0]).realize()
+        v4.assign(rt.Tensor([[5.0]]))
+        stores = collect_stores(v4)
+        assert stores and all(nd == nv == 1 and eq for nd, nv, eq in stores)
+        np.testing.assert_allclose(v4.realize().numpy(), [5.0, 5.0, 5.0, 5.0])
+
+        # Non-singleton excess dims and trailing singletons must still reject.
+        with pytest.raises(ValueError, match='assign shape mismatch'):
+            s.assign(rt.Tensor([1.0, 2.0]))
+        with pytest.raises(ValueError, match='assign shape mismatch'):
+            v3.assign(rt.Tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]))
+        with pytest.raises(ValueError, match='assign shape mismatch'):
+            v3.assign(rt.Tensor([[1.0], [2.0], [3.0]]))
+        assert float(s.numpy()) == pytest.approx(7.5)
+        np.testing.assert_allclose(v3.numpy(), [1.0, 2.0, 3.0])
+
+        # 2. Public expand() preserves left-padding and does NOT squeeze leading 1s.
+        assert rt.Tensor.zeros(1, 3).expand(3).shape == (1, 3)
+        assert rt.Tensor.zeros(1, 1).expand(4).shape == (1, 4)
+        with pytest.raises(RuntimeError):
+            rt.Tensor.zeros(2, 3).expand(3)
+
+        # 3. All 6 optimizers work on scalar () params with default (1,) lr,
+        # emit shape-matched STORE nodes, and reject multi-param shape errors transactionally.
+        factories = [
+            lambda ps: rt.nn.optim.SGD(ps, lr=0.1, momentum=0.5, classic=True),
+            lambda ps: rt.nn.optim.Adam(ps, lr=0.1),
+            lambda ps: rt.nn.optim.AdamW(ps, lr=0.1),
+            lambda ps: rt.nn.optim.RMSprop(ps, lr=0.1, momentum=0.5),
+            lambda ps: rt.nn.optim.LARS(ps, lr=0.1, momentum=0.5),
+            lambda ps: rt.nn.optim.LAMB(ps, lr=0.1),
+        ]
+        with Context(TRAINING=1):
+            for make_opt in factories:
+                p = rt.Tensor([3.0]).reshape(()).realize()
+                opt = make_opt([p])
+                assert opt.lr.shape == (1,)
+                (p ** 2).backward()
+                scheduled = opt.schedule_step()
+                for t in scheduled:
+                    st = collect_stores(t)
+                    assert st and all(nd == nv and eq for nd, nv, eq in st)
+                scheduled[0].realize(*scheduled[1:])
+                val = float(p.numpy())
+                assert np.isfinite(val) and val < 3.0
+                opt.dispose()
+
+                # Multi-param transactional rollback: p0 valid, p1 has (3,) vs grad (3, 1).
+                p0 = rt.Tensor([3.0]).reshape(()).realize()
+                p1 = rt.Tensor([1.0, 2.0, 3.0]).realize()
+                opt2 = make_opt([p0, p1])
+                p0._grad = rt.Tensor([6.0]).reshape(()).realize()
+                p1._grad = rt.Tensor([[0.5], [0.5], [0.5]]).realize()
+                p0_raw = p0.uop.raw
+                state_raws = [t.uop.raw for t in opt2._state_args()[4]]
+                with pytest.raises(RuntimeError, match='optimizer step graph build failed'):
+                    opt2.schedule_step()
+                assert p0.uop.raw == p0_raw
+                assert [t.uop.raw for t in opt2._state_args()[4]] == state_raws
+                assert float(p0.numpy()) == pytest.approx(3.0)
+                opt2.dispose()
+
+        # 4. Scalar SGD square example runs with exact counter deltas:
+        # graph/backward=0, numpy reads=2, optimizer step=2 (no extra copy kernel).
+        x = rt.Tensor([3.0]).reshape(()).realize()
+        opt = rt.nn.optim.SGD([x], lr=0.1)
+        with Context(TRAINING=1):
+            opt.zero_grad()
+            before = rt.GlobalCounters.kernel_count
+            y = x ** 2
+            y.backward()
+            built = rt.GlobalCounters.kernel_count
+            _ = x.numpy(), y.numpy(), x.grad.numpy()
+            read = rt.GlobalCounters.kernel_count
+            opt.step()
+            updated = rt.GlobalCounters.kernel_count
+        assert built - before == 0
+        assert read - built == 2
+        assert updated - read == 2
+        assert float(x.numpy()) == pytest.approx(2.4, rel=1e-5)
+        opt.dispose()

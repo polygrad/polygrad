@@ -1387,8 +1387,10 @@ function createBoundTensorClass(runtime) {
     assign(x) {
       if (!(x instanceof Tensor)) x = new Tensor(x, { dtype: this._dtype, device: this._device })
       if (!arraysEqual(this.shape, x.shape)) {
-        const outShape = _broadcastShapes(x.shape, this.shape)
-        if (!arraysEqual(outShape, this.shape)) {
+        const nDrop = Math.max(0, x.shape.length - this.shape.length)
+        const leadingOk = x.shape.slice(0, nDrop).every(d => d === 1)
+        const outShape = leadingOk ? _broadcastShapes(x.shape.slice(nDrop), this.shape) : null
+        if (!leadingOk || !arraysEqual(outShape, this.shape)) {
           throw new Error(`assign shape mismatch [${this.shape}] != [${x.shape}]`)
         }
       }

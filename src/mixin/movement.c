@@ -102,10 +102,11 @@ static PolyUOp *mop_expand(PolyCtx *ctx, PolyUOp *src, PolyUOp **arg, int n_arg)
   return poly_uop(ctx, POLY_OP_EXPAND, src->dtype, srcs, 2, poly_arg_none());
 }
 
-/* Exact C port of current MovementMixin._broadcast_to
- * (tinygrad/mixin/movement.py:129-147). Public expand, elementwise
- * broadcasting, const_like, and both language frontends all cross this one
- * core construction rule. */
+/* Exact C port of MovementMixin._broadcast_to (backported from upstream
+ * tinygrad 86c6b94, PG-DIV-073): shapes align right and removable excess
+ * leading singleton dimensions are stripped via reshape after broadcasting.
+ * Public expand(), Tensor.assign(), optimizers, elementwise broadcasting, and
+ * both language frontends share this one core construction rule. */
 static PolyUOp *broadcast_to(PolyCtx *ctx, PolyUOp *src, PolyUOp **new_shape, int new_ndim) {
   if (!ctx || !src || !rank_tuple_valid(new_shape, new_ndim)) return NULL;
   int source_ndim = poly_uop_ndim(ctx, src);
@@ -113,7 +114,7 @@ static PolyUOp *broadcast_to(PolyCtx *ctx, PolyUOp *src, PolyUOp **new_shape, in
     if (poly_dtype_eq(src->dtype, POLY_VOID)) return NULL;
     source_ndim = 0;
   }
-  if (source_ndim > new_ndim) return NULL;
+  if (source_ndim > POLY_MAX_DIMS) return NULL;
 
   bool same = source_ndim == new_ndim;
   for (int i = 0; i < new_ndim; i++) {
@@ -124,6 +125,19 @@ static PolyUOp *broadcast_to(PolyCtx *ctx, PolyUOp *src, PolyUOp **new_shape, in
     if (same && !shape_value_equal(poly_uop_shape_dim(ctx, src, i), new_shape[i])) same = false;
   }
   if (same) return src;
+
+  if (source_ndim > new_ndim) {
+    int n_drop = source_ndim - new_ndim;
+    PolyUOp *one = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
+    if (!one) return NULL;
+    PolyUOp *aligned[POLY_MAX_DIMS];
+    for (int i = 0; i < n_drop; i++)
+      aligned[i] = one;
+    for (int i = 0; i < new_ndim; i++)
+      aligned[n_drop + i] = new_shape[i];
+    PolyUOp *expanded = broadcast_to(ctx, src, aligned, source_ndim);
+    return expanded ? poly_uop_reshape_symbolic(ctx, expanded, new_shape, new_ndim) : NULL;
+  }
 
   int n_left = new_ndim - source_ndim;
   int expand_at[POLY_MAX_DIMS], kept[POLY_MAX_DIMS];

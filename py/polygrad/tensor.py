@@ -296,6 +296,31 @@ def _shape_tuple(*shape):
     return tuple(shape)
 
 
+def _broadcast_shape_pair(ctx, a, b):
+    """Compute broadcast shape between shape tuples a and b."""
+    if not a:
+        return b
+    if not b:
+        return a
+    ndim = max(len(a), len(b))
+    pa = (1,) * (ndim - len(a)) + a
+    pb = (1,) * (ndim - len(b)) + b
+    result = []
+    for x, y in zip(pa, pb):
+        # BoundVariable is constructor sugar for its C UOp. Compare the
+        # same graph identity when a later operation has returned a UOp.
+        if x == y or (not isinstance(x, int) and not isinstance(y, int) and
+                      _shape_dim_uop_raw(ctx, x) == _shape_dim_uop_raw(ctx, y)):
+            result.append(x)
+        elif x == 1:
+            result.append(y)
+        elif y == 1:
+            result.append(x)
+        else:
+            raise IndexError(f'shape mismatch: objects cannot be broadcast to a single shape {(a, b)}')
+    return tuple(result)
+
+
 def _normalize_expand_shape(current_shape, requested_shape):
     ndim = max(len(current_shape), len(requested_shape))
     cur = (1,) * (ndim - len(current_shape)) + tuple(current_shape)
@@ -1279,7 +1304,10 @@ class Tensor:
             x = Tensor(x, dtype=self._dtype_str, device=self._device, _ctx=self._ctx)
         self._check_runtime(x)
         if self.shape != x.shape:
-            if x._broadcast_shape(self.shape) != self.shape:
+            n_drop = max(0, len(x.shape) - len(self.shape))
+            if not all(type(d) is int and d == 1 for d in x.shape[:n_drop]):
+                raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
+            if _broadcast_shape_pair(self._ctx, x.shape[n_drop:], self.shape) != self.shape:
                 raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
         if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
             raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
@@ -1718,28 +1746,7 @@ class Tensor:
 
     def _broadcast_shape(self, other_shape):
         """Compute broadcast shape between self.shape and other_shape."""
-        a, b = self.shape, other_shape
-        if not a:
-            return b
-        if not b:
-            return a
-        ndim = max(len(a), len(b))
-        a = (1,) * (ndim - len(a)) + a
-        b = (1,) * (ndim - len(b)) + b
-        result = []
-        for x, y in zip(a, b):
-            # BoundVariable is constructor sugar for its C UOp. Compare the
-            # same graph identity when a later operation has returned a UOp.
-            if x == y or (not isinstance(x, int) and not isinstance(y, int) and
-                          _shape_dim_uop_raw(self._ctx, x) == _shape_dim_uop_raw(self._ctx, y)):
-                result.append(x)
-            elif x == 1:
-                result.append(y)
-            elif y == 1:
-                result.append(x)
-            else:
-                raise IndexError(f'shape mismatch: objects cannot be broadcast to a single shape {(self.shape, other_shape)}')
-        return tuple(result)
+        return _broadcast_shape_pair(self._ctx, self.shape, other_shape)
 
     # --- Element-wise arithmetic ---
 

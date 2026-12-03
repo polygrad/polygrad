@@ -25,6 +25,37 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-073",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "86c6b945d0d9d310ded2696ea64ecd98b265b291"
+      ],
+      "status": "approved",
+      "stages": [
+        "shape",
+        "tensor",
+        "graph",
+        "mutation"
+      ],
+      "area": "Shared leading-singleton broadcasting for assignment and optimizer updates",
+      "tinygrad": "Pinned v0.14.0 MovementMixin._broadcast_to (6f87158d77) rejects broadcasting to fewer dimensions even when excess leading dimensions are 1, so both scalar Tensor.assign((1,)) and SGD on a scalar () parameter with shape-(1,) lr fail with ValueError. Upstream snapshot 86c6b945d0 aligns shapes right in _broadcast_to, broadcasts to the aligned shape, and reshapes away removable excess leading dimensions of size 1 while still rejecting non-singleton excess dimensions and preserving public expand() left-padding.",
+      "polygrad": "Backport upstream 86c6b945d0 MovementMixin._broadcast_to leading-singleton stripping into src/mixin/movement.c:broadcast_to, route src/nn/optim.c:optim_assign_uop_target through the exact same poly_uop_expand_symbolic normalization used by poly_tensor_assign (preventing shape-mismatched STORE nodes and preserving transactional multi-parameter validation), and align Python/JS Tensor.assign pre-checks while preserving public expand() left-padding. Non-singleton excess dimensions and arbitrary reshapes (e.g. (2,)->(), (2,3)->(3,), (3,1)->(3,)) remain rejected.",
+      "rationale": "Eliminates the internal inconsistency where optim_assign_uop_target bypassed Tensor.assign shape normalization and built malformed STORE(dst=(), val=(1,)) graphs (causing an extra copy kernel), without creating a second assignment-only broadcasting policy.",
+      "approval": "User 2026-12-03 approved backporting upstream 86c6b945d0's removable leading-singleton broadcasting rule into the shared C broadcasting helper and unifying assignment and optimizer STORE normalization by replying: proceed.",
+      "evidence": [
+        "src/mixin/movement.c:broadcast_to",
+        "src/tensor.c:poly_tensor_assign",
+        "src/nn/optim.c:optim_assign_uop_target",
+        "py/polygrad/tensor.py:Tensor.assign",
+        "js/src/tensor.js:Tensor.assign",
+        "test/test_tensor.c:assign_and_optim_share_leading_singleton_broadcast_and_store_shapes",
+        "py/tests/test_tensor.py:test_assign_and_optimizers_share_leading_singleton_normalization",
+        "js/test/test_tensor.js:assign and optimizers share leading-singleton normalization",
+        "temp/tinygrad-square-20261203/diagnosis.json"
+      ],
+      "close_when": "Confirm on a new pin that _broadcast_to, Tensor.assign and optimizer updates share removable leading-singleton normalization with exact STORE destination/value shapes while rejecting non-singleton excess dimensions and preserving public expand() left-padding. Retain the C, Python and JS admission, STORE-shape and transactional-rollback regressions."
+    },
+    {
       "id": "PG-DIV-072",
       "status": "approved",
       "stages": [
