@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, int64_t *dims, int ndim);
+PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, const int64_t *dims, int ndim);
 
 PolyUOp *poly_uop_reshape_symbolic(PolyCtx *ctx, PolyUOp *src, PolyUOp **dims, int ndim);
 

@@ -122,6 +122,9 @@ int main(void) {
                 unit += "size_t (*cache_len)(PolyCtx *) = poly_schedule_cache_len;\n"
                 unit += "int (*cache_clear)(PolyCtx *) = poly_schedule_cache_clear;\n"
                 unit += "int (*abi_version)(void) = poly_abi_version;\n"
+                # Reshape borrows shape metadata and must accept read-only arrays.
+                unit += "PolyTensor *(*tensor_reshape)(PolyCtx *, PolyTensor *, const int64_t *, int) = poly_tensor_reshape;\n"
+                unit += "PolyUOp *(*uop_reshape)(PolyCtx *, PolyUOp *, const int64_t *, int) = poly_uop_reshape;\n"
             subprocess.run(shlex.split(compiler) + [f"-std={standard}", "-Werror",
                            "-Isrc", "-x", language, "-fsyntax-only", "-"],
                            input=unit, text=True, cwd=ROOT, check=True)

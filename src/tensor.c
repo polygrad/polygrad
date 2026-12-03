@@ -2017,7 +2017,7 @@ int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes)
   return rc;
 }
 
-PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim) {
+PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, const int64_t *dims, int ndim) {
   PolyTensor *inputs[1] = {src};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);
   if (build_logical < 0) return NULL;

@@ -3797,7 +3797,7 @@
         "src"
       ],
       [
-        "int64_t *",
+        "const int64_t *",
         "dims"
       ],
       [

@@ -60,7 +60,7 @@ static PolyUOp *static_shape_arg(PolyCtx *ctx, const int64_t *dims, int ndim) {
   return poly_shape_to_shape_arg(ctx, vals, ndim);
 }
 
-PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, int64_t *dims, int ndim) {
+PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, const int64_t *dims, int ndim) {
   if (!ctx || !src || !rank_tuple_valid(dims, ndim)) return NULL;
   if (poly_uop_ndim(ctx, src) == ndim) {
     bool same = true;

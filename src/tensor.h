@@ -529,7 +529,7 @@ PolyTensor *poly_tensor_contiguous(PolyCtx *ctx, PolyTensor *src);
 /* Tensor.cat: shared logical/physical construction and runtime-owner validation. */
 PolyTensor *poly_tensor_cat(PolyCtx *ctx, PolyTensor **tensors, int n_tensors, int dim);
 
-PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim);
+PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, const int64_t *dims, int ndim);
 
 PolyTensor *poly_tensor_reshape_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim);
 
