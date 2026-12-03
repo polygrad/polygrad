@@ -2874,7 +2874,6 @@
       "rationale": "The former four-call delta came from high-level SUB, EXP/LOG, reduction accumulation, and softmax/log-softmax topology rather than optimizer or Rangeify behavior. C-owned construction now follows pinned tinygrad and closes the bounded schedule mismatch.",
       "approval": null,
       "evidence": [
-        "MEMORY_CIFAR.md:Tinygrad-parity core and HLB semantics",
         "PLAN_CORE_20260720.md:WS3",
         "test/tensor_graph_cases.py",
         "test/compare_tensor_graphs.py"

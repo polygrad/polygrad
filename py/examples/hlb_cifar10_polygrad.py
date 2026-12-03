@@ -5,8 +5,8 @@ HLB-shaped CIFAR-10 training smoke for Polygrad.
 This uses the same CIFAR-10 binary archive format as tinygrad's
 examples/hlb_cifar10.py and keeps the same basic STEPS/BS/EVAL_BS workflow.
 MODEL=mlp is the cheap default smoke. MODEL=speedyresnet exercises the HLB
-model topology with Polygrad tensor ops; augmentation/JIT/EMA parity is tracked
-separately in MEMORY_CIFAR.md.
+model topology with Polygrad tensor ops. The pinned HLB semantic and timing
+checks live in bench/bench_hlb_cifar.py and the bench-hlb-cuda-* Make targets.
 """
 
 from __future__ import annotations
