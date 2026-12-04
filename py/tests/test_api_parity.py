@@ -17,6 +17,69 @@ from polygrad.nn.optim import SGD
 from polygrad.uop.ops import UOp as OpsUOp, resolve
 
 
+@pytest.mark.parametrize('failure', ['frontend', 'shutdown_registration'])
+def test_default_context_import_failure_and_retry(failure):
+    code = r'''
+import atexit, ctypes, importlib, os, sys
+live = set()
+original_cdll = ctypes.CDLL
+original_register = atexit.register
+class Call:
+    def __init__(self, fn, name):
+        object.__setattr__(self, 'fn', fn)
+        object.__setattr__(self, 'name', name)
+    def __getattr__(self, key): return getattr(self.fn, key)
+    def __setattr__(self, key, value): setattr(self.fn, key, value)
+    def __call__(self, *args):
+        result = self.fn(*args)
+        if self.name == 'poly_ctx_new' and result: live.add(result)
+        if self.name == 'poly_ctx_destroy': live.remove(args[0])
+        return result
+class Library(original_cdll):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if args and os.path.realpath(str(args[0])) == os.path.realpath(os.environ['POLY_LIB']):
+            for name in ('poly_ctx_new', 'poly_ctx_destroy'):
+                setattr(self, name, Call(getattr(self, name), name))
+ctypes.CDLL = Library
+failure = sys.argv[1]
+def register(fn, *args, **kwargs):
+    if fn.__name__ == '_dispose_default_ctx': raise RuntimeError('shutdown registration failed')
+    return original_register(fn, *args, **kwargs)
+if failure == 'frontend': os.environ['DEBUG'] = 'bad'
+else: atexit.register = register
+for _ in range(2):
+    try: importlib.import_module('polygrad')
+    except (ValueError, RuntimeError) as error:
+        assert ('invalid literal' if failure == 'frontend' else 'shutdown registration failed') in str(error)
+    else: raise AssertionError('failed initialization was accepted')
+    assert not live, ('failed import leaked contexts', live)
+os.environ['DEBUG'] = '0'
+atexit.register = original_register
+import polygrad
+from polygrad import Tensor, GlobalCounters
+from polygrad.helpers import GlobalCounters as HelperCounters
+assert len(live) == 1 and polygrad._default_ctx in live
+assert GlobalCounters is HelperCounters
+x = Tensor([2., 3.], device='CPU')
+assert x._ctx == polygrad._default_ctx
+assert (x * x).numpy().tolist() == [4., 9.]
+assert GlobalCounters.kernel_count > 0
+with polygrad.create(device='cpu') as rt:
+    assert len(live) == 2 and rt._ctx != x._ctx
+assert len(live) == 1
+polygrad._dispose_default_ctx()
+polygrad._dispose_default_ctx()
+assert not live
+'''
+    env = {**os.environ, 'POLY_LIB': str(Path(_ffi._lib._name).resolve()), 'POLY_DEBUG': '0'}
+    # POLY_DEBUG overrides DEBUG in helpers; leave DEBUG available to fail the import.
+    env.pop('POLY_DEBUG')
+    result = subprocess.run([sys.executable, '-c', code, failure], env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize('python_name,js_name,core_name', [
     ('sigmoid', 'sigmoid', 'sigmoid'), ('abs', 'abs', 'abs'), ('sign', 'sign', 'sign'),
     ('round', 'round', 'round'), ('relu', 'relu', 'relu'), ('ceil', 'ceil', 'ceil'),

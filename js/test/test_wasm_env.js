@@ -6,6 +6,19 @@ async function checkEnvironment(pg, asyncMode, device, scenario) {
   const assert = (ok, message) => { if (!ok) throw new Error(message) }
   const create = options => asyncMode ? pg.createAsync(options) : pg.create(options)
   const options = { core: 'wasm', device }
+  if (scenario === 'invalid-context') {
+    let runtime, error
+    try { runtime = await create({...options, env:{POLY_LOGICAL:'bad'}}) }
+    catch (e) { error = e }
+    finally { if (runtime) await runtime.dispose() }
+    assert(error && /poly_ctx_new failed.*POLY_LOGICAL/.test(error.message), 'null context was accepted')
+    if (asyncMode) {
+      const retry = await create({...options, env:{POLY_LOGICAL:'2'}})
+      try { assert(retry._core.ctx !== 0, 'valid environment retry has no context') }
+      finally { await retry.dispose() }
+    }
+    return {scenario, asyncMode, device, rejected:true}
+  }
   if (scenario !== 'default' && scenario !== 'inherit') options.env = {
     REDUCEOP_SPLIT_THRESHOLD: '1024', BEAM_COMPARE: '0',
     ...(scenario === 'disabled' ? { SPLIT_REDUCEOP: '0' } : {}),
@@ -75,7 +88,7 @@ async function main() {
   }
   if (process.argv[2] !== '--browser') {
     const { spawnSync } = require('node:child_process')
-    for (const mode of ['sync', 'async']) for (const scenario of ['default','env','inherit','disabled','budget','invalid','overflow']) {
+    for (const mode of ['sync', 'async']) for (const scenario of ['default','env','inherit','disabled','budget','invalid','overflow','invalid-context']) {
       const env = { ...process.env }
       env.POLY_TEST_ENV_SECRET = 'environment-retention-regression-sentinel'
       for (const k of ['SPLIT_REDUCEOP','REDUCEOP_SPLIT_THRESHOLD','REDUCEOP_SPLIT_SIZE','BEAM','NOOPT','BEAM_COMPARE']) delete env[k]
@@ -100,7 +113,7 @@ async function main() {
   await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser
   try {
     browser=await chromium.launch(launchOptionsFor({launcherName:'chromium',executablePath:process.env.POLY_BROWSER_PATH||''},'webgpu').opts)
-    for(const [asyncMode,device] of [[false,'cpu'],[true,'cpu'],[true,'webgpu']])for(const scenario of ['default','env','disabled','budget','invalid','overflow']) {
+    for(const [asyncMode,device] of [[false,'cpu'],[true,'cpu'],[true,'webgpu']])for(const scenario of ['default','env','disabled','budget','invalid','overflow','invalid-context']) {
       const page=await browser.newPage()
       const messages=[]
       page.on('console', message => messages.push(message.text()))

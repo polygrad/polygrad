@@ -18,6 +18,15 @@ function createNativeCore(device) {
     throw new Error('polygrad: core=\'native\' unavailable (N-API addon not built)')
   }
 
+  const EXPECTED_ABI = 108
+  const abi = binding.poly_abi_version()
+  if (abi !== EXPECTED_ABI) {
+    throw new Error(
+      `polygrad native ABI mismatch: expected version ${EXPECTED_ABI}, got ${abi}. ` +
+      'Rebuild the native addon with: npm run build:native'
+    )
+  }
+
   const dtypeIds = {
     bool: binding.poly_dtype_id_by_name('bool'),
     int8: binding.poly_dtype_id_by_name('int8'),
@@ -42,9 +51,6 @@ function createNativeCore(device) {
 
   const nativeDevice = resolveNativeDevice(binding, device)
   const deviceId = nativeDevice.id
-  const ctx = binding.poly_ctx_new()
-  if (!ctx) throw new Error('polygrad: poly_ctx_new failed; check POLY_LOGICAL, DEFAULT_FLOAT/INT and allocations')
-  binding.poly_ctx_set_preferred_device(ctx, deviceId)
 
   function setModelDevice(inst) {
     if (!inst) return inst
@@ -60,15 +66,6 @@ function createNativeCore(device) {
   for (let i = 0; i < opCount; i++) {
     const name = binding.poly_op_name(i)
     if (name) ops[name] = i
-  }
-
-  const EXPECTED_ABI = 108
-  const abi = binding.poly_abi_version()
-  if (abi !== EXPECTED_ABI) {
-    throw new Error(
-      `polygrad native ABI mismatch: expected version ${EXPECTED_ABI}, got ${abi}. ` +
-      'Rebuild the native addon with: npm run build:native'
-    )
   }
 
   const transformer = {
@@ -294,6 +291,15 @@ function createNativeCore(device) {
     }
   }
 
+  // Finish metadata before allocating the context whose ownership is returned.
+  const deviceIds = makeDeviceIds(binding)
+  const ctx = binding.poly_ctx_new()
+  if (!ctx) throw new Error('polygrad: poly_ctx_new failed; check POLY_LOGICAL, DEFAULT_FLOAT/INT and allocations')
+  try {
+    binding.poly_ctx_set_preferred_device(ctx, deviceId)
+  } catch (error) {
+    try { binding.poly_ctx_destroy(ctx) } finally { throw error }
+  }
   return {
     ffi: binding,
     dtypeIds,
@@ -301,7 +307,7 @@ function createNativeCore(device) {
     transformer,
     ctx,
     ops,
-    deviceIds: makeDeviceIds(binding),
+    deviceIds,
     caps: { simd: false, f64: true, core: 'native', device: nativeDevice.name },
     canRunOp(device, op, dtypeId, shape) {
       return binding.poly_can_run_op(ctx, device, op, dtypeId, Array.from(shape || []))

@@ -455,12 +455,13 @@ function createBoundUopNamespace(runtime) {
   if (!Object.prototype.hasOwnProperty.call(ffi, '__polygradLifetimes')) {
     Object.defineProperty(ffi, '__polygradLifetimes', { value: new Map() })
   }
-  ffi.__polygradLifetimes.set(ctx, state)
   ffi.__polygradOps = runtime._core.ops || {}
   const dtypeNameById = {}
   for (const [name, id] of Object.entries(dtypeIds || {})) dtypeNameById[Number(id)] = name
   ffi.__polygradDtypeNameById = dtypeNameById
   ffi.__polygradDtypeIds = dtypeIds || {}
+  // Publish the context lifetime only after namespace metadata is complete.
+  ffi.__polygradLifetimes.set(ctx, state)
 
   function wrap(value) {
     if (value instanceof UOp) return value

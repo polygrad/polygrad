@@ -30,6 +30,7 @@ function normalizeOptions(opts) {
     }
   }
   validateEnv(options.env)
+  options.logical = normalizeLogicalPolicy(options.logical)
 
   return options
 }
@@ -60,37 +61,45 @@ class PolyRuntime {
     this._pendingAsync = 0
     this._asyncDrain = []
     this.supportsModel = Boolean(binding.model)
-    this.uop = createBoundUopNamespace(this)
-    this.Tensor = createBoundTensorClass(this)
-    this.jit = createBoundJit(this)
-    this.function = createBoundFunction(this)
-    this.compile = this.jit.compile
-    this.jitAsync = this.jit.async
-    this.compileAsync = this.jit.compileAsync
-    this.Model = createBoundModelClass(this)
-    this.models = createBoundModels(this)
-    this.Tokenizer = createBoundTokenizerClass(this)
-    this.ROLE_PARAM = this.Model.ROLE_PARAM
-    this.ROLE_INPUT = this.Model.ROLE_INPUT
-    this.ROLE_TARGET = this.Model.ROLE_TARGET
-    this.ROLE_OUTPUT = this.Model.ROLE_OUTPUT
-    this.ROLE_AUX = this.Model.ROLE_AUX
-    this.OPTIM_NONE = this.Model.OPTIM_NONE
-    this.OPTIM_SGD = this.Model.OPTIM_SGD
-    this.OPTIM_ADAM = this.Model.OPTIM_ADAM
-    this.OPTIM_ADAMW = this.Model.OPTIM_ADAMW
-    const modules = createBoundModules(this)
-    const optim = createBoundOptim(this)
-    this.nn = {
-      ...modules,
-      ...state,
-      state,
-      optim,
-      Optimizer: optim.Optimizer,
-      OptimizerGroup: optim.OptimizerGroup,
-      SGD: optim.SGD,
-      Adam: optim.Adam,
-      AdamW: optim.AdamW
+    try {
+      this.uop = createBoundUopNamespace(this)
+      this.Tensor = createBoundTensorClass(this)
+      this.jit = createBoundJit(this)
+      this.function = createBoundFunction(this)
+      this.compile = this.jit.compile
+      this.jitAsync = this.jit.async
+      this.compileAsync = this.jit.compileAsync
+      this.Model = createBoundModelClass(this)
+      this.models = createBoundModels(this)
+      this.Tokenizer = createBoundTokenizerClass(this)
+      this.ROLE_PARAM = this.Model.ROLE_PARAM
+      this.ROLE_INPUT = this.Model.ROLE_INPUT
+      this.ROLE_TARGET = this.Model.ROLE_TARGET
+      this.ROLE_OUTPUT = this.Model.ROLE_OUTPUT
+      this.ROLE_AUX = this.Model.ROLE_AUX
+      this.OPTIM_NONE = this.Model.OPTIM_NONE
+      this.OPTIM_SGD = this.Model.OPTIM_SGD
+      this.OPTIM_ADAM = this.Model.OPTIM_ADAM
+      this.OPTIM_ADAMW = this.Model.OPTIM_ADAMW
+      const modules = createBoundModules(this)
+      const optim = createBoundOptim(this)
+      this.nn = {
+        ...modules,
+        ...state,
+        state,
+        optim,
+        Optimizer: optim.Optimizer,
+        OptimizerGroup: optim.OptimizerGroup,
+        SGD: optim.SGD,
+        Adam: optim.Adam,
+        AdamW: optim.AdamW
+      }
+    } catch (error) {
+      // Namespace factories create no Tensor/Model handles. Only the UOp
+      // namespace publishes a context lifetime before construction completes.
+      this._lifetime.alive = false
+      if (this.uop) this.uop._disposeAll()
+      throw error
     }
   }
 
@@ -426,6 +435,16 @@ function canRunDeviceId(core, device) {
   return 0
 }
 
+function runtimeFromCore(binding, options) {
+  if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
+    throw new Error('failed to set kernel policy')
+  }
+  if (options.logical !== null && binding.ffi.poly_ctx_set_logical_policy(binding.ctx, options.logical) !== 0) {
+    throw new TypeError(`invalid logical policy ${String(options.logical)}`)
+  }
+  return new PolyRuntime(binding)
+}
+
 function createRuntime(opts, resolveCore) {
   if (typeof resolveCore !== 'function') {
     throw new TypeError('polygrad: createRuntime requires a core resolver')
@@ -433,16 +452,13 @@ function createRuntime(opts, resolveCore) {
   const options = normalizeOptions(opts)
   checkWebGPUPolicy(options)
   const binding = resolveCore(options.core, options)
-  if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
-    binding.destroy()
-    throw new Error('failed to set kernel policy')
+  try {
+    return runtimeFromCore(binding, options)
+  } catch (error) {
+    // WebGPU teardown may be deferred even when synchronous creation fails.
+    // Preserve the construction error without leaving an unhandled rejection.
+    try { binding.destroy()?.catch(() => {}) } finally { throw error }
   }
-  const logical = normalizeLogicalPolicy(options.logical)
-  if (logical !== null && binding.ffi.poly_ctx_set_logical_policy(binding.ctx, logical) !== 0) {
-    binding.destroy()
-    throw new TypeError(`invalid logical policy ${String(options.logical)}`)
-  }
-  return new PolyRuntime(binding)
 }
 
 async function createRuntimeAsync(opts, resolveCore) {
@@ -452,16 +468,11 @@ async function createRuntimeAsync(opts, resolveCore) {
   const options = normalizeOptions(opts)
   checkWebGPUPolicy(options)
   const binding = await resolveCore(options.core, options)
-  if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
-    binding.destroy()
-    throw new Error('failed to set kernel policy')
+  try {
+    return runtimeFromCore(binding, options)
+  } catch (error) {
+    try { await binding.destroy() } finally { throw error }
   }
-  const logical = normalizeLogicalPolicy(options.logical)
-  if (logical !== null && binding.ffi.poly_ctx_set_logical_policy(binding.ctx, logical) !== 0) {
-    binding.destroy()
-    throw new TypeError(`invalid logical policy ${String(options.logical)}`)
-  }
-  return new PolyRuntime(binding)
 }
 
 module.exports = { PolyRuntime, createRuntime, createRuntimeAsync, normalizeOptions }

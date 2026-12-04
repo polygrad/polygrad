@@ -92,6 +92,15 @@ async function ensureModuleWebGPU(Module) {
  * @returns {object} Internal core object.
  */
 function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batched-reuse') {
+  // ABI validation precedes every other C call and marshalling allocation.
+  const EXPECTED_ABI = 108
+  const abi = Module._poly_abi_version()
+  if (abi !== EXPECTED_ABI) {
+    throw new Error(
+      `polygrad WASM ABI mismatch: expected version ${EXPECTED_ABI}, got ${abi}. ` +
+      'Rebuild polygrad.wasm or update the polygrad package.'
+    )
+  }
   const deviceName = device || 'auto'
   if (deviceName === 'webgpu') {
     // Sync runtimes share one module/GPU state. Never silently reconfigure a
@@ -99,7 +108,6 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     if (Module.__polygradWebGpuPolicy && Module.__polygradWebGpuPolicy !== webgpuSubmissionPolicy) {
       throw new Error('polygrad: WebGPU policy already initialized; use createAsync() for a separate module')
     }
-    Module.__polygradWebGpuPolicy = webgpuSubmissionPolicy
   }
   const callDevice = generatedDeviceCalls(Module)
   Module.__polygradHostBuffers = Module.__polygradHostBuffers || new Map()
@@ -150,11 +158,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   }
 
   // --- Scratch pointers ---
-  const _scratchLenPtr = malloc(4)
-  const _scratchNumelPtr = malloc(8)
-  const _scratchAxisPtr = malloc(64)  // 8 dims * 8 bytes
-  const _scratchOutShapePtr = malloc(64)
-  const _scratchOutNdimPtr = malloc(4)
+  let _scratchLenPtr = 0, _scratchNumelPtr = 0, _scratchAxisPtr = 0
+  let _scratchOutShapePtr = 0, _scratchOutNdimPtr = 0
   let _scratchPtrArrayPtr = 0
   let _scratchPtrArrayCap = 0
 
@@ -431,6 +436,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   function allocString(str) {
     const bytes = new TextEncoder().encode(str + '\0')
     const ptr = malloc(bytes.length)
+    if (!ptr) throw new Error('Wasm string allocation failed')
     heapU8().set(bytes, ptr)
     return ptr
   }
@@ -439,9 +445,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   // This allows the C core to control the device enum and supported devices, and avoids hardcoding IDs in JS.
   function coreDeviceId(name) {
     const ptr = allocString(name)
-    const id = Module._poly_device_by_name(ptr)
-    Module._free(ptr)
-    return id
+    try { return Module._poly_device_by_name(ptr) }
+    finally { Module._free(ptr) }
   }
 
   function coreDeviceName(device) {
@@ -451,9 +456,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
 
   function coreDTypeId(name) {
     const ptr = allocString(name)
-    const id = Module._poly_dtype_id_by_name(ptr)
-    Module._free(ptr)
-    return id
+    try { return Module._poly_dtype_id_by_name(ptr) }
+    finally { Module._free(ptr) }
   }
 
   const AUTO_DEVICE_ID = coreDeviceId('auto')
@@ -650,6 +654,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       gpu.readbackStaging.destroy()
       gpu.readbackStaging = null
     }
+    freeScratch()
+  }
+
+  function freeScratch() {
     if (_scratchPtrArrayPtr) {
       Module._free(_scratchPtrArrayPtr)
       _scratchPtrArrayPtr = 0
@@ -1689,21 +1697,24 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_op_count: Module._poly_op_count
   }
 
-  // ABI version check
-  const EXPECTED_ABI = 108
-  const abi = ffi.poly_abi_version()
-  if (abi !== EXPECTED_ABI) {
-    throw new Error(
-      `polygrad WASM ABI mismatch: expected version ${EXPECTED_ABI}, got ${abi}. ` +
-      'Rebuild polygrad.wasm or update the polygrad package.'
-    )
-  }
-
-  // Create context
+  // No C owner is published until context and scratch allocation both succeed.
   const ctx = ffi.poly_ctx_new()
-  if (Module._poly_ctx_set_preferred_device) {
-    Module._poly_ctx_set_preferred_device(ctx, deviceId)
+  if (!ctx) throw new Error('polygrad: poly_ctx_new failed; check POLY_LOGICAL, DEFAULT_FLOAT/INT and allocations')
+  try {
+    if (Module._poly_ctx_set_preferred_device) Module._poly_ctx_set_preferred_device(ctx, deviceId)
+    _scratchLenPtr = malloc(4)
+    _scratchNumelPtr = malloc(8)
+    _scratchAxisPtr = malloc(64) // 8 dims * 8 bytes
+    _scratchOutShapePtr = malloc(64)
+    _scratchOutNdimPtr = malloc(4)
+    if (!_scratchLenPtr || !_scratchNumelPtr || !_scratchAxisPtr || !_scratchOutShapePtr || !_scratchOutNdimPtr) {
+      throw new Error('Wasm scratch allocation failed')
+    }
+  } catch (error) {
+    try { ffi.poly_ctx_destroy(ctx) } finally { freeScratch() }
+    throw error
   }
+  if (deviceName === 'webgpu') Module.__polygradWebGpuPolicy = webgpuSubmissionPolicy
 
   /* WebGPU startup is asynchronous, while Model construction is graph and
    * package construction and remains synchronous. Keep set_device's real bulk

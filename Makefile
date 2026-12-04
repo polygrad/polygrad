@@ -1166,6 +1166,7 @@ test-js-lifecycle: verify-source-mirrors wasm-pkg js/build/Release/polygrad_napi
 	$(NODE) js/test/test_lifecycle_node.js
 
 test-js-wasm: verify-source-mirrors wasm-pkg
+	$(NODE) js/test/test_initialization.js
 	$(NODE) js/test/test_webgpu_policy.js
 	$(NODE) js/test/test_wasm.js
 	$(NODE) js/test/test_jit_boundaries.js
@@ -1186,7 +1187,10 @@ test-js-native-gc: verify-source-mirrors js/build/Release/polygrad_napi.node
 test-js-package: verify-source-mirrors wasm-pkg
 	cd js && bash scripts/build-browser.sh && $(NODE) test/test_package_exports.js
 
-.PHONY: test-js-wasm-env test-browser-env
+.PHONY: test-js-init test-js-wasm-env test-browser-env
+test-js-init: wasm-pkg
+	$(NODE) js/test/test_initialization.js
+
 test-js-wasm-env: wasm-pkg
 	$(NODE) js/test/test_wasm_env.js
 

@@ -9,13 +9,10 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 
 from . import _ffi
 
-# Module-level default context (triggers lazy library load)
-_default_ctx = _ffi.get_lib().poly_ctx_new()
-if not _default_ctx:
-    import os
-    if os.environ.get('POLY_LOGICAL', '2') not in ('0', '1', '2'):
-        raise RuntimeError('invalid POLY_LOGICAL: expected 0, 1, or 2')
-    raise RuntimeError('poly_ctx_new failed: check POLY_LOGICAL (0, 1, or 2), DEFAULT_FLOAT/INT, and allocation failures')
+# Frontend modules use the bound ABI during import. Allocate their default
+# context only after imports succeed, so an import exception cannot orphan it.
+_ffi.get_lib()
+_default_ctx = None
 
 from .tensor import Tensor, Variable, BoundVariable, _dispose_tensors_for_ctx
 from .dtype import DType, INVERSE_DTYPES_DICT, dtypes
@@ -37,9 +34,6 @@ def _dispose_default_ctx():
         _dispose_uops_for_ctx(_default_ctx)
         _ffi.get_lib().poly_ctx_destroy(_default_ctx)
         _default_ctx = None
-
-
-atexit.register(_dispose_default_ctx)
 
 
 class _GlobalCountersMeta(type):
@@ -86,14 +80,6 @@ def _global_counters_class(ctx):
     BoundGlobalCounters.__name__ = 'GlobalCounters'
     BoundGlobalCounters.__qualname__ = 'GlobalCounters'
     return BoundGlobalCounters
-
-
-GlobalCounters = _global_counters_class(_default_ctx)
-
-# tinygrad exposes its canonical counter class from helpers. Keep one counter
-# owner and bind that exact object after the default PolyCtx exists.
-from . import helpers as _helpers
-_helpers.GlobalCounters = GlobalCounters
 
 
 def _stats_for_ctx(ctx):
@@ -465,3 +451,27 @@ try:
     __version__ = _pkg_version('polygrad')
 except PackageNotFoundError:
     __version__ = '0+unknown'
+
+
+def _initialize_default_ctx():
+    global _default_ctx, GlobalCounters
+    from . import helpers
+    lib = _ffi.get_lib()
+    ctx = lib.poly_ctx_new()
+    if not ctx:
+        import os
+        if os.environ.get('POLY_LOGICAL', '2') not in ('0', '1', '2'):
+            raise RuntimeError('invalid POLY_LOGICAL: expected 0, 1, or 2')
+        raise RuntimeError('poly_ctx_new failed: check POLY_LOGICAL (0, 1, or 2), DEFAULT_FLOAT/INT, and allocation failures')
+    try:
+        counters = _global_counters_class(ctx)
+        atexit.register(_dispose_default_ctx)
+    except BaseException:
+        lib.poly_ctx_destroy(ctx)
+        raise
+    # Publish one owner and the same counter class on both public import paths.
+    _default_ctx = ctx
+    GlobalCounters = helpers.GlobalCounters = counters
+
+
+_initialize_default_ctx()
