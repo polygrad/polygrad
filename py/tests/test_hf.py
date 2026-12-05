@@ -92,10 +92,9 @@ def test_qwen3_cached_gguf_roundtrip():
 
 
 @pytest.mark.parametrize('kind', ['gpt2', 'qwen3'])
-def test_checkpoint_import_is_quiet_by_default(kind, capfd, monkeypatch):
+def test_checkpoint_import_is_quiet_by_default(kind, capfd):
     import polygrad as pg
-    monkeypatch.setenv('POLY_DEBUG', '0')
-    with pg.create(device='INTERP') as rt:
+    with pg.Context(DEBUG=0), pg.create(device='INTERP') as rt:
         if kind == 'gpt2':
             values = np.ones((32, 16), dtype=np.float32)
             weights = make_safetensors({'transformer.wte.weight': ('F32', values.shape, values)})
@@ -122,12 +121,11 @@ def test_gpt2_checkpoint_rejects_duplicate_binding(alias):
 
 
 @pytest.mark.parametrize('name', ['unused.weight', 'transformer.h.0.attn.bias'])
-def test_gpt2_checkpoint_skips_unknown_once_but_rejects_duplicate_names(name, capfd, monkeypatch):
+def test_gpt2_checkpoint_skips_unknown_once_but_rejects_duplicate_names(name, capfd):
     import polygrad as pg
-    monkeypatch.setenv('POLY_DEBUG', '0')
     values = np.ones(1, dtype=np.float32)
     shard = make_safetensors({name: ('F32', values.shape, values)})
-    with pg.create(device='INTERP') as rt:
+    with pg.Context(DEBUG=0), pg.create(device='INTERP') as rt:
         model = load_hf_bytes(GPT2_TINY_CONFIG, [shard], runtime=rt)
         model.dispose()
         assert capfd.readouterr().err == ''

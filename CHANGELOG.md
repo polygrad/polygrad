@@ -13,11 +13,29 @@ WebGPU submission controls, and fixes compiler, math, and residency defects.
   preserving `expand()` left-padding and transactional optimizer validation.
   Scalar parameters updated with `(1,)` learning rates now emit shape-matched
   in-place `STORE` updates without an extra copy kernel.
-- Align `POLY_DEBUG=4` and `POLY_DUMP_KERNELS=1` output with Tinygrad: print
-  each compiled kernel source once, move graph and linearizer dumps behind
-  `POLY_DUMP_GRAPHS=1` / `POLY_DEBUG>=5` and `POLY_DUMP_LINEAR=1` /
-  `POLY_DEBUG>=6`, and gate per-pass compiler traces behind higher debug levels
-  or explicit tracing flags.
+- Print each compiled kernel source once at `POLY_DEBUG=4` or with
+  `POLY_DUMP_KERNELS=1`. Levels 5 and 6 also show the input graph;
+  `POLY_DUMP_GRAPHS=1` shows all rewrite passes. `DEBUG_LINEARIZE=1` prints
+  finalized linear order. Internal linearizer/backend progress requires
+  `POLY_DUMP_LINEAR=1`, and detailed codegen traces require
+  `POLY_TRACE_CODEGEN_KERNEL`.
+- Validate JavaScript runtime options and native ABI before context creation.
+  Release Python/JavaScript contexts and initialization allocations when startup
+  fails; defer Python's default context allocation until frontend imports succeed.
+- Connect Python `Context(DEBUG=..., MAX_KERNEL_BUFFERS=..., TRANSCENDENTAL=...)`
+  and JavaScript `debug`, `maxKernelBuffers` and `transcendental` runtime properties
+  to shared C compiler policy. Restore Python settings on scope exit and honor
+  `MAX_KERNEL_BUFFERS` with `POLY_MAX_KERNEL_BUFFERS` precedence.
+- Implement `TRANSCENDENTAL=2` for SIN/EXP2/LOG2/SQRT with separate matcher,
+  program and BEAM cache entries. Forced SIN on WebGPU remains unsupported
+  because its decomposition introduces uint64 operations that WGSL cannot
+  render, matching pinned Tinygrad.
+- Preserve Python Tensor aliases and parameter identity for `//=`, `**=`,
+  `&=`, `|=`, `^=`, `<<=`, `>>=` and `@=` by routing updates through `assign`.
+- Evaluate Python boolean UOps by value and reject unresolved symbolic booleans
+  instead of treating a live C handle as true.
+- Fix Python/JavaScript `split` and `chunk` handling of oversized, empty and
+  invalid sizes, preventing silent truncation and nonpositive-size loops.
 - `const`-qualify shape pointer parameters in `poly_tensor_reshape` and
   `poly_uop_reshape`.
 - Preserve caller-owned realized buffer residency when `Model` construction

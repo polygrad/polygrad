@@ -13,11 +13,28 @@ math, and residency defects.
   preserving `expand()` left-padding and transactional optimizer validation.
   Scalar parameters updated with `(1,)` learning rates now emit shape-matched
   in-place `STORE` updates without an extra copy kernel.
-- Align `POLY_DEBUG=4` and `POLY_DUMP_KERNELS=1` output with Tinygrad: print
-  each compiled kernel source once, move graph and linearizer dumps behind
-  `POLY_DUMP_GRAPHS=1` / `POLY_DEBUG>=5` and `POLY_DUMP_LINEAR=1` /
-  `POLY_DEBUG>=6`, and gate per-pass compiler traces behind higher debug levels
-  or explicit tracing flags.
+- Print each compiled kernel source once at `POLY_DEBUG=4` or with
+  `POLY_DUMP_KERNELS=1`. Levels 5 and 6 also show the input graph;
+  `POLY_DUMP_GRAPHS=1` shows all rewrite passes. `DEBUG_LINEARIZE=1` prints
+  finalized linear order. Internal linearizer/backend progress requires
+  `POLY_DUMP_LINEAR=1`, and detailed codegen traces require
+  `POLY_TRACE_CODEGEN_KERNEL`.
+- Defer default C context allocation until frontend imports succeed and release
+  contexts when runtime initialization fails.
+- Connect `Context(DEBUG=..., MAX_KERNEL_BUFFERS=..., TRANSCENDENTAL=...)` to C
+  compiler policy shared by native contexts and restore settings on scope exit.
+  Honor `MAX_KERNEL_BUFFERS`
+  with `POLY_MAX_KERNEL_BUFFERS` precedence.
+- Implement `TRANSCENDENTAL=2` for SIN/EXP2/LOG2/SQRT with separate matcher,
+  program and BEAM cache entries. Forced SIN on WebGPU remains unsupported
+  because its decomposition introduces uint64 operations that WGSL cannot
+  render, matching pinned Tinygrad.
+- Preserve Python Tensor aliases and parameter identity for `//=`, `**=`,
+  `&=`, `|=`, `^=`, `<<=`, `>>=` and `@=` by routing updates through `assign`.
+- Evaluate Python boolean UOps by value and reject unresolved symbolic booleans
+  instead of treating a live C handle as true.
+- Fix `split` and `chunk` handling of oversized, empty and invalid sizes,
+  preventing silent truncation and preserving pinned Tinygrad's return types.
 - Preserve caller-owned realized buffer residency when `Model` construction
   rejects a named state binding before snapshotting.
 - Return `NULL` cleanly on allocation failure in `poly_model_config_new` and
