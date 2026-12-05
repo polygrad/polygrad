@@ -658,8 +658,17 @@ Kernel-graph verification failures now carry `code`, `phase` and an owned
 is triggered by readback. The record identifies the rejected node, source
 summaries and known RANGE arguments; it does not infer which rewrite caused the
 invalid graph. These details are available at debug level zero. Context startup
-and tokenizer JSON imports also provide structured diagnostics. Other failure
-paths are being migrated and may still report a generic cause.
+and tokenizer JSON imports also provide structured diagnostics. CPU compiler
+launch, exit, signal, deadline and shared-library loading failures preserve their
+cause, with a bounded compiler-stderr excerpt. Successful compiler fallback and
+cache repair leave no stale error. Other failure paths are still being migrated.
+
+Through Tensor realization/readback, CPU, X86 and interpreter checked integer
+faults report `ARITHMETIC_DOMAIN` for
+division or remainder by zero and signed minimum/-1. The combined status flag
+does not identify which case occurred. Wasm reports `WASM_EXECUTION_TRAP` with
+the host trap message; a trap is not necessarily an arithmetic failure. Failed
+mutation storage remains unreadable under the existing execution rules.
 
 Native C callers can use `poly_ctx_error_copy` immediately after a covered
 failed call, or `poly_ctx_new_checked` before a context exists. Records own their
@@ -670,8 +679,10 @@ additive to ABI 108. New frontends require a core providing that API.
 
 The v1 record also separates `device`, `native_domain` and `native_code` from
 display text. Empty device/domain means unknown or inapplicable; flags bit 1
-marks a present native code. These fields are reserved for the relevant runtime
-owners as their diagnostics are migrated. Successful calls update only small
+marks a present native code. CPU diagnostics use `errno`, `compiler.exit`,
+`compiler.signal` or `dlerror` domains as applicable; Wasm traps use `wasm.trap`
+without an invented numeric code. Device names use the C backend spelling
+(`cpu`, `x86`, `interp`, `wasm`). Successful calls update only small
 metadata fields; a clean, owned record is materialized when explicitly queried.
 For C callers, `size` reports the valid copied prefix. Short copies terminate
 partial strings and set `truncated` where it fits; oversized tails are zeroed.

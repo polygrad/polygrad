@@ -4,6 +4,7 @@
 
 #include "codegen/codegen.h"
 #include "utils.h"
+#include "error.h"
 
 #include <emscripten.h>
 #include <stdint.h>
@@ -171,7 +172,7 @@ Module._polyKernelCache.push({inst : inst, launch : launcher});
 return Module._polyKernelCache.length - 1;
 });
 
-EM_JS(int, js_exec_wasm_kernel, (int kernel_id, const int *args, int n_args), {
+EM_JS(int, js_exec_wasm_kernel, (int kernel_id, const int *args, int n_args, int trap_status), {
   n_args = n_args | 0;
   var entry = Module._polyKernelCache && Module._polyKernelCache[kernel_id];
   if (!entry || !entry.launch) return -1;
@@ -180,11 +181,37 @@ EM_JS(int, js_exec_wasm_kernel, (int kernel_id, const int *args, int n_args), {
   } catch (error) {
     /* Return through C so LINEAR poisons attempted writes and balances its
      * retained roots/scratch. An escaping Wasm trap bypasses that cleanup. */
-    if (error instanceof WebAssembly.RuntimeError) return -1;
+    if (error instanceof WebAssembly.RuntimeError) {
+      // Owned by this kernel until C snapshots it inside the admitted call.
+      // A trap alone does not distinguish an arithmetic guard from bad memory.
+      entry.lastError = error.message;
+      return trap_status;
+    }
     throw error;
   }
   return 0;
 });
+
+EM_JS(int, js_copy_wasm_trap, (int kernel_id, char *message, int capacity), {
+  var entry = Module._polyKernelCache && Module._polyKernelCache[kernel_id];
+  var text = entry && entry.lastError || 'WebAssembly execution trapped';
+  var truncated = lengthBytesUTF8(text) >= capacity;
+  stringToUTF8(text, message, capacity);
+  if (entry) delete entry.lastError;
+  return truncated ? 1 : 0;
+});
+
+void poly_wasm_trap_copy(PolyRunner *runner, PolyDiagnostic *d) {
+  PolyWasmJitRunnerHandle *handle = runner->handle;
+  poly_diagnostic_init(d, "poly_wasm_execute");
+  d->severity = 2;
+  d->outcome = 2;
+  poly_diagnostic_text(d, d->code, sizeof(d->code), "WASM_EXECUTION_TRAP");
+  poly_diagnostic_text(d, d->phase, sizeof(d->phase), "execute.wasm");
+  poly_diagnostic_text(d, d->device, sizeof(d->device), poly_device_name(POLY_DEVICE_WASM));
+  poly_diagnostic_text(d, d->native_domain, sizeof(d->native_domain), "wasm.trap");
+  d->truncated = js_copy_wasm_trap(handle->kernel_id, d->message, sizeof(d->message));
+}
 
 EM_JS(void, js_free_wasm_kernel, (int kernel_id), {
   if (Module._polyKernelCache && kernel_id >= 0 && kernel_id < Module._polyKernelCache.length) {
@@ -335,7 +362,7 @@ int poly_wasm_execute(PolyRunner *runner, void **args, int n_args) {
   for (int i = 0; i < n_args; i++)
     wh->iargs[i] = (int)(intptr_t)args[i];
   double t_args = timing ? poly_now_ms() : 0.0;
-  int ret = js_exec_wasm_kernel(wh->kernel_id, wh->iargs, n_args);
+  int ret = js_exec_wasm_kernel(wh->kernel_id, wh->iargs, n_args, POLY_EXEC_WASM_TRAP);
   double t_exec = timing ? poly_now_ms() : 0.0;
   if (timing) {
     fprintf(

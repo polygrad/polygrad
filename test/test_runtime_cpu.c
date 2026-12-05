@@ -3,6 +3,9 @@
 #define _GNU_SOURCE
 #include "test_harness.h"
 #include "../src/codegen/codegen.h"
+#include "../src/error.h"
+#include "../src/utils.h"
+#include <errno.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <glob.h>
@@ -36,7 +39,9 @@ TEST(codegen, cpu_loader_allocation_failure_preserves_disk_cache) {
     struct stat before = {0}, after = {0};
     ok &= stat(files.gl_pathv[0], &before) == 0;
     poly_test_cpu_loader_alloc_fail_after(0);
-    p = poly_compile_c(source, "cache_oom");
+    PolyDiagnostic diagnostic;
+    p = poly_compile_c_checked(source, "cache_oom", &diagnostic);
+    ok &= diagnostic.severity == 2 && strcmp(diagnostic.code, "OUT_OF_MEMORY") == 0;
     poly_test_cpu_loader_alloc_fail_after(-1);
     ok &= p == NULL;
     poly_program_destroy(p);
@@ -148,6 +153,111 @@ TEST(codegen, cpu_loader_cache_allocation_failure_keeps_program_ownership) {
   remove(path);
   ASSERT_TRUE(ok);
   ASSERT_INT_EQ(value, 42);
+  PASS();
+}
+
+TEST(codegen, cpu_compiler_diagnostics_syntax_symbol_and_deadline) {
+  const char *cache = getenv("POLY_CACHE");
+  char *saved = cache ? strdup(cache) : NULL;
+  setenv("POLY_CACHE", "0", 1);
+  PolyDiagnostic syntax, symbol, timeout, recovered;
+  PolyProgram *p = poly_compile_c_checked("this is not valid C", "bad", &syntax);
+  bool ok = !p && syntax.severity == 2 && strcmp(syntax.code, "COMPILER_FAILED") == 0 &&
+            strcmp(syntax.native_domain, "compiler.exit") == 0 && (syntax.flags & 2) &&
+            syntax.native_code != 0 && strstr(syntax.details, "error:");
+  poly_program_destroy(p);
+  p = poly_compile_c_checked("void actual_call(void **args) {}", "missing", &symbol);
+  ok &= !p && strcmp(symbol.code, "PROGRAM_SYMBOL_MISSING") == 0 &&
+        strcmp(symbol.native_domain, "dlerror") == 0 && strstr(symbol.details, "missing_call");
+  poly_program_destroy(p);
+  poly_compile_deadline_ms = poly_now_ms() - 1;
+  p = poly_compile_c_checked("void ok_call(void **args) {}", "ok", &timeout);
+  poly_compile_deadline_ms = 0;
+  ok &= !p && strcmp(timeout.code, "COMPILER_TIMEOUT") == 0 && timeout.outcome == 1;
+  poly_program_destroy(p);
+  p = poly_compile_c_checked("void ok_call(void **args) {}", "ok", &recovered);
+  ok &= p && recovered.severity == 0 && !recovered.native_domain[0];
+  poly_program_destroy(p);
+  if (saved)
+    setenv("POLY_CACHE", saved, 1);
+  else
+    unsetenv("POLY_CACHE");
+  free(saved);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, cpu_compiler_diagnostics_source_io) {
+  char dir[] = "temp/compiler-io-XXXXXX";
+  ASSERT_NOT_NULL(mkdtemp(dir));
+  char absent[128];
+  snprintf(absent, sizeof(absent), "%s/absent", dir);
+  const char *old = getenv("POLY_TMPDIR"), *cache = getenv("POLY_CACHE");
+  char *saved = old ? strdup(old) : NULL, *saved_cache = cache ? strdup(cache) : NULL;
+  setenv("POLY_TMPDIR", absent, 1);
+  setenv("POLY_CACHE", "0", 1);
+  PolyDiagnostic d;
+  PolyProgram *p = poly_compile_c_checked("void test_call(void **a) {}", "test", &d);
+  bool ok = !p && strcmp(d.code, "COMPILER_IO") == 0 && strcmp(d.native_domain, "errno") == 0 &&
+            (d.flags & 2) && d.native_code == ENOENT && d.outcome == 1;
+  poly_program_destroy(p);
+  if (saved)
+    setenv("POLY_TMPDIR", saved, 1);
+  else
+    unsetenv("POLY_TMPDIR");
+  if (saved_cache)
+    setenv("POLY_CACHE", saved_cache, 1);
+  else
+    unsetenv("POLY_CACHE");
+  free(saved);
+  free(saved_cache);
+  rmdir(dir);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, cpu_compiler_diagnostics_discard_repaired_cache_error) {
+  char dir[] = "temp/compiler-repair-XXXXXX";
+  ASSERT_NOT_NULL(mkdtemp(dir));
+  const char *old = getenv("XDG_CACHE_HOME");
+  char *saved = old ? strdup(old) : NULL;
+  setenv("XDG_CACHE_HOME", dir, 1);
+  poly_test_cpu_loader_cache(1);
+  const char *source = "void repair_call(void **a) { *(int *)a[0] = 42; }";
+  PolyDiagnostic d;
+  PolyProgram *p = poly_compile_c_checked(source, "repair", &d);
+  bool ok = p != NULL;
+  poly_program_destroy(p);
+  char pattern[128];
+  snprintf(pattern, sizeof(pattern), "%s/polygrad/*.so", dir);
+  glob_t files = {0};
+  ok &= glob(pattern, 0, NULL, &files) == 0 && files.gl_pathc == 1;
+  if (files.gl_pathc == 1) {
+    FILE *f = fopen(files.gl_pathv[0], "wb");
+    ok &= f != NULL;
+    if (f) {
+      fputs("invalid cached shared library", f);
+      fclose(f);
+    }
+    p = poly_compile_c_checked(source, "repair", &d);
+    int result = 0;
+    void *args[] = {&result};
+    if (p) poly_program_call(p, args, 1);
+    ok &= p && result == 42 && d.severity == 0 && !d.code[0] && !d.details[0];
+    poly_program_destroy(p);
+    remove(files.gl_pathv[0]);
+  }
+  globfree(&files);
+  poly_test_cpu_loader_cache(-1);
+  if (saved)
+    setenv("XDG_CACHE_HOME", saved, 1);
+  else
+    unsetenv("XDG_CACHE_HOME");
+  free(saved);
+  snprintf(pattern, sizeof(pattern), "%s/polygrad", dir);
+  rmdir(pattern);
+  rmdir(dir);
+  ASSERT_TRUE(ok);
   PASS();
 }
 

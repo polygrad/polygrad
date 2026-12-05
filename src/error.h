@@ -5,6 +5,10 @@
 #define POLY_ERROR_H
 #include "core.h"
 
+/* Internal runner outcomes, distinct from preparation failure (-2). They carry
+ * known causes to the owning caller without writing a shared record in workers. */
+enum { POLY_EXEC_ARITHMETIC = -3, POLY_EXEC_WASM_TRAP = -4 };
+
 typedef struct PolyErrorScope {
   struct PolyErrorScope *previous;
   const char *operation; /* Internal operation names have static storage. */
@@ -27,6 +31,10 @@ PolyDiagnostic *poly_error_set(
     const char *message
 );
 void poly_error_outcome(PolyCtx *ctx, uint32_t outcome);
+void poly_error_import(PolyCtx *ctx, const PolyDiagnostic *cause);
+/* End a speculative child without publishing a completed public operation.
+ * Propagate only if its caller will fail, never for a rejected search candidate. */
+void poly_error_finish_attempt(PolyCtx *ctx, PolyErrorScope *scope, bool propagate);
 
 /* Internal Tensor.read -> realization route: keeps the read operation's cause.
  * This is not a public admission point and must have an active error scope. */

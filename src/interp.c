@@ -1,3 +1,4 @@
+#include "error.h"
 /*
  * interp.c -- Interpreter backend for polygrad
  *
@@ -1240,7 +1241,11 @@ static int interp_region(
             lane_srcs[j] = (src_idx[j] >= 0) ? iv_get(&vals[src_idx[j]], k) : il_int(0);
           bool ok;
           InterpLane value = eval_alu(u->op, alu_dt, lane_srcs, u->n_src, &ok);
-          if (!ok) return -1;
+          if (!ok) {
+            bool division = u->op == POLY_OP_IDIV || u->op == POLY_OP_MOD ||
+                            u->op == POLY_OP_FLOORDIV || u->op == POLY_OP_FLOORMOD;
+            return division ? POLY_EXEC_ARITHMETIC : -1;
+          }
           iv_set(&vals[i], k, interp_truncate_lane(value, u->dtype));
         }
       } else {

@@ -114,3 +114,108 @@ def test_checked_context_configuration_failure_is_owned(monkeypatch):
         clean = _ffi.PolyDiagnostic()
         assert _ffi._lib.poly_ctx_error_copy(rt._ctx, ctypes.byref(clean), ctypes.sizeof(clean)) == 0
     assert caught.value.code == 'INVALID_CONFIGURATION'
+
+
+@pytest.mark.parametrize('mode,code,domain,native', [
+    ('missing', 'COMPILER_LAUNCH_FAILED', 'errno', 2),
+    ('exit', 'COMPILER_FAILED', 'compiler.exit', 127),
+    ('signal', 'COMPILER_TERMINATED', 'compiler.signal', 15),
+    ('output', 'COMPILER_FAILED', 'compiler.exit', 42),
+    ('no_library', 'PROGRAM_LOAD_FAILED', 'dlerror', None),
+    ('no_symbol', 'PROGRAM_SYMBOL_MISSING', 'dlerror', None),
+])
+def test_cpu_tool_failure_preserves_cause_and_recovery(monkeypatch, tmp_path, mode, code, domain, native):
+    import os
+    import shlex
+    import shutil
+    compiler = os.environ.get('CC') or shutil.which('clang')
+    assert compiler
+    tool = tmp_path / 'compiler with spaces'
+    scripts = {
+        'exit': 'echo intentional-exit-127 >&2\nexit 127\n',
+        'signal': 'kill -TERM $$\n',
+        # Exceeds a pipe capacity: retaining only a bounded prefix must still drain it.
+        'output': 'i=0; while [ "$i" -lt 4096 ]; do echo intentional-compiler-diagnostic >&2; i=$((i+1)); done\nexit 42\n',
+        'no_library': 'exit 0\n',
+        'no_symbol': "printf 'void unrelated_symbol(void) {}\\n' | " + shlex.quote(compiler) + ' "$@"\n',
+    }
+    if mode != 'missing':
+        tool.write_text('#!/bin/sh\n' + scripts[mode])
+        tool.chmod(0o700)
+    with Context(DEBUG=0), Runtime(device='CPU') as rt:
+        x = rt.Tensor(np.array([1., 2.], dtype=np.float32)).realize()
+        monkeypatch.setenv('POLY_CACHE', '0')
+        monkeypatch.setenv('CC', str(tool))
+        value = x + 3
+        with pytest.raises(RuntimeError) as caught:
+            value.numpy()
+        d = caught.value.diagnostic
+        assert d['code'] == code
+        assert d['native_domain'] == domain
+        assert d['device'] == 'cpu'
+        assert d['outcome'] == 1  # Compilation/loading failed before application execution.
+        assert d['operation'] == 'poly_tensor_read'
+        if native is not None:
+            assert d['flags'] & 2 and d['native_code'] == native
+        if mode == 'output':
+            assert 'intentional-compiler-diagnostic' in d['details']
+            assert d['truncated'] == 1 and len(d['details'].encode()) <= 383
+        if mode == 'exit':
+            assert 'intentional-exit-127' in d['details']
+        if mode == 'missing':
+            assert str(tool) in d['message']
+        snapshot = dict(d)
+        monkeypatch.setenv('CC', compiler)
+        assert (x + 4).numpy().tolist() == [5., 6.]
+        clean = _ffi.PolyDiagnostic()
+        assert _ffi._lib.poly_ctx_error_copy(rt._ctx, ctypes.byref(clean), ctypes.sizeof(clean)) == 0
+        assert not clean.code and not clean.native_domain
+        assert caught.value.diagnostic == snapshot
+
+
+@pytest.mark.parametrize('device', ['CPU', 'INTERP', 'X86'])
+@pytest.mark.parametrize('a,b', [(7, 0), (-(2**31), -1)])
+def test_arithmetic_diagnostic_and_poisoned_mutation(device, a, b):
+    if device == 'X86' and not _ffi.get_lib().poly_device_by_name(b'x86'):
+        pytest.skip('core has no X86 execution backend')
+    with Context(DEBUG=0), Runtime(device=device) as rt:
+        x = rt.Tensor(np.array([a], dtype=np.int32)).realize()
+        divisor = rt.Tensor(np.array([b], dtype=np.int32)).realize()
+        x.assign(x // divisor)
+        with pytest.raises(RuntimeError) as caught:
+            x.realize()
+        d = caught.value.diagnostic
+        assert d['code'] == 'ARITHMETIC_DOMAIN'
+        assert d['phase'] == 'execute.arithmetic'
+        assert d['device'] == device.lower()
+        assert d['outcome'] == 2
+        assert 'division or remainder' in d['message']
+        # Error reporting does not make partially written mutation storage readable.
+        with pytest.raises(RuntimeError):
+            x.numpy()
+        assert rt.Tensor([2]).add(3).numpy().tolist() == [5]
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_successful_compiler_warning_or_fallback_has_no_error(monkeypatch, tmp_path, fallback):
+    import os
+    import shlex
+    import shutil
+    compiler = os.environ.get('CC') or shutil.which('clang')
+    assert compiler
+    tool = tmp_path / ('gcc' if fallback else 'warning-compiler')
+    tool.write_text('#!/bin/sh\nexport PATH=' + shlex.quote(os.environ['PATH']) + '\n' +
+                    'echo successful-compiler-warning >&2\nexec ' + shlex.quote(compiler) + ' "$@"\n')
+    tool.chmod(0o700)
+    with Context(DEBUG=0), Runtime(device='CPU') as rt:
+        x = rt.Tensor(np.array([1., 2.], dtype=np.float32)).realize()
+        monkeypatch.setenv('POLY_CACHE', '0')
+        if fallback:
+            monkeypatch.delenv('CC', raising=False)
+            monkeypatch.setenv('PATH', str(tmp_path))  # clang absent; gcc script restores tool PATH.
+        else:
+            monkeypatch.setenv('CC', str(tool))
+        assert (x + 3).numpy().tolist() == [4., 5.]
+        clean = _ffi.PolyDiagnostic()
+        assert _ffi._lib.poly_ctx_error_copy(rt._ctx, ctypes.byref(clean), ctypes.sizeof(clean)) == 0
+        assert not clean.code and not clean.details and not clean.native_domain

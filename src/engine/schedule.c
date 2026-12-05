@@ -10,6 +10,7 @@
 #include "engine/schedule.h"
 #include "bigint.h"
 #include "ctx.h"
+#include "error.h"
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/symbolic.h"
@@ -2663,8 +2664,10 @@ static int cpu_lower_item_impl(
     return -1;
   }
 
-  PolyProgram *prog = poly_compile_c(src, fn_name);
+  PolyDiagnostic diagnostic;
+  PolyProgram *prog = poly_compile_c_checked(src, fn_name, &diagnostic);
   if (!prog) {
+    poly_error_import(ctx, &diagnostic);
     fprintf(stderr, "=== FAILED LOWER KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
     free(src_owned);
     if (lin_owned) free(lin);
@@ -2730,7 +2733,7 @@ static int cpu_execute_fn(void *self, void **args, int n_args) {
   else
     poly_program_call((PolyProgram *)runner->handle, checked_args, n_args);
   if (checked_args != args && checked_args != stack_args) free(checked_args);
-  return arithmetic_status ? -1 : 0;
+  return arithmetic_status ? POLY_EXEC_ARITHMETIC : 0;
 }
 static int cpu_execute(PolyRunner *runner, void **args, int n_args) {
   return cpu_execute_fn(runner, args, n_args);
@@ -3281,7 +3284,7 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
   if (runner->arithmetic_checks)
     for (int i = 0; i < threads; i++)
       if (status[i]) {
-        ret = -1;
+        ret = POLY_EXEC_ARITHMETIC;
         break;
       }
   if (status != stack_status) free(status);
@@ -4348,7 +4351,23 @@ static int poly_exec_linear_program(
     double elapsed = !wait                         ? -1.0
                      : isfinite(runner.elapsed_us) ? runner.elapsed_us / 1000.0
                                                    : poly_now_ms() - start;
-    if (exec_rc != 0) goto lane_cleanup;
+    if (exec_rc != 0) {
+      if (exec_rc == POLY_EXEC_ARITHMETIC) {
+        PolyDiagnostic *d = poly_error_set(
+            ctx, "ARITHMETIC_DOMAIN", "execute.arithmetic",
+            "integer division or remainder by zero, or signed minimum divided by -1"
+        );
+        if (d) poly_diagnostic_text(d, d->device, sizeof(d->device), poly_device_name(device));
+      }
+#ifdef __EMSCRIPTEN__
+      else if (device == POLY_DEVICE_WASM && exec_rc == POLY_EXEC_WASM_TRAP) {
+        PolyDiagnostic diagnostic;
+        poly_wasm_trap_copy(&runner, &diagnostic);
+        poly_error_import(ctx, &diagnostic);
+      }
+#endif
+      goto lane_cleanup;
+    }
 
     for (int i = 0; i < info->n_outs; i++) {
       int arg = info->outs[i];

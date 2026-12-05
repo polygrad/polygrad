@@ -1155,6 +1155,21 @@ PolyDiagnostic *poly_error_set(
   return d;
 }
 
+void poly_error_import(PolyCtx *ctx, const PolyDiagnostic *cause) {
+  if (!cause || cause->severity != 2) return;
+  PolyDiagnostic *d = poly_error_set(ctx, cause->code, cause->phase, cause->message);
+  if (!d) return;
+  *d = *cause;
+  d->operation_id = ctx->error_scope->operation_id;
+  d->outcome = ctx->error_scope->outcome;
+  poly_diagnostic_text(d, d->operation, sizeof(d->operation), ctx->error_scope->operation);
+}
+
+void poly_error_finish_attempt(PolyCtx *ctx, PolyErrorScope *scope, bool propagate) {
+  ctx->error_scope = scope->previous;
+  if (propagate && scope->has_error) poly_error_import(ctx, &scope->diagnostic);
+}
+
 void poly_error_outcome(PolyCtx *ctx, uint32_t outcome) {
   if (ctx && ctx->error_scope) ctx->error_scope->outcome = outcome;
 }

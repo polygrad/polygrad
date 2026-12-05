@@ -135,6 +135,7 @@
   "poly_collect_ordered_buffers": {"exclude":"C-only"},
   "poly_collect_ordered_buffers_alloc": {"exclude":"C-only"},
   "poly_compile_c": {"exclude":"C-only"},
+  "poly_compile_c_checked": {"exclude":"C-only"},
   "poly_compile_cuda": {"exclude":"C-only"},
   "poly_compile_cuda_with_binary": {"exclude":"C-only"},
   "poly_compile_hip": {"exclude":"C-only"},

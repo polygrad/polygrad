@@ -1,3 +1,4 @@
+#include "../src/error.h"
 /*
  * test_codegen.c — Tests for linearizer, C renderer, and CPU runtime
  */
@@ -943,9 +944,16 @@ TEST(codegen, beam_strict_compile_failure_differs_from_budget_rejection) {
   PolyUOp *sink = beam_action_sink(ctx, POLY_AXIS_WEAK, 8);
   PolyRewriteOpts opts = {
       .optimize = true, .beam_width = 1, .device = POLY_DEVICE_CPU, .caps = poly_c_renderer_caps()};
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "beam-test");
   bool ordinary = poly_full_rewrite_to_sink_ex(ctx, sink, opts) != NULL;
+  ordinary &= !scope.has_error;
+  poly_error_end(ctx, &scope, 0);
   setenv("BEAM_STRICT_MODE", "1", 1);
+  poly_error_begin(ctx, &scope, "beam-test");
   bool strict = poly_full_rewrite_to_sink_ex(ctx, sink, opts) == NULL;
+  strict &= scope.has_error && strcmp(scope.diagnostic.code, "COMPILER_FAILED") == 0;
+  poly_error_end(ctx, &scope, -1);
   setenv("BEAM_UOPS_MAX", "1", 1);
   bool strict_before_budget = poly_full_rewrite_to_sink_ex(ctx, sink, opts) == NULL;
   if (old[0])

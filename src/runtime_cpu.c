@@ -15,10 +15,15 @@
  *   POLY_CPU_ARCH=x compile with -march=x (default: native)
  */
 
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include "codegen/codegen.h"
 #include "utils.h"
+#include "error.h"
+#include <fcntl.h>
+#include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -183,13 +188,43 @@ static int compile_tmp_path(char *out, size_t cap, const char *suffix, unsigned 
   return 0;
 }
 
+/* Runtime helpers own caller-provided records; they do not infer a current
+ * context. Optional cache/fallback attempts are discarded by their caller. */
+static void cpu_failure(
+    PolyDiagnostic *d,
+    const char *code,
+    const char *phase,
+    const char *domain,
+    int native_code,
+    bool has_native,
+    const char *format,
+    ...
+) {
+  if (!d) return;
+  poly_diagnostic_init(d, "poly_compile_c");
+  d->severity = 2;
+  d->outcome = 1;
+  d->native_code = native_code;
+  if (has_native) d->flags |= 2;
+  poly_diagnostic_text(d, d->code, sizeof(d->code), code);
+  poly_diagnostic_text(d, d->phase, sizeof(d->phase), phase);
+  poly_diagnostic_text(d, d->device, sizeof(d->device), poly_device_name(POLY_DEVICE_CPU));
+  poly_diagnostic_text(d, d->native_domain, sizeof(d->native_domain), domain);
+  va_list ap;
+  va_start(ap, format);
+  int n = vsnprintf(d->message, sizeof(d->message), format, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(d->message)) d->truncated = 1;
+}
+
 /* Load a .so and resolve the _call wrapper */
 
 static PolyProgram *load_so_unlocked(
     const char *so_path,
     const char *fn_name,
     int cached,
-    bool *resource_failure
+    bool *resource_failure,
+    PolyDiagnostic *diagnostic
 ) {
   if (resource_failure) *resource_failure = false;
   void *handle = cached ? cached_so_handle_get(so_path) : NULL;
@@ -209,18 +244,35 @@ static PolyProgram *load_so_unlocked(
      * must unload so replacing a corrupt cache file actually repairs the entry. */
     handle = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-      if (!cached) fprintf(stderr, "polygrad: dlopen: %s\n", dlerror());
+      const char *cause = dlerror();
+      cpu_failure(
+          diagnostic, "PROGRAM_LOAD_FAILED", "load.cpu", "dlerror", 0, false, "cannot load %s",
+          so_path
+      );
+      if (diagnostic)
+        poly_diagnostic_text(diagnostic, diagnostic->details, sizeof(diagnostic->details), cause);
+      if (!cached)
+        fprintf(stderr, "polygrad: dlopen: %s\n", cause ? cause : "unknown loader error");
       return NULL;
     }
   }
 
   char call_name[256];
   snprintf(call_name, sizeof(call_name), "%s_call", fn_name);
+  dlerror(); /* Clear a prior optional lookup before capturing this required symbol. */
   void *sym = dlsym(handle, call_name);
   void (*call_fn)(void **);
   memcpy(&call_fn, &sym, sizeof(sym));
   if (!call_fn) {
-    if (!cached) fprintf(stderr, "polygrad: dlsym(%s): %s\n", call_name, dlerror());
+    const char *cause = dlerror();
+    cpu_failure(
+        diagnostic, "PROGRAM_SYMBOL_MISSING", "load.cpu.symbol", "dlerror", 0, false,
+        "cannot resolve required symbol %s", call_name
+    );
+    if (diagnostic)
+      poly_diagnostic_text(diagnostic, diagnostic->details, sizeof(diagnostic->details), cause);
+    if (!cached)
+      fprintf(stderr, "polygrad: dlsym(%s): %s\n", call_name, cause ? cause : "null symbol");
     if (!borrowed) dlclose(handle);
     return NULL;
   }
@@ -234,6 +286,9 @@ static PolyProgram *load_so_unlocked(
   PolyProgram *prog = loader_malloc(sizeof(PolyProgram));
   if (!prog) {
     if (resource_failure) *resource_failure = true;
+    cpu_failure(
+        diagnostic, "OUT_OF_MEMORY", "load.cpu", NULL, 0, false, "CPU program allocation failed"
+    );
     if (!borrowed) dlclose(handle);
     return NULL;
   }
@@ -254,19 +309,20 @@ static PolyProgram *load_so(
     const char *so_path,
     const char *fn_name,
     int cached,
-    bool *resource_failure
+    bool *resource_failure,
+    PolyDiagnostic *diagnostic
 ) {
   /* The process-wide dlopen cache is shared across contexts. Serialize lookup
    * and publication, not compilation or kernel execution. */
   if (cached) pthread_mutex_lock(&g_cached_so_mutex);
-  PolyProgram *program = load_so_unlocked(so_path, fn_name, cached, resource_failure);
+  PolyProgram *program = load_so_unlocked(so_path, fn_name, cached, resource_failure, diagnostic);
   if (cached) pthread_mutex_unlock(&g_cached_so_mutex);
   return program;
 }
 
 #ifdef POLY_TESTING
 PolyProgram *poly_test_cpu_load_so(const char *path, const char *name, int cached) {
-  return load_so(path, name, cached, NULL);
+  return load_so(path, name, cached, NULL, NULL);
 }
 
 int poly_test_cpu_cached_handle_count(void) {
@@ -281,88 +337,195 @@ int poly_test_cpu_cached_handle_count(void) {
 
 /* Compile C source to .so */
 
+/* CLOEXEC prevents concurrent contexts from retaining each other's pipe
+ * writers. Keep pipe descriptors above stderr even with closed standard FDs. */
+static int compiler_pipe(int fds[2]) {
+  if (pipe2(fds, O_CLOEXEC) != 0) return -1;
+  for (int i = 0; i < 2; i++) {
+    if (fds[i] >= 3) continue;
+    int fd = fcntl(fds[i], F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) {
+      int saved = errno;
+      close(fds[0]);
+      close(fds[1]);
+      errno = saved;
+      return -1;
+    }
+    close(fds[i]);
+    fds[i] = fd;
+  }
+  if (fcntl(fds[0], F_SETFL, O_NONBLOCK) != 0) {
+    int saved = errno;
+    close(fds[0]);
+    close(fds[1]);
+    errno = saved;
+    return -1;
+  }
+  return 0;
+}
+
+typedef struct {
+  int error, fallback, setup;
+} CompilerLaunchFailure;
+
+/* Called only in the fork child. Report errno separately from exit 127, which
+ * a successfully launched compiler can also legitimately return. */
+static void compiler_child_failure(int fd, int error, bool fallback, bool setup) {
+  CompilerLaunchFailure failure = {error, fallback, setup};
+  ssize_t n;
+  do {
+    n = write(fd, &failure, sizeof(failure));
+  } while (n < 0 && errno == EINTR);
+  _exit(127);
+}
+
 static int compile_to_so_with_flag(
     const char *source,
     const char *c_path,
     const char *so_path,
-    const char *cpu_flag
+    const char *cpu_flag,
+    PolyDiagnostic *diagnostic
 ) {
-  if (poly_compile_timed_out()) return -1;
+  if (poly_compile_timed_out()) {
+    cpu_failure(
+        diagnostic, "COMPILER_TIMEOUT", "compile.cpu", NULL, 0, false,
+        "CPU compilation deadline expired before launch"
+    );
+    return -1;
+  }
   bool timed = poly_compile_deadline_ms > 0;
   bool ordered = poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS");
   FILE *f = fopen(c_path, "w");
-  if (!f) {
-    fprintf(stderr, "polygrad: cannot write %s\n", c_path);
-    return -1;
+  int io_error = 0;
+  if (!f)
+    io_error = errno;
+  else {
+    if (fputs(source, f) == EOF) io_error = errno;
+    if (fclose(f) != 0 && !io_error) io_error = errno;
   }
-  fputs(source, f);
-  fclose(f);
-
-  pid_t pid = fork();
-  if (pid == -1) {
-    fprintf(stderr, "polygrad: fork failed\n");
+  if (io_error) {
+    cpu_failure(
+        diagnostic, "COMPILER_IO", "compile.cpu.source", "errno", io_error, true,
+        "cannot write compiler input %s", c_path
+    );
+    fprintf(stderr, "polygrad: cannot write %s\n", c_path);
     remove(c_path);
     return -1;
   }
+  int output[2], launch[2];
+  if (compiler_pipe(output) != 0) {
+    int saved = errno;
+    cpu_failure(
+        diagnostic, "COMPILER_LAUNCH_FAILED", "compile.cpu.launch", "errno", saved, true,
+        "cannot create compiler output pipe"
+    );
+    remove(c_path);
+    return -1;
+  }
+  if (compiler_pipe(launch) != 0) {
+    int saved = errno;
+    close(output[0]);
+    close(output[1]);
+    remove(c_path);
+    cpu_failure(
+        diagnostic, "COMPILER_LAUNCH_FAILED", "compile.cpu.launch", "errno", saved, true,
+        "cannot create compiler launch-status pipe"
+    );
+    return -1;
+  }
+  /* Resolve policy in the parent; the fork child only redirects and execs. */
+  const char *cc_env = getenv("CC");
+  const char *cc = cc_env ? cc_env : "clang";
+  bool fallback = !cc_env && !ordered;
+  char *args[16];
+  int n = 0;
+  args[n++] = (char *)cc;
+  args[n++] = (char *)opt_flag();
+  if (cpu_flag) args[n++] = (char *)cpu_flag;
+  args[n++] = "-shared";
+  args[n++] = "-fPIC";
+  args[n++] = "-fno-math-errno";
+  if (ordered) {
+    args[n++] = "-mllvm";
+    args[n++] = "-force-ordered-reductions";
+  }
+  args[n++] = "-o";
+  args[n++] = (char *)so_path;
+  args[n++] = "-x";
+  args[n++] = "c";
+  args[n++] = "-";
+  args[n++] = "-lm";
+  args[n] = NULL;
+  pid_t pid = fork();
+  if (pid == -1) {
+    int saved = errno;
+    close(output[0]);
+    close(output[1]);
+    close(launch[0]);
+    close(launch[1]);
+    remove(c_path);
+    cpu_failure(
+        diagnostic, "COMPILER_LAUNCH_FAILED", "compile.cpu.launch", "errno", saved, true,
+        "cannot fork compiler %s", cc
+    );
+    return -1;
+  }
   if (pid == 0) {
-    /* Own the compiler and any subprocesses it starts, not the caller's job. */
-    if (timed && setpgid(0, 0) != 0) _exit(127);
-    /* Tinygrad's Compiler receives source on stdin. A temporary input filename
-     * otherwise leaks into ELF bytes and defeats BEAM's compiled-lib dedup. */
-    if (!freopen(c_path, "r", stdin)) _exit(127);
-    const char *cc = getenv("CC");
-    if (!cc) cc = "clang";
-    char *args[16];
-    int n = 0;
-    args[n++] = (char *)cc;
-    args[n++] = (char *)opt_flag();
-    if (cpu_flag) args[n++] = (char *)cpu_flag;
-    args[n++] = "-shared";
-    args[n++] = "-fPIC";
-    args[n++] = "-fno-math-errno";
-    if (ordered) {
-      /* LLVM retains each reduction's addition order; do not enable fast-math
-       * or ordinary vectorization hints that permit reassociation. */
-      args[n++] = "-mllvm";
-      args[n++] = "-force-ordered-reductions";
-    }
-    args[n++] = "-o";
-    args[n++] = (char *)so_path;
-    args[n++] = "-x";
-    args[n++] = "c";
-    args[n++] = "-";
-    args[n++] = "-lm";
-    args[n] = NULL;
+    close(output[0]);
+    close(launch[0]);
+    if (timed && setpgid(0, 0) != 0) compiler_child_failure(launch[1], errno, false, true);
+    int input = open(c_path, O_RDONLY);
+    if (input < 0) compiler_child_failure(launch[1], errno, false, true);
+    if (dup2(input, STDIN_FILENO) < 0) compiler_child_failure(launch[1], errno, false, true);
+    if (input != STDIN_FILENO) close(input);
+    if (dup2(output[1], STDERR_FILENO) < 0) compiler_child_failure(launch[1], errno, false, true);
+    close(output[1]);
     execvp(cc, args);
-    /* clang not found — try gcc as fallback */
-    if (!getenv("CC") && !ordered) {
-      n = 0;
-      args[n++] = "gcc";
-      args[n++] = (char *)opt_flag();
-      if (cpu_flag) args[n++] = (char *)cpu_flag;
-      args[n++] = "-shared";
-      args[n++] = "-fPIC";
-      args[n++] = "-fno-math-errno";
-      args[n++] = "-o";
-      args[n++] = (char *)so_path;
-      args[n++] = "-x";
-      args[n++] = "c";
-      args[n++] = "-";
-      args[n++] = "-lm";
-      args[n] = NULL;
+    if (fallback) {
+      args[0] = "gcc";
       execvp("gcc", args);
     }
-    _exit(127);
+    compiler_child_failure(launch[1], errno, fallback, false);
   }
+  close(output[1]);
+  close(launch[1]);
   if (timed) (void)setpgid(pid, pid);
-  int status = 0;
-  bool failed = false;
+  int status = 0, wait_error = 0;
+  bool done = false, eof = false, timed_out = false, truncated = false;
+  char excerpt[sizeof(((PolyDiagnostic *)0)->details)] = {0};
+  size_t used = 0;
   for (;;) {
-    pid_t done = waitpid(pid, &status, timed ? WNOHANG : 0);
-    if (done == pid) break;
-    if (done < 0) {
-      if (errno == EINTR) continue;
-      failed = true;
+    /* Drain while the compiler runs, retaining a bounded prefix. Do not wait
+     * for EOF from descendants after the owned child has exited. Bounded reads
+     * per iteration ensure verbose tools cannot starve the deadline check. */
+    for (int reads = 0; reads < 16; reads++) {
+      char buf[4096];
+      ssize_t got = read(output[0], buf, sizeof(buf));
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) {
+        if (!got) eof = true;
+        break;
+      }
+      (void)fwrite(buf, 1, (size_t)got, stderr);
+      size_t copy = (size_t)got;
+      if (copy > sizeof(excerpt) - 1 - used) {
+        copy = sizeof(excerpt) - 1 - used;
+        truncated = true;
+      }
+      memcpy(excerpt + used, buf, copy);
+      used += copy;
+    }
+    if (done) break;
+    /* With EOF, an untimed compiler needs only the original blocking wait.
+     * Otherwise bound the wakeup so an inherited descendant pipe cannot keep
+     * us waiting after the owned child exits. Quiet tools need no 1ms polling. */
+    pid_t waited = waitpid(pid, &status, eof && !timed ? 0 : WNOHANG);
+    if (waited == pid) {
+      done = true;
+      continue;
+    }
+    if (waited < 0 && errno != EINTR) {
+      wait_error = errno;
       break;
     }
     if (poly_compile_timed_out()) {
@@ -370,14 +533,57 @@ static int compile_to_so_with_flag(
       (void)kill(pid, SIGKILL);
       while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
       }
-      failed = true;
-      break;
+      timed_out = true;
+      done = true;
+      continue;
     }
-    struct timespec pause = {.tv_nsec = 1000000};
-    (void)nanosleep(&pause, NULL);
+    struct pollfd ready = {.fd = eof ? -1 : output[0], .events = POLLIN};
+    int pause_ms = eof ? 1 : 25;
+    if (timed) {
+      double remaining = poly_compile_deadline_ms - poly_now_ms();
+      if (remaining < pause_ms) pause_ms = remaining > 0 ? (int)remaining + 1 : 0;
+    }
+    (void)poll(&ready, 1, pause_ms);
   }
-  int ret = !failed && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  CompilerLaunchFailure failure = {0};
+  ssize_t got;
+  do {
+    got = read(launch[0], &failure, sizeof(failure));
+  } while (got < 0 && errno == EINTR);
+  close(output[0]);
+  close(launch[0]);
   remove(c_path);
+  int ret = !wait_error && !timed_out && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  if (timed_out)
+    cpu_failure(
+        diagnostic, "COMPILER_TIMEOUT", "compile.cpu", NULL, 0, false,
+        "CPU compilation deadline expired for %s", cc
+    );
+  else if (wait_error)
+    cpu_failure(
+        diagnostic, "COMPILER_WAIT_FAILED", "compile.cpu.wait", "errno", wait_error, true,
+        "cannot wait for compiler %s", cc
+    );
+  else if (got == sizeof(failure))
+    cpu_failure(
+        diagnostic, "COMPILER_LAUNCH_FAILED", "compile.cpu.launch", "errno", failure.error, true,
+        "cannot %s compiler %s", failure.setup ? "prepare" : "execute",
+        failure.fallback ? "gcc (fallback from clang)" : cc
+    );
+  else if (WIFSIGNALED(status))
+    cpu_failure(
+        diagnostic, "COMPILER_TERMINATED", "compile.cpu", "compiler.signal", WTERMSIG(status), true,
+        "compiler %s terminated by signal %d", cc, WTERMSIG(status)
+    );
+  else if (ret != 0)
+    cpu_failure(
+        diagnostic, "COMPILER_FAILED", "compile.cpu", "compiler.exit", ret, true,
+        "compiler %s exited with status %d", cc, ret
+    );
+  if (ret != 0 && diagnostic) {
+    poly_diagnostic_text(diagnostic, diagnostic->details, sizeof(diagnostic->details), excerpt);
+    diagnostic->truncated |= truncated;
+  }
   if (ret != 0 && ordered)
     fprintf(
         stderr, "polygrad: POLY_CPU_ORDERED_REDUCTIONS requires a compiler accepting "
@@ -386,7 +592,12 @@ static int compile_to_so_with_flag(
   return ret;
 }
 
-PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
+PolyProgram *poly_compile_c_checked(
+    const char *source,
+    const char *fn_name,
+    PolyDiagnostic *diagnostic
+) {
+  if (diagnostic) poly_diagnostic_init(diagnostic, "poly_compile_c");
   if (poly_dump_kernels_enabled()) {
     fprintf(stderr, "=== KERNEL %s ===\n%s\n=== END ===\n", fn_name, source);
   }
@@ -449,13 +660,14 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
       /* Try loading cached .so */
       if (cache_path[0] && access(cache_path, F_OK) == 0) {
         bool resource_failure = false;
-        PolyProgram *prog = load_so(cache_path, fn_name, 1, &resource_failure);
+        PolyProgram *prog = load_so(cache_path, fn_name, 1, &resource_failure, diagnostic);
         if (prog) return prog;
         /* Wrapper allocation says nothing about the cached binary's validity.
          * Recompiling would discard good code and add work under memory pressure. */
         if (resource_failure) return NULL;
         /* Cache entry corrupt — remove and recompile */
         remove(cache_path);
+        if (diagnostic) poly_diagnostic_init(diagnostic, "poly_compile_c");
       }
     } else {
       cache_path[0] = '\0'; /* can't create cache dir, fall through */
@@ -467,15 +679,20 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
   unsigned int compile_id = atomic_fetch_add_explicit(&poly_compile_id, 1, memory_order_relaxed);
   if (compile_tmp_path(c_path, sizeof(c_path), "c", compile_id) != 0 ||
       compile_tmp_path(so_path, sizeof(so_path), "so", compile_id) != 0) {
+    cpu_failure(
+        diagnostic, "COMPILER_IO", "compile.cpu.source", "errno", ENAMETOOLONG, true,
+        "temporary compile path is too long"
+    );
     fprintf(stderr, "polygrad: temporary compile path is too long\n");
     return NULL;
   }
 
-  int ret = compile_to_so_with_flag(source, c_path, so_path, cpu_flag);
+  int ret = compile_to_so_with_flag(source, c_path, so_path, cpu_flag, diagnostic);
   if (ret != 0) {
     /* DEBUG: dump failed kernel source */
     fprintf(stderr, "polygrad: C compiler failed (exit %d)\n", ret);
     fprintf(stderr, "%s\n", source);
+    remove(so_path);
     return NULL;
   }
 
@@ -511,11 +728,15 @@ PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
   }
 
   /* Load the compiled .so */
-  PolyProgram *prog = load_so(so_path, fn_name, 0, NULL);
+  PolyProgram *prog = load_so(so_path, fn_name, 0, NULL, diagnostic);
   if (!prog) {
     remove(so_path);
   }
   return prog;
+}
+
+PolyProgram *poly_compile_c(const char *source, const char *fn_name) {
+  return poly_compile_c_checked(source, fn_name, NULL);
 }
 
 void poly_program_call(PolyProgram *prog, void **args, int n_args) {

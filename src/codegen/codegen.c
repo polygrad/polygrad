@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "codegen.h"
+#include "error.h"
 #include "codegen/decomp/dtype.h"
 #include "codegen/late/coalesce.h"
 #include "codegen/late/linearizer.h"
@@ -2744,8 +2745,11 @@ static int beam_prepare_candidate(
     PolyCtx *ctx,
     PolyUOp *sink,
     PolyRewriteOpts opts,
-    PolyRunner *runner
+    PolyRunner *runner,
+    bool propagate_failure
 ) {
+  PolyErrorScope attempt;
+  poly_error_begin(ctx, &attempt, "beam.compile_candidate");
   double previous = poly_compile_deadline_ms;
   int seconds = poly_getenv_int("BEAM_TIMEOUT_SEC", 10);
   if (seconds > 0) {
@@ -2760,8 +2764,12 @@ static int beam_prepare_candidate(
   if (timed_out) {
     if (rc == 0) poly_time_call_finish(ctx, runner, beam_device(opts));
     if (poly_debug_at_least(2)) fprintf(stderr, "polygrad: BEAM compile timeout\n");
-    return -2;
+    poly_error_set(ctx, "COMPILER_TIMEOUT", "compile.search", "BEAM compilation deadline expired");
+    rc = -2;
   }
+  /* Search and heuristic comparison may reject a candidate and still succeed.
+   * Only a caller that propagates the failure may publish this attempt's cause. */
+  poly_error_finish_attempt(ctx, &attempt, propagate_failure && rc == -2);
   return rc;
 }
 
@@ -2784,7 +2792,7 @@ static double beam_time_candidate(
 #ifdef POLY_TESTING
 static double beam_compile_and_time(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts, int reps) {
   PolyRunner runner;
-  if (beam_prepare_candidate(ctx, sink, opts, &runner) != 0) return INFINITY;
+  if (beam_prepare_candidate(ctx, sink, opts, &runner, false) != 0) return INFINITY;
   PolyDevice device = beam_device(opts);
   PolyTimingBuffers raw;
   double elapsed = INFINITY;
@@ -3260,7 +3268,7 @@ static bool beam_compare_default(
   PolyUOp *asts[2] = {winner->sched.ast, heuristic};
   double samples[2][7];
   for (int i = 0; i < 2; i++) {
-    ready[i] = beam_prepare_candidate(ctx, asts[i], opts, &runners[i]) == 0;
+    ready[i] = beam_prepare_candidate(ctx, asts[i], opts, &runners[i], false) == 0;
   }
   for (int round = 0; round < 8; round++)
     for (int order = 0; order < 2; order++) {
@@ -3439,7 +3447,9 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
     for (int i = 0; i < count; i++) {
       PolyRunner runner;
       double compile_start = beam_debug > 1 ? poly_now_ms() : 0;
-      int prepared = beam_prepare_candidate(ctx, candidates[i].sched.ast, opts, &runner);
+      int prepared = beam_prepare_candidate(
+          ctx, candidates[i].sched.ast, opts, &runner, poly_getenv_flag("BEAM_STRICT_MODE")
+      );
       double compile_ms = beam_debug > 1 ? poly_now_ms() - compile_start : 0;
       if (prepared == -2 && poly_getenv_flag("BEAM_STRICT_MODE")) {
         fatal = true;

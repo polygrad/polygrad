@@ -2551,9 +2551,14 @@ static int poly_realize_tensors_impl(
 
   linear = poly_create_linear_with_vars(ctx, big_call, &var_bindings, &n_var_bindings);
   if (!linear) goto cleanup;
-  poly_error_outcome(ctx, 0); /* Execution internals have not all been instrumented yet. */
+  /* Use the same attempted-write epoch as LINEAR's poisoning contract. A
+   * compile failure before any dispatch differs from failure after an update. */
+  uint64_t before_execution = ctx->execution_write_epoch;
   rc = poly_realize_linear(ctx, linear, var_bindings, n_var_bindings);
-  if (rc != 0) goto cleanup;
+  if (rc != 0) {
+    poly_error_outcome(ctx, ctx->execution_write_epoch == before_execution ? 1 : 2);
+    goto cleanup;
+  }
   poly_error_outcome(ctx, 3);
   execution_succeeded = true;
   int n_materialized = 0;

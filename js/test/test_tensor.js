@@ -6905,6 +6905,79 @@ async function runTensorTests(pg, createRuntime) {
     assert(error instanceof Error, `${label}: invalid integer arithmetic must fail`)
   }
 
+  await testIf(['cpu', 'x86', 'interp', 'wasm'].includes(pg.device),
+    'diagnostics: execution cause survives mutation failure', isolatedRuntime(async rt => {
+      for (const [a, b] of [[7, 0], [-2147483648, -1]]) {
+        const x = await new rt.Tensor(new Int32Array([a])).realize()
+        const divisor = await new rt.Tensor(new Int32Array([b])).realize()
+        const update = x.floorDiv(divisor)
+        x.assign(update)
+        let error
+        try { await x.realize() } catch (e) { error = e }
+        assert(error instanceof Error, 'expected arithmetic failure')
+        const d = error.diagnostic
+        assert(d && d.outcome === 2, 'execution may have written')
+        if (rt.device === 'wasm') {
+          assert(d.code === 'WASM_EXECUTION_TRAP' && d.native_domain === 'wasm.trap', 'preserve Wasm trap')
+          assert(d.message.length > 0, 'trap message survives C')
+        } else {
+          assert(d.code === 'ARITHMETIC_DOMAIN' && d.phase === 'execute.arithmetic', 'preserve arithmetic flag')
+          assert(d.device === rt.device, 'correct backend owner')
+        }
+        const snapshot = JSON.stringify(d)
+        await rejectsIntegerExecution(() => x.toArray(), 'poisoned output remains unreadable')
+        const control = new rt.Tensor(new Int32Array([5]))
+        assertClose(await control.toArray(), [5], 0)
+        assert(JSON.stringify(d) === snapshot, 'owned error survives later calls')
+        control.dispose(); update.dispose(); divisor.dispose(); x.dispose()
+      }
+    }))
+
+  await testIf(pg.device === 'wasm', 'diagnostics: Wasm memory trap is not mislabeled arithmetic', isolatedRuntime(async rt => {
+    const x = await new rt.Tensor(new Float32Array([1, 2])).realize()
+    const warm = x.add(9)
+    await warm.realize()
+    const cache = rt._core.Module._polyKernelCache
+    const entries = cache.filter(entry => entry && entry.launch)
+    const saved = entries.map(entry => entry.launch)
+    let value, error
+    try {
+      for (const entry of entries) entry.launch = () => { throw new WebAssembly.RuntimeError('injected memory access out of bounds') }
+      value = x.add(9)
+      try { await value.toArray() } catch (e) { error = e }
+      assert(error && error.code === 'WASM_EXECUTION_TRAP', 'typed runtime trap')
+      assert(error.diagnostic.message === 'injected memory access out of bounds', 'original trap message')
+      assert(error.diagnostic.native_domain === 'wasm.trap', 'do not invent an arithmetic cause')
+      assert(!(error.diagnostic.flags & 2), 'no invented numeric trap code')
+    } finally {
+      entries.forEach((entry, i) => { entry.launch = saved[i] })
+      if (value) value.dispose()
+      warm.dispose(); x.dispose()
+    }
+  }))
+
+  await testIf(pg.device === 'cpu', 'diagnostics: compiler launch errno reaches Node', isolatedRuntime(async rt => {
+    const x = await new rt.Tensor(new Float32Array([1, 2])).realize()
+    const cc = process.env.CC, cache = process.env.POLY_CACHE
+    let value, error
+    try {
+      process.env.CC = '/polygrad-missing-compiler/cc'
+      process.env.POLY_CACHE = '0'
+      value = x.add(3)
+      try { await value.toArray() } catch (e) { error = e }
+      assert(error && error.code === 'COMPILER_LAUNCH_FAILED', 'missing executable retains its cause')
+      assert(error.diagnostic.native_domain === 'errno' && error.diagnostic.native_code === 2, 'ENOENT survives')
+      assert(error.diagnostic.outcome === 1, 'compile failure has not executed the kernel')
+    } finally {
+      if (cc === undefined) delete process.env.CC; else process.env.CC = cc
+      if (cache === undefined) delete process.env.POLY_CACHE; else process.env.POLY_CACHE = cache
+      if (value) value.dispose()
+    }
+    const valid = x.add(4)
+    try { assertClose(await valid.toArray(), [5, 6], 0) }
+    finally { valid.dispose(); x.dispose() }
+  }))
+
   await test('integer arithmetic errors: zero divisors and continued Runtime use', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const [name, op] of integerDivisionOps) {

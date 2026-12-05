@@ -21,6 +21,8 @@ int poly_wasm_lower_item(
 );
 int poly_wasm_execute(PolyRunner *runner, void **args, int n_args);
 void poly_wasm_free_runner(PolyRunner *runner);
+/* Snapshot immediately after POLY_EXEC_WASM_TRAP, before releasing the runner. */
+void poly_wasm_trap_copy(PolyRunner *runner, PolyDiagnostic *diagnostic);
 const PolyAllocator *poly_wasm_get_allocator(void);
 #endif
 

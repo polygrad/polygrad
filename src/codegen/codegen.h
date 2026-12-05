@@ -241,6 +241,12 @@ typedef struct PolyProgram PolyProgram;
  * fn_name is the kernel function name (wrapper is fn_name_call).
  * Returns NULL on failure. */
 PolyProgram *poly_compile_c(const char *source, const char *fn_name);
+/* Owned optional failure output; successful cache repair/fallback leaves it clean. */
+PolyProgram *poly_compile_c_checked(
+    const char *source,
+    const char *fn_name,
+    PolyDiagnostic *diagnostic
+);
 
 /* Execute a compiled program. args is an array of buffer pointers. */
 void poly_program_call(PolyProgram *prog, void **args, int n_args);
