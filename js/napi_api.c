@@ -34,6 +34,9 @@ static napi_value napi_poly_extension_resolver(napi_env env, napi_callback_info 
 #include "models/models.h"
 #include "engine/schedule.h"
 #include "engine/realize.h"
+#include "codegen/codegen.h"
+#include "utils.h"
+#include "schedule/rangeify.h"
 #include <limits.h>
 
 /* ── Error-checking macro ──────────────────────────────────────────────── */

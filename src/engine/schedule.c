@@ -2613,7 +2613,7 @@ static char *cpu_render_source_impl(PolyCtx *ctx, PolyUOp *program, const char *
     lin_owned = true;
   }
   if (!lin) return NULL;
-  if (poly_debug_at_least(6)) {
+  if (poly_dump_linear_enabled()) {
     int n_weak = 0;
     for (int i = 0; i < n_lin; i++)
       if (lin[i] && poly_dtype_is_index(lin[i]->dtype)) n_weak++;
@@ -3575,6 +3575,7 @@ static uint32_t poly_runtime_cache_env_stamp(void) {
    * THREADS/SSA and compiled target features are C renderer configuration. */
   uint32_t values[] = {
       (uint32_t)poly_get_noopt(),
+      (uint32_t)poly_get_transcendental(),
       (uint32_t)poly_get_emulated_dtypes(),
       (uint32_t) !!poly_get_beam_compare(),
       (uint32_t)poly_get_default_float(),

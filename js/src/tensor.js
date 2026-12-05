@@ -4002,14 +4002,23 @@ function createBoundTensorClass(runtime) {
 
     split(sizes, dim) {
       if (dim === undefined) dim = 0
-      if (dim < 0) dim += this.shape.length
+      dim = this._resolveDim(dim)
+      const total = this.shape[dim]
+      if (!Number.isSafeInteger(total)) throw new Error('split requires a concrete dimension')
       if (typeof sizes === 'number') {
-        const total = this.shape[dim]
+        if (!Number.isSafeInteger(sizes)) throw new Error('split size must be an integer')
         const chunkSize = sizes
         sizes = []
-        for (let i = 0; i < total; i += chunkSize) {
+        // The pin admits one zero-sized chunk for an empty dimension.
+        for (let i = 0; i < Math.max(1, total); i += Math.max(1, chunkSize)) {
           sizes.push(Math.min(chunkSize, total - i))
         }
+      }
+      if (!Array.isArray(sizes) || sizes.some(size => !Number.isSafeInteger(size) || size < 0)) {
+        throw new Error('split sizes must be nonnegative integers')
+      }
+      if (sizes.reduce((sum, size) => sum + size, 0) !== total) {
+        throw new Error(`expect split sizes to sum exactly to ${total}`)
       }
       const results = []
       let offset = 0
@@ -4023,10 +4032,11 @@ function createBoundTensorClass(runtime) {
 
     chunk(n, dim) {
       if (dim === undefined) dim = 0
-      if (dim < 0) dim += this.shape.length
+      dim = this._resolveDim(dim)
       const total = this.shape[dim]
-      const chunkSize = Math.ceil(total / n)
-      return this.split(chunkSize, dim)
+      if (!Number.isSafeInteger(total)) throw new Error('chunk requires a concrete dimension')
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error('chunks must be a positive integer')
+      return this.split(total ? Math.ceil(total / n) : Array(n).fill(0), dim)
     }
 
     toString() {

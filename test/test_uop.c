@@ -2335,6 +2335,10 @@ TEST(uop, frontend_resolve_simplifies_before_using_bounds) {
   ASSERT_INT_EQ(poly_uop_resolve(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, v, ten), 0), 1);
   ASSERT_INT_EQ(poly_uop_resolve(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, v, zero), 1), 0);
   PolyUOp *dynamic = poly_uop_alu2(ctx, POLY_OP_CMPLT, v, three);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, v, ten)), 1);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, v, zero)), 0);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, dynamic), -2);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, v), -1);
   ASSERT_INT_EQ(poly_uop_resolve(ctx, dynamic, 1), 1);
   ASSERT_INT_EQ(poly_uop_resolve(ctx, dynamic, 0), 0);
   PolyUOp *true_const = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));

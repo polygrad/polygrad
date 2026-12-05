@@ -99,6 +99,83 @@ async function runTensorTests(pg, createRuntime) {
     }
   }
 
+  await test('compiler policy setters split buffers and isolate transcendental modes', isolatedRuntime(async rt => {
+    const saved = [rt.debug, rt.maxKernelBuffers, rt.transcendental]
+    try {
+      for (const key of ['debug', 'maxKernelBuffers', 'transcendental']) {
+        for (const invalid of [NaN, Infinity, 1.5, 2147483648]) {
+          let error
+          try { rt[key] = invalid } catch (e) { error = e }
+          assert(error, `${key} accepted non-int32 policy`)
+        }
+      }
+      rt.debug = 0
+      const inputs = []
+      for (let i = 0; i < 6; i++) inputs.push(await new rt.Tensor([i, i + 1], {dtype:'float32'}).realizeAsync())
+      for (const limit of [0, 4, 0]) {
+        rt.maxKernelBuffers = limit
+        // MAX_KERNEL_BUFFERS affects fresh schedules, as in pinned Tinygrad.
+        rt.clearScheduleCache()
+        const before = rt.stats().coreStats.kernelCount
+        const y = inputs.slice(1).reduce((a, b) => a.add(b), inputs[0])
+        assertClose(await y.toArrayAsync(), [15, 21])
+        assert(rt.stats().coreStats.kernelCount - before === (limit ? 3 : 1), 'buffer limit ignored')
+      }
+      const x = await new rt.Tensor([0.25, 0.5, 1, 2], {dtype:'float32'}).realizeAsync()
+      for (const mode of [1, 2, 1]) {
+        rt.transcendental = mode
+        assert(rt.transcendental === mode, 'transcendental setting lost')
+        if (mode === 2 && rt.device === 'webgpu') {
+          // Pinned transcendental.py xsin introduces uint64 after dtype lowering;
+          // pinned WGSL also rejects it. A failed compile must permit later work.
+          let error
+          try { await x.sin().toArrayAsync() } catch (e) { error = e }
+          assert(error, 'forced WebGPU SIN unexpectedly admitted unsupported uint64')
+        } else {
+          assertClose(await x.sin().toArrayAsync(), [0.25, 0.5, 1, 2].map(Math.sin), 1e-5)
+        }
+        assertClose(await x.exp2().toArrayAsync(), [0.25, 0.5, 1, 2].map(v => 2 ** v), 1e-5)
+        assertClose(await x.log2().toArrayAsync(), [-2, -1, 0, 1], 1e-5)
+        assertClose(await x.sqrt().toArrayAsync(), [0.25, 0.5, 1, 2].map(Math.sqrt), 1e-5)
+      }
+    } finally { [rt.debug, rt.maxKernelBuffers, rt.transcendental] = saved }
+  }))
+
+  await test('split and chunk validate sizes and preserve empty views', isolatedRuntime(async rt => {
+    const x = new rt.Tensor([1, 2, 3, 4], {dtype:'float32'})
+    const cases = [[8, [[1,2,3,4]]], [3, [[1,2,3],[4]]], [[0,1,3], [[],[1],[2,3,4]]]]
+    for (const [sizes, expected] of cases) {
+      const parts = x.split(sizes, -1)
+      const values = await Promise.all(parts.map(async p => Array.from(await p.toArrayAsync())))
+      assert(JSON.stringify(values) === JSON.stringify(expected), 'split values differ')
+    }
+    for (const sizes of [0, -1, [1,1], [3,3], [], 1.5, Infinity, NaN]) {
+      let error
+      try { x.split(sizes) } catch (e) { error = e }
+      assert(error, `invalid split ${sizes} accepted`)
+    }
+    for (const dim of [-2, 1]) {
+      let error
+      try { x.split(2, dim) } catch (e) { error = e }
+      assert(error, 'invalid split dimension accepted')
+    }
+    const empty = rt.Tensor.zeros([0])
+    assertShape(empty.split(8)[0].shape, [0])
+    assertShape(empty.split(0)[0].shape, [0])
+    assert(empty.chunk(3).length === 3 && empty.chunk(3).every(p => p.shape[0] === 0), 'empty chunks differ')
+    for (const n of [0, -1]) {
+      let error
+      try { x.chunk(n) } catch (e) { error = e }
+      assert(error, 'nonpositive chunk count accepted')
+    }
+    await x.realizeAsync()
+    const [left, right] = x.split(2)
+    await right.assign(new rt.Tensor([9, 10], {dtype:'float32'})).realizeAsync()
+    assertClose(await x.toArrayAsync(), [1,2,9,10])
+    left.sum().backward()
+    assertClose(await x.grad.toArrayAsync(), [1,1,0,0])
+  }))
+
   await test('correctness regressions: explicit backward seeds and accumulation', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const logical of ['always', 'never']) {

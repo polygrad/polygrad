@@ -37,60 +37,32 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <unistd.h>
-#include <stdatomic.h>
 #include "utils.h"
-
-typedef struct {
-  int value;
-  bool initialized;
-} CompilerSetting;
-
-/* Settings remain process-wide (per module in Wasm). Protect publication of
- * value+initialized together; otherwise independent contexts can race even
- * on NOOPT's first read. This does not make overlapping frontend scopes local. */
-static atomic_flag compiler_setting_lock = ATOMIC_FLAG_INIT;
-
-static void compiler_setting_acquire(void) {
-  while (atomic_flag_test_and_set_explicit(&compiler_setting_lock, memory_order_acquire)) {
-  }
-}
-
-static int compiler_setting_get(
-    CompilerSetting *setting,
-    const char *name,
-    int fallback,
-    bool cache
-) {
-  compiler_setting_acquire();
-  int value = setting->initialized ? setting->value : poly_getenv_int(name, fallback);
-  if (cache && !setting->initialized) {
-    setting->value = value;
-    setting->initialized = true;
-  }
-  atomic_flag_clear_explicit(&compiler_setting_lock, memory_order_release);
-  return value;
-}
-
-static void compiler_setting_set(CompilerSetting *setting, int value) {
-  compiler_setting_acquire();
-  setting->value = value;
-  setting->initialized = true;
-  atomic_flag_clear_explicit(&compiler_setting_lock, memory_order_release);
-}
 
 /* C storage for Tinygrad's NOOPT ContextVar. A Wasm module has its own copy;
  * native contexts share it, just as Tinygrad contexts share compiler policy. */
-static CompilerSetting noopt;
+static PolyIntSetting noopt;
 
 int poly_get_noopt(void) {
-  return compiler_setting_get(&noopt, "NOOPT", 0, true);
+  return poly_int_setting_get(&noopt, "NOOPT", 0, true);
 }
 
 void poly_set_noopt(int value) {
-  compiler_setting_set(&noopt, value);
+  poly_int_setting_set(&noopt, value);
 }
 
-static CompilerSetting emulated_dtypes;
+static PolyIntSetting transcendental;
+
+int poly_get_transcendental(void) {
+  return poly_int_setting_get(&transcendental, "TRANSCENDENTAL", 1, false);
+}
+
+int poly_set_transcendental(int value) {
+  poly_int_setting_set(&transcendental, value);
+  return 0;
+}
+
+static PolyIntSetting emulated_dtypes;
 
 static int emulatable_dtype_mask(void) {
   const PolyDType types[] = {POLY_INT64,   POLY_FLOAT16,     POLY_BFLOAT16,   POLY_FP8E4M3,
@@ -103,41 +75,38 @@ static int emulatable_dtype_mask(void) {
 
 int poly_set_emulated_dtypes(int mask) {
   if (mask < 0 || (mask & ~emulatable_dtype_mask())) return -1;
-  compiler_setting_set(&emulated_dtypes, mask);
+  poly_int_setting_set(&emulated_dtypes, mask);
   return 0;
 }
 
 int poly_get_emulated_dtypes(void) {
-  compiler_setting_acquire();
-  if (!emulated_dtypes.initialized) {
-    const char *names = getenv("EMULATED_DTYPES");
-    int mask = 0;
-    while (names && *names) {
-      size_t len = strcspn(names, ",");
-      if (len) {
-        char name[64];
-        if (len >= sizeof(name)) {
-          mask = -1;
-          break;
-        }
-        memcpy(name, names, len);
-        name[len] = '\0';
-        int id = poly_dtype_id_by_name(name);
-        if (id < 0 || id >= 31 || !((1 << id) & emulatable_dtype_mask())) {
-          mask = -1;
-          break;
-        }
-        mask |= 1 << id;
+  /* -2 cannot be an emulation mask or its invalid-input sentinel (-1).
+   * Parse outside the lock, then publish only if no setter/read won the race. */
+  int current = poly_int_setting_get(&emulated_dtypes, NULL, -2, false);
+  if (current != -2) return current;
+  const char *names = getenv("EMULATED_DTYPES");
+  int mask = 0;
+  while (names && *names) {
+    size_t len = strcspn(names, ",");
+    if (len) {
+      char name[64];
+      if (len >= sizeof(name)) {
+        mask = -1;
+        break;
       }
-      names += len;
-      if (*names) names++;
+      memcpy(name, names, len);
+      name[len] = '\0';
+      int id = poly_dtype_id_by_name(name);
+      if (id < 0 || id >= 31 || !((1 << id) & emulatable_dtype_mask())) {
+        mask = -1;
+        break;
+      }
+      mask |= 1 << id;
     }
-    emulated_dtypes.value = mask;
-    emulated_dtypes.initialized = true;
+    names += len;
+    if (*names) names++;
   }
-  int value = emulated_dtypes.value;
-  atomic_flag_clear_explicit(&compiler_setting_lock, memory_order_release);
-  return value;
+  return poly_int_setting_get(&emulated_dtypes, NULL, mask, true);
 }
 
 int poly_c_native_dtype_mask(void) {
@@ -156,29 +125,29 @@ int poly_c_native_dtype_mask(void) {
 
 /* helpers.BEAM: explicit frontend scopes override the environment. Native
  * contexts share this policy; each Wasm module has independent C storage. */
-static CompilerSetting beam;
+static PolyIntSetting beam;
 int poly_get_beam(void) {
-  return compiler_setting_get(&beam, "BEAM", 0, false);
+  return poly_int_setting_get(&beam, "BEAM", 0, false);
 }
 void poly_set_beam(int value) {
-  compiler_setting_set(&beam, value);
+  poly_int_setting_set(&beam, value);
 }
 
 /* helpers.IGNORE_BEAM_CACHE shares BEAM's frontend-independent scope. */
-static CompilerSetting ignore_beam_cache;
+static PolyIntSetting ignore_beam_cache;
 int poly_get_ignore_beam_cache(void) {
-  return compiler_setting_get(&ignore_beam_cache, "IGNORE_BEAM_CACHE", 0, false);
+  return poly_int_setting_get(&ignore_beam_cache, "IGNORE_BEAM_CACHE", 0, false);
 }
 void poly_set_ignore_beam_cache(int value) {
-  compiler_setting_set(&ignore_beam_cache, value);
+  poly_int_setting_set(&ignore_beam_cache, value);
 }
 
-static CompilerSetting beam_compare;
+static PolyIntSetting beam_compare;
 int poly_get_beam_compare(void) {
-  return compiler_setting_get(&beam_compare, "BEAM_COMPARE", 1, false);
+  return poly_int_setting_get(&beam_compare, "BEAM_COMPARE", 1, false);
 }
 void poly_set_beam_compare(int value) {
-  compiler_setting_set(&beam_compare, value);
+  poly_int_setting_set(&beam_compare, value);
 }
 /* Max hardware vector fold width for load/store splitting.
  * Set by the pipeline before running correct_load_store pass.
@@ -257,7 +226,7 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
        strcmp(tag, "lower all index dtypes") == 0 || strcmp(tag, "late decompositions") == 0 ||
        strcmp(tag, "move gates from index") == 0 || strcmp(tag, "final rewrite") == 0))
     poly_debug_print_graph(stderr, u, tag);
-  if ((poly_debug_at_least(6) || trace_this) && u) {
+  if (trace_this && u) {
     PolyMap *seen = poly_map_new(256);
     PolyUOp **stack = malloc(1024 * sizeof(PolyUOp *));
     int stack_cap = stack ? 1024 : 0;
@@ -278,24 +247,22 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
       n_store += x->op == POLY_OP_STORE;
       n_reduce += x->op == POLY_OP_REDUCE;
       n_range += x->op == POLY_OP_RANGE;
-      if (poly_debug_at_least(6)) {
-        fprintf(
-            stderr, "[polygrad:codegen_node] %s node=%p op=%s dtype=%s numel=%lld",
-            tag ? tag : "sink", (void *)x, poly_op_name(x->op), poly_dtype_name(x->dtype),
-            (long long)poly_uop_max_numel(ctx, x)
-        );
-        for (int i = 0; i < x->n_src; i++)
-          fprintf(stderr, " src%d=%p", i, (void *)x->src[i]);
-        if (x->arg.kind == POLY_ARG_INT)
-          fprintf(stderr, " arg=%lld", (long long)x->arg.i);
-        else if (x->arg.kind == POLY_ARG_INT_TUPLE) {
-          fputs(" arg=(", stderr);
-          for (int i = 0; i < x->arg.int_tuple.n; i++)
-            fprintf(stderr, "%s%lld", i ? "," : "", (long long)x->arg.int_tuple.vals[i]);
-          fputc(')', stderr);
-        }
-        fprintf(stderr, "\n");
+      fprintf(
+          stderr, "[polygrad:codegen_node] %s node=%p op=%s dtype=%s numel=%lld",
+          tag ? tag : "sink", (void *)x, poly_op_name(x->op), poly_dtype_name(x->dtype),
+          (long long)poly_uop_max_numel(ctx, x)
+      );
+      for (int i = 0; i < x->n_src; i++)
+        fprintf(stderr, " src%d=%p", i, (void *)x->src[i]);
+      if (x->arg.kind == POLY_ARG_INT)
+        fprintf(stderr, " arg=%lld", (long long)x->arg.i);
+      else if (x->arg.kind == POLY_ARG_INT_TUPLE) {
+        fputs(" arg=(", stderr);
+        for (int i = 0; i < x->arg.int_tuple.n; i++)
+          fprintf(stderr, "%s%lld", i ? "," : "", (long long)x->arg.int_tuple.vals[i]);
+        fputc(')', stderr);
       }
+      fprintf(stderr, "\n");
       if (poly_dtype_is_index(x->dtype)) {
         n_index++;
         fprintf(
@@ -353,7 +320,11 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
     }
     fflush(stderr);
   }
-  if (poly_dump_graph_enabled()) poly_debug_print_graph(stderr, u, tag);
+  /* Pinned full_rewrite_to_sink prints only its input at DEBUG>=5. Per-pass
+   * graphs require an explicit override; raising DEBUG does not enable them. */
+  if (poly_dump_graph_enabled() &&
+      ((tag && strcmp(tag, "input") == 0) || poly_getenv_flag("POLY_DUMP_GRAPHS")))
+    poly_debug_print_graph(stderr, u, tag);
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:222-225. */
@@ -2888,6 +2859,7 @@ static bool beam_cache_key(
       poly_get_beam_compare() ? (webgpu_compare ? 4 : 3) : 0,
       poly_get_noopt(),
       poly_get_emulated_dtypes(),
+      poly_get_transcendental(),
       opts.opt_policy,
       beam_device(opts),
       c.has_mulacc,
@@ -5400,35 +5372,86 @@ static PolyUOp *rule_decomp_sin(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
   return xd_lazy_map_numbers(ctx, ft, d, f_nan, f_nan, f_nan, result);
 }
 
-/* Build the renderer-capability-specific transcendental matcher. Pinned
- * tinygrad only decomposes an operation absent from renderer.code_for_op. */
-static _Thread_local PolyPatternMatcher *g_pm_transcendental_caps[2][2][2] = {0};
+static PolyUOp *rule_decomp_sqrt(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (u->op != POLY_OP_SQRT || u->n_src != 1) return NULL;
+  /* Pinned codegen/decomp/transcendental.py lowers SQRT through xpow(d, 0.5).
+   * Preserve its negative-base rules, including -inf -> +inf and -0 -> +0;
+   * a plain exp2(log2(d) * 0.5) would change that contract. */
+  PolyUOp *base = u->src[0];
+  PolyDType ft = base->dtype;
+  PolyUOp *exponent = poly_uop_const_like_float(ctx, base, 0.5);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *minus_one = poly_uop_const_int(ctx, -1);
+  PolyUOp *negative = poly_uop_binop(ctx, POLY_OP_CMPLT, base, zero);
+  PolyUOp *abs_base = poly_uop_where(ctx, negative, poly_uop_mul(ctx, base, minus_one), base);
+  PolyUOp *ret = poly_uop_alu1(
+      ctx, POLY_OP_EXP2, poly_uop_mul(ctx, poly_uop_alu1(ctx, POLY_OP_LOG2, abs_base), exponent)
+  );
+  PolyUOp *non_int = poly_uop_binop(
+      ctx, POLY_OP_CMPNE, exponent, poly_uop_cast(ctx, poly_uop_cast(ctx, exponent, POLY_INT32), ft)
+  );
+  PolyUOp *abs_exponent = poly_uop_where(
+      ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, exponent, zero),
+      poly_uop_mul(ctx, exponent, minus_one), exponent
+  );
+  PolyUOp *is_odd = poly_uop_cast(
+      ctx,
+      poly_uop_binop(
+          ctx, POLY_OP_FLOORMOD, poly_uop_cast(ctx, abs_exponent, POLY_INT32),
+          poly_uop_const_int(ctx, 2)
+      ),
+      POLY_BOOL
+  );
+  if (!ret) return NULL;
+  PolyUOp *neg_base = poly_uop_where(
+      ctx, non_int,
+      poly_uop_where(
+          ctx,
+          poly_uop_binop(ctx, POLY_OP_CMPNE, base, poly_uop_const_float(ctx, -__builtin_inf())),
+          poly_uop_const_like_float(ctx, ret, __builtin_nan("")), ret
+      ),
+      poly_uop_where(ctx, is_odd, poly_uop_mul(ctx, ret, minus_one), ret)
+  );
+  return poly_uop_where(
+      ctx, poly_uop_eq(ctx, exponent, zero), poly_uop_const_like_int(ctx, ret, 1),
+      poly_uop_where(ctx, negative, neg_base, ret)
+  );
+}
+
+/* Renderer support normally controls decomposition; TRANSCENDENTAL>=2
+ * forces it even for supported operations. Keep both policies cached. */
+static _Thread_local PolyPatternMatcher *g_pm_transcendental_caps[2][2][2][2] = {0};
 
 PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps) {
+  bool force = poly_get_transcendental() >= 2;
   PolyPatternMatcher **target =
-      &g_pm_transcendental_caps[caps.has_exp2 ? 1 : 0][caps.has_log2 ? 1 : 0][caps.has_sin ? 1 : 0];
+      &g_pm_transcendental_caps[force][caps.has_exp2 ? 1 : 0][caps.has_log2 ? 1 : 0]
+                               [caps.has_sin ? 1 : 0];
   if (*target) return *target;
 
   PolyOpSet exp2_set = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_EXP2);
   PolyOpSet log2_set = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_LOG2);
   PolyOpSet sin_set = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_SIN);
-  PolyRule rules[6];
+  PolyRule rules[7];
   int n = 0;
-  if (!caps.has_exp2) {
+  if (force || !caps.has_exp2) {
     rules[n++] = (PolyRule){poly_upat_ops(exp2_set, NULL, 0, NULL), rule_decomp_exp2};
     rules[n++] =
         (PolyRule){poly_upat_ops(exp2_set, NULL, 0, NULL), rule_decomp_transcendental_other_float};
   }
-  if (!caps.has_log2) {
+  if (force || !caps.has_log2) {
     rules[n++] = (PolyRule){poly_upat_ops(log2_set, NULL, 0, NULL), rule_decomp_log2};
     rules[n++] =
         (PolyRule){poly_upat_ops(log2_set, NULL, 0, NULL), rule_decomp_transcendental_other_float};
   }
-  if (!caps.has_sin) {
+  if (force || !caps.has_sin) {
     rules[n++] = (PolyRule){poly_upat_ops(sin_set, NULL, 0, NULL), rule_decomp_sin};
     rules[n++] =
         (PolyRule){poly_upat_ops(sin_set, NULL, 0, NULL), rule_decomp_transcendental_other_float};
   }
+  /* All current renderers support SQRT. The forced policy still decomposes it. */
+  if (force) rules[n++] = (PolyRule){poly_upat_op(POLY_OP_SQRT, NULL, 0, NULL), rule_decomp_sqrt};
 
   if (n == 0) {
     *target = poly_pm_thread_cache(poly_pm_new(NULL, 0));

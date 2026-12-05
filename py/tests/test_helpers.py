@@ -4,6 +4,8 @@ import io
 import ctypes
 import decimal
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -35,6 +37,81 @@ from polygrad.helpers import (
     tqdm,
     trange,
 )
+
+
+@pytest.mark.parametrize('environment,scoped,kernels,graphs', [('0', 6, True, True), ('4', 0, False, False)])
+def test_context_debug_controls_c_diagnostics(environment, scoped, kernels, graphs):
+    code = f'''
+from polygrad import Tensor, Context
+from polygrad.helpers import DEBUG
+x = Tensor([2., 3.], device='CPU').realize()
+with Context(DEBUG={scoped}):
+    assert DEBUG.value == {scoped}
+    print('BEGIN', flush=True)
+    assert len((x * 7.123).numpy()) == 2
+    print('END', flush=True)
+assert DEBUG.value == {environment}
+'''
+    env = {k:v for k,v in os.environ.items() if not k.startswith(('POLY_DEBUG', 'POLY_DUMP', 'POLY_TRACE', 'DEBUG'))}
+    env.update(DEBUG=environment, POLY_CACHE='0', DEV='CPU', NUM_CPU_THREADS='1')
+    proc = subprocess.run([sys.executable, '-u', '-c', code], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout
+    body = proc.stdout.split('BEGIN\n')[1].split('END\n')[0]
+    assert ('=== KERNEL ' in body) is kernels
+    assert ('=== GRAPH input' in body) is graphs
+
+
+def test_scoped_core_policies_restore_after_nested_failure():
+    from polygrad import _ffi
+    for name, getter in [('DEBUG', 'poly_debug_level'), ('MAX_KERNEL_BUFFERS', 'poly_get_max_kernel_buffers'),
+                         ('TRANSCENDENTAL', 'poly_get_transcendental')]:
+        value = getattr(helpers, name)
+        previous = value.value
+        read = getattr(_ffi._lib, getter)
+        with pytest.raises(RuntimeError, match='scope exit'):
+            with Context(**{name: 2}):
+                assert value.value == read() == 2
+                with Context(**{name: 0}):
+                    assert value.value == read() == 0
+                assert value.value == read() == 2
+                raise RuntimeError('scope exit')
+        assert value.value == read() == previous
+
+
+def test_max_kernel_buffers_scope_splits_and_restores():
+    import numpy as np
+    import polygrad as pg
+    with pg.create(device='CPU') as rt:
+        inputs = [rt.Tensor([float(i), float(i + 1)]).realize() for i in range(6)]
+        def evaluate():
+            before = rt.GlobalCounters.kernel_count
+            output = sum(inputs[1:], inputs[0]).numpy()
+            np.testing.assert_array_equal(output, [15, 21])
+            return rt.GlobalCounters.kernel_count - before
+        with Context(MAX_KERNEL_BUFFERS=0):
+            assert evaluate() == 1
+            with Context(MAX_KERNEL_BUFFERS=4):
+                # Like pinned Tinygrad, an existing schedule is reused until cleared.
+                assert evaluate() == 1
+                rt.clear_schedule_cache()
+                assert evaluate() == 3
+            rt.clear_schedule_cache()
+            assert evaluate() == 1
+
+
+def test_forced_sqrt_matches_pinned_special_values_and_restores():
+    import numpy as np
+    from polygrad import Tensor
+    x = Tensor([-np.inf, -4., -0., 0., .25, 2., np.inf, np.nan], device='CPU').realize()
+    for mode in (1, 2, 1):
+        with Context(TRANSCENDENTAL=mode):
+            actual = x.sqrt().numpy()
+        # Pinned xpow(base, 0.5) preserves -inf as +inf and maps -0 to +0.
+        expected = [np.inf if mode == 2 else np.nan, np.nan,
+                    0. if mode == 2 else -0., 0., .5, np.sqrt(2.), np.inf, np.nan]
+        np.testing.assert_allclose(actual, expected, rtol=2e-6, equal_nan=True)
+        assert np.signbit(actual[2]) == (mode != 2)
 
 
 def test_check_oob_zero_and_unsupported_enable_restore_context():

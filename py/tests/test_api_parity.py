@@ -706,7 +706,7 @@ def test_tinyjit_symbolic_input_view_replays_current_binding():
         seen, stack, bind_count = set(), [batch.uop_logical], 0
         while stack:
             uop = stack.pop()
-            if not uop or uop in seen:
+            if uop is None or uop in seen:
                 continue
             seen.add(uop)
             bind_count += uop.is_bound_var
@@ -1417,7 +1417,7 @@ def test_runtime_factory_forwards_kernel_policy():
         pg.create(kernels='true')
 
 
-def test_debug4_and_dump_kernels_logging_contract():
+def test_compiler_debug_logging_contract():
     script = (
         'from polygrad import Context, Tensor\n'
         'from polygrad.nn.optim import SGD\n'
@@ -1435,7 +1435,7 @@ def test_debug4_and_dump_kernels_logging_contract():
     scrub = {
         'DEV', 'POLY_DEV', 'DEBUG', 'POLY_DEBUG', 'POLY_CACHE',
         'POLY_DUMP_KERNELS', 'POLY_DUMP_GRAPHS', 'POLY_DUMP_LINEAR',
-        'POLY_TRACE_CODEGEN_KERNEL',
+        'POLY_TRACE_CODEGEN_KERNEL', 'DEBUG_LINEARIZE',
     }
     kernel_re = re.compile(r'^=== KERNEL (\S+) ===\n(.*?)\n=== END ===$', re.M | re.S)
 
@@ -1471,7 +1471,26 @@ def test_debug4_and_dump_kernels_logging_contract():
     assert '=== KERNEL ' not in graphs_only
     assert '=== LINEAR' not in graphs_only
 
-    debug5 = run_case({'POLY_DEBUG': '5'})
-    assert len(kernel_re.findall(debug5)) == 3
-    assert '=== GRAPH' in debug5
-    assert '[polygrad:codegen_stage]' not in debug5
+    for level in ('5', '6'):
+        debug = run_case({'POLY_DEBUG': level})
+        assert len(kernel_re.findall(debug)) == 3
+        assert re.findall(r'^=== GRAPH (.*?) ===$', debug, re.M) == ['input'] * 3
+        assert '[polygrad:codegen_stage]' not in debug
+        assert '[polygrad:codegen_node]' not in debug
+        assert '[polygrad:cpu_lower]' not in debug
+        assert '[lin]' not in debug
+    assert '=== GRAPH rewritten ===' in graphs_only
+
+    for flag in ('DEBUG_LINEARIZE', 'POLY_DUMP_LINEAR'):
+        linear = run_case({'POLY_DEBUG': '0', flag: '1'})
+        if flag == 'DEBUG_LINEARIZE':
+            assert re.search(r'^\s*0 Ops\.', linear, re.M)
+            assert '[lin]' not in linear and '[polygrad:cpu_lower]' not in linear
+        else:
+            assert '[lin] topo[' in linear
+        assert '=== GRAPH' not in linear
+        assert '=== KERNEL' not in linear
+
+    traced = run_case({'POLY_DEBUG': '0', 'POLY_TRACE_CODEGEN_KERNEL': '1'})
+    assert '[polygrad:codegen_stage]' in traced
+    assert '[polygrad:codegen_node]' in traced

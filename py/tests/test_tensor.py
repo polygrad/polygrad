@@ -16,6 +16,60 @@ from polygrad.helpers import Context
 from polygrad.uop.ops import AxisType, KernelInfo, UOp, _dispose_uops_for_ctx
 
 
+@pytest.mark.parametrize('operation,dtype,expected', [
+    ('ifloordiv', 'int32', [4, 8]), ('ipow', 'float32', [64, 256]),
+    ('iand', 'int32', [0, 0]), ('ior', 'int32', [10, 18]),
+    ('ixor', 'int32', [10, 18]), ('ilshift', 'int32', [32, 64]),
+    ('irshift', 'int32', [2, 4]), ('imatmul', 'float32', [[4, 0], [0, 4]]),
+])
+def test_inplace_operator_preserves_alias_and_store_shape(operation, dtype, expected):
+    import operator
+    from polygrad.tensor import _shape_from_uop
+    matrix = operation == 'imatmul'
+    x = Tensor([[2, 0], [0, 2]] if matrix else [8, 16], dtype=dtype).realize()
+    alias, parameters = x, [x]
+    view = x.reshape(-1)
+    rhs = Tensor([[2, 0], [0, 2]], dtype=dtype) if matrix else 2
+    result = getattr(operator, operation)(x, rhs)
+    assert result is alias is parameters[0]
+    store = result.uop.src[1]
+    assert store.op_name == 'STORE'
+    assert _shape_from_uop(x._ctx, store.src[0].raw) == _shape_from_uop(x._ctx, store.src[1].raw)
+    np.testing.assert_array_equal(result.numpy(), expected)
+    np.testing.assert_array_equal(alias.numpy(), expected)
+    np.testing.assert_array_equal(view.numpy(), np.array(expected).reshape(-1))
+
+
+def test_split_chunk_admission_empty_and_view_contract():
+    x = Tensor([1, 2, 3, 4])
+    for sizes, expected in [(8, [[1, 2, 3, 4]]), (3, [[1, 2, 3], [4]]),
+                            ([0, 1, 3], [[], [1], [2, 3, 4]])]:
+        parts = x.split(sizes, dim=-1)
+        assert isinstance(parts, tuple)
+        assert [p.numpy().tolist() for p in parts] == expected
+    for sizes in (0, -1, [1, 1], [3, 3], []):
+        with pytest.raises((AssertionError, ValueError)):
+            x.split(sizes)
+    for dim in (-2, 1):
+        with pytest.raises(IndexError):
+            x.split(2, dim)
+    empty = Tensor.zeros(0)
+    assert [p.shape for p in empty.split(8)] == [(0,)]
+    assert [p.shape for p in empty.split(0)] == [(0,)]
+    assert [p.shape for p in empty.chunk(chunks=3)] == [(0,)] * 3
+    assert [p.numpy().tolist() for p in x.chunk(chunks=3)] == [[1, 2], [3, 4]]
+    for chunks in (0, -1):
+        with pytest.raises(AssertionError):
+            x.chunk(chunks)
+    # A split is a view operation, with the original storage and gradient path.
+    x = Tensor([1., 2., 3., 4.]).realize()
+    left, right = x.split(2)
+    right.assign(Tensor([9., 10.])).realize()
+    np.testing.assert_array_equal(x.numpy(), [1., 2., 9., 10.])
+    left.sum().backward()
+    np.testing.assert_array_equal(x.grad.numpy(), [1., 1., 0., 0.])
+
+
 @pytest.mark.parametrize('device', ['CPU', 'INTERP'])
 @pytest.mark.parametrize('noopt', [0, 1])
 def test_floating_rounding_at_cast_alu_and_storage(device, noopt):

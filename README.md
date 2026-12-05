@@ -622,6 +622,37 @@ settings once per module. Browsers accept an explicit `env` string map through
 overrides. See the [JavaScript environment rules](js/README.md#devices-and-runtimes)
 for module sharing and startup timing.
 
+Python `Context(DEBUG=..., MAX_KERNEL_BUFFERS=..., TRANSCENDENTAL=...)` changes
+C policy and restores it when the scope exits, including after an exception.
+JavaScript runtimes expose `debug`, `maxKernelBuffers` and `transcendental`
+properties. These settings share the native library or Wasm module, so callers
+must coordinate overlapping scopes. `MAX_KERNEL_BUFFERS=0` uses the device
+limit; `POLY_MAX_KERNEL_BUFFERS` overrides the environment's canonical spelling.
+`TRANSCENDENTAL=2` forces SIN/EXP2/LOG2/SQRT decomposition even when the renderer
+supports native operations. Forced SIN on WebGPU is unsupported, as in pinned
+Tinygrad: its decomposition introduces uint64 operations that WGSL cannot render.
+Changes affect subsequent compilation, including
+program-cache selection; they do not rewrite previously captured JIT programs.
+Like Tinygrad, a cached schedule retains its buffer splits. To reschedule the
+same graph after changing the buffer limit, use Python `clear_schedule_cache()`
+or JavaScript `clearScheduleCache()` on its runtime.
+
+For compiler diagnostics, `POLY_DEBUG=4` prints generated kernels and `5` also
+prints each kernel's input graph. `6` keeps the same compiler dumps as `5`.
+`POLY_DUMP_KERNELS=1` enables kernel source alone; `POLY_DUMP_GRAPHS=1` enables
+all rewrite-pass graphs. `DEBUG_LINEARIZE=1` prints the finalized UOp order,
+open ranges and sorting priorities. `POLY_DUMP_LINEAR=1` enables internal
+pre-sort and backend progress traces; `POLY_TRACE_CODEGEN_KERNEL=N` traces passes for kernel N.
+`make test-debug-parity` compares CPU square/SGD compiler events at levels
+0/2/3/4/5/6 and scheduled, rewritten and linearized
+graphs against pinned Tinygrad. It checks operations, arguments, dtypes and
+node sharing, and verifies printed linearizer order against the returned sequence.
+It does not require identical console text or runtime timing messages.
+In browsers, pass debug flags as strings in the runtime's `env` option.
+Emscripten sends C stdout to `console.log` and stderr to `console.error`;
+kernel and graph dumps use stderr even when execution succeeds. WebGPU kernel
+dumps show WGSL source. These console messages do not themselves throw JavaScript exceptions.
+
 `POLY_LIB` is Python's explicit native-library path; an invalid Python path
 fails without falling back to another installation. Node loads its packaged
 addon or Wasm via `POLY_CORE`. The obsolete `POLY_DEVICE` and `POLYGRAD_LIB` names are not recognized.

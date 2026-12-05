@@ -12,6 +12,32 @@ _Thread_local double poly_compile_deadline_ms;
 #include <stdarg.h>
 #include <limits.h>
 #include <errno.h>
+#include <stdatomic.h>
+
+static atomic_flag setting_lock = ATOMIC_FLAG_INIT;
+
+static void setting_acquire(void) {
+  while (atomic_flag_test_and_set_explicit(&setting_lock, memory_order_acquire)) {
+  }
+}
+
+int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback, bool cache) {
+  setting_acquire();
+  int value = setting->initialized ? setting->value : poly_getenv_int(name, fallback);
+  if (cache && !setting->initialized) {
+    setting->value = value;
+    setting->initialized = true;
+  }
+  atomic_flag_clear_explicit(&setting_lock, memory_order_release);
+  return value;
+}
+
+void poly_int_setting_set(PolyIntSetting *setting, int value) {
+  setting_acquire();
+  setting->value = value;
+  setting->initialized = true;
+  atomic_flag_clear_explicit(&setting_lock, memory_order_release);
+}
 
 static uint32_t sha_rotr(uint32_t x, unsigned n) {
   return (x >> n) | (x << (32 - n));
@@ -220,15 +246,23 @@ bool poly_getenv_flag_default(const char *key, bool default_value) {
   return poly_getenv_flag(key);
 }
 
+static PolyIntSetting debug_level;
+
+int poly_set_debug_level(int value) {
+  poly_int_setting_set(&debug_level, value);
+  return 0;
+}
+
 int poly_debug_level(void) {
   const char *poly_debug = getenv("POLY_DEBUG");
-  if (poly_debug && poly_debug[0]) return poly_getenv_int("POLY_DEBUG", 0);
+  if (poly_debug && poly_debug[0])
+    return poly_int_setting_get(&debug_level, "POLY_DEBUG", 0, false);
   const char *debug = getenv("DEBUG");
-  if (debug && debug[0]) return poly_getenv_int("DEBUG", 0);
+  if (debug && debug[0]) return poly_int_setting_get(&debug_level, "DEBUG", 0, false);
 #ifdef __EMSCRIPTEN__
-  return poly_browser_debug_level();
+  return poly_int_setting_get(&debug_level, NULL, poly_browser_debug_level(), false);
 #else
-  return 0;
+  return poly_int_setting_get(&debug_level, NULL, 0, false);
 #endif
 }
 
@@ -255,5 +289,9 @@ bool poly_dump_graph_enabled(void) {
 }
 
 bool poly_dump_linear_enabled(void) {
-  return poly_getenv_flag("POLY_DUMP_LINEAR") || poly_debug_at_least(6);
+  return poly_getenv_flag("POLY_DUMP_LINEAR");
+}
+
+bool poly_debug_linearize_enabled(void) {
+  return poly_getenv_flag("DEBUG_LINEARIZE");
 }

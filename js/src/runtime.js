@@ -119,45 +119,27 @@ class PolyRuntime {
 
   get beamCompare() { return this._core.ffi.poly_get_beam_compare() }
 
-  set beamCompare(value) {
+  get debug() { return this._core.ffi.poly_debug_level() }
+  get maxKernelBuffers() { return this._core.ffi.poly_get_max_kernel_buffers() }
+  get transcendental() { return this._core.ffi.poly_get_transcendental() }
+
+  _setCompilerPolicy(name, setter, value) {
     if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new TypeError('BEAM_COMPARE must be an int32')
+      throw new TypeError(`${name} must be an int32`)
     }
     if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
-      throw new Error('BEAM_COMPARE requires a live idle runtime')
+      throw new Error(`${name} requires a live idle runtime`)
     }
-    this._core.ffi.poly_set_beam_compare(value)
+    this._core.ffi[setter](value)
   }
 
-  set ignoreBeamCache(value) {
-    if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new TypeError('IGNORE_BEAM_CACHE must be an int32')
-    }
-    if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
-      throw new Error('IGNORE_BEAM_CACHE requires a live idle runtime')
-    }
-    this._core.ffi.poly_set_ignore_beam_cache(value)
-  }
-
-  set beam(value) {
-    if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new TypeError('BEAM must be an int32')
-    }
-    if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
-      throw new Error('BEAM requires a live idle runtime')
-    }
-    this._core.ffi.poly_set_beam(value)
-  }
-
-  set noopt(value) {
-    if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new TypeError('NOOPT must be an int32')
-    }
-    if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
-      throw new Error('NOOPT requires a live idle runtime')
-    }
-    this._core.ffi.poly_set_noopt(value)
-  }
+  set debug(value) { this._setCompilerPolicy('DEBUG', 'poly_set_debug_level', value) }
+  set maxKernelBuffers(value) { this._setCompilerPolicy('MAX_KERNEL_BUFFERS', 'poly_set_max_kernel_buffers', value) }
+  set transcendental(value) { this._setCompilerPolicy('TRANSCENDENTAL', 'poly_set_transcendental', value) }
+  set beamCompare(value) { this._setCompilerPolicy('BEAM_COMPARE', 'poly_set_beam_compare', value) }
+  set ignoreBeamCache(value) { this._setCompilerPolicy('IGNORE_BEAM_CACHE', 'poly_set_ignore_beam_cache', value) }
+  set beam(value) { this._setCompilerPolicy('BEAM', 'poly_set_beam', value) }
+  set noopt(value) { this._setCompilerPolicy('NOOPT', 'poly_set_noopt', value) }
 
   get caps() {
     // Public capability surface for tests and callers to avoid dispatching

@@ -833,7 +833,8 @@ class Tensor:
                             raise RuntimeError(f'poly_uop_cast_by_id failed for dtype {post_cast_dt}')
                         current_uop = UOp(self._ctx, cast_uop)
                     owner_uop = imported
-                key_uop = owner_uop.buffer or owner_uop
+                buffer = owner_uop.buffer
+                key_uop = buffer if buffer is not None else owner_uop
                 key = _buffer_key(self._ctx, key_uop)
                 if key:
                     _host_buffers[key] = self._data
@@ -1138,7 +1139,7 @@ class Tensor:
             if t._ctx != self._ctx:
                 raise ValueError('custom_kernel tensors must share a context')
         contig = tuple(
-            t if t.uop and t.uop.op == _ffi.OPS.get('AFTER') else t.contiguous()
+            t if t.uop is not None and t.uop.op == _ffi.OPS.get('AFTER') else t.contiguous()
             for t in srcs
         )
         placeholders = [UOp.placeholder_like(t.uop, slot=i) for i, t in enumerate(contig)]
@@ -1832,6 +1833,30 @@ class Tensor:
 
     def __itruediv__(self, other):
         return self.assign(self.div(other))
+
+    def __ifloordiv__(self, other):
+        return self.assign(self.__floordiv__(other))
+
+    def __ipow__(self, other):
+        return self.assign(self.pow(other))
+
+    def __iand__(self, other):
+        return self.assign(self.bitwise_and(other))
+
+    def __ior__(self, other):
+        return self.assign(self.bitwise_or(other))
+
+    def __ixor__(self, other):
+        return self.assign(self.bitwise_xor(other))
+
+    def __ilshift__(self, other):
+        return self.assign(self.lshift(other))
+
+    def __irshift__(self, other):
+        return self.assign(self.rshift(other))
+
+    def __imatmul__(self, other):
+        return self.assign(self.matmul(other))
 
     def __radd__(self, other):
         # Pinned __radd__ preserves scalar-first source order through
@@ -3837,14 +3862,12 @@ class Tensor:
         return tensors[0]._make_result_from_core(core, None)
 
     def split(self, sizes, dim=0):
-        if dim < 0:
-            dim += len(self.shape)
+        dim = self._resolve_dim(dim)
+        total = self.shape[dim]
+        assert isinstance(total, int), f'does not support symbolic shape in split dimension {dim}: {self.shape}'
         if isinstance(sizes, int):
-            # Split into chunks of given size
-            total = self.shape[dim]
-            sizes = [sizes] * (total // sizes)
-            if total % sizes[0]:
-                sizes.append(total % sizes[0])
+            sizes = [min(sizes, total - i) for i in range(0, max(1, total), max(1, sizes))]
+        assert sum(sizes) == total, f'expect sizes to sum exactly to {total}, but got {sum(sizes)}'
         results = []
         offset = 0
         for sz in sizes:
@@ -3854,14 +3877,14 @@ class Tensor:
             )
             results.append(self.shrink(arg))
             offset += sz
-        return results
+        return tuple(results)
 
-    def chunk(self, n, dim=0):
-        if dim < 0:
-            dim += len(self.shape)
+    def chunk(self, chunks, dim=0):
+        dim = self._resolve_dim(dim)
         total = self.shape[dim]
-        chunk_size = math.ceil(total / n)
-        return self.split(chunk_size, dim)
+        assert isinstance(total, int), f'does not support symbolic shape in split dimension {dim}: {self.shape}'
+        assert chunks > 0, f'expect chunks to be greater than 0, got: {chunks}'
+        return list(self.split((total + chunks - 1) // chunks if total else [0] * chunks, dim))
 
     # --- Autograd ---
 

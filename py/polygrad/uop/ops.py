@@ -142,7 +142,13 @@ class UOp:
         return self.raw
 
     def __bool__(self):
-        return self.raw is not None
+        assert self.dtype == dtypes.bool, 'eval with wrong dtype: UOp must be bool'
+        value = _ffi._lib.poly_uop_eval_bool(self.ctx, self.raw)
+        if value == -2:
+            raise ValueError('eval failed to be a single number: symbolic boolean is unresolved')
+        if value < 0:
+            raise RuntimeError('poly_uop_eval_bool failed')
+        return bool(value)
 
     def __eq__(self, other):
         return isinstance(other, UOp) and self.raw == other.raw
@@ -391,7 +397,7 @@ class UOp:
             return value
         if not isinstance(value, (int, float)):
             raise TypeError(f'cannot convert {type(value).__name__} to UOp')
-        dtype_id = _ffi._lib.poly_uop_dtype_id(ref.ctx, ref.raw) if ref and ref.raw else -1
+        dtype_id = _ffi._lib.poly_uop_dtype_id(ref.ctx, ref.raw) if ref is not None and ref.raw else -1
         if dtype_id >= 0:
             raw = _ffi._lib.poly_uop_const_float_by_id(self.ctx, float(value), dtype_id)
             if raw:

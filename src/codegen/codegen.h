@@ -36,6 +36,9 @@ typedef struct {
 /* Tinygrad's library-wide NOOPT compilation ContextVar. */
 int poly_get_noopt(void);
 void poly_set_noopt(int value);
+/* Pinned TRANSCENDENTAL policy: >=2 forces software decomposition. */
+int poly_get_transcendental(void);
+int poly_set_transcendental(int value);
 
 static inline bool poly_kernel_optimize_enabled(PolyUOp *sink) {
   return !(sink && sink->op == POLY_OP_SINK && sink->tag != 0);

@@ -493,6 +493,20 @@ test-parity-ir-opt: build/polygrad_parity_runner test-parity-ir-controls
 
 GRAPH_PARITY_DIR ?= temp/parity_graph
 GRAPH_PARITY_CASE_ARGS ?=
+DEBUG_PARITY_DIR ?= temp/debug_parity
+
+.PHONY: test-debug-parity
+build/debug_parity_bridge.so: test/debug_parity_bridge.c $(PROJECT_HEADERS) build/libpolygrad.so
+	$(CC) $(CFLAGS_COMMON) -fPIC -shared -o $@ $< -Lbuild -lpolygrad -Wl,-rpath,'$$ORIGIN'
+
+test-debug-parity: build/debug_parity_bridge.so
+	$(PARITY_PY) test/test_debug_parity.py
+	$(PARITY_PY) test/debug_parity.py --output $(DEBUG_PARITY_DIR)
+
+# Keep the bounded release gate list unchanged while checking this contract
+# whenever the maintained graph-parity gate runs.
+test-parity-graph: test-debug-parity
+
 OP_PARITY_DIR ?= temp/parity_ops
 COMPAT_TIER1_DIR ?= temp/tinygrad_compat_tier1
 COMPAT_CONVNEXT_DIR ?= temp/tinygrad_compat_convnext

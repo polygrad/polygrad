@@ -28,6 +28,61 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+TEST(codegen, forced_transcendental_isolates_matcher_cache) {
+  int saved = poly_get_transcendental();
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = {.has_sin = true, .has_exp2 = true, .has_log2 = true};
+  PolyUOp *x = poly_uop_const_typed(ctx, POLY_FLOAT32, .25);
+  const PolyOps ops[] = {POLY_OP_SIN, POLY_OP_EXP2, POLY_OP_LOG2};
+  bool ok = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *input = poly_uop1(ctx, ops[i], POLY_FLOAT32, x, poly_arg_none());
+    poly_set_transcendental(1);
+    PolyUOp *native = poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps));
+    poly_set_transcendental(2);
+    PolyUOp *forced = poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps));
+    poly_set_transcendental(1);
+    PolyUOp *restored = poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps));
+    PolyUOp *unsupported =
+        poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns((PolyRendererCaps){0}));
+    /* Forcing uses exactly the existing decomposition graph, including sharing. */
+    ok &=
+        native == input && forced && forced != input && restored == input && forced == unsupported;
+  }
+  poly_set_transcendental(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, forced_sqrt_decomposes_and_restores_native_graph) {
+  int saved = poly_get_transcendental();
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = {.has_sin = true, .has_exp2 = true, .has_log2 = true};
+  PolyDType types[] = {POLY_FLOAT16, POLY_FLOAT32, POLY_FLOAT64};
+  bool ok = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, types[i], poly_arg_int(0));
+    PolyUOp *input = poly_uop_alu1(ctx, POLY_OP_SQRT, x);
+    poly_set_transcendental(1);
+    ok &= poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps)) == input;
+    poly_set_transcendental(2);
+    PolyUOp *forced = poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps));
+    int n = 0;
+    PolyUOp **nodes = forced ? poly_uop_toposort(ctx, forced, &n) : NULL;
+    ok &= forced && forced != input && nodes && n > 10 && poly_dtype_eq(forced->dtype, types[i]);
+    for (int j = 0; j < n; j++)
+      ok &= nodes[j]->op != POLY_OP_SQRT && nodes[j]->op != POLY_OP_LOG2 &&
+            nodes[j]->op != POLY_OP_EXP2;
+    poly_set_transcendental(1);
+    ok &= poly_graph_rewrite(ctx, input, poly_get_transcendental_patterns(caps)) == input;
+  }
+  poly_set_transcendental(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(codegen, reduction_value_has_explicit_accumulator_load) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = poly_uop_range(ctx, 2, 0, POLY_AXIS_REDUCE);
@@ -2598,6 +2653,22 @@ TEST(codegen, beam_cache_key_covers_width_and_device) {
   uint64_t device = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_INTERP);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(base != width && base != device);
+  PASS();
+}
+
+TEST(codegen, beam_cache_key_covers_transcendental_policy) {
+  int saved = poly_get_transcendental();
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_const_int(ctx, 1));
+  poly_set_transcendental(1);
+  uint64_t native = poly_test_beam_cache_key(ctx, sink, 2, POLY_DEVICE_CPU);
+  poly_set_transcendental(2);
+  uint64_t forced = poly_test_beam_cache_key(ctx, sink, 2, POLY_DEVICE_CPU);
+  poly_set_transcendental(1);
+  uint64_t restored = poly_test_beam_cache_key(ctx, sink, 2, POLY_DEVICE_CPU);
+  poly_set_transcendental(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(native && forced && native != forced && restored == native);
   PASS();
 }
 

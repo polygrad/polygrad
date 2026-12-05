@@ -387,17 +387,19 @@ TEST(utils, poly_selftest_runs_python_equivalent_host_path) {
   PASS();
 }
 
-TEST(utils, dump_thresholds_follow_tinygrad) {
+TEST(utils, compiler_dump_thresholds) {
   EnvSave debug = save_env("DEBUG");
   EnvSave poly_debug = save_env("POLY_DEBUG");
   EnvSave dump_k = save_env("POLY_DUMP_KERNELS");
   EnvSave dump_g = save_env("POLY_DUMP_GRAPHS");
   EnvSave dump_l = save_env("POLY_DUMP_LINEAR");
+  EnvSave debug_l = save_env("DEBUG_LINEARIZE");
 
   unsetenv("POLY_DEBUG");
   unsetenv("POLY_DUMP_KERNELS");
   unsetenv("POLY_DUMP_GRAPHS");
   unsetenv("POLY_DUMP_LINEAR");
+  unsetenv("DEBUG_LINEARIZE");
 
   setenv("DEBUG", "4", 1);
   ASSERT_TRUE(poly_dump_kernels_enabled());
@@ -412,8 +414,9 @@ TEST(utils, dump_thresholds_follow_tinygrad) {
   setenv("DEBUG", "6", 1);
   ASSERT_TRUE(poly_dump_kernels_enabled());
   ASSERT_TRUE(poly_dump_graph_enabled());
-  ASSERT_TRUE(poly_dump_linear_enabled());
+  ASSERT_FALSE(poly_dump_linear_enabled());
 
+  restore_env(&debug_l);
   restore_env(&dump_l);
   restore_env(&dump_g);
   restore_env(&dump_k);
@@ -428,12 +431,14 @@ TEST(utils, dump_overrides_are_independent) {
   EnvSave dump_k = save_env("POLY_DUMP_KERNELS");
   EnvSave dump_g = save_env("POLY_DUMP_GRAPHS");
   EnvSave dump_l = save_env("POLY_DUMP_LINEAR");
+  EnvSave debug_l = save_env("DEBUG_LINEARIZE");
 
   unsetenv("DEBUG");
   unsetenv("POLY_DEBUG");
   unsetenv("POLY_DUMP_KERNELS");
   unsetenv("POLY_DUMP_GRAPHS");
   unsetenv("POLY_DUMP_LINEAR");
+  unsetenv("DEBUG_LINEARIZE");
 
   setenv("POLY_DUMP_KERNELS", "1", 1);
   ASSERT_TRUE(poly_dump_kernels_enabled());
@@ -451,7 +456,15 @@ TEST(utils, dump_overrides_are_independent) {
   ASSERT_FALSE(poly_dump_kernels_enabled());
   ASSERT_FALSE(poly_dump_graph_enabled());
   ASSERT_TRUE(poly_dump_linear_enabled());
+  unsetenv("POLY_DUMP_LINEAR");
 
+  setenv("DEBUG_LINEARIZE", "1", 1);
+  ASSERT_FALSE(poly_dump_kernels_enabled());
+  ASSERT_FALSE(poly_dump_graph_enabled());
+  ASSERT_FALSE(poly_dump_linear_enabled());
+  ASSERT_TRUE(poly_debug_linearize_enabled());
+
+  restore_env(&debug_l);
   restore_env(&dump_l);
   restore_env(&dump_g);
   restore_env(&dump_k);

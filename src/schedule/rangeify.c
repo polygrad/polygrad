@@ -2421,11 +2421,22 @@ static bool limit_bufs_is_webgpu(PolyUOp *device) {
   return name && strncmp(name, "WEBGPU", 6) == 0 && (name[6] == '\0' || name[6] == ':');
 }
 
-/* Current Tinygrad DEVICE_MAX_BUFS in schedule/rangeify.py.  The optional C
- * environment override is the existing spelling of MAX_KERNEL_BUFFERS. */
+static PolyIntSetting max_kernel_buffers;
+
+int poly_get_max_kernel_buffers(void) {
+  const char *name =
+      getenv("POLY_MAX_KERNEL_BUFFERS") != NULL ? "POLY_MAX_KERNEL_BUFFERS" : "MAX_KERNEL_BUFFERS";
+  return poly_int_setting_get(&max_kernel_buffers, name, 0, false);
+}
+
+int poly_set_max_kernel_buffers(int value) {
+  poly_int_setting_set(&max_kernel_buffers, value);
+  return 0;
+}
+
+/* Pinned DEVICE_MAX_BUFS with a shared scoped override. */
 static int poly_limit_bufs_max_for_device(PolyUOp *device) {
-  const char *override = getenv("POLY_MAX_KERNEL_BUFFERS");
-  int configured = override ? atoi(override) : 0;
+  int configured = poly_get_max_kernel_buffers();
   if (configured != 0) return configured;
   const char *name = limit_bufs_device_name(device);
   if (!name) return 0;
@@ -2576,7 +2587,10 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       if (buf_count < 0) goto fail_node;
 
       int reserved = (is_webgpu && has_checked_div) ? 1 : 0;
-      if ((u->op != POLY_OP_INDEX || reserved > 0) && buf_count + reserved > max_bufs - 1) {
+      /* Policy accepts the full int range. Widen before reserving output/status
+       * slots so INT_MIN - 1 and count + 1 cannot overflow. */
+      if ((u->op != POLY_OP_INDEX || reserved > 0) &&
+          (int64_t)buf_count + reserved > (int64_t)max_bufs - 1) {
         int start_i = u->op == POLY_OP_INDEX ? 1 : 0;
         bool any_wrapped = false;
         for (int i = start_i; i < n_src; i++) {
@@ -2601,7 +2615,7 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           bool post_checked = false;
           int post_count = poly_limit_bufs_count(ctx, post_node, true, &post_checked);
           if (post_count < 0) goto fail_node;
-          if (post_count + (post_checked ? 1 : 0) > max_bufs - 1) {
+          if ((int64_t)post_count + (post_checked ? 1 : 0) > (int64_t)max_bufs - 1) {
             bool wrapped_reduce = false;
             for (int i = start_i; i < n_src; i++) {
               PolyUOp *s = ns[i];
@@ -2643,7 +2657,7 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           int buf_count = poly_limit_bufs_count(ctx, store_node, true, &has_checked_div);
           if (buf_count < 0) goto fail_node;
           /* STORE already counts its output buffer in ns[0]; reserve +1 for status. */
-          if (has_checked_div && buf_count + 1 > max_bufs) {
+          if (has_checked_div && (int64_t)buf_count + 1 > max_bufs) {
             PolyUOp *val_device = poly_bufferize_device_hint(ctx, ns[1], device_memo);
             if (!val_device) val_device = store_device;
             ns[1] = limit_bufs_stage(ctx, ns[1], val_device, &next_range);

@@ -6014,6 +6014,44 @@ TEST(rangeify, limit_bufs_count_failure_is_not_below_limit) {
   PASS();
 }
 
+TEST(rangeify, max_kernel_buffers_environment_precedence_and_validation) {
+  RangeifyEnvSave canonical = rangeify_save_env("MAX_KERNEL_BUFFERS");
+  RangeifyEnvSave prefixed = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
+  unsetenv("POLY_MAX_KERNEL_BUFFERS");
+  setenv("MAX_KERNEL_BUFFERS", "4", 1);
+  bool ok = poly_get_max_kernel_buffers() == 4;
+  setenv("POLY_MAX_KERNEL_BUFFERS", "8", 1);
+  ok &= poly_get_max_kernel_buffers() == 8;
+  const char *invalid[] = {"4x", "2147483648", "", "1.5"};
+  for (int i = 0; i < 4; i++) {
+    setenv("POLY_MAX_KERNEL_BUFFERS", invalid[i], 1);
+    ok &= poly_get_max_kernel_buffers() == 0;
+  }
+  rangeify_restore_env(&canonical);
+  rangeify_restore_env(&prefixed);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, max_kernel_buffers_int_boundaries_do_not_overflow) {
+  RangeifyEnvSave limit = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = multi_pm_test_source(ctx, 8101, POLY_FLOAT32, "CPU", 2, 4);
+  PolyUOp *b = multi_pm_test_source(ctx, 8102, POLY_FLOAT32, "CPU", 2, 4);
+  PolyUOp *sum = poly_uop_add(ctx, a, b);
+  bool ok = sum != NULL;
+  const char *limits[] = {"-2147483648", "2147483647"};
+  for (int i = 0; i < 2; i++) {
+    setenv("POLY_MAX_KERNEL_BUFFERS", limits[i], 1);
+    /* No elementwise child can be staged here, even under a negative limit. */
+    ok &= poly_test_limit_bufs(ctx, sum, -1) == sum;
+  }
+  rangeify_restore_env(&limit);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(rangeify, limit_bufs_range_id_exhaustion_fails_cleanly) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

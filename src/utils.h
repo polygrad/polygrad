@@ -32,12 +32,23 @@ int poly_cpu_thread_count(void);
 bool poly_getenv_flag(const char *key);
 bool poly_getenv_flag_default(const char *key, bool default_value);
 
+/* Library-wide integer policy (one copy per Wasm module). Publication is
+ * synchronized; overlapping scoped changes still require caller coordination.
+ * A zero-initialized setting reads the environment until cached or assigned. */
+typedef struct {
+  int value;
+  bool initialized;
+} PolyIntSetting;
+int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback, bool cache);
+void poly_int_setting_set(PolyIntSetting *setting, int value);
+
 /* Shared debug level. Fallback order:
  *   1. POLY_DEBUG
  *   2. DEBUG
  *   3. default 0
  */
 int poly_debug_level(void);
+int poly_set_debug_level(int value);
 bool poly_debug_at_least(int level);
 double poly_now_ms(void);
 
@@ -48,13 +59,14 @@ static inline bool poly_compile_timed_out(void) {
   return poly_compile_deadline_ms > 0 && poly_now_ms() >= poly_compile_deadline_ms;
 }
 
-/* Tinygrad-aligned debug thresholds:
+/* Compiler debug thresholds (levels 4/5/6 follow pinned Tinygrad):
  *   DEBUG >= 4 : rendered kernels (or POLY_DUMP_KERNELS=1)
- *   DEBUG >= 5 : rewritten sink / graph (or POLY_DUMP_GRAPHS=1)
- *   DEBUG >= 6 : linear UOps (or POLY_DUMP_LINEAR=1)
+ *   DEBUG >= 5 : input sink; POLY_DUMP_GRAPHS=1 enables every pass
+ *   DEBUG >= 6 : same compiler dumps as 5; detailed traces require explicit flags
  */
 bool poly_dump_kernels_enabled(void); /* POLY_DUMP_KERNELS or DEBUG >= 4 */
-bool poly_dump_graph_enabled(void); /* POLY_DUMP_GRAPHS or DEBUG >= 5 */
-bool poly_dump_linear_enabled(void); /* POLY_DUMP_LINEAR or DEBUG >= 6 */
+bool poly_dump_graph_enabled(void); /* Input at DEBUG >= 5; all passes with POLY_DUMP_GRAPHS. */
+bool poly_dump_linear_enabled(void); /* Extended internal tracing: POLY_DUMP_LINEAR. */
+bool poly_debug_linearize_enabled(void); /* Final linear sequence: DEBUG_LINEARIZE. */
 
 #endif /* POLY_UTILS_H */

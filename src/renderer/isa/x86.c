@@ -2821,7 +2821,7 @@ static bool x86_validate_graph_isel_residuals(PolyUOp **lin, int n) {
     }
     n_bad++;
   }
-  if (poly_debug_at_least(5) && !n_bad) fprintf(stderr, "x86 graph isel residuals: none\n");
+  if (poly_dump_linear_enabled() && !n_bad) fprintf(stderr, "x86 graph isel residuals: none\n");
   return n_bad == 0;
 }
 
@@ -4480,7 +4480,7 @@ static int x86_post_regalloc_one(
     if (u->n_src < 1) return -1;
     X86LoopLabel *lbl = x86_loop_label_add(loops, u, ordinal);
     if (!lbl) return -1;
-    if (poly_debug_at_least(5))
+    if (poly_dump_linear_enabled())
       fprintf(
           stderr, "x86 post RANGE ordinal=%d acc=%d label=%s\n", ordinal, x86_uop_reg(u),
           lbl->loop_label
@@ -4521,7 +4521,7 @@ static int x86_post_regalloc_one(
     }
     int32_t acc = lbl->acc;
     if (!acc) return -1;
-    if (poly_debug_at_least(5))
+    if (poly_dump_linear_enabled())
       fprintf(
           stderr, "x86 post END range_tag=%d selected_acc=%d label=%s out=%s\n", x86_uop_reg(range),
           acc, lbl->loop_label, lbl->out_label
@@ -5256,7 +5256,7 @@ uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out) {
       continue;
     }
     int before = b.len;
-    if (poly_debug_at_least(6)) {
+    if (poly_dump_linear_enabled()) {
       char *us = poly_uop_str(u);
       fprintf(
           stderr, "x86 emit %04d off=%04d %-12s %s\n", i, before, x86_op_name(op), us ? us : "<uop>"
@@ -5270,7 +5270,7 @@ uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out) {
           us ? us : "<uop>"
       );
       free(us);
-      if (poly_debug_at_least(6)) {
+      if (poly_dump_linear_enabled()) {
         for (int si = 0; si < u->n_src; si++) {
           char *ss = poly_uop_str(u->src[si]);
           fprintf(
@@ -5316,7 +5316,7 @@ uint8_t *poly_render_x86(PolyUOp **uops, int n, int *size_out) {
   free(fixups);
   if (size_out) *size_out = b.len;
   x86_dump_binary_if_requested(b.data, b.len);
-  if (poly_debug_at_least(6)) {
+  if (poly_dump_linear_enabled()) {
     fprintf(stderr, "x86 code hex");
     for (int i = 0; i < b.len; i++)
       fprintf(stderr, "%02x", b.data[i]);
@@ -5510,15 +5510,15 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
     return NULL;
   }
   double t0 = poly_now_ms();
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: pre-isel rewrite begin\n");
+  if (poly_dump_linear_enabled()) fprintf(stderr, "x86 linearize: pre-isel rewrite begin\n");
   int next_scratch_slot = -1;
   sink = poly_graph_rewrite_ctx_ex(ctx, sink, poly_pm_x86_pre_isel(), &next_scratch_slot, true);
-  if (poly_debug_at_least(5))
+  if (poly_dump_linear_enabled())
     fprintf(stderr, "x86 linearize: pre-isel rewrite done %.3fms\n", poly_now_ms() - t0);
   t0 = poly_now_ms();
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: isel rewrite begin\n");
+  if (poly_dump_linear_enabled()) fprintf(stderr, "x86 linearize: isel rewrite begin\n");
   sink = poly_x86_isel(ctx, sink);
-  if (poly_debug_at_least(5))
+  if (poly_dump_linear_enabled())
     fprintf(stderr, "x86 linearize: isel rewrite done %.3fms\n", poly_now_ms() - t0);
   if (!sink) {
     if (n_out) *n_out = 0;
@@ -5539,7 +5539,8 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
    * graph isel feeds LINEAR directly into pre-regalloc. */
   PolyUOp **fold = base;
   int n_fold = n_base;
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: fold-loads n=%d (graph)\n", n_fold);
+  if (poly_dump_linear_enabled())
+    fprintf(stderr, "x86 linearize: fold-loads n=%d (graph)\n", n_fold);
   int n_pre = 0;
   PolyUOp **pre = x86_pre_regalloc_linear(fold, n_fold, &n_pre);
   free(fold);
@@ -5548,7 +5549,7 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
     if (n_out) *n_out = 0;
     return NULL;
   }
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: pre-regalloc n=%d\n", n_pre);
+  if (poly_dump_linear_enabled()) fprintf(stderr, "x86 linearize: pre-regalloc n=%d\n", n_pre);
   int n_sorted = 0;
   PolyUOp **sorted = x86_sort_reg_defs_for_regalloc(pre, n_pre, &n_sorted);
   free(pre);
@@ -5557,7 +5558,7 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
     if (n_out) *n_out = 0;
     return NULL;
   }
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: reg-def sort n=%d\n", n_sorted);
+  if (poly_dump_linear_enabled()) fprintf(stderr, "x86 linearize: reg-def sort n=%d\n", n_sorted);
   int n_reg = 0;
   PolyUOp **reg = x86_regalloc_linear(ctx, sorted, n_sorted, &n_reg);
   free(sorted);
@@ -5566,11 +5567,11 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
     if (n_out) *n_out = 0;
     return NULL;
   }
-  if (poly_debug_at_least(5)) fprintf(stderr, "x86 linearize: regalloc n=%d\n", n_reg);
+  if (poly_dump_linear_enabled()) fprintf(stderr, "x86 linearize: regalloc n=%d\n", n_reg);
   PolyUOp **post = x86_post_regalloc_linear(ctx, reg, n_reg, n_out);
   free(reg);
   if (!post && poly_debug_at_least(4)) fprintf(stderr, "x86 linearize: post-regalloc failed\n");
-  if (post && n_out && poly_debug_at_least(5))
+  if (post && n_out && poly_dump_linear_enabled())
     fprintf(stderr, "x86 linearize: post n=%d\n", *n_out);
   return post;
 }

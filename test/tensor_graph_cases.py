@@ -179,7 +179,7 @@ def normalize_arg(node, arg):
     return arg.replace("Ops.", "").replace(" ", "").replace(",)", ")")
 
 
-def canonical_graph(root):
+def canonical_graph(root, argument=None):
     ids, records = {}, []
 
     # Postorder preserves the pinned operand traversal and node numbering.
@@ -201,7 +201,7 @@ def canonical_graph(root):
             "id": ids[key],
             "op": op_name(node),
             "dtype": dtype_name(node),
-            "arg": normalize_arg(node, node_arg(node)),
+            "arg": argument(node) if argument else normalize_arg(node, node_arg(node)),
             "src": [ids[node_key(child)] for child in children],
         })
     return {"root": ids[node_key(root)], "nodes": records}

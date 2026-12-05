@@ -6,6 +6,18 @@ async function checkEnvironment(pg, asyncMode, device, scenario) {
   const assert = (ok, message) => { if (!ok) throw new Error(message) }
   const create = options => asyncMode ? pg.createAsync(options) : pg.create(options)
   const options = { core: 'wasm', device }
+  if (scenario === 'debug4' || scenario === 'debug6' || scenario === 'linearize') {
+    const level = scenario === 'linearize' ? '0' : scenario.slice(-1)
+    const env = scenario === 'linearize' ? {POLY_DEBUG:'0', DEBUG_LINEARIZE:'1'} : {POLY_DEBUG:level}
+    const rt = await create({...options, env})
+    let x, y
+    try {
+      x = new rt.Tensor([1, 2], {dtype:'float32'})
+      y = x.add(1)
+      assert(JSON.stringify(Array.from(await y.toArrayAsync())) === '[2,3]', 'debug mode changed values')
+      return {scenario, asyncMode, device, level}
+    } finally { await y?.dispose(); await x?.dispose(); await rt.dispose() }
+  }
   if (scenario === 'invalid-context') {
     let runtime, error
     try { runtime = await create({...options, env:{POLY_LOGICAL:'bad'}}) }
@@ -88,7 +100,7 @@ async function main() {
   }
   if (process.argv[2] !== '--browser') {
     const { spawnSync } = require('node:child_process')
-    for (const mode of ['sync', 'async']) for (const scenario of ['default','env','inherit','disabled','budget','invalid','overflow','invalid-context']) {
+    for (const mode of ['sync', 'async']) for (const scenario of ['default','env','inherit','disabled','budget','invalid','overflow','invalid-context','linearize']) {
       const env = { ...process.env }
       env.POLY_TEST_ENV_SECRET = 'environment-retention-regression-sentinel'
       for (const k of ['SPLIT_REDUCEOP','REDUCEOP_SPLIT_THRESHOLD','REDUCEOP_SPLIT_SIZE','BEAM','NOOPT','BEAM_COMPARE']) delete env[k]
@@ -113,16 +125,39 @@ async function main() {
   await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser
   try {
     browser=await chromium.launch(launchOptionsFor({launcherName:'chromium',executablePath:process.env.POLY_BROWSER_PATH||''},'webgpu').opts)
-    for(const [asyncMode,device] of [[false,'cpu'],[true,'cpu'],[true,'webgpu']])for(const scenario of ['default','env','disabled','budget','invalid','overflow','invalid-context']) {
+    for(const [asyncMode,device] of [[false,'cpu'],[true,'cpu'],[true,'webgpu']])for(const scenario of ['default','env','disabled','budget','invalid','overflow','invalid-context','debug4','debug6','linearize']) {
       const page=await browser.newPage()
-      const messages=[]
-      page.on('console', message => messages.push(message.text()))
+      const messages=[], consoleEvents=[], pageErrors=[]
+      page.on('console', message => { messages.push(message.text()); consoleEvents.push({type:message.type(), text:message.text()}) })
+      page.on('pageerror', error => pageErrors.push(error.message))
       try {
         await page.goto(`http://127.0.0.1:${server.address().port}/${asyncMode?'async':'sync-only'}`)
         const result=await page.evaluate(({source,asyncMode,device,scenario})=>new Function(`return (${source})`)()(polygrad,asyncMode,device,scenario),{source:checkEnvironment.toString(),asyncMode,device,scenario})
         console.log(JSON.stringify(result))
         if (scenario === 'invalid' || scenario === 'overflow')
           assert.match(messages.join('\n'), /REDUCEOP_SPLIT_THRESHOLD requires a decimal integer.*using default 32768/)
+        if (scenario.startsWith('debug')) {
+          const text = messages.join('\n')
+          const graphs = [...text.matchAll(/^=== GRAPH (.*?) ===$/gm)].map(match => match[1])
+          assert.deepEqual(pageErrors, [], 'diagnostic output must not throw a browser exception')
+          assert(!/\[polygrad:codegen_(?:stage|node)\]|\[lin\]/.test(text), 'normal DEBUG emitted detailed tracing')
+          if (scenario === 'debug6') {
+            assert(graphs.length > 0, 'DEBUG=6 did not enable input graphs')
+            assert(graphs.every(tag => tag === 'input'), 'DEBUG=6 emitted rewrite-pass graphs')
+          } else assert.equal(graphs.length, 0)
+          if (device === 'webgpu') {
+            const kernels = consoleEvents.filter(event => event.text.startsWith('=== WEBGPU KERNEL '))
+            assert(kernels.length > 0, 'missing actual WGSL dump')
+            assert(kernels.every(event => event.type === 'error'), 'C stderr changed console channel')
+          }
+          console.log(JSON.stringify({scenario,asyncMode,device,consoleTypes:[...new Set(consoleEvents.map(event=>event.type))],graphs:graphs.length,pageErrors:pageErrors.length}))
+        }
+        if (scenario === 'linearize') {
+          const text = messages.join('\n')
+          assert.match(text, /^\s*0 Ops\./m, 'missing finalized linear order')
+          assert(!/\[lin\]|\[polygrad:cpu_lower\]|=== GRAPH|=== .*KERNEL/.test(text), 'linearize enabled unrelated dumps')
+          assert.deepEqual(pageErrors, [], 'linearizer diagnostics threw a browser exception')
+        }
       } finally { await page.close() }
     }
   } finally { await browser?.close();server.close() }

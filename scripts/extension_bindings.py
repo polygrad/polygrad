@@ -87,6 +87,7 @@ CORE_HEADERS = (
     'loaders/hf_decode.h', 'loaders/gguf_decode.h', 'loaders/onnx_loader.h',
     'loaders/gguf_loader.h', 'models/hf_loader.h', 'loaders/import_error.h',
     'bundle.h', 'engine/schedule.h', 'engine/realize.h', 'codegen/codegen.h',
+    'utils.h', 'schedule/rangeify.h',
 )
 OPAQUE = {"PolyCtx *", "PolyTensor *", "PolyUOp *", "PolyTensorCapture *", "PolyModel *"}
 SCALARS = {

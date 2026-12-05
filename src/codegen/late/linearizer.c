@@ -1095,6 +1095,29 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   }
 
   if (rlen != n) goto fail;
+  if (poly_debug_linearize_enabled()) {
+    /* This is the returned sequence, after reverse Kahn ordering. Extended
+     * pre-sort and backend progress remain under POLY_DUMP_LINEAR. The first
+     * priority component uses the approved PG-DIV-051 open-range count. */
+    for (int i = 0; i < rlen; i++) {
+      int ti = imap_get(&idx, result[i]);
+      fprintf(stderr, "%4d Ops.%-20s ranges=[", i, poly_op_name(result[i]->op));
+      bool first = true;
+      for (int j = 0; j < n; j++) {
+        if (topo[j]->op != POLY_OP_RANGE ||
+            !bitset_has(ranges + (size_t)ti * (size_t)words, column[j]))
+          continue;
+        fprintf(stderr, "%s%lld", first ? "" : ",", (long long)topo[j]->arg.range.axis_id);
+        first = false;
+      }
+      fprintf(stderr, "] priority=(%d, %d, ", range_count[ti], prio[ti]);
+      if (extra[ti] == INT64_MIN)
+        fputs("None", stderr);
+      else
+        fprintf(stderr, "%lld", (long long)extra[ti]);
+      fputs(")\n", stderr);
+    }
+  }
   if (n_out) *n_out = rlen;
   goto cleanup;
 

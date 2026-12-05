@@ -264,6 +264,9 @@ void poly_uop_minmax_ex(
 /* Pinned tinygrad uop/ops.py:resolve: simplify a boolean UOp, return its
  * proven value when constant, otherwise the caller-provided default. */
 int poly_uop_resolve(PolyCtx *ctx, PolyUOp *u, int default_value);
+/* Symbolic boolean evaluation: 0/1 when proven, -2 when ambiguous, -1 on error.
+ * Handle validity is independent of the value represented by the graph. */
+int poly_uop_eval_bool(PolyCtx *ctx, PolyUOp *u);
 
 /* Pretty-print a UOp graph to a buffer (returns malloc'd string, caller frees) */
 char *poly_uop_str(PolyUOp *u);

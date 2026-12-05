@@ -196,13 +196,18 @@ PolyUOp **poly_uop_split(PolyUOp *u, PolyOps sep, int *n_out) {
   return out.items;
 }
 
-int poly_uop_resolve(PolyCtx *ctx, PolyUOp *u, int default_value) {
+int poly_uop_eval_bool(PolyCtx *ctx, PolyUOp *u) {
   if (!ctx || !u || !poly_dtype_eq(u->dtype, POLY_BOOL)) return -1;
   PolyUOp *simplified = poly_graph_rewrite(ctx, u, poly_symbolic());
   if (!simplified) return -1;
   int64_t vmin = 0, vmax = 0;
   poly_uop_minmax(ctx, simplified, &vmin, &vmax);
-  return vmin == vmax ? (vmin != 0) : (default_value != 0);
+  return vmin == vmax ? (vmin != 0) : -2;
+}
+
+int poly_uop_resolve(PolyCtx *ctx, PolyUOp *u, int default_value) {
+  int value = poly_uop_eval_bool(ctx, u);
+  return value == -2 ? (default_value != 0) : value;
 }
 
 /* Current tinygrad UOp.contiguous_view_offset rewrites

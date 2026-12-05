@@ -3,12 +3,18 @@
 const { integer64 } = require('./integer')
 
 module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
+  poly_debug_level: () => Module._poly_debug_level(),
   poly_extension_abi_version: () => Module._poly_extension_abi_version(),
   poly_extension_supports_abi: (a0) => Module._poly_extension_supports_abi(Number(a0)),
+  poly_get_max_kernel_buffers: () => Module._poly_get_max_kernel_buffers(),
+  poly_get_transcendental: () => Module._poly_get_transcendental(),
   poly_model_delete_metadata_key: (a0, a1) => Module.ccall('poly_model_delete_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]),
   poly_model_get_metadata_key: (a0, a1) => { const p = Module.ccall('poly_model_get_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]) >>> 0; try { return p ? Module.UTF8ToString(p) : null } finally { if (p) Module._free(p) } },
   poly_model_set_metadata_key: (a0, a1, a2) => Module.ccall('poly_model_set_metadata_key', 'number', ["number", "string", "string"], [(a0 || 0), a1, a2]),
   poly_model_set_optimizer_groups: (a0, a1) => Module.ccall('poly_model_set_optimizer_groups', 'number', ["number", "string"], [(a0 || 0), a1]),
+  poly_set_debug_level: (a0) => Module._poly_set_debug_level(Number(a0)),
+  poly_set_max_kernel_buffers: (a0) => Module._poly_set_max_kernel_buffers(Number(a0)),
+  poly_set_transcendental: (a0) => Module._poly_set_transcendental(Number(a0)),
   poly_tensor_abs: (a0, a1) => Module._poly_tensor_abs((a0 || 0), (a1 || 0)),
   poly_tensor_acos: (a0, a1) => Module._poly_tensor_acos((a0 || 0), (a1 || 0)),
   poly_tensor_acosh: (a0, a1) => Module._poly_tensor_acosh((a0 || 0), (a1 || 0)),
@@ -377,6 +383,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_uop_erf: (a0, a1) => Module._poly_uop_erf((a0 || 0), (a1 || 0)),
   poly_uop_erfc: (a0, a1) => Module._poly_uop_erfc((a0 || 0), (a1 || 0)),
   poly_uop_erfinv: (a0, a1) => Module._poly_uop_erfinv((a0 || 0), (a1 || 0)),
+  poly_uop_eval_bool: (a0, a1) => Module._poly_uop_eval_bool((a0 || 0), (a1 || 0)),
   poly_uop_exp: (a0, a1) => Module._poly_uop_exp((a0 || 0), (a1 || 0)),
   poly_uop_expm1: (a0, a1) => Module._poly_uop_expm1((a0 || 0), (a1 || 0)),
   poly_uop_eye: (a0, a1) => Module._poly_uop_eye((a0 || 0), integer64(a1, false)),

@@ -224,8 +224,8 @@ class ContextVar(Generic[T]):
         if key in ContextVar._cache:
             raise RuntimeError(f"attempt to recreate ContextVar {key}")
         ContextVar._cache[key] = self
-        override = {'DEV': 'POLY_DEV', 'DEBUG': 'POLY_DEBUG'}.get(key)
-        env_key = override if override and os.getenv(override) else key
+        override = {'DEV': 'POLY_DEV', 'DEBUG': 'POLY_DEBUG', 'MAX_KERNEL_BUFFERS': 'POLY_MAX_KERNEL_BUFFERS'}.get(key)
+        env_key = override if override and (os.getenv(override) is not None if key == 'MAX_KERNEL_BUFFERS' else os.getenv(override)) else key
         self.value, self.key = getenv(env_key, default_value), key
 
     def __bool__(self):
@@ -381,6 +381,25 @@ class _WINO(ContextVar):
         self._value = value
 
 
+class _CoreInt(ContextVar):
+    """One C-owned setting shared by native contexts, scoped by Context."""
+    def __init__(self, key, default, getter, setter):
+        self.key, self._getter, self._setter = key, getter, setter
+        super().__init__(key, default)
+
+    @property
+    def value(self):
+        from . import _ffi
+        return getattr(_ffi.get_lib(), self._getter)()
+
+    @value.setter
+    def value(self, value):
+        from . import _ffi
+        if not isinstance(value, int) or not -(2**31) <= value <= 2**31 - 1:
+            raise ValueError(f'{self.key} must be an int32')
+        getattr(_ffi.get_lib(), self._setter)(value)
+
+
 class _BEAM(ContextVar):
     @property
     def value(self):
@@ -504,7 +523,9 @@ EMULATED_DTYPES = _EMULATED_DTYPES("EMULATED_DTYPES", "")
 DEV = _DEV("DEV", "")
 CHECK_OOB = _CHECK_OOB("CHECK_OOB", 0)
 IMAGE = _IMAGE("IMAGE", 0)
-DEBUG = ContextVar("DEBUG", 0)
+DEBUG = _CoreInt("DEBUG", 0, "poly_debug_level", "poly_set_debug_level")
+MAX_KERNEL_BUFFERS = _CoreInt("MAX_KERNEL_BUFFERS", 0, "poly_get_max_kernel_buffers", "poly_set_max_kernel_buffers")
+TRANSCENDENTAL = _CoreInt("TRANSCENDENTAL", 1, "poly_get_transcendental", "poly_set_transcendental")
 BEAM = _BEAM("BEAM", 0)
 IGNORE_BEAM_CACHE = _IGNORE_BEAM_CACHE("IGNORE_BEAM_CACHE", 0)
 BEAM_COMPARE = _BEAM_COMPARE("BEAM_COMPARE", 1)

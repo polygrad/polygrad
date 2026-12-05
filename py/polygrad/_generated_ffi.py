@@ -2,10 +2,16 @@
 import ctypes
 
 def bind(lib):
+    lib.poly_debug_level.restype = ctypes.c_int
+    lib.poly_debug_level.argtypes = []
     lib.poly_extension_abi_version.restype = ctypes.c_int
     lib.poly_extension_abi_version.argtypes = []
     lib.poly_extension_supports_abi.restype = ctypes.c_int
     lib.poly_extension_supports_abi.argtypes = [ctypes.c_int]
+    lib.poly_get_max_kernel_buffers.restype = ctypes.c_int
+    lib.poly_get_max_kernel_buffers.argtypes = []
+    lib.poly_get_transcendental.restype = ctypes.c_int
+    lib.poly_get_transcendental.argtypes = []
     lib.poly_model_delete_metadata_key.restype = ctypes.c_int
     lib.poly_model_delete_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_model_get_metadata_key.restype = ctypes.c_void_p
@@ -14,6 +20,12 @@ def bind(lib):
     lib.poly_model_set_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
     lib.poly_model_set_optimizer_groups.restype = ctypes.c_int
     lib.poly_model_set_optimizer_groups.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.poly_set_debug_level.restype = ctypes.c_int
+    lib.poly_set_debug_level.argtypes = [ctypes.c_int]
+    lib.poly_set_max_kernel_buffers.restype = ctypes.c_int
+    lib.poly_set_max_kernel_buffers.argtypes = [ctypes.c_int]
+    lib.poly_set_transcendental.restype = ctypes.c_int
+    lib.poly_set_transcendental.argtypes = [ctypes.c_int]
     lib.poly_tensor_abs.restype = ctypes.c_void_p
     lib.poly_tensor_abs.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_acos.restype = ctypes.c_void_p
@@ -518,6 +530,8 @@ def bind(lib):
     lib.poly_uop_erfc.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_erfinv.restype = ctypes.c_void_p
     lib.poly_uop_erfinv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_uop_eval_bool.restype = ctypes.c_int
+    lib.poly_uop_eval_bool.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_exp.restype = ctypes.c_void_p
     lib.poly_uop_exp.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_expm1.restype = ctypes.c_void_p

@@ -436,7 +436,7 @@ def graph_op_counts(root):
     counts, seen, stack = {}, set(), [root]
     while stack:
         node = stack.pop()
-        if not node or node in seen:
+        if node is None or node in seen:
             continue
         seen.add(node)
         counts[node.op_name] = counts.get(node.op_name, 0) + 1

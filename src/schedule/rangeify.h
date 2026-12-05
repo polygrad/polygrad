@@ -16,6 +16,9 @@ extern "C" {
 #endif
 
 /* Internal stage helpers kept visible for parity probes and focused tests. */
+/* Library-wide MAX_KERNEL_BUFFERS; zero selects the device limit. */
+int poly_get_max_kernel_buffers(void);
+int poly_set_max_kernel_buffers(int value);
 PolyPatternMatcher *poly_pm_mops(void);
 /* Shared byte-lane expansion for scheduled tensors and custom-kernel values. */
 PolyUOp *poly_expand_bitcast(PolyCtx *ctx, PolyUOp *bc);

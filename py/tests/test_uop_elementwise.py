@@ -1,7 +1,24 @@
 """Raw UOp wrappers must match the C elementwise helpers, not raw ALU ops."""
 import numpy as np
+import pytest
 
 from polygrad import Tensor, UOp, Variable, TinyJit, _ffi, dtypes
+
+
+def test_uop_bool_evaluates_symbolic_value_not_handle():
+    assert bool(UOp.const(False, dtypes.bool)) is False
+    assert bool(UOp.const(True, dtypes.bool)) is True
+    v = UOp.variable('boolean_bounds', 0, 1)
+    assert bool(v.lt(2)) is True
+    assert bool(v.lt(0)) is False
+    with pytest.raises(ValueError):
+        bool(v.cast(dtypes.bool))
+    with pytest.raises(AssertionError):
+        bool(v)
+    # resolve still accepts the caller's default for an unknown predicate.
+    from polygrad.uop.ops import resolve
+    assert resolve(v.cast(dtypes.bool), False) is False
+    assert resolve(v.cast(dtypes.bool), True) is True
 
 def test_symbolic_reshape_infers_cancelled_dimension():
     extent = Variable('reshape_tokens', 1, 4)
