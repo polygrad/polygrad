@@ -1,6 +1,7 @@
 /* ctx.c -- PolyCtx lifecycle: create, destroy, accessors */
 
 #include "ctx.h"
+#include "diagnostic_layout.h"
 #include "device.h"
 #include "engine/schedule.h"
 #include "uop/ops.h"
@@ -59,16 +60,36 @@ static bool logical_policy_from_env(const char *value, PolyLogicalPolicy *policy
   return true;
 }
 
-PolyCtx *poly_ctx_new(void) {
+static PolyCtx *ctx_new_failure(PolyDiagnostic *d, const char *code, const char *message) {
+  if (d) {
+    d->severity = 2;
+    d->outcome = 1;
+    poly_diagnostic_text(d, d->code, sizeof(d->code), code);
+    poly_diagnostic_text(d, d->phase, sizeof(d->phase), "context.create");
+    poly_diagnostic_text(d, d->message, sizeof(d->message), message);
+  }
+  return NULL;
+}
+
+static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
+  if (d) poly_diagnostic_init(d, "poly_ctx_new");
   poly_init_group_ops();
-  if (poly_get_default_float() < 0 || poly_get_default_int() < 0) return NULL;
+  if (poly_get_default_float() < 0 || poly_get_default_int() < 0)
+    return ctx_new_failure(d, "INVALID_CONFIGURATION", "invalid DEFAULT_FLOAT or DEFAULT_INT");
   const char *logical_env = getenv("POLY_LOGICAL");
   /* Polygrad logical-lifetime divergence: retain portable producers until
    * successful materialization, then keep only the exact resource spine. */
   PolyLogicalPolicy logical_policy = POLY_LOGICAL_UNTIL_REALIZE;
-  if (logical_env && !logical_policy_from_env(logical_env, &logical_policy)) return NULL;
+  if (logical_env && !logical_policy_from_env(logical_env, &logical_policy))
+    return ctx_new_failure(d, "INVALID_CONFIGURATION", "invalid POLY_LOGICAL: expected 0, 1, or 2");
   PolyCtx *ctx = malloc(sizeof(PolyCtx));
-  if (!ctx) return NULL;
+  if (!ctx) return ctx_new_failure(d, "OUT_OF_MEMORY", "context allocation failed");
+  ctx->error_scope = NULL;
+  ctx->next_operation_id = 0;
+  ctx->last_error.severity = 0;
+  ctx->last_error.outcome = 0;
+  ctx->last_error.operation_id = 0;
+  ctx->last_error_operation = "";
   ctx->arena = poly_arena_new(0);
   ctx->kernel_policy = getenv("POLY_KERNELS") ? poly_getenv_int("POLY_KERNELS", 0) == 1 : -1;
   ctx->kernel_policy_locked = false;
@@ -154,7 +175,7 @@ PolyCtx *poly_ctx_new(void) {
     poly_map_destroy(ctx->buffer_owners);
     if (ctx->rng_states) poly_map_destroy(ctx->rng_states);
     free(ctx);
-    return NULL;
+    return ctx_new_failure(d, "OUT_OF_MEMORY", "context resource allocation failed");
   }
   ctx->next_buf_tag = 1;
   ctx->next_unique_id = 0;
@@ -165,7 +186,12 @@ PolyCtx *poly_ctx_new(void) {
    * context; later scoped changes are explicit and affect future Tensors. */
   ctx->logical_policy = logical_policy;
   ctx->frontend_buffer_release = NULL;
+  if (d) d->outcome = 3;
   return ctx;
+}
+
+PolyCtx *poly_ctx_new(void) {
+  return ctx_new_impl(NULL);
 }
 
 void poly_ctx_destroy(PolyCtx *ctx) {
@@ -1029,4 +1055,132 @@ void poly_ctx_reserve_buf_tag(PolyCtx *ctx, int32_t tag) {
 
 int poly_abi_version(void) {
   return POLYGRAD_ABI_VERSION;
+}
+
+int poly_diagnostics_version(void) {
+  return 1;
+}
+
+void poly_diagnostic_text(PolyDiagnostic *out, char *dst, size_t size, const char *text) {
+  if (!size) return;
+  size_t n = text ? strlen(text) : 0;
+  if (n >= size) {
+    n = size - 1;
+    out->truncated = 1;
+  }
+  if (n) memcpy(dst, text, n);
+  dst[n] = '\0';
+}
+
+void poly_diagnostic_init(PolyDiagnostic *out, const char *operation) {
+  memset(out, 0, sizeof(*out));
+  out->version = 1;
+  out->size = sizeof(*out);
+  out->node_index = -1;
+  out->range_kind = -1;
+  poly_diagnostic_text(out, out->operation, sizeof(out->operation), operation);
+}
+
+void poly_diagnostic_copy(const PolyDiagnostic *src, PolyDiagnostic *out, size_t size) {
+  if (!out || !size) return;
+  size_t copied = size < sizeof(*src) ? size : sizeof(*src);
+  unsigned char *bytes = (unsigned char *)out;
+  memcpy(bytes, src, copied);
+  if (size > copied) memset(bytes + copied, 0, size - copied);
+  /* Layout metadata is generated from every inline char[] in the C record.
+   * Never leave a partial string unterminated or touch the caller's canary. */
+  for (size_t i = 0;
+       i < sizeof(poly_diagnostic_text_fields) / sizeof(poly_diagnostic_text_fields[0]); i++) {
+    size_t offset = poly_diagnostic_text_fields[i].offset;
+    if (copied <= offset) continue;
+    size_t n = copied - offset;
+    if (n > poly_diagnostic_text_fields[i].size) n = poly_diagnostic_text_fields[i].size;
+    bytes[offset + n - 1] = 0;
+  }
+  if (copied >= offsetof(PolyDiagnostic, size) + sizeof(out->size)) {
+    uint32_t valid_size = (uint32_t)copied;
+    memcpy(bytes + offsetof(PolyDiagnostic, size), &valid_size, sizeof(valid_size));
+  }
+  if (copied < sizeof(*src) &&
+      copied >= offsetof(PolyDiagnostic, truncated) + sizeof(out->truncated)) {
+    uint32_t truncated = 1;
+    memcpy(bytes + offsetof(PolyDiagnostic, truncated), &truncated, sizeof(truncated));
+  }
+}
+
+int poly_ctx_error_copy(const PolyCtx *ctx, PolyDiagnostic *out, size_t out_size) {
+  if (!ctx || !out || !out_size) return -1;
+  if (ctx->last_error.severity != 2) {
+    /* The completed success slot deliberately leaves its old payload untouched.
+     * Materialize a clean record only when queried, never expose stale bytes. */
+    PolyDiagnostic clean;
+    poly_diagnostic_init(&clean, ctx->last_error_operation);
+    clean.operation_id = ctx->last_error.operation_id;
+    clean.outcome = ctx->last_error.outcome;
+    poly_diagnostic_copy(&clean, out, out_size);
+    return 0;
+  }
+  poly_diagnostic_copy(&ctx->last_error, out, out_size);
+  return 1;
+}
+
+void poly_error_begin(PolyCtx *ctx, PolyErrorScope *scope, const char *operation) {
+  scope->previous = ctx->error_scope;
+  scope->operation = operation;
+  scope->operation_id = ++ctx->next_operation_id;
+  scope->outcome = 1;
+  scope->has_error = false;
+  ctx->error_scope = scope;
+}
+
+PolyDiagnostic *poly_error_set(
+    PolyCtx *ctx,
+    const char *code,
+    const char *phase,
+    const char *message
+) {
+  if (!ctx || !ctx->error_scope) return NULL;
+  PolyErrorScope *scope = ctx->error_scope;
+  /* Cleanup and outer fallbacks cannot replace the originating failure. */
+  if (scope->has_error) return NULL;
+  PolyDiagnostic *d = &scope->diagnostic;
+  poly_diagnostic_init(d, scope->operation);
+  d->operation_id = scope->operation_id;
+  d->outcome = scope->outcome;
+  d->severity = 2;
+  scope->has_error = true;
+  poly_diagnostic_text(d, d->code, sizeof(d->code), code);
+  poly_diagnostic_text(d, d->phase, sizeof(d->phase), phase);
+  poly_diagnostic_text(d, d->message, sizeof(d->message), message);
+  return d;
+}
+
+void poly_error_outcome(PolyCtx *ctx, uint32_t outcome) {
+  if (ctx && ctx->error_scope) ctx->error_scope->outcome = outcome;
+}
+
+void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status) {
+  if (status && !scope->has_error)
+    poly_error_set(
+        ctx, "OPERATION_FAILED", "operation", "operation failed without a more specific diagnostic"
+    );
+  if (!status) {
+    ctx->last_error.severity = 0;
+    ctx->last_error.outcome = 3;
+    ctx->last_error.operation_id = scope->operation_id;
+  } else {
+    scope->diagnostic.outcome = scope->outcome;
+    ctx->last_error = scope->diagnostic;
+  }
+  ctx->last_error_operation = scope->operation;
+  /* Independent nested calls restore their parent. Only named in-scope calls
+   * contribute to that parent's cause; callbacks cannot erase it. */
+  ctx->error_scope = scope->previous;
+}
+
+PolyCtx *poly_ctx_new_checked(PolyDiagnostic *out, size_t out_size) {
+  PolyDiagnostic d;
+  PolyCtx *ctx = ctx_new_impl(&d);
+  poly_diagnostic_copy(&d, out, out_size);
+  return ctx;
 }

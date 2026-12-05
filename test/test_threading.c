@@ -9,8 +9,45 @@
 #include "../src/tokenizer.h"
 #include "../src/engine/schedule.h"
 #include "../src/codegen/codegen.h"
+#include "../src/error.h"
 #include <pthread.h>
 #include <unistd.h>
+
+typedef struct {
+  PolyCtx *ctx;
+  const char *code;
+  bool ok;
+} DiagnosticThread;
+
+static void *diagnostic_worker(void *arg) {
+  DiagnosticThread *worker = arg;
+  worker->ok = true;
+  for (int i = 0; i < 1000; i++) {
+    PolyErrorScope scope;
+    PolyDiagnostic result;
+    poly_error_begin(worker->ctx, &scope, "thread test");
+    poly_error_set(worker->ctx, worker->code, "test", worker->code);
+    poly_error_end(worker->ctx, &scope, -1);
+    worker->ok &= poly_ctx_error_copy(worker->ctx, &result, sizeof(result)) == 1 &&
+                  strcmp(result.code, worker->code) == 0 && result.operation_id == (uint32_t)i + 1;
+  }
+  return NULL;
+}
+
+TEST(threading, diagnostics_belong_to_independent_contexts) {
+  DiagnosticThread a = {poly_ctx_new(), "A", false}, b = {poly_ctx_new(), "B", false};
+  pthread_t first, second;
+  int first_status = pthread_create(&first, NULL, diagnostic_worker, &a);
+  int second_status = pthread_create(&second, NULL, diagnostic_worker, &b);
+  if (!first_status) pthread_join(first, NULL);
+  if (!second_status) pthread_join(second, NULL);
+  poly_ctx_destroy(a.ctx);
+  poly_ctx_destroy(b.ctx);
+  ASSERT_EQ(first_status, 0);
+  ASSERT_EQ(second_status, 0);
+  ASSERT_TRUE(a.ok && b.ok);
+  PASS();
+}
 
 static void *threading_policy_worker(void *opaque) {
   pthread_barrier_wait(opaque);

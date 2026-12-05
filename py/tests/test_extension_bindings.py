@@ -348,7 +348,7 @@ def test_binding_rules_handwritten_consumers_are_explicit(generator):
 def test_binding_rules_clean_generation_matches_shipped_glue(generator, tmp_path):
     generator.core(output=tmp_path)
     generated = [p for p in tmp_path.rglob('*') if p.is_file()]
-    assert len(generated) == 10
+    assert len(generated) == 14
     for path in generated:
         assert path.read_bytes() == (ROOT / path.relative_to(tmp_path)).read_bytes()
     generator.core(check=True, output=tmp_path)

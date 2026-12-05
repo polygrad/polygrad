@@ -67,6 +67,7 @@
     "csrc/",
     "napi_api.c",
     "napi_generated.h",
+    "napi_diagnostic.h",
     "napi_generated_exports.h",
     "napi_special_exports.h",
     "binding.gyp",

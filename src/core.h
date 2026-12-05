@@ -821,6 +821,57 @@ typedef struct PolyCtx PolyCtx;
 typedef struct PolyJit PolyJit;
 typedef struct PolyTensor PolyTensor;
 
+/* Additive diagnostic ABI. Records own all their text, including after the
+ * context dies. Numeric DEBUG verbosity does not govern diagnostic delivery.
+ * severity: 0 none, 1 warning, 2 error. outcome: 0 unknown, 1 not started,
+ * 2 may have written, 3 completed. Flags bit 0 means range_bound is known;
+ * bit 1 means native_code is present (zero can be a meaningful native code).
+ * device and native_domain are empty when unknown/not applicable. Domains
+ * identify the code namespace, e.g. "errno", "compiler.exit", "compiler.signal",
+ * "cuda", "hip", "webgpu.validation"; they are not localized display text.
+ * Graph fields are optional: node_index/range_kind are -1 when absent.
+ * operation_id is a context-local wrapping token, not a persistent graph ID. */
+typedef struct PolyDiagnostic {
+  uint32_t version;
+  uint32_t size;
+  uint32_t severity;
+  uint32_t outcome;
+  uint32_t truncated;
+  uint32_t operation_id;
+  int32_t node_index;
+  int32_t source_count;
+  int64_t range_id;
+  int64_t range_bound;
+  int32_t range_kind;
+  uint32_t flags;
+  int64_t native_code;
+  char code[48];
+  char operation[48];
+  char phase[64];
+  char device[32];
+  char native_domain[32];
+  char node_op[32];
+  char dtype[32];
+  char message[384];
+  char details[384];
+} PolyDiagnostic;
+
+int poly_diagnostics_version(void);
+/* Writes exactly out_size bytes, never a borrowed pointer. The supported prefix
+ * is copied, partial string fields are NUL-terminated, and an oversized tail is
+ * zeroed. size reports the valid copied prefix, not the required allocation;
+ * inspect only fields wholly contained in that prefix. If the prefix is short,
+ * truncated is set when that field fits. The full current C type gives capacity.
+ * Returns 1 for a
+ * completed error, 0 for no error, -1 for invalid arguments. During an active
+ * operation this queries the last completed call, not its unfinished result.
+ * Querying does not clear the result. Uncovered APIs do not publish results.
+ * Access and the preceding operation require caller serialization. */
+int poly_ctx_error_copy(const PolyCtx *ctx, PolyDiagnostic *out, size_t out_size);
+/* Bootstrap failures have no context owner. out may be NULL to discard detail.
+ * Existing fatal allocation policies are unchanged by this checked variant. */
+PolyCtx *poly_ctx_new_checked(PolyDiagnostic *out, size_t out_size);
+
 /* Polygrad portable-graph lifetime policy. The physical parity graph is
  * mandatory and independent of this approved logical/placement boundary. */
 typedef enum {

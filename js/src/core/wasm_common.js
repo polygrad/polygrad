@@ -11,7 +11,8 @@
 
 'use strict'
 
-const { PolyAsyncRequired } = require('../errors')
+const { PolyAsyncRequired, diagnosticError } = require('../errors')
+const { readDiagnostic, DIAGNOSTIC_SIZE } = require('./generated_diagnostic')
 const generatedBindings = require('./generated')
 const generatedDeviceCalls = require('./generated_device_calls')
 
@@ -93,6 +94,7 @@ async function ensureModuleWebGPU(Module) {
  */
 function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batched-reuse') {
   // ABI validation precedes every other C call and marshalling allocation.
+
   const EXPECTED_ABI = 108
   const abi = Module._poly_abi_version()
   if (abi !== EXPECTED_ABI) {
@@ -101,6 +103,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       'Rebuild polygrad.wasm or update the polygrad package.'
     )
   }
+  if (typeof Module._poly_diagnostics_version !== 'function' || Module._poly_diagnostics_version() !== 1) {
+    throw new Error('Polygrad diagnostic API missing or unsupported; rebuild the Wasm core to match this package')
+  }
+
   const deviceName = device || 'auto'
   if (deviceName === 'webgpu') {
     // Sync runtimes share one module/GPU state. Never silently reconfigure a
@@ -158,6 +164,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   }
 
   // --- Scratch pointers ---
+  let _diagnosticPtr = 0
   let _scratchLenPtr = 0, _scratchNumelPtr = 0, _scratchAxisPtr = 0
   let _scratchOutShapePtr = 0, _scratchOutNdimPtr = 0
   let _scratchPtrArrayPtr = 0
@@ -658,6 +665,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   }
 
   function freeScratch() {
+    if (_diagnosticPtr) Module._free(_diagnosticPtr)
+    _diagnosticPtr = 0
     if (_scratchPtrArrayPtr) {
       Module._free(_scratchPtrArrayPtr)
       _scratchPtrArrayPtr = 0
@@ -728,24 +737,49 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     })
   }
 
+  function copyContextDiagnostic(ctx) {
+    // Reserved at startup: copying a C failure must not itself require malloc.
+    if (Module._poly_ctx_error_copy(ctx, _diagnosticPtr, DIAGNOSTIC_SIZE) < 0) {
+      throw new Error('no completed diagnostic for this context')
+    }
+    return readDiagnostic(heapU8(), _diagnosticPtr)
+  }
+
+  function createCheckedContext() {
+    if (!_diagnosticPtr) _diagnosticPtr = malloc(DIAGNOSTIC_SIZE)
+    if (!_diagnosticPtr) throw new Error('diagnostic buffer allocation failed')
+    try {
+      const ctx = Module._poly_ctx_new_checked(_diagnosticPtr, DIAGNOSTIC_SIZE)
+      if (!ctx) throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr))
+      return ctx
+    } catch (error) {
+      Module._free(_diagnosticPtr)
+      _diagnosticPtr = 0
+      throw error
+    }
+  }
+
   function realizeTensorsSync(ctx, tensors) {
     requireSyncBackend('poly_realize_tensors', 'poly_realize_tensors_async')
     const n = tensors.length
     if (n === 0) return []
-    const inPtr = malloc(n * 4)
-    const outPtr = malloc(n * 4)
-    const h32 = heap32()
-    for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
-    for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
-    const rc = Module._poly_realize_tensors(ctx, inPtr, n, outPtr)
-    const out = new Array(n)
-    if (rc === 0) {
-      const h32b = heap32()
+    let inPtr = 0, outPtr = 0
+    try {
+      inPtr = malloc(n * 4)
+      outPtr = malloc(n * 4)
+      if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
+      const h32 = heap32()
+      for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
+      for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
+      const rc = Module._poly_realize_tensors(ctx, inPtr, n, outPtr)
+      if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
+      const out = new Array(n), h32b = heap32()
       for (let i = 0; i < n; i++) out[i] = h32b[(outPtr >>> 2) + i]
+      return out
+    } finally {
+      if (inPtr) Module._free(inPtr)
+      if (outPtr) Module._free(outPtr)
     }
-    Module._free(inPtr)
-    Module._free(outPtr)
-    return rc === 0 ? out : null
   }
 
   async function realizeTensorsAsync(ctx, tensors) {
@@ -754,13 +788,17 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       await ensureWebGPU()
       const n = tensors.length
       if (n === 0) return []
-      const inPtr = malloc(n * 4)
-      const outPtr = malloc(n * 4)
+      let inPtr = 0, outPtr = 0
       try {
+        inPtr = malloc(n * 4)
+        outPtr = malloc(n * 4)
+        if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
         const h32 = heap32()
         for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
         for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
         const rc = await callDevice('poly_realize_tensors', [ctx, inPtr, n, outPtr])
+        // Snapshot inside admission, before cleanup or the next queued operation.
+        if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
         const out = new Array(n)
         if (rc === 0) {
           const h32b = heap32()
@@ -854,7 +892,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   const ffi = {
     ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorPair),
     // Simple ops (no int64 arrays)
-    poly_ctx_new: Module._poly_ctx_new,
+    poly_ctx_new: createCheckedContext,
+    poly_ctx_error_copy: copyContextDiagnostic,
     poly_ctx_destroy: Module._poly_ctx_destroy,
     poly_ctx_set_logical_policy: Module._poly_ctx_set_logical_policy,
     poly_ctx_set_kernel_policy: Module._poly_ctx_set_kernel_policy,
@@ -2392,16 +2431,21 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     },
 
     tokenizerFromJSON(jsonBytes, strict) {
-      const ptr = allocBytes(jsonBytes)
-      const diagnostic = malloc(256)
+      let ptr = 0, diagnosticPtr = 0, handle = 0
       try {
-        const handle = Module._poly_tokenizer_from_json_ex(ptr, jsonBytes.length, strict ? 1 : 0, diagnostic, 256)
-        const warning = Module.UTF8ToString(diagnostic)
-        if (!handle) throw new Error('polygrad: ' + warning)
-        return { handle, warning }
+        ptr = allocBytes(jsonBytes)
+        diagnosticPtr = malloc(DIAGNOSTIC_SIZE)
+        if (!ptr || !diagnosticPtr) throw new Error('tokenizer argument allocation failed')
+        handle = Module._poly_tokenizer_from_json_checked(ptr, jsonBytes.length, strict ? 1 : 0, diagnosticPtr, DIAGNOSTIC_SIZE)
+        const diagnostic = readDiagnostic(heapU8(), diagnosticPtr)
+        if (!handle) throw diagnosticError(diagnostic)
+        return { handle, diagnostic }
+      } catch (error) {
+        if (handle) Module._poly_tokenizer_free(handle)
+        throw error
       } finally {
-        Module._free(diagnostic)
-        Module._free(ptr)
+        if (diagnosticPtr) Module._free(diagnosticPtr)
+        if (ptr) Module._free(ptr)
       }
     },
 

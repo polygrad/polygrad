@@ -19,12 +19,17 @@ function createNativeCore(device) {
   }
 
   const EXPECTED_ABI = 108
+
   const abi = binding.poly_abi_version()
   if (abi !== EXPECTED_ABI) {
     throw new Error(
       `polygrad native ABI mismatch: expected version ${EXPECTED_ABI}, got ${abi}. ` +
       'Rebuild the native addon with: npm run build:native'
     )
+  }
+
+  if (typeof binding.poly_diagnostics_version !== 'function' || binding.poly_diagnostics_version() !== 1) {
+    throw new Error('Polygrad diagnostic API missing or unsupported; rebuild the native addon to match this package')
   }
 
   const dtypeIds = {

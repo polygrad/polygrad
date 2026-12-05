@@ -12,6 +12,19 @@ static napi_value napi_poly_debug_level(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_diagnostics_version(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 0;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 0) {
+    napi_throw_type_error(env, NULL, "poly_diagnostics_version: wrong argument count");
+    return NULL;
+  }
+  int rc = poly_diagnostics_version();
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_extension_abi_version(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 0;
@@ -3611,6 +3624,21 @@ static napi_value napi_poly_tensor_var_axes(napi_env env, napi_callback_info inf
     return NULL;
   }
   return make_external(env, poly_tensor_var_axes(a0, a1, a2, a3, a4, a5));
+}
+static napi_value napi_poly_type_verify_kernel_graph(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_type_verify_kernel_graph: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  int rc = poly_type_verify_kernel_graph(a0, a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
 }
 static napi_value napi_poly_uop_abs(napi_env env, napi_callback_info info) {
   napi_value argv[2];

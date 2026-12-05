@@ -37,6 +37,7 @@ static napi_value napi_poly_extension_resolver(napi_env env, napi_callback_info 
 #include "codegen/codegen.h"
 #include "utils.h"
 #include "schedule/rangeify.h"
+#include "uop/spec.h"
 #include <limits.h>
 
 /* ── Error-checking macro ──────────────────────────────────────────────── */
@@ -45,12 +46,41 @@ static napi_value napi_poly_extension_resolver(napi_env env, napi_callback_info 
   do {                                                                                             \
     napi_status _s = (call);                                                                       \
     if (_s != napi_ok) {                                                                           \
-      const napi_extended_error_info *_ei;                                                         \
+      bool _pending = false;                                                                       \
+      napi_is_exception_pending((env), &_pending);                                                 \
+      if (_pending) return NULL;                                                                   \
+      const napi_extended_error_info *_ei = NULL;                                                  \
       napi_get_last_error_info((env), &_ei);                                                       \
-      napi_throw_error((env), NULL, _ei->error_message ? _ei->error_message : "N-API error");      \
+      napi_throw_error((env), NULL, _ei && _ei->error_message ? _ei->error_message : "N-API error"); \
       return NULL;                                                                                 \
     }                                                                                              \
   } while (0)
+
+#include "napi_diagnostic.h"
+
+static napi_value throw_diagnostic(napi_env env, const PolyDiagnostic *d, const char *fallback) {
+  bool pending = false;
+  napi_is_exception_pending(env, &pending);
+  if (pending) return NULL;
+  napi_value details = diagnostic_object(env, d);
+  if (!details) return NULL;
+  napi_value message, code, error, phase;
+  NAPI_CALL(
+      env,
+      napi_create_string_utf8(
+          env,
+          strcmp(d->code, "OPERATION_FAILED") == 0 || !d->message[0] ? fallback : d->message,
+          NAPI_AUTO_LENGTH, &message
+      )
+  );
+  NAPI_CALL(env, napi_create_string_utf8(env, d->code, NAPI_AUTO_LENGTH, &code));
+  NAPI_CALL(env, napi_create_error(env, code, message, &error));
+  NAPI_CALL(env, napi_create_string_utf8(env, d->phase, NAPI_AUTO_LENGTH, &phase));
+  NAPI_CALL(env, napi_set_named_property(env, error, "phase", phase));
+  NAPI_CALL(env, napi_set_named_property(env, error, "diagnostic", details));
+  napi_throw(env, error);
+  return NULL;
+}
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */
 
@@ -612,8 +642,34 @@ static void free_io_bindings(char **names, PolyIOBinding *bindings, int n) {
 
 static napi_value napi_poly_ctx_new(napi_env env, napi_callback_info info) {
   (void)info;
-  PolyCtx *ctx = poly_ctx_new();
-  return make_external(env, ctx);
+  PolyDiagnostic d;
+  PolyCtx *ctx = poly_ctx_new_checked(&d, sizeof(d));
+  if (!ctx) return throw_diagnostic(env, &d, "poly_ctx_new failed");
+  napi_value result;
+  napi_status status = napi_create_external(env, ctx, NULL, NULL, &result);
+  if (status != napi_ok) {
+    poly_ctx_destroy(ctx);
+    NAPI_CALL(env, status);
+  }
+  return result;
+}
+
+static napi_value napi_poly_ctx_error_copy(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "expected a Polygrad context");
+    return NULL;
+  }
+  PolyCtx *ctx = NULL;
+  NAPI_CALL(env, napi_get_value_external(env, argv[0], (void **)&ctx));
+  PolyDiagnostic d;
+  if (poly_ctx_error_copy(ctx, &d, sizeof(d)) < 0) {
+    napi_throw_error(env, NULL, "no completed diagnostic for this context");
+    return NULL;
+  }
+  return diagnostic_object(env, &d);
 }
 
 static napi_value napi_poly_ctx_destroy(napi_env env, napi_callback_info info) {
@@ -1880,43 +1936,58 @@ static napi_value napi_poly_realize_tensors(napi_env env, napi_callback_info inf
   size_t argc = 2;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
   PolyCtx *ctx = get_external(env, argv[0]);
-  bool is_arr;
-  napi_is_array(env, argv[1], &is_arr);
+  bool is_arr = false;
+  NAPI_CALL(env, napi_is_array(env, argv[1], &is_arr));
   if (!is_arr) {
-    napi_value empty;
-    napi_create_array_with_length(env, 0, &empty);
-    return empty;
+    napi_throw_type_error(env, NULL, "expected Tensor array");
+    return NULL;
   }
   uint32_t n;
-  napi_get_array_length(env, argv[1], &n);
-  PolyTensor **tensors = (PolyTensor **)malloc(n * sizeof(PolyTensor *));
+  NAPI_CALL(env, napi_get_array_length(env, argv[1], &n));
+  if (n > INT_MAX || n > SIZE_MAX / sizeof(PolyTensor *)) {
+    napi_throw_range_error(env, NULL, "Tensor array too large");
+    return NULL;
+  }
+  PolyTensor **tensors = calloc(n ? n : 1, sizeof(*tensors));
+  PolyTensor **outputs = calloc(n ? n : 1, sizeof(*outputs));
+  if (!tensors || !outputs) {
+    free(tensors);
+    free(outputs);
+    napi_throw_error(env, "OUT_OF_MEMORY", "realization argument allocation failed");
+    return NULL;
+  }
+  napi_status status = napi_ok;
   for (uint32_t i = 0; i < n; i++) {
     napi_value el;
-    napi_get_element(env, argv[1], i, &el);
-    tensors[i] = get_external(env, el);
+    status = napi_get_element(env, argv[1], i, &el);
+    if (status == napi_ok) status = napi_get_value_external(env, el, (void **)&tensors[i]);
+    if (status != napi_ok) break;
   }
-  PolyTensor **outputs = (PolyTensor **)calloc(n, sizeof(PolyTensor *));
-  if (!outputs) {
+  if (status != napi_ok) {
     free(tensors);
-    napi_value null_value;
-    napi_get_null(env, &null_value);
-    return null_value;
+    free(outputs);
+    NAPI_CALL(env, status);
   }
   int rc = poly_realize_tensors(ctx, tensors, (int)n, outputs);
+  PolyDiagnostic d;
+  /* Copy before host allocations or cleanup can run application callbacks. */
+  int has_error = rc ? poly_ctx_error_copy(ctx, &d, sizeof(d)) : 0;
   free(tensors);
   if (rc != 0) {
     free(outputs);
-    napi_value null_value;
-    napi_get_null(env, &null_value);
-    return null_value;
+    if (has_error == 1) return throw_diagnostic(env, &d, "poly_realize_tensors failed");
+    napi_throw_error(env, NULL, "poly_realize_tensors failed");
+    return NULL;
   }
   napi_value out;
-  NAPI_CALL(env, napi_create_array_with_length(env, n, &out));
-  for (uint32_t i = 0; i < n; i++) {
-    napi_value el = make_external(env, outputs[i]);
-    NAPI_CALL(env, napi_set_element(env, out, i, el));
+  status = napi_create_array_with_length(env, n, &out);
+  for (uint32_t i = 0; status == napi_ok && i < n; i++) {
+    napi_value el;
+    status = napi_create_external(env, outputs[i], NULL, NULL, &el);
+    if (status == napi_ok) status = napi_set_element(env, out, i, el);
   }
   free(outputs);
+  NAPI_CALL(env, status);
   return out;
 }
 
@@ -4944,19 +5015,28 @@ static napi_value napi_poly_tokenizer_from_json(napi_env env, napi_callback_info
   NAPI_CALL(env, napi_get_buffer_info(env, argv[0], &data, &len));
   bool strict = true;
   if (argc > 1) NAPI_CALL(env, napi_get_value_bool(env, argv[1], &strict));
-  char diagnostic[256];
-  PolyTokenizer *tok = poly_tokenizer_from_json_ex(
-      (const char *)data, (int)len, strict, diagnostic, sizeof(diagnostic)
-  );
-  if (!tok) {
-    napi_throw_error(env, NULL, diagnostic);
+  if (len > INT_MAX) {
+    napi_throw_range_error(env, NULL, "tokenizer JSON too large");
     return NULL;
   }
-  napi_value result, warning;
-  NAPI_CALL(env, napi_create_object(env, &result));
-  NAPI_CALL(env, napi_create_string_utf8(env, diagnostic, NAPI_AUTO_LENGTH, &warning));
-  NAPI_CALL(env, napi_set_named_property(env, result, "handle", make_external(env, tok)));
-  NAPI_CALL(env, napi_set_named_property(env, result, "warning", warning));
+  PolyDiagnostic d;
+  PolyTokenizer *tok =
+      poly_tokenizer_from_json_checked((const char *)data, (int)len, strict, &d, sizeof(d));
+  if (!tok) return throw_diagnostic(env, &d, "tokenizer JSON import failed");
+  napi_value result, handle, diagnostic = diagnostic_object(env, &d);
+  if (!diagnostic) {
+    poly_tokenizer_free(tok);
+    return NULL;
+  }
+  napi_status status = napi_create_object(env, &result);
+  if (status == napi_ok) status = napi_create_external(env, tok, NULL, NULL, &handle);
+  if (status == napi_ok) status = napi_set_named_property(env, result, "handle", handle);
+  if (status == napi_ok) status = napi_set_named_property(env, result, "diagnostic", diagnostic);
+  if (status != napi_ok) {
+    poly_tokenizer_free(tok);
+    NAPI_CALL(env, status);
+  }
+
   return result;
 }
 

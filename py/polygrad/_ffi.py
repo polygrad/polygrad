@@ -11,6 +11,7 @@ import ctypes.util
 import os
 import platform
 import sys
+from ._generated_diagnostic import PolyDiagnostic
 
 # --- Module-level state (populated by get_lib()) ---
 _lib = None
@@ -196,6 +197,37 @@ def _declare_signatures(lib):
     bind_special(lib, globals())
     return hasattr(lib, 'poly_cuda_available')
 
+
+def diagnostic_dict(record):
+    """Copy only owned scalar/text fields; retain no ctypes memory views."""
+    return {name: (value.decode('utf-8', errors='replace') if isinstance(value, bytes) else value)
+            for name, _ in record._fields_ for value in (getattr(record, name),)}
+
+
+def diagnostic_exception(record, fallback, kind=RuntimeError):
+    details = diagnostic_dict(record) if isinstance(record, PolyDiagnostic) else dict(record)
+    error = kind(fallback if details.get('code') == 'OPERATION_FAILED' else details.get('message') or fallback)
+    error.code = details.get('code', '')
+    error.phase = details.get('phase', '')
+    error.diagnostic = details
+    return error
+
+
+def context_exception(ctx, fallback):
+    record = PolyDiagnostic()
+    if _lib.poly_ctx_error_copy(ctx, ctypes.byref(record), ctypes.sizeof(record)) == 1:
+        return diagnostic_exception(record, fallback)
+    return RuntimeError(fallback)
+
+
+def new_context():
+    lib = get_lib()
+    record = PolyDiagnostic()
+    ctx = lib.poly_ctx_new_checked(ctypes.byref(record), ctypes.sizeof(record))
+    if not ctx:
+        raise diagnostic_exception(record, 'poly_ctx_new failed')
+    return ctx
+
 # --- Public API ---
 
 def get_lib():
@@ -233,7 +265,11 @@ def get_lib():
             f'Polygrad ABI mismatch: expected version {POLYGRAD_ABI_VERSION}, got {abi}. '
             'Rebuild the library or install a matching polygrad package.'
         )
+    if not hasattr(lib, 'poly_diagnostics_version'):
+        raise RuntimeError('Polygrad diagnostic API missing: rebuild the native library to match this package')
     has_cuda = _declare_signatures(lib)
+    if lib.poly_diagnostics_version() != 1:
+        raise RuntimeError('Unsupported Polygrad diagnostic API; install a matching package/core')
 
     # Build op name -> int mapping
     op_count = lib.poly_op_count()

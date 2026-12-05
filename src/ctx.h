@@ -9,6 +9,7 @@
 
 #include "polygrad.h"
 #include "arena.h"
+#include "error.h"
 
 /* Minimum allocation budget between automatic IR sweeps; large retained
  * graphs use a proportional budget so tracing cost is amortized. */
@@ -22,6 +23,10 @@ const uint8_t *poly_uop_cached_digest(const PolyUOp *u);
 const uint8_t *poly_uop_cache_digest(PolyCtx *ctx, PolyUOp *u, const uint8_t digest[32]);
 
 struct PolyCtx {
+  PolyErrorScope *error_scope;
+  PolyDiagnostic last_error;
+  const char *last_error_operation; /* Static operation name for clean snapshots. */
+  uint32_t next_operation_id;
   PolyArena *arena;
   PolyArena *scratch;
   PolyMap *cse;

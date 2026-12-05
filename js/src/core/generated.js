@@ -4,6 +4,7 @@ const { integer64 } = require('./integer')
 
 module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_debug_level: () => Module._poly_debug_level(),
+  poly_diagnostics_version: () => Module._poly_diagnostics_version(),
   poly_extension_abi_version: () => Module._poly_extension_abi_version(),
   poly_extension_supports_abi: (a0) => Module._poly_extension_supports_abi(Number(a0)),
   poly_get_max_kernel_buffers: () => Module._poly_get_max_kernel_buffers(),
@@ -312,6 +313,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
     for (const value of a2) integer64(value)
     return callWithInt64(Module._poly_tensor_var_axes, (a0 || 0), (a1 || 0), a2, Number(a3), +!!a4, (a5 || 0))
   },
+  poly_type_verify_kernel_graph: (a0, a1) => Module._poly_type_verify_kernel_graph((a0 || 0), (a1 || 0)),
   poly_uop_abs: (a0, a1) => Module._poly_uop_abs((a0 || 0), (a1 || 0)),
   poly_uop_acos: (a0, a1) => Module._poly_uop_acos((a0 || 0), (a1 || 0)),
   poly_uop_acosh: (a0, a1) => Module._poly_uop_acosh((a0 || 0), (a1 || 0)),

@@ -983,7 +983,11 @@ shared C tokenizer. Instances expose `encode(text)`, `decode(ids)`, `vocab_size`
 `bos_id`, `eos_id`, and `free()`, and support `with` for cleanup. They own their
 vocabulary independently of Tensor runtimes; `runtime.Tokenizer` is the same
 class. JSON accepts the supported byte-level BPE pipeline. Unsupported pipelines
-raise `ValueError`; `strict=False` permits skipping NFC only, with `UserWarning`.
+raise `ValueError`; `strict=False` permits skipping NFC only, with
+`PolygradWarning` (a `UserWarning` subclass exported by `polygrad`). Both errors
+and warnings carry `code` and an owned `diagnostic` dictionary, independently of
+debug verbosity. Warning filters can promote the warning to an exception; the
+unpublished tokenizer is freed in that case.
 Use Hugging Face tokenizers for other pipelines. No Unicode dependency is added.
 
 `create(device='cpu', kernels=True)` accepts the same kernel option as `Runtime`.

@@ -1381,7 +1381,7 @@ class Tensor:
         )
         if rc != 0:
             devices = ', '.join(sorted({str(t._device) for t in targets}))
-            raise RuntimeError(f'poly_realize_tensors failed for device(s): {devices}')
+            raise _ffi.context_exception(self._ctx, f'poly_realize_tensors failed for device(s): {devices}')
         return self
 
     def _buffer(self) -> Buffer:
@@ -1438,7 +1438,7 @@ class Tensor:
         # an independent copy, including after Tensor or Runtime disposal.
         out = np.empty(shape, dtype=np_dt)
         if _ffi._lib.poly_tensor_read(self._ctx, self._tensor, out.ctypes.data, out.nbytes) != 0:
-            raise RuntimeError('Tensor.numpy: tensor readback failed')
+            raise _ffi.context_exception(self._ctx, 'Tensor.numpy: tensor readback failed')
         return out
 
     @staticmethod

@@ -91,6 +91,18 @@ async function runNativeNapiCleanupErrors(pg) {
   console.log('  [PASS] native N-API rejects invalid array elements cleanly')
 }
 
+async function checkDiagnosticPendingException(pg) {
+  assert.throws(() => pg._core.ffi.poly_ctx_error_copy(), /context/)
+  assert.throws(() => pg._core.ffi.poly_ctx_error_copy({}))
+  const sentinel = new Error('array getter failed')
+  const inputs = []
+  Object.defineProperty(inputs, 0, {get() { throw sentinel }})
+  let error
+  try { pg._core.ffi.poly_realize_tensors(pg._core.ctx, inputs) } catch (e) { error = e }
+  assert.strictEqual(error, sentinel)
+  assert.deepStrictEqual(Array.from(new pg.Tensor([2]).add(1).toArray()), [3])
+}
+
 async function main() {
   await checkLogicalRuntimeOption(polygrad, 'native')
   await runNativeDeviceSelectionSmoke()
@@ -99,6 +111,7 @@ async function main() {
   const pg = await polygrad.create({ core: 'native' })
   await runNativeNapiCleanupErrors(pg)
   await runDiskCopy(pg)
+  await checkDiagnosticPendingException(pg)
   const syncResult = await runSyncContractTests(polygrad, pg, { core: 'native' })
   const tensorResult = await runTensorTests(pg, () => polygrad.create({ core: 'native', device: pg.device }))
   const instanceResult = await runModelRuntimeTests(pg, (opts = {}) => polygrad.create({ core: 'native', device: pg.device, ...opts }))

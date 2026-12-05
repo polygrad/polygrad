@@ -1946,6 +1946,17 @@ function checkTokenizerJSON(pg) {
   let error
   try { pg.Tokenizer.fromJSON(JSON.stringify(config)) } catch(e) { error = e }
   assert(error && /NFC/.test(error.message), 'strict JSON import must reject NFC')
+  assert(error.code === 'TOKENIZER_IMPORT' && error.diagnostic.phase === 'tokenizer.import', 'lost structured tokenizer failure')
+  const records = []
+  const withHandler = pg.Tokenizer.fromJSON(JSON.stringify(config), {strict:false, onWarning: d => records.push(d)})
+  withHandler.free()
+  assert(records.length === 1 && records[0].code === 'TOKENIZER_NORMALIZATION_SKIPPED', 'lost warning code')
+  assert(records[0].severity === 1 && records[0].outcome === 3, 'warning changed operation result')
+  const sentinel = new Error('warning handler failed')
+  let handlerError
+  try { pg.Tokenizer.fromJSON(JSON.stringify(config), {strict:false, onWarning: () => { throw sentinel }}) }
+  catch (e) { handlerError = e }
+  assert(handlerError === sentinel, 'warning callback error was replaced')
   const warn = console.warn, warnings = []
   console.warn = message => warnings.push(message)
   try {

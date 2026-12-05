@@ -16,4 +16,12 @@ class PolyWasmSyncUnsupported extends Error {
   }
 }
 
-module.exports = { PolyAsyncRequired, PolyWasmSyncUnsupported }
+function diagnosticError(diagnostic, fallback = 'polygrad operation failed') {
+  const error = new Error(diagnostic.code === 'OPERATION_FAILED' ? fallback : diagnostic.message || fallback)
+  error.code = diagnostic.code
+  error.phase = diagnostic.phase
+  error.diagnostic = { ...diagnostic }
+  return error
+}
+
+module.exports = { PolyAsyncRequired, PolyWasmSyncUnsupported, diagnosticError }

@@ -5,6 +5,7 @@ const Module = require('node:module')
 const {createRuntime, createRuntimeAsync} = require('../src/runtime')
 const {createNativeCore} = require('../src/core/native')
 const {createWasmCoreFromModule} = require('../src/core/wasm_common')
+const {DIAGNOSTIC_SIZE, readDiagnostic} = require('../src/core/generated_diagnostic')
 
 async function main() {
   let passed = 0, failed = 0
@@ -12,6 +13,19 @@ async function main() {
     try { await fn(); passed++; console.log('  [PASS] initialization: ' + name) }
     catch (e) { failed++; console.error('  [FAIL] initialization: ' + name + ': ' + e.stack) }
   }
+  await test('diagnostic decoder honors a byte subview', () => {
+    const backing = new Uint8Array(DIAGNOSTIC_SIZE + 32)
+    const bytes = backing.subarray(16, 16 + DIAGNOSTIC_SIZE)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    view.setUint32(0, 1, true)
+    view.setUint32(4, DIAGNOSTIC_SIZE, true)
+    const record = readDiagnostic(bytes, 0)
+    assert.equal(record.version, 1)
+    assert.equal(record.size, DIAGNOSTIC_SIZE)
+    assert.equal(record.native_code, 0)
+    assert.equal(record.native_domain, '')
+    assert.equal(record.device, '')
+  })
   for (const [mode, create] of [['sync', createRuntime], ['async', createRuntimeAsync]]) {
     await test(`${mode} rejects logical options before resolving a core`, async () => {
       let resolutions = 0
@@ -74,20 +88,25 @@ async function main() {
     })
   }
   const wasm = require('../../build/core.sync.js')
-  for (const failure of ['null_context', 'scratch_allocation', 'device']) {
+  for (const failure of ['diagnostic_allocation', 'null_context', 'constructor_exception', 'scratch_allocation', 'device']) {
     await test(`Wasm ${failure} failure frees all initialization allocations`, () => {
-      const original = Object.fromEntries(['_malloc','_free','_poly_ctx_new','_poly_ctx_destroy','_poly_ctx_set_preferred_device'].map(k => [k,wasm[k]]))
+      const original = Object.fromEntries(['_malloc','_free','_poly_ctx_new_checked','_poly_ctx_destroy','_poly_ctx_set_preferred_device'].map(k => [k,wasm[k]]))
       const allocations = new Set(), contexts = new Set()
       let afterContext = false, scratch = 0
       const marker = Error('device setup failed')
       wasm._malloc = n => {
+        if (failure === 'diagnostic_allocation' && n === DIAGNOSTIC_SIZE) return 0
         if (failure === 'scratch_allocation' && afterContext && ++scratch === 3) return 0
         const ptr = original._malloc(n); if (ptr) allocations.add(ptr); return ptr
       }
       wasm._free = ptr => { allocations.delete(ptr); return original._free(ptr) }
-      wasm._poly_ctx_new = () => {
+      wasm._poly_ctx_new_checked = (out, size) => {
         afterContext = true
-        const ptr = failure === 'null_context' ? 0 : original._poly_ctx_new()
+        if (failure === 'constructor_exception') throw marker
+        // Inject a null constructor result without a detail payload. The C
+        // allocation test separately verifies a real OUT_OF_MEMORY record.
+        if (failure === 'null_context') { wasm.HEAPU8.fill(0, out, out + size); return 0 }
+        const ptr = original._poly_ctx_new_checked(out, size)
         if (ptr) contexts.add(ptr)
         return ptr
       }
@@ -100,7 +119,8 @@ async function main() {
         for (let i=0;i<2;i++) {
           afterContext=false; scratch=0
           assert.throws(() => createWasmCoreFromModule(wasm,'cpu'),
-            failure === 'device' ? e => e === marker : /poly_ctx_new failed|scratch.*alloc/i)
+            failure === 'device' || failure === 'constructor_exception' ? e => e === marker
+              : /polygrad operation failed|scratch.*alloc|diagnostic buffer allocation failed/i)
           assert.equal(contexts.size, 0, 'abandoned C context')
           assert.equal(allocations.size, 0, 'abandoned Wasm scratch or lookup allocation')
         }

@@ -66,6 +66,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_ctx_destroy
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_ctx_error_copy':
+        fn = lib.poly_ctx_error_copy
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_ctx_get_logical_policy':
         fn = lib.poly_ctx_get_logical_policy
         fn.restype = ctypes.c_int
@@ -78,6 +82,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_ctx_new
         fn.restype = ctypes.c_void_p
         fn.argtypes = []
+    if only is None or only == 'poly_ctx_new_checked':
+        fn = lib.poly_ctx_new_checked
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_ctx_reset_counters':
         fn = lib.poly_ctx_reset_counters
         fn.restype = None
@@ -796,6 +804,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tokenizer_from_gguf
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_tokenizer_from_json_checked':
+        fn = lib.poly_tokenizer_from_json_checked
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_tokenizer_from_json_ex':
         fn = lib.poly_tokenizer_from_json_ex
         fn.restype = ctypes.c_void_p

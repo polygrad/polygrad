@@ -31,16 +31,30 @@ function createBoundTokenizerClass(runtime) {
       return new Tokenizer(handle)
     }
 
-    static fromJSON(jsonBytes, { strict = true } = {}) {
+    static fromJSON(jsonBytes, { strict = true, onWarning } = {}) {
+      if (onWarning !== undefined && typeof onWarning !== 'function') throw new TypeError('onWarning must be a function')
       if (typeof strict !== 'boolean') throw new TypeError('polygrad: tokenizer strict must be a boolean')
-      const api = _runtime._core.model
+      const core = _runtime._core
+      if (!core || _runtime._closing) throw new Error('polygrad runtime is disposed or closing')
+      const api = core.model
       if (typeof jsonBytes === 'string')
         jsonBytes = new TextEncoder().encode(jsonBytes)
       if (!(jsonBytes instanceof Uint8Array))
         jsonBytes = new Uint8Array(jsonBytes)
-      const { handle, warning } = api.tokenizerFromJSON(jsonBytes, strict)
-      if (warning) console.warn('polygrad: ' + warning)
-      return new Tokenizer(handle)
+      const { handle, diagnostic } = api.tokenizerFromJSON(jsonBytes, strict)
+      try {
+        if (diagnostic.severity === 1) {
+          if (onWarning) onWarning({ ...diagnostic })
+          else console.warn('polygrad: ' + diagnostic.message)
+        }
+        if (_runtime._core !== core || _runtime._closing) throw new Error('polygrad runtime is disposed or closing')
+        return new Tokenizer(handle)
+      } catch (error) {
+        // A caller's warning handler may dispose the runtime. Keep the
+        // context-free tokenizer's cleanup owner until publication, and never
+        // replace the caller's exception with a secondary cleanup exception.
+        try { api.tokenizerFree(handle) } finally { throw error }
+      }
     }
 
     encode(text) {

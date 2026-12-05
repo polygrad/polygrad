@@ -86,6 +86,98 @@ async function runTensorTests(pg, createRuntime) {
     try { await fn(runtime) } finally { await runtime.dispose() }
   }
 
+  for (const throws of [false, true]) {
+    await test(`diagnostics warning cleanup survives runtime disposal (${throws ? 'throw' : 'return'})`, isolatedRuntime(async rt => {
+      const api = rt._core.model, originalFree = api.tokenizerFree, originalCreate = api.tokenizerFromJSON
+      let freed = 0, handle, closing, error
+      const marker = new Error('warning handler failed after disposal')
+      api.tokenizerFree = h => { freed++; return originalFree(h) }
+      api.tokenizerFromJSON = (...args) => { const result = originalCreate(...args); handle = result.handle; return result }
+      const config = {...require('../../test/fixtures/tokenizer_byte_bpe.json'), normalizer:{type:'NFC'}}
+      try {
+        try {
+          rt.Tokenizer.fromJSON(JSON.stringify(config), {strict:false, onWarning() {
+            closing = rt.dispose()
+            if (throws) throw marker
+          }})
+        } catch (e) { error = e }
+        assert(throws ? error === marker : /disposed or closing/.test(String(error)), 'warning cleanup lost its primary cause')
+        assert(freed === 1, 'unpublished tokenizer must be freed exactly once')
+      } finally {
+        api.tokenizerFree = originalFree
+        api.tokenizerFromJSON = originalCreate
+        if (!freed && handle) originalFree(handle)
+        await closing
+      }
+    }))
+  }
+
+  await test('diagnostics synthetic verifier failure has an owned snapshot', isolatedRuntime(async rt => {
+    // A deliberately invalid kernel graph, independent of any scheduler bug.
+    const invalid = rt.uop.range(2, 77), valid = rt.uop.constant(2)
+    const {ffi, ctx} = rt._core
+    assert(!ffi.poly_type_verify_kernel_graph(ctx, invalid.raw))
+    const snapshot = ffi.poly_ctx_error_copy(ctx)
+    const error = require('../src/errors').diagnosticError(snapshot)
+    assert(error.code === 'COMPILER_GRAPH_INVALID' && error.diagnostic.range_id === 77)
+    assert(error.diagnostic.range_bound === 2 && error.message.includes('kind=WEAK'))
+    assert(error.diagnostic.device === '' && error.diagnostic.native_domain === '')
+    const before = JSON.stringify(error.diagnostic)
+    assert(ffi.poly_type_verify_kernel_graph(ctx, valid.raw))
+    const clean = ffi.poly_ctx_error_copy(ctx)
+    assert(clean.severity === 0 && clean.message === '' && clean.node_index === -1 && clean.range_kind === -1)
+    invalid.dispose(); valid.dispose()
+    await rt.dispose()
+    assert(JSON.stringify(error.diagnostic) === before)
+  }))
+
+  await test('diagnostics preserve verifier cause through realization and readback', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    async function graph() {
+      const a = new T(new Float32Array(Array.from({length:16}, (_, i) => i))).reshape([2, 1, 8])
+      const b = T.ones([2, 1, 8])
+      await a.realizeAsync(); await b.realizeAsync()
+      const p = a.add(1).contiguous(), pieces = [], owners = [a, b, p]
+      for (let i = 0; i < 2; i++) {
+        const t = p.shrink([[i, i + 1], [0, 1], [0, 8]]).reshape([1, 8])
+        const moved = t.shrink([[0, 1], [1, 8]]).cat(t.shrink([[0, 1], [0, 1]]), {dim:1})
+        const left = b.shrink([[i, i + 1], [0, 1], [0, 2]]).reshape([1, 2])
+        const right = b.shrink([[i, i + 1], [0, 1], [6, 8]]).reshape([1, 2])
+        pieces.push(left.cat(moved.shrink([[0, 1], [2, 6]]), right, {dim:1}))
+        owners.push(t, moved, left, right)
+      }
+      a.assign(pieces[0].stack(pieces[1], {dim:0}))
+      return {a, owners}
+    }
+    async function fail(read) {
+      const {a, owners} = await graph()
+      let error
+      try { if (read) await a.toArrayAsync(); else await a.realizeAsync() }
+      catch (e) { error = e }
+      assert(error && error.code === 'COMPILER_GRAPH_INVALID', 'lost verifier diagnostic: ' + error)
+      const d = error.diagnostic
+      assert(d.phase === 'schedule.verify_kernel_graph' && d.node_op === 'RANGE')
+      assert(d.dtype === 'weakint' && d.source_count === 1 && d.range_bound === 2)
+      assert(d.details.includes('CONST'), 'missing source-node summary')
+      const snapshot = JSON.stringify(d)
+      assertClose(await new T([2]).add(3).toArrayAsync(), [5], 0)
+      assert(JSON.stringify(d) === snapshot, 'subsequent operation overwrote error')
+      // Keep intermediates alive until the failure, as in the original example.
+      assert(owners.length === 11)
+      return error
+    }
+    const first = await fail(false), second = await fail(true)
+    assert(first.diagnostic.operation_id !== second.diagnostic.operation_id)
+    const left = await graph(), right = await graph()
+    const queued = await Promise.allSettled([left.a.realizeAsync(), right.a.realizeAsync()])
+    assert(queued.every(r => r.status === 'rejected' && r.reason.code === 'COMPILER_GRAPH_INVALID'))
+    assert(queued[0].reason.diagnostic.operation_id !== queued[1].reason.diagnostic.operation_id,
+      'queued failure borrowed the following operation record')
+    assertClose(await new T([8]).add(1).toArrayAsync(), [9], 0)
+    const completed = rt._core.ffi.poly_ctx_error_copy(rt._core.ctx)
+    assert(completed.severity === 0, 'successful read left a stale error')
+  }))
+
   async function test(name, fn) {
     if (testFilter && !name.includes(testFilter)) return
     try {

@@ -1242,9 +1242,9 @@ def test_bound_runtime_initialization_failure_releases_context(monkeypatch):
     import polygrad as pg
     from polygrad import _ffi
     allocated, destroyed = [], []
-    new, destroy = _ffi._lib.poly_ctx_new, _ffi._lib.poly_ctx_destroy
-    def allocate():
-        ctx = new()
+    new, destroy = _ffi._lib.poly_ctx_new_checked, _ffi._lib.poly_ctx_destroy
+    def allocate(*args):
+        ctx = new(*args)
         allocated.append(ctx)
         return ctx
     def release(ctx):
@@ -1252,7 +1252,7 @@ def test_bound_runtime_initialization_failure_releases_context(monkeypatch):
         destroy(ctx)
     def fail(runtime):
         raise MemoryError('namespace allocation')
-    monkeypatch.setattr(_ffi._lib, 'poly_ctx_new', allocate)
+    monkeypatch.setattr(_ffi._lib, 'poly_ctx_new_checked', allocate)
     monkeypatch.setattr(_ffi._lib, 'poly_ctx_destroy', release)
     monkeypatch.setattr(pg.nn, '_bind_runtime', fail)
     try:

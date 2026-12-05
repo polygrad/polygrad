@@ -1975,7 +1975,7 @@ PolyTensor *poly_tensor_contiguous(PolyCtx *ctx, PolyTensor *src) {
   return tensor_unary_result(ctx, src, logical, physical);
 }
 
-int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes) {
+static int tensor_read_impl(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes) {
   if (!ctx || !tensor || tensor->owner_ctx != ctx || !tensor->uop_physical) return -1;
   PolyUOp *root = tensor->uop_physical;
   if (poly_dtype_is_weak(root->dtype)) return -1;
@@ -2007,13 +2007,23 @@ int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes)
     if (!prepared) return -1;
   }
   PolyTensor *realized = NULL;
-  int rc = poly_realize_tensors(ctx, &prepared, 1, &realized);
+  int rc = poly_realize_tensors_in_scope(ctx, &prepared, 1, &realized, true);
+  if (!rc) poly_error_outcome(ctx, 3);
   PolyUOp *buffer = !rc && realized ? poly_uop_buffer(ctx, realized->uop_physical) : NULL;
   if (!buffer || poly_buffer_ensure_allocated(ctx, buffer, prepared->device) != 0)
     rc = -1;
   else
     rc = poly_buffer_read(ctx, buffer, dst, nbytes);
   poly_tensor_release(prepared);
+  return rc;
+}
+
+int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_tensor_read");
+  int rc = tensor_read_impl(ctx, tensor, dst, nbytes);
+  poly_error_end(ctx, &scope, rc);
   return rc;
 }
 

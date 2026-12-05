@@ -653,6 +653,36 @@ Emscripten sends C stdout to `console.log` and stderr to `console.error`;
 kernel and graph dumps use stderr even when execution succeeds. WebGPU kernel
 dumps show WGSL source. These console messages do not themselves throw JavaScript exceptions.
 
+Kernel-graph verification failures now carry `code`, `phase` and an owned
+`diagnostic` record on Python/JavaScript exceptions, including when realization
+is triggered by readback. The record identifies the rejected node, source
+summaries and known RANGE arguments; it does not infer which rewrite caused the
+invalid graph. These details are available at debug level zero. Context startup
+and tokenizer JSON imports also provide structured diagnostics. Other failure
+paths are being migrated and may still report a generic cause.
+
+Native C callers can use `poly_ctx_error_copy` immediately after a covered
+failed call, or `poly_ctx_new_checked` before a context exists. Records own their
+text and survive subsequent calls or context destruction. `outcome` records
+unknown (0), not started (1), possibly written (2), or completed (3); failure
+does not imply an update can safely be retried. Diagnostic API version 1 is
+additive to ABI 108. New frontends require a core providing that API.
+
+The v1 record also separates `device`, `native_domain` and `native_code` from
+display text. Empty device/domain means unknown or inapplicable; flags bit 1
+marks a present native code. These fields are reserved for the relevant runtime
+owners as their diagnostics are migrated. Successful calls update only small
+metadata fields; a clean, owned record is materialized when explicitly queried.
+For C callers, `size` reports the valid copied prefix. Short copies terminate
+partial strings and set `truncated` where it fits; oversized tails are zeroed.
+
+Warnings describe successful operations with caveats and are separate from
+debug verbosity. Tokenizer warnings retain Python's warning filters and JS's
+console default; JavaScript callers can supply `onWarning(diagnostic)` to
+`Tokenizer.fromJSON`. Existing Tinygrad-compatible debug-gated weight-loading
+messages keep their visibility rules. Compiler warnings during `make` are
+controlled by compiler flags, not `POLY_DEBUG`.
+
 `POLY_LIB` is Python's explicit native-library path; an invalid Python path
 fails without falling back to another installation. Node loads its packaged
 addon or Wasm via `POLY_CORE`. The obsolete `POLY_DEVICE` and `POLYGRAD_LIB` names are not recognized.

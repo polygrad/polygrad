@@ -7,6 +7,8 @@ import weakref
 
 from . import _ffi
 
+from .errors import PolygradWarning
+
 
 class Tokenizer:
     def __init__(self, handle):
@@ -26,19 +28,23 @@ class Tokenizer:
         raw = data if isinstance(data, bytes) else memoryview(data).tobytes()
         if len(raw) > 2**31 - 1:
             raise ValueError('tokenizer JSON exceeds int32 length')
-        diagnostic = C.create_string_buffer(256)
-        handle = _ffi.get_lib().poly_tokenizer_from_json_ex(raw, len(raw), strict, diagnostic, len(diagnostic))
-        message = diagnostic.value.decode('utf-8', errors='replace')
+        diagnostic = _ffi.PolyDiagnostic()
+        handle = _ffi.get_lib().poly_tokenizer_from_json_checked(
+            raw, len(raw), strict, C.byref(diagnostic), C.sizeof(diagnostic))
         if not handle:
-            raise ValueError(message or 'tokenizer JSON import failed')
-        tok = cls(handle)
+            raise _ffi.diagnostic_exception(diagnostic, 'tokenizer JSON import failed', ValueError)
+        tok = None
         try:
-            if message:
-                warnings.warn(message, UserWarning, stacklevel=2)
+            tok = cls(handle)
+            if diagnostic.severity == 1:
+                warnings.warn(PolygradWarning(_ffi.diagnostic_dict(diagnostic)), stacklevel=2)
+            return tok
         except BaseException:
-            tok.free()
+            if tok is not None:
+                tok.free()
+            else:
+                _ffi.get_lib().poly_tokenizer_free(handle)
             raise
-        return tok
 
     @classmethod
     def from_gguf(cls, data):

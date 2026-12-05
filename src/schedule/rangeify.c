@@ -2971,7 +2971,7 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
       ctx, kernel_graph, poly_pm_no_indexing_calls(), NULL, false, false
   );
   double t_no_index = timing ? poly_now_ms() : 0.0;
-  if (!kernel_graph || !poly_type_verify_kernel_graph(ctx, kernel_graph)) return NULL;
+  if (!kernel_graph || !poly_verify_kernel_graph_in_scope(ctx, kernel_graph)) return NULL;
   if (timing) {
     int n_topo = 0;
     PolyUOp **topo_dbg = poly_uop_toposort_alloc(ctx, kernel_graph, &n_topo);

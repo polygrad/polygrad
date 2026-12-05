@@ -1,4 +1,11 @@
 {
+  "poly_type_verify_kernel_graph": {"frontend":"status"},
+  "poly_type_verify_tensor": {"exclude":"C-only"},
+  "poly_type_verify_program": {"exclude":"C-only"},
+  "poly_diagnostics_version": {"frontend":"status"},
+  "poly_ctx_error_copy": {"manual":["python","native","wasm"],"python":{"pointers":{"out":"record"}}},
+  "poly_ctx_new_checked": {"manual":["python","wasm"],"python":{"pointers":{"out":"record"}}},
+  "poly_tokenizer_from_json_checked": {"manual":["python","wasm"],"python":{"pointers":{"out":"record"}}},
   "poly_apply_earliest_rewrites": {"exclude":"C-only"},
   "poly_apply_movement_op": {"exclude":"C-only"},
   "poly_apply_rangeify": {"exclude":"C-only"},

@@ -452,6 +452,12 @@ Encoding accepts embedded NUL, and decoding preserves both NUL and leading U+FEF
 
 `pg.Tokenizer.fromJSON(jsonBytes, {strict:false})` additionally permits a
 declared NFC normalizer to be skipped, with a console warning at load time.
+Pass `{strict:false, onWarning(diagnostic) { /* inspect or report */ }}` to
+receive the owned warning record instead. Its `code` is
+`TOKENIZER_NORMALIZATION_SKIPPED`; strict failures throw an Error with `code`
+and `diagnostic`. A throwing warning handler frees the unpublished tokenizer
+and preserves the handler's exception. Warning delivery is independent of debug
+verbosity.
 This can change token IDs for decomposed text; it is not exact Qwen tokenization.
 No other unsupported stage is ignored. CLIP pipelines, WordPiece and Unigram
 still require an external tokenizer, such as Hugging Face tokenizers.

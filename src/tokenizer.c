@@ -6,6 +6,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+#include "error.h"
 #include "tokenizer.h"
 #include "loaders/gguf_decode.h"
 #include "tokenizer_unicode.h"
@@ -985,4 +986,31 @@ int poly_tokenizer_bos_id(const PolyTokenizer *tok) {
 }
 int poly_tokenizer_eos_id(const PolyTokenizer *tok) {
   return tok ? tok->eos_id : -1;
+}
+
+PolyTokenizer *poly_tokenizer_from_json_checked(
+    const char *json_data,
+    int json_len,
+    int strict,
+    PolyDiagnostic *out,
+    size_t out_size
+) {
+  PolyDiagnostic d;
+  poly_diagnostic_init(&d, "poly_tokenizer_from_json");
+  /* The legacy constructor already owns validation and its one permitted
+   * approximation. This adapter does not infer a warning from printed output. */
+  char message[256];
+  PolyTokenizer *tok =
+      poly_tokenizer_from_json_ex(json_data, json_len, strict, message, sizeof(message));
+  d.outcome = tok ? 3 : 1;
+  if (!tok || message[0]) {
+    d.severity = tok ? 1 : 2;
+    poly_diagnostic_text(
+        &d, d.code, sizeof(d.code), tok ? "TOKENIZER_NORMALIZATION_SKIPPED" : "TOKENIZER_IMPORT"
+    );
+    poly_diagnostic_text(&d, d.phase, sizeof(d.phase), "tokenizer.import");
+    poly_diagnostic_text(&d, d.message, sizeof(d.message), message);
+  }
+  poly_diagnostic_copy(&d, out, out_size);
+  return tok;
 }

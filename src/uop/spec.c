@@ -3,6 +3,9 @@
 #include "uop/spec.h"
 
 #include "device.h"
+#include "error.h"
+#include <inttypes.h>
+#include <string.h>
 
 #include <stdio.h>
 
@@ -438,22 +441,118 @@ static bool verify_kernel_graph_uop(PolyCtx *ctx, PolyUOp *u) {
   }
 }
 
+/* Keep the numeric kind in the record and a readable enum name in its message. */
+static const char *axis_kind_name(int kind) {
+  static const char *names[] = {
+      [POLY_AXIS_DEVICE] = "DEVICE",
+      [POLY_AXIS_GLOBAL] = "GLOBAL",
+      [POLY_AXIS_WARP] = "WARP",
+      [POLY_AXIS_LOCAL] = "LOCAL",
+      [POLY_AXIS_WEAK] = "WEAK",
+      [POLY_AXIS_GROUP_REDUCE] = "GROUP_REDUCE",
+      [POLY_AXIS_REDUCE] = "REDUCE",
+      [POLY_AXIS_UPCAST] = "UPCAST",
+      [POLY_AXIS_UNROLL] = "UNROLL",
+      [POLY_AXIS_THREAD] = "THREAD",
+      [POLY_AXIS_PLACEHOLDER] = "PLACEHOLDER",
+      [POLY_AXIS_LOOP] = "LOOP",
+  };
+  return kind >= 0 && (size_t)kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "UNKNOWN";
+}
+
 /* Current Tinygrad uop/spec.py:35-44 `type_verify`, with
  * `enter_calls=False` as required by get_kernel_graph. */
-bool poly_type_verify_kernel_graph(PolyCtx *ctx, PolyUOp *root) {
-  if (!ctx || !root) return false;
+bool poly_verify_kernel_graph_in_scope(PolyCtx *ctx, PolyUOp *root) {
+  if (!ctx || !root) {
+    poly_error_set(ctx, "INVALID_ARGUMENT", "schedule.verify_kernel_graph", "kernel graph is null");
+    return false;
+  }
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, root, &n_topo, NULL, false);
-  if (!topo) return false;
+  if (!topo) {
+    poly_error_set(
+        ctx, "OUT_OF_MEMORY", "schedule.verify_kernel_graph", "could not traverse kernel graph"
+    );
+    return false;
+  }
   for (int i = 0; i < n_topo; i++) {
     if (verify_kernel_graph_uop(ctx, topo[i])) continue;
     fprintf(
         stderr, "polygrad: UOp verification failed at %d on %s %s %d\n", i,
         poly_op_name(topo[i]->op), poly_dtype_name(topo[i]->dtype), topo[i]->n_src
     );
+    char message[256];
+    PolyUOp *u = topo[i];
+    snprintf(
+        message, sizeof(message), "UOp verification failed at %d on %s %s (%d source%s)", i,
+        poly_op_name(u->op), poly_dtype_name(u->dtype), u->n_src, u->n_src == 1 ? "" : "s"
+    );
+    PolyDiagnostic *d =
+        poly_error_set(ctx, "COMPILER_GRAPH_INVALID", "schedule.verify_kernel_graph", message);
+    if (d) {
+      d->node_index = i;
+      d->source_count = u->n_src;
+      poly_diagnostic_text(d, d->node_op, sizeof(d->node_op), poly_op_name(u->op));
+      poly_diagnostic_text(d, d->dtype, sizeof(d->dtype), poly_dtype_name(u->dtype));
+      if (u->op == POLY_OP_RANGE) {
+        d->range_id = poly_range_axis_id(u->arg);
+        d->range_kind = poly_range_axis_type(u->arg);
+        if (u->n_src && u->src[0]->op == POLY_OP_CONST && u->src[0]->arg.kind == POLY_ARG_INT) {
+          d->flags |= 1;
+          d->range_bound = u->src[0]->arg.i;
+        }
+      }
+      if (u->op == POLY_OP_RANGE) {
+        char description[384] = {0};
+        int n = snprintf(
+            description, sizeof(description), "%s; range id=%" PRId64 " kind=%s", message,
+            d->range_id, axis_kind_name(d->range_kind)
+        );
+        if (n < 0 || (size_t)n >= sizeof(description)) d->truncated = 1;
+        if (n >= 0 && (size_t)n < sizeof(description) && (d->flags & 1)) {
+          int written = snprintf(
+              description + n, sizeof(description) - (size_t)n, "; bound=%" PRId64, d->range_bound
+          );
+          if (written < 0 || (size_t)written >= sizeof(description) - (size_t)n) d->truncated = 1;
+        }
+        poly_diagnostic_text(d, d->message, sizeof(d->message), description);
+      }
+      /* Snapshot only bounded facts, never retain a node/scratch pointer.
+       * This describes the rejected node, not an inferred root-cause rewrite. */
+      for (int j = 0; j < u->n_src; j++) {
+        size_t used = strlen(d->details);
+        if (sizeof(d->details) - used < 64) {
+          d->truncated = 1;
+          break;
+        }
+        PolyUOp *s = u->src[j];
+        char arg[64];
+        if (s->arg.kind == POLY_ARG_INT)
+          snprintf(arg, sizeof(arg), "int:%" PRId64, s->arg.i);
+        else
+          snprintf(arg, sizeof(arg), "kind:%d", (int)s->arg.kind);
+        int written = snprintf(
+            d->details + used, sizeof(d->details) - used, "src[%d]=%s %s arg=%s; ", j,
+            poly_op_name(s->op), poly_dtype_name(s->dtype), arg
+        );
+        if (written < 0 || (size_t)written >= sizeof(d->details) - used) {
+          d->truncated = 1;
+          break;
+        }
+      }
+    }
     poly_uop_toposort_free(topo);
     return false;
   }
   poly_uop_toposort_free(topo);
   return true;
+}
+
+bool poly_type_verify_kernel_graph(PolyCtx *ctx, PolyUOp *root) {
+  if (!ctx) return false;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_type_verify_kernel_graph");
+  bool ok = poly_verify_kernel_graph_in_scope(ctx, root);
+  poly_error_end(ctx, &scope, ok ? 0 : -1);
+  return ok;
 }

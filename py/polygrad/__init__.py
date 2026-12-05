@@ -21,6 +21,7 @@ from .model import Model, _dispose_models_for_ctx, _model_capture_active
 from .jit import CompiledCallable, Jit, JitError, TinyJit, _dispose_jits_for_ctx, compile, jit
 from .function import function
 from .tokenizer import Tokenizer
+from .errors import PolygradWarning
 from .uop.ops import UOp, _dispose_uops_for_ctx
 from .helpers import Context, LOGICAL, _normalize_logical_policy, fetch, getenv
 from . import nn as nn
@@ -320,9 +321,7 @@ class Runtime:
     def __init__(self, *, device='auto', logical=None, kernels=None):
       lib = _ffi.get_lib()
       self._device = Device.canonicalize(None if str(device).lower() == 'auto' else device)
-      self._ctx = lib.poly_ctx_new()
-      if not self._ctx:
-          raise RuntimeError('poly_ctx_new failed; check POLY_LOGICAL')
+      self._ctx = _ffi.new_context()
       self._disposed = False
       try:
           policy = _normalize_logical_policy(logical)
@@ -444,7 +443,7 @@ __all__ = [
     'Tensor', 'Variable', 'BoundVariable', 'UOp', 'dtypes', 'Device', 'Model', 'nn',
     'GlobalCounters', 'Context', 'LOGICAL', 'fetch', 'getenv', 'function',
     'CompiledCallable', 'Jit', 'TinyJit', 'JitError', 'Runtime', 'create',
-    'compile', 'jit', 'stats', 'collect', 'clear_schedule_cache', 'can_run', 'Tokenizer',
+    'compile', 'jit', 'stats', 'collect', 'clear_schedule_cache', 'can_run', 'Tokenizer', 'PolygradWarning',
 ]
 
 try:
@@ -457,12 +456,7 @@ def _initialize_default_ctx():
     global _default_ctx, GlobalCounters
     from . import helpers
     lib = _ffi.get_lib()
-    ctx = lib.poly_ctx_new()
-    if not ctx:
-        import os
-        if os.environ.get('POLY_LOGICAL', '2') not in ('0', '1', '2'):
-            raise RuntimeError('invalid POLY_LOGICAL: expected 0, 1, or 2')
-        raise RuntimeError('poly_ctx_new failed: check POLY_LOGICAL (0, 1, or 2), DEFAULT_FLOAT/INT, and allocation failures')
+    ctx = _ffi.new_context()
     try:
         counters = _global_counters_class(ctx)
         atexit.register(_dispose_default_ctx)

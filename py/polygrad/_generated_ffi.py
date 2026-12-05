@@ -4,6 +4,8 @@ import ctypes
 def bind(lib):
     lib.poly_debug_level.restype = ctypes.c_int
     lib.poly_debug_level.argtypes = []
+    lib.poly_diagnostics_version.restype = ctypes.c_int
+    lib.poly_diagnostics_version.argtypes = []
     lib.poly_extension_abi_version.restype = ctypes.c_int
     lib.poly_extension_abi_version.argtypes = []
     lib.poly_extension_supports_abi.restype = ctypes.c_int
@@ -388,6 +390,8 @@ def bind(lib):
     lib.poly_tensor_uop_physical.argtypes = [ctypes.c_void_p]
     lib.poly_tensor_var_axes.restype = ctypes.c_void_p
     lib.poly_tensor_var_axes.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool, ctypes.c_void_p]
+    lib.poly_type_verify_kernel_graph.restype = ctypes.c_bool
+    lib.poly_type_verify_kernel_graph.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_abs.restype = ctypes.c_void_p
     lib.poly_uop_abs.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_acos.restype = ctypes.c_void_p

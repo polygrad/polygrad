@@ -32,14 +32,14 @@ class Call:
     def __setattr__(self, key, value): setattr(self.fn, key, value)
     def __call__(self, *args):
         result = self.fn(*args)
-        if self.name == 'poly_ctx_new' and result: live.add(result)
+        if self.name == 'poly_ctx_new_checked' and result: live.add(result)
         if self.name == 'poly_ctx_destroy': live.remove(args[0])
         return result
 class Library(original_cdll):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if args and os.path.realpath(str(args[0])) == os.path.realpath(os.environ['POLY_LIB']):
-            for name in ('poly_ctx_new', 'poly_ctx_destroy'):
+            for name in ('poly_ctx_new_checked', 'poly_ctx_destroy'):
                 setattr(self, name, Call(getattr(self, name), name))
 ctypes.CDLL = Library
 failure = sys.argv[1]

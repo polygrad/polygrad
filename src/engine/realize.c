@@ -2551,8 +2551,10 @@ static int poly_realize_tensors_impl(
 
   linear = poly_create_linear_with_vars(ctx, big_call, &var_bindings, &n_var_bindings);
   if (!linear) goto cleanup;
+  poly_error_outcome(ctx, 0); /* Execution internals have not all been instrumented yet. */
   rc = poly_realize_linear(ctx, linear, var_bindings, n_var_bindings);
   if (rc != 0) goto cleanup;
+  poly_error_outcome(ctx, 3);
   execution_succeeded = true;
   int n_materialized = 0;
   for (int pending = 0; pending < n_pending; pending++) {
@@ -2592,7 +2594,7 @@ cleanup:
   return rc;
 }
 
-int poly_realize_tensors_ex(
+int poly_realize_tensors_in_scope(
     PolyCtx *ctx,
     PolyTensor **inputs,
     int n,
@@ -2604,6 +2606,21 @@ int poly_realize_tensors_ex(
   if (!update_stats) ctx->stats_suppression_depth++;
   int rc = poly_realize_tensors_impl(ctx, inputs, n, outputs);
   if (!update_stats) ctx->stats_suppression_depth--;
+  return rc;
+}
+
+int poly_realize_tensors_ex(
+    PolyCtx *ctx,
+    PolyTensor **inputs,
+    int n,
+    PolyTensor **outputs,
+    bool update_stats
+) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_realize_tensors");
+  int rc = poly_realize_tensors_in_scope(ctx, inputs, n, outputs, update_stats);
+  poly_error_end(ctx, &scope, rc);
   return rc;
 }
 

@@ -327,6 +327,34 @@ async function runWasmOwnershipTests() {
     }
   })
 
+  await test('diagnostic snapshots refresh heap views and own their text', async () => {
+    const pg = await polygrad.createAsync({core:'wasm'})
+    const core = pg._core, Module = core.Module
+    const original = Module._poly_tokenizer_from_json_checked
+    const before = core.heapU8().byteLength
+    let allocation = 0
+    try {
+      Module._poly_tokenizer_from_json_checked = (...args) => {
+        const result = original(...args)
+        allocation = Module._malloc(before)
+        return result
+      }
+      let error
+      try { pg.Tokenizer.fromJSON('{}') } catch (e) { error = e }
+      if (!error || error.code !== 'TOKENIZER_IMPORT') throw new Error('lost diagnostic after heap growth')
+      if (core.heapU8().byteLength <= before) throw new Error('memory did not grow')
+      const message = error.diagnostic.message
+      Module._poly_tokenizer_from_json_checked = original
+      const tok = pg.Tokenizer.fromJSON(JSON.stringify(require('../../test/fixtures/tokenizer_byte_bpe.json')))
+      tok.free()
+      if (error.diagnostic.message !== message) throw new Error('snapshot retained a heap view')
+    } finally {
+      Module._poly_tokenizer_from_json_checked = original
+      if (allocation) Module._free(allocation)
+      await pg.dispose()
+    }
+  })
+
   await test('host write allocation failure does not write through address zero', async () => {
     const pg = await polygrad.create({ core: 'wasm' })
     const core = pg._core

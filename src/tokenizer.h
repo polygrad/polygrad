@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,15 @@ PolyTokenizer *poly_tokenizer_create(const char **tokens, const int *types, int 
  * unsupported pipelines. No normalization, padding or special-token insertion.
  */
 PolyTokenizer *poly_tokenizer_from_json(const char *json_data, int json_len);
+/* Same strict/permissive contract as _ex, with an owned structured diagnostic.
+ * Exact success has severity 0, approximated success 1, failure 2. */
+PolyTokenizer *poly_tokenizer_from_json_checked(
+    const char *json_data,
+    int json_len,
+    int strict,
+    PolyDiagnostic *out,
+    size_t out_size
+);
 
 /*
  * strict=0 permits skipping NFC normalization, and no other approximation.
