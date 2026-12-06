@@ -1,3 +1,4 @@
+#include "error.h"
 #include "runtime_webgpu.h"
 #include "runtime/checked.h"
 

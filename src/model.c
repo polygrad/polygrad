@@ -566,8 +566,6 @@ struct PolyModel {
   bool has_portable_source; /* false for bound compiled-program imports */
   PolyModelStage stage;
   PolyModelBuildState *build;
-  PolyDiagnostic last_error;
-
   NamedBuf *bufs;
   int n_bufs;
   bool has_physical_capture;
@@ -602,6 +600,8 @@ struct PolyModel {
    * portable roots own their producer DAG across IR collection. */
   PolyUOp **residency_roots;
   int n_residency_roots;
+  /* Failure text must not separate the frequently used Model metadata. */
+  PolyDiagnostic last_error;
 };
 
 static void runtime_modules_free(RuntimeModule *modules, int n_modules);

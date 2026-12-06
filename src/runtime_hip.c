@@ -11,6 +11,7 @@
 
 #ifdef POLY_HAS_HIP
 
+#include "error.h"
 #include "codegen/codegen.h"
 #include "runtime/checked.h"
 #include <pthread.h>

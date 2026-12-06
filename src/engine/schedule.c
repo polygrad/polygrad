@@ -3677,18 +3677,15 @@ int poly_allocator_copy_in_scope(
   return rc;
 }
 
-/* Keep the published descriptor ABI while carrying causes through the
- * runtime's explicit owning call. CPU/X86/custom callbacks stay direct. */
-static int backend_execute_checked(
+/* Keep GPU diagnostic locals out of CPU execution's stack frame. These adapters
+ * are not rare on a GPU; noinline controls stack ownership, not branch frequency. */
+static __attribute__((noinline)) int backend_execute_device_checked(
     PolyCtx *ctx,
     PolyDevice device,
     PolyRunner *runner,
     void **args,
     int n_args
 ) {
-  if (runner->execute) return runner->execute(runner, args, n_args);
-  const PolyBackendDesc *backend = poly_backend_get(device);
-  if (!backend || !backend->execute) return -1;
 #ifdef POLY_HAS_CUDA
   if (device == POLY_DEVICE_CUDA) {
     PolyDiagnostic diagnostic;
@@ -3716,6 +3713,23 @@ static int backend_execute_checked(
     return rc;
   }
 #endif
+  return -1;
+}
+
+/* Keep the published descriptor ABI while carrying causes through the
+ * runtime's explicit owning call. CPU/X86/custom callbacks stay direct. */
+static int backend_execute_checked(
+    PolyCtx *ctx,
+    PolyDevice device,
+    PolyRunner *runner,
+    void **args,
+    int n_args
+) {
+  if (runner->execute) return runner->execute(runner, args, n_args);
+  const PolyBackendDesc *backend = poly_backend_get(device);
+  if (!backend || !backend->execute) return -1;
+  if (device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU)
+    return backend_execute_device_checked(ctx, device, runner, args, n_args);
   return backend->execute(runner, args, n_args);
 }
 
@@ -4824,7 +4838,8 @@ static void graph_cache_entry_destroy(PolyCtx *ctx, PolyGraphCacheEntry *entry) 
 }
 
 /* Current Tinygrad engine/realize.py:get_graph_runtime + exec_graph. */
-static int poly_exec_linear_graph(
+/* Graph execution owns driver diagnostic storage; ordinary CPU LINEARs do not. */
+static __attribute__((noinline)) int poly_exec_linear_graph(
     PolyCtx *ctx,
     PolyUOp *call,
     PolyVarBinding *bindings,

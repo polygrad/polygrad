@@ -9,7 +9,6 @@
 
 #include "polygrad.h"
 #include "arena.h"
-#include "error.h"
 
 /* Minimum allocation budget between automatic IR sweeps; large retained
  * graphs use a proportional budget so tracing cost is amortized. */
@@ -23,8 +22,11 @@ const uint8_t *poly_uop_cached_digest(const PolyUOp *u);
 const uint8_t *poly_uop_cache_digest(PolyCtx *ctx, PolyUOp *u, const uint8_t digest[32]);
 
 struct PolyCtx {
-  PolyErrorScope *error_scope;
-  PolyDiagnostic last_error;
+  struct PolyErrorScope *error_scope;
+  /* Completed-result metadata stays hot; the owned failure payload is cold. */
+  uint32_t last_error_severity;
+  uint32_t last_error_outcome;
+  uint32_t last_error_operation_id;
   const char *last_error_operation; /* Static operation name for clean snapshots. */
   uint32_t next_operation_id;
   PolyArena *arena;
@@ -105,6 +107,7 @@ struct PolyCtx {
   int kernel_policy; /* -1 Wasm GEMM only, 0 off, 1 all; environment sampled at creation */
   bool kernel_policy_locked;
   PolyFrontendBufferReleaseFn frontend_buffer_release;
+  PolyDiagnostic last_error; /* Read only when last_error_severity == 2. */
 };
 
 typedef PolyArenaMark PolyScratchMark;

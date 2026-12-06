@@ -21,12 +21,27 @@ static void setting_acquire(void) {
   }
 }
 
+static bool setting_value(PolyIntSetting *setting, int *value) {
+  if (!__atomic_load_n(&setting->initialized, __ATOMIC_ACQUIRE)) return false;
+  /* The first publication releases initialized; later scoped setters replace
+   * value atomically. Readers need no writer lock and never parse the environment
+   * once the setting has an explicit or cached value. */
+  *value = __atomic_load_n(&setting->value, __ATOMIC_RELAXED);
+  return true;
+}
+
 int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback, bool cache) {
+  int value;
+  if (setting_value(setting, &value)) return value;
   setting_acquire();
-  int value = setting->initialized ? setting->value : poly_getenv_int(name, fallback);
-  if (cache && !setting->initialized) {
-    setting->value = value;
-    setting->initialized = true;
+  /* Recheck under the writer lock so a first cached read cannot overwrite a
+   * concurrent explicit assignment. Uncached environment reads remain live. */
+  if (!setting_value(setting, &value)) {
+    value = poly_getenv_int(name, fallback);
+    if (cache) {
+      __atomic_store_n(&setting->value, value, __ATOMIC_RELAXED);
+      __atomic_store_n(&setting->initialized, true, __ATOMIC_RELEASE);
+    }
   }
   atomic_flag_clear_explicit(&setting_lock, memory_order_release);
   return value;
@@ -34,8 +49,8 @@ int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback
 
 void poly_int_setting_set(PolyIntSetting *setting, int value) {
   setting_acquire();
-  setting->value = value;
-  setting->initialized = true;
+  __atomic_store_n(&setting->value, value, __ATOMIC_RELAXED);
+  __atomic_store_n(&setting->initialized, true, __ATOMIC_RELEASE);
   atomic_flag_clear_explicit(&setting_lock, memory_order_release);
 }
 
@@ -254,6 +269,8 @@ int poly_set_debug_level(int value) {
 }
 
 int poly_debug_level(void) {
+  int value;
+  if (setting_value(&debug_level, &value)) return value;
   const char *poly_debug = getenv("POLY_DEBUG");
   if (poly_debug && poly_debug[0])
     return poly_int_setting_get(&debug_level, "POLY_DEBUG", 0, false);

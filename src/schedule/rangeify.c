@@ -1,5 +1,6 @@
 /* C implementation of tinygrad schedule/rangeify.py. */
 
+#include "../error.h"
 #include "schedule/rangeify.h"
 #include "schedule/allreduce.h"
 #include "schedule/indexing.h"

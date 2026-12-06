@@ -1923,15 +1923,19 @@ int poly_buffer_read_many_checked(
     int *execution_status
 ) {
   bool end_batch = execution_status != NULL;
+  const PolyBuffer *sources_stack[16];
   const PolyBuffer **sources = NULL;
   int rc = -1;
   if (execution_status) *execution_status = 0;
   if (!ctx || n < 0 || (n && (!bufs || !dsts || !sizes))) goto done;
   if ((size_t)n > SIZE_MAX / sizeof(PolyBuffer *)) goto done;
-  sources = calloc((size_t)(n ? n : 1), sizeof(*sources));
+  /* Small read batches need no heap scratch. This frame is Asyncify-admitted,
+   * so its source array remains live across the WebGPU readback wait. */
+  sources = n <= 16 ? sources_stack : calloc((size_t)n, sizeof(*sources));
   if (!sources) goto done;
   int active = 0;
   for (int i = 0; i < n; i++) {
+    sources[i] = NULL;
     if (!sizes[i]) continue;
     active++;
     if (!bufs[i] || !dsts[i]) goto done;
@@ -1978,7 +1982,7 @@ done:
 #else
   (void)end_batch;
 #endif
-  free(sources);
+  if (sources != sources_stack) free(sources);
   return rc;
 }
 

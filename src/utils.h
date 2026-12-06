@@ -34,7 +34,9 @@ bool poly_getenv_flag_default(const char *key, bool default_value);
 
 /* Library-wide integer policy (one copy per Wasm module). Publication is
  * synchronized; overlapping scoped changes still require caller coordination.
- * A zero-initialized setting reads the environment until cached or assigned. */
+ * A zero-initialized setting reads the environment until cached or assigned.
+ * Published reads are atomic without taking the writer lock. Access these
+ * fields only through the setting API after initialization. */
 typedef struct {
   int value;
   bool initialized;

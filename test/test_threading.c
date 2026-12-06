@@ -4,6 +4,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "test_harness.h"
+#include "../src/utils.h"
 #include "../src/uop/upat.h"
 #include "../src/schedule/rangeify.h"
 #include "../src/tokenizer.h"
@@ -60,13 +61,19 @@ static void *threading_policy_worker(void *opaque) {
     if ((unsigned)poly_get_ignore_beam_cache() > 1) return NULL;
     poly_set_beam_compare(i & 1);
     if ((unsigned)poly_get_beam_compare() > 1) return NULL;
+    poly_set_debug_level((i & 1) ? 7 : 0);
+    int debug = poly_debug_level();
+    if (debug != 0 && debug != 7) return NULL;
+    poly_set_transcendental(1 + (i & 1));
+    int transcendental = poly_get_transcendental();
+    if (transcendental != 1 && transcendental != 2) return NULL;
   }
   return (void *)(uintptr_t)1;
 }
 
 TEST(threading, compiler_policy_publication) {
-  int previous[] = {
-      poly_get_noopt(), poly_get_beam(), poly_get_ignore_beam_cache(), poly_get_beam_compare()};
+  int previous[] = {poly_get_noopt(),        poly_get_beam(),    poly_get_ignore_beam_cache(),
+                    poly_get_beam_compare(), poly_debug_level(), poly_get_transcendental()};
   pthread_barrier_t barrier;
   ASSERT_INT_EQ(pthread_barrier_init(&barrier, NULL, 4), 0);
   pthread_t threads[4];
@@ -83,6 +90,8 @@ TEST(threading, compiler_policy_publication) {
   poly_set_beam(previous[1]);
   poly_set_ignore_beam_cache(previous[2]);
   poly_set_beam_compare(previous[3]);
+  poly_set_debug_level(previous[4]);
+  poly_set_transcendental(previous[5]);
   ASSERT_TRUE(ok);
   PASS();
 }

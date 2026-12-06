@@ -1,6 +1,7 @@
 /* ctx.c -- PolyCtx lifecycle: create, destroy, accessors */
 
 #include "ctx.h"
+#include "error.h"
 #include "device.h"
 #include "engine/schedule.h"
 #include "uop/ops.h"
@@ -85,9 +86,9 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   if (!ctx) return ctx_new_failure(d, "OUT_OF_MEMORY", "context allocation failed");
   ctx->error_scope = NULL;
   ctx->next_operation_id = 0;
-  ctx->last_error.severity = 0;
-  ctx->last_error.outcome = 0;
-  ctx->last_error.operation_id = 0;
+  ctx->last_error_severity = 0;
+  ctx->last_error_outcome = 0;
+  ctx->last_error_operation_id = 0;
   ctx->last_error_operation = "";
   ctx->arena = poly_arena_new(0);
   ctx->kernel_policy = getenv("POLY_KERNELS") ? poly_getenv_int("POLY_KERNELS", 0) == 1 : -1;
@@ -1058,27 +1059,18 @@ int poly_abi_version(void) {
 
 int poly_ctx_error_copy(const PolyCtx *ctx, PolyDiagnostic *out, size_t out_size) {
   if (!ctx || !out || !out_size) return -1;
-  if (ctx->last_error.severity != 2) {
+  if (ctx->last_error_severity != 2) {
     /* The completed success slot deliberately leaves its old payload untouched.
      * Materialize a clean record only when queried, never expose stale bytes. */
     PolyDiagnostic clean;
     poly_diagnostic_init(&clean, ctx->last_error_operation);
-    clean.operation_id = ctx->last_error.operation_id;
-    clean.outcome = ctx->last_error.outcome;
+    clean.operation_id = ctx->last_error_operation_id;
+    clean.outcome = ctx->last_error_outcome;
     poly_diagnostic_copy(&clean, out, out_size);
     return 0;
   }
   poly_diagnostic_copy(&ctx->last_error, out, out_size);
   return 1;
-}
-
-void poly_error_begin(PolyCtx *ctx, PolyErrorScope *scope, const char *operation) {
-  scope->previous = ctx->error_scope;
-  scope->operation = operation;
-  scope->operation_id = ++ctx->next_operation_id;
-  scope->outcome = 1;
-  scope->has_error = false;
-  ctx->error_scope = scope;
 }
 
 PolyDiagnostic *poly_error_set(
@@ -1118,27 +1110,16 @@ void poly_error_finish_attempt(PolyCtx *ctx, PolyErrorScope *scope, bool propaga
   if (propagate && scope->has_error) poly_error_import(ctx, &scope->diagnostic);
 }
 
-void poly_error_outcome(PolyCtx *ctx, uint32_t outcome) {
-  if (!ctx || !ctx->error_scope) return;
-  /* A later compile/admission failure cannot undo an earlier attempted transfer
-   * in the same operation. Success still publishes COMPLETED at error_end. */
-  if (outcome == 1 && ctx->error_scope->outcome == 2) return;
-  ctx->error_scope->outcome = outcome;
-}
-
-void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status) {
-  if (status && !scope->has_error)
+void poly_error_end_failed(PolyCtx *ctx, PolyErrorScope *scope) {
+  if (!scope->has_error)
     poly_error_set(
         ctx, "OPERATION_FAILED", "operation", "operation failed without a more specific diagnostic"
     );
-  if (!status) {
-    ctx->last_error.severity = 0;
-    ctx->last_error.outcome = 3;
-    ctx->last_error.operation_id = scope->operation_id;
-  } else {
-    scope->diagnostic.outcome = scope->outcome;
-    ctx->last_error = scope->diagnostic;
-  }
+  scope->diagnostic.outcome = scope->outcome;
+  ctx->last_error = scope->diagnostic;
+  ctx->last_error_severity = 2;
+  ctx->last_error_outcome = scope->outcome;
+  ctx->last_error_operation_id = scope->operation_id;
   ctx->last_error_operation = scope->operation;
   /* Independent nested calls restore their parent. Only named in-scope calls
    * contribute to that parent's cause; callbacks cannot erase it. */

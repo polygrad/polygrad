@@ -7,6 +7,7 @@
 
 #ifdef POLY_HAS_CUDA
 
+#include "../src/error.h"
 #include "test_harness.h"
 #include "../src/models/models.h"
 #include "../src/bigint.h"

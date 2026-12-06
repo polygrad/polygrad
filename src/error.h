@@ -3,7 +3,7 @@
  * inference, allocation, or host callback is used on the diagnostic path. */
 #ifndef POLY_ERROR_H
 #define POLY_ERROR_H
-#include "core.h"
+#include "ctx.h"
 #include <stdarg.h>
 
 /* Internal runner outcomes, distinct from preparation failure (-2). They carry
@@ -16,7 +16,8 @@ typedef struct PolyErrorScope {
   uint32_t operation_id;
   uint32_t outcome;
   bool has_error;
-  /* Initialized only when recording a failure, never read on ordinary success. */
+  /* Keep a private payload even for nested failures under allocation pressure.
+   * Reserving stack space does not initialize/copy these bytes on success. */
   PolyDiagnostic diagnostic;
 } PolyErrorScope;
 
@@ -55,15 +56,40 @@ void poly_diagnostic_setf(
 );
 /* Propagate a borrowed cause into another explicit owner, first failure wins. */
 void poly_diagnostic_propagate(PolyDiagnostic *out, const PolyDiagnostic *cause);
-void poly_error_begin(PolyCtx *ctx, PolyErrorScope *scope, const char *operation);
-void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status);
+/* Internal bookkeeping is inline so successful public calls do not cross ELF
+ * PLT boundaries. Only failed completion touches the full owned record. */
+static inline void poly_error_begin(PolyCtx *ctx, PolyErrorScope *scope, const char *operation) {
+  scope->previous = ctx->error_scope;
+  scope->operation = operation;
+  scope->operation_id = ++ctx->next_operation_id;
+  scope->outcome = 1;
+  scope->has_error = false;
+  ctx->error_scope = scope;
+}
+void poly_error_end_failed(PolyCtx *ctx, PolyErrorScope *scope);
+static inline void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status) {
+  if (status) {
+    poly_error_end_failed(ctx, scope);
+    return;
+  }
+  ctx->last_error_severity = 0;
+  ctx->last_error_outcome = 3;
+  ctx->last_error_operation_id = scope->operation_id;
+  ctx->last_error_operation = scope->operation;
+  ctx->error_scope = scope->previous;
+}
 PolyDiagnostic *poly_error_set(
     PolyCtx *ctx,
     const char *code,
     const char *phase,
     const char *message
 );
-void poly_error_outcome(PolyCtx *ctx, uint32_t outcome);
+static inline void poly_error_outcome(PolyCtx *ctx, uint32_t outcome) {
+  if (!ctx || !ctx->error_scope) return;
+  /* A later admission failure cannot undo an earlier attempted transfer. */
+  if (outcome == 1 && ctx->error_scope->outcome == 2) return;
+  ctx->error_scope->outcome = outcome;
+}
 void poly_error_import(PolyCtx *ctx, const PolyDiagnostic *cause);
 /* End a speculative child without publishing a completed public operation.
  * Propagate only if its caller will fail, never for a rejected search candidate. */

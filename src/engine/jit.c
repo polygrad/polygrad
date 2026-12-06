@@ -1,5 +1,6 @@
 /* jit.c -- tinygrad-style JIT capture/replay for raw Tensor realizes. */
 
+#include "../error.h"
 #include "engine/jit.h"
 #include "engine/realize.h"
 #include "engine/schedule.h"

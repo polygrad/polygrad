@@ -1,6 +1,7 @@
 /* realize.c -- graph-driven realize: reads buffers from ctx->buffers
  * side table (managed via device.h), no external bindings needed. */
 
+#include "../error.h"
 #include "engine/realize.h"
 #include "device.h"
 #include "ctx.h"
