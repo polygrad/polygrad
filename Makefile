@@ -354,7 +354,14 @@ build/test_settings: test/test_settings.c src/utils.c src/utils.h Makefile
 test-settings: build/test_settings
 	$(SAN_RUN) ./build/test_settings
 
-test: build/polygrad_test test-alloc-failures test-hip-diagnostics test-settings
+build/test_model_diagnostics: test/test_model_diagnostics.c src/model.c build/libpolygrad.a $(PROJECT_HEADERS) Makefile
+	$(CC) $(CFLAGS_DEBUG) -UNDEBUG -o $@ $< build/libpolygrad.a $(LDFLAGS_DEBUG)
+
+.PHONY: test-model-diagnostics
+test-model-diagnostics: build/test_model_diagnostics
+	$(SAN_RUN) ./build/test_model_diagnostics
+
+test: build/polygrad_test test-alloc-failures test-hip-diagnostics test-settings test-model-diagnostics
 	$(SAN_RUN) ./build/polygrad_test
 
 test-fast: build/polygrad_test

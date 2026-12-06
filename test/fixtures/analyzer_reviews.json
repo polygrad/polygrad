@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-06",
-  "basis": "Full 103-unit Clang14 scan after private diagnostic fast-path/layout, policy-read and read-scratch changes. All 88 diagnostics match previously reviewed statements, checkers and messages; shifted locations map through unchanged source blocks and rationales are retained. No new or absent diagnostics and no new allowances. Evidence: temp/diagnostics-cost-20261206/analyzer-final/raw.log, refresh.json and reviewed.json.",
+  "basis": "Full 103-unit Clang14 scan after Model readback outcome and failed builder cleanup repairs. All 88 diagnostics match previously reviewed statements, locations, checkers and messages; rationales are retained. No new or absent diagnostics and no new allowances. Evidence: temp/diagnostics-edge-review-20261206/analyzer-final/raw.log, refresh.json and reviewed.json.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -202,9 +202,9 @@
       "src/mixin/movement.c": "95f8caf971767639d4048ef1f690801cc6c915ff65c73b7ef054b4d510aef427",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",
       "src/mixin/special_license.h": "f8838c4316ea3166cad7806a396b52d72d43616a9d9cdc429618b3fe31d75b4b",
-      "src/model.c": "14cfe51a12e7efcc15b62e7652f95d573af699c17afdc3516e7dd742ee6b1046",
+      "src/model.c": "37d220da9d0edd2a2ef1ec167f09df20ba64f1a90983ee9fe67c65f389ac27e8",
       "src/model.h": "e07e660580665fdce7b53f4dcff41f3fda3734df0bc4736e7d827e1665c76bc5",
-      "src/model_internal.h": "45cf664834daa240992f05e912a3b93a46f9155a5b3913f9693ceec9ce37501c",
+      "src/model_internal.h": "562b78f6ee94ff6b2e199af37ebbc59de98a5ad64ab7a9ee8ef50cb7785124ee",
       "src/model_metadata.h": "9c8e535c05b8158a7b4db5c415e71500818136446ad63c911ac7eee7ee9e5002",
       "src/models/clip.c": "819612ba8868e311d9ddd3b59b1148d50f912ae72952fb2d78207349227ea8e0",
       "src/models/compose.c": "272d73622f3da151065dc159680fdfc3585e39d9b472bef1f9c80e288f282e02",
@@ -221,7 +221,7 @@
       "src/models/gpt2.h": "66675d4dc33901f1f4134cfcd8814cdc7d0c22aabadf1d0bb82e7697958aaf31",
       "src/models/hf_loader.c": "d369ec8037209ba455dcd40bfe263b9fda43ceca8b728719188d9fcd3df012e0",
       "src/models/hf_loader.h": "254eda4d1165823dfeb1f4d8b72853c80a2c6ec2529591e68f5e186d2f4b5bb7",
-      "src/models/layers.c": "761b7d152d701055cda2652c8743235e774dd8e6d8a75cd9934415dd10e8aad8",
+      "src/models/layers.c": "820d58dd128ed3a32b03a75270ea709b1122dcaffbd3235d1e6c87020eacf01d",
       "src/models/layers.h": "0941821bfb665f97388ba05ea57bcec62c6cccf090744c508389f0a56242116d",
       "src/models/llama.c": "f68e1ce45de29962b54f20ab87b236e2840ea5bb6a55bf6d71a34abb70ef0467",
       "src/models/mlp.c": "19f00a35804fd45bd95d4ac22de0adbed540c63b4f89888d9d963e822cba3f85",
@@ -233,7 +233,7 @@
       "src/models/qwen35.c": "dad9239803d51705532f09bbf5411d2d898d314bb35700a53a4d3715d0daa862",
       "src/models/registry.c": "653de3167732e5574114c37d2647b3fc3037fc5fc3552e21738567a2aecfa055",
       "src/models/registry.h": "60f973eb5dfcf0774a43bd28c2396b6c28a29d2c0fa654db38a3785216a55ff7",
-      "src/models/tabm.c": "555d1038c28bbe94234c9f8a26cfeecd71a39be0f6d62d6bdaa42956c8f7e3c5",
+      "src/models/tabm.c": "8492caa5aeac01135f9dba31cf0d6fddd0305f260aea79f63e56449655c57fae",
       "src/models/transformer.c": "b35fd9a6a17f1f79e8fc96b092342ca525a0e4df5c13ef3d0ce68b3ccddc9abc",
       "src/models/transformer.h": "e57451a1a4aa6522f92aa2a77bb9ef444cb727167b9e7d2efe327420546bbe39",
       "src/models/vision.c": "9eae233b48c1ef565457cecdf37806bb84b34211a1c19fe9c4868137358213e7",

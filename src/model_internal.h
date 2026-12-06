@@ -3,6 +3,10 @@
 
 #include "model.h"
 
+/* Unwind a naming scope after a builder has already failed. Unlike the public
+ * pop operation, cleanup must not publish success over that failure. */
+PolyStatus model_scope_pop_cleanup(PolyModel *inst);
+
 /* Check bundle selection against the portable loader without executing any
  * initializer. Standalone weight exports may still select partial state. */
 /* Bundle packaging runs after the Model export operations. Record packaging

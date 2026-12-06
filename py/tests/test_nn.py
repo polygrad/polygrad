@@ -1175,8 +1175,10 @@ class TestModelExport:
             entrypoints=[{"name": "forward", "inputs": ["x"], "outputs": ["output"]}],
         )
         try:
-            with pytest.raises(RuntimeError, match="NULL pointer"):
+            with pytest.raises(RuntimeError, match="computed named state is not a closed initializer") as caught:
                 Model.from_ir(source.export_ir())
+            assert caught.value.code == 'MODEL_LOAD_FAILED'
+            assert caught.value.diagnostic['phase'] == 'model.import.initialize'
         finally:
             source.free()
 

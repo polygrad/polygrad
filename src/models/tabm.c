@@ -251,10 +251,13 @@ PolyModel *model_tabm_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnosti
     if (poly_model_scope_push(model, "layers.%d", l) != POLY_STATUS_OK) goto fail;
     int64_t ws[] = {out, in}, rs[] = {k, in}, ss[] = {k, out};
     PolyTensor *w = poly_model_param(model, "weight", POLY_FLOAT32, ws, 2);
+    if (!w) goto fail;
     PolyTensor *r = poly_model_param(model, "r", POLY_FLOAT32, rs, 2);
+    if (!r) goto fail;
     PolyTensor *s = poly_model_param(model, "s", POLY_FLOAT32, ss, 2);
+    if (!s) goto fail;
     PolyTensor *b = poly_model_param(model, "b", POLY_FLOAT32, ss, 2);
-    if (poly_model_scope_pop(model) != POLY_STATUS_OK || !w || !r || !s || !b) goto fail;
+    if (!b || poly_model_scope_pop(model) != POLY_STATUS_OK) goto fail;
     int64_t transpose[] = {1, 0};
     w = poly_tensor_permute(ctx, w, transpose, 2);
     for (int pass = 0; pass < n_paths; pass++) {

@@ -1522,6 +1522,10 @@ static PolyStatus poly_model_scope_pop_impl(PolyModel *inst) {
   return POLY_STATUS_OK;
 }
 
+PolyStatus model_scope_pop_cleanup(PolyModel *inst) {
+  return poly_model_scope_pop_impl(inst);
+}
+
 static PolyTensor *poly_model_input_impl(
     PolyModel *inst,
     const char *name,
@@ -6056,13 +6060,19 @@ static int model_call_collect(
   free(buffers);
   free(indices);
   model_invocation_free(&inv);
-  if (rc && inst->last_error.severity != 2)
-    poly_model_set_error(
-        inst, POLY_STATUS_INVALID, __func__,
-        executed ? "entrypoint '%s' output read failed after successful execution"
-                 : "entrypoint '%s' execution failed",
-        entrypoint
-    );
+  if (rc) {
+    /* A committed invocation stays completed even if later packing/readback
+     * fails. Publish this after collection: WebGPU joins deferred execution
+     * there, and packing may itself execute a separate copy schedule. */
+    if (executed) poly_error_outcome(inst->ctx, 3);
+    if (inst->last_error.severity != 2)
+      poly_model_set_error(
+          inst, POLY_STATUS_INVALID, __func__,
+          executed ? "entrypoint '%s' output read failed after successful execution"
+                   : "entrypoint '%s' execution failed",
+          entrypoint
+      );
+  }
   return rc;
 }
 
@@ -7935,7 +7945,11 @@ static void model_operation_begin(PolyModel *m, PolyErrorScope *scope, const cha
 }
 static void model_operation_end(PolyModel *m, PolyErrorScope *scope, uint64_t epoch, int status) {
   if (status && m->last_error.severity == 2) poly_error_import(m->ctx, &m->last_error);
-  if (status) poly_error_outcome(m->ctx, m->ctx->execution_write_epoch != epoch ? 2 : 1);
+  /* The epoch is a fallback for unknown execution progress, not evidence that
+   * can downgrade a known commit followed by a readback failure. New writes
+   * may still set MAY_HAVE_WRITTEN through poly_error_outcome normally. */
+  if (status && scope->outcome != 3)
+    poly_error_outcome(m->ctx, m->ctx->execution_write_epoch != epoch ? 2 : 1);
   poly_error_end(m->ctx, scope, status);
   if (status)
     m->last_error = scope->diagnostic;

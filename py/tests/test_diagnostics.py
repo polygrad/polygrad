@@ -166,7 +166,7 @@ def test_verifier_error_survives_realize_and_readback(read):
 
 @pytest.mark.parametrize('debug', [0, 4])
 def test_tokenizer_warning_has_owned_diagnostic(debug):
-    config = json.loads((Path(__file__).parents[2] / 'test/fixtures/tokenizer_byte_bpe.json').read_text())
+    config = json.loads((Path(__file__).parents[2] / 'test/fixtures/tokenizer_byte_bpe.json').read_text(encoding='utf-8'))
     config['normalizer'] = {'type': 'NFC'}
     with Context(DEBUG=debug):
         with pytest.warns(UserWarning) as caught:
@@ -183,7 +183,7 @@ def test_tokenizer_warning_has_owned_diagnostic(debug):
 
 
 def test_tokenizer_warning_promotion_frees_unpublished_handle(monkeypatch):
-    config = json.loads((Path(__file__).parents[2] / 'test/fixtures/tokenizer_byte_bpe.json').read_text())
+    config = json.loads((Path(__file__).parents[2] / 'test/fixtures/tokenizer_byte_bpe.json').read_text(encoding='utf-8'))
     config['normalizer'] = {'type': 'NFC'}
     freed, original = [], _ffi._lib.poly_tokenizer_free
     def release(handle):

@@ -2,6 +2,7 @@
 /* Model-owned layer construction. Reuses nn programs; owns no runtime. */
 #include "layers.h"
 #include "../device.h"
+#include "../model_internal.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -281,8 +282,11 @@ int poly_model_lstm_cell(
          : NULL;
   PolyTensor *bi = bias && wh ? poly_model_param(model, "bias_ih", POLY_FLOAT32, &gates, 1) : NULL;
   PolyTensor *bh = bi ? poly_model_param(model, "bias_hh", POLY_FLOAT32, &gates, 1) : NULL;
+  if (!wi || !wh || (bias && (!bi || !bh))) {
+    if (scoped) model_scope_pop_cleanup(model);
+    return -1;
+  }
   if (scoped && poly_model_scope_pop(model) != POLY_STATUS_OK) return -1;
-  if (!wi || !wh || (bias && (!bi || !bh))) return -1;
   return poly_tensor_lstm_cell(ctx, x, h, c, wi, wh, bi, bh, new_h, new_c);
 }
 
@@ -309,8 +313,12 @@ static int model_parameters(
     b = poly_model_param(inst, "bias", POLY_FLOAT32, &bias_dim, 1);
   }
 
-  bool popped = !scoped || poly_model_scope_pop(inst) == POLY_STATUS_OK;
-  if (!w || (bias_dim && !b) || !popped) {
+  bool failed = !w || (bias_dim && !b);
+  if (scoped) {
+    PolyStatus rc = failed ? model_scope_pop_cleanup(inst) : poly_model_scope_pop(inst);
+    if (rc != POLY_STATUS_OK) failed = true;
+  }
+  if (failed) {
     poly_tensor_release(w);
     poly_tensor_release(b);
     return -1;

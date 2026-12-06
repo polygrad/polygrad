@@ -1701,8 +1701,8 @@ async function checkWebGPUReadbackStaging(createRuntime) {
       try { await randomModel.forwardAsync(values) } catch (error) { failure = error }
       assert(failure?.code === 'WEBGPU_VALIDATION_FAILED', 'stateful readback lost cause: ' + failure)
       assert(failure.message === 'injected stateful readback failure', 'mapping detail was replaced')
-      assert(failure.diagnostic.phase === 'buffer.webgpu.read' && failure.diagnostic.outcome === 2,
-        'readback failure must retain the possible write outcome')
+      assert(failure.diagnostic.phase === 'buffer.webgpu.read' && failure.diagnostic.outcome === 3,
+        'readback failure must retain completed execution')
       assert(Number((await randomModel.readBufferAsync(counter))[0])===before+4,
         'read failure rolled back or replayed successful state update')
       await randomModel.readBufferAsync('y')
