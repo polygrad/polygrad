@@ -1,3 +1,4 @@
+#include "../error.h"
 #include "../model.h"
 #include "../polygrad.h"
 #include "../tensor.h"
@@ -5,7 +6,6 @@
 #include "transformer.h"
 #include "../nn/nn.h"
 #include "registry.h"
-#include "../loaders/import_error.h"
 #include "../loaders/bind.h"
 #include "../../vendor/cjson/cJSON.h"
 #include <limits.h>
@@ -21,12 +21,10 @@
  * the equivalent half-split rotation directly. Never permute HF weights twice. */
 typedef ModelTransformerConfig LlamaConfig;
 
-static void llama_error(PolyModelError *err, const char *message) {
-  if (err) {
-    memset(err, 0, sizeof(*err));
-    err->code = POLY_STATUS_INVALID;
-    snprintf(err->message, sizeof(err->message), "Llama: %s", message);
-  }
+static void llama_error(PolyDiagnostic *err, const char *message) {
+  poly_diagnostic_setf(
+      err, "poly_model_from_config", "INVALID_ARGUMENT", "model.config", "Llama: %s", message
+  );
 }
 
 static bool config_int(const cJSON *json, const char *name, int fallback, int *out) {
@@ -44,7 +42,7 @@ static bool config_float(const cJSON *json, const char *name, double fallback, d
   return (!v || cJSON_IsNumber(v)) && isfinite(*out) && *out > 0;
 }
 
-static bool llama_config(const cJSON *json, LlamaConfig *c, PolyModelError *err) {
+static bool llama_config(const cJSON *json, LlamaConfig *c, PolyDiagnostic *err) {
   memset(c, 0, sizeof(*c));
   if (!cJSON_IsObject(json)) goto invalid;
   const cJSON *kind = cJSON_GetObjectItemCaseSensitive(json, "model_type");
@@ -143,7 +141,7 @@ static PolyModel *llama_create(
     PolyCtx *ctx,
     const LlamaConfig *c,
     PolyDevice device,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   PolyModelFactoryScope scope;
   if (!model_factory_begin(&scope, ctx, device)) {
@@ -153,13 +151,13 @@ static PolyModel *llama_create(
   return model_factory_end(&scope, model_transformer_build(scope.ctx, c, &llama_names, err));
 }
 
-PolyModel *model_llama_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_llama_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   LlamaConfig c;
   return llama_config(root, &c, err) ? model_transformer_build(ctx, &c, &llama_names, err) : NULL;
 }
 
 PolyModel *model_llama_from_hf_decoded(const PolyHfDecoded *hf, const PolyGenericImportOpts *opts) {
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   LlamaConfig c;
   if (!hf || !opts || !llama_config(hf->config, &c, &err)) goto invalid;
   if (opts->max_batch > 0) c.batch = opts->max_batch;
@@ -171,7 +169,8 @@ PolyModel *model_llama_from_hf_decoded(const PolyHfDecoded *hf, const PolyGeneri
   if (!m) goto invalid;
   int n = poly_model_buf_count(m);
   bool *seen = calloc((size_t)n, sizeof(bool));
-  PolyBindIndex *idx = poly_bind_index_create_planned(m, opts->plan);
+  PolyBindIndex *idx =
+      poly_bind_index_create_planned(m, opts->plan, opts ? opts->diagnostic : NULL);
   if (!seen || !idx) goto fail;
   const PolyDecodedTensor *embed = NULL, *head = NULL;
   for (int i = 0; i < hf->n_tensors; i++) {
@@ -182,14 +181,18 @@ PolyModel *model_llama_from_hf_decoded(const PolyHfDecoded *hf, const PolyGeneri
     while (b < n && strcmp(poly_model_buf_name(m, b), t->name))
       b++;
     if (b == n || poly_model_buf_role(m, b) != POLY_ROLE_PARAM || seen[b]) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Llama: unexpected or duplicate weight '%s'", t->name
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "Llama: unexpected or duplicate weight '%s'", t->name
       );
       goto fail;
     }
     int rc = poly_import_bind_tensor(idx, t->name, t, 0, -1);
     if (rc != 1) {
-      poly_import_error_set(POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Llama: invalid weight '%s'", t->name);
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "Llama: invalid weight '%s'", t->name
+      );
       goto fail;
     }
     seen[b] = true;
@@ -200,8 +203,9 @@ PolyModel *model_llama_from_hf_decoded(const PolyHfDecoded *hf, const PolyGeneri
       if (c.tied && ((embed && !strcmp(name, "lm_head.weight")) ||
                      (head && !strcmp(name, "model.embed_tokens.weight"))))
         continue;
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Llama: missing weight '%s'", poly_model_buf_name(m, b)
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "Llama: missing weight '%s'", poly_model_buf_name(m, b)
       );
       goto fail;
     }
@@ -214,8 +218,9 @@ PolyModel *model_llama_from_hf_decoded(const PolyHfDecoded *hf, const PolyGeneri
       equal = head->shape[i] == embed->shape[i];
     equal = equal && poly_import_tensors_equal(idx, embed, head, true);
     if (!equal) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Llama: tied lm_head disagrees with embedding"
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "Llama: tied lm_head disagrees with embedding"
       );
       goto fail;
     }
@@ -227,12 +232,16 @@ fail:
   free(seen);
   poly_bind_index_destroy(idx);
   poly_model_free(m);
-  if (poly_import_last_error_code() == POLY_IMPORT_OK)
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "Llama: checkpoint allocation failed");
+  if ((!opts || !opts->diagnostic || opts->diagnostic->severity != 2))
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "Llama: checkpoint allocation failed"
+    );
   return NULL;
 invalid:
-  poly_import_error_set(
-      POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s",
+  poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+  poly_diagnostic_setf(
+      opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
       err.message[0] ? err.message : "Llama: invalid configuration"
   );
   return NULL;

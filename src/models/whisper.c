@@ -2,7 +2,7 @@
 #include "layers.h"
 #include "registry.h"
 #include "../loaders/bind.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +27,7 @@ static bool whisper_int(
     const char *key,
     int fallback,
     int *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   if (!model_config_integer(j, key, 1, 65536, false, err)) return false;
   const cJSON *value = cJSON_GetObjectItemCaseSensitive(j, key);
@@ -35,7 +35,7 @@ static bool whisper_int(
   return *out > 0 || model_factory_error(err, key, "missing positive dimension");
 }
 
-static bool whisper_config(const cJSON *j, WhisperConfig *c, PolyModelError *err) {
+static bool whisper_config(const cJSON *j, WhisperConfig *c, PolyDiagnostic *err) {
   int batch;
   if (!whisper_int(j, "d_model", 384, &c->dim, err) ||
       !whisper_int(j, "num_mel_bins", 80, &c->mels, err) ||
@@ -250,7 +250,7 @@ static PolyTensor *whisper_decode(
   return poly_tensor_linear_apply(ctx, x, embedding, NULL);
 }
 
-PolyModel *model_whisper_from_config(PolyCtx *ctx, const cJSON *j, PolyModelError *err) {
+PolyModel *model_whisper_from_config(PolyCtx *ctx, const cJSON *j, PolyDiagnostic *err) {
   WhisperConfig c;
   if (!whisper_config(j, &c, err)) return NULL;
   WhisperBlock *enc = calloc((size_t)c.enc_layers, sizeof(*enc));
@@ -385,7 +385,7 @@ PolyModel *model_whisper_from_hf_decoded(
     const PolyGenericImportOpts *opts
 ) {
   if (!hf || !opts) return NULL;
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   cJSON *j = cJSON_Duplicate(hf->config, true);
   if (!j) return NULL;
   if (opts->max_seq_len > 0) {
@@ -402,12 +402,17 @@ PolyModel *model_whisper_from_hf_decoded(
     m = model_factory_end(&scope, model_whisper_from_config(scope.ctx, j, &err));
   cJSON_Delete(j);
   if (!m) {
-    poly_import_error_set(POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s", err.message);
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
+        err.message
+    );
     return NULL;
   }
   int count = poly_model_buf_count(m);
   bool *seen = calloc((size_t)count, sizeof(bool));
-  PolyBindIndex *index = poly_bind_index_create_planned(m, opts->plan);
+  PolyBindIndex *index =
+      poly_bind_index_create_planned(m, opts->plan, opts ? opts->diagnostic : NULL);
   if (!seen || !index) goto fail;
   const PolyDecodedTensor *embedding = NULL;
   for (int i = 0; i < hf->n_tensors; i++)
@@ -427,8 +432,8 @@ PolyModel *model_whisper_from_hf_decoded(
           t->shape[0] != embedding->shape[0] || t->shape[1] != embedding->shape[1] ||
           (uint64_t)t->numel > SIZE_MAX / width ||
           !poly_import_tensors_equal(index, t, embedding, false)) {
-        poly_import_error_set(
-            POLY_IMPORT_ERR_WEIGHT_MISMATCH,
+        poly_diagnostic_setf(
+            opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
             "Whisper proj_out.weight must match tied decoder embeddings"
         );
         goto fail;
@@ -438,9 +443,9 @@ PolyModel *model_whisper_from_hf_decoded(
     int b = poly_bind_index_find(index, t->name);
     if (b < 0 || poly_model_buf_role(m, b) != POLY_ROLE_PARAM || seen[b] ||
         poly_import_bind_tensor(index, t->name, t, 0, -1) != 1) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "invalid, unexpected or duplicate Whisper weight '%s'",
-          t->name
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "invalid, unexpected or duplicate Whisper weight '%s'", t->name
       );
       goto fail;
     }
@@ -448,8 +453,9 @@ PolyModel *model_whisper_from_hf_decoded(
   }
   for (int b = 0; b < count; b++)
     if (poly_model_buf_role(m, b) == POLY_ROLE_PARAM && !seen[b]) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "missing Whisper weight '%s'", poly_model_buf_name(m, b)
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "missing Whisper weight '%s'", poly_model_buf_name(m, b)
       );
       goto fail;
     }
@@ -460,7 +466,10 @@ fail:
   free(seen);
   poly_bind_index_destroy(index);
   poly_model_free(m);
-  if (poly_import_last_error_code() == POLY_IMPORT_OK)
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "Whisper checkpoint allocation failed");
+  if ((!opts || !opts->diagnostic || opts->diagnostic->severity != 2))
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "Whisper checkpoint allocation failed"
+    );
   return NULL;
 }

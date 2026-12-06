@@ -53,9 +53,10 @@ class Tokenizer:
         # for the decode call; only mutable buffers need a private snapshot.
         raw = data if isinstance(data, bytes) else memoryview(data).tobytes()
         lib, decoded = _ffi.get_lib(), _ffi._ptr()
+        diagnostic = _ffi.PolyDiagnostic()
         try:
-            if lib.poly_gguf_decode(raw, len(raw), C.byref(decoded)) != 0 or not decoded:
-                raise ValueError('invalid GGUF tokenizer data')
+            if lib.poly_gguf_decode(raw, len(raw), C.byref(decoded), C.byref(diagnostic)) != 0 or not decoded:
+                raise _ffi.diagnostic_exception(diagnostic, 'invalid GGUF tokenizer data', ValueError)
             handle = lib.poly_tokenizer_from_gguf(decoded)
             if not handle:
                 raise ValueError('GGUF tokenizer metadata missing or unsupported')

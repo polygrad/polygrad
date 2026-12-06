@@ -13,6 +13,101 @@ from polygrad import _ffi
 from polygrad.uop.ops import UOp
 
 
+def test_model_constructor_preserves_owned_diagnostic():
+    from polygrad.models import MLP
+    with Runtime(device='CPU') as rt:
+        with pytest.raises(ValueError) as caught:
+            MLP(layers=[0, 2], runtime=rt)
+        error = caught.value
+        assert error.diagnostic['severity'] == 2
+        assert error.diagnostic['phase'] == 'model.config'
+        assert error.diagnostic['operation'] == 'poly_model_from_config'
+        snapshot = dict(error.diagnostic)
+        model = MLP(layers=[2, 1], runtime=rt)
+        model.dispose()
+    assert error.diagnostic == snapshot
+
+
+def test_model_execution_preserves_cause_and_owner(monkeypatch, tmp_path):
+    from polygrad.models import MLP
+    with Runtime(device='CPU') as rt:
+        model = MLP(layers=[2, 1], runtime=rt)
+        peer = MLP(layers=[2, 1], runtime=rt)
+        with monkeypatch.context() as failed:
+            failed.setenv('CC', str(tmp_path / 'missing-compiler'))
+            failed.setenv('POLY_CACHE', '0')
+            with pytest.raises(RuntimeError) as caught:
+                model.call('forward', {'x': np.array([[1, 2]], dtype=np.float32)})
+        error = caught.value
+        assert error.diagnostic['code'] == 'COMPILER_LAUNCH_FAILED'
+        assert error.diagnostic['native_domain'] == 'errno'
+        assert error.diagnostic['native_code'] == 2
+        assert error.diagnostic['operation'].startswith('poly_model_call')
+        snapshot = dict(error.diagnostic)
+        assert _ffi.model_diagnostic(peer._ptr).severity == 0
+        model.call('forward', {'x': np.array([[1, 2]], dtype=np.float32)})
+        assert _ffi.model_diagnostic(model._ptr).severity == 0
+        assert error.diagnostic == snapshot
+        model.dispose()
+        peer.dispose()
+    assert error.diagnostic == snapshot
+
+
+@pytest.mark.parametrize('format,exception', [('onnx', ValueError), ('gguf', RuntimeError)])
+def test_import_constructor_preserves_owned_diagnostic(format, exception):
+    from polygrad import Model
+    with Runtime(device='CPU') as rt:
+        with pytest.raises(exception) as caught:
+            getattr(Model, 'from_' + format)(b'invalid', runtime=rt)
+        error = caught.value
+        assert error.diagnostic['severity'] == 2
+        assert error.diagnostic['code'] == 'IMPORT_PARSE'
+        assert error.diagnostic['phase'].startswith('import.')
+        snapshot = dict(error.diagnostic)
+        assert (rt.Tensor([2]) + 3).numpy().tolist() == [5]
+    assert error.diagnostic == snapshot
+
+
+def test_jit_replay_preserves_runtime_cause():
+    from polygrad.jit import JitError
+    with Runtime(device='CPU') as rt:
+        fn = rt.jit(lambda x, y: (x // y).realize())
+        x = rt.Tensor(np.array([8, 12], dtype=np.int32)).realize()
+        divisor = rt.Tensor(np.array([2, 3], dtype=np.int32)).realize()
+        fn(x, divisor)
+        fn(x, divisor)
+        zero = rt.Tensor(np.array([0, 0], dtype=np.int32)).realize()
+        with pytest.raises(JitError) as caught:
+            fn(x, zero)
+        assert caught.value.diagnostic['code'] == 'ARITHMETIC_DOMAIN'
+        assert caught.value.diagnostic['operation'] == 'poly_jit_run_with_vars'
+        snapshot = dict(caught.value.diagnostic)
+        # Failed replay poisons retained output storage, as before diagnostics.
+        # The transport must neither retry the captured writes nor repair them.
+        with pytest.raises(JitError):
+            fn(x, divisor)
+        assert (rt.Tensor([3]) + 1).numpy().tolist() == [4]
+        assert caught.value.diagnostic == snapshot
+        fn.reset()
+
+
+@pytest.mark.parametrize('format,phase', [('ir', 'model.import.ir'),
+                                       ('program', 'model.import.program'),
+                                       ('bundle', 'model.import.bundle')])
+def test_serialized_model_failure_survives_constructor_cleanup(format, phase):
+    from polygrad import Model
+    with Runtime(device='CPU') as rt:
+        kwargs = {} if format == 'program' else {'runtime': rt}
+        with pytest.raises(RuntimeError) as caught:
+            getattr(Model, 'from_' + format)(b'invalid', **kwargs)
+        error = caught.value
+        assert error.diagnostic['code'] == 'MODEL_LOAD_FAILED'
+        assert error.diagnostic['phase'] == phase
+        snapshot = dict(error.diagnostic)
+        assert (rt.Tensor([2]) + 3).numpy().tolist() == [5]
+    assert error.diagnostic == snapshot
+
+
 def test_synthetic_verifier_snapshot_is_independent_of_reservoir():
     with Runtime(device='CPU') as rt:
         invalid = UOp.range(rt._ctx, 2, 77)
@@ -173,9 +268,12 @@ def test_cpu_tool_failure_preserves_cause_and_recovery(monkeypatch, tmp_path, mo
         assert caught.value.diagnostic == snapshot
 
 
-@pytest.mark.parametrize('device', ['CPU', 'INTERP', 'X86'])
+@pytest.mark.parametrize('device', ['CPU', 'INTERP', 'X86', 'CUDA'])
 @pytest.mark.parametrize('a,b', [(7, 0), (-(2**31), -1)])
 def test_arithmetic_diagnostic_and_poisoned_mutation(device, a, b):
+    if device == 'CUDA' and (not hasattr(_ffi.get_lib(), 'poly_cuda_available') or
+                             not _ffi.get_lib().poly_cuda_available()):
+        pytest.skip('CUDA driver/runtime initialization did not succeed')
     if device == 'X86' and not _ffi.get_lib().poly_device_by_name(b'x86'):
         pytest.skip('core has no X86 execution backend')
     with Context(DEBUG=0), Runtime(device=device) as rt:

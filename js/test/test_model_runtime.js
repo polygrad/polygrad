@@ -1697,11 +1697,12 @@ async function checkWebGPUReadbackStaging(createRuntime) {
         .find(name => name.startsWith('__rng.') && name.endsWith('.counter'))
       const before = Number((await randomModel.readBufferAsync(counter))[0])
       st.readbackStaging.mapAsync = async () => {throw new Error('injected stateful readback failure')}
-      let failed = false
-      try { await randomModel.forwardAsync(values) } catch (error) {
-        failed = /output read failed after successful execution/.test(error.message)
-      }
-      assert(failed, 'stateful readback failure returned results')
+      let failure
+      try { await randomModel.forwardAsync(values) } catch (error) { failure = error }
+      assert(failure?.code === 'WEBGPU_VALIDATION_FAILED', 'stateful readback lost cause: ' + failure)
+      assert(failure.message === 'injected stateful readback failure', 'mapping detail was replaced')
+      assert(failure.diagnostic.phase === 'buffer.webgpu.read' && failure.diagnostic.outcome === 2,
+        'readback failure must retain the possible write outcome')
       assert(Number((await randomModel.readBufferAsync(counter))[0])===before+4,
         'read failure rolled back or replayed successful state update')
       await randomModel.readBufferAsync('y')
@@ -1978,6 +1979,12 @@ function checkTokenizerJSON(pg) {
     try { pg.Tokenizer.fromJSON(JSON.stringify(config), {strict:false}) } catch(e) { error = e }
     assert(error && /matching phases/.test(error.message), 'mixed added-token matching phases must reject')
   } finally {console.warn = warn}
+
+  let malformed
+  try { pg.Tokenizer.fromGGUF(new Uint8Array([0])) } catch (error) { malformed = error }
+  assert(malformed?.code === 'IMPORT_PARSE' && malformed?.phase === 'import.gguf',
+    'GGUF tokenizer must retain decoder cause')
+  assert(malformed.diagnostic.operation === 'poly_gguf_decode', 'decoder operation was lost')
 
   // Minimal metadata-only GGUF exercises the public loader without a checkpoint.
   const bytes = []
@@ -2325,7 +2332,9 @@ async function checkModelCodecRejection(pg) {
   const invalidHeads = new TextEncoder().encode(JSON.stringify({model_type:'gpt2',
     n_embd:4, n_head:0, n_layer:1, vocab_size:8, n_positions:2}))
   let invalidRejected = false
-  try { pg.Model.fromHF(invalidHeads, []).dispose() } catch (e) { invalidRejected = /fromHF failed/.test(e.message) }
+  try { pg.Model.fromHF(invalidHeads, []).dispose() } catch (e) {
+    invalidRejected = e.code === 'INVALID_ARGUMENT' && e.phase === 'model.config' && /n_head/.test(e.message)
+  }
   assert(invalidRejected, 'zero attention heads must fail before division')
   const zeroHeads = [71, 71, 85, 70]
   const u32 = n => zeroHeads.push(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255)

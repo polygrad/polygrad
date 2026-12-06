@@ -49,12 +49,6 @@ typedef struct {
 } PolyModelOptions;
 
 typedef struct {
-  int code;
-  const char *func;
-  char message[256];
-} PolyModelError;
-
-typedef struct {
   const char *objective; /* nullable; must name one output if set */
   uint32_t flags;
 } PolyEntrypointOptions;
@@ -137,7 +131,7 @@ int poly_model_reset_transient(PolyModel *inst);
 PolyModel *poly_model_new(PolyCtx *ctx, const PolyModelOptions *opts);
 
 PolyModelStage poly_model_stage(const PolyModel *inst);
-const PolyModelError *poly_model_last_error(const PolyModel *inst);
+int poly_model_error_copy(const PolyModel *inst, PolyDiagnostic *out, size_t out_size);
 
 /* Declare the exact unbound integer UOp used by this entrypoint. Names are
  * entrypoint-local; a declaration never changes the graph or its variable ID.
@@ -219,7 +213,7 @@ PolyStatus poly_model_entrypoint(
     int n_outputs,
     const PolyEntrypointOptions *opts
 );
-PolyStatus poly_model_build(PolyModel *inst, PolyModelError *err);
+PolyStatus poly_model_build(PolyModel *inst, PolyDiagnostic *err);
 
 /* Attach an independent copy of an input-only predicate Model to a built
  * entrypoint. Predicate inputs must match a fixed-shape subset of its inputs;
@@ -257,7 +251,7 @@ PolyModel *poly_model_from_bindings(
     const PolyEntrypointSpec *entrypoints,
     int n_entrypoints,
     const PolyModelOptions *opts,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 
 /* FFI-friendly flat-array adapter for languages where C struct marshalling is
@@ -280,7 +274,7 @@ PolyModel *poly_model_from_binding_arrays(
     const uint32_t *entry_flags,
     int n_entrypoints,
     const PolyModelOptions *opts,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 
 /* Create from IR bytes + optional safetensors weights.
@@ -290,7 +284,8 @@ PolyModel *poly_model_from_ir(
     const uint8_t *ir_data,
     int ir_len,
     const uint8_t *weights_data,
-    int weights_len
+    int weights_len,
+    PolyDiagnostic *diagnostic
 );
 
 /* Borrow an idle context. Storage identities are fresh per import. AUTO selects
@@ -302,7 +297,8 @@ PolyModel *poly_model_from_ir_into(
     int ir_len,
     const uint8_t *weights_data,
     int weights_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 );
 
 void poly_model_free(PolyModel *inst);
@@ -356,10 +352,10 @@ size_t poly_model_buf_nbytes(const PolyModel *inst, int i);
 /* Weight I/O (safetensors) */
 
 /* Export selected persistent buffers as safetensors. Caller frees returned bytes.
- * NULL with zero length means either an empty selection (last_error.code == OK)
- * or a failed export (nonzero last_error.code). Never save failures as empty state.
- * poly_model_export_weights() preserves the historical default: params and
- * optimizer state. */
+ * NULL with zero length means either an empty selection (diagnostic severity 0)
+ * or a failed export (severity 2, read with poly_model_error_copy). Never save failures as empty
+ * state. poly_model_export_weights() preserves the historical default: params and optimizer state.
+ */
 uint8_t *poly_model_export_weights(PolyModel *inst, int *out_len);
 uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t flags);
 
@@ -367,7 +363,7 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
  * dtype/shape mismatches before writes. For partial updates use write_buf_named.
  * Requires the default export selection: parameters, persistent AUX and optimizer
  * state, excluding NO_SAVE/TRANSIENT_ZERO. Legacy artifact loading is unchanged.
- * Failure details identify the tensor through poly_model_last_error().
+ * Failure details identify the tensor through poly_model_error_copy().
  * Returns 0 on success. */
 int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len);
 
@@ -384,7 +380,8 @@ PolyModel *poly_model_from_program(
     const uint8_t *program_data,
     int program_len,
     const uint8_t *weights_data,
-    int weights_len
+    int weights_len,
+    PolyDiagnostic *diagnostic
 );
 uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weight_flags);
 

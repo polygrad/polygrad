@@ -1,3 +1,4 @@
+#include "../core.h"
 /*
  * decoded.h -- Format-neutral decoded weight tensor type
  *
@@ -57,7 +58,7 @@ typedef struct {
 #if defined(__GNUC__)
 __attribute__((visibility("hidden")))
 #endif
-int decoded_names_unique(const PolyDecodedTensor *tensors, int count);
+int decoded_names_unique(const PolyDecodedTensor *tensors, int count, PolyDiagnostic *diagnostic);
 
 /*
  * Convert a decoded tensor to a newly allocated F32 buffer.

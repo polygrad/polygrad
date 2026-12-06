@@ -151,7 +151,7 @@ class Optimizer:
             bc2._tensor if bc2 is not None else None, None, 0,
         )
         if needed < 0:
-            raise RuntimeError("optimizer step graph build failed")
+            raise _ffi.context_exception(self._ctx, "optimizer step graph build failed")
 
         out_arr = (_ffi._ptr * needed)()
         rc = _ffi._lib.poly_optim_build_step(
@@ -160,7 +160,7 @@ class Optimizer:
             bc2._tensor if bc2 is not None else None, out_arr, needed,
         )
         if rc < 0:
-            raise RuntimeError("optimizer step graph build failed")
+            raise _ffi.context_exception(self._ctx, "optimizer step graph build failed")
 
         by_ptr = {_ptr_value(t._tensor): t for t in self.params + state_tensors}
         scheduled = []

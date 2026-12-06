@@ -1,3 +1,4 @@
+#include "../error.h"
 /* Model-owned layer construction. Reuses nn programs; owns no runtime. */
 #include "layers.h"
 #include "../device.h"
@@ -98,7 +99,7 @@ PolyStatus model_tabular_loss(
     int members,
     const char *loss,
     const cJSON *quantiles,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   bool pinball = loss && !strcmp(loss, "pinball");
   if (quantiles && !pinball) {
@@ -198,7 +199,7 @@ PolyTensor *poly_model_aux_from_host(
   /* from_host borrows its input. Initialize owned device storage instead so
    * freeing the caller's array cannot leave a pending COPY reading released bytes. */
   bool copied = buffer && poly_buffer_ensure_device_allocated(ctx, buffer, device) == 0 &&
-                poly_buffer_write(ctx, buffer, data, nbytes) == 0;
+                poly_buffer_write_in_scope(ctx, buffer, data, nbytes) == 0;
   if (!copied || poly_model_aux(model, name, v, 0) != POLY_STATUS_OK) {
     poly_tensor_release(v);
     return NULL;

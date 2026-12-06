@@ -1,6 +1,6 @@
 #include "vision.h"
 #include "../loaders/bind.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@ bool model_vision_int(
     int fallback,
     int min,
     int *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   if (!model_config_integer(j, key, min, 65536, false, err)) return false;
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
@@ -28,7 +28,7 @@ bool model_vision_float(
     const char *key,
     double fallback,
     double *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
   *out = v ? v->valuedouble : fallback;
@@ -40,13 +40,13 @@ bool model_vision_bool(
     const char *key,
     bool fallback,
     bool *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
   *out = v ? cJSON_IsTrue(v) : fallback;
   return !v || cJSON_IsBool(v) || model_factory_error(err, key, "expected boolean");
 }
-bool model_vision_config(const cJSON *j, ModelVisionConfig *c, PolyModelError *err) {
+bool model_vision_config(const cJSON *j, ModelVisionConfig *c, PolyDiagnostic *err) {
   memset(c, 0, sizeof(*c));
   if (!cJSON_IsObject(j)) return model_factory_error(err, "$", "expected encoder config object");
   if (!model_vision_int(j, "hidden_size", 0, 1, &c->dim, err) ||
@@ -158,9 +158,10 @@ PolyTensor *model_vision_scale(PolyModel *m, PolyTensor *x, const char *name, in
   PolyTensor *w = poly_model_param(m, name, POLY_FLOAT32, (int64_t[]){dim}, 1);
   return poly_tensor_alu2(poly_model_ctx(m), POLY_OP_MUL, x, w);
 }
-PolyModel *model_vision_finish(PolyModel *m, PolyModelError *err) {
+PolyModel *model_vision_finish(PolyModel *m, PolyDiagnostic *err) {
   if (m && poly_model_build(m, err) == POLY_STATUS_OK && poly_model_require_weights(m) == 0)
     return m;
+  if (m && err && err->severity != 2) poly_model_error_copy(m, err, sizeof(*err));
   poly_model_free(m);
   return NULL;
 }
@@ -170,11 +171,11 @@ PolyModel *model_vision_finish(PolyModel *m, PolyModelError *err) {
 PolyModel *model_vision_import(
     const PolyHfDecoded *hf,
     const PolyGenericImportOpts *opts,
-    PolyModel *(*build)(PolyCtx *, const cJSON *, PolyModelError *),
+    PolyModel *(*build)(PolyCtx *, const cJSON *, PolyDiagnostic *),
     const ModelVisionSkip *skippable
 ) {
   if (!hf || !opts) return NULL;
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   cJSON *json = cJSON_Duplicate(hf->config, true);
   if (!json) return NULL;
   if (opts->max_batch > 0) {
@@ -191,15 +192,17 @@ PolyModel *model_vision_import(
     m = model_factory_end(&scope, build(scope.ctx, json, &err));
   cJSON_Delete(json);
   if (!m) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s",
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
         err.message[0] ? err.message : "vision construction failed"
     );
     return NULL;
   }
   int n = poly_model_buf_count(m);
   bool *seen = calloc((size_t)n, sizeof(bool));
-  PolyBindIndex *index = poly_bind_index_create_planned(m, opts->plan);
+  PolyBindIndex *index =
+      poly_bind_index_create_planned(m, opts->plan, opts ? opts->diagnostic : NULL);
   if (!seen || !index) goto fail;
   for (int i = 0; i < hf->n_tensors; i++) {
     const PolyDecodedTensor *t = &hf->tensors[i];
@@ -215,9 +218,9 @@ PolyModel *model_vision_import(
     if (skip) continue;
     if (b < 0 || poly_model_buf_role(m, b) != POLY_ROLE_PARAM || seen[b] ||
         poly_import_bind_tensor(index, t->name, t, 0, -1) != 1) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "invalid, unexpected or duplicate vision weight '%s'",
-          t->name
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "invalid, unexpected or duplicate vision weight '%s'", t->name
       );
       goto fail;
     }
@@ -225,8 +228,9 @@ PolyModel *model_vision_import(
   }
   for (int b = 0; b < n; b++)
     if (poly_model_buf_role(m, b) == POLY_ROLE_PARAM && !seen[b]) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "missing vision weight '%s'", poly_model_buf_name(m, b)
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "missing vision weight '%s'", poly_model_buf_name(m, b)
       );
       goto fail;
     }
@@ -237,7 +241,10 @@ fail:
   free(seen);
   poly_bind_index_destroy(index);
   poly_model_free(m);
-  if (poly_import_last_error_code() == POLY_IMPORT_OK)
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "vision checkpoint allocation failed");
+  if ((!opts || !opts->diagnostic || opts->diagnostic->severity != 2))
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "vision checkpoint allocation failed"
+    );
   return NULL;
 }

@@ -17,7 +17,7 @@ from ._generated_diagnostic import PolyDiagnostic
 _lib = None
 OPS = {}
 _has_cuda_ffi = False
-POLYGRAD_ABI_VERSION = 108
+POLYGRAD_ABI_VERSION = 109
 
 # --- Opaque pointer type (always available) ---
 _ptr = ctypes.c_void_p
@@ -114,13 +114,6 @@ class PolyModelOptions(ctypes.Structure):
         ('own_ctx_on_failure', ctypes.c_bool),
     ]
 
-class PolyModelError(ctypes.Structure):
-    _fields_ = [
-        ('code', ctypes.c_int),
-        ('func', ctypes.c_char_p),
-        ('message', ctypes.c_char * 256),
-    ]
-
 class PolyBindingSpec(ctypes.Structure):
     _fields_ = [
         ('name', ctypes.c_char_p),
@@ -204,6 +197,12 @@ def diagnostic_dict(record):
             for name, _ in record._fields_ for value in (getattr(record, name),)}
 
 
+def model_diagnostic(handle):
+    record = PolyDiagnostic()
+    get_lib().poly_model_error_copy(handle, ctypes.byref(record), ctypes.sizeof(record))
+    return record
+
+
 def diagnostic_exception(record, fallback, kind=RuntimeError):
     details = diagnostic_dict(record) if isinstance(record, PolyDiagnostic) else dict(record)
     error = kind(fallback if details.get('code') == 'OPERATION_FAILED' else details.get('message') or fallback)
@@ -213,11 +212,11 @@ def diagnostic_exception(record, fallback, kind=RuntimeError):
     return error
 
 
-def context_exception(ctx, fallback):
+def context_exception(ctx, fallback, kind=RuntimeError):
     record = PolyDiagnostic()
     if _lib.poly_ctx_error_copy(ctx, ctypes.byref(record), ctypes.sizeof(record)) == 1:
-        return diagnostic_exception(record, fallback)
-    return RuntimeError(fallback)
+        return diagnostic_exception(record, fallback, kind)
+    return kind(fallback)
 
 
 def new_context():

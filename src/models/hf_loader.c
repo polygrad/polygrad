@@ -8,7 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "hf_loader.h"
 #include "registry.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 #include <stdio.h>
 
 static PolyModel *hf_load(
@@ -20,22 +20,24 @@ static PolyModel *hf_load(
     int n_weight_files,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  poly_import_error_clear();
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
 
   /* 1. Generic decode */
   PolyHfDecoded *hf = NULL;
-  if (poly_hf_decode(config_json, config_len, weight_files, weight_lens, n_weight_files, &hf) !=
-          0 ||
+  if (poly_hf_decode(
+          config_json, config_len, weight_files, weight_lens, n_weight_files, &hf, diagnostic
+      ) != 0 ||
       !hf)
     return NULL;
 
   /* 2. Lookup model descriptor */
   const PolyModelType *desc = model_type_find(hf->model_type);
   if (!desc || !desc->from_hf_decoded) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_UNSUPPORTED_MODEL,
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.hf",
         desc ? "%s does not support HF import" : "unsupported model_type '%s'",
         desc ? desc->name : hf->model_type
     );
@@ -46,11 +48,17 @@ static PolyModel *hf_load(
   /* 3. Dispatch to model-owned importer */
   PolyGenericImportOpts opts = {
       .ctx = ctx,
+      .diagnostic = diagnostic,
       .max_batch = max_batch,
       .max_seq_len = max_seq_len,
       .device = device,
   };
   PolyModel *inst = desc->from_hf_decoded(hf, &opts);
+
+  if (!inst)
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INTERNAL", "import.hf", "model import failed"
+    );
 
   /* 4. Cleanup */
   poly_hf_decoded_free(hf);
@@ -65,11 +73,12 @@ PolyModel *poly_hf_load(
     int n_weight_files,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
   return hf_load(
       NULL, config_json, config_len, weight_files, weight_lens, n_weight_files, max_batch,
-      max_seq_len, device
+      max_seq_len, device, diagnostic
   );
 }
 
@@ -82,11 +91,18 @@ PolyModel *poly_hf_load_into(
     int n_weight_files,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  return ctx ? hf_load(
-                   ctx, config_json, config_len, weight_files, weight_lens, n_weight_files,
-                   max_batch, max_seq_len, device
-               )
-             : NULL;
+  if (!ctx) {
+    if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INVALID_ARGUMENT", "import.hf", "context is required"
+    );
+    return NULL;
+  }
+  return hf_load(
+      ctx, config_json, config_len, weight_files, weight_lens, n_weight_files, max_batch,
+      max_seq_len, device, diagnostic
+  );
 }

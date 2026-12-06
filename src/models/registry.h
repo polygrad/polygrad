@@ -13,6 +13,7 @@ typedef struct {
   int max_batch, max_seq_len;
   int cache_capacity, prefill_chunk_size;
   PolyDevice device;
+  PolyDiagnostic *diagnostic; /* Borrowed by this synchronous import. */
   PolyImportPlan *plan; /* Optional deferred weight delivery; library-internal. */
 } PolyGenericImportOpts;
 
@@ -20,7 +21,7 @@ typedef struct {
  * callback is an unsupported capability, not a fallback to another model. */
 typedef struct {
   const char *name, *tag;
-  PolyModel *(*build)(PolyCtx *, const cJSON *, PolyModelError *);
+  PolyModel *(*build)(PolyCtx *, const cJSON *, PolyDiagnostic *);
   PolyModel *(*from_hf_decoded)(const PolyHfDecoded *, const PolyGenericImportOpts *);
   PolyModel *(*from_gguf_decoded)(const PolyGgufDecoded *, const PolyGenericImportOpts *);
 } PolyModelType;
@@ -53,7 +54,7 @@ typedef struct {
 } ModelTransformerNames;
 
 MODEL_IMPORT_INTERNAL PolyModel *
-model_transformer_build(PolyCtx *, const ModelTransformerConfig *, const ModelTransformerNames *, PolyModelError *);
+model_transformer_build(PolyCtx *, const ModelTransformerConfig *, const ModelTransformerNames *, PolyDiagnostic *);
 
 /* Shared cached-decoder entrypoint convention: tokens_decode, start_pos and
  * sampling.temperature. Sampling state is checkpointed AUX, never host RNG. */

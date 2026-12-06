@@ -1,6 +1,6 @@
 'use strict'
 
-const { PolyAsyncRequired } = require('./errors')
+const { PolyAsyncRequired, diagnosticError } = require('./errors')
 
 // The sync and async browser bundles can coexist in one realm. Share only
 // the synchronous author stack; suspended captures still belong to a Runtime.
@@ -243,7 +243,7 @@ function createBoundJit(runtime) {
       if (status === -3 || sig !== this.signature) {
         throw new Error(`args mismatch in jit: expected ${this.signature}, got ${sig}`)
       }
-      throw new Error('poly_jit_run failed')
+      throw diagnosticError(runtime._core.ffi.poly_ctx_error_copy(runtime._core.ctx), 'poly_jit_run failed')
     }
 
     call(...args) {
@@ -261,7 +261,11 @@ function createBoundJit(runtime) {
       const handles = tensorHandles(inputs)
       if (this.cnt < 2) {
         const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
-        checkInputStatus(status === 1 ? ffi.poly_jit_prepare_inputs(ctx, handles, true) : status)
+        if (status === 1) {
+          const prepared = ffi.poly_jit_prepare_inputs(ctx, handles, true)
+          if (prepared === -1) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'jit input preparation failed')
+          checkInputStatus(prepared)
+        } else checkInputStatus(status)
       }
 
       let ret
@@ -276,18 +280,21 @@ function createBoundJit(runtime) {
         }
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
-        if (!this._jit) throw new Error('poly_jit_new failed')
+        if (!this._jit) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_new failed')
         if (ffi.poly_jit_set_strict_shapes(this._jit, true) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_set_strict_shapes failed')
           this._clear()
-          throw new Error('poly_jit_set_strict_shapes failed')
+          throw error
         }
         if (ffi.poly_jit_set_prune(this._jit, this.prune) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_set_prune failed')
           this._clear()
-          throw new Error('poly_jit_set_prune failed')
+          throw error
         }
         if (ffi.poly_jit_begin_capture(this._jit, tensorHandles(inputs)) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_begin_capture failed')
           this._clear()
-          throw new Error('poly_jit_begin_capture failed')
+          throw error
         }
         runtime._jitCapture = this
         this._callbackActive = true
@@ -295,7 +302,11 @@ function createBoundJit(runtime) {
           ret = resolveUserReturn(callCaptureAuthor(() => this.fxn(...args)))
           realizeReturn(ret, Tensor)
           const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
-          if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+          if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
+            const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
+            if (error.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
+            throw error
+          }
         } catch (err) {
           if (this._jit && ffi.poly_jit_cancel_capture) ffi.poly_jit_cancel_capture(this._jit)
           if (this._jit) ffi.poly_jit_free(this._jit)
@@ -359,9 +370,12 @@ function createBoundJit(runtime) {
         // admission. A false preparation only inspects C metadata and cannot
         // suspend; disposal/reset must not interleave on this path.
         let status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
-        if (status === 1) status = runtime._usesAsyncHostBridge()
-          ? await ffi.poly_jit_prepare_inputs_async(ctx, handles)
-          : ffi.poly_jit_prepare_inputs(ctx, handles, true)
+        if (status === 1) {
+          status = runtime._usesAsyncHostBridge()
+            ? await ffi.poly_jit_prepare_inputs_async(ctx, handles)
+            : ffi.poly_jit_prepare_inputs(ctx, handles, true)
+          if (status === -1) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'jit input preparation failed')
+        }
         checkInputStatus(status)
       }
 
@@ -379,18 +393,21 @@ function createBoundJit(runtime) {
         if (runtime._pendingAsync !== 1) throw new Error('JIT capture requires an idle Runtime; await pending operations first')
         const sig = inputSignature(inputs)
         this._jit = ffi.poly_jit_new(ctx)
-        if (!this._jit) throw new Error('poly_jit_new failed')
+        if (!this._jit) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_new failed')
         if (ffi.poly_jit_set_strict_shapes(this._jit, true) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_set_strict_shapes failed')
           this._clear()
-          throw new Error('poly_jit_set_strict_shapes failed')
+          throw error
         }
         if (ffi.poly_jit_set_prune(this._jit, this.prune) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_set_prune failed')
           this._clear()
-          throw new Error('poly_jit_set_prune failed')
+          throw error
         }
         if (ffi.poly_jit_begin_capture(this._jit, tensorHandles(inputs)) !== 0) {
+          const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_begin_capture failed')
           this._clear()
-          throw new Error('poly_jit_begin_capture failed')
+          throw error
         }
         runtime._jitCapture = this
         this._capturePending = []
@@ -411,7 +428,11 @@ function createBoundJit(runtime) {
             this._callbackActive = true
             try { realizeReturn(ret, Tensor) } finally { this._callbackActive = false }
             const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
-            if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+            if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
+            const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
+            if (error.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
+            throw error
+          }
           }
         } catch (err) {
           // Drain initial-stack realizes even when the author throws without

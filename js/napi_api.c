@@ -25,7 +25,6 @@
 #include "loaders/onnx_loader.h"
 #include "loaders/gguf_loader.h"
 #include "models/hf_loader.h"
-#include "loaders/import_error.h"
 #include "bundle.h"
 
 static bool napi_is_nullish(napi_env env, napi_value value);
@@ -51,7 +50,9 @@ static napi_value napi_poly_extension_resolver(napi_env env, napi_callback_info 
       if (_pending) return NULL;                                                                   \
       const napi_extended_error_info *_ei = NULL;                                                  \
       napi_get_last_error_info((env), &_ei);                                                       \
-      napi_throw_error((env), NULL, _ei && _ei->error_message ? _ei->error_message : "N-API error"); \
+      napi_throw_error(                                                                            \
+          (env), NULL, _ei && _ei->error_message ? _ei->error_message : "N-API error"              \
+      );                                                                                           \
       return NULL;                                                                                 \
     }                                                                                              \
   } while (0)
@@ -68,8 +69,7 @@ static napi_value throw_diagnostic(napi_env env, const PolyDiagnostic *d, const 
   NAPI_CALL(
       env,
       napi_create_string_utf8(
-          env,
-          strcmp(d->code, "OPERATION_FAILED") == 0 || !d->message[0] ? fallback : d->message,
+          env, strcmp(d->code, "OPERATION_FAILED") == 0 || !d->message[0] ? fallback : d->message,
           NAPI_AUTO_LENGTH, &message
       )
   );
@@ -436,8 +436,9 @@ static napi_value read_model_storage_array(napi_env env, PolyModel *model, int i
   napi_value typed = alloc_model_storage_array(env, model, index, &dst, &bytes);
   if (!typed || !dst) return typed;
   if (bytes && poly_model_read_buf(model, index, dst, bytes) != 0) {
-    napi_throw_error(env, NULL, "polygrad: Model buffer read failed");
-    return NULL;
+    PolyDiagnostic diagnostic;
+    poly_model_error_copy(model, &diagnostic, sizeof(diagnostic));
+    return throw_diagnostic(env, &diagnostic, "polygrad: Model buffer read failed");
   }
   return typed;
 }
@@ -2440,16 +2441,19 @@ static napi_value napi_poly_buffer_read(napi_env env, napi_callback_info info) {
   PolyCtx *ctx = get_external(env, argv[0]);
   PolyUOp *buf = get_external(env, argv[1]);
   int64_t nbytes;
-  napi_get_value_int64(env, argv[2], &nbytes);
+  NAPI_CALL(env, napi_get_value_int64(env, argv[2], &nbytes));
   napi_value out;
   if (nbytes <= 0) {
-    napi_create_buffer(env, 0, NULL, &out);
+    NAPI_CALL(env, napi_create_buffer(env, 0, NULL, &out));
     return out;
   }
   void *dst;
-  napi_create_buffer(env, (size_t)nbytes, &dst, &out);
+  NAPI_CALL(env, napi_create_buffer(env, (size_t)nbytes, &dst, &out));
   if (poly_buffer_read(ctx, buf, dst, (size_t)nbytes) != 0) {
-    napi_throw_error(env, NULL, "polygrad: poly_buffer_read failed");
+    PolyDiagnostic diagnostic;
+    if (poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)) == 1)
+      return throw_diagnostic(env, &diagnostic, "poly_buffer_read failed");
+    napi_throw_error(env, NULL, "poly_buffer_read failed");
     return NULL;
   }
   return out;
@@ -2465,7 +2469,10 @@ static napi_value napi_poly_buffer_write(napi_env env, napi_callback_info info) 
   size_t nbytes = 0;
   if (!read_bytes_arg(env, argv[2], &src, &nbytes)) return NULL;
   if (poly_buffer_write(ctx, buf, src, nbytes) != 0) {
-    napi_throw_error(env, NULL, "polygrad: poly_buffer_write failed");
+    PolyDiagnostic diagnostic;
+    if (poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)) == 1)
+      return throw_diagnostic(env, &diagnostic, "poly_buffer_write failed");
+    napi_throw_error(env, NULL, "poly_buffer_write failed");
     return NULL;
   }
   napi_value undef;
@@ -2479,9 +2486,11 @@ static napi_value napi_poly_buffer_ensure_allocated(napi_env env, napi_callback_
   int32_t device;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
   NAPI_CALL(env, napi_get_value_int32(env, argv[2], &device));
-  if (poly_buffer_ensure_allocated(
-          get_external(env, argv[0]), get_external(env, argv[1]), (PolyDevice)device
-      ) != 0) {
+  PolyCtx *ctx = get_external(env, argv[0]);
+  if (poly_buffer_ensure_allocated(ctx, get_external(env, argv[1]), (PolyDevice)device) != 0) {
+    PolyDiagnostic diagnostic;
+    if (poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)) == 1)
+      return throw_diagnostic(env, &diagnostic, "poly_buffer_ensure_allocated failed");
     napi_throw_error(env, NULL, "poly_buffer_ensure_allocated failed");
     return NULL;
   }
@@ -3317,16 +3326,13 @@ static napi_value napi_poly_model_from_ir_into(napi_env env, napi_callback_info 
     }
   }
 
+  PolyDiagnostic diagnostic = {0};
   PolyModel *inst = poly_model_from_ir_into(
       get_external(env, argv[2]), (const uint8_t *)ir_data, (int)ir_len, weights_data,
-      (int)weights_len, POLY_DEVICE_AUTO
+      (int)weights_len, POLY_DEVICE_AUTO, &diagnostic
   );
 
-  if (!inst) {
-    napi_value result;
-    napi_get_null(env, &result);
-    return result;
-  }
+  if (!inst) return throw_diagnostic(env, &diagnostic, "Model ir_into import failed");
   return make_external(env, inst);
 }
 
@@ -3366,14 +3372,11 @@ static napi_value napi_poly_model_from_program(napi_env env, napi_callback_info 
       weights_data = (const uint8_t *)wa_data;
     }
   }
+  PolyDiagnostic diagnostic = {0};
   PolyModel *inst = poly_model_from_program(
-      (const uint8_t *)program_data, (int)program_len, weights_data, (int)weights_len
+      (const uint8_t *)program_data, (int)program_len, weights_data, (int)weights_len, &diagnostic
   );
-  if (!inst) {
-    napi_value result;
-    napi_get_null(env, &result);
-    return result;
-  }
+  if (!inst) return throw_diagnostic(env, &diagnostic, "Model program import failed");
   return make_external(env, inst);
 }
 
@@ -3565,7 +3568,7 @@ static napi_value napi_poly_model_from_binding_arrays(napi_env env, napi_callbac
     goto fail;
   }
 
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *inst = poly_model_from_binding_arrays(
       ctx, (const char **)binding_names, binding_roles, binding_tensors, binding_flags,
       (int)n_binding_names, (const char **)entry_names, (const char **)entry_inputs,
@@ -3586,8 +3589,7 @@ static napi_value napi_poly_model_from_binding_arrays(napi_env env, napi_callbac
   free(entry_flags);
 
   if (!inst) {
-    napi_throw_error(env, NULL, err.message[0] ? err.message : "polygrad: instance build failed");
-    return NULL;
+    return throw_diagnostic(env, &err, "polygrad: instance build failed");
   }
   return make_external(env, inst);
 
@@ -3629,13 +3631,13 @@ static napi_value napi_poly_model_set_device(napi_env env, napi_callback_info in
   return result;
 }
 
-static napi_value napi_poly_model_last_error(napi_env env, napi_callback_info info) {
-  napi_value arg, result;
+static napi_value napi_poly_model_error_copy(napi_env env, napi_callback_info info) {
+  napi_value arg;
   size_t argc = 1;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
-  const PolyModelError *err = poly_model_last_error(get_external(env, arg));
-  NAPI_CALL(env, napi_create_string_utf8(env, err ? err->message : "", NAPI_AUTO_LENGTH, &result));
-  return result;
+  PolyDiagnostic diagnostic = {0};
+  poly_model_error_copy(get_external(env, arg), &diagnostic, sizeof(diagnostic));
+  return diagnostic_object(env, &diagnostic);
 }
 
 static napi_value napi_poly_model_set_device_name(napi_env env, napi_callback_info info) {
@@ -3764,7 +3766,7 @@ static napi_value napi_poly_model_from_config(napi_env env, napi_callback_info i
     free(family);
     return NULL;
   }
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *model =
       len > 1048576 ? NULL
                     : poly_model_from_config(
@@ -3773,10 +3775,10 @@ static napi_value napi_poly_model_from_config(napi_env env, napi_callback_info i
   free(json);
   free(family);
   if (!model) {
-    napi_throw_error(
-        env, NULL, len > 1048576 ? "configuration exceeds 1048576 JSON bytes" : err.message
+    return throw_diagnostic(
+        env, &err,
+        len > 1048576 ? "configuration exceeds 1048576 JSON bytes" : "Model construction failed"
     );
-    return NULL;
   }
   return make_external(env, model);
 }
@@ -4053,6 +4055,7 @@ static napi_value napi_poly_model_read_bufs(napi_env env, napi_callback_info inf
   void **dsts = calloc(n, sizeof(*dsts));
   size_t *sizes = calloc(n, sizeof(*sizes));
   bool ok = false;
+  PolyDiagnostic diagnostic = {0};
   if (!indices || !dsts || !sizes) goto done;
   for (uint32_t j = 0; j < n; j++) {
     napi_value index;
@@ -4069,13 +4072,13 @@ static napi_value napi_poly_model_read_bufs(napi_env env, napi_callback_info inf
   /* N-API arrays own each destination until this synchronous call returns.
    * A failed read never publishes the partially written result array. */
   ok = poly_model_read_bufs(inst, indices, dsts, sizes, (int)n) == 0;
+  if (!ok) poly_model_error_copy(inst, &diagnostic, sizeof(diagnostic));
 done:
   free(indices);
   free(dsts);
   free(sizes);
   if (!ok) {
-    napi_throw_error(env, NULL, "polygrad: Model output read failed");
-    return NULL;
+    return throw_diagnostic(env, &diagnostic, "polygrad: Model output read failed");
   }
   return result;
 }
@@ -4116,11 +4119,9 @@ static napi_value napi_poly_model_buf_dtype_id(napi_env env, napi_callback_info 
 }
 
 static napi_value model_export_result(napi_env env, PolyModel *model, uint8_t *bytes, int len) {
-  const PolyModelError *error = poly_model_last_error(model);
-  if (!bytes && error && error->code) {
-    napi_throw_error(env, NULL, error->message);
-    return NULL;
-  }
+  PolyDiagnostic error;
+  if (!bytes && poly_model_error_copy(model, &error, sizeof(error)) > 0)
+    return throw_diagnostic(env, &error, "Model export failed");
   napi_value result = make_uint8_array_copy(env, bytes, (size_t)(len > 0 ? len : 0));
   free(bytes);
   return result;
@@ -4203,13 +4204,11 @@ static napi_value napi_poly_model_from_bundle_into(napi_env env, napi_callback_i
   NAPI_CALL(
       env, napi_get_typedarray_info(env, argv[0], &type, &len, (void **)&data, &arraybuf, &offset)
   );
-  PolyModel *inst =
-      poly_model_from_bundle_into(get_external(env, argv[1]), data, (int)len, POLY_DEVICE_AUTO);
-  if (!inst) {
-    napi_value undef;
-    napi_get_undefined(env, &undef);
-    return undef;
-  }
+  PolyDiagnostic diagnostic = {0};
+  PolyModel *inst = poly_model_from_bundle_into(
+      get_external(env, argv[1]), data, (int)len, POLY_DEVICE_AUTO, &diagnostic
+  );
+  if (!inst) return throw_diagnostic(env, &diagnostic, "Model bundle_into import failed");
   return make_external(env, inst);
 }
 
@@ -4296,11 +4295,10 @@ static napi_value napi_poly_transformer_from_model(napi_env env, napi_callback_i
   napi_value argv[1];
   size_t argc = 1;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyTransformer *t = poly_transformer_from_model(get_external(env, argv[0]), &error);
   if (!t) {
-    napi_throw_error(env, NULL, error.message);
-    return NULL;
+    return throw_diagnostic(env, &error, "Transformer adoption failed");
   }
   return make_external(env, t);
 }
@@ -4313,15 +4311,13 @@ static napi_value napi_poly_transformer_available(napi_env env, napi_callback_in
   );
   return result;
 }
-static napi_value napi_poly_transformer_last_error(napi_env env, napi_callback_info info) {
-  napi_value argv[1], result;
+static napi_value napi_poly_transformer_error_copy(napi_env env, napi_callback_info info) {
+  napi_value arg;
   size_t argc = 1;
-  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
-  const PolyModelError *error = poly_transformer_last_error(get_external(env, argv[0]));
-  NAPI_CALL(
-      env, napi_create_string_utf8(env, error ? error->message : "", NAPI_AUTO_LENGTH, &result)
-  );
-  return result;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
+  PolyDiagnostic diagnostic = {0};
+  poly_transformer_error_copy(get_external(env, arg), &diagnostic, sizeof(diagnostic));
+  return diagnostic_object(env, &diagnostic);
 }
 static napi_value napi_poly_transformer_free(napi_env env, napi_callback_info info) {
   napi_value argv[1], result;
@@ -4517,11 +4513,9 @@ static napi_value napi_poly_model_call(napi_env env, napi_callback_info info) {
         for (int i = 0; i < count; i++)
           poly_tensor_release(outputs[i]);
       free(outputs);
-      const PolyModelError *err = poly_model_last_error(inst);
-      napi_throw_error(
-          env, NULL, err && err->message[0] ? err->message : "Model Tensor call failed"
-      );
-      return NULL;
+      PolyDiagnostic err = {0};
+      poly_model_error_copy(inst, &err, sizeof(err));
+      return throw_diagnostic(env, &err, "Model Tensor call failed");
     }
     free(outputs);
     return result;
@@ -5206,18 +5200,15 @@ static napi_value napi_poly_hf_plan(napi_env env, napi_callback_info info) {
     free(listing);
     return NULL;
   }
-  int size = poly_hf_plan(listing, index, NULL, 0);
+  PolyDiagnostic diagnostic = {0};
+  int size = poly_hf_plan(listing, index, NULL, 0, &diagnostic);
   char *out = size > 0 ? malloc((size_t)size) : NULL;
-  int ok = out && poly_hf_plan(listing, index, out, size) == size;
+  int ok = out && poly_hf_plan(listing, index, out, size, &diagnostic) == size;
   free(index);
   free(listing);
   if (!ok) {
     free(out);
-    napi_throw_error(
-        env, NULL,
-        size < 0 ? poly_import_last_error_message() : "checkpoint planning allocation failed"
-    );
-    return NULL;
+    return throw_diagnostic(env, &diagnostic, "checkpoint planning allocation failed");
   }
   napi_status status = napi_create_string_utf8(env, out, (size_t)size - 1, &result);
   free(out);
@@ -5239,8 +5230,11 @@ static napi_value napi_poly_hf_import_new(napi_env env, napi_callback_info info)
     free(config);
     NAPI_CALL(env, status);
   }
-  PolyHfImport *s = poly_hf_import_new(get_external(env, argv[0]), config, batch, length, device);
+  PolyDiagnostic diagnostic = {0};
+  PolyHfImport *s =
+      poly_hf_import_new(get_external(env, argv[0]), config, batch, length, device, &diagnostic);
   free(config);
+  if (!s) return throw_diagnostic(env, &diagnostic, "HF import failed");
   return make_external(env, s);
 }
 
@@ -5360,19 +5354,16 @@ static napi_value napi_poly_hf_load_into(napi_env env, napi_callback_info info) 
     file_lens[i] = (int64_t)flen;
   }
 
+  PolyDiagnostic diagnostic = {0};
   PolyModel *inst = poly_hf_load_into(
       get_external(env, argv[5]), (const char *)cfg_data, (int)cfg_len, file_ptrs, file_lens,
-      (int)n_files, max_batch, max_seq_len, (PolyDevice)device
+      (int)n_files, max_batch, max_seq_len, (PolyDevice)device, &diagnostic
   );
 
   free(file_ptrs);
   free(file_lens);
 
-  if (!inst) {
-    napi_value n;
-    napi_get_null(env, &n);
-    return n;
-  }
+  if (!inst) return throw_diagnostic(env, &diagnostic, "Model import failed");
   return make_external(env, inst);
 }
 
@@ -5420,13 +5411,14 @@ static napi_value napi_poly_onnx_load_into(napi_env env, napi_callback_info info
     lengths[i] = (int64_t)n;
   }
   PolyOnnxOptions options = {dimensions, (const char *const *)names, buffers, lengths, (int)count};
+  PolyDiagnostic diagnostic = {0};
   PolyModel *model = poly_onnx_load_into(
-      get_external(env, argv[4]), data, (int64_t)len, &options, (PolyDevice)device
+      get_external(env, argv[4]), data, (int64_t)len, &options, (PolyDevice)device, &diagnostic
   );
   if (model)
     result = make_external(env, model);
   else
-    napi_get_null(env, &result);
+    result = throw_diagnostic(env, &diagnostic, "ONNX import failed");
   goto done;
 error:
   napi_throw_error(env, NULL, "invalid ONNX arguments or allocation failure");
@@ -5454,15 +5446,12 @@ static napi_value napi_poly_gguf_load_into(napi_env env, napi_callback_info info
   NAPI_CALL(env, napi_get_value_int32(env, argv[3], &capacity));
   NAPI_CALL(env, napi_get_value_int32(env, argv[4], &chunk));
   NAPI_CALL(env, napi_get_value_int32(env, argv[5], &device));
+  PolyDiagnostic diagnostic = {0};
   PolyModel *inst = poly_gguf_load_into(
       get_external(env, argv[6]), (const uint8_t *)data, (int64_t)len, max_batch, max_seq_len,
-      capacity, chunk, (PolyDevice)device
+      capacity, chunk, (PolyDevice)device, &diagnostic
   );
-  if (!inst) {
-    napi_value n;
-    napi_get_null(env, &n);
-    return n;
-  }
+  if (!inst) return throw_diagnostic(env, &diagnostic, "Model import failed");
   return make_external(env, inst);
 }
 
@@ -5474,10 +5463,10 @@ static napi_value napi_poly_tokenizer_from_gguf(napi_env env, napi_callback_info
   size_t len;
   NAPI_CALL(env, napi_get_buffer_info(env, argv[0], &data, &len));
   PolyGgufDecoded *gguf = NULL;
-  if (poly_gguf_decode((const uint8_t *)data, (int64_t)len, &gguf) != 0 || !gguf) {
-    napi_value n;
-    napi_get_null(env, &n);
-    return n;
+  PolyDiagnostic diagnostic = {0};
+  if (poly_gguf_decode((const uint8_t *)data, (int64_t)len, &gguf, &diagnostic) != 0 || !gguf) {
+    poly_gguf_decoded_free(gguf);
+    return throw_diagnostic(env, &diagnostic, "invalid GGUF tokenizer data");
   }
   PolyTokenizer *tok = poly_tokenizer_from_gguf(gguf);
   poly_gguf_decoded_free(gguf);
@@ -5489,19 +5478,13 @@ static napi_value napi_poly_tokenizer_from_gguf(napi_env env, napi_callback_info
   return make_external(env, tok);
 }
 
-static napi_value napi_poly_import_last_error_code(napi_env env, napi_callback_info info) {
-  (void)info;
-  napi_value r;
-  NAPI_CALL(env, napi_create_int32(env, (int)poly_import_last_error_code(), &r));
-  return r;
-}
-
-static napi_value napi_poly_import_last_error_message(napi_env env, napi_callback_info info) {
-  (void)info;
-  const char *msg = poly_import_last_error_message();
-  napi_value r;
-  NAPI_CALL(env, napi_create_string_utf8(env, msg ? msg : "", NAPI_AUTO_LENGTH, &r));
-  return r;
+static napi_value napi_poly_hf_import_error_copy(napi_env env, napi_callback_info info) {
+  napi_value arg;
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, &arg, NULL, NULL));
+  PolyDiagnostic diagnostic = {0};
+  poly_hf_import_error_copy(get_external(env, arg), &diagnostic, sizeof(diagnostic));
+  return diagnostic_object(env, &diagnostic);
 }
 
 /* Numeric addresses remain opaque N-API externals. Only integer scalar ABI

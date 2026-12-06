@@ -4,7 +4,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "bind.h"
-#include "import_error.h"
+#include "../error.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -36,13 +36,18 @@ typedef struct {
 
 struct PolyBindIndex {
   PolyModel *inst;
+  PolyDiagnostic *diagnostic;
   BindEntry *entries;
   int capacity;
   PolyImportPlan *plan;
 };
 
-PolyBindIndex *poly_bind_index_create_planned(PolyModel *inst, PolyImportPlan *plan) {
-  PolyBindIndex *idx = poly_bind_index_create(inst);
+PolyBindIndex *poly_bind_index_create_planned(
+    PolyModel *inst,
+    PolyImportPlan *plan,
+    PolyDiagnostic *diagnostic
+) {
+  PolyBindIndex *idx = poly_bind_index_create(inst, diagnostic);
   if (idx) idx->plan = plan;
   return idx;
 }
@@ -81,7 +86,7 @@ static unsigned int hash_name(const char *s, int cap) {
   return h % (unsigned int)cap;
 }
 
-PolyBindIndex *poly_bind_index_create(PolyModel *inst) {
+PolyBindIndex *poly_bind_index_create(PolyModel *inst, PolyDiagnostic *diagnostic) {
   if (!inst) return NULL;
   int n = poly_model_buf_count(inst);
   if (n < 0 || n > INT_MAX / 2) return NULL;
@@ -90,15 +95,20 @@ PolyBindIndex *poly_bind_index_create(PolyModel *inst) {
 
   PolyBindIndex *idx = bind_calloc(1, sizeof(PolyBindIndex));
   if (!idx) {
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "binding index allocation failed");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INTERNAL", "import.bind", "binding index allocation failed"
+    );
     return NULL;
   }
   idx->inst = inst;
+  idx->diagnostic = diagnostic;
   idx->capacity = cap;
   idx->entries = bind_calloc((size_t)cap, sizeof(BindEntry));
   if (!idx->entries) {
     poly_bind_index_destroy(idx);
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "binding table allocation failed");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INTERNAL", "import.bind", "binding table allocation failed"
+    );
     return NULL;
   }
 
@@ -171,7 +181,8 @@ PolyTensor *poly_import_parameter(
     int count,
     const char *name,
     const int64_t *shape,
-    int ndim
+    int ndim,
+    PolyDiagnostic *diagnostic
 ) {
   if (!model || !name || !shape || ndim < 1 || ndim > 8 || count < 0) return NULL;
   PolyDType dtype = POLY_FLOAT32;
@@ -188,8 +199,8 @@ PolyTensor *poly_import_parameter(
   }
   return poly_model_param(model, name, dtype, shape, ndim);
 invalid:
-  poly_import_error_set(
-      POLY_IMPORT_ERR_WEIGHT_MISMATCH,
+  poly_diagnostic_setf(
+      diagnostic, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
       "missing, duplicate, unsupported dtype or wrong shape for weight '%s'", name
   );
   return NULL;
@@ -207,7 +218,10 @@ int poly_import_bind_tensor(
   /* Different source names can map to one binding after prefix removal. Reject
    * before writing; failed candidates never become the caller's Model. */
   if (entry->bound) {
-    poly_import_error_set(POLY_IMPORT_ERR_WEIGHT_MISMATCH, "duplicate weight binding '%s'", name);
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+        "duplicate weight binding '%s'", name
+    );
     return -1;
   }
   if (!tensor) return -1;
@@ -226,18 +240,29 @@ int poly_import_bind_tensor(
     size_t width = (size_t)poly_dtype_itemsize(dtype);
     if (tensor->ndim < 0 || tensor->ndim > 8 || ndim != tensor->ndim ||
         memcmp(shape, tensor->shape, ndim * sizeof(*shape))) {
-      poly_import_error_set(POLY_IMPORT_ERR_SHAPE_MISMATCH, "shape mismatch for '%s'", name);
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+          "shape mismatch for '%s'", name
+      );
       return -1;
     }
     if (tensor->numel < 0 || (uint64_t)tensor->numel > SIZE_MAX / width ||
         bytes != (size_t)tensor->numel * width || (bytes && !tensor->data)) {
-      poly_import_error_set(POLY_IMPORT_ERR_SHAPE_MISMATCH, "invalid raw weight '%s'", name);
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+          "invalid raw weight '%s'", name
+      );
       return -1;
     }
     /* BF16 range is preserved; unsupported arithmetic is decomposed by the
      * backend, never by silently narrowing stored weights to F16. */
     if (bytes && poly_model_upload_buf(idx->inst, entry->buf_idx, tensor->data, bytes)) {
-      poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "buffer write failed for '%s'", name);
+      if (idx->diagnostic && idx->diagnostic->severity != 2)
+        poly_model_error_copy(idx->inst, idx->diagnostic, sizeof(*idx->diagnostic));
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+          "buffer write failed for '%s'", name
+      );
       return -1;
     }
     entry->bound = true;
@@ -245,9 +270,9 @@ int poly_import_bind_tensor(
   }
   float *data = poly_decoded_tensor_to_f32(tensor);
   if (!data) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_WEIGHT_MISMATCH, "failed to convert weight '%s' (dtype=%d)", tensor->name,
-        tensor->dtype
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+        "failed to convert weight '%s' (dtype=%d)", tensor->name, tensor->dtype
     );
     return -1;
   }
@@ -274,7 +299,10 @@ int poly_import_copy_named_tensor(
   size_t dst_bytes = poly_model_buf_nbytes(idx->inst, bi);
   if (poly_model_buf_dtype_id(idx->inst, bi) != poly_dtype_id_by_name("float32") || !src_data ||
       !src_shape || src_ndim < 0 || src_ndim > POLY_MAX_DIMS) {
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "invalid F32 binding data for '%s'", dst_name);
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "invalid F32 binding data for '%s'", dst_name
+    );
     return -1;
   }
   int64_t dst_numel = (int64_t)(dst_bytes / sizeof(float));
@@ -282,7 +310,10 @@ int poly_import_copy_named_tensor(
   int64_t src_numel = 1;
   for (int d = 0; d < src_ndim; d++) {
     if (src_shape[d] < 0 || (src_shape[d] && src_numel > INT64_MAX / src_shape[d])) {
-      poly_import_error_set(POLY_IMPORT_ERR_SHAPE_MISMATCH, "invalid shape for '%s'", dst_name);
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+          "invalid shape for '%s'", dst_name
+      );
       return -1;
     }
     src_numel *= src_shape[d];
@@ -299,33 +330,35 @@ int poly_import_copy_named_tensor(
     valid = d == crop_axis ? extent >= dst_shape[d] : extent == dst_shape[d];
   }
   if (!valid) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_SHAPE_MISMATCH, "shape mismatch for '%s' (transpose=%d, crop_axis=%d)",
-        dst_name, transpose_2d, crop_axis
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+        "shape mismatch for '%s' (transpose=%d, crop_axis=%d)", dst_name, transpose_2d, crop_axis
     );
     return -1;
   }
 
   if (transpose_2d) {
     if (src_ndim != 2 || dst_ndim != 2) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_SHAPE_MISMATCH,
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
           "transpose requires 2D tensors, got src=%dD dst=%dD for '%s'", src_ndim, dst_ndim,
           dst_name
       );
       return -1;
     }
     if (src_numel != dst_numel) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_SHAPE_MISMATCH, "numel mismatch for '%s': src=%lld dst=%lld", dst_name,
-          (long long)src_numel, (long long)dst_numel
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+          "numel mismatch for '%s': src=%lld dst=%lld", dst_name, (long long)src_numel,
+          (long long)dst_numel
       );
       return -1;
     }
     float *dst_data = malloc(dst_bytes ? dst_bytes : 1);
     if (!dst_data) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_INTERNAL, "transpose allocation failed for '%s'", dst_name
+      poly_diagnostic_setf(
+          idx ? idx->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+          "transpose allocation failed for '%s'", dst_name
       );
       return -1;
     }
@@ -336,20 +369,31 @@ int poly_import_copy_named_tensor(
     int rc = dst_bytes ? poly_model_upload_buf(idx->inst, bi, dst_data, dst_bytes) : 0;
     free(dst_data);
     if (rc == 0) return 1;
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "buffer write failed for '%s'", dst_name);
+    if (idx->diagnostic && idx->diagnostic->severity != 2)
+      poly_model_error_copy(idx->inst, idx->diagnostic, sizeof(*idx->diagnostic));
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "buffer write failed for '%s'", dst_name
+    );
     return -1;
   }
 
   if (dst_numel <= src_numel) {
     /* Only a validated leading-axis crop is contiguous in source storage. */
     if (!dst_bytes || poly_model_upload_buf(idx->inst, bi, src_data, dst_bytes) == 0) return 1;
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "buffer write failed for '%s'", dst_name);
+    if (idx->diagnostic && idx->diagnostic->severity != 2)
+      poly_model_error_copy(idx->inst, idx->diagnostic, sizeof(*idx->diagnostic));
+    poly_diagnostic_setf(
+        idx ? idx->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "buffer write failed for '%s'", dst_name
+    );
     return -1;
   }
 
-  poly_import_error_set(
-      POLY_IMPORT_ERR_SHAPE_MISMATCH, "numel mismatch for '%s': src=%lld < dst=%lld", dst_name,
-      (long long)src_numel, (long long)dst_numel
+  poly_diagnostic_setf(
+      idx ? idx->diagnostic : NULL, __func__, "IMPORT_SHAPE_MISMATCH", "import.bind",
+      "numel mismatch for '%s': src=%lld < dst=%lld", dst_name, (long long)src_numel,
+      (long long)dst_numel
   );
   return -1;
 }

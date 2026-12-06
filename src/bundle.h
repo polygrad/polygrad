@@ -98,12 +98,13 @@ uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weigh
 /* Load a PolyModel from a bundle.
  * Decodes bundle, imports IR, imports weights.
  * Returns NULL on error. */
-PolyModel *poly_model_from_bundle(const uint8_t *data, int len);
+PolyModel *poly_model_from_bundle(const uint8_t *data, int len, PolyDiagnostic *diagnostic);
 PolyModel *poly_model_from_bundle_into(
     PolyCtx *ctx,
     const uint8_t *data,
     int len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 );
 
 #ifdef __cplusplus

@@ -1,4 +1,5 @@
 #include "runtime_webgpu.h"
+#include "runtime/checked.h"
 
 #ifndef __EMSCRIPTEN__
 
@@ -41,7 +42,7 @@ EM_JS(int, js_webgpu_prepare_arithmetic_checks, (), {
       await staging.mapAsync(GPUMapMode.READ);
       const failed = new Uint32Array(staging.getMappedRange())[0] !== 0;
       staging.unmap();
-      return failed ? new Error('integer division or remainder by zero or signed overflow') : null;
+      return failed ? Object.assign(new Error('integer division or remainder by zero or signed minimum/-1'), {polygradCode:'ARITHMETIC_DOMAIN'}) : null;
     } catch (error) {
       return error;
     } finally {
@@ -56,7 +57,7 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
   if (!st || !st.device) return;
   if (!st.batch) st.batch = {
     depth: 0, encoder: null, pass: null, retired: [], failed: false, scoped: false, dispatches: 0,
-    arithmetic: null,
+    arithmetic: null, error: null,
     closePass() { if (this.pass) { this.pass.end(); this.pass = null; } },
     flush(commit = true) {
       try {
@@ -64,7 +65,7 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
         if (this.encoder && commit && !this.failed)
           st.device.queue.submit([this.encoder.finish()]);
       } catch (error) {
-        console.error('polygrad: WebGPU batch submission failed:', error);
+        this.error = this.error || error;
         this.failed = true;
       } finally {
         this.encoder = null;
@@ -82,11 +83,12 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
         this.scoped = true;
       }
     },
-    end(success) {
+    end(success, diagnostic = 0) {
       if (!success) this.failed = true;
       if (--this.depth) return this.failed ? -1 : 0;
       this.flush(success);
-      const failed = this.failed;
+      const failed = this.failed, failure = this.error;
+      this.error = null;
       this.failed = false;
       // One zero-initialized status buffer belongs to the outer batch, including
       // every submitted chunk. Keep it alive through mapping and never reset it
@@ -98,7 +100,10 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
         if (failed) arithmetic.destroy();
         else arithmeticCheck = st.checkArithmetic(arithmetic).finally(() => arithmetic.destroy());
       }
-      if (!this.scoped && !arithmeticCheck) return failed ? -1 : 0;
+      if (!this.scoped && !arithmeticCheck) {
+        if (failure) diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', failure);
+        return failed ? -1 : 0;
+      }
       const checks = this.scoped ?
         [st.device.popErrorScope(), st.device.popErrorScope(), st.device.popErrorScope()] : [];
       this.scoped = false;
@@ -107,11 +112,11 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
       // releases the admitted call's owners or another call enters Asyncify.
       return Promise.all(checks.map(check => Promise.resolve(check).catch(error =>
         error || new Error('WebGPU validation promise rejected')))).then(errors => {
-        const error = errors.find(error => error);
-        if (error) console.error('polygrad: WebGPU batch validation failed:', error.message);
+        const error = failure || errors.find(error => error);
+        if (error) diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', error);
         return failed || error ? -1 : 0;
       }, error => {
-        console.error('polygrad: WebGPU batch validation failed:', error);
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', failure || error);
         return -1;
       });
     },
@@ -129,16 +134,17 @@ EM_JS(void, poly_webgpu_batch_begin, (), {
   };
   if (st.batch.depth++ === 0) {
     st.batch.failed = false;
+    st.batch.error = null;
   }
 });
 
-EM_JS(int, poly_webgpu_batch_end, (int success), {
+EM_JS(int, js_webgpu_batch_end, (int success, PolyDiagnostic *diagnostic), {
   // Synchronous Wasm/INTERP modules have no Asyncify runtime or GPU batch.
   if (typeof Asyncify !== 'undefined' && Asyncify.state === Asyncify.State.Rewinding)
     return Asyncify.handleAsync(() => {});
   const st = Module.__polygradWebGpuState, batch = st && st.batch;
   if (!batch || !batch.depth) return success ? 0 : -1;
-  const result = batch.end(success);
+  const result = batch.end(success, diagnostic);
   // Wasm/INTERP and nested batches must remain synchronous.
   return typeof result === 'number' ? result : Asyncify.handleAsync(() => result);
 });
@@ -226,7 +232,8 @@ static bool webgpu_graph_has_unsupported_dtype(PolyCtx *ctx, PolyUOp *root) {
 }
 
 // clang-format off
-EM_JS(uintptr_t, js_webgpu_create_buffer, (size_t nbytes), {
+EM_JS(uintptr_t, js_webgpu_create_buffer, (size_t nbytes, PolyDiagnostic *diagnostic), {
+  try {
   const st = Module.__polygradWebGpuState;
   if (!st || !st.device) return 0;
   const id = st.nextBufferId++;
@@ -242,6 +249,7 @@ EM_JS(uintptr_t, js_webgpu_create_buffer, (size_t nbytes), {
   if (!st.bufferViews) st.bufferViews = new Set();
   st.bufferOffsets.set(id, 0);
   return id;
+  } catch (error) { diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'buffer.webgpu.allocate', error); return 0; }
 })
 
 EM_JS(void, js_webgpu_destroy_buffer, (uintptr_t handle), {
@@ -287,7 +295,8 @@ EM_JS(
     }
 )
 
-EM_JS(int, js_webgpu_write_buffer_from_wasm, (uintptr_t handle, const uint8_t *src, int nbytes), {
+EM_JS(int, js_webgpu_write_buffer_from_wasm, (uintptr_t handle, const uint8_t *src, int nbytes, PolyDiagnostic *diagnostic), {
+  try {
   const st = Module.__polygradWebGpuState;
   const buf = st && st.buffers.get(handle);
   if (!buf) return -1;
@@ -302,9 +311,11 @@ EM_JS(int, js_webgpu_write_buffer_from_wasm, (uintptr_t handle, const uint8_t *s
   if (st.batch && !st.batch.flush()) return -1;
   st.device.queue.writeBuffer(buf, dstOffset, data);
   return 0;
+  } catch (error) { diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'buffer.webgpu.write', error); return -1; }
 })
 
-EM_JS(int, js_webgpu_write_buffer_from_hostkey, (uintptr_t handle, uintptr_t src_key, int nbytes), {
+EM_JS(int, js_webgpu_write_buffer_from_hostkey, (uintptr_t handle, uintptr_t src_key, int nbytes, PolyDiagnostic *diagnostic), {
+  try {
   const st = Module.__polygradWebGpuState;
   const buf = st && st.buffers.get(handle);
   const map = Module.__polygradHostBuffers;
@@ -323,15 +334,16 @@ EM_JS(int, js_webgpu_write_buffer_from_hostkey, (uintptr_t handle, uintptr_t src
   if (st.batch && !st.batch.flush()) return -1;
   st.device.queue.writeBuffer(buf, dstOffset, data);
   return 0;
+  } catch (error) { diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'buffer.webgpu.write', error); return -1; }
 })
 
-EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nbytes, int host_key, uintptr_t items, int count, uintptr_t execution_status), {
+EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nbytes, int host_key, uintptr_t items, int count, uintptr_t execution_status, PolyDiagnostic *diagnostic), {
   let checks = null;
   try {
   const st = await Module.__polygradEnsureWebGPU();
   // Only the combined Model call closes its outer execution batch here. Pop
   // before readback commands: a mapping failure is not an execution failure.
-  checks = execution_status ? Promise.resolve(st.batch && st.batch.depth ? st.batch.end(true) : 0) : null;
+  checks = execution_status ? Promise.resolve(st.batch && st.batch.depth ? st.batch.end(true, diagnostic) : 0) : null;
   const reads = [];
   let copyBytes = 0;
   // Snapshot descriptors before waiting. Destinations and source storage remain
@@ -398,7 +410,14 @@ EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nb
   } catch (error) {
     // A rejected EM_ASYNC_JS promise leaves C suspended. Initialization and
     // descriptor errors must return the same numeric status as mapping errors.
-    console.error('polygrad: WebGPU readback failed:', error);
+    // Mapping can reject before the preceding execution scope resolves. Join
+    // that scope first so a secondary read failure cannot hide a dispatch cause.
+    if (checks) {
+      try { await checks; } catch (executionError) {
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', executionError);
+      }
+    }
+    diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'buffer.webgpu.read', error);
     return -1;
   } finally {
     // Even descriptor/allocation/map failure must finish validation before C
@@ -408,9 +427,9 @@ EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nb
       try {
         // Initialization can fail with a Model execution batch already open.
         const st = Module.__polygradWebGpuState;
-        status = await (checks || (st && st.batch && st.batch.depth ? st.batch.end(true) : 0));
+        status = await (checks || (st && st.batch && st.batch.depth ? st.batch.end(true, diagnostic) : 0));
       } catch (error) {
-        console.error('polygrad: WebGPU validation failed:', error);
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', error);
       }
       HEAP32[execution_status >>> 2] = status;
     }
@@ -420,8 +439,9 @@ EM_ASYNC_JS(int, js_webgpu_read_buffer, (uintptr_t dst, uintptr_t handle, int nb
 EM_JS(
     int,
     js_webgpu_copy_buffer_to_buffer,
-    (uintptr_t dst_handle, uintptr_t src_handle, int nbytes),
+    (uintptr_t dst_handle, uintptr_t src_handle, int nbytes, PolyDiagnostic *diagnostic),
     {
+  try {
       const st = Module.__polygradWebGpuState;
       const dst = st && st.buffers.get(dst_handle);
       const src = st && st.buffers.get(src_handle);
@@ -438,7 +458,8 @@ EM_JS(
       enc.copyBufferToBuffer(src, srcOffset, dst, dstOffset, Math.min(copyBytes, dstSize, srcSize));
       st.device.queue.submit([enc.finish()]);
       return 0;
-    }
+      } catch (error) { diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'buffer.webgpu.copy', error); return -1; }
+}
 )
 
 EM_JS(int, js_webgpu_memset_zero_impl, (uintptr_t handle, int nbytes), {
@@ -461,7 +482,7 @@ EM_JS(
     js_webgpu_get_or_create_pipeline,
     (const char *wgsl_ptr, const char *entry_ptr, int n_args, int n_params, int arithmetic_checks,
      int debug_level, int cache,
-     int lx, int ly, int lz),
+     int lx, int ly, int lz, PolyDiagnostic *diagnostic),
     {
       if (Asyncify.state === Asyncify.State.Rewinding)
         return Asyncify.handleAsync(() => {});
@@ -487,7 +508,10 @@ EM_JS(
           lx > limits.maxComputeWorkgroupSizeX || ly > limits.maxComputeWorkgroupSizeY ||
           lz > limits.maxComputeWorkgroupSizeZ || lx * ly * lz > limits.maxComputeInvocationsPerWorkgroup ||
           n_params + arithmetic_checks > limits.maxStorageBuffersPerShaderStage ||
-          n_args - n_params + 1 > limits.maxUniformBuffersPerShaderStage) return 0;
+          n_args - n_params + 1 > limits.maxUniformBuffersPerShaderStage) {
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'compile.webgpu', new Error('kernel exceeds WebGPU workgroup or binding limits'));
+        return 0;
+      }
       if (debug_level >= 7) {
         console.log(
       `[polygrad:webgpu:pipeline] miss entry=${entry} wgsl=${wgsl.length} ` +
@@ -532,10 +556,7 @@ EM_JS(
       ]).catch(error => [error]);
       failure = failure || errors.find(error => error);
       if (failure) {
-        console.log(
-            '[polygrad:webgpu:pipeline] failed entry=' + entry + ' : ' +
-            (failure.message || String(failure))
-        );
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'compile.webgpu', failure);
         if (debug_level >= 4)
           console.log(
               '[polygrad:webgpu:shader] WGSL source for failed pipeline ' + entry + ':\n' + wgsl
@@ -573,7 +594,7 @@ EM_JS(
      int gy,
      int gz,
      int debug_level,
-     double *elapsed_us, int timing_repeats),
+     double *elapsed_us, int timing_repeats, PolyDiagnostic *diagnostic),
     {
       // Rewinding reenters this import to retrieve its completed result; do not
       // allocate uniforms or submit the timed/debug launch a second time.
@@ -829,7 +850,7 @@ EM_JS(
             }
             return 0;
           } catch (error) {
-            console.error('polygrad: WebGPU dispatch failed:', error);
+            diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', error);
             return submitted ? -1 : -2;
           } finally { cleanup(); }
         });
@@ -837,7 +858,7 @@ EM_JS(
       submit();
       return 0;
       } catch (error) {
-        console.error('polygrad: WebGPU dispatch failed:', error);
+        diagnostic && Module.__polygradWriteWebGpuDiagnostic(diagnostic, 'execute.webgpu', error);
         return submitted ? -1 : -2;
       } finally {
       if (!deferredCleanup) cleanup();
@@ -846,10 +867,13 @@ EM_JS(
 )
 // clang-format on
 
+void *poly_webgpu_alloc_checked(size_t nbytes, PolyDiagnostic *diagnostic) {
+  uintptr_t handle = js_webgpu_create_buffer(nbytes, diagnostic);
+  return handle ? (void *)handle : NULL;
+}
 static void *webgpu_alloc(size_t nbytes, void *dev_ctx) {
   (void)dev_ctx;
-  uintptr_t handle = js_webgpu_create_buffer(nbytes);
-  return handle ? (void *)handle : NULL;
+  return poly_webgpu_alloc_checked(nbytes, NULL);
 }
 
 static void webgpu_free(const PolyBuffer *buffer, void *dev_ctx) {
@@ -858,6 +882,26 @@ static void webgpu_free(const PolyBuffer *buffer, void *dev_ctx) {
   js_webgpu_destroy_buffer((uintptr_t)buffer->ptr);
 }
 
+static int webgpu_copy_in_checked(
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (!dst || !dst->ptr || !src) return -1;
+  if (src->device == POLY_DEVICE_HOST) {
+    if (src->ptr)
+      return js_webgpu_write_buffer_from_wasm(
+          (uintptr_t)dst->ptr, (const uint8_t *)src->ptr, (int)nbytes, diagnostic
+      );
+    return js_webgpu_write_buffer_from_hostkey(
+        (uintptr_t)dst->ptr, (uintptr_t)(src->src ? src->src : src), (int)nbytes, diagnostic
+    );
+  }
+  return js_webgpu_write_buffer_from_wasm(
+      (uintptr_t)dst->ptr, (const uint8_t *)src->ptr, (int)nbytes, diagnostic
+  );
+}
 static int webgpu_copy_in(
     const PolyBuffer *dst,
     const PolyBuffer *src,
@@ -865,21 +909,30 @@ static int webgpu_copy_in(
     void *dev_ctx
 ) {
   (void)dev_ctx;
-  if (!dst || !dst->ptr || !src) return -1;
-  if (src->device == POLY_DEVICE_HOST) {
-    if (src->ptr)
-      return js_webgpu_write_buffer_from_wasm(
-          (uintptr_t)dst->ptr, (const uint8_t *)src->ptr, (int)nbytes
-      );
-    return js_webgpu_write_buffer_from_hostkey(
-        (uintptr_t)dst->ptr, (uintptr_t)(src->src ? src->src : src), (int)nbytes
-    );
-  }
-  return js_webgpu_write_buffer_from_wasm(
-      (uintptr_t)dst->ptr, (const uint8_t *)src->ptr, (int)nbytes
-  );
+  return webgpu_copy_in_checked(dst, src, nbytes, NULL);
 }
 
+static int webgpu_copy_out_checked(
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (!dst || !src || !src->ptr) return -1;
+  if (dst->device == POLY_DEVICE_HOST) {
+    if (dst->ptr)
+      return js_webgpu_read_buffer(
+          (uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes, 0, 0, 0, 0, diagnostic
+      );
+    return js_webgpu_read_buffer(
+        (uintptr_t)(dst->src ? dst->src : dst), (uintptr_t)src->ptr, (int)nbytes, 1, 0, 0, 0,
+        diagnostic
+    );
+  }
+  return js_webgpu_read_buffer(
+      (uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes, 0, 0, 0, 0, diagnostic
+  );
+}
 static int webgpu_copy_out(
     const PolyBuffer *dst,
     const PolyBuffer *src,
@@ -887,61 +940,67 @@ static int webgpu_copy_out(
     void *dev_ctx
 ) {
   (void)dev_ctx;
-  if (!dst || !src || !src->ptr) return -1;
-  if (dst->device == POLY_DEVICE_HOST) {
-    if (dst->ptr)
-      return js_webgpu_read_buffer(
-          (uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes, 0, 0, 0, 0
-      );
-    return js_webgpu_read_buffer(
-        (uintptr_t)(dst->src ? dst->src : dst), (uintptr_t)src->ptr, (int)nbytes, 1, 0, 0, 0
-    );
-  }
-  return js_webgpu_read_buffer((uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes, 0, 0, 0, 0);
+  return webgpu_copy_out_checked(dst, src, nbytes, NULL);
 }
 
-int poly_webgpu_read_buffers(
+int poly_webgpu_read_buffers_checked(
     const PolyBuffer **srcs,
     void **dsts,
     const size_t *sizes,
     int n,
-    int *execution_status
+    int *execution_status,
+    PolyDiagnostic *diagnostic
 ) {
   if (execution_status) *execution_status = -1;
   if (n < 0 || (n && (!srcs || !dsts || !sizes)) || (size_t)n > SIZE_MAX / (3 * sizeof(uint32_t)))
     return -1;
   if (!n) {
-    if (execution_status) *execution_status = poly_webgpu_batch_end(1);
+    if (execution_status) *execution_status = js_webgpu_batch_end(1, diagnostic);
     return execution_status ? *execution_status : 0;
   }
   uint32_t *items = calloc((size_t)n * 3, sizeof(*items));
   if (!items) {
-    if (execution_status) *execution_status = poly_webgpu_batch_end(1);
+    if (execution_status) *execution_status = js_webgpu_batch_end(1, diagnostic);
     return -1;
   }
   int rc = -1;
   for (int i = 0; i < n; i++) {
     if (!sizes[i]) continue;
     if (!srcs[i] || !srcs[i]->ptr || !dsts[i]) {
-      if (execution_status) *execution_status = poly_webgpu_batch_end(1);
+      if (execution_status) *execution_status = js_webgpu_batch_end(1, diagnostic);
       goto done;
     }
     items[3 * i] = (uintptr_t)dsts[i];
     items[3 * i + 1] = (uintptr_t)srcs[i]->ptr;
     items[3 * i + 2] = sizes[i];
   }
-  rc = js_webgpu_read_buffer(0, 0, 0, 0, (uintptr_t)items, n, (uintptr_t)execution_status);
+  rc = js_webgpu_read_buffer(
+      0, 0, 0, 0, (uintptr_t)items, n, (uintptr_t)execution_status, diagnostic
+  );
   if (rc == 1) {
     rc = execution_status ? *execution_status : 0;
     for (int i = 0; i < n && !rc; i++)
       if (sizes[i])
-        rc = js_webgpu_read_buffer(items[3 * i], items[3 * i + 1], items[3 * i + 2], 0, 0, 0, 0);
+        rc = js_webgpu_read_buffer(
+            items[3 * i], items[3 * i + 1], items[3 * i + 2], 0, 0, 0, 0, diagnostic
+        );
   }
 done:
   free(items);
   return rc;
 }
 
+static int webgpu_copy_between_checked(
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (!dst || !src || !dst->ptr || !src->ptr) return -1;
+  return js_webgpu_copy_buffer_to_buffer(
+      (uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes, diagnostic
+  );
+}
 static int webgpu_copy_between(
     const PolyBuffer *dst,
     const PolyBuffer *src,
@@ -949,8 +1008,7 @@ static int webgpu_copy_between(
     void *dev_ctx
 ) {
   (void)dev_ctx;
-  if (!dst || !src || !dst->ptr || !src->ptr) return -1;
-  return js_webgpu_copy_buffer_to_buffer((uintptr_t)dst->ptr, (uintptr_t)src->ptr, (int)nbytes);
+  return webgpu_copy_between_checked(dst, src, nbytes, NULL);
 }
 
 static const PolyAllocator POLY_WEBGPU_ALLOCATOR = {
@@ -1087,7 +1145,12 @@ int poly_webgpu_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   return 0;
 }
 
-int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
+int poly_webgpu_execute_checked(
+    PolyRunner *runner,
+    void **args,
+    int n_args,
+    PolyDiagnostic *diagnostic
+) {
   if (!runner || !runner->handle) return POLY_RUNNER_NOT_STARTED;
   /* WGSL uniforms remain 32-bit; widening host vals must not silently
    * truncate an unsupported value or submit a partially prepared call. */
@@ -1113,7 +1176,7 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
     wh->pipeline_id = js_webgpu_get_or_create_pipeline(
         wh->wgsl, wh->entry, n_args, runner->n_params, runner->arithmetic_checks,
         poly_debug_level(), !runner->capture_binary, runner->block[0], runner->block[1],
-        runner->block[2]
+        runner->block[2], diagnostic
     );
     wh->n_bindings = n_args;
     if (!wh->pipeline_id) return POLY_RUNNER_NOT_STARTED;
@@ -1136,7 +1199,7 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
   int ret = js_webgpu_dispatch(
       wh->pipeline_id, (const uintptr_t *)args, n_args, runner->n_params, wh->writes,
       runner->grid[0], runner->grid[1], runner->grid[2], poly_debug_level(),
-      runner->wait ? &runner->elapsed_us : NULL, runner->timing_repeats
+      runner->wait ? &runner->elapsed_us : NULL, runner->timing_repeats, diagnostic
   );
   if (timing) {
     double t_done = poly_now_ms();
@@ -1147,6 +1210,41 @@ int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
     fflush(stderr);
   }
   return ret;
+}
+
+int poly_webgpu_execute(PolyRunner *runner, void **args, int n_args) {
+  return poly_webgpu_execute_checked(runner, args, n_args, NULL);
+}
+int poly_webgpu_batch_end(int success) {
+  return js_webgpu_batch_end(success, NULL);
+}
+int poly_webgpu_batch_end_in_scope(PolyCtx *ctx, int success) {
+  PolyDiagnostic diagnostic;
+  diagnostic.severity = 0;
+  int rc = js_webgpu_batch_end(success, &diagnostic);
+  if (rc) poly_error_import(ctx, &diagnostic);
+  return rc;
+}
+int poly_webgpu_read_buffers(
+    const PolyBuffer **srcs,
+    void **dsts,
+    const size_t *sizes,
+    int n,
+    int *execution_status
+) {
+  return poly_webgpu_read_buffers_checked(srcs, dsts, sizes, n, execution_status, NULL);
+}
+int poly_webgpu_allocator_copy_checked(
+    int (*copy)(const PolyBuffer *, const PolyBuffer *, size_t, void *),
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (copy == webgpu_copy_in) return webgpu_copy_in_checked(dst, src, nbytes, diagnostic);
+  if (copy == webgpu_copy_out) return webgpu_copy_out_checked(dst, src, nbytes, diagnostic);
+  if (copy == webgpu_copy_between) return webgpu_copy_between_checked(dst, src, nbytes, diagnostic);
+  return -1;
 }
 
 void poly_webgpu_free_runner(PolyRunner *runner) {

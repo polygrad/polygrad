@@ -25,11 +25,11 @@ TEST(mlp, registered_factory_scopes_and_validates_construction) {
   poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_NEVER);
   PolyDevice device = poly_ctx_get_preferred_device(ctx);
   const char *json = "{\"format\":\"poly.modeldef@1\",\"type\":\"mlp\",\"layers\":[2,1]}";
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *m =
       poly_model_from_config(ctx, NULL, json, (int)strlen(json), POLY_DEVICE_INTERP, &err);
   ASSERT_NOT_NULL(m);
-  ASSERT_INT_EQ(err.code, POLY_STATUS_OK);
+  ASSERT_STR_EQ(err.code, "");
   ASSERT_PTR_EQ(poly_model_ctx(m), ctx);
   ASSERT_INT_EQ(poly_ctx_get_logical_policy(ctx), POLY_LOGICAL_NEVER);
   ASSERT_INT_EQ(poly_ctx_get_preferred_device(ctx), device);
@@ -43,7 +43,7 @@ TEST(mlp, registered_factory_scopes_and_validates_construction) {
         poly_model_from_config(ctx, "MLP", bad[i], (int)strlen(bad[i]), POLY_DEVICE_AUTO, &err) ==
         NULL
     );
-    ASSERT_TRUE(err.code != POLY_STATUS_OK && err.message[0]);
+    ASSERT_TRUE(err.severity == 2 && err.message[0]);
     ASSERT_INT_EQ(poly_ctx_get_logical_policy(ctx), POLY_LOGICAL_NEVER);
     ASSERT_INT_EQ(ctx->n_tensors, 0);
   }

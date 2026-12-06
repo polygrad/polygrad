@@ -8,6 +8,8 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "model.h"
+#include "error.h"
+#include "runtime/checked.h"
 #include "model_internal.h"
 #include "model_metadata.h"
 #include "../vendor/cjson/cJSON.h"
@@ -160,7 +162,7 @@ static int model_allocate_binding(PolyCtx *ctx, PolyUOp *buffer, size_t nbytes, 
   if (!zero) return 0;
   void *initial = calloc(1, nbytes);
   if (!initial) return -1;
-  int rc = poly_buffer_write(ctx, buffer, initial, nbytes);
+  int rc = poly_buffer_write_in_scope(ctx, buffer, initial, nbytes);
   free(initial);
   return rc;
 }
@@ -171,8 +173,8 @@ static int model_copy_binding(PolyCtx *ctx, PolyUOp *dst, PolyUOp *src, size_t n
   if (!nbytes || dst == src) return 0;
   void *data = malloc(nbytes);
   if (!data) return -1;
-  int rc = poly_buffer_read(ctx, src, data, nbytes);
-  if (rc == 0) rc = poly_buffer_write(ctx, dst, data, nbytes);
+  int rc = poly_buffer_read_in_scope(ctx, src, data, nbytes);
+  if (rc == 0) rc = poly_buffer_write_in_scope(ctx, dst, data, nbytes);
   free(data);
   return rc;
 }
@@ -313,13 +315,258 @@ typedef struct {
   int scopes_cap;
 } PolyModelBuildState;
 
+/* Internal calls share the owning public Model operation. */
+static PolyStatus poly_model_control_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    const char *name,
+    PolyUOp *variable
+);
+static PolyStatus poly_model_scope_pop_impl(PolyModel *inst);
+static PolyTensor *poly_model_input_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+);
+static PolyTensor *poly_model_target_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+);
+static PolyTensor *poly_model_param_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+);
+static PolyTensor *poly_model_input_uop_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    PolyUOp **shape,
+    int ndim
+);
+static PolyTensor *poly_model_target_uop_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    PolyUOp **shape,
+    int ndim
+);
+static PolyStatus poly_model_state_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyTensor *tensor,
+    uint32_t flags
+);
+static PolyStatus poly_model_output_impl(PolyModel *inst, const char *name, PolyTensor *tensor);
+static PolyStatus poly_model_aux_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyTensor *tensor,
+    uint32_t flags
+);
+static PolyStatus poly_model_entrypoint_impl(
+    PolyModel *inst,
+    const char *name,
+    const char **inputs,
+    int n_inputs,
+    const char **outputs,
+    int n_outputs,
+    const PolyEntrypointOptions *opts
+);
+static PolyStatus poly_model_build_impl(PolyModel *inst, PolyDiagnostic *err);
+static int poly_model_define_modules_impl(
+    PolyModel *inst,
+    const PolyModelModuleSpec *modules,
+    int n_modules
+);
+static int poly_model_define_module_arrays_impl(
+    PolyModel *inst,
+    const char **names,
+    PolyTensor **inputs,
+    const int *input_counts,
+    PolyTensor **outputs,
+    int n_modules
+);
+static int poly_model_set_buf_trainable_impl(PolyModel *inst, int i, bool trainable);
+static int poly_model_set_bufs_trainable_impl(
+    PolyModel *inst,
+    const int *indices,
+    int count,
+    bool trainable
+);
+static int poly_model_set_param_trainable_impl(PolyModel *inst, int i, bool trainable);
+static int poly_model_require_weights_impl(PolyModel *inst);
+static int poly_model_read_buf_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len);
+static int poly_model_read_bufs_impl(
+    PolyModel *inst,
+    const int *indices,
+    void **dsts,
+    const size_t *sizes,
+    int n
+);
+static int poly_model_write_buf_impl(PolyModel *inst, int i, const void *host_src, size_t src_len);
+static int poly_model_read_buf_named_impl(
+    PolyModel *inst,
+    const char *name,
+    void *host_dst,
+    size_t dst_len
+);
+static int poly_model_write_buf_named_impl(
+    PolyModel *inst,
+    const char *name,
+    const void *host_src,
+    size_t src_len
+);
+static int poly_model_readback_buf_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len);
+static int poly_model_upload_buf_impl(PolyModel *inst, int i, const void *host_src, size_t src_len);
+static int poly_model_readback_param_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len);
+static int poly_model_upload_param_impl(
+    PolyModel *inst,
+    int i,
+    const void *host_src,
+    size_t src_len
+);
+static uint8_t *poly_model_export_weights_ex_impl(PolyModel *inst, int *out_len, uint32_t flags);
+static uint8_t *poly_model_export_weights_impl(PolyModel *inst, int *out_len);
+static int poly_model_import_weights_impl(PolyModel *inst, const uint8_t *data, int len);
+static PolyStatus poly_model_require_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    const char *message,
+    PolyModel *predicate
+);
+static uint8_t *poly_model_export_ir_impl(PolyModel *inst, int *out_len);
+static uint8_t *poly_model_export_program_impl(PolyModel *inst, int *out_len);
+static int poly_model_set_device_map_impl(
+    PolyModel *inst,
+    const PolyModelDeviceMapEntry *entries,
+    int n_entries
+);
+static int poly_model_set_device_map_arrays_impl(
+    PolyModel *inst,
+    const char **modules,
+    const char **devices,
+    int n_entries
+);
+static int poly_model_set_device_impl(PolyModel *inst, PolyDevice device);
+static int poly_model_set_device_name_impl(PolyModel *inst, const char *device);
+static int poly_model_call_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io
+);
+static int poly_model_call_with_controls_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls
+);
+static int poly_model_call_read_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls,
+    void **outputs,
+    size_t *sizes,
+    int n_outputs
+);
+static int poly_model_call_tensors_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    PolyTensor **outputs,
+    int n_outputs
+);
+static int poly_model_call_tensors_with_controls_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls,
+    PolyTensor **outputs,
+    int n_outputs
+);
+static int poly_model_check_ready_impl(PolyModel *inst);
+static int poly_model_set_metadata_impl(PolyModel *inst, const char *json);
+static int poly_model_set_metadata_key_impl(PolyModel *inst, const char *key, const char *json);
+static int poly_model_reset_transient_impl(PolyModel *inst);
+static int poly_model_forward_impl(PolyModel *inst, PolyIOBinding *inputs, int n_inputs);
+static int poly_model_set_optimizer_impl(
+    PolyModel *inst,
+    int kind,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay
+);
+static int poly_model_set_learning_rate_impl(PolyModel *inst, float lr);
+static int poly_model_set_optimizer_groups_impl(PolyModel *inst, const char *json);
+static int poly_model_set_optimizer_ex_impl(
+    PolyModel *inst,
+    int kind,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay,
+    float momentum,
+    bool nesterov,
+    bool classic
+);
+static int poly_model_value_and_grad_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    float *loss_out
+);
+static int poly_model_train_step_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    float *loss_out
+);
+static int poly_model_inline_entrypoint_impl(
+    PolyModel *parent,
+    const PolyModel *child,
+    const char *entrypoint,
+    const char *prefix,
+    const PolyModelInlineBinding *bindings,
+    int n_bindings,
+    bool trainable,
+    PolyModelInlineOutput *outputs,
+    int max_outputs,
+    int *out_n_outputs
+);
+static int poly_model_copy_prefixed_weights_impl(
+    PolyModel *dst,
+    PolyModel *src,
+    const char *prefix
+);
+
 struct PolyModel {
   PolyCtx *ctx;
   bool owns_ctx; /* true: poly_model_free destroys ctx */
   bool has_portable_source; /* false for bound compiled-program imports */
   PolyModelStage stage;
   PolyModelBuildState *build;
-  PolyModelError last_error;
+  PolyDiagnostic last_error;
 
   NamedBuf *bufs;
   int n_bufs;
@@ -637,7 +884,8 @@ static PolyModel *model_from_spec(
     PolyDevice initial_device,
     bool owns_ctx,
     bool free_spec,
-    const BuildBinding *author_bindings
+    const BuildBinding *author_bindings,
+    PolyDiagnostic *diagnostic
 );
 static PolyUOp *model_binding_on_device(PolyCtx *ctx, PolyUOp *logical, PolyDevice device);
 
@@ -664,6 +912,19 @@ static const char *model_stage_name(PolyModelStage stage) {
   return "UNKNOWN";
 }
 
+static const char *model_error_code(int status) {
+  switch (status) {
+  case POLY_STATUS_INVALID:
+    return "INVALID_ARGUMENT";
+  case POLY_STATUS_BAD_STAGE:
+    return "BAD_STAGE";
+  case POLY_STATUS_NOMEM:
+    return "OUT_OF_MEMORY";
+  default:
+    return "MODEL_FAILED";
+  }
+}
+
 static void poly_model_set_error(
     PolyModel *inst,
     int code,
@@ -672,20 +933,48 @@ static void poly_model_set_error(
     ...
 ) {
   if (!inst) return;
-  inst->last_error.code = code;
-  inst->last_error.func = func;
-  if (!fmt) {
-    inst->last_error.message[0] = '\0';
+  if (code == POLY_STATUS_OK) {
+    inst->last_error.severity = 0;
+    return;
+  }
+  /* A backend/compiler cause already recorded by the owning operation wins
+   * over a Model fallback. No completed error from an unrelated call is read. */
+  PolyErrorScope *scope = inst->ctx ? inst->ctx->error_scope : NULL;
+  if (scope && scope->has_error) {
+    /* Preserve the cause and append caller context separately. In particular,
+     * a failed input predicate is not a predicate that evaluated to false. */
+    PolyDiagnostic *d = &scope->diagnostic;
+    size_t used = strlen(d->details);
+    if (fmt && used + 1 < sizeof(d->details)) {
+      int n =
+          snprintf(d->details + used, sizeof(d->details) - used, "%s%s: ", used ? "\n" : "", func);
+      if (n < 0 || (size_t)n >= sizeof(d->details) - used)
+        d->truncated = 1;
+      else {
+        used += (size_t)n;
+        va_list ap;
+        va_start(ap, fmt);
+        n = vsnprintf(d->details + used, sizeof(d->details) - used, fmt, ap);
+        va_end(ap);
+        if (n < 0 || (size_t)n >= sizeof(d->details) - used) d->truncated = 1;
+      }
+    } else if (fmt)
+      d->truncated = 1;
+    inst->last_error = *d;
     return;
   }
   va_list ap;
   va_start(ap, fmt);
-  vsnprintf(inst->last_error.message, sizeof(inst->last_error.message), fmt, ap);
+  poly_diagnostic_vsetf(
+      &inst->last_error, func, model_error_code(code), "model",
+      fmt ? fmt : "Model operation failed", ap
+  );
   va_end(ap);
+  poly_error_import(inst->ctx, &inst->last_error);
 }
 
-static void poly_model_copy_error(PolyModel *inst, PolyModelError *err) {
-  if (inst && err) *err = inst->last_error;
+static void poly_model_copy_error(PolyModel *inst, PolyDiagnostic *err) {
+  if (inst && err) poly_model_error_copy(inst, err, sizeof(*err));
 }
 
 static PolyStatus require_stage(PolyModel *inst, PolyModelStage want, const char *func) {
@@ -713,10 +1002,11 @@ static int grow_array(void **ptr, int *cap, int n, size_t elem_size) {
 static void build_entrypoint_free(BuildEntrypoint *ep) {
   if (!ep) return;
   free(ep->name);
-  for (int i = 0; i < ep->n_inputs; i++)
+  /* The declared counts can precede a failed array allocation. */
+  for (int i = 0; ep->inputs && i < ep->n_inputs; i++)
     free(ep->inputs[i]);
   free(ep->inputs);
-  for (int i = 0; i < ep->n_outputs; i++)
+  for (int i = 0; ep->outputs && i < ep->n_outputs; i++)
     free(ep->outputs[i]);
   free(ep->outputs);
   free(ep->objective);
@@ -822,7 +1112,7 @@ static PolyStatus model_validate_control(
   return POLY_STATUS_OK;
 }
 
-PolyStatus poly_model_control(
+static PolyStatus poly_model_control_impl(
     PolyModel *inst,
     const char *entrypoint,
     const char *name,
@@ -1182,17 +1472,23 @@ PolyModelStage poly_model_stage(const PolyModel *inst) {
   return inst ? inst->stage : POLY_MODEL_FAILED;
 }
 
-const PolyModelError *poly_model_last_error(const PolyModel *inst) {
-  return inst ? &inst->last_error : NULL;
+int poly_model_error_copy(const PolyModel *inst, PolyDiagnostic *out, size_t out_size) {
+  if (!inst || !out || !out_size) return -1;
+  if (inst->last_error.severity == 2) {
+    poly_diagnostic_copy(&inst->last_error, out, out_size);
+    return 1;
+  }
+  PolyDiagnostic clean;
+  poly_diagnostic_init(&clean, NULL);
+  clean.outcome = 3;
+  poly_diagnostic_copy(&clean, out, out_size);
+  return 0;
 }
 
-PolyStatus poly_model_scope_push(PolyModel *inst, const char *fmt, ...) {
+static PolyStatus model_scope_vpush(PolyModel *inst, const char *fmt, va_list ap) {
   if (require_stage(inst, POLY_MODEL_BUILDING, __func__) != POLY_STATUS_OK)
     return POLY_STATUS_BAD_STAGE;
-  va_list ap;
-  va_start(ap, fmt);
   char *scope = vformat_cstr(fmt, ap);
-  va_end(ap);
   if (!scope) {
     poly_model_set_error(inst, POLY_STATUS_NOMEM, __func__, "out of memory");
     return POLY_STATUS_NOMEM;
@@ -1214,7 +1510,7 @@ PolyStatus poly_model_scope_push(PolyModel *inst, const char *fmt, ...) {
   return POLY_STATUS_OK;
 }
 
-PolyStatus poly_model_scope_pop(PolyModel *inst) {
+static PolyStatus poly_model_scope_pop_impl(PolyModel *inst) {
   if (require_stage(inst, POLY_MODEL_BUILDING, __func__) != POLY_STATUS_OK)
     return POLY_STATUS_BAD_STAGE;
   if (inst->build->n_scopes <= 0) {
@@ -1226,7 +1522,7 @@ PolyStatus poly_model_scope_pop(PolyModel *inst) {
   return POLY_STATUS_OK;
 }
 
-PolyTensor *poly_model_input(
+static PolyTensor *poly_model_input_impl(
     PolyModel *inst,
     const char *name,
     PolyDType dt,
@@ -1238,7 +1534,7 @@ PolyTensor *poly_model_input(
   );
 }
 
-PolyTensor *poly_model_target(
+static PolyTensor *poly_model_target_impl(
     PolyModel *inst,
     const char *name,
     PolyDType dt,
@@ -1250,7 +1546,7 @@ PolyTensor *poly_model_target(
   );
 }
 
-PolyTensor *poly_model_param(
+static PolyTensor *poly_model_param_impl(
     PolyModel *inst,
     const char *name,
     PolyDType dt,
@@ -1283,7 +1579,7 @@ static PolyTensor *model_input_uop(
   return t;
 }
 
-PolyTensor *poly_model_input_uop(
+static PolyTensor *poly_model_input_uop_impl(
     PolyModel *inst,
     const char *name,
     PolyDType dt,
@@ -1293,7 +1589,7 @@ PolyTensor *poly_model_input_uop(
   return model_input_uop(inst, name, dt, shape, ndim, POLY_ROLE_INPUT);
 }
 
-PolyTensor *poly_model_target_uop(
+static PolyTensor *poly_model_target_uop_impl(
     PolyModel *inst,
     const char *name,
     PolyDType dt,
@@ -1303,25 +1599,35 @@ PolyTensor *poly_model_target_uop(
   return model_input_uop(inst, name, dt, shape, ndim, POLY_ROLE_TARGET);
 }
 
-PolyStatus poly_model_state(PolyModel *inst, const char *name, PolyTensor *tensor, uint32_t flags) {
+static PolyStatus poly_model_state_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyTensor *tensor,
+    uint32_t flags
+) {
   return append_existing_tensor_binding(
       inst, name, POLY_ROLE_PARAM, tensor, flags, true, true, POLY_TENSOR_PROVENANCE_STATE_LOADED
   );
 }
 
-PolyStatus poly_model_output(PolyModel *inst, const char *name, PolyTensor *tensor) {
+static PolyStatus poly_model_output_impl(PolyModel *inst, const char *name, PolyTensor *tensor) {
   return append_existing_tensor_binding(
       inst, name, POLY_ROLE_OUTPUT, tensor, 0, false, false, POLY_TENSOR_PROVENANCE_COMPUTED
   );
 }
 
-PolyStatus poly_model_aux(PolyModel *inst, const char *name, PolyTensor *tensor, uint32_t flags) {
+static PolyStatus poly_model_aux_impl(
+    PolyModel *inst,
+    const char *name,
+    PolyTensor *tensor,
+    uint32_t flags
+) {
   return append_existing_tensor_binding(
       inst, name, POLY_ROLE_AUX, tensor, flags, true, false, POLY_TENSOR_PROVENANCE_STATE_LOADED
   );
 }
 
-PolyStatus poly_model_entrypoint(
+static PolyStatus poly_model_entrypoint_impl(
     PolyModel *inst,
     const char *name,
     const char **inputs,
@@ -1905,7 +2211,7 @@ static PolyUOp *model_capture_store(PolyUOp *effect) {
   return effect->op == POLY_OP_STORE ? effect : NULL;
 }
 
-PolyStatus poly_model_build(PolyModel *inst, PolyModelError *err) {
+static PolyStatus poly_model_build_impl(PolyModel *inst, PolyDiagnostic *err) {
   if (require_stage(inst, POLY_MODEL_BUILDING, __func__) != POLY_STATUS_OK) {
     poly_model_copy_error(inst, err);
     return POLY_STATUS_BAD_STAGE;
@@ -2078,8 +2384,9 @@ PolyStatus poly_model_build(PolyModel *inst, PolyModelError *err) {
   };
   PolyDevice default_device = poly_ctx_get_preferred_device(inst->ctx);
   if (!poly_device_can_execute(default_device)) default_device = poly_device_default();
-  PolyModel *built =
-      model_from_spec(&spec, NULL, NULL, default_device, false, false, build->bindings);
+  PolyModel *built = model_from_spec(
+      &spec, NULL, NULL, default_device, false, false, build->bindings, &inst->last_error
+  );
   free(bufs);
   free(eps);
   if (!built) {
@@ -2094,7 +2401,7 @@ PolyStatus poly_model_build(PolyModel *inst, PolyModelError *err) {
     goto fail;
   }
   release_build_named_value_snapshots(inst->ctx, build);
-  if (poly_model_set_device(built, default_device) != 0) {
+  if (poly_model_set_device_impl(built, default_device) != 0) {
     poly_model_free(built);
     poly_model_set_error(inst, POLY_STATUS_ERROR, __func__, "default placement failed");
     st = POLY_STATUS_ERROR;
@@ -2186,7 +2493,11 @@ static bool runtime_modules_valid(
   return true;
 }
 
-int poly_model_define_modules(PolyModel *inst, const PolyModelModuleSpec *modules, int n_modules) {
+static int poly_model_define_modules_impl(
+    PolyModel *inst,
+    const PolyModelModuleSpec *modules,
+    int n_modules
+) {
   if (!inst || inst->stage != POLY_MODEL_BUILT || !inst->ctx || !modules || n_modules <= 0)
     return -1;
 
@@ -2228,7 +2539,7 @@ cleanup:
   return rc;
 }
 
-int poly_model_define_module_arrays(
+static int poly_model_define_module_arrays_impl(
     PolyModel *inst,
     const char **names,
     PolyTensor **inputs,
@@ -2251,7 +2562,7 @@ int poly_model_define_module_arrays(
     };
     input_off += input_counts[i];
   }
-  rc = poly_model_define_modules(inst, modules, n_modules);
+  rc = poly_model_define_modules_impl(inst, modules, n_modules);
 
 cleanup:
   free(modules);
@@ -2265,11 +2576,30 @@ PolyModel *poly_model_from_bindings(
     const PolyEntrypointSpec *entrypoints,
     int n_entrypoints,
     const PolyModelOptions *opts,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
-  if (!ctx || !bindings || n_bindings <= 0 || !entrypoints || n_entrypoints <= 0) return NULL;
+  if (err) poly_diagnostic_init(err, __func__);
+  if (!ctx || !bindings || n_bindings <= 0 || !entrypoints || n_entrypoints <= 0) {
+    poly_diagnostic_setf(
+        err, __func__, "INVALID_ARGUMENT", "model.construct",
+        "context, bindings and entrypoints are required"
+    );
+    return NULL;
+  }
   PolyModel *inst = poly_model_new(ctx, opts);
-  if (!inst) return NULL;
+  if (!inst) {
+    poly_diagnostic_setf(
+        err, __func__, "OUT_OF_MEMORY", "model.construct", "failed to allocate Model builder"
+    );
+    return NULL;
+  }
+
+  /* The one-shot constructor owns all internal build/snapshot work, including
+   * failures before a public Model handle exists. End before failure cleanup,
+   * which may destroy an owned context. */
+  PolyErrorScope scope;
+  uint64_t epoch = ctx->execution_write_epoch;
+  poly_error_begin(ctx, &scope, __func__);
 
   typedef struct {
     PolyTensor *tensor;
@@ -2330,17 +2660,18 @@ PolyModel *poly_model_from_bindings(
   for (int i = 0; i < n_entrypoints; i++) {
     const PolyEntrypointSpec *ep = &entrypoints[i];
     PolyEntrypointOptions ep_opts = {.objective = ep->objective, .flags = ep->flags};
-    PolyStatus st = poly_model_entrypoint(
+    PolyStatus st = poly_model_entrypoint_impl(
         inst, ep->name, ep->inputs, ep->n_inputs, ep->outputs, ep->n_outputs, &ep_opts
     );
     if (st != POLY_STATUS_OK) {
       goto fail;
     }
   }
-  if (poly_model_build(inst, err) != POLY_STATUS_OK) {
+  if (poly_model_build_impl(inst, err) != POLY_STATUS_OK) {
     goto fail;
   }
   free(metadata);
+  poly_error_end(ctx, &scope, 0);
   return inst;
 
 fail:
@@ -2348,21 +2679,22 @@ fail:
     metadata[i].tensor->provenance = metadata[i].provenance;
   }
   free(metadata);
-  poly_model_copy_error(inst, err);
+  poly_error_import(ctx, &inst->last_error);
+  poly_error_outcome(ctx, ctx->execution_write_epoch != epoch ? 2 : 1);
+  poly_error_end(ctx, &scope, -1);
+  if (err) *err = scope.diagnostic;
   poly_model_free(inst);
   return NULL;
 }
 
 static void set_plain_model_error(
-    PolyModelError *err,
+    PolyDiagnostic *err,
     int code,
     const char *func,
     const char *msg
 ) {
   if (!err) return;
-  err->code = code;
-  err->func = func;
-  snprintf(err->message, sizeof(err->message), "%s", msg ? msg : "error");
+  poly_diagnostic_setf(err, func, model_error_code(code), "model", "%s", msg ? msg : "error");
 }
 
 PolyModel *poly_model_from_binding_arrays(
@@ -2381,8 +2713,9 @@ PolyModel *poly_model_from_binding_arrays(
     const uint32_t *entry_flags,
     int n_entrypoints,
     const PolyModelOptions *opts,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
+  if (err) poly_diagnostic_init(err, __func__);
   if (!ctx || !binding_names || !binding_roles || !binding_tensors || n_bindings <= 0 ||
       !entry_names || !entry_input_counts || !entry_output_counts || n_entrypoints <= 0) {
     set_plain_model_error(err, POLY_STATUS_INVALID, __func__, "invalid binding array inputs");
@@ -2448,12 +2781,19 @@ static PolyModel *model_from_spec(
     PolyDevice initial_device,
     bool owns_ctx,
     bool free_spec,
-    const BuildBinding *author_bindings
+    const BuildBinding *author_bindings,
+    PolyDiagnostic *diagnostic
 ) {
+  PolyCtx *ctx = spec->ctx;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "model.construct");
   PolyModel *inst = calloc(1, sizeof(PolyModel));
   if (!inst) {
+    poly_error_set(ctx, "OUT_OF_MEMORY", "model.construct", "failed to allocate Model");
+    if (diagnostic && diagnostic->severity != 2) *diagnostic = scope.diagnostic;
+    poly_error_finish_attempt(ctx, &scope, true);
     if (free_spec) poly_ir_spec_free(spec);
-    if (owns_ctx) poly_ctx_destroy(spec->ctx);
+    if (owns_ctx) poly_ctx_destroy(ctx);
     return NULL;
   }
   inst->ctx = spec->ctx;
@@ -2701,7 +3041,8 @@ static PolyModel *model_from_spec(
     goto fail;
   for (int i = 0; i < spec->n_controls; i++) {
     PolyIrControl *c = &spec->controls[i];
-    if (poly_model_control(inst, c->entrypoint, c->name, c->variable) != POLY_STATUS_OK) goto fail;
+    if (poly_model_control_impl(inst, c->entrypoint, c->name, c->variable) != POLY_STATUS_OK)
+      goto fail;
   }
   if (model_classify_effects(inst) != 0) goto fail;
 
@@ -2714,9 +3055,17 @@ static PolyModel *model_from_spec(
   if (model_refresh_residency_roots(inst) != 0) goto fail;
   /* Publish Model ownership before dropping the parser's temporary roots. */
   if (free_spec) poly_ir_spec_free(spec);
+  poly_error_finish_attempt(ctx, &scope, false);
   return inst;
 
 fail:
+  poly_error_import(ctx, &inst->last_error);
+  poly_error_set(
+      ctx, "MODEL_LOAD_FAILED", "model.construct",
+      "failed to construct Model from graph and named state"
+  );
+  if (diagnostic && diagnostic->severity != 2) *diagnostic = scope.diagnostic;
+  poly_error_finish_attempt(ctx, &scope, true);
   if (free_spec) poly_ir_spec_free(spec);
   poly_model_free(inst);
   return NULL;
@@ -2867,7 +3216,17 @@ static bool model_closed_initializer_graph(PolyCtx *ctx, PolyUOp *root) {
   return valid;
 }
 
+void model_set_serialization_error(PolyModel *inst, const char *message) {
+  if (!inst || inst->last_error.severity == 2) return;
+  PolyErrorScope scope;
+  poly_error_begin(inst->ctx, &scope, "poly_model_save_bundle_ex");
+  poly_error_set(inst->ctx, "MODEL_EXPORT_FAILED", "model.export.bundle", message);
+  poly_error_end(inst->ctx, &scope, -1);
+  inst->last_error = scope.diagnostic;
+}
+
 int model_validate_bundle_export(PolyModel *inst, uint32_t weight_flags) {
+  if (inst) inst->last_error.severity = 0;
   if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK) return -1;
   bool has_weights = false;
   for (int i = 0; i < inst->n_bufs; i++)
@@ -2988,59 +3347,93 @@ cleanup:
   return rc;
 }
 
+/* Snapshot before freeing an imported Model: its context may be owned by it.
+ * A driver/compiler cause recorded in the scope takes precedence over the
+ * construction fallback and survives all cleanup. */
+static PolyModel *model_import_fail(
+    PolyModel *inst,
+    PolyErrorScope *scope,
+    PolyDiagnostic *diagnostic,
+    const char *phase,
+    const char *message
+) {
+  poly_error_import(inst->ctx, &inst->last_error);
+  poly_error_set(inst->ctx, "MODEL_LOAD_FAILED", phase, message);
+  poly_error_end(inst->ctx, scope, -1);
+  if (diagnostic && diagnostic->severity != 2) *diagnostic = scope->diagnostic;
+  poly_model_free(inst);
+  return NULL;
+}
+
 static PolyModel *model_import_ir(
     PolyCtx *ctx,
     const uint8_t *ir_data,
     int ir_len,
     const uint8_t *weights_data,
     int weights_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
+  if (diagnostic) diagnostic->severity = 0;
   /* Import IR */
-  if (weights_len < 0 || (weights_len > 0 && !weights_data)) return NULL;
+  if (weights_len < 0 || (weights_len > 0 && !weights_data)) {
+    poly_diagnostic_setf(
+        diagnostic, "poly_model_from_ir", "INVALID_ARGUMENT", "model.import.ir",
+        "invalid checkpoint byte range"
+    );
+    return NULL;
+  }
   PolyIrSpec spec;
   if ((ctx ? poly_ir_import_into(ctx, ir_data, ir_len, &spec)
            : poly_ir_import(ir_data, ir_len, &spec)) != 0) {
-    fprintf(stderr, "poly_model_from_ir: IR import failed\n");
+    poly_diagnostic_setf(
+        diagnostic, "poly_model_from_ir", "MODEL_LOAD_FAILED", "model.import.ir",
+        "invalid or unallocatable portable IR"
+    );
     return NULL;
   }
 
-  PolyModel *inst = model_from_spec(&spec, NULL, NULL, device, ctx == NULL, true, NULL);
+  PolyModel *inst = model_from_spec(&spec, NULL, NULL, device, ctx == NULL, true, NULL, diagnostic);
   if (!inst) return NULL;
+  PolyErrorScope scope;
+  poly_error_begin(inst->ctx, &scope, "poly_model_from_ir");
   if (device == POLY_DEVICE_AUTO) device = poly_ctx_get_preferred_device(inst->ctx);
 
   if (weights_data && weights_len > 0) {
     /* Checkpoint import remains strict for computed state. A supplied partial
      * archive never silently falls back to initializers for missing names. */
     if (model_validate_checkpoint(inst, weights_data, weights_len, false) != 0) {
-      fprintf(stderr, "poly_model_from_ir: checkpoint does not match required named state\n");
-      poly_model_free(inst);
-      return NULL;
+      return model_import_fail(
+          inst, &scope, diagnostic, "model.import.weights",
+          "checkpoint does not match required named state"
+      );
     }
   } else if (model_initialize_closed_computed_state(inst, device) != 0) {
-    fprintf(stderr, "poly_model_from_ir: computed named state is not a closed initializer\n");
-    poly_model_free(inst);
-    return NULL;
+    return model_import_fail(
+        inst, &scope, diagnostic, "model.import.initialize",
+        "computed named state is not a closed initializer"
+    );
   }
 
   /* Cross the explicit named-value binding and placement boundary before
    * exposing a runnable Model; default Tensor realization remains
    * placement-free. */
   if (model_place_uniform_device(inst, poly_device_uop(inst->ctx, device), false) != 0) {
-    fprintf(stderr, "poly_model_from_ir: default placement failed\n");
-    poly_model_free(inst);
-    return NULL;
+    return model_import_fail(
+        inst, &scope, diagnostic, "model.import.place", "default placement failed"
+    );
   }
 
   /* Import weights if provided */
   if (weights_data && weights_len > 0) {
     if (model_import_weights(inst, weights_data, weights_len, false) != 0) {
-      fprintf(stderr, "poly_model_from_ir: weight import failed\n");
-      poly_model_free(inst);
-      return NULL;
+      return model_import_fail(
+          inst, &scope, diagnostic, "model.import.weights", "weight import failed"
+      );
     }
   }
 
+  poly_error_end(inst->ctx, &scope, 0);
   return inst;
 }
 
@@ -3048,9 +3441,12 @@ PolyModel *poly_model_from_ir(
     const uint8_t *ir_data,
     int ir_len,
     const uint8_t *weights_data,
-    int weights_len
+    int weights_len,
+    PolyDiagnostic *diagnostic
 ) {
-  return model_import_ir(NULL, ir_data, ir_len, weights_data, weights_len, POLY_DEVICE_AUTO);
+  return model_import_ir(
+      NULL, ir_data, ir_len, weights_data, weights_len, POLY_DEVICE_AUTO, diagnostic
+  );
 }
 
 PolyModel *poly_model_from_ir_into(
@@ -3059,9 +3455,17 @@ PolyModel *poly_model_from_ir_into(
     int ir_len,
     const uint8_t *weights_data,
     int weights_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  return ctx ? model_import_ir(ctx, ir_data, ir_len, weights_data, weights_len, device) : NULL;
+  if (!ctx) {
+    if (diagnostic) diagnostic->severity = 0;
+    poly_diagnostic_setf(
+        diagnostic, __func__, "INVALID_ARGUMENT", "model.import.ir", "context is required"
+    );
+    return NULL;
+  }
+  return model_import_ir(ctx, ir_data, ir_len, weights_data, weights_len, device, diagnostic);
 }
 
 static void cached_executable_clear(PolyLinearEntry *executable);
@@ -3337,7 +3741,7 @@ static int ensure_optimizer_state_buffer(
       ) != 0)
     return -1;
   if (init_scalar) {
-    if (numel != 1 || poly_buffer_write(inst->ctx, buf, &scalar_value, sizeof(float)) != 0)
+    if (numel != 1 || poly_buffer_write_in_scope(inst->ctx, buf, &scalar_value, sizeof(float)) != 0)
       return -1;
   }
   if (out) *out = buf;
@@ -3426,11 +3830,16 @@ static int build_trainable_param_indices(const PolyModel *inst, int **indices_ou
   return 0;
 }
 
-int poly_model_set_buf_trainable(PolyModel *inst, int i, bool trainable) {
-  return poly_model_set_bufs_trainable(inst, &i, 1, trainable);
+static int poly_model_set_buf_trainable_impl(PolyModel *inst, int i, bool trainable) {
+  return poly_model_set_bufs_trainable_impl(inst, &i, 1, trainable);
 }
 
-int poly_model_set_bufs_trainable(PolyModel *inst, const int *indices, int count, bool trainable) {
+static int poly_model_set_bufs_trainable_impl(
+    PolyModel *inst,
+    const int *indices,
+    int count,
+    bool trainable
+) {
   if (!inst || count < 0 || (count && !indices)) return -1;
   for (int i = 0; i < count; i++)
     if (indices[i] < 0 || indices[i] >= inst->n_bufs) return -1;
@@ -3487,9 +3896,9 @@ int poly_model_set_bufs_trainable(PolyModel *inst, const int *indices, int count
   return 0;
 }
 
-int poly_model_set_param_trainable(PolyModel *inst, int i, bool trainable) {
+static int poly_model_set_param_trainable_impl(PolyModel *inst, int i, bool trainable) {
   if (!inst || i < 0 || i >= inst->n_params) return -1;
-  return poly_model_set_buf_trainable(inst, inst->param_indices[i], trainable);
+  return poly_model_set_buf_trainable_impl(inst, inst->param_indices[i], trainable);
 }
 
 int poly_model_buf_shape(const PolyModel *inst, int i, int64_t *shape_out, int max_dims) {
@@ -3545,7 +3954,7 @@ size_t poly_model_buf_nbytes(const PolyModel *inst, int i) {
 
 /* Read / Write */
 
-int poly_model_require_weights(PolyModel *inst) {
+static int poly_model_require_weights_impl(PolyModel *inst) {
   if (!inst || inst->stage != POLY_MODEL_BUILT) return -1;
   inst->n_uninitialized = 0;
   for (int i = 0; i < inst->n_bufs; i++) {
@@ -3593,16 +4002,16 @@ static PolyUOp *model_read_storage(PolyModel *inst, int i, PolyTensor **packed) 
   return (PolyUOp *)poly_uop_get_buffer_identity((*packed)->uop_physical);
 }
 
-int poly_model_read_buf(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+static int poly_model_read_buf_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
   if (!inst || i < 0 || i >= inst->n_bufs || !host_dst || !dst_len) return -1;
   PolyTensor *packed = NULL;
   PolyUOp *buffer = model_read_storage(inst, i, &packed);
-  int rc = buffer ? poly_buffer_read(inst->ctx, buffer, host_dst, dst_len) : -1;
+  int rc = buffer ? poly_buffer_read_in_scope(inst->ctx, buffer, host_dst, dst_len) : -1;
   if (packed) poly_tensor_release(packed);
   return rc;
 }
 
-int poly_model_read_bufs(
+static int poly_model_read_bufs_impl(
     PolyModel *inst,
     const int *indices,
     void **dsts,
@@ -3635,23 +4044,28 @@ done:
   return rc;
 }
 
-int poly_model_write_buf(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+static int poly_model_write_buf_impl(PolyModel *inst, int i, const void *host_src, size_t src_len) {
   if (!inst || i < 0 || i >= inst->n_bufs) return -1;
   if (src_len > named_buf_nbytes(&inst->bufs[i])) return -1;
   if (inst->bufs[i].role == POLY_ROLE_PARAM || inst->bufs[i].role == POLY_ROLE_AUX)
     model_mutated(inst, (inst->bufs[i].flags & POLY_BIND_F_TRANSIENT_ZERO) != 0);
-  int rc = poly_buffer_write(inst->ctx, inst->bufs[i].buffer, host_src, src_len);
+  int rc = poly_buffer_write_in_scope(inst->ctx, inst->bufs[i].buffer, host_src, src_len);
   if (!rc && src_len == named_buf_nbytes(&inst->bufs[i])) model_weight_written(inst, i);
   return rc;
 }
 
-int poly_model_read_buf_named(PolyModel *inst, const char *name, void *host_dst, size_t dst_len) {
+static int poly_model_read_buf_named_impl(
+    PolyModel *inst,
+    const char *name,
+    void *host_dst,
+    size_t dst_len
+) {
   int idx = find_buf_by_name(inst, name);
   if (idx < 0) return -1;
-  return poly_model_read_buf(inst, idx, host_dst, dst_len);
+  return poly_model_read_buf_impl(inst, idx, host_dst, dst_len);
 }
 
-int poly_model_write_buf_named(
+static int poly_model_write_buf_named_impl(
     PolyModel *inst,
     const char *name,
     const void *host_src,
@@ -3659,14 +4073,19 @@ int poly_model_write_buf_named(
 ) {
   int idx = find_buf_by_name(inst, name);
   if (idx < 0) return -1;
-  return poly_model_write_buf(inst, idx, host_src, src_len);
+  return poly_model_write_buf_impl(inst, idx, host_src, src_len);
 }
 
-int poly_model_readback_buf(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
-  return poly_model_read_buf(inst, i, host_dst, dst_len);
+static int poly_model_readback_buf_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+  return poly_model_read_buf_impl(inst, i, host_dst, dst_len);
 }
 
-int poly_model_upload_buf(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+static int poly_model_upload_buf_impl(
+    PolyModel *inst,
+    int i,
+    const void *host_src,
+    size_t src_len
+) {
   if (!inst || i < 0 || i >= inst->n_bufs || !host_src ||
       src_len > named_buf_nbytes(&inst->bufs[i]))
     return -1;
@@ -3677,22 +4096,27 @@ int poly_model_upload_buf(PolyModel *inst, int i, const void *host_src, size_t s
   if (!poly_device_is_host_addressable(device) &&
       poly_buffer_ensure_device_allocated(inst->ctx, buffer, device))
     return -1;
-  return poly_model_write_buf(inst, i, host_src, src_len);
+  return poly_model_write_buf_impl(inst, i, host_src, src_len);
 }
 
-int poly_model_readback_param(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+static int poly_model_readback_param_impl(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
   if (!inst || i < 0 || i >= inst->n_params) return -1;
-  return poly_model_read_buf(inst, inst->param_indices[i], host_dst, dst_len);
+  return poly_model_read_buf_impl(inst, inst->param_indices[i], host_dst, dst_len);
 }
 
-int poly_model_upload_param(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+static int poly_model_upload_param_impl(
+    PolyModel *inst,
+    int i,
+    const void *host_src,
+    size_t src_len
+) {
   if (!inst || i < 0 || i >= inst->n_params) return -1;
-  return poly_model_write_buf(inst, inst->param_indices[i], host_src, src_len);
+  return poly_model_write_buf_impl(inst, inst->param_indices[i], host_src, src_len);
 }
 
 /* Weight I/O */
 
-uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t flags) {
+static uint8_t *poly_model_export_weights_ex_impl(PolyModel *inst, int *out_len, uint32_t flags) {
   poly_model_set_error(inst, POLY_STATUS_OK, __func__, NULL);
   if (out_len) *out_len = 0;
   if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK ||
@@ -3759,7 +4183,7 @@ uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t fl
         goto cleanup;
       }
       entries[ei].data = staging[ei];
-      if (nbytes && poly_buffer_read(inst->ctx, b->buffer, staging[ei], nbytes) != 0) {
+      if (nbytes && poly_buffer_read_in_scope(inst->ctx, b->buffer, staging[ei], nbytes) != 0) {
         poly_model_set_error(
             inst, POLY_STATUS_ERROR, __func__, "cannot read weight '%s' for export", b->name
         );
@@ -3783,8 +4207,8 @@ cleanup:
   return bytes;
 }
 
-uint8_t *poly_model_export_weights(PolyModel *inst, int *out_len) {
-  return poly_model_export_weights_ex(inst, out_len, POLY_EXPORT_WEIGHTS_DEFAULT);
+static uint8_t *poly_model_export_weights_impl(PolyModel *inst, int *out_len) {
+  return poly_model_export_weights_ex_impl(inst, out_len, POLY_EXPORT_WEIGHTS_DEFAULT);
 }
 
 static int model_import_weights(
@@ -3843,7 +4267,8 @@ static int model_import_weights(
     size_t nbytes = named_buf_nbytes(&inst->bufs[bi]);
     uint8_t *before = nbytes > 0 ? malloc(nbytes) : NULL;
     if ((nbytes > 0 &&
-         (!before || poly_buffer_read(inst->ctx, inst->bufs[bi].buffer, before, nbytes) != 0))) {
+         (!before ||
+          poly_buffer_read_in_scope(inst->ctx, inst->bufs[bi].buffer, before, nbytes) != 0))) {
       poly_model_set_error(
           inst, before ? POLY_STATUS_ERROR : POLY_STATUS_NOMEM, __func__,
           "cannot snapshot checkpoint tensor '%s'", views[i].name
@@ -3864,7 +4289,8 @@ static int model_import_weights(
     int bi = find_buf_by_name(inst, views[i].name);
     size_t nbytes = named_buf_nbytes(&inst->bufs[bi]);
     if (nbytes > 0 &&
-        poly_buffer_write(inst->ctx, inst->bufs[bi].buffer, views[i].raw_data, nbytes) != 0) {
+        poly_buffer_write_in_scope(inst->ctx, inst->bufs[bi].buffer, views[i].raw_data, nbytes) !=
+            0) {
       poly_model_set_error(
           inst, POLY_STATUS_ERROR, __func__, "cannot write checkpoint tensor '%s'", views[i].name
       );
@@ -3876,7 +4302,7 @@ static int model_import_weights(
   if (rc != 0) {
     for (int i = 0; i < n_undo; i++)
       if (undo[i].nbytes > 0)
-        (void)poly_buffer_write(
+        (void)poly_buffer_write_in_scope(
             inst->ctx, inst->bufs[undo[i].bi].buffer, undo[i].before, undo[i].nbytes
         );
   }
@@ -3891,7 +4317,7 @@ static int model_import_weights(
   return rc;
 }
 
-int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
+static int poly_model_import_weights_impl(PolyModel *inst, const uint8_t *data, int len) {
   return model_import_weights(inst, data, len, true);
 }
 
@@ -3917,7 +4343,7 @@ static int model_add_requirement(PolyModel *inst, const PolyIrRequirement *r) {
   /* Admission must not require a C compiler or a browser kernel compiler,
    * regardless of the parent's execution device. */
   PolyDevice host = POLY_DEVICE_INTERP;
-  PolyModel *check = model_from_spec(&spec, NULL, NULL, host, false, true, NULL);
+  PolyModel *check = model_from_spec(&spec, NULL, NULL, host, false, true, NULL, NULL);
   if (!check) return -1;
   RuntimeEntrypoint *ce = &check->entrypoints[0];
   int out = find_buf_by_name(check, ce->outputs[0]);
@@ -3971,7 +4397,7 @@ static int model_add_requirement(PolyModel *inst, const PolyIrRequirement *r) {
   return 0;
 }
 
-PolyStatus poly_model_require(
+static PolyStatus poly_model_require_impl(
     PolyModel *inst,
     const char *entrypoint,
     const char *message,
@@ -3981,7 +4407,7 @@ PolyStatus poly_model_require(
       predicate->n_requirements)
     return POLY_STATUS_INVALID;
   int len = 0;
-  uint8_t *ir = poly_model_export_ir(predicate, &len);
+  uint8_t *ir = poly_model_export_ir_impl(predicate, &len);
   PolyIrRequirement row = {entrypoint, message, ir, len};
   int rc = ir ? model_add_requirement(inst, &row) : -1;
   free(ir);
@@ -3990,7 +4416,7 @@ PolyStatus poly_model_require(
   return rc ? POLY_STATUS_INVALID : POLY_STATUS_OK;
 }
 
-uint8_t *poly_model_export_ir(PolyModel *inst, int *out_len) {
+static uint8_t *poly_model_export_ir_impl(PolyModel *inst, int *out_len) {
   poly_model_set_error(inst, POLY_STATUS_OK, __func__, NULL);
   if (!out_len) return NULL;
   if (!inst || inst->stage != POLY_MODEL_BUILT || !inst->has_portable_source ||
@@ -4146,7 +4572,7 @@ static PolyLinearEntry *model_ensure_entry_executable(PolyModel *inst, int entry
   return entry;
 }
 
-uint8_t *poly_model_export_program(PolyModel *inst, int *out_len) {
+static uint8_t *poly_model_export_program_impl(PolyModel *inst, int *out_len) {
   if (!out_len) return NULL;
   *out_len = 0;
   if (inst && (inst->n_controls || inst->n_requirements)) {
@@ -4171,7 +4597,9 @@ uint8_t *poly_model_export_program(PolyModel *inst, int *out_len) {
     return NULL;
   for (int i = 0; i < inst->n_bufs; i++)
     if (inst->bufs[i].dynamic) {
-      fprintf(stderr, "poly_model_export_program: variable signatures require portable export\n");
+      fprintf(
+          stderr, "poly_model_export_program_impl: variable signatures require portable export\n"
+      );
       return NULL;
     }
 
@@ -4228,11 +4656,16 @@ PolyModel *poly_model_from_program(
     const uint8_t *program_data,
     int program_len,
     const uint8_t *weights_data,
-    int weights_len
+    int weights_len,
+    PolyDiagnostic *diagnostic
 ) {
+  if (diagnostic) diagnostic->severity = 0;
   PolyIrSpec spec = {0};
   if (poly_program_graph_import(program_data, program_len, &spec) != 0) {
-    fprintf(stderr, "poly_model_from_program: program import failed\n");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "MODEL_LOAD_FAILED", "model.import.program",
+        "invalid or unallocatable bound program"
+    );
     return NULL;
   }
   PolyUOp **physical_buffers =
@@ -4240,9 +4673,15 @@ PolyModel *poly_model_from_program(
   PolyUOp **physical_sinks =
       spec.n_entrypoints > 0 ? malloc((size_t)spec.n_entrypoints * sizeof(*physical_sinks)) : NULL;
   if ((spec.n_bufs > 0 && !physical_buffers) || (spec.n_entrypoints > 0 && !physical_sinks)) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "OUT_OF_MEMORY", "model.import.program",
+        "failed to allocate bound program tables"
+    );
+    PolyCtx *owned_ctx = spec.ctx;
     free(physical_buffers);
     free(physical_sinks);
     poly_ir_spec_free(&spec);
+    poly_ctx_destroy(owned_ctx);
     return NULL;
   }
   for (int i = 0; i < spec.n_bufs; i++)
@@ -4252,11 +4691,14 @@ PolyModel *poly_model_from_program(
   /* Bound import is Polygrad's approved export boundary. As current Tinygrad
    * PROGRAM replay does, retain the exact LINEAR buffer operands
    * (engine/realize.py:263-319); portable placement never consumes them. */
-  PolyModel *inst =
-      model_from_spec(&spec, physical_buffers, physical_sinks, POLY_DEVICE_AUTO, true, true, NULL);
+  PolyModel *inst = model_from_spec(
+      &spec, physical_buffers, physical_sinks, POLY_DEVICE_AUTO, true, true, NULL, diagnostic
+  );
   free(physical_buffers);
   free(physical_sinks);
   if (!inst) return NULL;
+  PolyErrorScope scope;
+  poly_error_begin(inst->ctx, &scope, __func__);
   inst->has_portable_source = false;
 
   bool has_state = false;
@@ -4266,25 +4708,26 @@ PolyModel *poly_model_from_program(
       break;
     }
   if (has_state && (!weights_data || weights_len <= 0)) {
-    fprintf(stderr, "poly_model_from_program: bound state requires weights\n");
-    poly_model_free(inst);
-    return NULL;
+    return model_import_fail(
+        inst, &scope, diagnostic, "model.import.weights", "bound state requires weights"
+    );
   }
   if (weights_data && weights_len > 0) {
     if (model_validate_checkpoint(inst, weights_data, weights_len, false) != 0 ||
         model_import_weights(inst, weights_data, weights_len, false) != 0) {
-      fprintf(stderr, "poly_model_from_program: weight import failed\n");
-      poly_model_free(inst);
-      return NULL;
+      return model_import_fail(
+          inst, &scope, diagnostic, "model.import.weights", "weight import failed"
+      );
     }
   }
 
   for (int i = 0; i < inst->n_entrypoints; i++)
     if (!model_ensure_entry_executable(inst, i)) {
-      fprintf(stderr, "poly_model_from_program: executable reconstruction failed\n");
-      poly_model_free(inst);
-      return NULL;
+      return model_import_fail(
+          inst, &scope, diagnostic, "model.import.program", "executable reconstruction failed"
+      );
     }
+  poly_error_end(inst->ctx, &scope, 0);
   return inst;
 }
 
@@ -4578,7 +5021,7 @@ cleanup:
   return rc;
 }
 
-int poly_model_set_device_map(
+static int poly_model_set_device_map_impl(
     PolyModel *inst,
     const PolyModelDeviceMapEntry *entries,
     int n_entries
@@ -4668,7 +5111,7 @@ cleanup:
   return rc;
 }
 
-int poly_model_set_device_map_arrays(
+static int poly_model_set_device_map_arrays_impl(
     PolyModel *inst,
     const char **modules,
     const char **devices,
@@ -4679,7 +5122,7 @@ int poly_model_set_device_map_arrays(
   if (!entries) return -1;
   for (int i = 0; i < n_entries; i++)
     entries[i] = (PolyModelDeviceMapEntry){.module = modules[i], .device = devices[i]};
-  int rc = poly_model_set_device_map(inst, entries, n_entries);
+  int rc = poly_model_set_device_map_impl(inst, entries, n_entries);
   free(entries);
   return rc;
 }
@@ -4692,31 +5135,31 @@ static int model_set_device_uop(PolyModel *inst, PolyUOp *device) {
   /* Validate: backend must exist for this build */
   const PolyBackendDesc *backend = poly_backend_get(resolved);
   if (!backend || !poly_device_can_execute(resolved)) {
-    fprintf(stderr, "poly_model_set_device: unsupported device %d\n", resolved);
+    fprintf(stderr, "poly_model_set_device_impl: unsupported device %d\n", resolved);
     return -1;
   }
 
 #ifdef POLY_HAS_CUDA
   if (resolved == POLY_DEVICE_CUDA && !poly_cuda_available()) {
-    fprintf(stderr, "poly_model_set_device: CUDA not available\n");
+    fprintf(stderr, "poly_model_set_device_impl: CUDA not available\n");
     return -1;
   }
 #endif
 #ifdef POLY_HAS_HIP
   if (resolved == POLY_DEVICE_HIP && !poly_hip_available()) {
-    fprintf(stderr, "poly_model_set_device: HIP not available\n");
+    fprintf(stderr, "poly_model_set_device_impl: HIP not available\n");
     return -1;
   }
 #endif
 
   if (model_place_uniform_device(inst, device, true) != 0) {
-    fprintf(stderr, "poly_model_set_device: placement failed for device %d\n", resolved);
+    fprintf(stderr, "poly_model_set_device_impl: placement failed for device %d\n", resolved);
     return -1;
   }
   return 0;
 }
 
-int poly_model_set_device(PolyModel *inst, PolyDevice device) {
+static int poly_model_set_device_impl(PolyModel *inst, PolyDevice device) {
   if (!inst || !inst->ctx) return -1;
   /* AUTO uses the validated Tensor default, not a parsed environment identity. */
   if (device == POLY_DEVICE_AUTO) device = poly_ctx_get_preferred_device(inst->ctx);
@@ -4724,7 +5167,7 @@ int poly_model_set_device(PolyModel *inst, PolyDevice device) {
   return model_set_device_uop(inst, poly_device_uop(inst->ctx, device));
 }
 
-int poly_model_set_device_name(PolyModel *inst, const char *device) {
+static int poly_model_set_device_name_impl(PolyModel *inst, const char *device) {
   if (!inst || !inst->ctx || !device || !device[0]) return -1;
   /* Match module-map identity/admission; never erase ordinals into backend IDs. */
   return model_set_device_uop(inst, poly_device_uop_from_name(inst->ctx, device));
@@ -4919,18 +5362,21 @@ static int model_check_requirements(
         return -1;
       }
     }
-    int rc = poly_model_call(check, ce->name, inputs, ce->n_inputs);
+    int rc = poly_model_call_impl(check, ce->name, inputs, ce->n_inputs);
     free(inputs);
     bool accepted = false;
     const char *operation = "predicate call failed";
     if (!rc) {
       operation = "predicate output readback failed";
-      rc = poly_model_read_buf(
+      rc = poly_model_read_buf_impl(
           check, find_buf_by_name(check, ce->outputs[0]), &accepted, sizeof(accepted)
       );
     }
     if (rc) {
-      const PolyModelError *error = poly_model_last_error(check);
+      PolyDiagnostic error_record;
+      const PolyDiagnostic *error =
+          poly_model_error_copy(check, &error_record, sizeof(error_record)) >= 0 ? &error_record
+                                                                                 : NULL;
       poly_model_set_error(
           inst, POLY_STATUS_ERROR, __func__, "input check execution failed for '%s': %s",
           entry->name, error->message[0] ? error->message : operation
@@ -5023,7 +5469,7 @@ static int bind_model_io(
       if (seen != 1) {
         poly_model_set_error(
             inst, POLY_STATUS_INVALID, __func__,
-            "poly_model_call: entrypoint '%s' requires input '%s' exactly once\n", entry->name,
+            "poly_model_call_impl: entrypoint '%s' requires input '%s' exactly once\n", entry->name,
             entry->inputs[required]
         );
         return -1;
@@ -5038,14 +5484,14 @@ static int bind_model_io(
     if (!!io[i].data == !!io[i].tensor) {
       poly_model_set_error(
           inst, POLY_STATUS_INVALID, __func__,
-          "poly_model_call: input row %d requires exactly one data/Tensor value\n", i
+          "poly_model_call_impl: input row %d requires exactly one data/Tensor value\n", i
       );
       return -1;
     }
     if (!io[i].name || !entrypoint_accepts_input(inst, entry, io[i].name)) {
       poly_model_set_error(
           inst, POLY_STATUS_INVALID, __func__,
-          "poly_model_call: '%s' is not an input of entrypoint '%s'\n",
+          "poly_model_call_impl: '%s' is not an input of entrypoint '%s'\n",
           io[i].name ? io[i].name : "(null)", entry && entry->name ? entry->name : "(null)"
       );
       return -1;
@@ -5053,7 +5499,7 @@ static int bind_model_io(
     for (int prior = 0; prior < i; prior++) {
       if (io[prior].name && strcmp(io[prior].name, io[i].name) == 0) {
         poly_model_set_error(
-            inst, POLY_STATUS_INVALID, __func__, "poly_model_call: duplicate input '%s'\n",
+            inst, POLY_STATUS_INVALID, __func__, "poly_model_call_impl: duplicate input '%s'\n",
             io[i].name
         );
         return -1;
@@ -5126,7 +5572,7 @@ static int bind_model_io(
             extent->arg.i < 0) {
           poly_model_set_error(
               inst, POLY_STATUS_INVALID, __func__,
-              "poly_model_call: Tensor '%s' requires the declared fixed shape\n", io[i].name
+              "poly_model_call_impl: Tensor '%s' requires the declared fixed shape\n", io[i].name
           );
           return -1;
         }
@@ -5197,7 +5643,7 @@ static int bind_model_io(
     if (numel <= 0) {
       poly_model_set_error(
           inst, POLY_STATUS_INVALID, __func__,
-          "poly_model_call: input '%s' requires nonempty storage\n", io[i].name
+          "poly_model_call_impl: input '%s' requires nonempty storage\n", io[i].name
       );
       return -1;
     }
@@ -5208,8 +5654,8 @@ static int bind_model_io(
     if (io[i].nbytes != nbytes) {
       poly_model_set_error(
           inst, POLY_STATUS_INVALID, __func__,
-          "poly_model_call: input '%s' has %zu bytes, expected %zu\n", io[i].name, io[i].nbytes,
-          nbytes
+          "poly_model_call_impl: input '%s' has %zu bytes, expected %zu\n", io[i].name,
+          io[i].nbytes, nbytes
       );
       return -1;
     }
@@ -5327,7 +5773,8 @@ static int prepare_model_io(
     snapshots[i] = model_result_storage(inst->ctx, b, inv->shapes[bi]);
     if (!snapshots[i]) goto cleanup;
     const PolyUOp *buffer = poly_uop_get_buffer_identity(snapshots[i]->uop_physical);
-    if (!buffer || poly_buffer_write(inst->ctx, (PolyUOp *)buffer, io[i].data, io[i].nbytes))
+    if (!buffer ||
+        poly_buffer_write_in_scope(inst->ctx, (PolyUOp *)buffer, io[i].data, io[i].nbytes))
       goto cleanup;
     stores[ti] = poly_uop_store_val(
         inst->ctx, model_concrete_view(inst->ctx, b, inv->shapes[bi]), snapshots[i]->uop_physical
@@ -5339,7 +5786,8 @@ static int prepare_model_io(
     int bi = find_buf_by_name(inst, io[i].name);
     if (!model_view_is_prefix(&inst->bufs[bi], inv->shapes[bi])) continue;
     size_t nbytes = io[i].nbytes;
-    if (poly_buffer_write(inst->ctx, inst->bufs[bi].buffer, io[i].data, nbytes) != 0) goto cleanup;
+    if (poly_buffer_write_in_scope(inst->ctx, inst->bufs[bi].buffer, io[i].data, nbytes) != 0)
+      goto cleanup;
   }
   ret = model_run_copies(inst->ctx, stores, ti);
 cleanup:
@@ -5368,7 +5816,7 @@ static int model_end_webgpu_batch(
     int status
 ) {
 #ifdef __EMSCRIPTEN__
-  int rc = poly_webgpu_batch_end(status == 0);
+  int rc = poly_webgpu_batch_end_in_scope(inst->ctx, status == 0);
   if (status == 0 && rc != 0) {
     /* Delayed validation covers input copies as well as the entrypoint.
      * Do not publish result Tensors or leave potentially unwritten storage
@@ -5491,8 +5939,13 @@ static int run_model_sink(
   return ret;
 }
 
-int poly_model_call(PolyModel *inst, const char *entrypoint, PolyIOBinding *io, int n_io) {
-  return poly_model_call_with_controls(inst, entrypoint, io, n_io, NULL, 0);
+static int poly_model_call_impl(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io
+) {
+  return poly_model_call_with_controls_impl(inst, entrypoint, io, n_io, NULL, 0);
 }
 
 static int model_call_collect(
@@ -5597,13 +6050,13 @@ static int model_call_collect(
       executed = true;
       // Non-prefix dynamic views need the existing packing schedule. Finish
       // execution first so packing/transport failures cannot undo its commit.
-      if (outputs) rc = poly_model_read_bufs(inst, indices, outputs, sizes, n_outputs);
+      if (outputs) rc = poly_model_read_bufs_impl(inst, indices, outputs, sizes, n_outputs);
     }
   }
   free(buffers);
   free(indices);
   model_invocation_free(&inv);
-  if (rc && !inst->last_error.code)
+  if (rc && inst->last_error.severity != 2)
     poly_model_set_error(
         inst, POLY_STATUS_INVALID, __func__,
         executed ? "entrypoint '%s' output read failed after successful execution"
@@ -5613,7 +6066,7 @@ static int model_call_collect(
   return rc;
 }
 
-int poly_model_call_with_controls(
+static int poly_model_call_with_controls_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -5624,7 +6077,7 @@ int poly_model_call_with_controls(
   return model_call_collect(inst, entrypoint, io, n_io, controls, n_controls, NULL, NULL, 0);
 }
 
-int poly_model_call_read(
+static int poly_model_call_read_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -5652,7 +6105,7 @@ int poly_model_call_read(
   return rc;
 }
 
-int poly_model_call_tensors(
+static int poly_model_call_tensors_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -5660,12 +6113,12 @@ int poly_model_call_tensors(
     PolyTensor **outputs,
     int n_outputs
 ) {
-  return poly_model_call_tensors_with_controls(
+  return poly_model_call_tensors_with_controls_impl(
       inst, entrypoint, io, n_io, NULL, 0, outputs, n_outputs
   );
 }
 
-int poly_model_call_tensors_with_controls(
+static int poly_model_call_tensors_with_controls_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -5878,7 +6331,7 @@ bool poly_model_is_busy(const PolyModel *inst) {
   return !inst || inst->stage != POLY_MODEL_BUILT || inst->ctx->execution_depth ||
          inst->ctx->collecting || inst->ctx->active_jit_capture;
 }
-int poly_model_check_ready(PolyModel *inst) {
+static int poly_model_check_ready_impl(PolyModel *inst) {
   return inst && inst->stage == POLY_MODEL_BUILT && model_weights_ready(inst) ? 0 : -1;
 }
 int poly_model_control_count(const PolyModel *inst, const char *entrypoint) {
@@ -5915,7 +6368,7 @@ int poly_model_control_bounds(
   poly_uop_minmax(inst->ctx, c->variable, lower, upper);
   return 0;
 }
-int poly_model_set_metadata(PolyModel *inst, const char *json) {
+static int poly_model_set_metadata_impl(PolyModel *inst, const char *json) {
   if (!inst || (inst->stage != POLY_MODEL_BUILDING && poly_model_is_busy(inst))) return -1;
   cJSON *object = json ? model_parse_metadata_json(json, strlen(json)) : NULL;
   if (json && !cJSON_IsObject(object)) {
@@ -5974,7 +6427,7 @@ cJSON *model_parse_metadata_json(const char *json, size_t length) {
   return NULL;
 }
 
-int poly_model_set_metadata_key(PolyModel *inst, const char *key, const char *json) {
+static int poly_model_set_metadata_key_impl(PolyModel *inst, const char *key, const char *json) {
   if (!inst || !key || !*key || (inst->stage != POLY_MODEL_BUILDING && poly_model_is_busy(inst)) ||
       !strcmp(key, "transformer") || !strcmp(key, "polygrad") || !strncmp(key, "polygrad.", 9))
     return -1;
@@ -6000,7 +6453,7 @@ int poly_model_set_metadata_key(PolyModel *inst, const char *key, const char *js
 }
 
 int poly_model_delete_metadata_key(PolyModel *inst, const char *key) {
-  return poly_model_set_metadata_key(inst, key, NULL);
+  return poly_model_set_metadata_key_impl(inst, key, NULL);
 }
 
 char *poly_model_get_metadata_key(PolyModel *inst, const char *key) {
@@ -6012,7 +6465,7 @@ char *poly_model_get_metadata_key(PolyModel *inst, const char *key) {
   return copy;
 }
 
-int poly_model_reset_transient(PolyModel *inst) {
+static int poly_model_reset_transient_impl(PolyModel *inst) {
   if (!inst || inst->stage != POLY_MODEL_BUILT || inst->ctx->execution_depth ||
       inst->ctx->collecting || inst->ctx->active_jit_capture)
     return -1;
@@ -6023,7 +6476,7 @@ int poly_model_reset_transient(PolyModel *inst) {
     size_t bytes = named_buf_nbytes(b);
     void *zero = calloc(1, bytes ? bytes : 1);
     if (!zero) return -1;
-    int rc = poly_buffer_write(inst->ctx, b->buffer, zero, bytes);
+    int rc = poly_buffer_write_in_scope(inst->ctx, b->buffer, zero, bytes);
     free(zero);
     if (rc != 0) return rc;
   }
@@ -6031,13 +6484,13 @@ int poly_model_reset_transient(PolyModel *inst) {
   return 0;
 }
 
-int poly_model_forward(PolyModel *inst, PolyIOBinding *inputs, int n_inputs) {
-  return poly_model_call(inst, "forward", inputs, n_inputs);
+static int poly_model_forward_impl(PolyModel *inst, PolyIOBinding *inputs, int n_inputs) {
+  return poly_model_call_impl(inst, "forward", inputs, n_inputs);
 }
 
 /* Optimizer */
 
-int poly_model_set_optimizer(
+static int poly_model_set_optimizer_impl(
     PolyModel *inst,
     int kind,
     float lr,
@@ -6046,31 +6499,31 @@ int poly_model_set_optimizer(
     float eps,
     float weight_decay
 ) {
-  return poly_model_set_optimizer_ex(
+  return poly_model_set_optimizer_ex_impl(
       inst, kind, lr, beta1, beta2, eps, weight_decay, 0.0f, false, false
   );
 }
 
-int poly_model_set_learning_rate(PolyModel *inst, float lr) {
+static int poly_model_set_learning_rate_impl(PolyModel *inst, float lr) {
   if (!inst || inst->stage != POLY_MODEL_BUILT || inst->ctx->execution_depth ||
       inst->ctx->collecting || inst->training.optim.kind == POLY_OPTIM_NONE || !isfinite(lr) ||
       lr < 0 || inst->training.optim.n_groups)
     return -1;
   int bi = find_buf_by_name(inst, "optim.lr");
-  if (bi >= 0 && poly_model_write_buf(inst, bi, &lr, sizeof(lr)) != 0) return -1;
+  if (bi >= 0 && poly_model_write_buf_impl(inst, bi, &lr, sizeof(lr)) != 0) return -1;
   inst->training.optim.lr = lr;
   return 0;
 }
 
-int poly_model_set_optimizer_groups(PolyModel *inst, const char *json) {
-  poly_model_set_error(
-      inst, POLY_STATUS_INVALID, __func__,
+static int poly_model_set_optimizer_groups_impl(PolyModel *inst, const char *json) {
+  const char *invalid =
       "optimizer groups require a configured optimizer, complete unique parameter membership, "
-      "and finite nonnegative rates"
-  );
+      "and finite nonnegative rates";
   if (!inst || inst->stage != POLY_MODEL_BUILT || poly_model_is_busy(inst) ||
-      inst->training.optim.kind == POLY_OPTIM_NONE || !json || inst->n_params <= 0)
+      inst->training.optim.kind == POLY_OPTIM_NONE || !json || inst->n_params <= 0) {
+    poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "%s", invalid);
     return -1;
+  }
   OptimState *o = &inst->training.optim;
   cJSON *groups = cJSON_Parse(json);
   int ng = cJSON_GetArraySize(groups), rc = -1;
@@ -6138,7 +6591,8 @@ int poly_model_set_optimizer_groups(PolyModel *inst, const char *json) {
   }
   int bi = find_buf_by_name(inst, "optim.groups");
   if (bi >= 0 &&
-      poly_model_write_buf(inst, bi, values, (size_t)inst->n_params * 2 * sizeof(*values)) != 0)
+      poly_model_write_buf_impl(inst, bi, values, (size_t)inst->n_params * 2 * sizeof(*values)) !=
+          0)
     goto done;
   free(o->group_values);
   o->group_values = values;
@@ -6150,10 +6604,14 @@ done:
   free(membership);
   free(values);
   cJSON_Delete(groups);
+  /* Do not pre-record a fallback: it would hide a later specific validation or
+   * driver failure under the first-cause rule. */
+  if (rc && inst->last_error.severity != 2)
+    poly_model_set_error(inst, POLY_STATUS_INVALID, __func__, "%s", invalid);
   return rc;
 }
 
-int poly_model_set_optimizer_ex(
+static int poly_model_set_optimizer_ex_impl(
     PolyModel *inst,
     int kind,
     float lr,
@@ -6190,7 +6648,7 @@ int poly_model_set_optimizer_ex(
   if (model_prepare_residency_roots(&candidate, &prepared_roots) != 0) return -1;
 
   int lr_index = find_buf_by_name(inst, "optim.lr");
-  if (lr_index >= 0 && poly_model_write_buf(inst, lr_index, &lr, sizeof(lr)) != 0) {
+  if (lr_index >= 0 && poly_model_write_buf_impl(inst, lr_index, &lr, sizeof(lr)) != 0) {
     model_discard_prepared_residency_roots(inst->ctx, &prepared_roots);
     return -1;
   }
@@ -6442,7 +6900,7 @@ static bool model_training_controls_valid(PolyModel *inst, const char *entrypoin
   return true;
 }
 
-int poly_model_value_and_grad(
+static int poly_model_value_and_grad_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -6457,7 +6915,7 @@ int poly_model_value_and_grad(
 
   int ep_idx = find_entrypoint(inst, entrypoint);
   if (ep_idx < 0) {
-    fprintf(stderr, "poly_model_value_and_grad: no '%s' entrypoint\n", entrypoint);
+    fprintf(stderr, "poly_model_value_and_grad_impl: no '%s' entrypoint\n", entrypoint);
     return -1;
   }
 
@@ -6470,11 +6928,12 @@ int poly_model_value_and_grad(
   );
 
   if (ret == 0) {
-    if (poly_buffer_read(inst->ctx, vag->loss_out_buf, &vag->loss_data, sizeof(float)) != 0)
+    if (poly_buffer_read_in_scope(inst->ctx, vag->loss_out_buf, &vag->loss_data, sizeof(float)) !=
+        0)
       ret = -1;
     for (int i = 0; i < inst->n_params; i++) {
       NamedBuf *pb = &inst->bufs[inst->param_indices[i]];
-      if (poly_buffer_read(
+      if (poly_buffer_read_in_scope(
               inst->ctx, vag->grad_out_bufs[i], vag->grad_datas[i],
               (size_t)pb->numel * sizeof(float)
           ) != 0)
@@ -6657,8 +7116,9 @@ static int build_train_graph(PolyModel *inst, TrainState **out) {
     if (ensure_optimizer_state_buffer(
             inst, "optim.groups", shape, 1, false, 0, named_loss, &group_values
         ) != 0 ||
-        poly_buffer_write(ctx, group_values, o->group_values, (size_t)shape[0] * sizeof(float)) !=
-            0) {
+        poly_buffer_write_in_scope(
+            ctx, group_values, o->group_values, (size_t)shape[0] * sizeof(float)
+        ) != 0) {
       free(sink_srcs);
       train_free(ts, np);
       return -1;
@@ -6804,7 +7264,7 @@ fail:
 
 /* Train Step */
 
-int poly_model_train_step(
+static int poly_model_train_step_impl(
     PolyModel *inst,
     const char *entrypoint,
     PolyIOBinding *io,
@@ -6860,7 +7320,7 @@ int poly_model_train_step(
     return ret;
   }
 
-  if (poly_buffer_read(inst->ctx, ts->loss_out_buf, &ts->loss_data, sizeof(float)) != 0) {
+  if (poly_buffer_read_in_scope(inst->ctx, ts->loss_out_buf, &ts->loss_data, sizeof(float)) != 0) {
     o->step--;
     return -1;
   }
@@ -6922,8 +7382,8 @@ static PolyTensor *register_inline_tensor(
   for (int i = 0; i < *n_aliases; i++) {
     if (aliases[i].child_buf != b->logical_buffer) continue;
     PolyTensor *aliased = aliases[i].parent_tensor;
-    int rc = b->role == POLY_ROLE_PARAM ? poly_model_state(parent, full, aliased, b->flags)
-             : b->role == POLY_ROLE_AUX ? poly_model_aux(parent, full, aliased, b->flags)
+    int rc = b->role == POLY_ROLE_PARAM ? poly_model_state_impl(parent, full, aliased, b->flags)
+             : b->role == POLY_ROLE_AUX ? poly_model_aux_impl(parent, full, aliased, b->flags)
                                         : POLY_STATUS_OK;
     bool ok = rc == POLY_STATUS_OK &&
               (b->role != POLY_ROLE_PARAM || set_build_binding_trainable(parent, full, trainable));
@@ -6936,7 +7396,7 @@ static PolyTensor *register_inline_tensor(
   if (!poly_device_can_execute(device)) device = poly_device_default();
   switch (b->role) {
   case POLY_ROLE_PARAM:
-    ret = poly_model_param(parent, full, b->logical_value->dtype, b->shape, b->ndim);
+    ret = poly_model_param_impl(parent, full, b->logical_value->dtype, b->shape, b->ndim);
     if (ret) {
       BuildBinding *binding = find_build_binding(parent->build, full);
       if (binding) binding->flags = b->flags;
@@ -6954,7 +7414,7 @@ static PolyTensor *register_inline_tensor(
   case POLY_ROLE_AUX:
   default:
     ret = poly_tensor_empty(parent->ctx, b->logical_value->dtype, b->shape, b->ndim, device);
-    if (ret && poly_model_aux(parent, full, ret, b->flags) != POLY_STATUS_OK) ret = NULL;
+    if (ret && poly_model_aux_impl(parent, full, ret, b->flags) != POLY_STATUS_OK) ret = NULL;
     break;
   }
 
@@ -7229,7 +7689,7 @@ done:
   return rc;
 }
 
-int poly_model_inline_entrypoint(
+static int poly_model_inline_entrypoint_impl(
     PolyModel *parent,
     const PolyModel *child,
     const char *entrypoint,
@@ -7395,7 +7855,11 @@ invalid:
   return -1;
 }
 
-int poly_model_copy_prefixed_weights(PolyModel *dst, PolyModel *src, const char *prefix) {
+static int poly_model_copy_prefixed_weights_impl(
+    PolyModel *dst,
+    PolyModel *src,
+    const char *prefix
+) {
   if (!dst || !src) return -1;
   if (!model_weights_ready(src)) return -1;
   for (int i = 0; i < src->n_params; i++) {
@@ -7411,8 +7875,15 @@ int poly_model_copy_prefixed_weights(PolyModel *dst, PolyModel *src, const char 
     if (db->numel != sb->numel || named_buf_nbytes(db) != nbytes || nbytes == 0) return -1;
     uint8_t *tmp = malloc(nbytes);
     if (!tmp) return -1;
+    /* Source and destination may have independent contexts. Snapshot the source
+     * read before returning its failure through the destination operation. */
     int rc = poly_buffer_read(src->ctx, sb->buffer, tmp, nbytes);
-    if (rc == 0) rc = poly_model_write_buf(dst, dbi, tmp, nbytes);
+    if (rc) {
+      PolyDiagnostic diagnostic;
+      if (poly_ctx_error_copy(src->ctx, &diagnostic, sizeof(diagnostic)) == 1)
+        poly_error_import(dst->ctx, &diagnostic);
+    }
+    if (rc == 0) rc = poly_model_write_buf_impl(dst, dbi, tmp, nbytes);
     free(tmp);
     if (rc != 0) return -1;
   }
@@ -7452,4 +7923,782 @@ int64_t poly_model_buf_numel_named(const PolyModel *inst, const char *name) {
   if (!inst || !name) return 0;
   int idx = find_buf_by_name(inst, name);
   return (idx >= 0) ? inst->bufs[idx].numel : 0;
+}
+
+/* Each public mutation/read owns one result. Internal calls above use the
+ * implementation directly so a successful helper cannot erase its caller's
+ * primary failure. The payload is copied only on failure. A non-NULL opaque
+ * Model always has the context installed by its constructor. */
+static void model_operation_begin(PolyModel *m, PolyErrorScope *scope, const char *operation) {
+  m->last_error.severity = 0;
+  poly_error_begin(m->ctx, scope, operation);
+}
+static void model_operation_end(PolyModel *m, PolyErrorScope *scope, uint64_t epoch, int status) {
+  if (status && m->last_error.severity == 2) poly_error_import(m->ctx, &m->last_error);
+  if (status) poly_error_outcome(m->ctx, m->ctx->execution_write_epoch != epoch ? 2 : 1);
+  poly_error_end(m->ctx, scope, status);
+  if (status)
+    m->last_error = scope->diagnostic;
+  else
+    m->last_error.severity = 0;
+}
+
+PolyStatus poly_model_scope_push(PolyModel *inst, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  PolyStatus result;
+  if (inst) {
+    PolyErrorScope scope;
+    uint64_t epoch = inst->ctx->execution_write_epoch;
+    model_operation_begin(inst, &scope, "poly_model_scope_push");
+    result = model_scope_vpush(inst, fmt, ap);
+    model_operation_end(inst, &scope, epoch, result);
+  } else
+    result = POLY_STATUS_INVALID;
+  va_end(ap);
+  return result;
+}
+
+PolyStatus poly_model_control(
+    PolyModel *inst,
+    const char *entrypoint,
+    const char *name,
+    PolyUOp *variable
+) {
+  if (!inst) return poly_model_control_impl(inst, entrypoint, name, variable);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_control");
+  PolyStatus result = poly_model_control_impl(inst, entrypoint, name, variable);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_scope_pop(PolyModel *inst) {
+  if (!inst) return poly_model_scope_pop_impl(inst);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_scope_pop");
+  PolyStatus result = poly_model_scope_pop_impl(inst);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyTensor *poly_model_input(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+) {
+  if (!inst) return poly_model_input_impl(inst, name, dt, shape, ndim);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_input");
+  PolyTensor *result = poly_model_input_impl(inst, name, dt, shape, ndim);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+PolyTensor *poly_model_target(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+) {
+  if (!inst) return poly_model_target_impl(inst, name, dt, shape, ndim);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_target");
+  PolyTensor *result = poly_model_target_impl(inst, name, dt, shape, ndim);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+PolyTensor *poly_model_param(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    const int64_t *shape,
+    int ndim
+) {
+  if (!inst) return poly_model_param_impl(inst, name, dt, shape, ndim);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_param");
+  PolyTensor *result = poly_model_param_impl(inst, name, dt, shape, ndim);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+PolyTensor *poly_model_input_uop(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    PolyUOp **shape,
+    int ndim
+) {
+  if (!inst) return poly_model_input_uop_impl(inst, name, dt, shape, ndim);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_input_uop");
+  PolyTensor *result = poly_model_input_uop_impl(inst, name, dt, shape, ndim);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+PolyTensor *poly_model_target_uop(
+    PolyModel *inst,
+    const char *name,
+    PolyDType dt,
+    PolyUOp **shape,
+    int ndim
+) {
+  if (!inst) return poly_model_target_uop_impl(inst, name, dt, shape, ndim);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_target_uop");
+  PolyTensor *result = poly_model_target_uop_impl(inst, name, dt, shape, ndim);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+PolyStatus poly_model_state(PolyModel *inst, const char *name, PolyTensor *tensor, uint32_t flags) {
+  if (!inst) return poly_model_state_impl(inst, name, tensor, flags);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_state");
+  PolyStatus result = poly_model_state_impl(inst, name, tensor, flags);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_output(PolyModel *inst, const char *name, PolyTensor *tensor) {
+  if (!inst) return poly_model_output_impl(inst, name, tensor);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_output");
+  PolyStatus result = poly_model_output_impl(inst, name, tensor);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_aux(PolyModel *inst, const char *name, PolyTensor *tensor, uint32_t flags) {
+  if (!inst) return poly_model_aux_impl(inst, name, tensor, flags);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_aux");
+  PolyStatus result = poly_model_aux_impl(inst, name, tensor, flags);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_entrypoint(
+    PolyModel *inst,
+    const char *name,
+    const char **inputs,
+    int n_inputs,
+    const char **outputs,
+    int n_outputs,
+    const PolyEntrypointOptions *opts
+) {
+  if (!inst)
+    return poly_model_entrypoint_impl(inst, name, inputs, n_inputs, outputs, n_outputs, opts);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_entrypoint");
+  PolyStatus result =
+      poly_model_entrypoint_impl(inst, name, inputs, n_inputs, outputs, n_outputs, opts);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_build(PolyModel *inst, PolyDiagnostic *err) {
+  if (!inst) {
+    if (err) poly_diagnostic_init(err, __func__);
+    poly_diagnostic_setf(
+        err, __func__, "INVALID_ARGUMENT", "model.build", "a live Model is required"
+    );
+    return POLY_STATUS_INVALID;
+  }
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_build");
+  PolyStatus result = poly_model_build_impl(inst, err);
+  model_operation_end(inst, &scope, epoch, result);
+  if (err) poly_model_error_copy(inst, err, sizeof(*err));
+  return result;
+}
+
+int poly_model_define_modules(PolyModel *inst, const PolyModelModuleSpec *modules, int n_modules) {
+  if (!inst) return poly_model_define_modules_impl(inst, modules, n_modules);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_define_modules");
+  int result = poly_model_define_modules_impl(inst, modules, n_modules);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_define_module_arrays(
+    PolyModel *inst,
+    const char **names,
+    PolyTensor **inputs,
+    const int *input_counts,
+    PolyTensor **outputs,
+    int n_modules
+) {
+  if (!inst)
+    return poly_model_define_module_arrays_impl(
+        inst, names, inputs, input_counts, outputs, n_modules
+    );
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_define_module_arrays");
+  int result =
+      poly_model_define_module_arrays_impl(inst, names, inputs, input_counts, outputs, n_modules);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_buf_trainable(PolyModel *inst, int i, bool trainable) {
+  if (!inst) return poly_model_set_buf_trainable_impl(inst, i, trainable);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_buf_trainable");
+  int result = poly_model_set_buf_trainable_impl(inst, i, trainable);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_bufs_trainable(PolyModel *inst, const int *indices, int count, bool trainable) {
+  if (!inst) return poly_model_set_bufs_trainable_impl(inst, indices, count, trainable);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_bufs_trainable");
+  int result = poly_model_set_bufs_trainable_impl(inst, indices, count, trainable);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_param_trainable(PolyModel *inst, int i, bool trainable) {
+  if (!inst) return poly_model_set_param_trainable_impl(inst, i, trainable);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_param_trainable");
+  int result = poly_model_set_param_trainable_impl(inst, i, trainable);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_require_weights(PolyModel *inst) {
+  if (!inst) return poly_model_require_weights_impl(inst);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_require_weights");
+  int result = poly_model_require_weights_impl(inst);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_read_buf(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+  if (!inst) return poly_model_read_buf_impl(inst, i, host_dst, dst_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_read_buf");
+  int result = poly_model_read_buf_impl(inst, i, host_dst, dst_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_read_bufs(
+    PolyModel *inst,
+    const int *indices,
+    void **dsts,
+    const size_t *sizes,
+    int n
+) {
+  if (!inst) return poly_model_read_bufs_impl(inst, indices, dsts, sizes, n);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_read_bufs");
+  int result = poly_model_read_bufs_impl(inst, indices, dsts, sizes, n);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_write_buf(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+  if (!inst) return poly_model_write_buf_impl(inst, i, host_src, src_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_write_buf");
+  int result = poly_model_write_buf_impl(inst, i, host_src, src_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_read_buf_named(PolyModel *inst, const char *name, void *host_dst, size_t dst_len) {
+  if (!inst) return poly_model_read_buf_named_impl(inst, name, host_dst, dst_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_read_buf_named");
+  int result = poly_model_read_buf_named_impl(inst, name, host_dst, dst_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_write_buf_named(
+    PolyModel *inst,
+    const char *name,
+    const void *host_src,
+    size_t src_len
+) {
+  if (!inst) return poly_model_write_buf_named_impl(inst, name, host_src, src_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_write_buf_named");
+  int result = poly_model_write_buf_named_impl(inst, name, host_src, src_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_readback_buf(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+  if (!inst) return poly_model_readback_buf_impl(inst, i, host_dst, dst_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_readback_buf");
+  int result = poly_model_readback_buf_impl(inst, i, host_dst, dst_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_upload_buf(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+  if (!inst) return poly_model_upload_buf_impl(inst, i, host_src, src_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_upload_buf");
+  int result = poly_model_upload_buf_impl(inst, i, host_src, src_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_readback_param(PolyModel *inst, int i, void *host_dst, size_t dst_len) {
+  if (!inst) return poly_model_readback_param_impl(inst, i, host_dst, dst_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_readback_param");
+  int result = poly_model_readback_param_impl(inst, i, host_dst, dst_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_upload_param(PolyModel *inst, int i, const void *host_src, size_t src_len) {
+  if (!inst) return poly_model_upload_param_impl(inst, i, host_src, src_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_upload_param");
+  int result = poly_model_upload_param_impl(inst, i, host_src, src_len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+uint8_t *poly_model_export_weights_ex(PolyModel *inst, int *out_len, uint32_t flags) {
+  if (!inst) return poly_model_export_weights_ex_impl(inst, out_len, flags);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_export_weights_ex");
+  uint8_t *result = poly_model_export_weights_ex_impl(inst, out_len, flags);
+  /* A zero-weight selection is a successful empty export. */
+  model_operation_end(
+      inst, &scope, epoch, inst->last_error.severity == 2 || scope.has_error ? -1 : 0
+  );
+  return result;
+}
+
+uint8_t *poly_model_export_weights(PolyModel *inst, int *out_len) {
+  if (!inst) return poly_model_export_weights_impl(inst, out_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_export_weights");
+  uint8_t *result = poly_model_export_weights_impl(inst, out_len);
+  /* A zero-weight selection is a successful empty export. */
+  model_operation_end(
+      inst, &scope, epoch, inst->last_error.severity == 2 || scope.has_error ? -1 : 0
+  );
+  return result;
+}
+
+int poly_model_import_weights(PolyModel *inst, const uint8_t *data, int len) {
+  if (!inst) return poly_model_import_weights_impl(inst, data, len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_import_weights");
+  int result = poly_model_import_weights_impl(inst, data, len);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+PolyStatus poly_model_require(
+    PolyModel *inst,
+    const char *entrypoint,
+    const char *message,
+    PolyModel *predicate
+) {
+  if (!inst) return poly_model_require_impl(inst, entrypoint, message, predicate);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_require");
+  PolyStatus result = poly_model_require_impl(inst, entrypoint, message, predicate);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+uint8_t *poly_model_export_ir(PolyModel *inst, int *out_len) {
+  if (!inst) return poly_model_export_ir_impl(inst, out_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_export_ir");
+  uint8_t *result = poly_model_export_ir_impl(inst, out_len);
+  /* Bound programs intentionally have no portable IR to export. */
+  bool absent = inst->stage == POLY_MODEL_BUILT && !inst->has_portable_source;
+  model_operation_end(inst, &scope, epoch, result || absent ? 0 : -1);
+  return result;
+}
+
+uint8_t *poly_model_export_program(PolyModel *inst, int *out_len) {
+  if (!inst) return poly_model_export_program_impl(inst, out_len);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_export_program");
+  uint8_t *result = poly_model_export_program_impl(inst, out_len);
+  model_operation_end(inst, &scope, epoch, result ? 0 : -1);
+  return result;
+}
+
+int poly_model_set_device_map(
+    PolyModel *inst,
+    const PolyModelDeviceMapEntry *entries,
+    int n_entries
+) {
+  if (!inst) return poly_model_set_device_map_impl(inst, entries, n_entries);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_device_map");
+  int result = poly_model_set_device_map_impl(inst, entries, n_entries);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_device_map_arrays(
+    PolyModel *inst,
+    const char **modules,
+    const char **devices,
+    int n_entries
+) {
+  if (!inst) return poly_model_set_device_map_arrays_impl(inst, modules, devices, n_entries);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_device_map_arrays");
+  int result = poly_model_set_device_map_arrays_impl(inst, modules, devices, n_entries);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_device(PolyModel *inst, PolyDevice device) {
+  if (!inst) return poly_model_set_device_impl(inst, device);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_device");
+  int result = poly_model_set_device_impl(inst, device);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_device_name(PolyModel *inst, const char *device) {
+  if (!inst) return poly_model_set_device_name_impl(inst, device);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_device_name");
+  int result = poly_model_set_device_name_impl(inst, device);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_call(PolyModel *inst, const char *entrypoint, PolyIOBinding *io, int n_io) {
+  if (!inst) return poly_model_call_impl(inst, entrypoint, io, n_io);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_call");
+  int result = poly_model_call_impl(inst, entrypoint, io, n_io);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_call_with_controls(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls
+) {
+  if (!inst)
+    return poly_model_call_with_controls_impl(inst, entrypoint, io, n_io, controls, n_controls);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_call_with_controls");
+  int result = poly_model_call_with_controls_impl(inst, entrypoint, io, n_io, controls, n_controls);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_call_read(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls,
+    void **outputs,
+    size_t *sizes,
+    int n_outputs
+) {
+  if (!inst)
+    return poly_model_call_read_impl(
+        inst, entrypoint, io, n_io, controls, n_controls, outputs, sizes, n_outputs
+    );
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_call_read");
+  int result = poly_model_call_read_impl(
+      inst, entrypoint, io, n_io, controls, n_controls, outputs, sizes, n_outputs
+  );
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_call_tensors(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    PolyTensor **outputs,
+    int n_outputs
+) {
+  if (!inst) return poly_model_call_tensors_impl(inst, entrypoint, io, n_io, outputs, n_outputs);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_call_tensors");
+  int result = poly_model_call_tensors_impl(inst, entrypoint, io, n_io, outputs, n_outputs);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_call_tensors_with_controls(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    const PolyControlBinding *controls,
+    int n_controls,
+    PolyTensor **outputs,
+    int n_outputs
+) {
+  if (!inst)
+    return poly_model_call_tensors_with_controls_impl(
+        inst, entrypoint, io, n_io, controls, n_controls, outputs, n_outputs
+    );
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_call_tensors_with_controls");
+  int result = poly_model_call_tensors_with_controls_impl(
+      inst, entrypoint, io, n_io, controls, n_controls, outputs, n_outputs
+  );
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_check_ready(PolyModel *inst) {
+  if (!inst) return poly_model_check_ready_impl(inst);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_check_ready");
+  int result = poly_model_check_ready_impl(inst);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_metadata(PolyModel *inst, const char *json) {
+  if (!inst) return poly_model_set_metadata_impl(inst, json);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_metadata");
+  int result = poly_model_set_metadata_impl(inst, json);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_metadata_key(PolyModel *inst, const char *key, const char *json) {
+  if (!inst) return poly_model_set_metadata_key_impl(inst, key, json);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_metadata_key");
+  int result = poly_model_set_metadata_key_impl(inst, key, json);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_reset_transient(PolyModel *inst) {
+  if (!inst) return poly_model_reset_transient_impl(inst);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_reset_transient");
+  int result = poly_model_reset_transient_impl(inst);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_forward(PolyModel *inst, PolyIOBinding *inputs, int n_inputs) {
+  if (!inst) return poly_model_forward_impl(inst, inputs, n_inputs);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_forward");
+  int result = poly_model_forward_impl(inst, inputs, n_inputs);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_optimizer(
+    PolyModel *inst,
+    int kind,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay
+) {
+  if (!inst) return poly_model_set_optimizer_impl(inst, kind, lr, beta1, beta2, eps, weight_decay);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_optimizer");
+  int result = poly_model_set_optimizer_impl(inst, kind, lr, beta1, beta2, eps, weight_decay);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_learning_rate(PolyModel *inst, float lr) {
+  if (!inst) return poly_model_set_learning_rate_impl(inst, lr);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_learning_rate");
+  int result = poly_model_set_learning_rate_impl(inst, lr);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_optimizer_groups(PolyModel *inst, const char *json) {
+  if (!inst) return poly_model_set_optimizer_groups_impl(inst, json);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_optimizer_groups");
+  int result = poly_model_set_optimizer_groups_impl(inst, json);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_set_optimizer_ex(
+    PolyModel *inst,
+    int kind,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay,
+    float momentum,
+    bool nesterov,
+    bool classic
+) {
+  if (!inst)
+    return poly_model_set_optimizer_ex_impl(
+        inst, kind, lr, beta1, beta2, eps, weight_decay, momentum, nesterov, classic
+    );
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_set_optimizer_ex");
+  int result = poly_model_set_optimizer_ex_impl(
+      inst, kind, lr, beta1, beta2, eps, weight_decay, momentum, nesterov, classic
+  );
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_value_and_grad(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    float *loss_out
+) {
+  if (!inst) return poly_model_value_and_grad_impl(inst, entrypoint, io, n_io, loss_out);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_value_and_grad");
+  int result = poly_model_value_and_grad_impl(inst, entrypoint, io, n_io, loss_out);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_train_step(
+    PolyModel *inst,
+    const char *entrypoint,
+    PolyIOBinding *io,
+    int n_io,
+    float *loss_out
+) {
+  if (!inst) return poly_model_train_step_impl(inst, entrypoint, io, n_io, loss_out);
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_train_step");
+  int result = poly_model_train_step_impl(inst, entrypoint, io, n_io, loss_out);
+  model_operation_end(inst, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_inline_entrypoint(
+    PolyModel *parent,
+    const PolyModel *child,
+    const char *entrypoint,
+    const char *prefix,
+    const PolyModelInlineBinding *bindings,
+    int n_bindings,
+    bool trainable,
+    PolyModelInlineOutput *outputs,
+    int max_outputs,
+    int *out_n_outputs
+) {
+  if (!parent)
+    return poly_model_inline_entrypoint_impl(
+        parent, child, entrypoint, prefix, bindings, n_bindings, trainable, outputs, max_outputs,
+        out_n_outputs
+    );
+  PolyErrorScope scope;
+  uint64_t epoch = parent->ctx->execution_write_epoch;
+  model_operation_begin(parent, &scope, "poly_model_inline_entrypoint");
+  int result = poly_model_inline_entrypoint_impl(
+      parent, child, entrypoint, prefix, bindings, n_bindings, trainable, outputs, max_outputs,
+      out_n_outputs
+  );
+  model_operation_end(parent, &scope, epoch, result);
+  return result;
+}
+
+int poly_model_copy_prefixed_weights(PolyModel *dst, PolyModel *src, const char *prefix) {
+  if (!dst) return poly_model_copy_prefixed_weights_impl(dst, src, prefix);
+  PolyErrorScope scope;
+  uint64_t epoch = dst->ctx->execution_write_epoch;
+  model_operation_begin(dst, &scope, "poly_model_copy_prefixed_weights");
+  int result = poly_model_copy_prefixed_weights_impl(dst, src, prefix);
+  model_operation_end(dst, &scope, epoch, result);
+  return result;
 }

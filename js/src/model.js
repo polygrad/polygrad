@@ -1,6 +1,6 @@
 'use strict'
 
-const { PolyAsyncRequired } = require('./errors')
+const { PolyAsyncRequired, diagnosticError } = require('./errors')
 const { assertJitExecution } = require('./jit')
 const { getStateDict } = require('./nn/state')
 const { importSources } = require('./hf_sources')
@@ -457,7 +457,7 @@ function createBoundModelClass(runtime) {
           for (const [name, variable] of Object.entries(entry.controls === undefined ? controls || {} : entry.controls)) {
             const uop = variable.uop || variable
             if (uop.ctx !== ctx || api.control(handle, entry.name, name, uop.raw) !== 0) {
-              throw new Error(api.lastError(handle).trim() || `polygrad: invalid Model control '${name}'`)
+              throw diagnosticError(api.lastError(handle), `polygrad: invalid Model control '${name}'`)
             }
           }
         }
@@ -795,8 +795,7 @@ function createBoundModelClass(runtime) {
       const wf = weightFiles.map((f, i) => normalizeBytes(f, `weight file ${i}`))
       const handle = api.loadHF(cfg, wf, opts.maxBatch, opts.maxSeqLen)
       if (!handle) {
-        const err = api.importLastError && api.importLastError()
-        throw new Error('polygrad: fromHF failed' + (err ? ': ' + err.message : ''))
+        throw new Error('polygrad: fromHF failed')
       }
       return Model._fromHandle(handle)
     }
@@ -813,8 +812,7 @@ function createBoundModelClass(runtime) {
       }
       const handle = api.loadGGUF(bytes, opts.maxBatch, opts.maxSeqLen, capacity, chunk)
       if (!handle) {
-        const err = api.importLastError && api.importLastError()
-        throw new Error('polygrad: fromGGUF failed' + (err ? ': ' + err.message : ''))
+        throw new Error('polygrad: fromGGUF failed')
       }
       return Model._fromHandle(handle)
     }
@@ -834,8 +832,7 @@ function createBoundModelClass(runtime) {
       const api = _runtime._core.model
       const handle = api.loadONNX(bytes, JSON.stringify(dimensions), external)
       if (!handle) {
-        const err = api.importLastError()
-        throw new Error(err ? err.message : 'ONNX import failed')
+        throw new Error('ONNX import failed')
       }
       return Model._fromHandle(handle)
     }
@@ -915,7 +912,7 @@ function createBoundModelClass(runtime) {
       this._requireSync('place()', 'placeAsync()')
       if (typeof device !== 'string') return this.setDeviceMap(device)
       if (this._rt._core.model.setDevice(this._handle, device) !== 0)
-        throw new Error(`polygrad: Model placement failed for '${device}'`)
+        throw this._error(`polygrad: Model placement failed for '${device}'`)
       return this
     }
 
@@ -924,7 +921,7 @@ function createBoundModelClass(runtime) {
       if (typeof device !== 'string') return this.setDeviceMapAsync(device)
       const run = async () => {
         if (await this._rt._core.model.setDevice(this._handle, device) !== 0)
-          throw new Error(`polygrad: Model placement failed for '${device}'`)
+          throw this._error(`polygrad: Model placement failed for '${device}'`)
         return this
       }
       return this._usesAsyncHostBridge() ? this._enqueueAsync(run) : run()
@@ -964,7 +961,7 @@ function createBoundModelClass(runtime) {
     setParamTrainable(i, trainable) {
       this._requireOpen()
       const rc = this._rt._core.model.setParamTrainable(this._handle, i, Boolean(trainable))
-      if (rc !== 0) throw new Error(`polygrad: setParamTrainable failed (rc=${rc})`)
+      if (rc !== 0) throw this._error(`polygrad: setParamTrainable failed (rc=${rc})`)
       return this
     }
 
@@ -1010,7 +1007,7 @@ function createBoundModelClass(runtime) {
     setBufTrainable(i, trainable) {
       this._requireOpen()
       const rc = this._rt._core.model.setBufTrainable(this._handle, i, Boolean(trainable))
-      if (rc !== 0) throw new Error(`polygrad: setBufTrainable failed (rc=${rc})`)
+      if (rc !== 0) throw this._error(`polygrad: setBufTrainable failed (rc=${rc})`)
       return this
     }
 
@@ -1086,7 +1083,7 @@ function createBoundModelClass(runtime) {
       if (json === undefined) throw new TypeError('metadata must be JSON')
       const rc = json === null ? ffi.poly_model_delete_metadata_key(this._handle, key)
         : ffi.poly_model_set_metadata_key(this._handle, key, json)
-      if (rc !== 0) throw new Error('metadata update rejected: reserved key, invalid JSON/NUL, or busy Model')
+      if (rc !== 0) throw this._error('metadata update rejected: reserved key, invalid JSON/NUL, or busy Model')
     }
 
     getMetadata(key) {
@@ -1127,7 +1124,7 @@ function createBoundModelClass(runtime) {
     writeBuffer(name, array) {
       this._requireSync('writeBuffer()', 'writeBufferAsync()')
       const rc = this._rt._core.model.writeBuf(this._handle, this._bufferIndex(name), array)
-      if (rc !== 0) throw new Error('polygrad: buffer write failed')
+      if (rc !== 0) throw this._error('polygrad: buffer write failed')
       return this
     }
 
@@ -1139,7 +1136,7 @@ function createBoundModelClass(runtime) {
       const copy = new array.constructor(array)
       const run = async () => {
         const rc = await this._rt._core.model.writeBuf(this._handle, this._bufferIndex(name), copy)
-        if (rc !== 0) throw new Error('polygrad: buffer write failed')
+        if (rc !== 0) throw this._error('polygrad: buffer write failed')
         return this
       }
       return this._usesAsyncHostBridge() ? this._enqueueAsync(run) : run()
@@ -1256,7 +1253,7 @@ function createBoundModelClass(runtime) {
       const rc = this._rt._core.model.setOptimizer(
         this._handle, optimizerKind(kind), lr, beta1, beta2, eps, weightDecay, momentum, nesterov, classic
       )
-      if (rc !== 0) throw new Error(`polygrad: setOptimizer failed (rc=${rc})`)
+      if (rc !== 0) throw this._error(`polygrad: setOptimizer failed (rc=${rc})`)
       return this
     }
 
@@ -1332,7 +1329,7 @@ function createBoundModelClass(runtime) {
     }
 
     _error(fallback) {
-      return new Error(this._rt._core.model.lastError(this._handle).trim() || fallback)
+      return diagnosticError(this._rt._core.model.lastError(this._handle), fallback)
     }
 
     call(entrypoint, io, { controls = null, readback = true } = {}) {

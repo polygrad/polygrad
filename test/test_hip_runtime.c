@@ -101,8 +101,14 @@ static int unload(hipModule_t m) {
   return 0;
 }
 
-int main(void) {
+static void fake_initialize(void) {
   hip_state = HIP_INIT_OK;
+}
+
+int main(void) {
+  /* Publish the injected driver through the same once-only admission used by
+   * real calls; do not let the first checked call replace the fake table. */
+  pthread_once(&hip_once, fake_initialize);
   hip_api.create_action_info = action_create;
   hip_api.destroy_action_info = action_destroy;
   hip_api.set_language = language;
@@ -132,8 +138,11 @@ int main(void) {
     memset(handles, 0, sizeof(handles));
     fail_step = i <= calls ? i : 0;
     mode = i <= calls ? 0 : i - calls;
-    p = poly_compile_hip("source", "kernel");
-    bool ok = !p && !loads && !live && !invalid_release;
+    PolyDiagnostic diagnostic = {0};
+    p = poly_compile_hip_checked("source", "kernel", &diagnostic);
+    bool ok = !p && !loads && !live && !invalid_release && diagnostic.severity == 2 &&
+              !strcmp(diagnostic.phase, "compile.hip") &&
+              !strcmp(diagnostic.native_domain, "amd.comgr");
     poly_hip_program_destroy(p);
     if (!ok) {
       fprintf(

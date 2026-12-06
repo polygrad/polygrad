@@ -6588,8 +6588,10 @@ def test_assign_and_optimizers_share_leading_singleton_normalization():
                 p1._grad = rt.Tensor([[0.5], [0.5], [0.5]]).realize()
                 p0_raw = p0.uop.raw
                 state_raws = [t.uop.raw for t in opt2._state_args()[4]]
-                with pytest.raises(RuntimeError, match='optimizer step graph build failed'):
+                with pytest.raises(RuntimeError) as caught:
                     opt2.schedule_step()
+                assert caught.value.diagnostic['code'] == 'OPTIMIZER_GRAPH_INVALID'
+                assert caught.value.diagnostic['operation'] == 'poly_optim_build_step'
                 assert p0.uop.raw == p0_raw
                 assert [t.uop.raw for t in opt2._state_args()[4]] == state_raws
                 assert float(p0.numpy()) == pytest.approx(3.0)

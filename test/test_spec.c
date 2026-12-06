@@ -157,3 +157,24 @@ TEST(spec, index_accepts_invalid_only_before_program_lowering) {
   ASSERT_TRUE(rejects_bool);
   PASS();
 }
+
+TEST(spec, diagnostics_public_buffer_access_owns_failures) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyDiagnostic d;
+  float value = 1;
+  ASSERT_INT_EQ(poly_buffer_read(ctx, NULL, &value, sizeof(value)), -1);
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &d, sizeof(d)), 1);
+  ASSERT_STR_EQ(d.code, "BUFFER_READ_FAILED");
+  ASSERT_STR_EQ(d.operation, "poly_buffer_read");
+  PolyDiagnostic snapshot = d;
+  ASSERT_INT_EQ(poly_buffer_write(ctx, NULL, &value, sizeof(value)), -1);
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &d, sizeof(d)), 1);
+  ASSERT_STR_EQ(d.code, "BUFFER_WRITE_FAILED");
+  ASSERT_STR_EQ(d.operation, "poly_buffer_write");
+  ASSERT_TRUE(snapshot.operation_id != d.operation_id);
+  ASSERT_TRUE(poly_type_verify_kernel_graph(ctx, poly_uop_const_int(ctx, 1)));
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &d, sizeof(d)), 0);
+  poly_ctx_destroy(ctx);
+  ASSERT_STR_EQ(snapshot.code, "BUFFER_READ_FAILED");
+  PASS();
+}

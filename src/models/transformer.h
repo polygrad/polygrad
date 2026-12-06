@@ -14,10 +14,14 @@ extern "C" {
  * or the append-only cache semantics required by prefix reuse and rewind. */
 typedef struct PolyTransformer PolyTransformer;
 bool poly_transformer_available(const PolyModel *model);
-PolyTransformer *poly_transformer_from_model(PolyModel *model, PolyModelError *error);
+PolyTransformer *poly_transformer_from_model(PolyModel *model, PolyDiagnostic *error);
 PolyModel *poly_transformer_model(const PolyTransformer *transformer);
 void poly_transformer_free(PolyTransformer *transformer);
-const PolyModelError *poly_transformer_last_error(const PolyTransformer *transformer);
+int poly_transformer_error_copy(
+    const PolyTransformer *transformer,
+    PolyDiagnostic *out,
+    size_t out_size
+);
 int poly_transformer_vocab(const PolyTransformer *transformer);
 int poly_transformer_position(PolyTransformer *transformer);
 int poly_transformer_reset(PolyTransformer *transformer);

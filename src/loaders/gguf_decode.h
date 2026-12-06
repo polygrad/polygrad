@@ -1,3 +1,4 @@
+#include "../core.h"
 /*
  * gguf_decode.h -- GGUF binary format decoder
  *
@@ -40,7 +41,12 @@ typedef struct {
   int n_tensors;
 } PolyGgufDecoded;
 
-int poly_gguf_decode(const uint8_t *data, int64_t len, PolyGgufDecoded **out);
+int poly_gguf_decode(
+    const uint8_t *data,
+    int64_t len,
+    PolyGgufDecoded **out,
+    PolyDiagnostic *diagnostic
+);
 void poly_gguf_decoded_free(PolyGgufDecoded *gguf);
 
 int poly_gguf_kv_int(const PolyGgufDecoded *g, const char *key, int def);

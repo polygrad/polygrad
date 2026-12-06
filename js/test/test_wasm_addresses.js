@@ -39,16 +39,16 @@ async function checkHostCopies(address) {
   Module.__polygradWebGpuState = st
   Module.__polygradEnsureWebGPU = async () => st
   Object.assign(env, {GPUBufferUsage: {}, GPUMapMode: {READ: 1}})
-  assert.equal(bridge('runtime_webgpu.c', 'js_webgpu_write_buffer_from_wasm', 'handle,src,nbytes', env)(1, address, 4), 0)
-  assert.equal(bridge('runtime_webgpu.c', 'js_webgpu_write_buffer_from_hostkey', 'handle,src_key,nbytes', env)(1, address, 4), 0)
-  assert.equal(await bridge('runtime_webgpu.c', 'js_webgpu_read_buffer', 'dst,handle,nbytes,host_key,items,count,execution_status', env)(address, 1, 4, 1), 0)
-  assert.equal(await bridge('runtime_webgpu.c', 'js_webgpu_read_buffer', 'dst,handle,nbytes,host_key,items,count,execution_status', env)(address, 1, 4, 0), 0)
+  assert.equal(bridge('runtime_webgpu.c', 'js_webgpu_write_buffer_from_wasm', 'handle,src,nbytes,diagnostic', env)(1, address, 4), 0)
+  assert.equal(bridge('runtime_webgpu.c', 'js_webgpu_write_buffer_from_hostkey', 'handle,src_key,nbytes,diagnostic', env)(1, address, 4), 0)
+  assert.equal(await bridge('runtime_webgpu.c', 'js_webgpu_read_buffer', 'dst,handle,nbytes,host_key,items,count,execution_status,diagnostic', env)(address, 1, 4, 1), 0)
+  assert.equal(await bridge('runtime_webgpu.c', 'js_webgpu_read_buffer', 'dst,handle,nbytes,host_key,items,count,execution_status,diagnostic', env)(address, 1, 4, 0), 0)
 }
 
 async function checkCheckedReadback(submissionPolicy) {
-  for (const failure of [null, 'validation', 'map', 'allocate', 'initialize']) {
+  for (const failure of [null, 'validation', 'map', 'map+validation', 'allocate', 'initialize']) {
     const heap = new Uint8Array(256).fill(99)
-    let releaseChecks, startMap, destroyed = false, settled = false, pops = 0
+    let releaseChecks, startMap, diagnostic, destroyed = false, settled = false, pops = 0
     const gate = new Promise(resolve => {releaseChecks = resolve})
     const started = new Promise(resolve => {startMap = resolve})
     const st = {submissionPolicy,buffers:new Map([[1,{size:4}]]),device:{
@@ -56,7 +56,7 @@ async function checkCheckedReadback(submissionPolicy) {
       createBuffer({size}) {
         if (failure==='allocate') {startMap();throw Error('allocate')}
         return {size,destroy(){destroyed=true},unmap(){},
-          async mapAsync(){startMap();if(failure==='map')throw Error('map')},
+          async mapAsync(){startMap();if(failure==='map' || failure==='map+validation')throw Error('map')},
           getMappedRange(){return new Uint8Array(4).fill(7).buffer}}
       },
       createCommandEncoder(){return {copyBufferToBuffer(){},finish(){return {}}}},
@@ -67,11 +67,15 @@ async function checkCheckedReadback(submissionPolicy) {
     if (failure==='initialize') env.Module.__polygradEnsureWebGPU = async () => {
       startMap();throw Error('injected initializer failure')
     }
+    env.Module.__polygradWriteWebGpuDiagnostic = (ptr, phase, error) => {
+      assert.equal(ptr, 64)
+      diagnostic ||= {phase, message:error.message}
+    }
     bridge('runtime_webgpu.c','poly_webgpu_batch_begin','',env)()
     st.batch.ensureScope()
     const read = bridge('runtime_webgpu.c','js_webgpu_read_buffer',
-      'dst,handle,nbytes,host_key,items,count,execution_status',env)
-    const pending = read(128,1,4,0,0,0,16).then(rc=>{settled=true;return rc})
+      'dst,handle,nbytes,host_key,items,count,execution_status,diagnostic',env)
+    const pending = read(128,1,4,0,0,0,16,64).then(rc=>{settled=true;return rc})
     await started
     await new Promise(resolve=>setImmediate(resolve))
     assert.equal(pops,3);assert.equal(settled,false)
@@ -82,9 +86,13 @@ async function checkCheckedReadback(submissionPolicy) {
       env.HEAPU8 = heap.slice()
       env.HEAP32 = new Int32Array(env.HEAPU8.buffer)
     }
-    releaseChecks(failure==='validation' ? {message:'injected validation'} : null)
+    const validation = failure==='validation' || failure==='map+validation'
+    releaseChecks(validation ? {message:'injected validation'} : null)
     assert.equal(await pending, failure ? -1 : 0)
-    assert.equal(env.HEAP32[4],failure==='validation' ? -1 : 0)
+    assert.equal(env.HEAP32[4],validation ? -1 : 0)
+    if (validation) assert.deepEqual(diagnostic, {phase:'execute.webgpu', message:'injected validation'})
+    else if (failure) assert.equal(diagnostic.phase, 'buffer.webgpu.read')
+    else assert.equal(diagnostic, undefined)
     assert.equal(env.HEAPU8[128],failure ? 99 : 7)
     assert.equal(st.batch.depth,0)
     if (failure!=='allocate' && failure!=='initialize') assert.equal(destroyed,Boolean(failure) || submissionPolicy==='separate-fresh')
@@ -116,8 +124,13 @@ async function checkReadbackStaging() {
   }}
   const Module = {__polygradWebGpuState:st, __polygradEnsureWebGPU:async()=>st}
   const errors=[]
-  const env = {Module,HEAPU8:heap,GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(...args){errors.push(args)}}}
-  const read = bridge('runtime_webgpu.c','js_webgpu_read_buffer','dst,handle,nbytes,host_key,items,count,execution_status',
+  Module.__polygradWriteWebGpuDiagnostic = (ptr, phase, error) => {
+    assert.equal(ptr, 4096)
+    assert.equal(phase, 'buffer.webgpu.read')
+    errors.push(error.message)
+  }
+  const env = {Module,HEAPU8:heap,GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(){assert.fail("failure escaped through console.error")}}}
+  const read = bridge('runtime_webgpu.c','js_webgpu_read_buffer','dst,handle,nbytes,host_key,items,count,execution_status,diagnostic',
     env)
   for (let i=0;i<5;i++) assert.equal(await read(0,1,4,0),0)
   assert.deepEqual(Array.from(heap.slice(0,4)),[7,7,7,7])
@@ -137,12 +150,12 @@ async function checkReadbackStaging() {
   for (failure of ['submit','map','range','allocate']) {
     if (failure==='allocate') {st.readbackStaging?.destroy();st.readbackStaging=null}
     heap.fill(0)
-    assert.equal(await read(0,1,4,0),-1)
+    assert.equal(await read(0,1,4,0,0,0,0,4096),-1)
     assert.equal(st.readbackStaging,null,'failed staging cannot be reused')
     assert.equal(buffers.at(-1).destroyed,true)
     assert.equal(heap[0],0,'failure must not publish stale bytes')
   }
-  assert.equal(errors.length,4)
+  assert.deepEqual(errors,['injected submission failure','injected mapping failure','injected range failure','injected allocation failure'])
   failure=null;growHeap=true
   assert.equal(await read(0,1,4,0),0)
   assert.equal(env.HEAPU8[0],7,'readback must use the grown heap')
@@ -177,7 +190,7 @@ async function checkGroupedReadback(submissionPolicy) {
   }}
   const env={Module:{__polygradEnsureWebGPU:async()=>st},HEAPU8:heap,HEAPU32:new Uint32Array(heap.buffer),
     GPUBufferUsage:{},GPUMapMode:{READ:1},console:{error(){}}}
-  const read=bridge('runtime_webgpu.c','js_webgpu_read_buffer','dst,handle,nbytes,host_key,items,count,execution_status',env)
+  const read=bridge('runtime_webgpu.c','js_webgpu_read_buffer','dst,handle,nbytes,host_key,items,count,execution_status,diagnostic',env)
   for(let i=0;i<20;i++)assert.equal(await read(0,0,0,0,64,3),0)
   assert.equal(maps,20);assert.equal(submits,20)
   assert.equal(allocations,submissionPolicy==='separate-fresh' ? 20 : 1)
@@ -236,7 +249,7 @@ async function checkWebgpu(address, timed, validationError = false, repeats = 1,
   const st = {device, pipelines: new Map([[1, {}]]), buffers: new Map([[1, output]]),
     bufferSizes: new Map([[1, 4]])}
   const dispatch = bridge('runtime_webgpu.c', 'js_webgpu_dispatch',
-    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats', {
+    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats,diagnostic', {
       Module: {__polygradWebGpuState: st}, HEAPU32, HEAP32, HEAPF64, HEAPU8: {[(address + 192) >>> 0]: 1},
       Asyncify: {state: 0, State: {Rewinding: 2}, handleAsync: fn => fn()},
       GPUBufferUsage: {}, GPUMapMode: {READ: 1}, console,
@@ -299,7 +312,7 @@ async function checkWebgpuAliases(address, batched) {
       bufferOffsets:new Map(c.offsets.map((v,i)=>[i+1,v])),bufferSizes:new Map(c.sizes.map((v,i)=>[i+1,v]))}
     if(batched)st.batch={depth:1,encoder:{},retired:[],ensureScope(){},flush(){flushes++;return true},computePass(){return pass}}
     const dispatch=bridge('runtime_webgpu.c','js_webgpu_dispatch',
-      'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats',
+      'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats,diagnostic',
       {Module:{__polygradWebGpuState:st},HEAPU32,HEAPU8,Asyncify:{state:0,State:{Rewinding:2}},GPUBufferUsage:{},console})
     assert.equal(dispatch(1,address,c.buffers.length,c.buffers.length,writes,1,1,1,0,0,0),0)
     assert.equal(dispatches,1);assert.equal(copies.length,c.copies.length)
@@ -360,7 +373,7 @@ async function checkArithmeticReadback(failure) {
   assert.equal(st.batch.arithmetic,status,'a submitted chunk discarded arithmetic status')
   assert.equal(status.destroyed,false)
   const read=bridge('runtime_webgpu.c','js_webgpu_read_buffer',
-    'dst,handle,nbytes,host_key,items,count,execution_status',env)
+    'dst,handle,nbytes,host_key,items,count,execution_status,diagnostic',env)
   const pending=read(128,1,4,0,0,0,16).then(rc=>{settled=true;return rc})
   await mapping;await new Promise(resolve=>setImmediate(resolve))
   assert.equal(settled,false);assert.equal(heap[128],99,'output escaped before arithmetic validation')
@@ -404,7 +417,7 @@ async function checkArithmeticDispatch(failure) {
     Asyncify:{state:0,State:{Rewinding:2},handleAsync:fn=>fn()},console:{error(){}}}
   bridge('runtime_webgpu.c','js_webgpu_prepare_arithmetic_checks','',env)()
   const dispatch=bridge('runtime_webgpu.c','js_webgpu_dispatch',
-    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats',env)
+    'pipeline_id,args,n_args,n_params,writes,gx,gy,gz,debug_level,elapsed_us,timing_repeats,diagnostic',env)
   assert.equal(await dispatch(1,0,0,0,0,1,1,1,0,0,0),failure ? -1 : 0)
   assert.equal(dispatches,1);assert.equal(entries.at(-1).binding,1)
   assert.equal(allocated.length,2)
@@ -436,5 +449,5 @@ async function checkArithmeticDispatch(failure) {
     for (let count = 0; count <= 9; count++) checkWasm(address, count)
   }
   for (const policy of ['batched-reuse','separate-fresh']) await checkGroupedReadback(policy)
-  console.log(`Wasm addresses, timing and readback staging: 105 scenarios passed; ${aliasCases} alias scenarios passed`)
+  console.log(`Wasm addresses, timing and readback staging: 107 scenarios passed; ${aliasCases} alias scenarios passed`)
 })().catch(error => { console.error(error); process.exitCode = 1 })

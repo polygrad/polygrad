@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "../error.h"
 #include "hf_loader.h"
 #include "models.h"
 #include "factory.h"
@@ -12,17 +13,20 @@
 #include <limits.h>
 #include <stdarg.h>
 
-void model_factory_verror(PolyModelError *err, const char *path, const char *fmt, va_list ap) {
-  if (err && !err->code) {
-    err->code = POLY_STATUS_INVALID;
-    err->func = "poly_model_from_config";
-    int n = snprintf(err->message, sizeof(err->message), "%s: ", path);
-    if (n < 0 || n >= (int)sizeof(err->message)) return;
-    vsnprintf(err->message + n, sizeof(err->message) - (size_t)n, fmt, ap);
+void model_factory_verror(PolyDiagnostic *err, const char *path, const char *fmt, va_list ap) {
+  if (!err || err->severity == 2) return;
+  poly_diagnostic_failure(err, "INVALID_ARGUMENT", "model.config", NULL, NULL, 0, false, NULL);
+  poly_diagnostic_text(err, err->operation, sizeof(err->operation), "poly_model_from_config");
+  int n = snprintf(err->message, sizeof(err->message), "%s: ", path);
+  if (n < 0 || (size_t)n >= sizeof(err->message)) {
+    err->truncated = 1;
+    return;
   }
+  int tail = vsnprintf(err->message + n, sizeof(err->message) - (size_t)n, fmt, ap);
+  if (tail < 0 || (size_t)tail >= sizeof(err->message) - (size_t)n) err->truncated = 1;
 }
 
-bool model_factory_error(PolyModelError *err, const char *path, const char *fmt, ...) {
+bool model_factory_error(PolyDiagnostic *err, const char *path, const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   model_factory_verror(err, path, fmt, ap);
@@ -32,7 +36,7 @@ bool model_factory_error(PolyModelError *err, const char *path, const char *fmt,
 
 /* Reject ambiguous duplicate keys at every level, including unused declarations.
  * The lexical preflight bounds recursion before cJSON itself parses the input. */
-static bool unique_keys(PolyModelError *err, const cJSON *obj, int *budget) {
+static bool unique_keys(PolyDiagnostic *err, const cJSON *obj, int *budget) {
   if (--*budget < 0) return model_factory_error(err, "$", "JSON node budget exceeded");
   for (const cJSON *a = obj->child; a; a = a->next) {
     if (cJSON_IsObject(obj))
@@ -44,7 +48,7 @@ static bool unique_keys(PolyModelError *err, const cJSON *obj, int *budget) {
   return true;
 }
 
-static bool json_preflight(PolyModelError *err, const char *json, int len) {
+static bool json_preflight(PolyDiagnostic *err, const char *json, int len) {
   if (!json || len <= 0 || len > 1024 * 1024)
     return model_factory_error(err, "$", "expected 1..1048576 JSON bytes");
   int depth = 0;
@@ -97,7 +101,7 @@ static bool json_preflight(PolyModelError *err, const char *json, int len) {
   return true;
 }
 
-cJSON *model_factory_parse(const char *json, int len, PolyModelError *err) {
+cJSON *model_factory_parse(const char *json, int len, PolyDiagnostic *err) {
   if (!json_preflight(err, json, len)) return NULL;
   const char *end = NULL;
   cJSON *root = cJSON_ParseWithLengthOpts(json, (size_t)len, &end, false);
@@ -124,7 +128,7 @@ bool model_config_integer(
     int64_t lo,
     int64_t hi,
     bool required,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, key);
   if (!v && !required) return true;
@@ -142,7 +146,7 @@ bool model_config_sizes(
     int min,
     int max,
     bool required,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, key);
   if (!v && !required) return true;
@@ -159,7 +163,7 @@ bool model_config_choice(
     const cJSON *root,
     const char *key,
     const char *choices,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, key);
   if (!v) return true;
@@ -171,7 +175,7 @@ bool model_config_choice(
   return true;
 }
 
-bool model_config_training(const cJSON *root, PolyModelError *err) {
+bool model_config_training(const cJSON *root, PolyDiagnostic *err) {
   return model_config_integer(root, "batch_size", 1, INT_MAX, false, err) &&
          model_config_integer(root, "seed", 0, INT64_C(9007199254740991), false, err) &&
          model_config_choice(root, "loss", "|none|mse|cross_entropy|pinball|", err);
@@ -230,9 +234,9 @@ PolyModel *poly_model_from_config(
     const char *json,
     int len,
     PolyDevice device,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
-  PolyModelError local = {0};
+  PolyDiagnostic local = {0};
   if (!err) err = &local;
   memset(err, 0, sizeof(*err));
   cJSON *root = model_factory_parse(json, len, err);
@@ -269,7 +273,7 @@ PolyModel *poly_model_from_config(
     goto done;
   }
   model = desc->build(scope.ctx, root, err);
-  if (!model && !err->code) model_factory_error(err, desc->name, "construction failed");
+  if (!model && err->severity != 2) model_factory_error(err, desc->name, "construction failed");
   model = model_factory_end(&scope, model);
 done:
   cJSON_Delete(root);

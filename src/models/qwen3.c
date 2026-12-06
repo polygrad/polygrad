@@ -103,7 +103,7 @@ PolyModel *poly_qwen3_into(PolyCtx *ctx, const Qwen3Config *cfg, PolyDevice devi
 
 #include "../loaders/gguf_decode.h"
 #include "../loaders/bind.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 
 PolyModel *model_qwen3_from_gguf_decoded(
     const PolyGgufDecoded *gguf,
@@ -147,7 +147,10 @@ PolyModel *model_qwen3_from_gguf_decoded(
 
   /* The adapter derives head widths before the builder can validate config. */
   if (cfg.n_heads < 1) {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "qwen3.attention.head_count must be positive");
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_PARSE", "import.bind",
+        "qwen3.attention.head_count must be positive"
+    );
     return NULL;
   }
 
@@ -195,7 +198,7 @@ PolyModel *model_qwen3_from_gguf_decoded(
   if (!inst) return NULL;
 
   /* Bind GGUF weights -- names already match internal names */
-  PolyBindIndex *idx = poly_bind_index_create(inst);
+  PolyBindIndex *idx = poly_bind_index_create(inst, opts ? opts->diagnostic : NULL);
   if (!idx) {
     poly_model_free(inst);
     return NULL;

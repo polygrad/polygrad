@@ -29,19 +29,20 @@ def decode(data, expected=None, reason=None):
     lib = _ffi.get_lib()
     fn = lib.poly_hf_decode
     fn.argtypes = [C.c_char_p, C.c_int, C.POINTER(C.c_void_p), C.POINTER(C.c_int64),
-                   C.c_int, C.POINTER(C.POINTER(Decoded))]
+                   C.c_int, C.POINTER(C.POINTER(Decoded)), C.POINTER(_ffi.PolyDiagnostic)]
     fn.restype = C.c_int
     lib.poly_hf_decoded_free.argtypes = [C.POINTER(Decoded)]
     buf = C.create_string_buffer(data)
     out = C.POINTER(Decoded)()
-    rc = fn(b'{}', 2, (C.c_void_p * 1)(C.addressof(buf)), (C.c_int64 * 1)(len(data)), 1, C.byref(out))
+    diagnostic = _ffi.PolyDiagnostic()
+    rc = fn(b'{}', 2, (C.c_void_p * 1)(C.addressof(buf)), (C.c_int64 * 1)(len(data)), 1, C.byref(out), C.byref(diagnostic))
     if expected is None:
         assert rc != 0 and not out
-        assert lib.poly_import_last_error_message()
-        if reason: assert reason in lib.poly_import_last_error_message().decode()
-        return
+        assert diagnostic.message
+        if reason: assert reason in diagnostic.message.decode()
+        return diagnostic
     try:
-        assert rc == 0, lib.poly_import_last_error_message()
+        assert rc == 0, diagnostic.message
         assert out.contents.n_tensors == len(expected)
         for i, want in enumerate(expected):
             got = out.contents.tensors[i]
@@ -192,9 +193,9 @@ def test_torch_global_error_names_symbol():
 @pytest.mark.parametrize('module,name', [(b'bad\x1b[31m', b'run\x00x'), (b'x' * 1000, b'y' * 1000)])
 def test_torch_global_error_is_bounded_and_sanitized(module, name):
     payload = b'\x80\x02c' + module + b'\n' + name + b'\n.'
-    decode(rewrite(base64.b64decode(FIXTURE['cases'][0]['archive']),
+    diagnostic = decode(rewrite(base64.b64decode(FIXTURE['cases'][0]['archive']),
                    lambda n, data: payload if n.endswith('/data.pkl') else data))
-    message = _ffi.get_lib().poly_import_last_error_message()
+    message = diagnostic.message
     assert len(message) < 240 and all(32 <= c <= 126 for c in message)
     assert b'?' in message if len(module) < 64 else b'...' in message
 

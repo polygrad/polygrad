@@ -3,7 +3,7 @@
 
 /* extra/models/vit.py:ViT and TransformerBlock(prenorm=True), with HF state
  * names, exact GELU, configured epsilon and the ViTModel tanh pooler. */
-PolyModel *model_vit_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_vit_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   ModelVisionConfig c;
   bool bias;
   if (!model_vision_config(root, &c, err) || !model_vision_bool(root, "qkv_bias", true, &bias, err))

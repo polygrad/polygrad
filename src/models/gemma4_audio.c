@@ -18,7 +18,7 @@ static bool number(
     double lo,
     double hi,
     double *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);
   *out = v ? v->valuedouble : fallback;
@@ -146,7 +146,7 @@ PolyTensor *model_gemma4_audio(
     PolyTensor *valid,
     PolyTensor **valid_out,
     PolyTensor **states,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   PolyCtx *ctx = poly_model_ctx(m);
   AudioConfig c = {.b = b};

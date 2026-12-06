@@ -10,7 +10,7 @@
 #include "../src/codegen/codegen.h"
 #include "../src/loaders/gguf_decode.h"
 #include "../src/loaders/gguf_loader.h"
-#include "../src/loaders/import_error.h"
+#include "../src/core.h"
 #include "../src/model.h"
 #include "../src/engine/schedule.h"
 #include "../src/tokenizer.h"
@@ -19,8 +19,9 @@
 
 /* GGUF file loading */
 TEST(qwen3, invalid_cache_options) {
-  ASSERT_EQ(poly_gguf_load(NULL, 0, 1, 0, 4, 5, POLY_DEVICE_CPU), NULL);
-  ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_INVALID_ARGUMENT);
+  PolyDiagnostic diagnostic = {0};
+  ASSERT_EQ(poly_gguf_load(NULL, 0, 1, 0, 4, 5, POLY_DEVICE_CPU, &diagnostic), NULL);
+  ASSERT_STR_EQ(diagnostic.code, "IMPORT_INVALID_ARGUMENT");
   PASS();
 }
 
@@ -101,7 +102,7 @@ static int ensure_gguf(void) {
     return -1;
   }
 
-  if (poly_gguf_decode(g_gguf_data, g_gguf_len, &g_gguf) != 0 || !g_gguf) {
+  if (poly_gguf_decode(g_gguf_data, g_gguf_len, &g_gguf, NULL) != 0 || !g_gguf) {
     free(g_gguf_data);
     g_gguf_data = NULL;
     snprintf(g_gguf_error, sizeof(g_gguf_error), "GGUF decode failed");
@@ -174,7 +175,7 @@ TEST(qwen3, model_build_and_load) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyModel *inst =
-      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO);
+      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO, NULL);
   ASSERT_NOT_NULL(inst);
   ASSERT_TRUE(poly_model_ctx(inst) == ctx);
 
@@ -204,7 +205,7 @@ TEST(qwen3, forward_cpu) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyModel *inst =
-      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO);
+      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Fill input with prompt "The capital of France is" */
@@ -245,7 +246,7 @@ TEST(qwen3, forward_cuda) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyModel *inst =
-      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO);
+      poly_gguf_load_into(ctx, g_gguf_data, g_gguf_len, 1, 25, 0, 0, POLY_DEVICE_AUTO, NULL);
   ASSERT_NOT_NULL(inst);
   poly_model_set_device(inst, POLY_DEVICE_CUDA);
 

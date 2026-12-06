@@ -40,7 +40,7 @@ static PolyTensor *dinov3_rotary(
   return x;
 }
 
-PolyModel *model_dinov3_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_dinov3_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   ModelVisionConfig c;
   int registers;
   bool bias[4], mlp_bias, gated;

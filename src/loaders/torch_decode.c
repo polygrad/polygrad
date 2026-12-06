@@ -2,7 +2,7 @@
  * GLOBAL/REDUCE identify known records, never resolve symbols or call functions.
  * No Python, filesystem extraction, dynamic imports or device allocation. */
 #include "torch_decode.h"
-#include "import_error.h"
+#include "../error.h"
 #include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -700,7 +700,14 @@ static bool tensor(Parser *p, Value *name, Value *v, PolyDecodedTensor *out, siz
   return true;
 }
 
-int poly_torch_decode(const uint8_t *data, size_t len, PolyDecodedTensor **out, int *count) {
+int poly_torch_decode(
+    const uint8_t *data,
+    size_t len,
+    PolyDecodedTensor **out,
+    int *count,
+    PolyDiagnostic *diagnostic
+) {
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
   *out = NULL;
   *count = 0;
   Parser p = {0};
@@ -718,7 +725,7 @@ int poly_torch_decode(const uint8_t *data, size_t len, PolyDecodedTensor **out, 
   }
   for (size_t i = 0; i < n; i++)
     if (!tensor(&p, root->items[2 * i], root->items[2 * i + 1], &tensors[i], &packed)) goto done;
-  if (decoded_names_unique(tensors, (int)n)) {
+  if (decoded_names_unique(tensors, (int)n, diagnostic)) {
     fail(&p, "duplicate tensor name");
     goto done;
   }
@@ -739,9 +746,10 @@ done:
       for (size_t i = 0; i < n; i++)
         free(tensors[i].name);
     free(tensors);
-    poly_import_error_set(
-        POLY_IMPORT_ERR_PARSE, "PyTorch checkpoint: %s (pickle byte %zu)",
-        p.error ? p.error : "invalid state dictionary", p.pos
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.torch",
+        "PyTorch checkpoint: %s (pickle byte %zu)", p.error ? p.error : "invalid state dictionary",
+        p.pos
     );
   }
   return ok ? 0 : -1;

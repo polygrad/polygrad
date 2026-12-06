@@ -142,13 +142,13 @@ def _var_binding_array(bindings):
     return arr, n
 
 
-def _check_input_status(status):
+def _check_input_status(status, ctx=None):
     if status == -2:
         raise JitError('duplicate inputs to JIT')
     if status == -3:
         raise JitError('args mismatch in JIT')
     if status != 0:
-        raise JitError('JIT input preparation or replay failed')
+        raise _ffi.context_exception(ctx, 'JIT input preparation or replay failed', JitError)
 
 
 def _shape_key_and_bindings(shape):
@@ -301,7 +301,7 @@ class TinyJit:
         explicit_var_bindings = _bound_var_items(args, kwargs)
         arr, n = _tensor_array(inputs)
         if self.cnt < 2 and inputs:
-            _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True))
+            _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
 
         if self.cnt == 0:
             # Preserve explicit/shape Variable conflict rejection before the
@@ -329,21 +329,21 @@ class TinyJit:
             try:
                 self._jit = _ffi._lib.poly_jit_new(ctx)
                 if not self._jit:
-                    raise JitError('poly_jit_new failed')
+                    raise _ffi.context_exception(ctx, 'poly_jit_new failed', JitError)
                 self._ctx = ctx
                 _live_jits.add(ctx, self)
                 if _ffi._lib.poly_jit_set_prune(self._jit, self.prune) != 0:
-                    raise JitError('poly_jit_set_prune failed')
+                    raise _ffi.context_exception(ctx, 'poly_jit_set_prune failed', JitError)
                 if _ffi._lib.poly_jit_set_strict_shapes(self._jit, True) != 0:
-                    raise JitError('poly_jit_set_strict_shapes failed')
+                    raise _ffi.context_exception(ctx, 'poly_jit_set_strict_shapes failed', JitError)
                 if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
-                    raise JitError('poly_jit_begin_capture failed')
+                    raise _ffi.context_exception(ctx, 'poly_jit_begin_capture failed', JitError)
                 _author.jit = self
                 ret = self.fxn(*args, **kwargs)
                 _realize_return(ret, ctx if self._runtime is not None else None)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
-                    raise JitError("didn't JIT anything")
+                    raise _ffi.context_exception(ctx, "didn't JIT anything", JitError)
                 self.ret = ret
                 self.signature = sig
                 self._shape_binding_keys = shape_binding_keys
@@ -369,9 +369,10 @@ class TinyJit:
                 self._raise_args_mismatch(names, inputs, explicit_var_bindings)
             var_arr, n_vars = _var_binding_array(explicit_var_bindings)
             status = _ffi._lib.poly_jit_run_with_vars(self._jit, arr, n, var_arr, n_vars)
-            if status == -3:
-                self._raise_args_mismatch(names, inputs, explicit_var_bindings)
-            _check_input_status(status)
+            if status != 0:
+                if status == -3:
+                    self._raise_args_mismatch(names, inputs, explicit_var_bindings)
+                _check_input_status(status, self._ctx)
             ret = self.ret
             replayed = True
 

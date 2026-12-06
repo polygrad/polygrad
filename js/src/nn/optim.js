@@ -1,4 +1,6 @@
 'use strict'
+const { diagnosticError } = require('../errors')
+
 
 function dedup(items) {
   const out = []
@@ -104,7 +106,7 @@ function createBoundOptim(runtime) {
         state.bc1 ? state.bc1._tensor : null,
         state.bc2 ? state.bc2._tensor : null
       )
-      if (!result) throw new Error('optimizer step graph build failed')
+      if (!result) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'optimizer step graph build failed')
 
       const scheduled = this._scheduledEffects()
       if (result.length !== scheduled.length) {

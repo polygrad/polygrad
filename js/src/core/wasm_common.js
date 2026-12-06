@@ -12,7 +12,7 @@
 'use strict'
 
 const { PolyAsyncRequired, diagnosticError } = require('../errors')
-const { readDiagnostic, DIAGNOSTIC_SIZE } = require('./generated_diagnostic')
+const { readDiagnostic, writeDiagnostic, DIAGNOSTIC_SIZE } = require('./generated_diagnostic')
 const generatedBindings = require('./generated')
 const generatedDeviceCalls = require('./generated_device_calls')
 
@@ -95,7 +95,7 @@ async function ensureModuleWebGPU(Module) {
 function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batched-reuse') {
   // ABI validation precedes every other C call and marshalling allocation.
 
-  const EXPECTED_ABI = 108
+  const EXPECTED_ABI = 109
   const abi = Module._poly_abi_version()
   if (abi !== EXPECTED_ABI) {
     throw new Error(
@@ -121,6 +121,18 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   // wasm32 pointers span all 4GB. JS bitwise shifts are signed unless >>> is
   // used; normalize byte offsets too before passing them to TypedArray APIs.
   function malloc(nbytes) { return Module._malloc(nbytes) >>> 0 }
+
+  // The backend receives an explicit borrowed C record. It writes only on
+  // failure, using current heap views after awaits, before admission ends.
+  Module.__polygradWriteWebGpuDiagnostic = (ptr, phase, error) => {
+    if (!ptr) return
+    const bytes = heapU8()
+    const code = error && error.polygradCode || 'WEBGPU_VALIDATION_FAILED'
+    writeDiagnostic(bytes, ptr, {version: 1, size: DIAGNOSTIC_SIZE, severity: 2,
+      node_index: -1, range_kind: -1, code, phase, device: 'webgpu',
+      native_domain: error && error.name || 'webgpu',
+      message: error && error.message || String(error)})
+  }
 
   // --- Heap accessors ---
   function heap32() {
@@ -832,7 +844,14 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
-      return await callDevice('poly_jit_prepare_inputs', [ctx, ptr, tensors.length, 1])
+      const status = await callDevice('poly_jit_prepare_inputs', [ctx, ptr, tensors.length, 1])
+      if (status === -1) {
+        const record = copyContextDiagnostic(ctx)
+        const error = diagnosticError(record, 'JIT operation failed')
+        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
+        throw error
+      }
+      return status
     })
   }
 
@@ -841,7 +860,14 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
-      return await callDevice('poly_jit_run', [jit, ptr, tensors.length])
+      const status = await callDevice('poly_jit_run', [jit, ptr, tensors.length])
+      if (status === -1) {
+        const record = copyContextDiagnostic(ctx)
+        const error = diagnosticError(record, 'JIT operation failed')
+        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
+        throw error
+      }
+      return status
     })
   }
 
@@ -856,7 +882,14 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
-      return await callDevice('poly_jit_end_capture', [jit, ptr, tensors.length])
+      const status = await callDevice('poly_jit_end_capture', [jit, ptr, tensors.length])
+      if (status === -1) {
+        const record = copyContextDiagnostic(ctx)
+        const error = diagnosticError(record, 'JIT operation failed')
+        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
+        throw error
+      }
+      return status
     })
   }
 
@@ -866,7 +899,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     const dst = malloc(nbytes)
     try {
       const rc = Module._poly_buffer_read(ctx, buf, dst, nbytes)
-      if (rc !== 0) throw new Error('poly_buffer_read failed (rc=' + rc + ')')
+      if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_buffer_read failed (rc=' + rc + ')')
       return heapU8().slice(dst, dst + nbytes)
     } finally {
       Module._free(dst)
@@ -881,7 +914,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const dst = malloc(nbytes)
       try {
         const rc = await callDevice('poly_buffer_read', [ctx, buf, dst, nbytes])
-        if (rc !== 0) throw new Error('poly_buffer_read failed (rc=' + rc + ')')
+        if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_buffer_read failed (rc=' + rc + ')')
         return heapU8().slice(dst, dst + nbytes)
       } finally {
         Module._free(dst)
@@ -1448,7 +1481,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_buffer_read: bufferReadSync,
     poly_buffer_read_async: bufferReadAsync,
     poly_buffer_ensure_allocated: (ctx, buf, device) => {
-      if (Module._poly_buffer_ensure_allocated(ctx, buf, device) !== 0) throw new Error('poly_buffer_ensure_allocated failed')
+      if (Module._poly_buffer_ensure_allocated(ctx, buf, device) !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_buffer_ensure_allocated failed')
     },
     poly_buffer_ensure_device_allocated: (ctx, buf, device) => {
       if (deviceName === 'webgpu' && device === DEVICE_IDS.webgpu &&
@@ -1493,7 +1526,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       try {
         if (nbytes) heapU8().set(bytes, ptr)
         const rc = Module._poly_buffer_write(ctx, buf, ptr, nbytes)
-        if (rc !== 0) throw new Error('poly_buffer_write failed (rc=' + rc + ')')
+        if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_buffer_write failed (rc=' + rc + ')')
       } finally {
         if (ptr) Module._free(ptr)
       }
@@ -1786,10 +1819,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   const transformer = {
     available(inst) { return Boolean(Module._poly_transformer_available(inst)) },
     fromModel(inst) {
-      const error = malloc(264)
+      const error = malloc(DIAGNOSTIC_SIZE)
       try {
         const result = Module._poly_transformer_from_model(inst, error)
-        if (!result) throw new Error(readCString(error + 8) || 'Transformer adoption failed')
+        if (!result) throw diagnosticError(readDiagnostic(heapU8(), error), 'Transformer adoption failed')
         return result
       } finally { Module._free(error) }
     },
@@ -1798,8 +1831,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       Module._poly_transformer_free(handle)
     },
     lastError(handle) {
-      const error = Module._poly_transformer_last_error(handle)
-      return error ? readCString(error + 8) : ''
+      Module._poly_transformer_error_copy(handle, _diagnosticPtr, DIAGNOSTIC_SIZE)
+      return readDiagnostic(heapU8(), _diagnosticPtr)
     },
     decodePosition(instPtr) { return Module._poly_transformer_position(instPtr) },
     rewind(instPtr, position) { return Module._poly_transformer_rewind(instPtr, position) },
@@ -1861,9 +1894,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       }
       // Preserve synchronous host staging; WebGPU placement stays deferred.
       const inst = Module._poly_model_from_ir_into(ctx, irPtr, irBytes.length, weightsPtr,
-        weightsLen, deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId)
+        weightsLen, deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId, _diagnosticPtr)
+      const error = inst ? null : diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'IR import failed')
       Module._free(irPtr)
       if (weightsPtr) Module._free(weightsPtr)
+      if (error) throw error
       return configureModelDevice(inst)
     },
 
@@ -1876,9 +1911,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         weightsLen = weightsBytes.length
       }
       const inst = Module._poly_model_from_program(
-        programPtr, programBytes.length, weightsPtr, weightsLen)
+        programPtr, programBytes.length, weightsPtr, weightsLen, _diagnosticPtr)
+      const error = inst ? null : diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'program import failed')
       Module._free(programPtr)
       if (weightsPtr) Module._free(weightsPtr)
+      if (error) throw error
       return inst
     },
 
@@ -1889,7 +1926,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       let weightsPtr = 0
       try {
         if (weightsBytes && weightsBytes.length) weightsPtr = allocBytes(weightsBytes)
-        return await callDevice('poly_model_from_program', [programPtr, programBytes.length, weightsPtr, weightsPtr ? weightsBytes.length : 0])
+        const inst = await callDevice('poly_model_from_program', [programPtr, programBytes.length, weightsPtr, weightsPtr ? weightsBytes.length : 0, _diagnosticPtr])
+        if (!inst) throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'program import failed')
+        return inst
       } finally {
         Module._free(programPtr)
         if (weightsPtr) Module._free(weightsPtr)
@@ -1897,8 +1936,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     },
 
     lastError(inst) {
-      const error = Module._poly_model_last_error(inst)
-      return error ? readCString(error + 8) : ''
+      Module._poly_model_error_copy(inst, _diagnosticPtr, DIAGNOSTIC_SIZE)
+      return readDiagnostic(heapU8(), _diagnosticPtr)
     },
 
     typeName(index) { return readCString(Module._poly_model_type_name(index)) || null },
@@ -1914,15 +1953,15 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       if (bytes.length > 1048576) throw new Error('configuration exceeds 1048576 JSON bytes')
       const ptr = allocBytes(bytes)
       const familyPtr = family ? allocBytes(new TextEncoder().encode(family + '\0')) : 0
-      // wasm32 PolyModelError: int code, pointer func, char message[256].
-      const err = malloc(264)
+      // Shared diagnostic size/layout comes from the C binding generator.
+      const err = malloc(DIAGNOSTIC_SIZE)
       const cleanup = () => { if (ptr) Module._free(ptr); if (familyPtr) Module._free(familyPtr); if (err) Module._free(err) }
       if (!ptr || !err || (family && !familyPtr)) {
         cleanup()
         throw new Error('configuration allocation failed')
       }
       const finish = model => {
-        if (!model) throw new Error(readCString(err + 8) || 'Model construction failed')
+        if (!model) throw diagnosticError(readDiagnostic(heapU8(), err), 'Model construction failed')
         return async ? model : configureModelDevice(model)
       }
       // Synchronous construction prepares host state; existing deferred placement
@@ -1998,7 +2037,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         const dst = malloc(nbytes)
         if (!dst) throw new Error('polygrad: buffer read allocation failed')
         const read = rc => {
-          if (rc !== 0) throw new Error('polygrad: buffer read failed')
+          if (rc !== 0) throw diagnosticError(this.lastError(instPtr), 'polygrad: buffer read failed')
           return copyModelStorage(dst, numel, dtypeId)
         }
         if (deviceName === 'webgpu' && Module.ccall)
@@ -2027,7 +2066,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         const ptr = malloc(bytes)
         if (!ptr) throw new Error('polygrad: output read allocation failed')
         const finish = rc => {
-          if (rc !== 0) throw new Error('polygrad: output read failed (rc=' + rc + ')')
+          if (rc !== 0) throw diagnosticError(this.lastError(instPtr), 'polygrad: output read failed (rc=' + rc + ')')
           return specs.map(s => copyModelStorage(ptr + s.offset, s.numel, s.dtypeId))
         }
         try {
@@ -2070,7 +2109,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
           return callDevice('poly_model_export_weights_ex', [instPtr, _scratchLenPtr, exportFlags]).then(bytesPtr => {
             if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
             const len = heap32()[_scratchLenPtr >>> 2]
@@ -2083,7 +2122,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const bytesPtr = Module._poly_model_export_weights_ex(instPtr, _scratchLenPtr, exportFlags)
       if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
       const len = heap32()[_scratchLenPtr >>> 2]
@@ -2107,7 +2146,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const bytesPtr = Module._poly_model_export_ir(instPtr, _scratchLenPtr)
       if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
       const len = heap32()[_scratchLenPtr >>> 2]
@@ -2121,7 +2160,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
           const bytesPtr = Module._poly_model_export_program(instPtr, _scratchLenPtr)
           if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
           const len = heap32()[_scratchLenPtr >>> 2]
@@ -2133,7 +2172,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const bytesPtr = Module._poly_model_export_program(instPtr, _scratchLenPtr)
       if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
       const len = heap32()[_scratchLenPtr >>> 2]
@@ -2148,7 +2187,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
           return callDevice('poly_model_save_bundle_ex', [instPtr, _scratchLenPtr, exportFlags]).then(bytesPtr => {
             if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
             const len = heap32()[_scratchLenPtr >>> 2]
@@ -2161,7 +2200,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const bytesPtr = Module._poly_model_save_bundle_ex(instPtr, _scratchLenPtr, exportFlags)
       if (!bytesPtr) {
               const error = this.lastError(instPtr)
-              if (error) throw new Error(error)
+              if (error.severity === 2) throw diagnosticError(error)
               return null
             }
       const len = heap32()[_scratchLenPtr >>> 2]
@@ -2172,8 +2211,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     fromBundle(bytes) {
       const ptr = allocBytes(bytes)
       const inst = Module._poly_model_from_bundle_into(ctx, ptr, bytes.length,
-        deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId)
+        deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId, _diagnosticPtr)
+      const error = inst ? null : diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'bundle import failed')
       Module._free(ptr)
+      if (error) throw error
       return configureModelDevice(inst)
     },
 
@@ -2218,9 +2259,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const entryOutputCountsPtr = writeI32Array(entryOutputCounts)
       const entryObjectivesPtr = allocStringArray(entryObjectives, true)
       const entryFlagsPtr = writeI32Array(entryFlags)
-      // wasm32 PolyModelError: int code, pointer func, char message[256].
-      const errorPtr = malloc(264)
-      heapU8().fill(0, errorPtr, errorPtr + 264)
+      // Shared diagnostic size/layout comes from the C binding generator.
+      const errorPtr = malloc(DIAGNOSTIC_SIZE)
+      heapU8().fill(0, errorPtr, errorPtr + DIAGNOSTIC_SIZE)
 
       const cleanup = () => {
         Module._free(errorPtr)
@@ -2243,7 +2284,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         entryOutputsPtr, entryOutputCountsPtr, entryObjectivesPtr, entryFlagsPtr,
         entries.length, 0, errorPtr]
       const finish = inst => {
-        if (!inst) throw new Error(readCString(errorPtr + 8) || 'Model construction failed')
+        if (!inst) throw diagnosticError(readDiagnostic(heapU8(), errorPtr), 'Model construction failed')
         return async ? inst : configureModelDevice(inst)
       }
       try {
@@ -2325,7 +2366,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     async hfImportNew(config, batch, length) {
       if (deviceName === 'webgpu') await ensureWebGPU()
       const ptr = allocString(config)
-      try { return Module._poly_hf_import_new(ctx, ptr, batch, length, deviceId) >>> 0 }
+      try {
+        const result = Module._poly_hf_import_new(ctx, ptr, batch, length, deviceId, _diagnosticPtr) >>> 0
+        if (!result) throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'HF import failed')
+        return result
+      }
       finally { Module._free(ptr) }
     },
     hfImportAddFile(session, header, size) {
@@ -2361,9 +2406,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       }
       const inst = Module._poly_hf_load_into(
         ctx, cfgPtr, configBytes.length, ptrArr, lenArr, n,
-        maxBatch || 1, maxSeqLen || 0, deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId)
+        maxBatch || 1, maxSeqLen || 0, deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId, _diagnosticPtr)
+      const error = inst ? null : diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'HF import failed')
       for (const fp of filePtrs) Module._free(fp)
       Module._free(ptrArr); Module._free(lenArr); Module._free(cfgPtr)
+      if (error) throw error
       return configureModelDevice(inst)
     },
 
@@ -2371,8 +2418,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const ptr = allocBytes(ggufBytes)
       const inst = Module._poly_gguf_load_into(
         ctx, ptr, BigInt(ggufBytes.length), maxBatch || 1, maxSeqLen || 0, capacity, chunk,
-        deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId)
+        deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId, _diagnosticPtr)
+      const error = inst ? null : diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'GGUF import failed')
       Module._free(ptr)
+      if (error) throw error
       return configureModelDevice(inst)
     },
 
@@ -2391,8 +2440,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         }
         // PolyOnnxOptions is four Wasm32 pointers followed by an int count.
         heap32().set([dims, names, buffers, lengths, external.length], options >>> 2)
-        return configureModelDevice(Module._poly_onnx_load_into(ctx, data, BigInt(bytes.length), options,
-          deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId))
+        const inst = Module._poly_onnx_load_into(ctx, data, BigInt(bytes.length), options,
+          deviceName === 'webgpu' ? DEVICE_IDS.interp : deviceId, _diagnosticPtr)
+        if (!inst) throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'ONNX import failed')
+        return configureModelDevice(inst)
       } finally { for (const ptr of allocated) Module._free(ptr) }
     },
 
@@ -2401,33 +2452,36 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       let idx = 0, out = 0
       try {
         idx = index == null ? 0 : allocString(index)
-        const size = Module._poly_hf_plan(listing, idx, 0, 0)
-        if (size < 0) throw new Error(readCString(Module._poly_import_last_error_message()))
+        const size = Module._poly_hf_plan(listing, idx, 0, 0, _diagnosticPtr)
+        if (size < 0) throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'checkpoint planning failed')
         out = malloc(size)
-        if (!out || Module._poly_hf_plan(listing, idx, out, size) !== size)
+        if (!out || Module._poly_hf_plan(listing, idx, out, size, _diagnosticPtr) !== size)
           throw new Error('checkpoint planning failed')
         return readCString(out)
       } finally { Module._free(out); Module._free(idx); Module._free(listing) }
     },
 
-    importLastError() {
-      const code = Module._poly_import_last_error_code()
-      if (code === 0) return null
-      const msgPtr = Module._poly_import_last_error_message()
-      return { code, message: msgPtr ? readCString(msgPtr) : 'unknown' }
+    importLastError(session) {
+      if (!session) return null
+      Module._poly_hf_import_error_copy(session, _diagnosticPtr, DIAGNOSTIC_SIZE)
+      return readDiagnostic(heapU8(), _diagnosticPtr)
     },
 
     tokenizerFromGGUF(ggufBytes) {
-      const ptr = allocBytes(ggufBytes)
-      const outPtr = malloc(4)
-      Module._poly_gguf_decode(ptr, BigInt(ggufBytes.length), outPtr)
-      const decoded = heap32()[outPtr >>> 2]
-      Module._free(outPtr)
-      if (!decoded) { Module._free(ptr); return null }
-      const tok = Module._poly_tokenizer_from_gguf(decoded)
-      Module._poly_gguf_decoded_free(decoded)
-      Module._free(ptr)
-      return tok || null
+      let ptr = 0, outPtr = 0, decoded = 0
+      try {
+        ptr = allocBytes(ggufBytes)
+        outPtr = malloc(4)
+        const status = Module._poly_gguf_decode(ptr, BigInt(ggufBytes.length), outPtr, _diagnosticPtr)
+        decoded = heap32()[outPtr >>> 2]
+        if (status !== 0 || !decoded)
+          throw diagnosticError(readDiagnostic(heapU8(), _diagnosticPtr), 'invalid GGUF tokenizer data')
+        return Module._poly_tokenizer_from_gguf(decoded) || null
+      } finally {
+        if (decoded) Module._poly_gguf_decoded_free(decoded)
+        if (outPtr) Module._free(outPtr)
+        if (ptr) Module._free(ptr)
+      }
     },
 
     tokenizerFromJSON(jsonBytes, strict) {
@@ -2537,7 +2591,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       } catch (error) { cleanup(); throw error }
       const finish = rc => {
         if (hostSpecs) {
-          if (rc !== 0) throw new Error(this.lastError(instPtr) || 'Model call/read failed')
+          if (rc !== 0) throw diagnosticError(this.lastError(instPtr), 'Model call/read failed')
           // C owns exact current extents until this call returns. Copy then
           // release every snapshot even if conversion of a later output fails.
           const pointers = readPtrArray(outputPtr, count)
@@ -2551,7 +2605,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
           } finally { for (const ptr of pointers) Module._free(ptr) }
         }
         if (!tensorOutputs) return rc
-        if (rc !== 0) throw new Error(this.lastError(instPtr) || 'Model Tensor call failed')
+        if (rc !== 0) throw diagnosticError(this.lastError(instPtr), 'Model Tensor call failed')
         return readPtrArray(outputPtr, count)
       }
       const symbol = hostSpecs ? 'poly_model_call_read' : tensorOutputs ? 'poly_model_call_tensors_with_controls' : 'poly_model_call_with_controls'

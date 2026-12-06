@@ -1,7 +1,6 @@
 /* ctx.c -- PolyCtx lifecycle: create, destroy, accessors */
 
 #include "ctx.h"
-#include "diagnostic_layout.h"
 #include "device.h"
 #include "engine/schedule.h"
 #include "uop/ops.h"
@@ -1057,57 +1056,6 @@ int poly_abi_version(void) {
   return POLYGRAD_ABI_VERSION;
 }
 
-int poly_diagnostics_version(void) {
-  return 1;
-}
-
-void poly_diagnostic_text(PolyDiagnostic *out, char *dst, size_t size, const char *text) {
-  if (!size) return;
-  size_t n = text ? strlen(text) : 0;
-  if (n >= size) {
-    n = size - 1;
-    out->truncated = 1;
-  }
-  if (n) memcpy(dst, text, n);
-  dst[n] = '\0';
-}
-
-void poly_diagnostic_init(PolyDiagnostic *out, const char *operation) {
-  memset(out, 0, sizeof(*out));
-  out->version = 1;
-  out->size = sizeof(*out);
-  out->node_index = -1;
-  out->range_kind = -1;
-  poly_diagnostic_text(out, out->operation, sizeof(out->operation), operation);
-}
-
-void poly_diagnostic_copy(const PolyDiagnostic *src, PolyDiagnostic *out, size_t size) {
-  if (!out || !size) return;
-  size_t copied = size < sizeof(*src) ? size : sizeof(*src);
-  unsigned char *bytes = (unsigned char *)out;
-  memcpy(bytes, src, copied);
-  if (size > copied) memset(bytes + copied, 0, size - copied);
-  /* Layout metadata is generated from every inline char[] in the C record.
-   * Never leave a partial string unterminated or touch the caller's canary. */
-  for (size_t i = 0;
-       i < sizeof(poly_diagnostic_text_fields) / sizeof(poly_diagnostic_text_fields[0]); i++) {
-    size_t offset = poly_diagnostic_text_fields[i].offset;
-    if (copied <= offset) continue;
-    size_t n = copied - offset;
-    if (n > poly_diagnostic_text_fields[i].size) n = poly_diagnostic_text_fields[i].size;
-    bytes[offset + n - 1] = 0;
-  }
-  if (copied >= offsetof(PolyDiagnostic, size) + sizeof(out->size)) {
-    uint32_t valid_size = (uint32_t)copied;
-    memcpy(bytes + offsetof(PolyDiagnostic, size), &valid_size, sizeof(valid_size));
-  }
-  if (copied < sizeof(*src) &&
-      copied >= offsetof(PolyDiagnostic, truncated) + sizeof(out->truncated)) {
-    uint32_t truncated = 1;
-    memcpy(bytes + offsetof(PolyDiagnostic, truncated), &truncated, sizeof(truncated));
-  }
-}
-
 int poly_ctx_error_copy(const PolyCtx *ctx, PolyDiagnostic *out, size_t out_size) {
   if (!ctx || !out || !out_size) return -1;
   if (ctx->last_error.severity != 2) {
@@ -1171,7 +1119,11 @@ void poly_error_finish_attempt(PolyCtx *ctx, PolyErrorScope *scope, bool propaga
 }
 
 void poly_error_outcome(PolyCtx *ctx, uint32_t outcome) {
-  if (ctx && ctx->error_scope) ctx->error_scope->outcome = outcome;
+  if (!ctx || !ctx->error_scope) return;
+  /* A later compile/admission failure cannot undo an earlier attempted transfer
+   * in the same operation. Success still publishes COMPLETED at error_end. */
+  if (outcome == 1 && ctx->error_scope->outcome == 2) return;
+  ctx->error_scope->outcome = outcome;
 }
 
 void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status) {

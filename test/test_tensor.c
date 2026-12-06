@@ -10520,6 +10520,11 @@ TEST(tensor, assign_and_optim_share_leading_singleton_broadcast_and_store_shapes
         ),
         -1
     );
+    PolyDiagnostic diagnostic;
+    ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)), 1);
+    ASSERT_TRUE(!strcmp(diagnostic.code, "OPTIMIZER_GRAPH_INVALID"));
+    ASSERT_TRUE(!strcmp(diagnostic.phase, "optimizer.build"));
+    ASSERT_INT_EQ(diagnostic.outcome, 1);
     ASSERT_PTR_EQ(poly_tensor_uop_physical(tp0), tp0_phys);
     ASSERT_PTR_EQ(poly_tensor_uop_logical(tp0), tp0_log);
     ASSERT_PTR_EQ(poly_tensor_uop_physical(tp1), tp1_phys);
@@ -10531,6 +10536,8 @@ TEST(tensor, assign_and_optim_share_leading_singleton_broadcast_and_store_shapes
     float check_p0 = 0.0f;
     ASSERT_INT_EQ(poly_tensor_read(ctx, tp0, &check_p0, sizeof(check_p0)), 0);
     ASSERT_FLOAT_EQ(check_p0, 3.0f, 1e-6f);
+    ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)), 0);
+    ASSERT_INT_EQ(diagnostic.severity, 0);
     for (int i = 0; i < nt; i++)
       poly_tensor_release(tinit[i]);
   }

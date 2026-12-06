@@ -1,4 +1,5 @@
 'use strict'
+const { diagnosticError } = require('../errors')
 
 function createBoundTransformerClass(runtime) {
   return class Transformer extends runtime.Model {
@@ -44,7 +45,7 @@ function createBoundTransformerClass(runtime) {
     }
 
     _transformerError(fallback) {
-      return new Error(runtime._core.transformer.lastError(this._transformer).trim() || fallback)
+      return diagnosticError(runtime._core.transformer.lastError(this._transformer), fallback)
     }
 
     get decodePosition() {

@@ -50,12 +50,14 @@ int main(int argc, char **argv) {
   int length = 0, result = 1;
   uint8_t *bytes = read_model(argv[1], &length);
   if (!bytes) return 1;
-  PolyCtx *ctx = poly_ctx_new();
-  PolyModel *model = ctx ? poly_model_from_bundle_into(ctx, bytes, length, device) : NULL;
+  PolyDiagnostic diagnostic;
+  PolyCtx *ctx = poly_ctx_new_checked(&diagnostic, sizeof(diagnostic));
+  PolyModel *model =
+      ctx ? poly_model_from_bundle_into(ctx, bytes, length, device, &diagnostic) : NULL;
   void *output = NULL;
   size_t output_size = 0;
   if (!model) {
-    fprintf(stderr, "cannot load model on %s\n", argv[2]);
+    fprintf(stderr, "cannot load model on %s: %s\n", argv[2], diagnostic.message);
     goto cleanup;
   }
   if (poly_model_entrypoint_output_count(model, "forward") != 1) {
@@ -73,7 +75,8 @@ int main(int argc, char **argv) {
   /* The returned snapshot is caller-owned. A failure may follow a state update,
    * so report it instead of retrying the invocation. */
   if (poly_model_call_read(model, "forward", &binding, 1, NULL, 0, &output, &output_size, 1)) {
-    fprintf(stderr, "%s\n", poly_model_last_error(model)->message);
+    poly_model_error_copy(model, &diagnostic, sizeof(diagnostic));
+    fprintf(stderr, "%s\n", diagnostic.message);
     goto cleanup;
   }
   printf("%s:", name);

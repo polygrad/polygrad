@@ -36,4 +36,42 @@ function readDiagnostic(bytes, ptr) {
     details: text(736, 384),
   }
 }
-module.exports = { readDiagnostic, DIAGNOSTIC_SIZE: 1120 }
+
+const encoder = new TextEncoder()
+function writeDiagnostic(bytes, ptr, values) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (view.getUint32((ptr >>> 0) + 8, true) === 2) return
+  // Encode complete UTF-8 characters into bounded, zero-terminated fields.
+  let truncated = values.truncated || 0
+  bytes.fill(0, ptr >>> 0, (ptr >>> 0) + 1120)
+  const text = (offset, size, value) => {
+    const field = bytes.subarray((ptr >>> 0) + offset, (ptr >>> 0) + offset + size - 1)
+    const source = value == null ? '' : String(value)
+    if (encoder.encodeInto(source, field).read !== source.length) truncated = 1
+  }
+  view.setUint32((ptr >>> 0) + 0, values.version ?? 0, true)
+  view.setUint32((ptr >>> 0) + 4, values.size ?? 0, true)
+  view.setUint32((ptr >>> 0) + 8, values.severity ?? 0, true)
+  view.setUint32((ptr >>> 0) + 12, values.outcome ?? 0, true)
+  view.setUint32((ptr >>> 0) + 16, values.truncated ?? 0, true)
+  view.setUint32((ptr >>> 0) + 20, values.operation_id ?? 0, true)
+  view.setInt32((ptr >>> 0) + 24, values.node_index ?? 0, true)
+  view.setInt32((ptr >>> 0) + 28, values.source_count ?? 0, true)
+  view.setBigInt64((ptr >>> 0) + 32, BigInt(values.range_id ?? 0), true)
+  view.setBigInt64((ptr >>> 0) + 40, BigInt(values.range_bound ?? 0), true)
+  view.setInt32((ptr >>> 0) + 48, values.range_kind ?? 0, true)
+  view.setUint32((ptr >>> 0) + 52, values.flags ?? 0, true)
+  view.setBigInt64((ptr >>> 0) + 56, BigInt(values.native_code ?? 0), true)
+  text(64, 48, values.code)
+  text(112, 48, values.operation)
+  text(160, 64, values.phase)
+  text(224, 32, values.device)
+  text(256, 32, values.native_domain)
+  text(288, 32, values.node_op)
+  text(320, 32, values.dtype)
+  text(352, 384, values.message)
+  text(736, 384, values.details)
+  // Scalar fields precede text fields; publish truncation after encoding.
+  view.setUint32((ptr >>> 0) + 16, truncated, true)
+}
+module.exports = { readDiagnostic, writeDiagnostic, DIAGNOSTIC_SIZE: 1120 }

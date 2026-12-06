@@ -132,8 +132,12 @@ def check_artifact_imports(work: Path, device: str) -> None:
     def private(data, bundle, weights=None):
         buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
         weight_buf = (ctypes.c_uint8 * len(weights)).from_buffer_copy(weights) if weights is not None else None
-        ptr = (_ffi._lib.poly_model_from_bundle(buf, len(data)) if bundle else
-               _ffi._lib.poly_model_from_ir(buf, len(data), weight_buf, len(weights) if weights is not None else 0))
+        diagnostic = _ffi.PolyDiagnostic()
+        ptr = (_ffi._lib.poly_model_from_bundle(buf, len(data), ctypes.byref(diagnostic)) if bundle else
+               _ffi._lib.poly_model_from_ir(buf, len(data), weight_buf,
+                                           len(weights) if weights is not None else 0, ctypes.byref(diagnostic)))
+        if not ptr:
+            raise _ffi.diagnostic_exception(diagnostic, 'private Model import failed')
         return Model._from_handle(ptr)
 
     def canonical(ir):

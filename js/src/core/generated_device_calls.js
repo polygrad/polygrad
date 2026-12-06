@@ -53,8 +53,8 @@ module.exports = Module => {
       return Module.ccall('poly_model_from_config', "number", ["number", "number", "number", "number", "number", "number"], args, options)
     },
     poly_model_from_program: (args, options) => {
-      if (args.length !== 4) throw new TypeError('poly_model_from_program: wrong argument count')
-      return Module.ccall('poly_model_from_program', "number", ["number", "number", "number", "number"], args, options)
+      if (args.length !== 5) throw new TypeError('poly_model_from_program: wrong argument count')
+      return Module.ccall('poly_model_from_program', "number", ["number", "number", "number", "number", "number"], args, options)
     },
     poly_model_import_weights: (args, options) => {
       if (args.length !== 3) throw new TypeError('poly_model_import_weights: wrong argument count')

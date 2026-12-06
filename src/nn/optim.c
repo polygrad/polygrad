@@ -4,6 +4,7 @@
 
 #include "nn/optim.h"
 #include "tensor.h"
+#include "error.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,7 +314,7 @@ int poly_optim_build_update_ex(
   }
 }
 
-int poly_optim_build_step(
+static int optim_build_step(
     PolyCtx *ctx,
     const PolyOptimConfig *cfg,
     PolyTensor *lr,
@@ -511,4 +512,34 @@ done:
   free(physical_effects);
   free(targets);
   return rc;
+}
+
+int poly_optim_build_step(
+    PolyCtx *ctx,
+    const PolyOptimConfig *cfg,
+    PolyTensor *lr,
+    PolyTensor **params,
+    PolyTensor **grads,
+    int n_params,
+    PolyTensor **m_tensors,
+    PolyTensor **v_tensors,
+    PolyTensor *bc1_tensor,
+    PolyTensor *bc2_tensor,
+    PolyTensor **out_tensors,
+    int out_cap
+) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_optim_build_step");
+  int result = optim_build_step(
+      ctx, cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1_tensor, bc2_tensor,
+      out_tensors, out_cap
+  );
+  if (result < 0)
+    poly_error_set(
+        ctx, "OPTIMIZER_GRAPH_INVALID", "optimizer.build",
+        "optimizer update graph could not be built"
+    );
+  poly_error_end(ctx, &scope, result < 0 ? -1 : 0);
+  return result;
 }

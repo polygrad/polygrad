@@ -5,7 +5,7 @@
 
 /* Named checkpoint layers and scalar graph construction shared by the towers.
  * Returned tensors belong to the enclosing model-factory construction scope. */
-bool model_gemma_integer(const cJSON *, const char *, int, int, int, int *, PolyModelError *);
+bool model_gemma_integer(const cJSON *, const char *, int, int, int, int *, PolyDiagnostic *);
 PolyTensor *model_gemma_scale(PolyCtx *, PolyTensor *, double);
 PolyTensor *model_gemma_norm(PolyModel *, const char *, const char *, PolyTensor *, int, double);
 PolyTensor *model_gemma_linear(PolyModel *, const char *, const char *, PolyTensor *, int, int);
@@ -20,7 +20,7 @@ typedef struct {
 PolyTensor *
 model_gemma_attention(PolyModel *, const char *, const ModelGemmaAttention *, PolyTensor *, PolyTensor *, PolyTensor *, PolyTensor *);
 PolyTensor *
-model_gemma4_vision(PolyModel *, const cJSON *, int, int, PolyTensor *, PolyTensor *, PolyTensor **, PolyTensor **, PolyModelError *);
+model_gemma4_vision(PolyModel *, const cJSON *, int, int, PolyTensor *, PolyTensor *, PolyTensor **, PolyTensor **, PolyDiagnostic *);
 PolyTensor *model_gemma_clippable_linear(
     PolyModel *,
     const char *,
@@ -31,5 +31,5 @@ PolyTensor *model_gemma_clippable_linear(
     bool
 );
 PolyTensor *
-model_gemma4_audio(PolyModel *, const cJSON *, int, int, PolyTensor *, PolyTensor *, PolyTensor **, PolyTensor **, PolyModelError *);
+model_gemma4_audio(PolyModel *, const cJSON *, int, int, PolyTensor *, PolyTensor *, PolyTensor **, PolyTensor **, PolyDiagnostic *);
 #endif

@@ -45,7 +45,7 @@ size_t LLVMFuzzerCustomMutator(uint8_t *data, size_t size, size_t max_size, unsi
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   PolyDecodedTensor *tensors = NULL;
   int count = 0;
-  if (!poly_torch_decode(data, size, &tensors, &count)) {
+  if (!poly_torch_decode(data, size, &tensors, &count, NULL)) {
     for (int i = 0; i < count; i++)
       free(tensors[i].name);
     free(tensors);

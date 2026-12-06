@@ -4,7 +4,7 @@
 
 /* Transformers5.3 Dinov2Model: fixed-resolution, unmasked eval encoder.
  * No counterpart exists in the pinned Tinygrad model catalogue. */
-PolyModel *model_dinov2_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_dinov2_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   ModelVisionConfig c;
   bool bias, gated;
   double ratio;

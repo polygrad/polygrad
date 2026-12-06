@@ -1,3 +1,4 @@
+#include "../error.h"
 #include "../models/hf_loader.h"
 #include "../models/registry.h"
 #include "../safetensors.h"
@@ -20,6 +21,7 @@ typedef struct {
 } Delivery;
 
 struct PolyHfImport {
+  PolyDiagnostic diagnostic;
   PolyHfDecoded *hf;
   PolyGenericImportOpts opts;
   PolyImportPlan plan;
@@ -35,8 +37,9 @@ struct PolyHfImport {
 
 static int fail(PolyHfImport *s, const char *message) {
   if (s) s->failed = true;
-  if (poly_import_last_error_code() == POLY_IMPORT_OK)
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "%s", message);
+  poly_diagnostic_setf(
+      s ? &s->diagnostic : NULL, "poly_hf_import", "IMPORT_PARSE", "import.hf", "%s", message
+  );
   return -1;
 }
 
@@ -92,19 +95,36 @@ PolyHfImport *poly_hf_import_new(
     const char *config_json,
     int batch,
     int length,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  poly_import_error_clear();
-  if (!ctx || !config_json || strlen(config_json) > INT_MAX) return NULL;
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
+  if (!ctx || !config_json || strlen(config_json) > INT_MAX) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INVALID_ARGUMENT", "import.hf",
+        "context and bounded config JSON are required"
+    );
+    return NULL;
+  }
   PolyHfImport *s = calloc(1, sizeof(*s));
-  if (!s) return NULL;
-  if (poly_hf_decode(config_json, (int)strlen(config_json), NULL, NULL, 0, &s->hf)) {
+  if (!s) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "OUT_OF_MEMORY", "import.hf", "cannot allocate import session"
+    );
+    return NULL;
+  }
+  if (poly_hf_decode(config_json, (int)strlen(config_json), NULL, NULL, 0, &s->hf, diagnostic)) {
     free(s);
     return NULL;
   }
   s->plan = (PolyImportPlan){s, record_bind, record_equal};
   s->opts = (PolyGenericImportOpts
-  ){.ctx = ctx, .max_batch = batch, .max_seq_len = length, .device = device, .plan = &s->plan};
+  ){.ctx = ctx,
+    .max_batch = batch,
+    .max_seq_len = length,
+    .device = device,
+    .plan = &s->plan,
+    .diagnostic = &s->diagnostic};
   return s;
 }
 
@@ -154,7 +174,7 @@ int poly_hf_import_add_file(
   if (!ok) return fail(s, "checkpoint index allocation failed");
   s->hf->n_tensors += n;
   s->files++;
-  if (decoded_names_unique(s->hf->tensors, s->hf->n_tensors))
+  if (decoded_names_unique(s->hf->tensors, s->hf->n_tensors, NULL))
     return fail(s, "duplicate checkpoint name");
   return 0;
 }
@@ -169,7 +189,7 @@ int poly_hf_import_build(PolyHfImport *s) {
   s->model = type->from_hf_decoded(s->hf, &s->opts);
   if (!s->model || s->failed || poly_model_require_weights(s->model))
     return fail(s, "checkpoint graph construction failed");
-  s->bindings = poly_bind_index_create(s->model);
+  s->bindings = poly_bind_index_create(s->model, &s->diagnostic);
   return s->bindings ? 0 : fail(s, "checkpoint binding allocation failed");
 }
 
@@ -220,9 +240,7 @@ PolyModel *poly_hf_import_finish(PolyHfImport *s) {
     return NULL;
   }
   if (!model_weights_ready(s->model)) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_WEIGHT_MISMATCH, "%s", poly_model_last_error(s->model)->message
-    );
+    poly_model_error_copy(s->model, &s->diagnostic, sizeof(s->diagnostic));
     s->failed = true;
     return NULL;
   }
@@ -242,4 +260,17 @@ void poly_hf_import_free(PolyHfImport *s) {
   free(s->alias);
   poly_hf_decoded_free(s->hf);
   free(s);
+}
+
+int poly_hf_import_error_copy(const PolyHfImport *s, PolyDiagnostic *out, size_t out_size) {
+  if (!s || !out || !out_size) return -1;
+  if (s->diagnostic.severity == 2) {
+    poly_diagnostic_copy(&s->diagnostic, out, out_size);
+    return 1;
+  }
+  PolyDiagnostic clean;
+  poly_diagnostic_init(&clean, NULL);
+  clean.outcome = 3;
+  poly_diagnostic_copy(&clean, out, out_size);
+  return 0;
 }

@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "fail_allocation.h"
+#include "../src/diagnostic.c"
 #include "../src/ctx.c"
 
 int main(void) {

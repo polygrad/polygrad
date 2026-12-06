@@ -1914,7 +1914,7 @@ def _canonical_model_ir(ir):
     import ctypes
     from polygrad import _ffi
     data = (ctypes.c_uint8 * len(ir)).from_buffer_copy(ir)
-    model = Model._from_handle(_ffi._lib.poly_model_from_ir(data, len(ir), None, 0))
+    model = Model._from_handle(_ffi._lib.poly_model_from_ir(data, len(ir), None, 0, None))
     try:
         return model.export_ir()
     finally:
@@ -1979,7 +1979,7 @@ def test_import_equivalence_isolation_and_roundtrip(kind, capfd, monkeypatch):
         np.testing.assert_array_equal(primer.forward(x=np.arange(7, dtype=np.float32))['output'],
                                       np.arange(7, dtype=np.float32)+37)
         data = (ctypes.c_uint8 * len(bundle)).from_buffer_copy(bundle)
-        private = Model._from_handle(_ffi._lib.poly_model_from_bundle(data, len(bundle)))
+        private = Model._from_handle(_ffi._lib.poly_model_from_bundle(data, len(bundle), None))
         models.append(private)
         private.place('cpu')
         fresh = Model.load(bundle, runtime=fresh_rt)

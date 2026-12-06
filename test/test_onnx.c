@@ -1,6 +1,6 @@
 #include "test_harness.h"
 #include "../src/loaders/onnx_loader.h"
-#include "../src/loaders/import_error.h"
+#include "../src/core.h"
 #include "../vendor/cjson/cJSON.h"
 
 extern size_t poly_test_onnx_scatter_budget;
@@ -8,6 +8,7 @@ extern size_t poly_test_onnx_data_budget;
 extern int poly_test_onnx_loop_condition_nodes;
 
 TEST(onnx, fuzz_loop_bounds_repeated_constant_work) {
+  PolyDiagnostic diagnostic = {0};
   /* The same loop with carries from named initializers and from Constant literals. */
   const char *paths[] = {
       "test/fixtures/import_fuzz/onnx-loop.onnx",
@@ -26,9 +27,10 @@ TEST(onnx, fuzz_loop_bounds_repeated_constant_work) {
     ASSERT_TRUE(complete && size > 0);
     PolyCtx *ctx = poly_ctx_new();
     poly_test_onnx_loop_condition_nodes = 0;
-    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    PolyModel *model =
+        poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP, &diagnostic);
     ASSERT_TRUE(model == NULL);
-    ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_PARSE);
+    ASSERT_STR_EQ(diagnostic.code, "IMPORT_PARSE");
     ASSERT_INT_EQ(ctx->n_tensors, 0);
     fprintf(stderr, "%s: condition_nodes=%d\n", paths[i], poly_test_onnx_loop_condition_nodes);
     /* The rejected file exhausts the 4096-value budget. Closed carried values
@@ -41,6 +43,7 @@ TEST(onnx, fuzz_loop_bounds_repeated_constant_work) {
 }
 
 TEST(onnx, loop_checkpoint_data_budget_cleans_up) {
+  PolyDiagnostic diagnostic = {0};
   const char *paths[] = {
       "test/fixtures/import_fuzz/onnx-loop-vector2.onnx",
       "test/fixtures/import_fuzz/onnx-loop-literal-vector.onnx"};
@@ -57,11 +60,12 @@ TEST(onnx, loop_checkpoint_data_budget_cleans_up) {
     /* Initializers fit, but retained checkpoints and readbacks exhaust this
      * shared budget before the independent value/node limits. */
     poly_test_onnx_data_budget = 128;
-    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    PolyModel *model =
+        poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP, &diagnostic);
     poly_test_onnx_data_budget = (size_t)1 << 30;
     ASSERT_TRUE(model == NULL);
-    ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_PARSE);
-    ASSERT_TRUE(strstr(poly_import_last_error_message(), "data byte budget exceeded") != NULL);
+    ASSERT_STR_EQ(diagnostic.code, "IMPORT_PARSE");
+    ASSERT_TRUE(strstr(diagnostic.message, "data byte budget exceeded") != NULL);
     ASSERT_INT_EQ(ctx->n_tensors, 0);
     ASSERT_INT_EQ(poly_ctx_get_logical_policy(ctx), POLY_LOGICAL_NEVER);
   }
@@ -76,7 +80,8 @@ TEST(onnx, loop_checkpoint_data_budget_cleans_up) {
    * bool readbacks. Test the exact boundary and reuse after a rejected import. */
   for (size_t budget = 54; budget <= 55; budget++) {
     poly_test_onnx_data_budget = budget;
-    PolyModel *model = poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+    PolyModel *model =
+        poly_onnx_load_into(ctx, bytes, (int64_t)size, NULL, POLY_DEVICE_INTERP, &diagnostic);
     poly_test_onnx_data_budget = (size_t)1 << 30;
     bool ok = budget == 55 ? model != NULL : model == NULL;
     poly_model_free(model);
@@ -160,7 +165,8 @@ TEST(onnx, reference_graphs_preserve_context_and_storage) {
      * one temporary readback 1536. Keeping both host copies must not fit. */
     if (budget_case) poly_test_onnx_scatter_budget = 7176;
     uint64_t reads_before = ctx->buffer_read_bytes;
-    PolyModel *m = poly_onnx_load_into(ctx, data, (int64_t)size, &options, POLY_DEVICE_INTERP);
+    PolyModel *m =
+        poly_onnx_load_into(ctx, data, (int64_t)size, &options, POLY_DEVICE_INTERP, NULL);
     poly_test_onnx_scatter_budget = (size_t)1 << 30;
     ASSERT_NOT_NULL(m);
     const char *case_name = cJSON_GetObjectItem(row, "name")->valuestring;
@@ -310,7 +316,7 @@ TEST(onnx, grid_scatter_stages_output_before_convolution) {
   size_t size;
   uint8_t *data = fixture_bytes(cJSON_GetObjectItem(match, "onnx")->valuestring, &size);
   PolyCtx *ctx = poly_ctx_new();
-  PolyModel *m = poly_onnx_load_into(ctx, data, (int64_t)size, NULL, POLY_DEVICE_INTERP);
+  PolyModel *m = poly_onnx_load_into(ctx, data, (int64_t)size, NULL, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(m);
   int count = 0;
   PolyUOp **nodes = poly_uop_toposort(ctx, poly_model_get_sink(m, "forward"), &count);
@@ -329,6 +335,7 @@ TEST(onnx, grid_scatter_stages_output_before_convolution) {
 }
 
 TEST(onnx, truncated_proto_and_varints_fail_without_leaking_handles) {
+  PolyDiagnostic diagnostic = {0};
   cJSON *fixture = onnx_fixture();
   ASSERT_NOT_NULL(fixture);
   cJSON *row = cJSON_GetArrayItem(cJSON_GetObjectItem(fixture, "cases"), 0);
@@ -338,12 +345,18 @@ TEST(onnx, truncated_proto_and_varints_fail_without_leaking_handles) {
   PolyCtx *ctx = poly_ctx_new();
   PolyOnnxOptions options = {.dimensions_json = "{\"batch\":2}"};
   for (size_t n = 0; n < size; n++) {
-    ASSERT_TRUE(poly_onnx_load_into(ctx, data, (int64_t)n, &options, POLY_DEVICE_INTERP) == NULL);
-    ASSERT_TRUE(poly_import_last_error_code() != POLY_IMPORT_OK);
+    ASSERT_TRUE(
+        poly_onnx_load_into(ctx, data, (int64_t)n, &options, POLY_DEVICE_INTERP, &diagnostic) ==
+        NULL
+    );
+    ASSERT_TRUE(diagnostic.severity == 2);
     ASSERT_EQ(ctx->n_tensors, 0);
   }
   const uint8_t invalid[] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01};
-  ASSERT_TRUE(poly_onnx_load_into(ctx, invalid, sizeof(invalid), NULL, POLY_DEVICE_INTERP) == NULL);
+  ASSERT_TRUE(
+      poly_onnx_load_into(ctx, invalid, sizeof(invalid), NULL, POLY_DEVICE_INTERP, &diagnostic) ==
+      NULL
+  );
   poly_ctx_destroy(ctx);
   free(data);
   cJSON_Delete(fixture);

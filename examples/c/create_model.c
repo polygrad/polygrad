@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
   PolyTensor *y = x ? poly_tensor_alu2(ctx, POLY_OP_ADD, x, x) : NULL;
   int result = 1, length = 0;
   uint8_t *bytes = NULL;
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   if (!y || poly_model_output(model, "result", y) ||
       poly_model_entrypoint(
           model, "forward", (const char *[]){"x"}, 1, (const char *[]){"result"}, 1, NULL

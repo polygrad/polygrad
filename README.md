@@ -661,9 +661,13 @@ invalid graph. These details are available at debug level zero. Context startup
 and tokenizer JSON imports also provide structured diagnostics. CPU compiler
 launch, exit, signal, deadline and shared-library loading failures preserve their
 cause, with a bounded compiler-stderr excerpt. Successful compiler fallback and
-cache repair leave no stale error. Other failure paths are still being migrated.
+cache repair leave no stale error. CUDA driver/NVRTC and HIP driver/comgr failures
+preserve native status and bounded compiler detail. WebGPU pipeline, dispatch and
+transfer failures cross the existing async admission queue as owned exceptions;
+full shaders remain opt-in debug output.
 
-Through Tensor realization/readback, CPU, X86 and interpreter checked integer
+Through Tensor realization/readback and Model/JIT execution, CPU, X86, CUDA,
+WebGPU and interpreter checked integer
 faults report `ARITHMETIC_DOMAIN` for
 division or remainder by zero and signed minimum/-1. The combined status flag
 does not identify which case occurred. Wasm reports `WASM_EXECUTION_TRAP` with
@@ -674,15 +678,27 @@ Native C callers can use `poly_ctx_error_copy` immediately after a covered
 failed call, or `poly_ctx_new_checked` before a context exists. Records own their
 text and survive subsequent calls or context destruction. `outcome` records
 unknown (0), not started (1), possibly written (2), or completed (3); failure
-does not imply an update can safely be retried. Diagnostic API version 1 is
-additive to ABI 108. New frontends require a core providing that API.
+does not imply an update can safely be retried. C ABI 109 removes `PolyModelError`,
+`PolyImportError` and their legacy getters. Rebuild C consumers against the new
+headers. Diagnostic schema version 1 is unchanged; frontends require ABI 109.
+
+Model, Transformer and streaming HF import handles expose `poly_model_error_copy`,
+`poly_transformer_error_copy` and `poly_hf_import_error_copy`. Constructors and
+context-free imports take a caller-owned `PolyDiagnostic *` output because no
+handle exists on failure. Python retains its exception classes and adds
+`.diagnostic`; JavaScript adds `.code`, `.phase` and `.diagnostic`. JIT replay and
+optimizer graph failures use the owning context. A successful operation clears
+its owner's previous error; an already copied exception remains unchanged.
+Low-level pointer/status returns still determine success. They are not another
+error store, and not every raw graph-construction helper publishes a diagnostic.
+Fatal allocation/invariant failures without a safe unwind remain separate work.
 
 The v1 record also separates `device`, `native_domain` and `native_code` from
 display text. Empty device/domain means unknown or inapplicable; flags bit 1
 marks a present native code. CPU diagnostics use `errno`, `compiler.exit`,
 `compiler.signal` or `dlerror` domains as applicable; Wasm traps use `wasm.trap`
 without an invented numeric code. Device names use the C backend spelling
-(`cpu`, `x86`, `interp`, `wasm`). Successful calls update only small
+(`cpu`, `x86`, `interp`, `wasm`, `cuda`, `hip`, `webgpu`). Successful calls update only small
 metadata fields; a clean, owned record is materialized when explicitly queried.
 For C callers, `size` reports the valid copied prefix. Short copies terminate
 partial strings and set `truncated` where it fits; oversized tails are zeroed.

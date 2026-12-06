@@ -29,7 +29,7 @@
 
 /* NAM Builder */
 
-PolyModel *model_nam_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_nam_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   if (!(model_config_training(root, err) &&
         model_config_integer(root, "n_features", 1, INT_MAX, true, err) &&
         model_config_integer(root, "n_outputs", 1, INT_MAX, false, err) &&

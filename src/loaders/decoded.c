@@ -9,7 +9,7 @@
 
 #include "decoded.h"
 #include "../core.h"
-#include "import_error.h"
+#include "../error.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,12 +17,15 @@ static int decoded_name_compare(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-int decoded_names_unique(const PolyDecodedTensor *tensors, int count) {
+int decoded_names_unique(const PolyDecodedTensor *tensors, int count, PolyDiagnostic *diagnostic) {
   if (count < 2) return 0;
   const char **names =
       (size_t)count <= SIZE_MAX / sizeof(*names) ? malloc((size_t)count * sizeof(*names)) : NULL;
   if (!names) {
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "checkpoint name table allocation failed");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INTERNAL", "import.weights",
+        "checkpoint name table allocation failed"
+    );
     return -1;
   }
   /* Sort borrowed names, not tensors: binding order and payload ownership stay
@@ -33,7 +36,10 @@ int decoded_names_unique(const PolyDecodedTensor *tensors, int count) {
   int rc = 0;
   for (int i = 1; i < count; i++) {
     if (!strcmp(names[i - 1], names[i])) {
-      poly_import_error_set(POLY_IMPORT_ERR_WEIGHT_MISMATCH, "duplicate weight '%s'", names[i]);
+      poly_diagnostic_setf(
+          diagnostic, __func__, "IMPORT_WEIGHT_MISMATCH", "import.weights", "duplicate weight '%s'",
+          names[i]
+      );
       rc = -1;
       break;
     }

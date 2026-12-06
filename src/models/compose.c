@@ -1,3 +1,4 @@
+#include "../error.h"
 /* Approved C-only construction boundary: expand a bounded JSON definition into
  * existing Tensor operations and seal one Model. No definition survives sealing.
  * Math is owned by Tensor/nn (not this parser); sharing means reusing the same
@@ -38,7 +39,7 @@ typedef struct {
 typedef struct {
   PolyCtx *ctx;
   PolyModel *model;
-  PolyModelError *err;
+  PolyDiagnostic *err;
   const char *family;
   cJSON *modules;
   DefValue values[DEF_NODES + DEF_IO];
@@ -1069,16 +1070,16 @@ static bool construct(Definition *d, const cJSON *root) {
 static PolyModel *compose_build(
     PolyCtx *ctx,
     const cJSON *root,
-    PolyModelError *err,
+    PolyDiagnostic *err,
     const char *family
 ) {
-  PolyModelError local = {0};
+  PolyDiagnostic local = {0};
   if (!err) err = &local;
   memset(err, 0, sizeof(*err));
   Definition *d = calloc(1, sizeof(*d));
   if (!d) {
-    err->code = POLY_STATUS_NOMEM;
-    err->func = __func__;
+    poly_diagnostic_failure(err, "OUT_OF_MEMORY", "model", NULL, NULL, 0, false, NULL);
+    poly_diagnostic_text(err, err->operation, sizeof(err->operation), __func__);
     snprintf(err->message, sizeof(err->message), "definition allocation failed");
     return NULL;
   }
@@ -1135,9 +1136,12 @@ static PolyModel *compose_build(
   }
   ok = true;
 done:
-  if (!ok && !err->code) {
-    const PolyModelError *cause = poly_model_last_error(d->model);
-    if (cause && cause->code)
+  if (!ok && err->severity != 2) {
+    PolyDiagnostic cause_record;
+    const PolyDiagnostic *cause =
+        poly_model_error_copy(d->model, &cause_record, sizeof(cause_record)) >= 0 ? &cause_record
+                                                                                  : NULL;
+    if (cause && cause->severity == 2)
       *err = *cause;
     else
       def_error(d, "$", "construction failed");
@@ -1152,10 +1156,10 @@ done:
   return result;
 }
 
-PolyModel *model_sequential_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_sequential_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   return compose_build(ctx, root, err, "sequential");
 }
 
-PolyModel *model_graph_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_graph_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   return compose_build(ctx, root, err, "graph");
 }

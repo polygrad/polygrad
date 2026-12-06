@@ -18,7 +18,7 @@ function createNativeCore(device) {
     throw new Error('polygrad: core=\'native\' unavailable (N-API addon not built)')
   }
 
-  const EXPECTED_ABI = 108
+  const EXPECTED_ABI = 109
 
   const abi = binding.poly_abi_version()
   if (abi !== EXPECTED_ABI) {
@@ -77,7 +77,7 @@ function createNativeCore(device) {
     available(inst) { return binding.poly_transformer_available(inst) },
     fromModel(inst) { return binding.poly_transformer_from_model(inst) },
     free(handle) { binding.poly_transformer_free(handle) },
-    lastError(handle) { return binding.poly_transformer_last_error(handle) },
+    lastError(handle) { return binding.poly_transformer_error_copy(handle) },
     decodePosition(handle) { return binding.poly_transformer_position(handle) },
     rewind(handle, position) { return binding.poly_transformer_rewind(handle, position) },
     start(handle, tokens) { return binding.poly_transformer_start(handle, tokens) },
@@ -95,7 +95,7 @@ function createNativeCore(device) {
   }
 
   const model = {
-    lastError(inst) { return binding.poly_model_last_error(inst) },
+    lastError(inst) { return binding.poly_model_error_copy(inst) },
     typeName(index) { return binding.poly_model_type_name(index) },
     typeCapabilities(index) { return binding.poly_model_type_capabilities(index) },
     fromConfig(ctxPtr, json, family) {
@@ -243,10 +243,8 @@ function createNativeCore(device) {
     loadONNX(bytes, dimensions, external) {
       return binding.poly_onnx_load_into(bytes, dimensions, external, deviceId, ctx)
     },
-    importLastError() {
-      const code = binding.poly_import_last_error_code()
-      if (code === 0) return null
-      return { code, message: binding.poly_import_last_error_message() || 'unknown' }
+    importLastError(session) {
+      return session ? binding.poly_hf_import_error_copy(session) : null
     },
     tokenizerFromGGUF(ggufBytes) {
       return binding.poly_tokenizer_from_gguf(ggufBytes)

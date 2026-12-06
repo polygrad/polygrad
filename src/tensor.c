@@ -1,3 +1,4 @@
+#include "error.h"
 /*
  * tensor.c -- Composed tensor ops (elementwise, reduction, creation, etc.)
  *
@@ -2010,10 +2011,10 @@ static int tensor_read_impl(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t 
   int rc = poly_realize_tensors_in_scope(ctx, &prepared, 1, &realized, true);
   if (!rc) poly_error_outcome(ctx, 3);
   PolyUOp *buffer = !rc && realized ? poly_uop_buffer(ctx, realized->uop_physical) : NULL;
-  if (!buffer || poly_buffer_ensure_allocated(ctx, buffer, prepared->device) != 0)
+  if (!buffer || poly_buffer_ensure_allocated_in_scope(ctx, buffer, prepared->device) != 0)
     rc = -1;
   else
-    rc = poly_buffer_read(ctx, buffer, dst, nbytes);
+    rc = poly_buffer_read_in_scope(ctx, buffer, dst, nbytes);
   poly_tensor_release(prepared);
   return rc;
 }

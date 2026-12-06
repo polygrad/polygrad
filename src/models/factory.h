@@ -11,16 +11,16 @@
 
 /* Reporting must never turn a rejected configuration into success, including
  * when no error sink exists or a previous error has already been recorded. */
-void model_factory_verror(PolyModelError *err, const char *path, const char *fmt, va_list ap);
-bool model_factory_error(PolyModelError *err, const char *path, const char *fmt, ...);
-cJSON *model_factory_parse(const char *json, int len, PolyModelError *err);
+void model_factory_verror(PolyDiagnostic *err, const char *path, const char *fmt, va_list ap);
+bool model_factory_error(PolyDiagnostic *err, const char *path, const char *fmt, ...);
+cJSON *model_factory_parse(const char *json, int len, PolyDiagnostic *err);
 bool model_config_integer(
     const cJSON *root,
     const char *key,
     int64_t lo,
     int64_t hi,
     bool required,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 bool model_config_sizes(
     const cJSON *root,
@@ -28,15 +28,15 @@ bool model_config_sizes(
     int min,
     int max,
     bool required,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 bool model_config_choice(
     const cJSON *root,
     const char *key,
     const char *choices,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
-bool model_config_training(const cJSON *root, PolyModelError *err);
+bool model_config_training(const cJSON *root, PolyDiagnostic *err);
 /* "none" returns the borrowed input; other activations return a new Tensor. */
 PolyTensor *model_activation(PolyCtx *ctx, PolyTensor *x, const char *name);
 /* fan_in > 0 selects the existing seed/name-keyed Kaiming initializer;
@@ -52,27 +52,27 @@ PolyStatus model_tabular_loss(
     int members,
     const char *loss,
     const cJSON *quantiles,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 /* Private family callbacks share a parsed, validated JSON object and a scoped
  * context. They publish one ordinary Model, not an execution wrapper. */
-PolyModel *model_mlp_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_tabm_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_nam_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_gpt2_from_config(PolyCtx *, const cJSON *, PolyModelError *);
+PolyModel *model_mlp_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_tabm_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_nam_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_gpt2_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
 /* GPT-2 variants supply defaults, not a second topology or checkpoint mapping. */
-PolyModel *model_gpt2_configure(PolyCtx *, const cJSON *, GPT2Config, PolyModelError *);
-PolyModel *model_distilgpt2_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_llama_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_whisper_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_qwen35_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_embeddinggemma2_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_clip_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_vit_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_dinov2_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_dinov3_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_sequential_from_config(PolyCtx *, const cJSON *, PolyModelError *);
-PolyModel *model_graph_from_config(PolyCtx *, const cJSON *, PolyModelError *);
+PolyModel *model_gpt2_configure(PolyCtx *, const cJSON *, GPT2Config, PolyDiagnostic *);
+PolyModel *model_distilgpt2_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_llama_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_whisper_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_qwen35_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_embeddinggemma2_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_clip_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_vit_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_dinov2_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_dinov3_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_sequential_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
+PolyModel *model_graph_from_config(PolyCtx *, const cJSON *, PolyDiagnostic *);
 
 /* C-only Model construction scope. Families borrow an idle caller context or
  * create a standalone one; only a successfully built standalone Model owns it.

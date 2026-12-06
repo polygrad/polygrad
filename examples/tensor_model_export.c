@@ -36,7 +36,7 @@ int main(void) {
   if (!model || poly_model_write_buf_named(model, "w", weights, sizeof(weights))) goto done;
   bundle = poly_model_save_bundle(model, &size);
   if (!bundle) goto done;
-  restored = poly_model_from_bundle_into(ctx, bundle, size, POLY_DEVICE_CPU);
+  restored = poly_model_from_bundle_into(ctx, bundle, size, POLY_DEVICE_CPU, NULL);
   if (!restored) goto done;
   float values[] = {10, 10, 10, 10}, result[4];
   PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", values, POLY_FLOAT32);

@@ -191,7 +191,7 @@ def test_checkpoint_binding_rejects_wrong_shape_without_writing(shape, transpose
     import polygrad as pg
     from polygrad import _ffi
     lib = _ffi.get_lib()
-    lib.poly_bind_index_create.argtypes = [ctypes.c_void_p]
+    lib.poly_bind_index_create.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ffi.PolyDiagnostic)]
     lib.poly_bind_index_create.restype = ctypes.c_void_p
     lib.poly_bind_index_destroy.argtypes = [ctypes.c_void_p]
     lib.poly_bind_index_destroy.restype = None
@@ -200,7 +200,8 @@ def test_checkpoint_binding_rejects_wrong_shape_without_writing(shape, transpose
     lib.poly_import_copy_named_tensor.restype = ctypes.c_int
     with pg.create(device='INTERP') as rt:
         model = pg.models.MLP(layers=[2, 3], runtime=rt)
-        index = lib.poly_bind_index_create(model._ptr)
+        diagnostic = _ffi.PolyDiagnostic()
+        index = lib.poly_bind_index_create(model._ptr, ctypes.byref(diagnostic))
         try:
             before = model.read_buffer('layers.0.weight')
             values = np.ones(shape, dtype=np.float32)
@@ -208,6 +209,7 @@ def test_checkpoint_binding_rejects_wrong_shape_without_writing(shape, transpose
             rc = lib.poly_import_copy_named_tensor(index, b'layers.0.weight',
                 values.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), dims, len(shape), transpose, -1)
             assert rc == -1
+            assert diagnostic.severity == 2
             np.testing.assert_array_equal(model.read_buffer('layers.0.weight'), before)
         finally:
             lib.poly_bind_index_destroy(index)
@@ -266,7 +268,7 @@ def test_hf_borrows_immutable_shards_only_during_import(monkeypatch, storage):
         return lib.poly_hf_load_into(*args)
 
     monkeypatch.setattr(hf, '_get_lib', lambda: SimpleNamespace(
-        poly_hf_load_into=load, poly_import_last_error_message=lib.poly_import_last_error_message))
+        poly_hf_load_into=load))
     with pg.create(device='cpu') as rt:
         model = load_hf_bytes(json.dumps(case['config']), [shard], max_seq_len=3, runtime=rt)
         try:
@@ -946,12 +948,14 @@ def test_llama_checkpoint_rejects_incomplete_or_conflicting_state(damage):
     checkpoint = make_safetensors({k: ('F32', v.shape, v) for k,v in weights.items()})
     with pg.create(device='interp') as rt:
         live = rt.Tensor([31.])
-        expected = {'missing':'missing weight', 'shape':'invalid weight',
+        expected = {'missing':'missing weight', 'shape':"shape mismatch for 'model.norm.weight'",
                     'duplicate':'duplicate', 'tied_conflict':'tied lm_head',
-                    'tied_missing_both':'missing weight', 'tied_head_shape':'invalid weight',
+                    'tied_missing_both':'missing weight', 'tied_head_shape':"shape mismatch for 'lm_head.weight'",
                     'untied_head_only':'missing weight'}[damage]
-        with pytest.raises((RuntimeError, ValueError), match=expected):
+        with pytest.raises((RuntimeError, ValueError), match=expected) as caught:
             load_hf_bytes(json.dumps(case['config']), [checkpoint] * (2 if damage == 'duplicate' else 1), runtime=rt)
+        if damage in ('shape', 'tied_head_shape'):
+            assert caught.value.diagnostic['code'] == 'IMPORT_SHAPE_MISMATCH'
         np.testing.assert_array_equal(live.numpy(), [31.])
 
 
@@ -1084,7 +1088,10 @@ rt = create(device='interp')
 try:
     Model.from_hf(config_json=json.dumps(dict(model_type='gpt2', vocab_size=8,
         n_embd=4, n_head=0, n_layer=1, n_positions=2)), weight_bytes_list=[], runtime=rt)
-except RuntimeError:
+except RuntimeError as error:
+    assert error.diagnostic['code'] == 'INVALID_ARGUMENT', error.diagnostic
+    assert error.diagnostic['phase'] == 'model.config'
+    assert 'n_head' in str(error)
     assert rt.Tensor([19.0]).numpy().tolist() == [19.0]
 else:
     raise AssertionError('zero attention heads accepted')
@@ -1097,8 +1104,11 @@ finally:
     @pytest.mark.parametrize('dtype,shape,npdtype', [('F32', (1,), np.float32), ('F64', (32, 16), np.float64)])
     def test_weight_conversion_or_copy_failure_rejects_model(self, dtype, shape, npdtype):
         shard = make_safetensors({'transformer.wte.weight': (dtype, shape, np.ones(shape, dtype=npdtype))})
-        with pytest.raises(RuntimeError, match='NULL'):
+        message, code = (("shape mismatch for 'wte.weight'", 'IMPORT_SHAPE_MISMATCH') if dtype == 'F32' else
+                         ("failed to convert weight 'transformer.wte.weight'", 'IMPORT_WEIGHT_MISMATCH'))
+        with pytest.raises(RuntimeError, match=message) as caught:
             load_hf_bytes(GPT2_TINY_CONFIG, [shard])
+        assert caught.value.diagnostic['code'] == code
 
     def test_quantized_gguf_weights_match_pinned_bit_planes(self):
         fixture = json.loads((Path(__file__).resolve().parents[2] / 'test/fixtures/gguf_quantized_blocks.json').read_text())
@@ -1122,19 +1132,24 @@ finally:
 
     @pytest.mark.parametrize('shards', [[struct.pack('<Q', 1) + b'{'], [b'']])
     def test_malformed_shard_fails_before_model_publication(self, shards):
-        with pytest.raises(RuntimeError, match='NULL'):
+        with pytest.raises(RuntimeError, match='failed to decode weight file 0') as caught:
             load_hf_bytes(GPT2_TINY_CONFIG, shards)
+        assert caught.value.diagnostic['code'] == 'IMPORT_PARSE'
+        assert caught.value.diagnostic['phase'] == 'import.hf'
 
     def test_gguf_invalid_length_fails_before_model_publication(self):
         data = b'GGUF' + struct.pack('<IQQQ', 3, 0, 1, 2**64 - 1) + bytes(32)
-        with pytest.raises(RuntimeError, match='NULL'):
+        with pytest.raises(RuntimeError, match='invalid or unallocatable GGUF data') as caught:
             Model.from_gguf(data)
+        assert caught.value.diagnostic['code'] == 'IMPORT_PARSE'
+        assert caught.value.diagnostic['phase'] == 'import.gguf'
 
-    def test_unsupported_model_type(self):
-        """Unsupported model types should raise."""
+    def test_incomplete_llama_config(self):
+        """Missing Llama dimensions fail before publishing a Model."""
         config = json.dumps({'model_type': 'llama', 'vocab_size': 100})
-        with pytest.raises(RuntimeError, match='NULL'):
+        with pytest.raises(RuntimeError, match='invalid dense Llama dimensions') as caught:
             load_hf_bytes(config, [])
+        assert caught.value.diagnostic['code'] == 'INVALID_ARGUMENT'
 
     def test_attn_bias_ignored(self):
         """Non-parameter buffers (attn.bias) should be silently ignored."""

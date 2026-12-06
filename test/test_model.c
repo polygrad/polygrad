@@ -85,19 +85,19 @@ TEST(model, application_metadata_preserves_reserved_keys_and_state) {
 
 TEST(model, factory_error_is_always_failure_and_preserves_first_error) {
   ASSERT_FALSE(model_factory_error(NULL, "layers", "invalid dimension %d", 0));
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   ASSERT_FALSE(model_factory_error(&err, "layers", "invalid dimension %d", 0));
-  ASSERT_INT_EQ(err.code, POLY_STATUS_INVALID);
-  ASSERT_STR_EQ(err.func, "poly_model_from_config");
+  ASSERT_STR_EQ(err.code, "INVALID_ARGUMENT");
+  ASSERT_STR_EQ(err.operation, "poly_model_from_config");
   ASSERT_STR_EQ(err.message, "layers: invalid dimension 0");
   ASSERT_FALSE(model_factory_error(&err, "loss", "later error"));
   ASSERT_STR_EQ(err.message, "layers: invalid dimension 0");
   char path[sizeof(err.message) + 1];
   memset(path, 'x', sizeof(path) - 1);
   path[sizeof(path) - 1] = '\0';
-  err = (PolyModelError){0};
+  err = (PolyDiagnostic){0};
   ASSERT_FALSE(model_factory_error(&err, path, "truncated"));
-  ASSERT_INT_EQ(err.code, POLY_STATUS_INVALID);
+  ASSERT_STR_EQ(err.code, "INVALID_ARGUMENT");
   ASSERT_INT_EQ(err.message[sizeof(err.message) - 1], 0);
   PASS();
 }
@@ -209,7 +209,8 @@ TEST(model, input_requirements_reject_before_writes_and_survive_ir) {
   uint8_t *old_ir = poly_model_export_ir(check, &old_len);
   ASSERT_NOT_NULL(old_ir);
   old_ir[4] = 22;
-  PolyModel *old = poly_model_from_ir_into(ctx, old_ir, old_len - 4, NULL, 0, POLY_DEVICE_INTERP);
+  PolyModel *old =
+      poly_model_from_ir_into(ctx, old_ir, old_len - 4, NULL, 0, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(old);
   poly_model_free(old);
   free(old_ir);
@@ -224,12 +225,12 @@ TEST(model, input_requirements_reject_before_writes_and_survive_ir) {
   PolyTensor *captured_output = NULL;
   ASSERT_TRUE(poly_model_call_tensors(m, "forward", &captured_input, 1, &captured_output, 1) != 0);
   ASSERT_TRUE(captured_output == NULL);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "input requirements") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "input requirements") != NULL);
   poly_tensor_capture_end(capture);
   int len = 0;
   uint8_t *ir = poly_model_export_ir(m, &len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, len, NULL, 0, POLY_DEVICE_INTERP);
+  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, len, NULL, 0, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(loaded);
   PolyIrSpec spec = {0};
   ASSERT_EQ(poly_ir_import_into(ctx, ir, len, &spec), 0);
@@ -243,10 +244,10 @@ TEST(model, input_requirements_reject_before_writes_and_survive_ir) {
   spec.requirements[0] = original;
   poly_ir_spec_free(&spec);
   ASSERT_TRUE(
-      poly_model_from_ir_into(ctx, nested, nested_len, NULL, 0, POLY_DEVICE_INTERP) == NULL
+      poly_model_from_ir_into(ctx, nested, nested_len, NULL, 0, POLY_DEVICE_INTERP, NULL) == NULL
   );
   free(nested);
-  ASSERT_TRUE(poly_model_from_ir_into(ctx, ir, len - 1, NULL, 0, POLY_DEVICE_INTERP) == NULL);
+  ASSERT_TRUE(poly_model_from_ir_into(ctx, ir, len - 1, NULL, 0, POLY_DEVICE_INTERP, NULL) == NULL);
   free(ir);
   for (int pass = 0; pass < 2; pass++) {
     PolyModel *p = pass ? loaded : m;
@@ -256,18 +257,18 @@ TEST(model, input_requirements_reject_before_writes_and_survive_ir) {
     ASSERT_EQ(poly_model_write_buf(p, test_find_model_buf(p, "x"), bad, sizeof(bad)), 0);
     poly_model_test_fail_residency_roots_after(0);
     ASSERT_TRUE(poly_model_call(p, "forward", &io, 1) != 0);
-    ASSERT_EQ(poly_model_last_error(p)->code, POLY_STATUS_ERROR);
-    ASSERT_TRUE(strstr(poly_model_last_error(p)->message, "input check execution failed") != NULL);
-    ASSERT_TRUE(strstr(poly_model_last_error(p)->message, "positive sum required") == NULL);
+    ASSERT_STR_EQ(test_model_diagnostic(p).code, "INVALID_ARGUMENT");
+    ASSERT_TRUE(strstr(test_model_diagnostic(p).details, "input check execution failed") != NULL);
+    ASSERT_TRUE(strstr(test_model_diagnostic(p).message, "positive sum required") == NULL);
     ASSERT_TRUE(
-        strstr(poly_model_last_error(p)->message, "entrypoint 'check' execution failed") != NULL
+        strstr(test_model_diagnostic(p).message, "entrypoint 'check' execution failed") != NULL
     );
     ASSERT_EQ(poly_model_read_buf(p, test_find_model_buf(p, "x"), actual, sizeof(actual)), 0);
     ASSERT_TRUE(!memcmp(actual, bad, sizeof(actual)));
     ASSERT_EQ(poly_model_call(p, "forward", &io, 1), 0);
     io.data = bad;
     ASSERT_TRUE(poly_model_call(p, "forward", &io, 1) != 0);
-    ASSERT_TRUE(strstr(poly_model_last_error(p)->message, "positive sum required") != NULL);
+    ASSERT_TRUE(strstr(test_model_diagnostic(p).message, "positive sum required") != NULL);
     ASSERT_EQ(poly_model_read_buf(p, test_find_model_buf(p, "x"), actual, sizeof(actual)), 0);
     ASSERT_TRUE(!memcmp(actual, good, sizeof(actual)));
     io.data = good;
@@ -308,7 +309,7 @@ TEST(model, imported_store_bounds_preserve_cache_bytes) {
   uint8_t *weights = poly_model_export_weights(source, &weight_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *model = poly_model_from_ir(ir, len, weights, weight_len);
+  PolyModel *model = poly_model_from_ir(ir, len, weights, weight_len, NULL);
   ASSERT_NOT_NULL(model);
   ASSERT_EQ(poly_model_set_device(model, POLY_DEVICE_INTERP), 0);
   int cache_index = test_find_model_buf(model, "model.layers.0.cache_kv");
@@ -324,9 +325,9 @@ TEST(model, imported_store_bounds_preserve_cache_bytes) {
   PolyControlBinding control = {"start_pos", 3};
   PolyModelStateVersion before = poly_model_state_version(model);
   int rc = poly_model_call_with_controls(model, "prefill", &input, 1, &control, 1);
-  bool rejected = rc != 0 && strstr(poly_model_last_error(model)->message, "view bounds") &&
-                  strstr(poly_model_last_error(model)->message, "start_pos=3") &&
-                  strstr(poly_model_last_error(model)->message, "tokens_prefill[1]=2");
+  bool rejected = rc != 0 && strstr(test_model_diagnostic(model).message, "view bounds") &&
+                  strstr(test_model_diagnostic(model).message, "start_pos=3") &&
+                  strstr(test_model_diagnostic(model).message, "tokens_prefill[1]=2");
   bool unchanged = poly_model_state_version(model).mutation == before.mutation;
   unchanged &= poly_model_read_buf(model, cache_index, after_bytes, bytes) == 0 &&
                memcmp(before_bytes, after_bytes, bytes) == 0;
@@ -726,15 +727,15 @@ TEST(model, integer_controls_validate_before_writes_and_survive_import) {
   PolyUOp *unused =
       poly_uop_variable(ctx, "unused", poly_arg_int(0), poly_arg_int(4), POLY_WEAKINT, 1, false);
   ASSERT_EQ(poly_model_control(m, "forward", "unused", unused), POLY_STATUS_INVALID);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not used") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not used") != NULL);
   float input[] = {3}, output[1];
   PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", input, POLY_FLOAT32);
   PolyControlBinding c[] = {{"start", 4}, {"start", 4}};
   float loss = 123;
   ASSERT_TRUE(poly_model_train_step(m, "forward", &io, 1, &loss) != 0);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "training") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "training") != NULL);
   ASSERT_TRUE(poly_model_value_and_grad(m, "forward", &io, 1, &loss) != 0);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "training") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "training") != NULL);
   ASSERT_FLOAT_EQ(loss, 123, 0);
   ASSERT_EQ(poly_model_call_with_controls(m, "forward", &io, 1, c, 1), 0);
   ASSERT_EQ(poly_model_read_buf_named(m, "y", output, sizeof(output)), 0);
@@ -756,7 +757,7 @@ TEST(model, integer_controls_validate_before_writes_and_survive_import) {
     ASSERT_EQ(poly_ir_import_into(ctx, ir, cut, &partial), -1);
     ASSERT_EQ(partial.import_roots, NULL);
   }
-  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, POLY_DEVICE_INTERP);
+  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(loaded);
   c[0].value = 6;
   ASSERT_EQ(poly_model_call_with_controls(loaded, "forward", &io, 1, c, 1), 0);
@@ -792,7 +793,7 @@ TEST(model, staged_controls_reject_unused_and_objective_declarations) {
         POLY_STATUS_OK
     );
     ASSERT_EQ(poly_model_control(m, "forward", "pos", p), POLY_STATUS_OK);
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     ASSERT_EQ(poly_model_build(m, &err), POLY_STATUS_INVALID);
     ASSERT_TRUE(strstr(err.message, objective ? "training" : "not used") != NULL);
     poly_tensor_release(y);
@@ -1091,7 +1092,7 @@ TEST(model, composition_sequential_topology_and_cleanup) {
       "\"layers\":[{\"name\":\"stack\",\"type\":\"repeat\",\"count\":2,"
       "\"body\":{\"type\":\"linear\",\"out_features\":2}}],\"output\":\"prediction\"}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   for (int repeat = 0; repeat < 3; repeat++) {
     PolyModel *model =
         poly_model_from_config(ctx, "sequential", json, (int)strlen(json), POLY_DEVICE_AUTO, &err);
@@ -1138,11 +1139,11 @@ TEST(model, composition_invalid_cleanup) {
   for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
     char json[2048];
     snprintf(json, sizeof(json), "%s%s],\"output\":\"prediction\"}", prefix, bad[i]);
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *model =
         poly_model_from_config(ctx, "sequential", json, (int)strlen(json), POLY_DEVICE_AUTO, &err);
     ASSERT_TRUE(model == NULL);
-    ASSERT_TRUE(err.code != 0 && err.message[0]);
+    ASSERT_TRUE(err.severity == 2 && err.message[0]);
     ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
     PolyCtxStats stats = {0};
     ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
@@ -1158,7 +1159,7 @@ TEST(model, composition_typed_bounded_mean) {
                      "\"shape\":[{\"name\":\"batch\",\"min\":1,\"max\":4},2]},"
                      "\"layers\":[{\"name\":\"average\",\"type\":\"mean\"}],\"output\":\"y\"}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *model =
       poly_model_from_config(ctx, "sequential", json, (int)strlen(json), POLY_DEVICE_AUTO, &err);
   ASSERT_NOT_NULL(model);
@@ -1221,7 +1222,7 @@ TEST(model, composition_shape_validation_returns_before_using_dimensions) {
             "\"layers\":[{\"name\":\"id\",\"type\":\"identity\"}],\"output\":\"y\"}",
             shapes[i]
         );
-      PolyModelError err = {0};
+      PolyDiagnostic err = {0};
       PolyModel *model =
           graph ? poly_model_from_config(
                       ctx, "graph", json, (int)strlen(json), POLY_DEVICE_AUTO, &err
@@ -1230,7 +1231,7 @@ TEST(model, composition_shape_validation_returns_before_using_dimensions) {
                       ctx, "sequential", json, (int)strlen(json), POLY_DEVICE_AUTO, &err
                   );
       ASSERT_TRUE(model == NULL);
-      ASSERT_TRUE(err.code != 0 && err.message[0]);
+      ASSERT_TRUE(err.severity == 2 && err.message[0]);
       model = graph ? poly_model_from_config(
                           ctx, "graph", json, (int)strlen(json), POLY_DEVICE_AUTO, NULL
                       )
@@ -1256,14 +1257,14 @@ TEST(model, definition_density_gradient) {
                      "{\"name\":\"lp\",\"type\":\"neg\",\"inputs\":[\"total\"]},"
                      "{\"name\":\"g\",\"type\":\"gradient\",\"inputs\":[\"lp\",\"theta\"]}],"
                      "\"outputs\":{\"logp\":\"lp\",\"gradient\":\"g\"}}";
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *model =
       poly_model_from_config(NULL, "graph", json, (int)strlen(json), POLY_DEVICE_CPU, &err);
   ASSERT_NOT_NULL(model);
   int len = 0;
   uint8_t *bytes = poly_model_export_ir(model, &len);
   ASSERT_NOT_NULL(bytes);
-  PolyModel *restored = poly_model_from_ir(bytes, len, NULL, 0);
+  PolyModel *restored = poly_model_from_ir(bytes, len, NULL, 0, NULL);
   ASSERT_NOT_NULL(restored);
   free(bytes);
   for (int i = 0; i < 2; i++) {
@@ -1287,7 +1288,7 @@ TEST(model, definition_state_updates_are_simultaneous) {
   size_t n = fread(json, 1, sizeof(json) - 1, f);
   fclose(f);
   json[n] = 0;
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *m = poly_model_from_config(NULL, "graph", json, (int)n, POLY_DEVICE_CPU, &err);
   ASSERT_NOT_NULL(m);
   float a[] = {1, 2}, b[] = {3, 4}, got[2];
@@ -1317,7 +1318,7 @@ TEST(model, definition_shared_graph) {
       "{\"name\":\"residual\",\"type\":\"add\",\"inputs\":[\"x\",\"b\"]}],"
       "\"outputs\":{\"prediction\":\"residual\"}}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *model =
       poly_model_from_config(ctx, "graph", json, (int)strlen(json), POLY_DEVICE_AUTO, &err);
   if (!model) {
@@ -2214,7 +2215,7 @@ TEST(model, create_from_ir) {
   uint8_t *ir = make_add_ir(&ir_len);
   ASSERT_NOT_NULL(ir);
 
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   ASSERT_INT_EQ(poly_model_buf_count(inst), 3);
@@ -2245,7 +2246,7 @@ TEST(model, create_from_ir) {
 TEST(model, forward_add) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   float a_data[] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -2317,7 +2318,7 @@ TEST(model, call_read_owns_host_snapshots_and_clears_failed_outputs) {
 TEST(model, read_write_buf_named_forward_e2e) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   float a_data[] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -2359,7 +2360,7 @@ TEST(model, read_write_buf_named_forward_e2e) {
 TEST(model, bulk_read_validates_sources_and_owns_destinations) {
   int len = 0;
   uint8_t *ir = make_add_ir(&len);
-  PolyModel *m = poly_model_from_ir(ir, len, NULL, 0);
+  PolyModel *m = poly_model_from_ir(ir, len, NULL, 0, NULL);
   ASSERT_NOT_NULL(m);
   float a[] = {1, 2, 3, 4}, b[] = {10, 20, 30, 40}, x[4] = {0}, y[4] = {0};
   ASSERT_INT_EQ(poly_model_write_buf_named(m, "a", a, sizeof(a)), 0);
@@ -2400,7 +2401,7 @@ TEST(model, bulk_read_validates_sources_and_owns_destinations) {
 TEST(model, forward_rebuilds_runtime_cache_after_clear) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   float a1[] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -2519,7 +2520,7 @@ TEST(model, nn_lstm_cell_staged_build) {
   int ir_len = 0;
   uint8_t *ir = poly_model_export_ir(model, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(restored);
   free(ir);
   ASSERT_INT_EQ(poly_model_param_count(restored), 4);
@@ -2579,7 +2580,7 @@ TEST(model, nn_lstm_explicit_state_training_checkpoint) {
           *weights = poly_model_export_weights(model, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_set_optimizer(restored, POLY_OPTIM_ADAM, .01f, .9f, .999f, 1e-8f, 0), 0);
   ASSERT_INT_EQ(poly_model_train_step(model, "loss", io, 3, &loss_a), 0);
@@ -2665,7 +2666,7 @@ TEST(model, staged_build_after_until_realize_requires_resource_binding) {
   ASSERT_INT_EQ(poly_model_output(inst, "output", out), POLY_STATUS_OK);
   const char *outputs[] = {"output"};
   ASSERT_INT_EQ(poly_model_entrypoint(inst, "forward", NULL, 0, outputs, 1, NULL), POLY_STATUS_OK);
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   ASSERT_INT_EQ(poly_model_build(inst, &error), POLY_STATUS_INVALID);
   ASSERT_TRUE(strstr(error.message, "unbound state storage BUFFER") != NULL);
 
@@ -3009,9 +3010,11 @@ TEST(model, staged_stage_guards) {
   );
   ASSERT_INT_EQ(poly_model_build(inst, NULL), POLY_STATUS_OK);
   ASSERT_TRUE(poly_model_param(inst, "late", POLY_FLOAT32, shape, 1) == NULL);
-  const PolyModelError *err = poly_model_last_error(inst);
+  PolyDiagnostic err_record;
+  const PolyDiagnostic *err =
+      poly_model_error_copy(inst, &err_record, sizeof(err_record)) >= 0 ? &err_record : NULL;
   ASSERT_NOT_NULL(err);
-  ASSERT_INT_EQ(err->code, POLY_STATUS_BAD_STAGE);
+  ASSERT_STR_EQ(err->code, "BAD_STAGE");
 
   poly_model_free(inst);
   poly_ctx_destroy(ctx);
@@ -3070,7 +3073,9 @@ TEST(model, staged_build_rejects_unbound_storage_leaf) {
   );
   ASSERT_INT_EQ(poly_model_build(inst, NULL), POLY_STATUS_INVALID);
   ASSERT_INT_EQ(poly_model_stage(inst), POLY_MODEL_FAILED);
-  const PolyModelError *err = poly_model_last_error(inst);
+  PolyDiagnostic err_record;
+  const PolyDiagnostic *err =
+      poly_model_error_copy(inst, &err_record, sizeof(err_record)) >= 0 ? &err_record : NULL;
   ASSERT_NOT_NULL(err);
   ASSERT_TRUE(strstr(err->message, "unbound storage") != NULL);
 
@@ -3173,7 +3178,9 @@ TEST(model, staged_build_rejects_provenance_only_unbound_alias) {
       poly_model_entrypoint(inst, "forward", inputs, 1, outputs, 1, NULL), POLY_STATUS_OK
   );
   ASSERT_INT_EQ(poly_model_build(inst, NULL), POLY_STATUS_INVALID);
-  const PolyModelError *err = poly_model_last_error(inst);
+  PolyDiagnostic err_record;
+  const PolyDiagnostic *err =
+      poly_model_error_copy(inst, &err_record, sizeof(err_record)) >= 0 ? &err_record : NULL;
   ASSERT_NOT_NULL(err);
   ASSERT_TRUE(strstr(err->message, "unbound") != NULL);
   ASSERT_TRUE(strstr(err->message, "storage") != NULL);
@@ -3319,7 +3326,7 @@ TEST(model, trainability_batch_validates_before_changing_any_buffer) {
   int ir_len;
   uint8_t *ir = poly_model_export_ir(model, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, POLY_DEVICE_INTERP);
+  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(loaded);
   ASSERT_TRUE(poly_model_buf_trainable(loaded, poly_model_find_buf(loaded, "a")));
   ASSERT_FALSE(poly_model_buf_trainable(loaded, poly_model_find_buf(loaded, "b")));
@@ -3420,7 +3427,9 @@ TEST(model, staged_objective_rejects_vector_output) {
   ASSERT_INT_EQ(poly_model_entrypoint(inst, "loss", inputs, 1, outputs, 1, &opts), POLY_STATUS_OK);
   ASSERT_INT_EQ(poly_model_build(inst, NULL), POLY_STATUS_INVALID);
   ASSERT_INT_EQ(poly_model_stage(inst), POLY_MODEL_FAILED);
-  const PolyModelError *err = poly_model_last_error(inst);
+  PolyDiagnostic err_record;
+  const PolyDiagnostic *err =
+      poly_model_error_copy(inst, &err_record, sizeof(err_record)) >= 0 ? &err_record : NULL;
   ASSERT_NOT_NULL(err);
   ASSERT_TRUE(strstr(err->message, "scalar or one element") != NULL);
 
@@ -3466,7 +3475,7 @@ TEST(model, named_value_state_preserves_logical_program_and_binds_physical_stora
   PolyEntrypointSpec entrypoints[] = {
       {.name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = outputs, .n_outputs = 1},
   };
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entrypoints, 1, NULL, &error);
   ASSERT_NOT_NULL(inst);
 
@@ -3512,7 +3521,7 @@ TEST(model, named_value_state_preserves_logical_program_and_binds_physical_stora
   poly_ir_spec_free(&portable);
   poly_ctx_destroy(portable_ctx);
 
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
   float unrelated_data[] = {9.0f, 9.0f};
   PolySafetensorEntry unrelated = {
       .name = "other",
@@ -3523,9 +3532,9 @@ TEST(model, named_value_state_preserves_logical_program_and_binds_physical_stora
   int partial_len = 0;
   uint8_t *partial = poly_safetensors_encode(&unrelated, 1, NULL, &partial_len);
   ASSERT_NOT_NULL(partial);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, partial, partial_len), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, partial, partial_len, NULL), NULL);
   free(partial);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(
       model_count_root_op(
@@ -3594,7 +3603,7 @@ TEST(model, fresh_import_evaluates_closed_named_initializer_once) {
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
 
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   PolyCtx *imported_ctx = poly_model_ctx(inst);
   ASSERT_INT_EQ(
@@ -3671,7 +3680,7 @@ TEST(model, stochastic_named_state_requires_checkpoint_for_portable_activation) 
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entrypoints, 1, NULL, &error);
   ASSERT_NOT_NULL(inst);
 
@@ -3684,8 +3693,8 @@ TEST(model, stochastic_named_state_requires_checkpoint_for_portable_activation) 
   /* Pinned Tensor RNG advances storage-backed per-device counters through
    * STORE/AFTER (tensor.py:473-504).  The portable deterministic Model
    * contract cannot replay that history, so bytes are mandatory. */
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_param_nbytes(restored, 0), poly_model_param_nbytes(inst, 0));
   ASSERT_TRUE(
@@ -3820,7 +3829,7 @@ TEST(model, output_alias_of_dynamic_input_round_trips) {
   int ir_len = 0;
   uint8_t *ir = poly_model_export_ir(inst, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_forward(restored, io, 1), 0);
   out = poly_model_buf_data_named(restored, "output", &n);
@@ -3866,7 +3875,7 @@ TEST(model, named_partial_view_state_fails_closed) {
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 4, entries, 1, NULL, &error);
   ASSERT_EQ(inst, NULL);
   ASSERT_TRUE(strstr(error.message, "unsupported named view state") != NULL);
@@ -3904,7 +3913,7 @@ TEST(model, input_dependent_named_state_effect_fails_closed) {
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entries, 1, NULL, &error);
   ASSERT_EQ(inst, NULL);
   ASSERT_TRUE(strstr(error.message, "depends on an input or target") != NULL);
@@ -3945,7 +3954,7 @@ TEST(model, assigned_realized_input_exports_as_current_resource) {
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 2, entries, 1, NULL, &error);
   ASSERT_NOT_NULL(inst);
 
@@ -3991,7 +4000,7 @@ TEST(model, stochastic_output_effect_requires_named_rng_state) {
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 2, entries, 1, NULL, &error);
   ASSERT_EQ(inst, NULL);
   ASSERT_TRUE(strstr(error.message, "unbound storage") != NULL);
@@ -4036,7 +4045,7 @@ TEST(model, import_rejects_duplicate_abi_storage_alias) {
   int ir_len = 0;
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
 
   free(ir);
   poly_ctx_destroy(ctx);
@@ -4077,7 +4086,7 @@ TEST(model, import_rejects_dynamic_abi_alias_with_persistent_state) {
   int ir_len = 0;
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
 
   free(ir);
   poly_ctx_destroy(ctx);
@@ -4118,7 +4127,7 @@ TEST(model, import_rejects_named_partial_view_state) {
   int ir_len = 0;
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
 
   free(ir);
   poly_ctx_destroy(ctx);
@@ -4177,7 +4186,7 @@ TEST(model, checkpoint_import_rejects_input_dependent_named_state_effect) {
   int checkpoint_len = 0;
   uint8_t *checkpoint = poly_safetensors_encode(&weight_entry, 1, NULL, &checkpoint_len);
   ASSERT_NOT_NULL(checkpoint);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, checkpoint, checkpoint_len), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, checkpoint, checkpoint_len, NULL), NULL);
 
   free(checkpoint);
   free(ir);
@@ -4281,7 +4290,7 @@ TEST(model, multi_entrypoint_shared_state_round_trips_across_policy_replacement)
   int weights_len = 0;
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir_after, ir_after_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir_after, ir_after_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_call(restored, "plus_ep", io, 1), 0);
   out = poly_model_buf_data_named(restored, "plus", &n);
@@ -4343,7 +4352,7 @@ TEST(model, float16_state_exports_and_imports_exact_storage_bytes) {
   int ir_len = 0;
   uint8_t *ir = poly_model_export_ir(inst, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   uint16_t *restored_raw = poly_model_param_data_raw(restored, 0, &numel);
   ASSERT_NOT_NULL(restored_raw);
@@ -4404,7 +4413,7 @@ TEST(model, supported_scalar_state_dtypes_round_trip_exact_storage_bytes) {
     uint8_t *weights = poly_model_export_weights(inst, &weights_len);
     ASSERT_NOT_NULL(ir);
     ASSERT_NOT_NULL(weights);
-    PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+    PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
     ASSERT_NOT_NULL(restored);
     ASSERT_INT_EQ(poly_model_param_dtype_id(restored, 0), dtype_id);
     ASSERT_INT_EQ(poly_model_param_nbytes(restored, 0), nbytes);
@@ -4455,8 +4464,8 @@ TEST(model, checkpoint_validation_is_shape_exact_and_transactional) {
   uint8_t *checkpoint = poly_safetensors_encode(rows, 2, NULL, &checkpoint_len);
   ASSERT_NOT_NULL(checkpoint);
   ASSERT_INT_EQ(poly_model_import_weights(inst, checkpoint, checkpoint_len), -1);
-  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "'b'"));
-  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "dtype or shape"));
+  ASSERT_TRUE(strstr(test_model_diagnostic(inst).message, "'b'"));
+  ASSERT_TRUE(strstr(test_model_diagnostic(inst).message, "dtype or shape"));
   ASSERT_FLOAT_EQ(poly_model_param_data(inst, 0, NULL)[0], 1.0f, 0.0f);
   ASSERT_FLOAT_EQ(poly_model_param_data(inst, 1, NULL)[0], 2.0f, 0.0f);
 
@@ -4466,12 +4475,12 @@ TEST(model, checkpoint_validation_is_shape_exact_and_transactional) {
   checkpoint = poly_safetensors_encode(rows, 2, NULL, &checkpoint_len);
   int unknown_rc = poly_model_import_weights(inst, checkpoint, checkpoint_len);
   ASSERT_TRUE(
-      strstr(poly_model_last_error(inst)->message, "unknown checkpoint tensor 'misspelled_b'")
+      strstr(test_model_diagnostic(inst).message, "unknown checkpoint tensor 'misspelled_b'")
   );
   free(checkpoint);
   checkpoint = poly_safetensors_encode(rows, 1, NULL, &checkpoint_len);
   int missing_rc = poly_model_import_weights(inst, checkpoint, checkpoint_len);
-  ASSERT_TRUE(strstr(poly_model_last_error(inst)->message, "missing required tensor 'b'"));
+  ASSERT_TRUE(strstr(test_model_diagnostic(inst).message, "missing required tensor 'b'"));
   free(checkpoint);
   bool unchanged = poly_model_param_data(inst, 0, NULL)[0] == 1.0f &&
                    poly_model_param_data(inst, 1, NULL)[0] == 2.0f;
@@ -4546,7 +4555,7 @@ TEST(model, fresh_import_rejects_special_before_scheduling) {
   int ir_len = 0;
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
 
   free(ir);
   poly_ctx_destroy(ctx);
@@ -4691,11 +4700,15 @@ TEST(model, later_build_failure_unwinds_named_value_snapshot_and_residency) {
   ASSERT_NOT_NULL(b_head_before);
   PolyBuffer a_residency_before = *a_head_before;
   PolyBuffer b_residency_before = *b_head_before;
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *failed = poly_model_from_bindings(ctx, bindings, 2, entrypoints, 1, NULL, &error);
   if (failed) poly_model_free(failed);
   ASSERT_EQ(failed, NULL);
-  ASSERT_TRUE(strstr(error.message, "failed to pack runtime model") != NULL);
+  ASSERT_TRUE(!strcmp(error.code, "MODEL_LOAD_FAILED"));
+  ASSERT_TRUE(!strcmp(error.phase, "model.construct"));
+  ASSERT_TRUE(!strcmp(error.operation, "poly_model_from_bindings"));
+  ASSERT_TRUE(strstr(error.message, "failed to construct Model") != NULL);
+  ASSERT_TRUE(strstr(error.details, "failed to pack runtime model") != NULL);
   ASSERT_INT_EQ(ctx->n_tensors, tensors_before);
   ASSERT_INT_EQ(ctx->mem_used, memory_before);
   /* Candidate initialization can write to a device before rollback. Counters
@@ -4826,7 +4839,7 @@ TEST(model, imported_alias_extent_must_match_exact_named_value) {
   uint8_t *ir = poly_ir_export(&spec, &ir_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_TRUE(ir_len > 0);
-  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0), NULL);
+  ASSERT_EQ(poly_model_from_ir(ir, ir_len, NULL, 0, NULL), NULL);
 
   free(ir);
   poly_ctx_destroy(ctx);
@@ -4873,7 +4886,7 @@ TEST(model, ambiguous_equal_logical_state_occurrences_fail_closed) {
   PolyEntrypointSpec entrypoints[] = {
       {.name = "forward", .outputs = outputs, .n_outputs = 1},
   };
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entrypoints, 1, NULL, &error);
   ASSERT_EQ(inst, NULL);
   ASSERT_TRUE(strstr(error.message, "ambiguous state occurrence") != NULL);
@@ -4923,7 +4936,7 @@ TEST(model, staged_state_aliases_share_storage) {
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
 
   int64_t rn0 = 0, rn1 = 0;
@@ -5007,7 +5020,7 @@ TEST(model, full_reshape_alias_round_trips_as_one_resource) {
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_PTR_EQ(
       poly_model_buf_data_named(restored, "base", NULL),
@@ -5073,7 +5086,7 @@ TEST(model, readonly_partial_view_round_trips_through_base_resource) {
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_forward(restored, NULL, 0), 0);
   int64_t numel = 0;
@@ -5124,7 +5137,7 @@ TEST(model, staged_canonical_names_round_trip_through_ir) {
   ASSERT_NOT_NULL(ir);
   ASSERT_TRUE(ir_len > 0);
 
-  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst2);
   ASSERT_INT_EQ(poly_model_param_count(inst2), 1);
   ASSERT_STR_EQ(poly_model_param_name(inst2, 0), "layers.0.weight");
@@ -5173,7 +5186,7 @@ TEST(model, from_binding_arrays_forward_e2e) {
   const char *entry_objectives[] = {NULL};
   uint32_t entry_flags[] = {0};
 
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *inst = poly_model_from_binding_arrays(
       ctx, binding_names, binding_roles, binding_tensors, binding_flags, 3, entry_names,
       entry_inputs, entry_input_counts, entry_outputs, entry_output_counts, entry_objectives,
@@ -5223,7 +5236,7 @@ TEST(model, from_bindings_state_snapshot_preserves_internal_alias_only) {
       .outputs = entry_outputs,
       .n_outputs = 1,
   };
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   bindings[2].flags = 0;
   ASSERT_TRUE(poly_model_from_bindings(ctx, bindings, 4, &entry, 1, NULL, &error) == NULL);
   bindings[2].flags = POLY_BIND_F_SNAPSHOT;
@@ -5285,7 +5298,7 @@ TEST(model, from_bindings_snapshots_lazy_host_parameter) {
   const char *entry_objectives[] = {NULL};
   uint32_t entry_flags[] = {0};
 
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *inst = poly_model_from_binding_arrays(
       ctx, binding_names, binding_roles, binding_tensors, binding_flags, 3, entry_names,
       entry_inputs, entry_input_counts, entry_outputs, entry_output_counts, entry_objectives,
@@ -5353,7 +5366,7 @@ TEST(model, from_bindings_snapshots_weak_scalar_as_strong_storage) {
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
 
   float xv = 2.0f;
@@ -5420,7 +5433,7 @@ TEST(model, from_binding_arrays_train_after_set_device_auto_updates_param) {
   const char *entry_objectives[] = {NULL, "loss"};
   uint32_t entry_flags[] = {0, 0};
 
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *inst = poly_model_from_binding_arrays(
       ctx, binding_names, binding_roles, binding_tensors, binding_flags, 5, entry_names,
       entry_inputs, entry_input_counts, entry_outputs, entry_output_counts, entry_objectives,
@@ -5596,16 +5609,26 @@ TEST(model, portable_staging_rejects_tensors_without_logical_source) {
   PolyModel *from_tensor = poly_model_new(ctx, NULL);
   ASSERT_NOT_NULL(from_tensor);
   ASSERT_INT_EQ(poly_model_output(from_tensor, "output", tensor), POLY_STATUS_INVALID);
-  const PolyModelError *from_tensor_error = poly_model_last_error(from_tensor);
+  PolyDiagnostic from_tensor_error_record;
+  const PolyDiagnostic *from_tensor_error =
+      poly_model_error_copy(
+          from_tensor, &from_tensor_error_record, sizeof(from_tensor_error_record)
+      ) >= 0
+          ? &from_tensor_error_record
+          : NULL;
   ASSERT_NOT_NULL(from_tensor_error);
   ASSERT_NOT_NULL(strstr(from_tensor_error->message, "logical"));
 
   PolyModel *declared = poly_model_new(ctx, NULL);
   ASSERT_NOT_NULL(declared);
   ASSERT_PTR_EQ(poly_model_input(declared, "x", POLY_FLOAT32, shape, 1), NULL);
-  const PolyModelError *declared_error = poly_model_last_error(declared);
+  PolyDiagnostic declared_error_record;
+  const PolyDiagnostic *declared_error =
+      poly_model_error_copy(declared, &declared_error_record, sizeof(declared_error_record)) >= 0
+          ? &declared_error_record
+          : NULL;
   ASSERT_NOT_NULL(declared_error);
-  ASSERT_INT_EQ(declared_error->code, POLY_STATUS_INVALID);
+  ASSERT_STR_EQ(declared_error->code, "INVALID_ARGUMENT");
   ASSERT_NOT_NULL(strstr(declared_error->message, "logical"));
 
   poly_model_free(declared);
@@ -5617,7 +5640,7 @@ TEST(model, portable_staging_rejects_tensors_without_logical_source) {
 TEST(model, param_enumeration) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   ASSERT_INT_EQ(poly_model_param_count(inst), 1);
@@ -5647,7 +5670,7 @@ static bool model_export_has_names(PolyModel *model, uint32_t flags, const char 
   uint8_t *bytes = poly_model_export_weights_ex(model, &length, flags);
   PolySafetensorViewEx *views =
       bytes ? poly_safetensors_decode_ex(bytes, length, &count, NULL) : NULL;
-  bool okay = count == n && poly_model_last_error(model)->code == POLY_STATUS_OK;
+  bool okay = count == n && strcmp(test_model_diagnostic(model).code, "") == 0;
   for (int i = 0; i < n; i++) {
     bool found = false;
     for (int j = 0; j < count; j++)
@@ -5765,8 +5788,9 @@ TEST(model, staged_export_flags_portable_storage_defaults) {
         model, &length, optimizer ? POLY_EXPORT_WEIGHTS_DEFAULT : POLY_EXPORT_WEIGHTS_PARAMS
     );
     PolyModel *restored =
-        bytes ? poly_model_from_bundle_into(ctx, bytes, length, test_ctx_execution_device(ctx))
-              : NULL;
+        bytes
+            ? poly_model_from_bundle_into(ctx, bytes, length, test_ctx_execution_device(ctx), NULL)
+            : NULL;
     float actual = -1;
     okay &= restored && poly_model_call(restored, "forward", NULL, 0) == 0;
     okay &= restored && poly_model_read_buf_named(restored, "out", &actual, sizeof(actual)) == 0 &&
@@ -5810,19 +5834,22 @@ TEST(model, staged_export_flags_reject_unrestorable_bundles) {
       ASSERT_INT_EQ(poly_model_build(model, NULL), 0);
       int length = 99;
       uint8_t *bytes = poly_model_save_bundle(model, &length);
-      okay &= !bytes && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_INVALID;
-      okay &= strstr(poly_model_last_error(model)->message, "hidden") != NULL;
+      okay &= !bytes && length == 0 &&
+              strcmp(test_model_diagnostic(model).code, "INVALID_ARGUMENT") == 0;
+      okay &= strstr(test_model_diagnostic(model).message, "hidden") != NULL;
       free(bytes);
       /* A weightless artifact can recreate a pure closed initializer, but
        * cannot recover an initializer depending on external storage. */
       length = 99;
       bytes = poly_model_save_bundle_ex(model, &length, POLY_EXPORT_WEIGHTS_PARAMS);
       if (external) {
-        okay &= !bytes && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_INVALID;
+        okay &= !bytes && length == 0 &&
+                strcmp(test_model_diagnostic(model).code, "INVALID_ARGUMENT") == 0;
       } else {
-        PolyModel *restored =
-            bytes ? poly_model_from_bundle_into(ctx, bytes, length, test_ctx_execution_device(ctx))
-                  : NULL;
+        PolyModel *restored = bytes ? poly_model_from_bundle_into(
+                                          ctx, bytes, length, test_ctx_execution_device(ctx), NULL
+                                      )
+                                    : NULL;
         float actual = 0;
         okay &= restored && poly_model_call(restored, "forward", NULL, 0) == 0;
         okay &= restored &&
@@ -5913,7 +5940,7 @@ TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_
   ASSERT_NOT_NULL(partial);
   PolyModelStateVersion before = poly_model_state_version(model);
   ASSERT_INT_EQ(poly_model_import_weights(model, partial, length), -1);
-  ASSERT_TRUE(strstr(poly_model_last_error(model)->message, "missing required tensor 'offset'"));
+  ASSERT_TRUE(strstr(test_model_diagnostic(model).message, "missing required tensor 'offset'"));
   PolyModelStateVersion after = poly_model_state_version(model);
   ASSERT_TRUE(
       before.mutation == after.mutation && before.transient == after.transient &&
@@ -5929,7 +5956,7 @@ TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_
    * They must keep loading even though explicit replacement is now complete. */
   int bundle_len = 0;
   uint8_t *bundle = poly_bundle_encode(ir, ir_len, partial, length, NULL, &bundle_len);
-  PolyModel *legacy = poly_model_from_bundle(bundle, bundle_len);
+  PolyModel *legacy = poly_model_from_bundle(bundle, bundle_len, NULL);
   ASSERT_NOT_NULL(legacy);
   ASSERT_INT_EQ(poly_model_call(legacy, "forward", NULL, 0), 0);
   ASSERT_INT_EQ(poly_model_read_buf_named(legacy, "output", &actual, sizeof(actual)), 0);
@@ -5941,11 +5968,11 @@ TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_
 
   partial = poly_safetensors_encode(entries, 2, NULL, &length);
   ASSERT_INT_EQ(poly_model_import_weights(model, partial, length), -1);
-  ASSERT_TRUE(strstr(poly_model_last_error(model)->message, "optim.slot"));
+  ASSERT_TRUE(strstr(test_model_diagnostic(model).message, "optim.slot"));
   free(partial);
   uint8_t *complete = poly_safetensors_encode(entries, 3, NULL, &length);
   ASSERT_INT_EQ(poly_model_import_weights(model, complete, length), 0);
-  ASSERT_INT_EQ(poly_model_last_error(model)->code, POLY_STATUS_OK);
+  ASSERT_STR_EQ(test_model_diagnostic(model).code, "");
   ASSERT_INT_EQ(poly_model_call(model, "forward", NULL, 0), 0);
   ASSERT_INT_EQ(poly_model_read_buf_named(model, "output", &actual, sizeof(actual)), 0);
   ASSERT_FLOAT_EQ(actual, 10, 0);
@@ -5975,7 +6002,7 @@ TEST(model, checkpoint_replacement_requires_exported_state_and_preserves_legacy_
 TEST(model, weights_round_trip) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Set param values */
@@ -5993,7 +6020,7 @@ TEST(model, weights_round_trip) {
   ASSERT_TRUE(st_len > 0);
 
   /* Create new model and import */
-  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, st, st_len);
+  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, st, st_len, NULL);
   ASSERT_NOT_NULL(inst2);
 
   float *w2 = poly_model_param_data(inst2, 0, &numel);
@@ -6012,7 +6039,7 @@ TEST(model, weights_round_trip) {
 TEST(model, export_ir_round_trip) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Re-export IR */
@@ -6022,7 +6049,7 @@ TEST(model, export_ir_round_trip) {
   ASSERT_TRUE(ir2_len > 0);
 
   /* Create new model from re-exported IR */
-  PolyModel *inst2 = poly_model_from_ir(ir2, ir2_len, NULL, 0);
+  PolyModel *inst2 = poly_model_from_ir(ir2, ir2_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst2);
   ASSERT_INT_EQ(poly_model_buf_count(inst2), 3);
   ASSERT_STR_EQ(poly_model_buf_name(inst2, 0), "a");
@@ -6037,7 +6064,7 @@ TEST(model, export_ir_round_trip) {
 TEST(model, train_step_sgd) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Init weights to 1.0 */
@@ -6133,8 +6160,8 @@ TEST(model, import_into_isolated_aliases_failure_and_lifetime) {
   uint8_t *bytes = poly_model_save_bundle(source, &len);
   ASSERT_NOT_NULL(bytes);
   PolyDevice preferred = poly_ctx_get_preferred_device(ctx);
-  PolyModel *a = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP);
-  PolyModel *b = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP);
+  PolyModel *a = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP, NULL);
+  PolyModel *b = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP, NULL);
   ASSERT_NOT_NULL(a);
   ASSERT_NOT_NULL(b);
   ASSERT_PTR_EQ(poly_model_ctx(a), ctx);
@@ -6160,11 +6187,11 @@ TEST(model, import_into_isolated_aliases_failure_and_lifetime) {
   uint8_t invalid_weights[] = {1, 2, 3};
   ASSERT_TRUE(
       poly_model_from_ir_into(
-          ctx, ir, ir_len, invalid_weights, sizeof(invalid_weights), POLY_DEVICE_INTERP
+          ctx, ir, ir_len, invalid_weights, sizeof(invalid_weights), POLY_DEVICE_INTERP, NULL
       ) == NULL
   );
   poly_model_test_fail_residency_roots_after(0);
-  ASSERT_TRUE(poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP) == NULL);
+  ASSERT_TRUE(poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP, NULL) == NULL);
   poly_model_test_fail_residency_roots_after(-1);
   poly_model_free(a);
   ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
@@ -6240,7 +6267,7 @@ TEST(model, tied_parameter_aliases_share_one_adam_state_family) {
   uint8_t *weights = poly_model_export_weights(inst, &weights_len);
   ASSERT_NOT_NULL(ir);
   ASSERT_NOT_NULL(weights);
-  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   ASSERT_INT_EQ(poly_model_set_device(restored, POLY_DEVICE_INTERP), 0);
   ASSERT_INT_EQ(poly_model_set_param_trainable(restored, 1, false), 0);
@@ -6490,7 +6517,7 @@ TEST(model, train_step_rewinds_vag_shape_scan_scratch) {
 TEST(model, train_step_adam) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Init weights */
@@ -6549,7 +6576,7 @@ static void test_safetensors_free_views(PolySafetensorView *views, int n, char *
 TEST(model, adam_optimizer_state_is_named_checkpoint_state) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   int64_t numel;
@@ -6620,7 +6647,7 @@ TEST(model, adam_optimizer_state_is_named_checkpoint_state) {
   int ir2_len = 0;
   uint8_t *ir2 = poly_model_export_ir(inst, &ir2_len);
   ASSERT_NOT_NULL(ir2);
-  PolyModel *restored = poly_model_from_ir(ir2, ir2_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir2, ir2_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   int rb1_idx = test_find_model_buf(restored, "optim.adam.b1_t");
   ASSERT_TRUE(rb1_idx >= 0);
@@ -6675,7 +6702,7 @@ TEST(model, adam_optimizer_state_is_named_checkpoint_state) {
 TEST(model, sgd_momentum_state_is_named_checkpoint_state) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   int64_t numel;
@@ -6739,7 +6766,7 @@ TEST(model, sgd_momentum_state_is_named_checkpoint_state) {
   int ir2_len = 0;
   uint8_t *ir2 = poly_model_export_ir(inst, &ir2_len);
   ASSERT_NOT_NULL(ir2);
-  PolyModel *restored = poly_model_from_ir(ir2, ir2_len, weights, weights_len);
+  PolyModel *restored = poly_model_from_ir(ir2, ir2_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(restored);
   int rb_idx = test_find_model_buf(restored, "optim.sgd.b.w");
   ASSERT_TRUE(rb_idx >= 0);
@@ -6782,7 +6809,7 @@ TEST(model, sgd_momentum_state_is_named_checkpoint_state) {
 TEST(model, inline_forward_copies_prefixed_weights) {
   int child_ir_len = 0;
   uint8_t *child_ir = make_train_ir(4, &child_ir_len);
-  PolyModel *child = poly_model_from_ir(child_ir, child_ir_len, NULL, 0);
+  PolyModel *child = poly_model_from_ir(child_ir, child_ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(child);
 
   int64_t n;
@@ -6882,7 +6909,7 @@ TEST(model, inline_computed_matrix_state_preserves_both_roots) {
         uint8_t *bytes = poly_model_save_bundle_ex(child, &len, POLY_EXPORT_WEIGHTS_PARAMS);
         ASSERT_NOT_NULL(bytes);
         poly_model_free(child);
-        child = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP);
+        child = poly_model_from_bundle_into(ctx, bytes, len, POLY_DEVICE_INTERP, NULL);
         free(bytes);
         ASSERT_NOT_NULL(child);
       }
@@ -6907,7 +6934,7 @@ TEST(model, inline_computed_matrix_state_preserves_both_roots) {
             -1
         );
         ASSERT_EQ(count, 0);
-        ASSERT_NOT_NULL(strstr(poly_model_last_error(parent)->message, "binding 'x'"));
+        ASSERT_NOT_NULL(strstr(test_model_diagnostic(parent).message, "binding 'x'"));
         poly_tensor_release(bad);
       }
       ASSERT_EQ(
@@ -6964,7 +6991,7 @@ TEST(model, inline_preserves_output_shape_across_repeated_calls) {
     int len = 0;
     uint8_t *ir = poly_model_export_ir(child, &len);
     ASSERT_NOT_NULL(ir);
-    PolyModel *loaded = poly_model_from_ir(ir, len, NULL, 0);
+    PolyModel *loaded = poly_model_from_ir(ir, len, NULL, 0, NULL);
     ASSERT_NOT_NULL(loaded);
     for (int imported = 0; imported < 2; imported++) {
       PolyModel *parent = poly_model_new(ctx, NULL);
@@ -7018,7 +7045,7 @@ TEST(model, inline_preserves_output_shape_across_repeated_calls) {
       if (status != 0)
         fprintf(
             stderr, "inline rank=%d imported=%d: %s\n", ndim, imported,
-            poly_model_last_error(parent)->message
+            test_model_diagnostic(parent).message
         );
       ASSERT_EQ(status, 0);
       ASSERT_EQ(
@@ -7042,7 +7069,7 @@ TEST(model, inline_preserves_output_shape_across_repeated_calls) {
 TEST(model, inline_frozen_submodel_not_updated_by_parent_train) {
   int child_ir_len = 0;
   uint8_t *child_ir = make_train_ir(4, &child_ir_len);
-  PolyModel *child = poly_model_from_ir(child_ir, child_ir_len, NULL, 0);
+  PolyModel *child = poly_model_from_ir(child_ir, child_ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(child);
   float *cw = poly_model_param_data(child, 0, NULL);
   for (int i = 0; i < 4; i++)
@@ -7163,7 +7190,7 @@ TEST(model, null_safety) {
 TEST(model, call_basic) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   float a_data[] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -7192,7 +7219,7 @@ TEST(model, call_basic) {
 TEST(model, set_device_interp) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Switch to interpreter */
@@ -7226,7 +7253,7 @@ TEST(model, cpu_vs_interp_forward) {
   uint8_t *ir = make_add_ir(&ir_len);
 
   /* Run on CPU */
-  PolyModel *inst_cpu = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst_cpu = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst_cpu);
 
   float a_data[] = {1.5f, 2.5f, 3.5f, 4.5f};
@@ -7240,7 +7267,7 @@ TEST(model, cpu_vs_interp_forward) {
   float *cpu_out = poly_model_buf_data(inst_cpu, 2, &numel);
 
   /* Run on INTERP */
-  PolyModel *inst_interp = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst_interp = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst_interp);
   ASSERT_INT_EQ(poly_model_set_device(inst_interp, POLY_DEVICE_INTERP), 0);
   ASSERT_INT_EQ(poly_model_forward(inst_interp, io, 2), 0);
@@ -7266,7 +7293,7 @@ TEST(model, cpu_vs_interp_train) {
       POLY_IO_BINDING_ARRAY("x", x, POLY_FLOAT32), POLY_IO_BINDING_ARRAY("y", y, POLY_FLOAT32)};
 
   /* CPU training */
-  PolyModel *inst_cpu = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst_cpu = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst_cpu);
   {
     int64_t n;
@@ -7282,7 +7309,7 @@ TEST(model, cpu_vs_interp_train) {
   }
 
   /* INTERP training */
-  PolyModel *inst_interp = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst_interp = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst_interp);
   ASSERT_INT_EQ(poly_model_set_device(inst_interp, POLY_DEVICE_INTERP), 0);
   {
@@ -7314,7 +7341,7 @@ TEST(model, cpu_vs_interp_train) {
 TEST(model, set_device_roundtrip) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   PolyCtx *ctx = poly_model_ctx(inst);
@@ -7378,7 +7405,7 @@ TEST(model, set_device_roundtrip) {
 TEST(model, set_device_name_preserves_exact_identity) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   PolyCtx *ctx = poly_model_ctx(inst);
   const char *names[] = {"CPU:1", "cpu:2", "CPU:0"};
@@ -7420,7 +7447,7 @@ TEST(model, set_device_name_preserves_exact_identity) {
 TEST(model, failed_owner_root_preparation_does_not_publish_placement) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   PolyUOp *old_buffer = poly_model_get_buffer(inst, "a");
@@ -7452,7 +7479,7 @@ TEST(model, failed_owner_root_preparation_does_not_publish_placement) {
 TEST(model, failed_owner_root_preparation_does_not_publish_vag) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   float x[] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -7474,7 +7501,7 @@ TEST(model, failed_owner_root_preparation_does_not_publish_vag) {
 TEST(model, failed_owner_root_preparation_preserves_optimizer_and_train_state) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   ASSERT_INT_EQ(poly_model_set_optimizer(inst, POLY_OPTIM_SGD, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f), 0);
 
@@ -7503,7 +7530,7 @@ TEST(model, failed_owner_root_preparation_preserves_optimizer_and_train_state) {
 TEST(model, failed_owner_root_preparation_does_not_publish_train_state) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   ASSERT_INT_EQ(poly_model_set_optimizer(inst, POLY_OPTIM_SGD, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f), 0);
 
@@ -7530,7 +7557,7 @@ TEST(model, failed_owner_root_preparation_does_not_publish_train_state) {
 TEST(model, failed_owner_root_preparation_does_not_publish_optimizer_buffers) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   ASSERT_INT_EQ(
       poly_model_set_optimizer(inst, POLY_OPTIM_ADAM, 0.01f, 0.9f, 0.999f, 1e-8f, 0.0f), 0
@@ -7561,7 +7588,7 @@ TEST(model, failed_owner_root_preparation_does_not_publish_optimizer_buffers) {
 TEST(model, failed_owner_root_preparation_preserves_trainable_state) {
   int ir_len = 0;
   uint8_t *ir = make_train_ir(4, &ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
   ASSERT_INT_EQ(poly_model_set_optimizer(inst, POLY_OPTIM_SGD, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f), 0);
   float x[] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -7682,7 +7709,7 @@ TEST(model, moved_mutation_portable_activation_fails_without_resource_identity) 
       .outputs = outputs,
       .n_outputs = 1,
   }};
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entries, 1, NULL, &error);
   /* The portable graph aliases the moved occurrence with x. Until logical
    * storage/effect identity is approved, activation must fail before exposing
@@ -7829,8 +7856,9 @@ TEST(model, explicit_module_device_map_places_named_regions_atomically) {
   uint8_t *portable_weights = poly_model_export_weights(inst, &portable_weights_len);
   ASSERT_NOT_NULL(portable_ir);
   ASSERT_NOT_NULL(portable_weights);
-  PolyModel *restored =
-      poly_model_from_ir(portable_ir, portable_ir_len, portable_weights, portable_weights_len);
+  PolyModel *restored = poly_model_from_ir(
+      portable_ir, portable_ir_len, portable_weights, portable_weights_len, NULL
+  );
   ASSERT_NOT_NULL(restored);
   PolyModelDeviceMapEntry restored_map[] = {
       {.module = "layers.0", .device = "CPU"},
@@ -8023,7 +8051,7 @@ TEST(model, explicit_module_device_map_places_named_regions_atomically) {
 TEST(model, set_device_unsupported) {
   int ir_len = 0;
   uint8_t *ir = make_add_ir(&ir_len);
-  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *inst = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* CUDA: fails if not available, succeeds if available -- both are valid */
@@ -8098,5 +8126,53 @@ TEST(model, captured_dynamic_calls_preserve_symbolic_views) {
   }
   poly_model_free(parent);
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+static int diagnostic_partial_copy(
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes,
+    void *dev_ctx
+) {
+  (void)dev_ctx;
+  memcpy(dst->ptr, src->ptr, nbytes);
+  return -1;
+}
+
+TEST(model, diagnostics_partial_buffer_write_outcome) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyModel *model = poly_model_new(ctx, NULL);
+  int64_t shape[] = {2};
+  PolyTensor *x = poly_model_input(model, "x", POLY_FLOAT32, shape, 1);
+  ASSERT_EQ(poly_model_output(model, "y", x), POLY_STATUS_OK);
+  const char *inputs[] = {"x"}, *outputs[] = {"y"};
+  ASSERT_EQ(poly_model_entrypoint(model, "forward", inputs, 1, outputs, 1, NULL), POLY_STATUS_OK);
+  ASSERT_EQ(poly_model_build(model, NULL), POLY_STATUS_OK);
+  float before[] = {1, 2}, after[] = {3, 4};
+  ASSERT_EQ(poly_model_write_buf_named(model, "x", before, sizeof(before)), 0);
+  PolyBuffer *storage = poly_buffer_get(ctx, poly_model_get_buffer(model, "x"));
+  ASSERT_NOT_NULL(storage);
+  const PolyAllocator *original = storage->allocator;
+  PolyDevice device = storage->device;
+  PolyAllocator injected = *original;
+  injected.copy_in = diagnostic_partial_copy;
+  /* A driver can report failure after touching storage. Inject that contract
+   * without GPU hardware, then restore the actual allocator before cleanup. */
+  storage->allocator = &injected;
+  storage->device = POLY_DEVICE_CUDA;
+  int rc = poly_model_write_buf_named(model, "x", after, sizeof(after));
+  PolyDiagnostic d;
+  int found = poly_model_error_copy(model, &d, sizeof(d));
+  bool changed = memcmp(storage->ptr, after, sizeof(after)) == 0;
+  storage->allocator = original;
+  storage->device = device;
+  poly_model_free(model);
+  poly_ctx_destroy(ctx);
+  ASSERT_EQ(rc, -1);
+  ASSERT_TRUE(changed);
+  ASSERT_EQ(found, 1);
+  ASSERT_STR_EQ(d.code, "TRANSFER_FAILED");
+  ASSERT_EQ(d.outcome, 2);
   PASS();
 }

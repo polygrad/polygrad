@@ -1,3 +1,4 @@
+#include "../core.h"
 #ifndef POLY_TORCH_DECODE_H
 #define POLY_TORCH_DECODE_H
 #include "decoded.h"
@@ -9,5 +10,5 @@
 #if defined(__GNUC__)
 __attribute__((visibility("hidden")))
 #endif
-int poly_torch_decode(const uint8_t *data, size_t len, PolyDecodedTensor **out, int *count);
+int poly_torch_decode(const uint8_t *data, size_t len, PolyDecodedTensor **out, int *count, PolyDiagnostic *diagnostic);
 #endif

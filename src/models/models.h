@@ -19,7 +19,7 @@ PolyModel *poly_model_from_config(
     const char *json,
     int len,
     PolyDevice device,
-    PolyModelError *err
+    PolyDiagnostic *err
 );
 enum { POLY_MODEL_CONSTRUCTIBLE = 1, POLY_MODEL_HF = 2, POLY_MODEL_GGUF = 4 };
 const char *poly_model_type_name(int index); /* NULL past the last type */

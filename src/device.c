@@ -1,6 +1,8 @@
+#include "error.h"
 /* device.c -- Buffer operations */
 
 #include "device.h"
+#include "runtime/checked.h"
 #include "ctx.h"
 #include "utils.h"
 #include "engine/schedule.h"
@@ -280,12 +282,15 @@ static void *disk_alloc(size_t nbytes, void *dev_ctx) {
 }
 
 static void *buffer_allocate_storage(
+    PolyCtx *ctx,
     const PolyAllocator *allocator,
     PolyUOp *device,
     size_t nbytes
 ) {
   if (!allocator || !allocator->alloc) return NULL;
-  return allocator->alloc(nbytes, allocator->alloc == disk_alloc ? device : allocator->dev_ctx);
+  return poly_allocator_alloc_in_scope(
+      ctx, allocator, nbytes, allocator->alloc == disk_alloc ? device : allocator->dev_ctx
+  );
 }
 
 static void disk_free_alloc(const PolyBuffer *buffer, void *dev_ctx) {
@@ -732,6 +737,10 @@ void poly_buffer_publish_metadata(PolyCtx *ctx, PolyUOp *key, PolyBuffer *buffer
   poly_ctx_buffer_changed(ctx, key);
 }
 
+int poly_buffer_copy(PolyBuffer *dst, const PolyBuffer *src) {
+  return poly_buffer_copy_in_scope(NULL, dst, src);
+}
+
 static size_t poly_buffer_nbytes_for_uop(PolyUOp *buf);
 
 /* Current tinygrad UOp.buffer creates an unallocated Buffer object on first
@@ -811,11 +820,12 @@ int poly_buffer_handle_ensure_allocated(PolyCtx *ctx, PolyBuffer *buffer) {
     buffer->allocator = backend ? backend->get_allocator() : NULL;
   }
   if (!buffer->allocator || !buffer->allocator->alloc) return -1;
-  if (poly_backend_ensure_open(buffer->device) != 0) return -1;
+  if (poly_backend_ensure_open_in_scope(ctx, buffer->device) != 0) return -1;
 
   if (!buffer->ptr) {
     if (buffer->nbytes == 0) return -1;
-    buffer->ptr = buffer_allocate_storage(buffer->allocator, buffer->device_uop, buffer->nbytes);
+    buffer->ptr =
+        buffer_allocate_storage(ctx, buffer->allocator, buffer->device_uop, buffer->nbytes);
     if (!buffer->ptr) return -1;
     /* DISK storage is the mapped file itself, including writes performed
      * through another BUFFER identity for this same path. */
@@ -835,7 +845,7 @@ int poly_buffer_handle_ensure_allocated(PolyCtx *ctx, PolyBuffer *buffer) {
    * this handle-level helper exact rather than output-only. */
   if (!buffer->valid && buffer->src && buffer->src->valid) {
     size_t copied = poly_buffer_copy_nbytes(buffer, buffer->src);
-    if (poly_buffer_copy(buffer, buffer->src) != 0) return -1;
+    if (poly_buffer_copy_in_scope(ctx, buffer, buffer->src) != 0) return -1;
     poly_ctx_record_buffer_copy(ctx, copied);
   }
   return 0;
@@ -861,7 +871,9 @@ int poly_buffer_handle_get_buf(PolyCtx *ctx, PolyBuffer *buffer, PolyDevice devi
       !buffer->base && !buffer->src && buffer->frontend_release && buffer->allocator &&
       buffer->allocator->alloc && buffer->allocator->free) {
     size_t alloc_nbytes = buffer->nbytes ? buffer->nbytes : 1;
-    void *ptr = buffer->allocator->alloc(alloc_nbytes, buffer->allocator->dev_ctx);
+    void *ptr = poly_allocator_alloc_in_scope(
+        ctx, buffer->allocator, alloc_nbytes, buffer->allocator->dev_ctx
+    );
     if (!ptr) return -1;
     if (buffer->nbytes > 0 &&
         poly_browser_host_copy_out((uintptr_t)buffer, ptr, buffer->nbytes) != 0) {
@@ -1389,7 +1401,7 @@ static const PolyAllocator *buffer_allocator(const PolyBuffer *b) {
   return be ? be->get_allocator() : NULL;
 }
 
-int poly_buffer_copy(PolyBuffer *dst, const PolyBuffer *src) {
+int poly_buffer_copy_in_scope(PolyCtx *ctx, PolyBuffer *dst, const PolyBuffer *src) {
   if (poly_buffer_failed(dst) || poly_buffer_failed(src)) return -1;
   if (!dst || !src) return -1;
 
@@ -1404,11 +1416,11 @@ int poly_buffer_copy(PolyBuffer *dst, const PolyBuffer *src) {
   bool dst_host_addressable = dst_alloc->host_addressable;
   bool src_host_addressable = src_alloc->host_addressable;
   if (dst_alloc == src_alloc && dst_alloc->copy_between) {
-    rc = dst_alloc->copy_between(dst, src, nbytes, dst_alloc->dev_ctx);
+    rc = poly_allocator_copy_in_scope(ctx, dst_alloc, dst_alloc->copy_between, dst, src, nbytes);
   } else if (dst_host_addressable && src_alloc->copy_out) {
-    rc = src_alloc->copy_out(dst, src, nbytes, src_alloc->dev_ctx);
+    rc = poly_allocator_copy_in_scope(ctx, src_alloc, src_alloc->copy_out, dst, src, nbytes);
   } else if (src_host_addressable && dst_alloc->copy_in) {
-    rc = dst_alloc->copy_in(dst, src, nbytes, dst_alloc->dev_ctx);
+    rc = poly_allocator_copy_in_scope(ctx, dst_alloc, dst_alloc->copy_in, dst, src, nbytes);
   } else {
     /* Allocator's missing transfer operations fail before staging or writes
      * (tinygrad device.py:_copyin/_copyout raise NotImplementedError). */
@@ -1416,8 +1428,9 @@ int poly_buffer_copy(PolyBuffer *dst, const PolyBuffer *src) {
     void *tmp = malloc(nbytes);
     if (!tmp) return -1;
     PolyBuffer tmp_view = poly_buffer_make_host_view(tmp, nbytes);
-    rc = src_alloc->copy_out(&tmp_view, src, nbytes, src_alloc->dev_ctx);
-    if (rc == 0) rc = dst_alloc->copy_in(dst, &tmp_view, nbytes, dst_alloc->dev_ctx);
+    rc = poly_allocator_copy_in_scope(ctx, src_alloc, src_alloc->copy_out, &tmp_view, src, nbytes);
+    if (rc == 0)
+      rc = poly_allocator_copy_in_scope(ctx, dst_alloc, dst_alloc->copy_in, dst, &tmp_view, nbytes);
     free(tmp);
   }
 
@@ -1454,14 +1467,14 @@ static int poly_buffer_alloc_residency(
     fprintf(stderr, "poly_buffer_allocate: no backend for device %d\n", device);
     return -1;
   }
-  if (poly_backend_ensure_open(device) != 0) {
+  if (poly_backend_ensure_open_in_scope(ctx, device) != 0) {
     fprintf(stderr, "poly_buffer_allocate: backend '%s' failed to open\n", be->name);
     return -1;
   }
   const PolyAllocator *alloc = be->get_allocator();
   if (!alloc) return -1;
   if (poly_ctx_collect_before_allocation(ctx, buf) != 0) return -1;
-  void *ptr = buffer_allocate_storage(alloc, poly_buffer_device_uop(ctx, buf, device), nbytes);
+  void *ptr = buffer_allocate_storage(ctx, alloc, poly_buffer_device_uop(ctx, buf, device), nbytes);
   if (!ptr) {
     fprintf(stderr, "poly_buffer_allocate: alloc(%zu) failed\n", nbytes);
     return -1;
@@ -1508,7 +1521,7 @@ static int poly_buffer_alloc_host_root(
   const PolyAllocator *alloc = be ? be->get_allocator() : NULL;
   if (!alloc || !alloc->host_addressable || !alloc->alloc) return -1;
   if (poly_ctx_collect_before_allocation(ctx, owner) != 0) return -1;
-  void *ptr = alloc->alloc(nbytes, alloc->dev_ctx);
+  void *ptr = poly_allocator_alloc_in_scope(ctx, alloc, nbytes, alloc->dev_ctx);
   if (!ptr) return -1;
   PolyBuffer *h = poly_buffer_handle_new(0);
   if (!h) {
@@ -1584,7 +1597,7 @@ int poly_buffer_ensure_host_current(PolyCtx *ctx, PolyUOp *buf, PolyBuffer **hos
   if (root && poly_device_is_host_addressable(root->device)) {
     if (!root->valid) {
       size_t copied = poly_buffer_copy_nbytes(root, cur);
-      if (!cur->valid || poly_buffer_copy(root, cur) != 0) return -1;
+      if (!cur->valid || poly_buffer_copy_in_scope(ctx, root, cur) != 0) return -1;
       poly_ctx_record_buffer_copy(ctx, copied);
     }
     if (host_out) *host_out = root;
@@ -1595,7 +1608,7 @@ int poly_buffer_ensure_host_current(PolyCtx *ctx, PolyUOp *buf, PolyBuffer **hos
   if (poly_buffer_alloc_host_root(ctx, buf, nbytes, false, &root) != 0) return -1;
   if (cur->valid) {
     size_t copied = poly_buffer_copy_nbytes(root, cur);
-    if (poly_buffer_copy(root, cur) != 0) {
+    if (poly_buffer_copy_in_scope(ctx, root, cur) != 0) {
       poly_buffer_free_chain(ctx, root);
       return -1;
     }
@@ -1683,7 +1696,7 @@ int poly_buffer_mark_host_written(PolyCtx *ctx, PolyUOp *buf) {
   return 0;
 }
 
-int poly_buffer_write(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes) {
+int poly_buffer_write_in_scope(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes) {
   if (!ctx || !buf || !src) return -1;
   PolyBuffer *cur = poly_buffer_get(ctx, buf);
   if (cur && cur->ptr && cur->allocator && !poly_device_is_host_addressable(cur->device)) {
@@ -1696,6 +1709,7 @@ int poly_buffer_write(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes
   if (poly_buffer_ensure_host_root_for_write(ctx, buf, &root) != 0 || !root || !root->ptr)
     return -1;
   if (nbytes == 0 || root->nbytes < nbytes) return -1;
+  poly_error_outcome(ctx, 2);
   memcpy(root->ptr, src, nbytes);
   root->valid = true;
   ctx->buffer_write_count++;
@@ -1765,7 +1779,7 @@ int poly_buffer_ensure_device_current(PolyCtx *ctx, PolyUOp *buf, PolyDevice dev
     if (cur->valid) return 0;
     if (!cur->src || !cur->src->valid) return -1;
     size_t copied = poly_buffer_copy_nbytes(cur, cur->src);
-    int rc = poly_buffer_copy(cur, cur->src);
+    int rc = poly_buffer_copy_in_scope(ctx, cur, cur->src);
     if (rc == 0) poly_ctx_record_buffer_copy(ctx, copied);
     return rc;
   }
@@ -1778,7 +1792,7 @@ int poly_buffer_ensure_device_current(PolyCtx *ctx, PolyUOp *buf, PolyDevice dev
   PolyBuffer *dst = NULL;
   if (poly_buffer_alloc_residency(ctx, buf, device, nbytes, false, src_root, &dst) != 0) return -1;
   size_t copied = poly_buffer_copy_nbytes(dst, source);
-  if (poly_buffer_copy(dst, source) != 0) {
+  if (poly_buffer_copy_in_scope(ctx, dst, source) != 0) {
     poly_buffer_free_chain(ctx, dst);
     return -1;
   }
@@ -1807,7 +1821,7 @@ int poly_buffer_allocate(PolyCtx *ctx, PolyUOp *buf, PolyDevice device) {
   return poly_buffer_ensure_device_allocated(ctx, buf, device);
 }
 
-int poly_buffer_ensure_allocated(PolyCtx *ctx, PolyUOp *buf, PolyDevice device) {
+int poly_buffer_ensure_allocated_in_scope(PolyCtx *ctx, PolyUOp *buf, PolyDevice device) {
   if (!ctx || !buf) return -1;
   PolyBuffer *b = poly_buffer_get(ctx, buf);
   if (poly_buffer_failed(b)) return -1;
@@ -1836,7 +1850,11 @@ int poly_buffer_copyin(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbyte
   if (!b || !b->ptr || !b->allocator || !b->allocator->copy_in || nbytes == 0 || b->nbytes < nbytes)
     return -1;
   PolyBuffer src_view = poly_buffer_make_host_view((void *)src, nbytes);
-  int rc = b->allocator->copy_in(b, &src_view, nbytes, b->allocator->dev_ctx);
+  /* A driver may fail after touching the destination. This diagnostic fact is
+   * separate from LINEAR's execution/poisoning epoch and must survive fallback. */
+  poly_error_outcome(ctx, 2);
+  int rc =
+      poly_allocator_copy_in_scope(ctx, b->allocator, b->allocator->copy_in, b, &src_view, nbytes);
   if (rc == 0) {
     b->valid = true;
     if (b->src) b->src->valid = false;
@@ -1852,7 +1870,8 @@ int poly_buffer_copyout(PolyCtx *ctx, PolyUOp *buf, void *dst, size_t nbytes) {
       b->nbytes < nbytes)
     return -1;
   PolyBuffer dst_view = poly_buffer_make_host_view(dst, nbytes);
-  int rc = b->allocator->copy_out(&dst_view, b, nbytes, b->allocator->dev_ctx);
+  int rc =
+      poly_allocator_copy_in_scope(ctx, b->allocator, b->allocator->copy_out, &dst_view, b, nbytes);
   if (rc == 0 && b->src && dst == b->src->ptr) b->src->valid = true;
   return rc;
 }
@@ -1881,7 +1900,7 @@ static int buffer_read_source_into(
     memmove(dst, source->ptr, nbytes);
   } else {
     PolyBuffer output = poly_buffer_make_host_view(dst, nbytes);
-    if (poly_buffer_copy(&output, source) != 0) return -1;
+    if (poly_buffer_copy_in_scope(ctx, &output, source) != 0) return -1;
     poly_ctx_record_buffer_copy(ctx, nbytes);
   }
   ctx->buffer_read_count++;
@@ -1889,7 +1908,7 @@ static int buffer_read_source_into(
   return 0;
 }
 
-int poly_buffer_read(PolyCtx *ctx, PolyUOp *buf, void *dst, size_t nbytes) {
+int poly_buffer_read_in_scope(PolyCtx *ctx, PolyUOp *buf, void *dst, size_t nbytes) {
   if (!ctx || !buf || !dst || !nbytes) return -1;
   const PolyBuffer *source = buffer_read_source(ctx, buf, nbytes);
   return source ? buffer_read_source_into(ctx, source, dst, nbytes) : -1;
@@ -1928,7 +1947,10 @@ int poly_buffer_read_many_checked(
   for (int i = 0; i < n; i++)
     if (sizes[i] && sources[i]->device != POLY_DEVICE_WEBGPU) webgpu = false;
   if (webgpu) {
-    rc = poly_webgpu_read_buffers(sources, dsts, sizes, n, execution_status);
+    PolyDiagnostic diagnostic;
+    diagnostic.severity = 0;
+    rc = poly_webgpu_read_buffers_checked(sources, dsts, sizes, n, execution_status, &diagnostic);
+    if (rc) poly_error_import(ctx, &diagnostic);
     end_batch = false;
     if (!rc)
       for (int i = 0; i < n; i++)
@@ -1942,7 +1964,7 @@ int poly_buffer_read_many_checked(
 #endif
 #ifdef __EMSCRIPTEN__
   if (end_batch) {
-    *execution_status = poly_webgpu_batch_end(1);
+    *execution_status = poly_webgpu_batch_end_in_scope(ctx, 1);
     end_batch = false;
     if (*execution_status) goto done;
   }
@@ -1952,7 +1974,7 @@ int poly_buffer_read_many_checked(
     if (sizes[i]) rc = buffer_read_source_into(ctx, sources[i], dsts[i], sizes[i]);
 done:
 #ifdef __EMSCRIPTEN__
-  if (end_batch) *execution_status = poly_webgpu_batch_end(1);
+  if (end_batch) *execution_status = poly_webgpu_batch_end_in_scope(ctx, 1);
 #else
   (void)end_batch;
 #endif
@@ -1962,4 +1984,37 @@ done:
 
 int poly_buffer_read_many(PolyCtx *ctx, PolyUOp **bufs, void **dsts, const size_t *sizes, int n) {
   return poly_buffer_read_many_checked(ctx, bufs, dsts, sizes, n, NULL);
+}
+
+/* Public buffer access is also used directly by JS Tensor materialization.
+ * Internal Tensor/Model execution uses the explicit in-scope variants above. */
+int poly_buffer_read(PolyCtx *ctx, PolyUOp *buf, void *dst, size_t nbytes) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
+  int rc = poly_buffer_read_in_scope(ctx, buf, dst, nbytes);
+  if (rc) poly_error_set(ctx, "BUFFER_READ_FAILED", "buffer.read", "buffer read failed");
+  poly_error_end(ctx, &scope, rc);
+  return rc;
+}
+int poly_buffer_write(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
+  int rc = poly_buffer_write_in_scope(ctx, buf, src, nbytes);
+  if (rc) {
+    poly_error_set(ctx, "BUFFER_WRITE_FAILED", "buffer.write", "buffer write failed");
+  }
+  poly_error_end(ctx, &scope, rc);
+  return rc;
+}
+int poly_buffer_ensure_allocated(PolyCtx *ctx, PolyUOp *buf, PolyDevice device) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
+  int rc = poly_buffer_ensure_allocated_in_scope(ctx, buf, device);
+  if (rc)
+    poly_error_set(ctx, "BUFFER_ALLOCATION_FAILED", "buffer.allocate", "buffer allocation failed");
+  poly_error_end(ctx, &scope, rc);
+  return rc;
 }

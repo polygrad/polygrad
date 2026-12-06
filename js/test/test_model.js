@@ -184,7 +184,9 @@ async function runModelTests(pg) {
     try {
       let error = null
       try { pg.Model.fromIR(source.exportIR()) } catch (err) { error = err }
-      assert(error && /failed to create PolyModel/.test(error.message), 'expected closed-state rejection')
+      assert(error && error.code === 'MODEL_LOAD_FAILED', 'expected closed-state rejection')
+      assert(error.diagnostic.phase === 'model.import.initialize')
+      assert(/not a closed initializer/.test(error.message), 'missing initializer cause')
     } finally {
       source.dispose()
     }

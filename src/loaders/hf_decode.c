@@ -6,7 +6,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "hf_decode.h"
-#include "import_error.h"
+#include "../error.h"
 #include "torch_decode.h"
 #include "../safetensors.h"
 #include "../../vendor/cjson/cJSON.h"
@@ -44,12 +44,18 @@ static cJSON *hf_manifest_json(const char *text) {
   return cJSON_ParseWithOpts(text, NULL, 1);
 }
 
-int poly_hf_plan(const char *files_json, const char *index_json, char *out, int capacity) {
+int poly_hf_plan(
+    const char *files_json,
+    const char *index_json,
+    char *out,
+    int capacity,
+    PolyDiagnostic *diagnostic
+) {
   cJSON *listing = hf_manifest_json(files_json), *index = NULL, *result = NULL;
   char **names = NULL, **shards = NULL, *encoded = NULL;
   const char *error = "invalid checkpoint file list";
   int rc = -1, count = cJSON_GetArraySize(listing), n_shards = 0;
-  poly_import_error_clear();
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
   if (!cJSON_IsArray(listing) || count <= 0 || count > 100000) goto done;
   names = malloc((size_t)count * sizeof(*names));
   if (!names) goto oom;
@@ -119,7 +125,10 @@ int poly_hf_plan(const char *files_json, const char *index_json, char *out, int 
 oom:
   error = "checkpoint planning allocation failed";
 done:
-  if (rc < 0) poly_import_error_set(POLY_IMPORT_ERR_PARSE, "Hugging Face: %s", error);
+  if (rc < 0)
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.hf", "Hugging Face: %s", error
+    );
   free(encoded);
   free(shards);
   free(names);
@@ -153,21 +162,27 @@ int poly_hf_decode(
     const uint8_t **weight_files,
     const int64_t *weight_lens,
     int n_weight_files,
-    PolyHfDecoded **out
+    PolyHfDecoded **out,
+    PolyDiagnostic *diagnostic
 ) {
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
   if (!out) return -1;
   *out = NULL;
 
   if (!config_json || config_len <= 0 || n_weight_files < 0 ||
       (n_weight_files && (!weight_files || !weight_lens))) {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "invalid HF config or shard table");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.hf", "invalid HF config or shard table"
+    );
     return -1;
   }
 
   cJSON *config = cJSON_ParseWithLength(config_json, (size_t)config_len);
   if (!config || !cJSON_IsObject(config)) {
     cJSON_Delete(config);
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "failed to parse config.json");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.hf", "failed to parse config.json"
+    );
     return -1;
   }
 
@@ -177,7 +192,9 @@ int poly_hf_decode(
   PolyHfDecoded *hf = hf_allocation_fails() ? NULL : calloc(1, sizeof(PolyHfDecoded));
   if (!hf) {
     cJSON_Delete(config);
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "HF allocation failed");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_INTERNAL", "import.hf", "HF allocation failed"
+    );
     return -1;
   }
   hf->config = config;
@@ -187,14 +204,17 @@ int poly_hf_decode(
   for (int f = 0; f < n_weight_files; f++) {
     int n = 0;
     if (!weight_files[f] || weight_lens[f] < 0 || (uint64_t)weight_lens[f] > SIZE_MAX) {
-      poly_import_error_set(POLY_IMPORT_ERR_PARSE, "invalid weight file %d", f);
+      poly_diagnostic_setf(
+          diagnostic, __func__, "IMPORT_PARSE", "import.hf", "invalid weight file %d", f
+      );
       goto fail;
     }
     /* Dispatch by container signature, never retry an invalid safetensors file
      * as pickle. Both decoders publish the same contiguous tensor contract. */
     if (weight_lens[f] >= 4 && !memcmp(weight_files[f], "PK\003\004", 4)) {
       PolyDecodedTensor *decoded = NULL;
-      if (poly_torch_decode(weight_files[f], (size_t)weight_lens[f], &decoded, &n)) goto fail;
+      if (poly_torch_decode(weight_files[f], (size_t)weight_lens[f], &decoded, &n, diagnostic))
+        goto fail;
       PolyDecodedTensor *next = NULL;
       if (n <= INT_MAX - hf->n_tensors && (size_t)(hf->n_tensors + n) <= SIZE_MAX / sizeof(*next) &&
           !hf_allocation_fails())
@@ -205,7 +225,10 @@ int poly_hf_decode(
         for (int i = 0; i < n; i++)
           free(decoded[i].name);
         free(decoded);
-        poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "HF tensor table allocation failed");
+        poly_diagnostic_setf(
+            diagnostic, __func__, "IMPORT_INTERNAL", "import.hf",
+            "HF tensor table allocation failed"
+        );
         goto fail;
       }
       hf->tensors = next;
@@ -217,7 +240,9 @@ int poly_hf_decode(
     PolySafetensorViewEx *views =
         poly_safetensors_decode_ex(weight_files[f], weight_lens[f], &n, NULL);
     if (!views) {
-      poly_import_error_set(POLY_IMPORT_ERR_PARSE, "failed to decode weight file %d", f);
+      poly_diagnostic_setf(
+          diagnostic, __func__, "IMPORT_PARSE", "import.hf", "failed to decode weight file %d", f
+      );
       goto fail;
     }
     if (n > 0) {
@@ -229,7 +254,10 @@ int poly_hf_decode(
         for (int i = 0; i < n; i++)
           free(views[i].name);
         free(views);
-        poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "HF tensor table allocation failed");
+        poly_diagnostic_setf(
+            diagnostic, __func__, "IMPORT_INTERNAL", "import.hf",
+            "HF tensor table allocation failed"
+        );
         goto fail;
       }
       hf->tensors = next;
@@ -252,7 +280,7 @@ int poly_hf_decode(
     free(views);
   }
 
-  if (decoded_names_unique(hf->tensors, hf->n_tensors) != 0) goto fail;
+  if (decoded_names_unique(hf->tensors, hf->n_tensors, diagnostic) != 0) goto fail;
   *out = hf;
   return 0;
 

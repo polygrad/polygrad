@@ -1,11 +1,12 @@
 #include "test_harness.h"
 #include "../vendor/cjson/cJSON.h"
 #include "../src/loaders/hf_decode.h"
-#include "../src/loaders/import_error.h"
+#include "../src/core.h"
 
 void poly_test_torch_alloc_fail_after(int n);
 
 TEST(torch_checkpoint, plan_contract) {
+  PolyDiagnostic diagnostic = {0};
   FILE *f = fopen("test/fixtures/hf_plan.json", "rb");
   ASSERT_NOT_NULL(f);
   char data[8192];
@@ -21,18 +22,18 @@ TEST(torch_checkpoint, plan_contract) {
     char *index =
         idx ? (cJSON_IsString(idx) ? strdup(idx->valuestring) : cJSON_PrintUnformatted(idx)) : NULL;
     cJSON *err = cJSON_GetObjectItemCaseSensitive(row, "error");
-    int size = poly_hf_plan(listing, index, NULL, 0);
+    int size = poly_hf_plan(listing, index, NULL, 0, &diagnostic);
     if (err) {
       ASSERT_TRUE(size < 0);
-      ASSERT_NOT_NULL(strstr(poly_import_last_error_message(), err->valuestring));
+      ASSERT_NOT_NULL(strstr(diagnostic.message, err->valuestring));
     } else {
       ASSERT_TRUE(size > 0);
       char *out = malloc((size_t)size);
       ASSERT_NOT_NULL(out);
       memset(out, '!', (size_t)size);
-      ASSERT_EQ(poly_hf_plan(listing, index, out, size - 1), size);
+      ASSERT_EQ(poly_hf_plan(listing, index, out, size - 1, &diagnostic), size);
       ASSERT_TRUE(out[0] == '!');
-      ASSERT_EQ(poly_hf_plan(listing, index, out, size), size);
+      ASSERT_EQ(poly_hf_plan(listing, index, out, size, &diagnostic), size);
       cJSON *plan = cJSON_Parse(out);
       ASSERT_TRUE(cJSON_Compare(plan, cJSON_GetObjectItemCaseSensitive(row, "expected"), 1));
       cJSON_Delete(plan);
@@ -87,7 +88,7 @@ TEST(torch_checkpoint, checkpoint_layouts_dtypes_and_aliases) {
     ASSERT_NOT_NULL(bytes);
     const uint8_t *files[] = {bytes};
     PolyHfDecoded *decoded = NULL;
-    ASSERT_INT_EQ(poly_hf_decode("{}", 2, files, &len, 1, &decoded), 0);
+    ASSERT_INT_EQ(poly_hf_decode("{}", 2, files, &len, 1, &decoded, NULL), 0);
     cJSON *expected = cJSON_GetObjectItemCaseSensitive(row, "tensors"), *item;
     ASSERT_INT_EQ(decoded->n_tensors, cJSON_GetArraySize(expected));
     int i = 0;
@@ -116,6 +117,7 @@ TEST(torch_checkpoint, checkpoint_layouts_dtypes_and_aliases) {
 }
 
 TEST(torch_checkpoint, allocation_failure_unwinds_without_publication) {
+  PolyDiagnostic diagnostic = {0};
   cJSON *fixture = torch_fixture();
   ASSERT_NOT_NULL(fixture);
   int64_t len;
@@ -128,7 +130,7 @@ TEST(torch_checkpoint, allocation_failure_unwinds_without_publication) {
   for (int n = 0; n < 2000; n++) {
     poly_test_torch_alloc_fail_after(n);
     PolyHfDecoded *decoded = NULL;
-    int rc = poly_hf_decode("{}", 2, files, &len, 1, &decoded);
+    int rc = poly_hf_decode("{}", 2, files, &len, 1, &decoded, &diagnostic);
     poly_test_torch_alloc_fail_after(-1);
     if (!rc) {
       poly_hf_decoded_free(decoded);
@@ -136,7 +138,7 @@ TEST(torch_checkpoint, allocation_failure_unwinds_without_publication) {
       break;
     }
     ASSERT_TRUE(decoded == NULL);
-    ASSERT_TRUE(strstr(poly_import_last_error_message(), "PyTorch checkpoint") != NULL);
+    ASSERT_TRUE(strstr(diagnostic.message, "PyTorch checkpoint") != NULL);
   }
   ASSERT_TRUE(reached_success);
   free(bytes);
@@ -153,15 +155,15 @@ TEST(torch_checkpoint, truncation_checksum_and_duplicate_shards) {
   const uint8_t *files[] = {bytes, bytes};
   PolyHfDecoded *decoded = NULL;
   for (int64_t truncated = 0; truncated < len; truncated += 13) {
-    ASSERT_TRUE(poly_hf_decode("{}", 2, files, &truncated, 1, &decoded) != 0);
+    ASSERT_TRUE(poly_hf_decode("{}", 2, files, &truncated, 1, &decoded, NULL) != 0);
     ASSERT_TRUE(decoded == NULL);
   }
   int64_t lengths[] = {len, len};
-  ASSERT_TRUE(poly_hf_decode("{}", 2, files, lengths, 2, &decoded) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, files, lengths, 2, &decoded, NULL) != 0);
   ASSERT_TRUE(decoded == NULL);
   /* The first local entry is data.pkl; corrupt it without updating the CRC. */
   bytes[64] ^= 1;
-  ASSERT_TRUE(poly_hf_decode("{}", 2, files, &len, 1, &decoded) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, files, &len, 1, &decoded, NULL) != 0);
   ASSERT_TRUE(decoded == NULL);
   free(bytes);
   cJSON_Delete(fixture);

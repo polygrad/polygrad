@@ -64,7 +64,7 @@ static PolyTensor *tabm_embeddings(
     int features,
     int width,
     const cJSON *spec,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   PolyCtx *ctx = poly_model_ctx(model);
   const char *type = cJSON_GetObjectItemCaseSensitive(spec, "type")->valuestring;
@@ -156,7 +156,7 @@ invalid_bins:
   return NULL;
 }
 
-PolyModel *model_tabm_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_tabm_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   /* A misspelled or unsupported recipe option must not silently train a
    * different model. Keep the accepted keys beside the fields consumed below. */
   const char *keys[] = {"format",     "type", "layers",    "n_ensemble", "batch_size",    "seed",

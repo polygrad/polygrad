@@ -60,7 +60,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (size > INT_MAX) return 0;
   if (!strcmp(format, "gguf")) {
     PolyGgufDecoded *g = NULL;
-    if (poly_gguf_decode(data, (int64_t)size, &g) == 0) {
+    if (poly_gguf_decode(data, (int64_t)size, &g, NULL) == 0) {
       for (int i = 0; i < g->n_tensors; i++)
         free(poly_decoded_tensor_to_f32(&g->tensors[i]));
       poly_gguf_decoded_free(g);
@@ -95,9 +95,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     } else if (!strcmp(format, "bundle")) {
       PolyBundleSections sections;
       (void)poly_bundle_decode(data, (int)size, &sections);
-      poly_model_free(poly_model_from_bundle_into(ctx, data, (int)size, POLY_DEVICE_INTERP));
+      poly_model_free(poly_model_from_bundle_into(ctx, data, (int)size, POLY_DEVICE_INTERP, NULL));
     } else {
-      poly_model_free(poly_onnx_load_into(ctx, data, (int64_t)size, NULL, POLY_DEVICE_INTERP));
+      poly_model_free(poly_onnx_load_into(ctx, data, (int64_t)size, NULL, POLY_DEVICE_INTERP, NULL)
+      );
     }
     assert(ctx->n_tensors == 0);
     poly_ctx_destroy(ctx);

@@ -100,7 +100,7 @@ TEST(safetensors, incremental_import_abort_states) {
       ctx,
       "{\"model_type\":\"gpt2\",\"n_embd\":16,\"n_head\":2,\"n_layer\":1,\"vocab_size\":32,\"n_"
       "positions\":4}",
-      1, 4, POLY_DEVICE_INTERP
+      1, 4, POLY_DEVICE_INTERP, NULL
   );
   ASSERT_TRUE(s != NULL);
   ASSERT_EQ(poly_hf_import_request(s), NULL);

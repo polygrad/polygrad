@@ -30,7 +30,7 @@ typedef struct PolyImportPlan {
 __attribute__((visibility("hidden")))
 #endif
 PolyBindIndex *
-poly_bind_index_create_planned(PolyModel *inst, PolyImportPlan *plan);
+poly_bind_index_create_planned(PolyModel *inst, PolyImportPlan *plan, PolyDiagnostic *diagnostic);
 
 #if defined(__GNUC__)
 __attribute__((visibility("hidden")))
@@ -39,7 +39,7 @@ int poly_import_tensors_equal(
     PolyBindIndex *idx, const PolyDecodedTensor *a, const PolyDecodedTensor *b, bool as_f32
 );
 
-PolyBindIndex *poly_bind_index_create(PolyModel *inst);
+PolyBindIndex *poly_bind_index_create(PolyModel *inst, PolyDiagnostic *diagnostic);
 void poly_bind_index_destroy(PolyBindIndex *idx);
 /* Buffer index, or -1 if absent. Used for duplicate/role validation at import. */
 int poly_bind_index_find(const PolyBindIndex *idx, const char *name);
@@ -53,7 +53,8 @@ PolyTensor *poly_import_parameter(
     int count,
     const char *name,
     const int64_t *shape,
-    int ndim
+    int ndim,
+    PolyDiagnostic *diagnostic
 );
 
 /*

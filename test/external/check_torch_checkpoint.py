@@ -20,7 +20,7 @@ parser.add_argument('checkpoints', nargs='+', type=Path)
 args = parser.parse_args()
 lib = _ffi.get_lib()
 lib.poly_hf_decode.argtypes = [C.c_char_p, C.c_int, C.POINTER(C.c_void_p), C.POINTER(C.c_int64),
-                               C.c_int, C.POINTER(C.POINTER(Decoded))]
+                               C.c_int, C.POINTER(C.POINTER(Decoded)), C.POINTER(_ffi.PolyDiagnostic)]
 lib.poly_hf_decode.restype = C.c_int
 lib.poly_hf_decoded_free.argtypes = [C.POINTER(Decoded)]
 for path in args.checkpoints:
@@ -28,8 +28,9 @@ for path in args.checkpoints:
     with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY) as data:
         pointer = C.addressof(C.c_char.from_buffer(data))
         result = C.POINTER(Decoded)()
-        rc = lib.poly_hf_decode(b'{}', 2, (C.c_void_p * 1)(pointer), (C.c_int64 * 1)(len(data)), 1, C.byref(result))
-        if rc: raise RuntimeError(lib.poly_import_last_error_message())
+        diagnostic = _ffi.PolyDiagnostic()
+        rc = lib.poly_hf_decode(b'{}', 2, (C.c_void_p * 1)(pointer), (C.c_int64 * 1)(len(data)), 1, C.byref(result), C.byref(diagnostic))
+        if rc: raise _ffi.diagnostic_exception(diagnostic, 'checkpoint decode failed')
         try:
             assert result.contents.n_tensors == len(expected)
             for i in range(result.contents.n_tensors):

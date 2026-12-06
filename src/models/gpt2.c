@@ -54,10 +54,12 @@ GPT2Config poly_gpt2_config_default(void) {
 
 /* GPT-2 Builder */
 
-static PolyModel *gpt2_build(PolyCtx *ctx, const GPT2Config *cfg, PolyModelError *err) {
+static PolyModel *gpt2_build(PolyCtx *ctx, const GPT2Config *cfg, PolyDiagnostic *err) {
   /* Validate the divisor before deriving head width from untrusted config. */
-  if (!cfg || cfg->n_layer < 1 || cfg->n_embd < 1 || cfg->vocab_size < 1 || cfg->n_head < 1)
+  if (!cfg || cfg->n_layer < 1 || cfg->n_embd < 1 || cfg->vocab_size < 1 || cfg->n_head < 1) {
+    model_factory_error(err, "config", "n_layer, n_embd, vocab_size and n_head must be positive");
     return NULL;
+  }
 
   int V = cfg->vocab_size;
   int D = cfg->n_embd;
@@ -215,19 +217,32 @@ static PolyModel *gpt2_build(PolyCtx *ctx, const GPT2Config *cfg, PolyModelError
   return inst;
 
 fail_pre_build:
+  if (err && err->severity != 2) poly_model_error_copy(inst, err, sizeof(*err));
   poly_model_free(inst);
   return NULL;
 }
 
 /* Standalone C callers own a context through the returned Model; frontends
  * use the context-taking form so Runtime disposal reaches every family. */
-PolyModel *poly_gpt2_into(PolyCtx *ctx, const GPT2Config *cfg, PolyDevice device) {
+static PolyModel *gpt2_into_checked(
+    PolyCtx *ctx,
+    const GPT2Config *cfg,
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
+) {
   PolyModelFactoryScope scope;
-  if (!model_factory_begin(&scope, ctx, device)) return NULL;
-  return model_factory_end(&scope, gpt2_build(scope.ctx, cfg, NULL));
+  if (!model_factory_begin(&scope, ctx, device)) {
+    model_factory_error(diagnostic, "runtime", "construction requires an idle executable runtime");
+    return NULL;
+  }
+  return model_factory_end(&scope, gpt2_build(scope.ctx, cfg, diagnostic));
 }
 
-PolyModel *model_gpt2_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *poly_gpt2_into(PolyCtx *ctx, const GPT2Config *cfg, PolyDevice device) {
+  return gpt2_into_checked(ctx, cfg, device, NULL);
+}
+
+PolyModel *model_gpt2_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   return model_gpt2_configure(ctx, root, poly_gpt2_config_default(), err);
 }
 
@@ -235,7 +250,7 @@ PolyModel *model_gpt2_configure(
     PolyCtx *ctx,
     const cJSON *root,
     GPT2Config cfg,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   const char *keys[] = {"vocab_size", "n_embd", "n_head", "n_layer", "n_positions", "batch_size"};
   for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++)
@@ -263,7 +278,7 @@ PolyModel *model_gpt2_configure(
 #include "../loaders/hf_decode.h"
 #include "../loaders/bind.h"
 #include "registry.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 
 static const char *gpt2_strip_prefix(const char *name, const char *prefix) {
   size_t plen = strlen(prefix);
@@ -314,11 +329,13 @@ PolyModel *model_gpt2_from_hf_decoded(const PolyHfDecoded *hf, const PolyGeneric
   if (max_batch > 0) cfg.batch_size = max_batch;
   if (max_seq_len > 0) cfg.max_seq_len = max_seq_len;
 
-  PolyModel *inst = poly_gpt2_into(ctx, &cfg, device);
+  PolyModel *inst = gpt2_into_checked(ctx, &cfg, device, opts ? opts->diagnostic : NULL);
   if (!inst) return NULL;
 
   /* Missing options/context select the standalone, Model-owned context path. */
-  PolyBindIndex *idx = poly_bind_index_create_planned(inst, opts ? opts->plan : NULL);
+  PolyBindIndex *idx = poly_bind_index_create_planned(
+      inst, opts ? opts->plan : NULL, opts ? opts->diagnostic : NULL
+  );
   if (!idx) {
     poly_model_free(inst);
     return NULL;
@@ -421,8 +438,9 @@ PolyModel *model_gpt2_from_gguf_decoded(
     const PolyGenericImportOpts *opts
 ) {
   if (opts && opts->cache_capacity) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "GPT2 does not support cached generation"
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind",
+        "GPT2 does not support cached generation"
     );
     return NULL;
   }
@@ -451,10 +469,10 @@ PolyModel *model_gpt2_from_gguf_decoded(
   if (max_batch > 0) cfg.batch_size = max_batch;
   if (max_seq_len > 0) cfg.max_seq_len = max_seq_len;
 
-  PolyModel *inst = poly_gpt2_into(ctx, &cfg, device);
+  PolyModel *inst = gpt2_into_checked(ctx, &cfg, device, opts ? opts->diagnostic : NULL);
   if (!inst) return NULL;
 
-  PolyBindIndex *idx = poly_bind_index_create(inst);
+  PolyBindIndex *idx = poly_bind_index_create(inst, opts ? opts->diagnostic : NULL);
   if (!idx) {
     poly_model_free(inst);
     return NULL;

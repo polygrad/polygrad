@@ -370,7 +370,7 @@ TEST(tabm, save_load_roundtrip) {
   ASSERT_TRUE(w_len > 0);
 
   /* Reload */
-  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, weights, w_len);
+  PolyModel *inst2 = poly_model_from_ir(ir, ir_len, weights, w_len, NULL);
   ASSERT_NOT_NULL(inst2);
 
   /* Forward on reloaded */

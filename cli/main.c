@@ -194,9 +194,11 @@ static int run(
     int n_controls,
     int force
 ) {
-  PolyCtx *ctx = poly_ctx_new();
+  PolyDiagnostic diagnostic;
+  PolyCtx *ctx = poly_ctx_new_checked(&diagnostic, sizeof(diagnostic));
   PolyModel *model =
-      ctx ? poly_model_from_bundle_into(ctx, file->bytes, (int)file->length, device) : NULL;
+      ctx ? poly_model_from_bundle_into(ctx, file->bytes, (int)file->length, device, &diagnostic)
+          : NULL;
   PolySafetensorViewEx *views = NULL;
   PolyIOBinding *bindings = NULL;
   PolySafetensorEntry *entries = NULL;
@@ -206,7 +208,7 @@ static int run(
   uint8_t *encoded = NULL;
   int n_inputs = 0, n_outputs = 0, encoded_length = 0, rc = 1;
   if (!model) {
-    error("cannot load model on the requested device");
+    error(diagnostic.message[0] ? diagnostic.message : "cannot load model on the requested device");
     goto done;
   }
   entry = select_entry(model, entry);
@@ -284,7 +286,9 @@ static int run(
   if (poly_model_call_read(
           model, entry, bindings, n_inputs, controls, n_controls, outputs, sizes, n_outputs
       )) {
-    error(poly_model_last_error(model)->message);
+    PolyDiagnostic diagnostic;
+    poly_model_error_copy(model, &diagnostic, sizeof(diagnostic));
+    error(diagnostic.message);
     goto done;
   }
   for (int i = 0; i < n_outputs; i++) {
@@ -329,7 +333,7 @@ static int build(
     const char *output,
     int force
 ) {
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   /* The registry owns parsing, family dispatch, construction and context scope.
    * Export enforces each family's readiness contract after optional loading. */
   PolyModel *model = poly_model_from_config(
@@ -339,12 +343,16 @@ static int build(
   int length = 0, rc = 1;
   uint8_t *bytes = NULL;
   if (weights->bytes && poly_model_import_weights(model, weights->bytes, (int)weights->length)) {
-    error(poly_model_last_error(model)->message);
+    PolyDiagnostic diagnostic;
+    poly_model_error_copy(model, &diagnostic, sizeof(diagnostic));
+    error(diagnostic.message);
     goto done;
   }
   bytes = poly_model_save_bundle(model, &length);
   if (!bytes) {
-    error(poly_model_last_error(model)->message);
+    PolyDiagnostic diagnostic;
+    poly_model_error_copy(model, &diagnostic, sizeof(diagnostic));
+    error(diagnostic.message);
     goto done;
   }
   rc = output_write(output, bytes, (size_t)length, force) ? 1 : 0;

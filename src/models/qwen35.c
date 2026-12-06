@@ -7,7 +7,7 @@
 #include "registry.h"
 #include "vision.h"
 #include "../loaders/bind.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,13 +31,14 @@ typedef struct {
   PolyCtx *ctx;
   PolyModel *model;
   const PolyHfDecoded *weights;
+  PolyDiagnostic *diagnostic;
   const char *prefix;
   Qwen35Parameter *parameters;
   int n_parameters, max_parameters;
   PolyTensor *freq, *conv[256], *delta[256], *kv[256];
 } Qwen35Build;
 
-static bool config(const cJSON *root, Qwen35Config *c, PolyModelError *err) {
+static bool config(const cJSON *root, Qwen35Config *c, PolyDiagnostic *err) {
   memset(c, 0, sizeof(*c));
   const cJSON *j = cJSON_GetObjectItemCaseSensitive(root, "text_config");
   c->composite = j != NULL;
@@ -194,7 +195,7 @@ static PolyTensor *parameter(
   if (b->n_parameters == b->max_parameters) return NULL;
   PolyTensor *t = poly_import_parameter(
       b->model, b->weights ? b->weights->tensors : NULL, b->weights ? b->weights->n_tensors : 0,
-      name, shape, ndim
+      name, shape, ndim, b->diagnostic
   );
   if (t) {
     Qwen35Parameter *p = &b->parameters[b->n_parameters++];
@@ -288,7 +289,7 @@ static PolyTensor *vision_forward(
     const Qwen35Config *c,
     PolyTensor *ids,
     PolyModel **check,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   PolyCtx *ctx = b->ctx;
   PolyModel *m = b->model;
@@ -761,7 +762,7 @@ static PolyModel *qwen35_build(
     PolyCtx *ctx,
     const cJSON *j,
     const PolyHfDecoded *hf,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   Qwen35Config c;
   if (!config(j, &c, err)) return NULL;
@@ -769,6 +770,7 @@ static PolyModel *qwen35_build(
       .ctx = ctx,
       .model = poly_model_new(ctx, NULL),
       .weights = hf,
+      .diagnostic = err,
       .prefix = c.prefix,
       .max_parameters = c.layers * 24 + 3 + (c.vision ? 256 * 12 + 9 : 0)};
   b.parameters = calloc((size_t)b.max_parameters, sizeof(*b.parameters));
@@ -927,14 +929,14 @@ static PolyModel *qwen35_build(
   return m;
 fail:
   poly_model_free(image_check);
-  if (m && err && !err->code && poly_model_last_error(m)->code) *err = *poly_model_last_error(m);
+  if (m && err && err->severity != 2) poly_model_error_copy(m, err, sizeof(*err));
   model_factory_error(err, "Qwen3.5", "text graph construction failed");
   free(b.parameters);
   poly_model_free(m);
   return NULL;
 }
 
-PolyModel *model_qwen35_from_config(PolyCtx *ctx, const cJSON *j, PolyModelError *err) {
+PolyModel *model_qwen35_from_config(PolyCtx *ctx, const cJSON *j, PolyDiagnostic *err) {
   return qwen35_build(ctx, j, NULL, err);
 }
 
@@ -944,7 +946,10 @@ PolyModel *model_qwen35_from_hf_decoded(
 ) {
   if (!hf || !opts) return NULL;
   if (!hf->tensors || hf->n_tensors <= 0) {
-    poly_import_error_set(POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Qwen3.5 requires text weights");
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+        "Qwen3.5 requires text weights"
+    );
     return NULL;
   }
   cJSON *j = cJSON_Duplicate(hf->config, true);
@@ -957,10 +962,14 @@ PolyModel *model_qwen35_from_hf_decoded(
     cJSON_DeleteItemFromObject(j, "max_seq_len");
     cJSON_AddNumberToObject(j, "max_seq_len", opts->max_seq_len);
   }
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   Qwen35Config c;
   if (!config(j, &c, &err)) {
-    poly_import_error_set(POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s", err.message);
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
+        err.message
+    );
     cJSON_Delete(j);
     return NULL;
   }
@@ -970,14 +979,15 @@ PolyModel *model_qwen35_from_hf_decoded(
     m = model_factory_end(&scope, qwen35_build(scope.ctx, j, hf, &err));
   cJSON_Delete(j);
   if (!m) {
-    if (poly_import_last_error_code() == POLY_IMPORT_OK)
-      poly_import_error_set(
-          POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s",
-          err.message[0] ? err.message : "Qwen3.5 construction failed"
-      );
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
+        err.message[0] ? err.message : "Qwen3.5 construction failed"
+    );
     return NULL;
   }
-  PolyBindIndex *index = poly_bind_index_create_planned(m, opts->plan);
+  PolyBindIndex *index =
+      poly_bind_index_create_planned(m, opts->plan, opts ? opts->diagnostic : NULL);
   if (!index) goto fail;
   const PolyDecodedTensor *embedding = NULL;
   char embedding_name[192];
@@ -999,8 +1009,9 @@ PolyModel *model_qwen35_from_hf_decoded(
           t->shape[0] != embedding->shape[0] || t->shape[1] != embedding->shape[1] ||
           (uint64_t)t->numel > SIZE_MAX / width ||
           !poly_import_tensors_equal(index, t, embedding, false)) {
-        poly_import_error_set(
-            POLY_IMPORT_ERR_WEIGHT_MISMATCH, "Qwen3.5 lm_head.weight must match tied embeddings"
+        poly_diagnostic_setf(
+            opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+            "Qwen3.5 lm_head.weight must match tied embeddings"
         );
         poly_bind_index_destroy(index);
         goto fail;
@@ -1010,8 +1021,11 @@ PolyModel *model_qwen35_from_hf_decoded(
     int bi = poly_bind_index_find(index, t->name);
     if (bi < 0 || poly_model_buf_role(m, bi) != POLY_ROLE_PARAM ||
         poly_import_bind_tensor(index, t->name, t, 0, -1) != 1) {
-      if (poly_import_last_error_code() == POLY_IMPORT_OK)
-        poly_import_error_set(POLY_IMPORT_ERR_WEIGHT_MISMATCH, "unexpected weight '%s'", t->name);
+      if ((!opts || !opts->diagnostic || opts->diagnostic->severity != 2))
+        poly_diagnostic_setf(
+            opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+            "unexpected weight '%s'", t->name
+        );
       poly_bind_index_destroy(index);
       goto fail;
     }

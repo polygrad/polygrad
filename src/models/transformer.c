@@ -1,3 +1,4 @@
+#include "../error.h"
 #include "transformer.h"
 #include "registry.h"
 #include "../../vendor/cjson/cJSON.h"
@@ -211,7 +212,7 @@ model_transformer_build(
     PolyCtx *ctx,
     const ModelTransformerConfig *c,
     const ModelTransformerNames *names,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   if (!c || !names || c->dim < 1 || c->hidden_dim < 1 || c->heads < 1 || c->kv_heads < 1 ||
       c->heads % c->kv_heads || c->head_dim < 1 || c->head_dim % 2 ||
@@ -221,7 +222,7 @@ model_transformer_build(
       (c->cache_capacity &&
        (c->batch != 1 || c->prefill_chunk < 1 || c->prefill_chunk > c->cache_capacity))) {
     if (err) {
-      err->code = POLY_STATUS_INVALID;
+      poly_diagnostic_failure(err, "INVALID_ARGUMENT", "model", NULL, NULL, 0, false, NULL);
       snprintf(err->message, sizeof(err->message), "invalid dense Transformer configuration");
     }
     return NULL;
@@ -370,11 +371,14 @@ model_transformer_build(
   return m;
 fail:
   if (err && !err->message[0]) {
-    const PolyModelError *detail = poly_model_last_error(m);
+    PolyDiagnostic detail_record;
+    const PolyDiagnostic *detail =
+        poly_model_error_copy(m, &detail_record, sizeof(detail_record)) >= 0 ? &detail_record
+                                                                             : NULL;
     if (detail && detail->message[0])
       *err = *detail;
     else {
-      err->code = POLY_STATUS_ERROR;
+      poly_diagnostic_failure(err, "MODEL_FAILED", "model", NULL, NULL, 0, false, NULL);
       snprintf(err->message, sizeof(err->message), "%s: %s", names->label, stage);
     }
   }
@@ -388,7 +392,7 @@ struct PolyTransformer {
   struct {
     const char *name, *input, *output;
   } entries[3];
-  PolyModelError error;
+  PolyDiagnostic error;
   PolyTensor *logits; /* Owned device snapshot for the sampler; never a host mirror. */
   int32_t token;
   bool pending_token;
@@ -410,11 +414,22 @@ static int binding_index(const PolyModel *model, const char *name) {
 }
 
 static void transformer_set_error(PolyTransformer *t, const char *func, const char *message) {
-  t->error = (PolyModelError){.code = message ? POLY_STATUS_INVALID : POLY_STATUS_OK, .func = func};
-  if (message) snprintf(t->error.message, sizeof(t->error.message), "%s", message);
+  if (!t) return;
+  t->error.severity = 0;
+  if (message)
+    poly_diagnostic_setf(&t->error, func, "INVALID_ARGUMENT", "transformer", "%s", message);
 }
-const PolyModelError *poly_transformer_last_error(const PolyTransformer *t) {
-  return t ? &t->error : NULL;
+int poly_transformer_error_copy(const PolyTransformer *t, PolyDiagnostic *out, size_t out_size) {
+  if (!t || !out || !out_size) return -1;
+  if (t->error.severity == 2) {
+    poly_diagnostic_copy(&t->error, out, out_size);
+    return 1;
+  }
+  PolyDiagnostic clean;
+  poly_diagnostic_init(&clean, NULL);
+  clean.outcome = 3;
+  poly_diagnostic_copy(&clean, out, out_size);
+  return 0;
 }
 static cJSON *transformer_config(const PolyModel *model, cJSON **document) {
   const char *json = poly_model_metadata(model);
@@ -437,11 +452,11 @@ PolyModel *poly_transformer_model(const PolyTransformer *t) {
   return t ? t->model : NULL;
 }
 
-PolyTransformer *poly_transformer_from_model(PolyModel *model, PolyModelError *error) {
-  if (error) *error = (PolyModelError){0};
+PolyTransformer *poly_transformer_from_model(PolyModel *model, PolyDiagnostic *error) {
+  if (error) *error = (PolyDiagnostic){0};
   if (poly_model_is_busy(model)) {
     if (error) {
-      error->code = POLY_STATUS_BAD_STAGE;
+      poly_diagnostic_failure(error, "BAD_STAGE", "model", NULL, NULL, 0, false, NULL);
       snprintf(error->message, sizeof(error->message), "Transformer requires an idle built Model");
     }
     return NULL;
@@ -549,8 +564,8 @@ invalid:
     free(g);
   }
   if (error) {
-    error->code = POLY_STATUS_INVALID;
-    error->func = __func__;
+    poly_diagnostic_failure(error, "INVALID_ARGUMENT", "model", NULL, NULL, 0, false, NULL);
+    poly_diagnostic_text(error, error->operation, sizeof(error->operation), __func__);
     snprintf(
         error->message, sizeof(error->message),
         "Model lacks a compatible dense causal Transformer contract"
@@ -635,7 +650,7 @@ static int transformer_tokens(
   transformer_set_error(g, __func__, error);
   if (error) return -1;
   if (poly_model_check_ready(g->model) != 0) {
-    g->error = *poly_model_last_error(g->model);
+    poly_model_error_copy(g->model, &g->error, sizeof(g->error));
     return -1;
   }
   int start = g->position;
@@ -671,7 +686,7 @@ static int transformer_tokens(
                )
              : poly_model_call_with_controls(g->model, entry, &io, 1, &control, 1);
     if (rc) {
-      g->error = *poly_model_last_error(g->model);
+      poly_model_error_copy(g->model, &g->error, sizeof(g->error));
       break;
     }
     used += n;
@@ -683,10 +698,12 @@ static int transformer_tokens(
     }
 #endif
   }
-  if (!rc && !device_output)
+  if (!rc && !device_output) {
     rc = poly_model_read_buf_named(
         g->model, g->entries[last].output, logits, (size_t)n_logits * sizeof(*logits)
     );
+    if (rc) poly_model_error_copy(g->model, &g->error, sizeof(g->error));
+  }
   g->observed = poly_model_state_version(g->model);
   if (!rc) {
     if (g->tokens) memcpy(g->tokens + start, tokens, (size_t)count * sizeof(*tokens));
@@ -726,7 +743,7 @@ int poly_transformer_reset(PolyTransformer *t) {
   int rc = poly_model_reset_transient(t->model);
   transformer_observe(t);
   if (rc)
-    transformer_set_error(t, __func__, "transient state reset failed");
+    poly_model_error_copy(t->model, &t->error, sizeof(t->error));
   else
     transformer_set_error(t, __func__, NULL);
   return rc;
@@ -759,7 +776,7 @@ int poly_transformer_next(PolyTransformer *t, float temperature, int32_t *token)
       rc =
           poly_model_read_buf_named(t->model, "sampling.decode_token", &t->token, sizeof(t->token));
     t->observed = poly_model_state_version(t->model);
-    if (rc) t->error = *poly_model_last_error(t->model);
+    if (rc) poly_model_error_copy(t->model, &t->error, sizeof(t->error));
 #ifdef POLY_TESTING
     if (!rc && t->fail_after > 0 && --t->fail_after == 0) {
       transformer_set_error(t, __func__, "injected decoder execution failure");
@@ -787,7 +804,7 @@ int poly_transformer_next(PolyTransformer *t, float temperature, int32_t *token)
   t->observed = poly_model_state_version(t->model);
   t->valid = rc == 0;
   if (rc)
-    t->error = *poly_model_last_error(t->model);
+    poly_model_error_copy(t->model, &t->error, sizeof(t->error));
   else {
     *token = t->token;
     t->pending_token = true;

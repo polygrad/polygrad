@@ -58,8 +58,11 @@ def test_public_tokenizer_gguf():
         assert (tok.vocab_size, tok.bos_id, tok.eos_id) == (4,-1,3)
         assert tok.encode('ab<end>') == [2,3]
         assert tok.decode([2,3]) == 'ab<end>'
-    with pytest.raises(ValueError, match='GGUF'):
+    with pytest.raises(ValueError, match='GGUF') as caught:
         pg.Tokenizer.from_gguf(b'bad')
+    assert caught.value.code == 'IMPORT_PARSE'
+    assert caught.value.diagnostic['phase'] == 'import.gguf'
+    assert caught.value.diagnostic['operation'] == 'poly_gguf_decode'
 
 
 def tokenizer_lib():

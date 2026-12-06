@@ -80,13 +80,15 @@ def load_hf_sources(config_json, sources, max_batch=1, max_seq_len=0, device=Non
     if b'\0' in config:
         raise ValueError('checkpoint config contains NUL')
     lib, ctx = _get_lib(), _import_context(runtime)
+    diagnostic = _ffi.PolyDiagnostic()
     session = lib.poly_hf_import_new(ctx, config, max_batch, max_seq_len,
-                                     _device_id(device) if device is not None else 0)
+                                     _device_id(device) if device is not None else 0, ctypes.byref(diagnostic))
 
     def check(ok):
         if not ok:
-            detail = lib.poly_import_last_error_message()
-            raise RuntimeError('HF import failed: ' + (detail.decode('utf-8', 'replace') if detail else 'unknown error'))
+            if session:
+                lib.poly_hf_import_error_copy(session, ctypes.byref(diagnostic), ctypes.sizeof(diagnostic))
+            raise _ffi.diagnostic_exception(diagnostic, 'HF import failed')
 
     def read(source, offset, length):
         source.seek(offset)
@@ -184,11 +186,12 @@ def plan_hf(files, index=None):
     if b'\0' in listing or (data is not None and b'\0' in data):
         raise ValueError('checkpoint metadata contains NUL')
     lib = _get_lib()
-    size = lib.poly_hf_plan(listing, data, None, 0)
+    diagnostic = _ffi.PolyDiagnostic()
+    size = lib.poly_hf_plan(listing, data, None, 0, ctypes.byref(diagnostic))
     if size < 0:
-        raise ValueError(lib.poly_import_last_error_message().decode('utf-8'))
+        raise _ffi.diagnostic_exception(diagnostic, 'checkpoint planning failed', ValueError)
     out = ctypes.create_string_buffer(size)
-    if lib.poly_hf_plan(listing, data, out, size) != size:
+    if lib.poly_hf_plan(listing, data, out, size, ctypes.byref(diagnostic)) != size:
         raise RuntimeError('checkpoint planning failed')
     return json.loads(out.value)
 
@@ -289,16 +292,15 @@ def _load_from_bytes(config_bytes, weight_data_list, max_batch, max_seq_len, dev
         file_lens[i] = len(data)
 
     ctx = _import_context(runtime)
+    diagnostic = _ffi.PolyDiagnostic()
     ptr = _get_lib().poly_hf_load_into(
         ctx, config_bytes, len(config_bytes),
         file_ptrs, file_lens,
-        n_files, max_batch, max_seq_len, _device_id(device) if device is not None else 0
+        n_files, max_batch, max_seq_len, _device_id(device) if device is not None else 0, ctypes.byref(diagnostic)
     )
 
     if not ptr:
-        detail = _get_lib().poly_import_last_error_message()
-        raise RuntimeError('poly_hf_load returned NULL' +
-                           (': ' + detail.decode('utf-8', 'replace') if detail else ''))
+        raise _ffi.diagnostic_exception(diagnostic, 'poly_hf_load returned NULL')
 
     return Model._from_handle(ptr, ctx)
 

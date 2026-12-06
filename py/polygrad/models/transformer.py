@@ -28,10 +28,10 @@ class Transformer(Model):
             raise
 
     def _attach(self):
-        error = _ffi.PolyModelError()
+        error = _ffi.PolyDiagnostic()
         handle = _ffi.get_lib().poly_transformer_from_model(self._ptr, ctypes.byref(error))
         if not handle:
-            raise ValueError(bytes(error.message).decode('utf-8', 'replace'))
+            raise _ffi.diagnostic_exception(error, 'Transformer construction failed', ValueError)
         self._transformer = handle
 
     @classmethod
@@ -42,10 +42,10 @@ class Transformer(Model):
             return model
         # Successful C adoption is the only ownership transition. Class change
         # keeps the runtime's existing weak owner registration and all aliases.
-        error = _ffi.PolyModelError()
+        error = _ffi.PolyDiagnostic()
         handle = _ffi.get_lib().poly_transformer_from_model(model._ptr, ctypes.byref(error))
         if not handle:
-            raise ValueError(bytes(error.message).decode('utf-8', 'replace'))
+            raise _ffi.diagnostic_exception(error, 'Transformer construction failed', ValueError)
         model._transformer = handle
         model.__class__ = cls
         return model
@@ -86,9 +86,9 @@ class Transformer(Model):
         return self._transformer
 
     def _transformer_error(self, fallback):
-        error = _ffi.get_lib().poly_transformer_last_error(self._transformer_handle())
-        message = error.contents.message.decode('utf-8', 'replace').strip() if error else ''
-        return RuntimeError(message or fallback)
+        error = _ffi.PolyDiagnostic()
+        _ffi.get_lib().poly_transformer_error_copy(self._transformer_handle(), ctypes.byref(error), ctypes.sizeof(error))
+        return _ffi.diagnostic_exception(error, fallback)
 
     def reset(self):
         if _ffi.get_lib().poly_transformer_reset(self._transformer_handle()) != 0:

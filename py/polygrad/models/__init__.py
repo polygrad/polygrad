@@ -52,12 +52,12 @@ def MLP(spec=None, *, layers=None, activation="relu", bias=True, loss="none",
 def _build(family, spec, runtime=None, device=None, *, specialize=True):
     ctx = _import_context(runtime)
     data = _normalize_spec(spec)
-    err = _ffi.PolyModelError()
+    err = _ffi.PolyDiagnostic()
     ptr = _ffi.get_lib().poly_model_from_config(
         ctx, family.encode() if family else None, data, len(data),
         _device_id(device) if device is not None else 0, ctypes.byref(err))
     if not ptr:
-        raise ValueError(bytes(err.message).decode('utf-8', 'replace'))
+        raise _ffi.diagnostic_exception(err, 'Model construction failed', ValueError)
     model = Model._from_handle(ptr, ctx)
     if specialize and _ffi.get_lib().poly_transformer_available(ptr):
         try:

@@ -16,7 +16,7 @@
 #include "../src/engine/schedule.h"
 #include "../src/loaders/hf_decode.h"
 #include "../src/loaders/gguf_decode.h"
-#include "../src/loaders/import_error.h"
+#include "../src/core.h"
 #include "../src/loaders/bind.h"
 #include "../src/models/registry.h"
 #include <string.h>
@@ -27,7 +27,7 @@ TEST(hf, incremental_delivery_publication_and_abort) {
   const char *config = "{\"model_type\":\"gpt2\",\"n_embd\":8,\"n_head\":2,\"n_layer\":1,\"vocab_"
                        "size\":16,\"n_positions\":4}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError error = {0};
+  PolyDiagnostic error = {0};
   PolyModel *template =
       poly_model_from_config(ctx, "GPT2", config, strlen(config), POLY_DEVICE_INTERP, &error);
   ASSERT_NOT_NULL(template);
@@ -60,7 +60,7 @@ TEST(hf, incremental_delivery_publication_and_abort) {
   for (int i = 0; i < 8; i++)
     header += (uint64_t)bytes[i] << (8 * i);
   for (int abort_after = 0; abort_after < 3; abort_after++) {
-    PolyHfImport *s = poly_hf_import_new(ctx, config, 1, 4, POLY_DEVICE_INTERP);
+    PolyHfImport *s = poly_hf_import_new(ctx, config, 1, 4, POLY_DEVICE_INTERP, NULL);
     ASSERT_NOT_NULL(s);
     ASSERT_EQ(poly_hf_import_add_file(s, bytes, (int)header, size), 0);
     ASSERT_EQ(poly_hf_import_build(s), 0);
@@ -105,7 +105,7 @@ TEST(hf, qwen35_config_ownership_and_required_weights) {
       "\"layer_types\":[\"linear_attention\",\"full_attention\"],\"max_seq_len\":2,"
       "\"rope_parameters\":{\"rope_type\":\"default\",\"partial_rotary_factor\":0.5}}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *m = poly_model_from_config(
       ctx, "Qwen35Text", config, (int)strlen(config), POLY_DEVICE_INTERP, &err
   );
@@ -115,7 +115,7 @@ TEST(hf, qwen35_config_ownership_and_required_weights) {
   ASSERT_INT_EQ(poly_model_entrypoint_output_count(m, "forward"), 1);
   int size = 0;
   ASSERT_TRUE(poly_model_save_bundle(m, &size) == NULL);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not initialized") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not initialized") != NULL);
   int parameters = 0;
   for (int i = 0; i < poly_model_buf_count(m); i++)
     parameters += poly_model_buf_role(m, i) == POLY_ROLE_PARAM;
@@ -209,7 +209,7 @@ TEST(hf, typed_weight_binding_preserves_bfloat_range_and_shape) {
       .ndim = 1,
       .numel = 2,
       .dtype = POLY_DECODED_BF16};
-  PolyTensor *w = poly_import_parameter(m, &source, 1, "weight", (int64_t[]){2}, 1);
+  PolyTensor *w = poly_import_parameter(m, &source, 1, "weight", (int64_t[]){2}, 1, NULL);
   ASSERT_NOT_NULL(w);
   ASSERT_TRUE(poly_dtype_eq(w->uop_physical->dtype, POLY_BFLOAT16));
   PolyTensor *out = poly_tensor_cast(ctx, w, POLY_FLOAT32);
@@ -217,9 +217,9 @@ TEST(hf, typed_weight_binding_preserves_bfloat_range_and_shape) {
   ASSERT_INT_EQ(
       poly_model_entrypoint(m, "forward", NULL, 0, (const char *[]){"out"}, 1, NULL), POLY_STATUS_OK
   );
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   ASSERT_INT_EQ(poly_model_build(m, &err), POLY_STATUS_OK);
-  PolyBindIndex *index = poly_bind_index_create(m);
+  PolyBindIndex *index = poly_bind_index_create(m, NULL);
   ASSERT_NOT_NULL(index);
   source.ndim = 2;
   source.shape[0] = 1;
@@ -250,7 +250,7 @@ TEST(hf, whisper_config_ownership) {
       "\"encoder_layers\":1,\"decoder_layers\":1,\"encoder_attention_heads\":2,"
       "\"decoder_attention_heads\":2,\"encoder_ffn_dim\":16,\"decoder_ffn_dim\":16}";
   PolyCtx *ctx = poly_ctx_new();
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *m =
       poly_model_from_config(ctx, "Whisper", config, (int)strlen(config), POLY_DEVICE_INTERP, &err);
   ASSERT_NOT_NULL(m);
@@ -260,7 +260,7 @@ TEST(hf, whisper_config_ownership) {
   int size = 0;
   uint8_t *bundle = poly_model_save_bundle(m, &size);
   ASSERT_TRUE(bundle == NULL);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not initialized") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not initialized") != NULL);
   free(bundle);
   poly_model_free(m);
   poly_ctx_destroy(ctx);
@@ -297,7 +297,7 @@ TEST(hf, embeddinggemma2_config_ownership) {
           config
       );
     const char *spec = image || audio ? composite : config;
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *m = poly_model_from_config(
         ctx, image || audio ? "EmbeddingGemma2" : "EmbeddingGemma2Text", spec, (int)strlen(spec),
         POLY_DEVICE_INTERP, &err
@@ -310,7 +310,7 @@ TEST(hf, embeddinggemma2_config_ownership) {
     int size = 0;
     uint8_t *bundle = poly_model_save_bundle(m, &size);
     ASSERT_TRUE(bundle == NULL);
-    ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not initialized") != NULL);
+    ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not initialized") != NULL);
     free(bundle);
     poly_model_free(m);
   }
@@ -333,7 +333,7 @@ TEST(hf, vision_config_factories_require_weights) {
     else
       snprintf(config, sizeof(config), "%s", encoder);
     PolyCtx *ctx = poly_ctx_new();
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *m = poly_model_from_config(
         ctx, types[i], config, (int)strlen(config), POLY_DEVICE_INTERP, &err
     );
@@ -346,7 +346,7 @@ TEST(hf, vision_config_factories_require_weights) {
     int size = 0;
     uint8_t *data = poly_model_save_bundle(m, &size);
     ASSERT_TRUE(data == NULL);
-    ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not initialized") != NULL);
+    ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not initialized") != NULL);
     free(data);
     poly_model_free(m);
     poly_ctx_destroy(ctx);
@@ -441,15 +441,15 @@ TEST(hf, decode_rejects_partial_shards_and_invalid_tables) {
   const uint8_t *files[] = {invalid};
   int64_t lengths[] = {sizeof(invalid)};
   PolyHfDecoded *hf = NULL;
-  int rc = poly_hf_decode("{}", 2, files, lengths, 1, &hf);
+  int rc = poly_hf_decode("{}", 2, files, lengths, 1, &hf, NULL);
   bool rejected = rc != 0 && !hf;
   poly_hf_decoded_free(hf);
   ASSERT_TRUE(rejected);
-  ASSERT_TRUE(poly_hf_decode("{}", 2, files, NULL, 1, &hf) != 0);
-  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, lengths, 1, &hf) != 0);
-  ASSERT_TRUE(poly_hf_decode("[]", 2, NULL, NULL, 0, &hf) != 0);
-  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, NULL, -1, &hf) != 0);
-  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, NULL, 0, NULL) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, files, NULL, 1, &hf, NULL) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, lengths, 1, &hf, NULL) != 0);
+  ASSERT_TRUE(poly_hf_decode("[]", 2, NULL, NULL, 0, &hf, NULL) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, NULL, -1, &hf, NULL) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, NULL, NULL, 0, NULL, NULL) != 0);
   PASS();
 }
 
@@ -473,7 +473,7 @@ TEST(hf, decode_allocation_failure_keeps_output_unpublished) {
   for (int fail = 0; fail < 2; fail++) {
     PolyHfDecoded *hf = NULL;
     poly_test_hf_alloc_fail_after(fail);
-    int rc = poly_hf_decode("{}", 2, files, lengths, 1, &hf);
+    int rc = poly_hf_decode("{}", 2, files, lengths, 1, &hf, NULL);
     poly_test_hf_alloc_fail_after(-1);
     bool rejected = rc != 0 && !hf;
     poly_hf_decoded_free(hf);
@@ -505,7 +505,7 @@ TEST(hf, gguf_nested_array_skip_reclaims_storage) {
   gguf_test_u64(data, &pos, 1, 8);
   gguf_test_u64(data, &pos, 7, 4);
   PolyGgufDecoded *g = NULL;
-  int rc = poly_gguf_decode(data, (pos + 31) / 32 * 32, &g);
+  int rc = poly_gguf_decode(data, (pos + 31) / 32 * 32, &g, NULL);
   poly_gguf_decoded_free(g);
   ASSERT_INT_EQ(rc, 0);
   PASS();
@@ -520,7 +520,7 @@ TEST(hf, gguf_rejects_truncated_metadata) {
   gguf_test_u64(data, &pos, 5, 4);
   gguf_test_u64(data, &pos, 1, 8); /* missing INT32 */
   PolyGgufDecoded *g = NULL;
-  int rc = poly_gguf_decode(data, pos, &g);
+  int rc = poly_gguf_decode(data, pos, &g, NULL);
   bool rejected = rc != 0 && !g;
   poly_gguf_decoded_free(g);
   ASSERT_TRUE(rejected);
@@ -532,7 +532,7 @@ TEST(hf, gguf_rejects_overflowing_string_length) {
   int pos = gguf_test_header(data, 0, 1);
   gguf_test_u64(data, &pos, UINT64_MAX, 8);
   PolyGgufDecoded *g = NULL;
-  int rc = poly_gguf_decode(data, pos, &g);
+  int rc = poly_gguf_decode(data, pos, &g, NULL);
   poly_gguf_decoded_free(g);
   ASSERT_TRUE(rc != 0);
   PASS();
@@ -548,7 +548,7 @@ TEST(hf, gguf_rejects_truncated_tensor_payload) {
   gguf_test_u64(data, &pos, 0, 4);
   gguf_test_u64(data, &pos, 0, 8);
   PolyGgufDecoded *g = NULL;
-  int rc = poly_gguf_decode(data, (pos + 31) / 32 * 32 + 4, &g);
+  int rc = poly_gguf_decode(data, (pos + 31) / 32 * 32 + 4, &g, NULL);
   bool rejected = rc != 0 && !g;
   poly_gguf_decoded_free(g);
   ASSERT_TRUE(rejected);
@@ -572,7 +572,7 @@ TEST(hf, gguf_layout_bounds_and_truncation) {
   memcpy(data + start, values, sizeof(values));
   int len = start + sizeof(values);
   PolyGgufDecoded *g = NULL;
-  ASSERT_INT_EQ(poly_gguf_decode(data, len, &g), 0);
+  ASSERT_INT_EQ(poly_gguf_decode(data, len, &g, NULL), 0);
   ASSERT_INT_EQ(g->n_tensors, 1);
   ASSERT_INT_EQ(g->tensors[0].numel, 2);
   ASSERT_PTR_EQ(g->tensors[0].data, data + start);
@@ -580,7 +580,7 @@ TEST(hf, gguf_layout_bounds_and_truncation) {
   poly_gguf_decoded_free(g);
   for (int size = 0; size < len; size++) {
     g = NULL;
-    ASSERT_TRUE(poly_gguf_decode(data, size, &g) != 0);
+    ASSERT_TRUE(poly_gguf_decode(data, size, &g, NULL) != 0);
     ASSERT_TRUE(g == NULL);
   }
   int positions[] = {8, 16, rank_pos, dim_pos, offset_pos};
@@ -589,10 +589,10 @@ TEST(hf, gguf_layout_bounds_and_truncation) {
     memcpy(malformed, data, sizeof(data));
     int at = positions[i];
     gguf_test_u64(malformed, &at, UINT64_MAX, i == 2 ? 4 : 8);
-    ASSERT_TRUE(poly_gguf_decode(malformed, len, &g) != 0);
+    ASSERT_TRUE(poly_gguf_decode(malformed, len, &g, NULL) != 0);
     ASSERT_TRUE(g == NULL);
   }
-  ASSERT_TRUE(poly_gguf_decode(data, len, NULL) != 0);
+  ASSERT_TRUE(poly_gguf_decode(data, len, NULL, NULL) != 0);
   PASS();
 }
 
@@ -616,7 +616,7 @@ TEST(hf, gguf_native_type_ids_match_pinned_metadata) {
     memset(data + len - (1 << i), 255, 1 << i);
     data[len - (1 << i)] = 254;
     PolyGgufDecoded *g = NULL;
-    ASSERT_INT_EQ(poly_gguf_decode(data, len, &g), 0);
+    ASSERT_INT_EQ(poly_gguf_decode(data, len, &g, NULL), 0);
     ASSERT_INT_EQ(g->tensors[0].dtype, dtypes[i]);
     float *values = poly_decoded_tensor_to_f32(&g->tensors[0]);
     ASSERT_NOT_NULL(values);
@@ -624,7 +624,7 @@ TEST(hf, gguf_native_type_ids_match_pinned_metadata) {
     free(values);
     poly_gguf_decoded_free(g);
     len = gguf_test_tensor(data, 16 + i, 1, 1 << i);
-    ASSERT_TRUE(poly_gguf_decode(data, len, &g) != 0);
+    ASSERT_TRUE(poly_gguf_decode(data, len, &g, NULL) != 0);
     ASSERT_TRUE(g == NULL);
   }
   PASS();
@@ -634,12 +634,12 @@ TEST(hf, gguf_quantization_requires_complete_blocks) {
   uint8_t data[128] = {0};
   PolyGgufDecoded *g = NULL;
   int len = gguf_test_tensor(data, 8, 1, 34);
-  int rc = poly_gguf_decode(data, len, &g);
+  int rc = poly_gguf_decode(data, len, &g, NULL);
   bool rejected = rc != 0 && !g;
   poly_gguf_decoded_free(g);
   ASSERT_TRUE(rejected);
   len = gguf_test_tensor(data, 8, 32, 34);
-  ASSERT_INT_EQ(poly_gguf_decode(data, len, &g), 0);
+  ASSERT_INT_EQ(poly_gguf_decode(data, len, &g, NULL), 0);
   ASSERT_INT_EQ(g->tensors[0].dtype, POLY_DECODED_Q8_0);
   float *values = poly_decoded_tensor_to_f32(&g->tensors[0]);
   ASSERT_NOT_NULL(values);
@@ -662,11 +662,11 @@ TEST(hf, decode_shards_publish_together_and_borrow_bytes) {
   const uint8_t *files[] = {empty, bytes, invalid};
   int64_t lengths[] = {empty_len, len, sizeof(invalid)};
   PolyHfDecoded *hf = NULL;
-  ASSERT_INT_EQ(poly_hf_decode("{}", 2, files, lengths, 2, &hf), 0);
+  ASSERT_INT_EQ(poly_hf_decode("{}", 2, files, lengths, 2, &hf, NULL), 0);
   ASSERT_INT_EQ(hf->n_tensors, 1);
   ASSERT_PTR_EQ(hf->tensors[0].data, bytes + len - sizeof(float));
   poly_hf_decoded_free(hf);
-  ASSERT_TRUE(poly_hf_decode("{}", 2, files, lengths, 3, &hf) != 0);
+  ASSERT_TRUE(poly_hf_decode("{}", 2, files, lengths, 3, &hf, NULL) != 0);
   ASSERT_TRUE(hf == NULL);
   free(bytes);
   free(empty);
@@ -1016,11 +1016,11 @@ static bool bind_allocation_rejected(int after) {
   PolyModel *model = poly_gpt2_into(NULL, &cfg, POLY_DEVICE_CPU);
   if (!model) return false;
   poly_test_bind_alloc_fail_after(after);
-  PolyBindIndex *idx = poly_bind_index_create(model);
+  PolyBindIndex *idx = poly_bind_index_create(model, NULL);
   poly_test_bind_alloc_fail_after(-1);
   bool rejected = idx == NULL;
   poly_bind_index_destroy(idx);
-  idx = poly_bind_index_create(model);
+  idx = poly_bind_index_create(model, NULL);
   bool retried = idx != NULL;
   poly_bind_index_destroy(idx);
   poly_model_free(model);
@@ -1038,16 +1038,18 @@ TEST(hf, bind_index_table_allocation_failure) {
 }
 
 TEST(hf, qwen3_gguf_zero_heads_rejects_before_division) {
+  PolyDiagnostic diagnostic = {0};
   PolyGgufKV kv = {.key = "qwen3.attention.head_count", .type = 4, .val.u64 = 0};
   PolyGgufDecoded g = {.kv = &kv, .n_kv = 1, .arch = "qwen3"};
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
-  PolyGenericImportOpts opts = {.ctx = ctx, .device = POLY_DEVICE_INTERP};
+  PolyGenericImportOpts opts = {
+      .ctx = ctx, .device = POLY_DEVICE_INTERP, .diagnostic = &diagnostic};
   const PolyModelType *desc = model_type_find(g.arch);
-  poly_import_error_clear();
+  diagnostic.severity = 0;
   ASSERT_TRUE(desc->from_gguf_decoded(&g, &opts) == NULL);
-  ASSERT_INT_EQ(poly_import_last_error_code(), POLY_IMPORT_ERR_PARSE);
-  ASSERT_TRUE(strstr(poly_import_last_error_message(), "attention.head_count must be positive"));
+  ASSERT_STR_EQ(diagnostic.code, "IMPORT_PARSE");
+  ASSERT_TRUE(strstr(diagnostic.message, "attention.head_count must be positive"));
   ASSERT_NOT_NULL(poly_uop_const_int(ctx, 42));
   poly_ctx_destroy(ctx);
   PASS();
@@ -1089,6 +1091,7 @@ TEST(hf, gguf_families_reject_failed_weights_and_bindings) {
 }
 
 TEST(hf, gguf_import_rejects_duplicate_binding) {
+  PolyDiagnostic diagnostic = {0};
   const char *suffix[] = {"embedding_length",        "attention.head_count", "block_count",
                           "attention.head_count_kv", "feed_forward_length",  "context_length"};
   int config[] = {8, 2, 1, 2, 16, 2};
@@ -1113,11 +1116,15 @@ TEST(hf, gguf_import_rejects_duplicate_binding) {
     PolyGgufDecoded g = {.kv = kv, .n_kv = 6, .arch = arch, .tensors = tensors, .n_tensors = 2};
     PolyCtx *ctx = poly_ctx_new();
     PolyGenericImportOpts opts = {
-        .ctx = ctx, .max_batch = 1, .max_seq_len = 2, .device = POLY_DEVICE_INTERP};
-    poly_import_error_clear();
+        .ctx = ctx,
+        .max_batch = 1,
+        .max_seq_len = 2,
+        .device = POLY_DEVICE_INTERP,
+        .diagnostic = &diagnostic};
+    diagnostic.severity = 0;
     PolyModel *model = model_type_find(arch)->from_gguf_decoded(&g, &opts);
-    rejected &= !model && poly_import_last_error_code() == POLY_IMPORT_ERR_WEIGHT_MISMATCH &&
-                strstr(poly_import_last_error_message(), "duplicate") != NULL;
+    rejected &= !model && strcmp(diagnostic.code, "IMPORT_WEIGHT_MISMATCH") == 0 &&
+                strstr(diagnostic.message, "duplicate") != NULL;
     poly_model_free(model);
     poly_ctx_destroy(ctx);
   }
@@ -1138,7 +1145,7 @@ TEST(hf, model_import_rejects_failed_weight_conversion_or_copy) {
     );
     const uint8_t *files[] = {file};
     PolyModel *model =
-        poly_hf_load(config, (int)strlen(config), files, &len, 1, 1, 2, POLY_DEVICE_CPU);
+        poly_hf_load(config, (int)strlen(config), files, &len, 1, 1, 2, POLY_DEVICE_CPU, NULL);
     rejected = rejected && model == NULL;
     poly_model_free(model);
     free(file);
@@ -1180,7 +1187,7 @@ TEST(hf, hf_load_tiny_gpt2) {
   int64_t lens[] = {file_len};
 
   PolyModel *inst =
-      poly_hf_load(config, (int)strlen(config), files, lens, 1, 1, 8, POLY_DEVICE_AUTO);
+      poly_hf_load(config, (int)strlen(config), files, lens, 1, 1, 8, POLY_DEVICE_AUTO, NULL);
   ASSERT_NOT_NULL(inst);
 
   /* Verify wte.weight was loaded */
@@ -1220,7 +1227,7 @@ TEST(hf, hf_load_ignores_attn_bias) {
 
   /* Should not crash */
   PolyModel *inst =
-      poly_hf_load(config, (int)strlen(config), files, lens, 1, 1, 8, POLY_DEVICE_AUTO);
+      poly_hf_load(config, (int)strlen(config), files, lens, 1, 1, 8, POLY_DEVICE_AUTO, NULL);
   ASSERT_NOT_NULL(inst);
 
   poly_model_free(inst);
@@ -1443,7 +1450,7 @@ TEST(hf, gpt2_forward_e2e) {
   if (poly_cuda_available()) place_devices[n_place_devices++] = POLY_DEVICE_CUDA;
 #endif
   for (int d = 0; d < n_place_devices; d++) {
-    PolyModel *placed = poly_model_from_ir(ir, ir_len, weights, weights_len);
+    PolyModel *placed = poly_model_from_ir(ir, ir_len, weights, weights_len, NULL);
     ASSERT_NOT_NULL(placed);
     ASSERT_INT_EQ(poly_model_set_device(placed, place_devices[d]), 0);
     ASSERT_INT_EQ(poly_model_forward(placed, forward_io, 2), 0);
@@ -1540,7 +1547,7 @@ TEST(hf, gpt2_training_loss_decreases) {
 TEST(hf, hf_load_unsupported_type) {
   const char *config = "{\"model_type\":\"llama\",\"vocab_size\":100}";
   PolyModel *inst =
-      poly_hf_load(config, (int)strlen(config), NULL, NULL, 0, 1, 64, POLY_DEVICE_AUTO);
+      poly_hf_load(config, (int)strlen(config), NULL, NULL, 0, 1, 64, POLY_DEVICE_AUTO, NULL);
   ASSERT_TRUE(inst == NULL);
   PASS();
 }

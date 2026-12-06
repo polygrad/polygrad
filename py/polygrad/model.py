@@ -289,7 +289,7 @@ def _model_from_binding_specs(ctx, binding_rows, entry_rows, keepalive, control_
     bindings = (_ffi.PolyBindingSpec * len(binding_rows))(*binding_rows)
     entries = (_ffi.PolyEntrypointSpec * len(entry_rows))(*entry_rows)
     keepalive.extend([bindings, entries])
-    err = _ffi.PolyModelError()
+    err = _ffi.PolyDiagnostic()
     ptr = _ffi._lib.poly_model_from_bindings(
         ctx,
         bindings,
@@ -300,10 +300,7 @@ def _model_from_binding_specs(ctx, binding_rows, entry_rows, keepalive, control_
         ctypes.byref(err),
     )
     if not ptr:
-        msg = bytes(err.message).split(b'\0', 1)[0].decode('utf-8', 'replace')
-        func = err.func.decode('utf-8', 'replace') if err.func else 'poly_model_from_bindings'
-        detail = f'{func}: {msg}' if msg else func
-        raise RuntimeError(f'poly_model_from_bindings failed: {detail}')
+        raise _ffi.diagnostic_exception(err, 'poly_model_from_bindings failed')
     inst = Model._from_handle(ptr, ctx)
     try:
         for entrypoint, controls in control_rows:
@@ -426,7 +423,10 @@ class Model:
         if weights_bytes:
             w_buf = (ctypes.c_uint8 * len(weights_bytes)).from_buffer_copy(weights_bytes)
             w_len = len(weights_bytes)
-        ptr = _get_lib().poly_model_from_ir_into(ctx, ir_buf, len(ir_bytes), w_buf, w_len, 0)
+        diagnostic = _ffi.PolyDiagnostic()
+        ptr = _get_lib().poly_model_from_ir_into(ctx, ir_buf, len(ir_bytes), w_buf, w_len, 0, ctypes.byref(diagnostic))
+        if not ptr:
+            raise _ffi.diagnostic_exception(diagnostic, 'IR import failed')
         return Model._from_handle(ptr, ctx)
 
     @staticmethod
@@ -442,8 +442,11 @@ class Model:
         if weights_bytes:
             w_buf = (ctypes.c_uint8 * len(weights_bytes)).from_buffer_copy(weights_bytes)
             w_len = len(weights_bytes)
+        diagnostic = _ffi.PolyDiagnostic()
         ptr = _get_lib().poly_model_from_program(
-            program_buf, len(program_bytes), w_buf, w_len)
+            program_buf, len(program_bytes), w_buf, w_len, ctypes.byref(diagnostic))
+        if not ptr:
+            raise _ffi.diagnostic_exception(diagnostic, 'program import failed')
         return Model._from_handle(ptr)
 
     @staticmethod
@@ -848,15 +851,14 @@ class Model:
         data = bytes(data)
         buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
         ctx = _import_context(runtime)
+        diagnostic = _ffi.PolyDiagnostic()
         ptr = _get_lib().poly_gguf_load_into(
             ctx, buf, len(data), int(max_batch), int(max_seq_len),
             _gguf_cache_int(cache_capacity), _gguf_cache_int(prefill_chunk_size),
-            _device_id(device) if device is not None else 0
+            _device_id(device) if device is not None else 0, ctypes.byref(diagnostic)
         )
         if not ptr:
-            detail = _get_lib().poly_import_last_error_message()
-            message = detail.decode('utf-8', errors='replace') if detail else ''
-            raise RuntimeError('poly_gguf_load returned NULL' + (f': {message}' if message else ''))
+            raise _ffi.diagnostic_exception(diagnostic, 'poly_gguf_load returned NULL')
         return Model._from_handle(ptr, ctx)
 
     @staticmethod
@@ -879,11 +881,11 @@ class Model:
         opts = _ffi.PolyOnnxOptions(json.dumps(dimensions or {}, allow_nan=False).encode(), names,
                                     pointers, sizes, len(entries))
         ctx = _import_context(runtime)
+        diagnostic = _ffi.PolyDiagnostic()
         ptr = _get_lib().poly_onnx_load_into(ctx, buf, len(data), ctypes.byref(opts),
-                                           _device_id(device) if device is not None else 0)
+                                           _device_id(device) if device is not None else 0, ctypes.byref(diagnostic))
         if not ptr:
-            detail = _get_lib().poly_import_last_error_message()
-            raise ValueError(detail.decode('utf-8', 'replace') if detail else 'ONNX import failed')
+            raise _ffi.diagnostic_exception(diagnostic, 'ONNX import failed', ValueError)
         return Model._from_handle(ptr, ctx)
 
     # ── Param Enumeration ────────────────────────────────────────────
@@ -920,7 +922,7 @@ class Model:
         ret = _get_lib().poly_model_set_param_trainable(
             self._ptr, i, bool(trainable))
         if ret != 0:
-            raise RuntimeError(f'set_param_trainable failed (ret={ret})')
+            raise self._error(f'set_param_trainable failed (ret={ret})')
         return self
 
     def params(self):
@@ -950,7 +952,7 @@ class Model:
         ret = _get_lib().poly_model_set_buf_trainable(
             self._ptr, i, bool(trainable))
         if ret != 0:
-            raise RuntimeError(f'set_buf_trainable failed (ret={ret})')
+            raise self._error(f'set_buf_trainable failed (ret={ret})')
         return self
 
     def buf_shape(self, i):
@@ -986,7 +988,7 @@ class Model:
         out = np.empty(math.prod(shape), dtype=dtype)
         ret = _get_lib().poly_model_read_buf(self._ptr, i, out.ctypes.data, out.nbytes)
         if ret != 0:
-            raise RuntimeError(f'buffer read failed (ret={ret})')
+            raise self._error(f'buffer read failed (ret={ret})')
         return out
 
     def read_buffer(self, name):
@@ -1014,7 +1016,7 @@ class Model:
         array = np.ascontiguousarray(array)
         ret = _get_lib().poly_model_write_buf(self._ptr, i, array.ctypes.data, array.nbytes)
         if ret != 0:
-            raise RuntimeError(f'buffer write failed (ret={ret})')
+            raise self._error(f'buffer write failed (ret={ret})')
         return self
 
     def buf_dtype(self, i):
@@ -1055,7 +1057,7 @@ class Model:
               lib.poly_model_set_metadata_key(self._ptr, key.encode(),
                   json.dumps(value, allow_nan=False).encode()))
         if rc != 0:
-            raise ValueError('metadata update rejected: reserved key, invalid JSON/NUL, or busy Model')
+            raise self._error('metadata update rejected: reserved key, invalid JSON/NUL, or busy Model', ValueError)
 
     def get_metadata(self, key):
         """Return a detached JSON value, or None when absent."""
@@ -1118,8 +1120,8 @@ class Model:
         out_len = ctypes.c_int(0)
         ptr = _get_lib().poly_model_export_weights_ex(self._ptr, ctypes.byref(out_len), flags)
         if not ptr:
-            error = _get_lib().poly_model_last_error(self._ptr)
-            if error and error.contents.code:
+            error = _ffi.model_diagnostic(self._ptr)
+            if error.severity == 2:
                 raise self._error('Model export failed')
             return None
         data = bytes(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint8 * out_len.value)).contents)
@@ -1138,8 +1140,8 @@ class Model:
         out_len = ctypes.c_int(0)
         ptr = _get_lib().poly_model_export_ir(self._ptr, ctypes.byref(out_len))
         if not ptr:
-            error = _get_lib().poly_model_last_error(self._ptr)
-            if error and error.contents.code:
+            error = _ffi.model_diagnostic(self._ptr)
+            if error.severity == 2:
                 raise self._error('Model export failed')
             return None
         data = bytes(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint8 * out_len.value)).contents)
@@ -1151,8 +1153,8 @@ class Model:
         out_len = ctypes.c_int(0)
         ptr = _get_lib().poly_model_export_program(self._ptr, ctypes.byref(out_len))
         if not ptr:
-            error = _get_lib().poly_model_last_error(self._ptr)
-            if error and error.contents.code:
+            error = _ffi.model_diagnostic(self._ptr)
+            if error.severity == 2:
                 raise self._error('Model export failed')
             return None
         data = bytes(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint8 * out_len.value)).contents)
@@ -1171,8 +1173,8 @@ class Model:
         out_len = ctypes.c_int(0)
         ptr = _get_lib().poly_model_save_bundle_ex(self._ptr, ctypes.byref(out_len), flags)
         if not ptr:
-            error = _get_lib().poly_model_last_error(self._ptr)
-            if error and error.contents.code:
+            error = _ffi.model_diagnostic(self._ptr)
+            if error.severity == 2:
                 raise self._error('Model export failed')
             return None
         data = bytes(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint8 * out_len.value)).contents)
@@ -1184,7 +1186,10 @@ class Model:
         """Load from a poly.bundle@1 byte array."""
         ctx = _import_context(runtime)
         buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        ptr = _get_lib().poly_model_from_bundle_into(ctx, buf, len(data), 0)
+        diagnostic = _ffi.PolyDiagnostic()
+        ptr = _get_lib().poly_model_from_bundle_into(ctx, buf, len(data), 0, ctypes.byref(diagnostic))
+        if not ptr:
+            raise _ffi.diagnostic_exception(diagnostic, 'bundle import failed')
         return Model._from_handle(ptr, ctx)
 
     # ── Execution ────────────────────────────────────────────────────
@@ -1199,12 +1204,12 @@ class Model:
             ctypes.c_float(eps), ctypes.c_float(weight_decay),
             ctypes.c_float(momentum), bool(nesterov), bool(classic))
         if ret != 0:
-            raise RuntimeError(f'set_optimizer failed (ret={ret})')
+            raise self._error(f'set_optimizer failed (ret={ret})')
 
     def set_learning_rate(self, lr):
         """Update a configured optimizer's rate without resetting state or graphs."""
         if _get_lib().poly_model_set_learning_rate(self._ptr, float(lr)) != 0:
-            raise ValueError('learning rate requires a configured optimizer and a finite nonnegative value')
+            raise self._error('learning rate requires a configured optimizer and a finite nonnegative value', ValueError)
         return self
 
     def set_optimizer_groups(self, groups):
@@ -1214,7 +1219,7 @@ class Model:
         moments or compiled graphs. Reapply groups after loading a checkpoint.
         """
         if _get_lib().poly_model_set_optimizer_groups(self._ptr, json.dumps(groups).encode()) != 0:
-            raise ValueError(str(self._error('invalid optimizer groups')))
+            raise self._error('invalid optimizer groups', ValueError)
         return self
 
     def reset_transient(self):
@@ -1229,10 +1234,9 @@ class Model:
         """
         return self.call('forward', inputs)
 
-    def _error(self, fallback):
-        error = _get_lib().poly_model_last_error(self._ptr)
-        message = error.contents.message.decode('utf-8', 'replace').strip() if error else ''
-        return RuntimeError(message or fallback)
+    def _error(self, fallback, kind=RuntimeError):
+        error = _ffi.model_diagnostic(self._ptr)
+        return _ffi.diagnostic_exception(error, fallback, kind)
 
     def call(self, entrypoint, inputs=None, *, controls=None, **kwargs):
         """Run an entrypoint. Tensor inputs select owned, device-resident Tensor outputs.
@@ -1510,5 +1514,5 @@ class Model:
             sizes = (ctypes.c_size_t * n)(*(a.nbytes for a in arrays))
             rc = _get_lib().poly_model_read_bufs(self._ptr, indices, dsts, sizes, n)
             if rc != 0:
-                raise RuntimeError(f'output read failed (ret={rc})')
+                raise self._error(f'output read failed (ret={rc})')
         return result

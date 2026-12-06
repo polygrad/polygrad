@@ -5,7 +5,7 @@ const Module = require('node:module')
 const {createRuntime, createRuntimeAsync} = require('../src/runtime')
 const {createNativeCore} = require('../src/core/native')
 const {createWasmCoreFromModule} = require('../src/core/wasm_common')
-const {DIAGNOSTIC_SIZE, readDiagnostic} = require('../src/core/generated_diagnostic')
+const {DIAGNOSTIC_SIZE, readDiagnostic, writeDiagnostic} = require('../src/core/generated_diagnostic')
 
 async function main() {
   let passed = 0, failed = 0
@@ -25,6 +25,22 @@ async function main() {
     assert.equal(record.native_code, 0)
     assert.equal(record.native_domain, '')
     assert.equal(record.device, '')
+  })
+  await test('diagnostic writer bounds UTF-8 and preserves the first cause', () => {
+    const backing = new Uint8Array(DIAGNOSTIC_SIZE + 32).fill(91)
+    const bytes = backing.subarray(16, 16 + DIAGNOSTIC_SIZE)
+    bytes.fill(0)
+    writeDiagnostic(bytes, 0, {version:1, size:DIAGNOSTIC_SIZE, severity:2,
+      code:'WEBGPU_VALIDATION_FAILED', phase:'compile.webgpu', native_code:127,
+      message:'é'.repeat(250), details:'owned', node_index:-1, range_kind:-1})
+    const first = readDiagnostic(bytes, 0)
+    assert.equal(first.message, 'é'.repeat(191))
+    assert.equal(first.truncated, 1)
+    assert.equal(first.native_code, 127)
+    assert(backing.subarray(0,16).every(n => n === 91))
+    assert(backing.subarray(16 + DIAGNOSTIC_SIZE).every(n => n === 91))
+    writeDiagnostic(bytes, 0, {severity:2, message:'cleanup'})
+    assert.deepEqual(readDiagnostic(bytes, 0), first)
   })
   for (const [mode, create] of [['sync', createRuntime], ['async', createRuntimeAsync]]) {
     await test(`${mode} rejects logical options before resolving a core`, async () => {
@@ -62,7 +78,7 @@ async function main() {
       const marker = Error('device setup failed')
       const binding = new Proxy({}, {get: (_, name) => (...args) => {
         calls.push(name)
-        if (name === 'poly_abi_version') return fail && failure === 'abi' ? 109 : 108
+        if (name === 'poly_abi_version') return fail && failure === 'abi' ? 110 : 109
         if (name === 'poly_device_name') return 'cpu'
         if (name === 'poly_op_count') return 0
         if (name === 'poly_ctx_new') return {}

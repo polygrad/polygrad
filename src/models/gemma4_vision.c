@@ -17,7 +17,7 @@ PolyTensor *model_gemma4_vision(
     PolyTensor *positions,
     PolyTensor **valid_out,
     PolyTensor **hidden_states,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   PolyCtx *ctx = poly_model_ctx(m);
   int d, hidden, heads, kv, hd, layers, patch, pool, table_size;

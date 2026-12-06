@@ -16,7 +16,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "gguf_decode.h"
-#include "import_error.h"
+#include "../error.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -61,6 +61,7 @@ typedef struct {
   int64_t len;
   int64_t pos;
   int failed;
+  PolyDiagnostic *diagnostic;
 } GgufReader;
 
 static int reader_ok(GgufReader *r, int64_t need) {
@@ -242,7 +243,9 @@ static int read_kv_value(GgufReader *r, PolyGgufKV *kv) {
     break;
   }
   default:
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "unknown GGUF KV type %d", kv->type);
+    poly_diagnostic_setf(
+        r->diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "unknown GGUF KV type %d", kv->type
+    );
     return -1;
   }
   return r->failed ? -1 : 0;
@@ -343,27 +346,37 @@ static int ggml_to_decoded_dtype(int ggml_type) {
 
 /* Main decode */
 
-int poly_gguf_decode(const uint8_t *data, int64_t len, PolyGgufDecoded **out) {
+int poly_gguf_decode(
+    const uint8_t *data,
+    int64_t len,
+    PolyGgufDecoded **out,
+    PolyDiagnostic *diagnostic
+) {
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
   if (!out) return -1;
   *out = NULL;
 
   if (!data || len < 24) {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "GGUF data too short");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "GGUF data too short"
+    );
     return -1;
   }
 
-  GgufReader r = {.data = data, .len = len, .pos = 0};
+  GgufReader r = {.diagnostic = diagnostic, .data = data, .len = len, .pos = 0};
 
   /* Magic */
   if (data[0] != 'G' || data[1] != 'G' || data[2] != 'U' || data[3] != 'F') {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "invalid GGUF magic");
+    poly_diagnostic_setf(diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "invalid GGUF magic");
     return -1;
   }
   r.pos = 4;
 
   uint32_t version = read_u32(&r);
   if (version != 2 && version != 3) {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "unsupported GGUF version %u", version);
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "unsupported GGUF version %u", version
+    );
     return -1;
   }
 
@@ -373,7 +386,9 @@ int poly_gguf_decode(const uint8_t *data, int64_t len, PolyGgufDecoded **out) {
    * scalar tensor consumes24 bytes; a scalar KV consumes at least13. */
   if (n_tensors > INT_MAX || n_kv > INT_MAX || n_tensors > (uint64_t)(len - 24) / 24 ||
       n_kv > (uint64_t)(len - 24) / 13) {
-    poly_import_error_set(POLY_IMPORT_ERR_PARSE, "invalid GGUF table counts");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "invalid GGUF table counts"
+    );
     return -1;
   }
 
@@ -461,13 +476,15 @@ int poly_gguf_decode(const uint8_t *data, int64_t len, PolyGgufDecoded **out) {
     tensors[i].data = data + data_start + tinfos[i].offset;
   }
 
-  if (decoded_names_unique(tensors, (int)n_tensors) != 0) goto fail_reported;
+  if (decoded_names_unique(tensors, (int)n_tensors, diagnostic) != 0) goto fail_reported;
   free(tinfos);
   *out = gguf;
   return 0;
 
 fail:
-  poly_import_error_set(POLY_IMPORT_ERR_PARSE, "invalid or unallocatable GGUF data");
+  poly_diagnostic_setf(
+      diagnostic, __func__, "IMPORT_PARSE", "import.gguf", "invalid or unallocatable GGUF data"
+  );
 fail_reported:
   free(tinfos);
   poly_gguf_decoded_free(gguf);

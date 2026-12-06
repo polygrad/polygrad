@@ -7,7 +7,7 @@ NATIVE_ABI := $(shell sed -n 's/^\#define POLYGRAD_ABI_VERSION //p' src/core.h)
 NATIVE_VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' py/pyproject.toml)
 NATIVE_HEADERS = bundle.h core.h device.h engine/jit.h engine/realize.h engine/schedule.h \
   frontend.h ir.h loaders/decoded.h loaders/gguf_decode.h loaders/gguf_loader.h \
-  loaders/hf_decode.h loaders/import_error.h loaders/onnx_loader.h mixin/composite.h \
+  loaders/hf_decode.h loaders/onnx_loader.h mixin/composite.h \
   mixin/creation.h mixin/elementwise.h mixin/gradient.h mixin/movement.h model.h \
   models/gpt2.h models/hf_loader.h models/layers.h models/mlp.h models/models.h \
   models/qwen3.h models/transformer.h nn/nn.h nn/optim.h placer.h polygrad.h \

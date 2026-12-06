@@ -11,6 +11,7 @@
 #include "bigint.h"
 #include "ctx.h"
 #include "error.h"
+#include "runtime/checked.h"
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/symbolic.h"
@@ -2190,7 +2191,7 @@ static int poly_lower_compute_call_cached(
   if (runtime_entry_out) *runtime_entry_out = NULL;
   const PolyBackendDesc *backend = poly_backend_get(device);
   if (!backend || !backend->lower_item) return -1;
-  if (poly_backend_ensure_open(device) != 0) return -1;
+  if (poly_backend_ensure_open_in_scope(ctx, device) != 0) return -1;
 
   PolyUOp *program =
       poly_prepare_program_for_backend(ctx, call, device_uop, device, env_stamp, true);
@@ -2377,7 +2378,8 @@ bool poly_timing_buffers_init(
 ) {
   *raw = (PolyTimingBuffers){0};
   const PolyBackendDesc *backend = poly_backend_get(device);
-  if (!backend || poly_backend_ensure_open(device) != 0 || !backend->get_allocator) return false;
+  if (!backend || poly_backend_ensure_open_in_scope(ctx, device) != 0 || !backend->get_allocator)
+    return false;
   raw->allocator = backend->get_allocator();
   raw->host = poly_args_from_ast(ctx, sink, &raw->n_host);
   int n = 0;
@@ -2414,13 +2416,16 @@ bool poly_timing_buffers_init(
       .allocator = raw->allocator,
       .valid = true};
     if (raw->allocator->host_addressable) continue;
-    raw->buffers[i].ptr = raw->allocator->alloc(nbytes, raw->allocator->dev_ctx);
+    raw->buffers[i].ptr =
+        poly_allocator_alloc_in_scope(ctx, raw->allocator, nbytes, raw->allocator->dev_ctx);
     if (!raw->buffers[i].ptr) goto failed;
     raw->buffers[i].owned = true;
     PolyBuffer host = {
         .ptr = raw->host[i], .nbytes = nbytes, .device = POLY_DEVICE_CPU, .valid = true};
     if (!raw->allocator->copy_in ||
-        raw->allocator->copy_in(&raw->buffers[i], &host, nbytes, raw->allocator->dev_ctx) != 0)
+        poly_allocator_copy_in_scope(
+            ctx, raw->allocator, raw->allocator->copy_in, &raw->buffers[i], &host, nbytes
+        ) != 0)
       goto failed;
   }
   poly_uop_toposort_free(topo);
@@ -2478,7 +2483,8 @@ int poly_time_call_prepare(PolyCtx *ctx, PolyUOp *call, PolyDevice device, PolyR
   if (!ctx || !call || !out) return -1;
   *out = (PolyRunner){0};
   const PolyBackendDesc *backend = poly_backend_get(device);
-  if (!backend || !backend->lower_item || poly_backend_ensure_open(device) != 0) return -1;
+  if (!backend || !backend->lower_item || poly_backend_ensure_open_in_scope(ctx, device) != 0)
+    return -1;
   PolyUOp *program = poly_prepare_program_for_backend(
       ctx, call, poly_device_uop(ctx, device), device, poly_runtime_cache_env_stamp(), false
   );
@@ -2942,11 +2948,14 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   uint8_t *binary = NULL;
   int binary_size = 0;
   int status = -1;
-  PolyCudaProgram *prog = poly_compile_cuda_with_binary(
+  PolyDiagnostic diagnostic;
+  diagnostic.severity = 0;
+  PolyCudaProgram *prog = poly_compile_cuda_with_binary_checked(
       src, fn_name, out->capture_binary ? &binary : NULL, out->capture_binary ? &binary_size : NULL,
-      &status
+      &status, &diagnostic
   );
   if (!prog) {
+    poly_error_import(ctx, &diagnostic);
     fprintf(stderr, "=== FAILED CUDA KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
     free(src_owned);
     return status;
@@ -2986,16 +2995,23 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   return 0;
 }
 
-static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
+static int cuda_execute_checked(
+    PolyRunner *runner,
+    void **args,
+    int n_args,
+    PolyDiagnostic *diagnostic
+) {
   CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
   if (n_args < 0 || n_args == INT_MAX) return POLY_RUNNER_NOT_STARTED;
   uint32_t arithmetic_status = 0;
   int abi_args = n_args + (runner->arithmetic_checks ? 1 : 0);
   if (runner->arithmetic_checks) {
-    if (!ch->arithmetic_status) ch->arithmetic_status = poly_cuda_alloc(sizeof(arithmetic_status));
+    if (!ch->arithmetic_status)
+      ch->arithmetic_status = poly_cuda_alloc_checked(sizeof(arithmetic_status), diagnostic);
     if (!ch->arithmetic_status ||
-        poly_cuda_copy_htod(ch->arithmetic_status, &arithmetic_status, sizeof(arithmetic_status)) !=
-            0)
+        poly_cuda_copy_htod_checked(
+            ch->arithmetic_status, &arithmetic_status, sizeof(arithmetic_status), diagnostic
+        ) != 0)
       return POLY_RUNNER_NOT_STARTED;
   }
 
@@ -3007,6 +3023,10 @@ static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
   unsigned long long *dptrs = malloc((size_t)abi_args * sizeof(unsigned long long));
   void **cuda_args = malloc((size_t)abi_args * sizeof(void *));
   if (!dptrs || !cuda_args) {
+    poly_diagnostic_failure(
+        diagnostic, "OUT_OF_MEMORY", "execute.cuda.prepare", "cuda", NULL, 0, false,
+        "CUDA argument allocation failed"
+    );
     free(dptrs);
     free(cuda_args);
     return POLY_RUNNER_NOT_STARTED;
@@ -3024,28 +3044,35 @@ static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
     cuda_args[n_args] = &dptrs[n_args];
   }
 
-  int ret = runner->wait ? poly_cuda_launch_timed(
+  int ret = runner->wait ? poly_cuda_launch_timed_checked(
                                ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
                                runner->grid[2], runner->block[0], runner->block[1],
-                               runner->block[2], &runner->elapsed_us
+                               runner->block[2], &runner->elapsed_us, diagnostic
                            )
-                         : poly_cuda_launch(
+                         : poly_cuda_launch_checked(
                                ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
-                               runner->grid[2], runner->block[0], runner->block[1], runner->block[2]
+                               runner->grid[2], runner->block[0], runner->block[1],
+                               runner->block[2], diagnostic
                            );
   /* Waited launches already synchronize their end event. Ordinary launches
    * only enqueue; host readback remains a separate completion boundary. */
   if (ret == 0 && runner->arithmetic_checks) {
-    ret = poly_cuda_copy_dtoh(&arithmetic_status, ch->arithmetic_status, sizeof(arithmetic_status));
+    ret = poly_cuda_copy_dtoh_checked(
+        &arithmetic_status, ch->arithmetic_status, sizeof(arithmetic_status), diagnostic
+    );
     if (ret == 0 && arithmetic_status) {
       fprintf(stderr, "polygrad: integer division or remainder outside its dtype domain\n");
-      ret = -1;
+      ret = POLY_EXEC_ARITHMETIC;
     }
   }
 
   free(dptrs);
   free(cuda_args);
   return ret;
+}
+
+static int cuda_execute(PolyRunner *runner, void **args, int n_args) {
+  return cuda_execute_checked(runner, args, n_args, NULL);
 }
 
 static void cuda_free_runner(PolyRunner *runner) {
@@ -3101,7 +3128,10 @@ static int hip_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, P
   /* HIP has no qualified arithmetic-error transport. Do not execute a
    * potentially failing operation through its unchecked kernel ABI. */
   if (poly_program_checks_arithmetic(ctx, program)) {
-    fprintf(stderr, "polygrad: HIP integer division error recovery is unsupported\n");
+    poly_error_set(
+        ctx, "BACKEND_OPERATION_UNSUPPORTED", "compile.hip",
+        "HIP integer division error recovery is unsupported"
+    );
     return -1;
   }
   PolyUOp *scheduled_root = poly_program_kernel_body(program);
@@ -3141,8 +3171,11 @@ static int hip_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, P
   if (poly_dump_kernels_enabled())
     fprintf(stderr, "=== HIP KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
 
-  PolyHipProgram *prog = poly_compile_hip(src, fn_name);
+  PolyDiagnostic diagnostic;
+  diagnostic.severity = 0;
+  PolyHipProgram *prog = poly_compile_hip_checked(src, fn_name, &diagnostic);
   if (!prog) {
+    poly_error_import(ctx, &diagnostic);
     fprintf(stderr, "=== FAILED HIP KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
     free(src_owned);
     return -1;
@@ -3179,28 +3212,43 @@ static int hip_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, P
   return 0;
 }
 
-static int hip_execute(PolyRunner *runner, void **args, int n_args) {
+static int hip_execute_checked(
+    PolyRunner *runner,
+    void **args,
+    int n_args,
+    PolyDiagnostic *diagnostic
+) {
   HipRunnerHandle *hh = (HipRunnerHandle *)runner->handle;
 
   /* hipModuleLaunchKernel kernelParams: each element points TO the arg value.
    * Buffer params (0..n_params-1): args[i] is the device ptr, so &args[i] works.
    * Scalar params (n_params..): args[i] points to a signed64 value. */
   void **hip_args = malloc((size_t)n_args * sizeof(void *));
-  if (!hip_args) return -1;
+  if (!hip_args) {
+    poly_diagnostic_failure(
+        diagnostic, "OUT_OF_MEMORY", "execute.hip.prepare", "hip", NULL, 0, false,
+        "cannot allocate HIP launch arguments"
+    );
+    return POLY_RUNNER_NOT_STARTED;
+  }
   for (int i = 0; i < runner->n_params; i++)
     hip_args[i] = &args[i];
   for (int i = runner->n_params; i < n_args; i++)
     hip_args[i] = args[i];
 
-  int ret = poly_hip_launch(
+  int ret = poly_hip_launch_checked(
       hh->prog, hip_args, n_args, runner->grid[0], runner->grid[1], runner->grid[2],
-      runner->block[0], runner->block[1], runner->block[2]
+      runner->block[0], runner->block[1], runner->block[2], diagnostic
   );
   /* Completion and deferred errors belong here, including untimed calls. */
-  if (ret == 0) ret = poly_hip_sync();
+  if (ret == 0) ret = poly_hip_sync_checked(diagnostic);
 
   free(hip_args);
   return ret;
+}
+
+static int hip_execute(PolyRunner *runner, void **args, int n_args) {
+  return hip_execute_checked(runner, args, n_args, NULL);
 }
 
 static void hip_free_runner(PolyRunner *runner) {
@@ -3542,6 +3590,159 @@ int poly_backend_ensure_open(PolyDevice device) {
 bool poly_device_is_host_addressable(PolyDevice device) {
   const PolyBackendDesc *be = poly_backend_get(device);
   return be && be->get_allocator()->host_addressable;
+}
+
+/* Checked builtin adapters retain the allocator callback ABI and dev_ctx
+ * for custom allocators. They never infer an owner from thread/global state. */
+void *poly_allocator_alloc_in_scope(
+    PolyCtx *ctx,
+    const PolyAllocator *allocator,
+    size_t nbytes,
+    void *dev_ctx
+) {
+  if (!allocator || !allocator->alloc) return NULL;
+  PolyDiagnostic d;
+  d.severity = 0;
+  void *ptr;
+#ifdef POLY_HAS_CUDA
+  if (allocator->alloc == cuda_alloc_fn)
+    ptr = (void *)(uintptr_t)poly_cuda_alloc_checked(nbytes, &d);
+  else
+#endif
+#ifdef POLY_HAS_HIP
+      if (allocator->alloc == hip_alloc_fn)
+    ptr = poly_hip_alloc_checked(nbytes, &d);
+  else
+#endif
+#ifdef __EMSCRIPTEN__
+      if (allocator == poly_webgpu_get_allocator())
+    ptr = poly_webgpu_alloc_checked(nbytes, &d);
+  else
+#endif
+    ptr = allocator->alloc(nbytes, dev_ctx);
+  if (!ptr) {
+    poly_error_import(ctx, &d);
+    poly_error_set(ctx, "ALLOCATION_FAILED", "buffer.allocate", "device buffer allocation failed");
+  }
+  return ptr;
+}
+
+int poly_allocator_copy_in_scope(
+    PolyCtx *ctx,
+    const PolyAllocator *allocator,
+    int (*copy)(const PolyBuffer *, const PolyBuffer *, size_t, void *),
+    const PolyBuffer *dst,
+    const PolyBuffer *src,
+    size_t nbytes
+) {
+  if (!allocator || !copy) {
+    poly_error_set(
+        ctx, "TRANSFER_UNSUPPORTED", "buffer.copy", "allocator does not support this transfer"
+    );
+    return -1;
+  }
+  PolyDiagnostic d;
+  d.severity = 0;
+  int rc;
+#ifdef POLY_HAS_CUDA
+  if (copy == cuda_copy_in_fn)
+    rc = poly_cuda_copy_htod_checked((unsigned long long)(uintptr_t)dst->ptr, src->ptr, nbytes, &d);
+  else if (copy == cuda_copy_out_fn)
+    rc = poly_cuda_copy_dtoh_checked(dst->ptr, (unsigned long long)(uintptr_t)src->ptr, nbytes, &d);
+  else if (copy == cuda_copy_between_fn)
+    rc = poly_cuda_copy_dtod_checked(
+        (unsigned long long)(uintptr_t)dst->ptr, (unsigned long long)(uintptr_t)src->ptr, nbytes, &d
+    );
+  else
+#endif
+#ifdef POLY_HAS_HIP
+      if (copy == hip_copy_in_fn)
+    rc = poly_hip_copy_htod_checked(dst->ptr, src->ptr, nbytes, &d);
+  else if (copy == hip_copy_out_fn)
+    rc = poly_hip_copy_dtoh_checked(dst->ptr, src->ptr, nbytes, &d);
+  else if (copy == hip_copy_between_fn)
+    rc = poly_hip_copy_dtod_checked(dst->ptr, src->ptr, nbytes, &d);
+  else
+#endif
+#ifdef __EMSCRIPTEN__
+      if (allocator == poly_webgpu_get_allocator())
+    rc = poly_webgpu_allocator_copy_checked(copy, dst, src, nbytes, &d);
+  else
+#endif
+    rc = copy(dst, src, nbytes, allocator->dev_ctx);
+  if (rc) {
+    poly_error_import(ctx, &d);
+    poly_error_set(ctx, "TRANSFER_FAILED", "buffer.copy", "buffer transfer failed");
+  }
+  return rc;
+}
+
+/* Keep the published descriptor ABI while carrying causes through the
+ * runtime's explicit owning call. CPU/X86/custom callbacks stay direct. */
+static int backend_execute_checked(
+    PolyCtx *ctx,
+    PolyDevice device,
+    PolyRunner *runner,
+    void **args,
+    int n_args
+) {
+  if (runner->execute) return runner->execute(runner, args, n_args);
+  const PolyBackendDesc *backend = poly_backend_get(device);
+  if (!backend || !backend->execute) return -1;
+#ifdef POLY_HAS_CUDA
+  if (device == POLY_DEVICE_CUDA) {
+    PolyDiagnostic diagnostic;
+    diagnostic.severity = 0;
+    int rc = cuda_execute_checked(runner, args, n_args, &diagnostic);
+    if (rc) poly_error_import(ctx, &diagnostic);
+    return rc;
+  }
+#endif
+#ifdef POLY_HAS_HIP
+  if (device == POLY_DEVICE_HIP) {
+    PolyDiagnostic diagnostic;
+    diagnostic.severity = 0;
+    int rc = hip_execute_checked(runner, args, n_args, &diagnostic);
+    if (rc) poly_error_import(ctx, &diagnostic);
+    return rc;
+  }
+#endif
+#ifdef __EMSCRIPTEN__
+  if (device == POLY_DEVICE_WEBGPU) {
+    PolyDiagnostic diagnostic;
+    diagnostic.severity = 0;
+    int rc = poly_webgpu_execute_checked(runner, args, n_args, &diagnostic);
+    if (rc) poly_error_import(ctx, &diagnostic);
+    return rc;
+  }
+#endif
+  return backend->execute(runner, args, n_args);
+}
+
+int poly_backend_ensure_open_in_scope(PolyCtx *ctx, PolyDevice device) {
+  PolyDiagnostic d;
+  d.severity = 0;
+  int rc;
+#ifdef POLY_HAS_CUDA
+  if (device == POLY_DEVICE_CUDA)
+    rc = poly_cuda_init_checked(&d);
+  else
+#endif
+#ifdef POLY_HAS_HIP
+      if (device == POLY_DEVICE_HIP)
+    rc = poly_hip_init_checked(&d);
+  else
+#endif
+    rc = poly_backend_ensure_open(device);
+  if (rc) {
+    poly_error_import(ctx, &d);
+    PolyDiagnostic *error = poly_error_set(
+        ctx, "BACKEND_UNAVAILABLE", "device.open", "device backend could not be opened"
+    );
+    if (error)
+      poly_diagnostic_text(error, error->device, sizeof(error->device), poly_device_name(device));
+  }
+  return rc;
 }
 
 static uint64_t poly_counter_add_sat(uint64_t a, uint64_t b) {
@@ -4023,7 +4224,7 @@ static PolyBuffer *poly_ensure_linear_arg_buffer(PolyCtx *ctx, PolyUOp *uop, boo
      * and live failure checks remain in handle_ensure_allocated below. */
     if (!buffer || buffer->base || !buffer->valid || buffer->device != device ||
         buffer->device_uop != device_uop) {
-      if (poly_buffer_ensure_allocated(ctx, (PolyUOp *)identity, device) != 0) return NULL;
+      if (poly_buffer_ensure_allocated_in_scope(ctx, (PolyUOp *)identity, device) != 0) return NULL;
       buffer = poly_uop_buffer_handle(ctx, uop);
     }
   }
@@ -4216,7 +4417,7 @@ static int poly_exec_linear_copy(
     bool timing = update_stats && ctx->stats_suppression_depth == 0 && poly_debug_at_least(2);
     double start = timing ? poly_now_ms() : 0.0;
     ctx->execution_write_epoch++;
-    if (poly_buffer_copy(dst, src) != 0) return -1;
+    if (poly_buffer_copy_in_scope(ctx, dst, src) != 0) return -1;
     double elapsed = timing ? poly_now_ms() - start : -1.0;
     dst->valid = true;
     if (dst->base) dst->base->valid = true;
@@ -4343,10 +4544,7 @@ static int poly_exec_linear_program(
     runner.wait = wait;
     runner.elapsed_us = NAN;
     double start = wait ? poly_now_ms() : 0.0;
-    const PolyBackendDesc *backend = poly_backend_get(device);
-    int exec_rc = runner.execute                ? runner.execute(&runner, args, n_runtime_args)
-                  : backend && backend->execute ? backend->execute(&runner, args, n_runtime_args)
-                                                : -1;
+    int exec_rc = backend_execute_checked(ctx, device, &runner, args, n_runtime_args);
     if (exec_rc != POLY_RUNNER_NOT_STARTED) ctx->execution_write_epoch++;
     double elapsed = !wait                         ? -1.0
                      : isfinite(runner.elapsed_us) ? runner.elapsed_us / 1000.0
@@ -4659,6 +4857,8 @@ static int poly_exec_linear_graph(
 
   PolyGraphCacheEntry *entry =
       poly_map_get(ctx->graph_cache, poly_ptr_hash(function), function, poly_ptr_eq);
+  PolyDiagnostic diagnostic;
+  diagnostic.severity = 0;
   bool new_entry = entry == NULL;
   if (new_entry && !(entry = graph_cache_entry_new(ctx, function, linear->n_src))) return -1;
   if (entry->n_nodes != linear->n_src) goto fail;
@@ -4783,17 +4983,18 @@ static int poly_exec_linear_graph(
   if (graph_build_dependencies(prepared, linear->n_src, specs, &owned_dependencies) != 0)
     goto fail_prepared;
   if (new_entry) {
-    entry->graph = poly_cuda_graph_create(specs, linear->n_src);
+    entry->graph = poly_cuda_graph_create_checked(specs, linear->n_src, &diagnostic);
     if (!entry->graph) goto fail_prepared;
     poly_map_set(ctx->graph_cache, poly_ptr_hash(function), function, entry, poly_ptr_eq);
-  } else if (poly_cuda_graph_update(entry->graph, specs, linear->n_src) != 0) {
+  } else if (poly_cuda_graph_update_checked(entry->graph, specs, linear->n_src, &diagnostic) != 0) {
     goto fail_prepared;
   }
 
   double elapsed_us = 0;
   ctx->execution_write_epoch++;
-  int launch_rc = wait ? poly_cuda_graph_launch_timed(entry->graph, &elapsed_us)
-                       : poly_cuda_graph_launch(entry->graph);
+  int launch_rc = wait
+                      ? poly_cuda_graph_launch_timed_checked(entry->graph, &elapsed_us, &diagnostic)
+                      : poly_cuda_graph_launch_checked(entry->graph, &diagnostic);
   if (launch_rc != 0) goto fail_prepared;
   double elapsed = wait ? elapsed_us / 1000.0 : -1.0;
   for (int node = 0; node < linear->n_src; node++)
@@ -4817,6 +5018,7 @@ static int poly_exec_linear_graph(
   return 0;
 
 fail_prepared:
+  poly_error_import(ctx, &diagnostic);
   if (owned_dependencies) {
     for (int i = 0; i < linear->n_src; i++)
       free(owned_dependencies[i]);
@@ -4998,7 +5200,7 @@ static int run_linear_impl(
   free(ins);
   free(resolved);
 #ifdef __EMSCRIPTEN__
-  if (poly_webgpu_batch_end(1) != 0) {
+  if (poly_webgpu_batch_end_in_scope(ctx, 1) != 0) {
     poly_fail_linear_outputs(ctx, executable, attempted_calls, input_uops, n_input_uops);
     return -1;
   }
@@ -5009,7 +5211,7 @@ failed:
   free(ins);
   free(resolved);
 #ifdef __EMSCRIPTEN__
-  poly_webgpu_batch_end(0);
+  poly_webgpu_batch_end_in_scope(ctx, 0);
 #endif
   poly_fail_linear_outputs(ctx, executable, attempted_calls, input_uops, n_input_uops);
   return -1;

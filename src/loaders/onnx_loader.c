@@ -3,7 +3,7 @@
  * bounded independently of protobuf lengths; no file paths or code are executed.
  * Host-valued shape operands must be closed graphs, never runtime Tensor values. */
 #include "onnx_loader.h"
-#include "import_error.h"
+#include "../error.h"
 #include "../models/factory.h"
 #include "../models/layers.h"
 #include "../nn/nn.h"
@@ -68,6 +68,7 @@ typedef struct {
 } Value;
 typedef struct {
   PolyCtx *ctx;
+  PolyDiagnostic *diagnostic;
   PolyModel *model;
   const PolyOnnxOptions *options;
   cJSON *dimensions;
@@ -81,18 +82,26 @@ typedef struct {
   PolyArena *strings; /* Import-local strings; Model APIs copy retained names. */
 } Import;
 
-static bool fail(Import *d, PolyImportError code, const char *fmt, ...) {
-  if (poly_import_last_error_code() == POLY_IMPORT_OK) {
+static bool fail(Import *d, const char *code, const char *fmt, ...) {
+  if ((!d->diagnostic || d->diagnostic->severity != 2)) {
     char msg[384];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, ap);
+    int n = vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
-    poly_import_error_set(
-        code, "ONNX node %d (%s, opset %d): %s", d->node_index, d->op, d->opset, msg
+    poly_diagnostic_setf(
+        d->diagnostic, "poly_onnx_load_into", code, "import.onnx",
+        "ONNX node %d (%s, opset %d): %s", d->node_index, d->op, d->opset, msg
     );
+    if (d->diagnostic && (n < 0 || (size_t)n >= sizeof(msg))) d->diagnostic->truncated = 1;
   }
   return false;
+}
+
+static bool model_failure(Import *d, const char *message) {
+  if (d->diagnostic->severity != 2)
+    poly_model_error_copy(d->model, d->diagnostic, sizeof(*d->diagnostic));
+  return fail(d, "IMPORT_INTERNAL", "%s", message);
 }
 
 static size_t data_remaining(Import *d) {
@@ -105,7 +114,7 @@ static size_t data_remaining(Import *d) {
 
 static bool reserve_data(Import *d, size_t bytes, size_t copies) {
   if (bytes > data_remaining(d) / copies)
-    return fail(d, POLY_IMPORT_ERR_PARSE, "import data byte budget exceeded");
+    return fail(d, "IMPORT_PARSE", "import data byte budget exceeded");
   d->data_bytes += bytes * copies;
   return true;
 }
@@ -157,26 +166,26 @@ static bool field(Import *d, Bytes b, unsigned tag, unsigned wire, Field *out, b
   while (next(&r, &f))
     if (f.tag == tag) {
       if (found || f.wire != wire)
-        return fail(d, POLY_IMPORT_ERR_PARSE, "invalid/duplicate field %u", tag);
+        return fail(d, "IMPORT_PARSE", "invalid/duplicate field %u", tag);
       *out = f;
       found = true;
     }
   if (r.bad || (required && !found))
-    return fail(d, POLY_IMPORT_ERR_PARSE, "malformed/missing field %u", tag);
+    return fail(d, "IMPORT_PARSE", "malformed/missing field %u", tag);
   return true;
 }
 
 static bool text(Import *d, Bytes b, const char **out, bool empty) {
   if ((!b.size && !empty) || b.size >= ONNX_BYTES || (b.size && memchr(b.data, 0, b.size)))
-    return fail(d, POLY_IMPORT_ERR_PARSE, "invalid name/string length");
+    return fail(d, "IMPORT_PARSE", "invalid name/string length");
   if (!b.size) {
     *out = "";
     return true;
   }
   if (poly_arena_used(d->strings) > ONNX_BYTES - b.size - 1)
-    return fail(d, POLY_IMPORT_ERR_PARSE, "import string budget exceeded");
+    return fail(d, "IMPORT_PARSE", "import string budget exceeded");
   char *copy = poly_arena_alloc(d->strings, b.size + 1, 1);
-  if (!copy) return fail(d, POLY_IMPORT_ERR_INTERNAL, "string allocation failed");
+  if (!copy) return fail(d, "IMPORT_INTERNAL", "string allocation failed");
   memcpy(copy, b.data, b.size);
   copy[b.size] = 0;
   *out = copy;
@@ -195,17 +204,17 @@ static bool integers(Import *d, Bytes b, unsigned tag, int64_t *out, int cap, in
   while (next(&r, &f))
     if (f.tag == tag) {
       Reader packed = {.bytes = f.bytes};
-      if (f.wire != 0 && f.wire != 2) return fail(d, POLY_IMPORT_ERR_PARSE, "invalid integer list");
+      if (f.wire != 0 && f.wire != 2) return fail(d, "IMPORT_PARSE", "invalid integer list");
       do {
         if (f.wire == 2 && packed.pos == packed.bytes.size) break;
         uint64_t v = f.wire == 0 ? f.integer : varint(&packed);
         if (packed.bad || *count == cap)
-          return fail(d, POLY_IMPORT_ERR_PARSE, "invalid/oversized integer list");
+          return fail(d, "IMPORT_PARSE", "invalid/oversized integer list");
         memcpy(&out[(*count)++], &v, sizeof(v));
         if (f.wire == 0) break;
       } while (true);
     }
-  return !r.bad || fail(d, POLY_IMPORT_ERR_PARSE, "truncated integer list");
+  return !r.bad || fail(d, "IMPORT_PARSE", "truncated integer list");
 }
 
 static bool dtype(Import *d, uint64_t id, PolyDType *dt) {
@@ -251,8 +260,7 @@ static bool dtype(Import *d, uint64_t id, PolyDType *dt) {
     return true;
   default:
     return fail(
-        d, POLY_IMPORT_ERR_DTYPE_UNSUPPORTED, "unsupported tensor dtype %llu",
-        (unsigned long long)id
+        d, "IMPORT_DTYPE_UNSUPPORTED", "unsupported tensor dtype %llu", (unsigned long long)id
     );
   }
 }
@@ -275,12 +283,12 @@ static const char *state_name(Import *d, const char *name) {
       extra += 2;
   if (!extra) return name;
   if (len + extra >= ONNX_BYTES || poly_arena_used(d->strings) > ONNX_BYTES - len - extra - 1) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "import string budget exceeded");
+    fail(d, "IMPORT_PARSE", "import string budget exceeded");
     return NULL;
   }
   char *out = poly_arena_alloc(d->strings, len + extra + 1, 1), *p = out;
   if (!out) {
-    fail(d, POLY_IMPORT_ERR_INTERNAL, "state name allocation failed");
+    fail(d, "IMPORT_INTERNAL", "state name allocation failed");
     return NULL;
   }
   for (size_t i = 0; i < len; i++) {
@@ -301,7 +309,7 @@ static Value *add_value(Import *d, const char *name) {
   Value *existing = lookup(d, name);
   if (!name[0] || (existing && existing->scope == d->scopes[d->depth]) ||
       d->nvalues == ONNX_VALUES) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "duplicate/empty value '%s' or value limit exceeded", name);
+    fail(d, "IMPORT_PARSE", "duplicate/empty value '%s' or value limit exceeded", name);
     return NULL;
   }
   Value *v = &d->values[d->nvalues++];
@@ -323,7 +331,7 @@ static bool shape_bytes(Import *d, Value *v, bool allow_empty) {
   for (int i = 0; i < v->rank; i++) {
     if (v->shape[i] < 0 || (!allow_empty && v->shape[i] == 0) ||
         (uint64_t)v->shape[i] > ONNX_BYTES / (n ? n : 1))
-      return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "'%s': nonpositive/oversized shape", v->name);
+      return fail(d, "IMPORT_SHAPE_MISMATCH", "'%s': nonpositive/oversized shape", v->name);
     n *= (size_t)v->shape[i];
   }
   v->nbytes = n;
@@ -331,11 +339,11 @@ static bool shape_bytes(Import *d, Value *v, bool allow_empty) {
 }
 
 static bool decimal(Import *d, const char *s, size_t *out) {
-  if (!s[0]) return fail(d, POLY_IMPORT_ERR_PARSE, "empty external offset/length");
+  if (!s[0]) return fail(d, "IMPORT_PARSE", "empty external offset/length");
   size_t v = 0;
   for (; *s; s++) {
     if (*s < '0' || *s > '9' || v > (SIZE_MAX - (unsigned)(*s - '0')) / 10)
-      return fail(d, POLY_IMPORT_ERR_PARSE, "invalid external offset/length");
+      return fail(d, "IMPORT_PARSE", "invalid external offset/length");
     v = v * 10 + *s - '0';
   }
   *out = v;
@@ -359,24 +367,24 @@ static bool external_bytes(Import *d, Bytes proto, Bytes *raw) {
                      : !strcmp(key, "length") ? 4
                                               : 0;
       if (!bit || (seen & bit))
-        return fail(d, POLY_IMPORT_ERR_PARSE, "unsupported/duplicate external key '%s'", key);
+        return fail(d, "IMPORT_PARSE", "unsupported/duplicate external key '%s'", key);
       seen |= bit;
       if (bit == 1)
         location = val;
       else if (!decimal(d, val, bit == 2 ? &offset : &length))
         return false;
     }
-  if (r.bad || !(seen & 1)) return fail(d, POLY_IMPORT_ERR_PARSE, "missing external location");
+  if (r.bad || !(seen & 1)) return fail(d, "IMPORT_PARSE", "missing external location");
   const PolyOnnxOptions *o = d->options;
   for (int i = 0; o && i < o->n_external; i++)
     if (!strcmp(location, o->external_names[i])) {
       size_t size = (size_t)o->external_lengths[i];
       if (offset > size || (length != SIZE_MAX && length > size - offset))
-        return fail(d, POLY_IMPORT_ERR_PARSE, "external byte range exceeds '%s'", location);
+        return fail(d, "IMPORT_PARSE", "external byte range exceeds '%s'", location);
       *raw = (Bytes){o->external_data[i] + offset, length == SIZE_MAX ? size - offset : length};
       return true;
     }
-  return fail(d, POLY_IMPORT_ERR_PARSE, "external data '%s' was not supplied", location);
+  return fail(d, "IMPORT_PARSE", "external data '%s' was not supplied", location);
 }
 
 /* OnnxPBParser folds scalar tensor literals before operators see them. Keep
@@ -425,10 +433,10 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
       !integers(d, proto, 1, v->shape, ONNX_RANK, &v->rank) || !shape_bytes(d, v, false) ||
       !field(d, proto, 9, 2, &raw, false) || !field(d, proto, 14, 0, &location, false))
     return false;
-  if (location.integer > 1) return fail(d, POLY_IMPORT_ERR_PARSE, "invalid data_location");
+  if (location.integer > 1) return fail(d, "IMPORT_PARSE", "invalid data_location");
   if (location.integer == 1) {
     if (raw.tag || !external_bytes(d, proto, &raw.bytes))
-      return fail(d, POLY_IMPORT_ERR_PARSE, "ambiguous external storage");
+      return fail(d, "IMPORT_PARSE", "ambiguous external storage");
     raw.tag = 9;
   }
   Reader r = {.bytes = proto};
@@ -442,16 +450,14 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
   size_t used = 0, item = poly_dtype_itemsize(v->dtype);
   if (!reserve_data(d, v->nbytes, 1)) return false;
   v->host = malloc(v->nbytes);
-  if (!v->host) return fail(d, POLY_IMPORT_ERR_INTERNAL, "initializer allocation failed");
+  if (!v->host) return fail(d, "IMPORT_INTERNAL", "initializer allocation failed");
   /* ONNX numeric payloads are little-endian, including packed fixed32/64. */
   const uint16_t endian = 1;
   if (*(const uint8_t *)&endian != 1)
-    return fail(d, POLY_IMPORT_ERR_INTERNAL, "ONNX import requires a little-endian host");
+    return fail(d, "IMPORT_INTERNAL", "ONNX import requires a little-endian host");
   if (raw.tag) {
     if (raw.bytes.size != v->nbytes)
-      return fail(
-          d, POLY_IMPORT_ERR_WEIGHT_MISMATCH, "'%s': initializer byte count mismatch", name
-      );
+      return fail(d, "IMPORT_WEIGHT_MISMATCH", "'%s': initializer byte count mismatch", name);
     memcpy(v->host, raw.bytes.data, v->nbytes);
     used = v->nbytes;
   }
@@ -459,7 +465,7 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
   while (next(&r, &f))
     if (f.tag == 4 || f.tag == 5 || f.tag == 6 || f.tag == 7 || f.tag == 10 || f.tag == 11) {
       if (f.tag != typed_tag || raw.tag)
-        return fail(d, POLY_IMPORT_ERR_PARSE, "mixed/unsupported initializer payload");
+        return fail(d, "IMPORT_PARSE", "mixed/unsupported initializer payload");
       if (!typed_seen) {
         storage_fields++;
         typed_seen = true;
@@ -467,20 +473,19 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
       bool floating = typ.integer == 1 || typ.integer == 11;
       if (floating) {
         if (f.wire != 2 && f.wire != (item == 4 ? 5u : 1u))
-          return fail(d, POLY_IMPORT_ERR_PARSE, "invalid floating payload");
+          return fail(d, "IMPORT_PARSE", "invalid floating payload");
         if (f.bytes.size % item || f.bytes.size > v->nbytes - used)
-          return fail(d, POLY_IMPORT_ERR_PARSE, "oversized floating payload");
+          return fail(d, "IMPORT_PARSE", "oversized floating payload");
         memcpy(v->host + used, f.bytes.data, f.bytes.size);
         used += f.bytes.size;
       } else {
         Reader p = {.bytes = f.bytes};
-        if (f.wire != 0 && f.wire != 2)
-          return fail(d, POLY_IMPORT_ERR_PARSE, "invalid integer payload");
+        if (f.wire != 0 && f.wire != 2) return fail(d, "IMPORT_PARSE", "invalid integer payload");
         do {
           if (f.wire == 2 && p.pos == p.bytes.size) break;
           uint64_t n = f.wire == 0 ? f.integer : varint(&p);
           if (p.bad || item > v->nbytes - used || (typ.integer == 9 && n > 1))
-            return fail(d, POLY_IMPORT_ERR_PARSE, "invalid integer payload size/value");
+            return fail(d, "IMPORT_PARSE", "invalid integer payload size/value");
           memcpy(v->host + used, &n, item);
           used += item;
           if (f.wire == 0) break;
@@ -488,11 +493,11 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
       }
     }
   if (r.bad || storage_fields != 1 || used != v->nbytes)
-    return fail(d, POLY_IMPORT_ERR_PARSE, "incomplete initializer '%s'", name);
+    return fail(d, "IMPORT_PARSE", "incomplete initializer '%s'", name);
   v->constant = true;
   if (output_name && v->rank == 0) {
     v->tensor = onnx_scalar(d, v->dtype, v->host);
-    return v->tensor != NULL || fail(d, POLY_IMPORT_ERR_INTERNAL, "scalar literal failed");
+    return v->tensor != NULL || fail(d, "IMPORT_INTERNAL", "scalar literal failed");
   }
   v->initializer = true;
   if (poly_dtype_is_float(v->dtype))
@@ -508,13 +513,13 @@ static bool onnx_initializer(Import *d, Bytes proto, const char *output_name) {
     PolyUOp *buffer = (PolyUOp *)poly_uop_get_buffer_identity(v->tensor->uop_physical);
     PolyDevice device = poly_ctx_get_preferred_device(d->ctx);
     if (!buffer || poly_buffer_ensure_device_allocated(d->ctx, buffer, device) ||
-        poly_buffer_write(d->ctx, buffer, v->host, v->nbytes))
+        poly_buffer_write_in_scope(d->ctx, buffer, v->host, v->nbytes))
       return false;
   }
-  return v->tensor != NULL || fail(
-                                  d, POLY_IMPORT_ERR_INTERNAL, "initializer '%s': %s", name,
-                                  poly_model_last_error(d->model)->message
-                              );
+  if (v->tensor) return true;
+  if (d->diagnostic && d->diagnostic->severity != 2)
+    poly_model_error_copy(d->model, d->diagnostic, sizeof(*d->diagnostic));
+  return fail(d, "IMPORT_INTERNAL", "initializer '%s' construction failed", name);
 }
 
 static bool value_info(Import *d, Bytes b, Value *v, bool output) {
@@ -532,16 +537,16 @@ static bool value_info(Import *d, Bytes b, Value *v, bool output) {
   while (next(&r, &f))
     if (f.tag == 1) {
       if (f.wire != 2 || v->rank == ONNX_RANK)
-        return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "invalid tensor rank");
+        return fail(d, "IMPORT_SHAPE_MISMATCH", "invalid tensor rank");
       Field fixed, symbolic;
       if (!field(d, f.bytes, 1, 0, &fixed, false) || !field(d, f.bytes, 2, 2, &symbolic, false))
         return false;
       if (!!fixed.tag == !!symbolic.tag)
-        return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "dimension must be fixed or named");
+        return fail(d, "IMPORT_SHAPE_MISMATCH", "dimension must be fixed or named");
       int64_t n;
       if (fixed.tag) {
         if (fixed.integer > INT64_MAX)
-          return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "dimension overflow");
+          return fail(d, "IMPORT_SHAPE_MISMATCH", "dimension overflow");
         n = (int64_t)fixed.integer;
       } else {
         const char *key;
@@ -551,9 +556,9 @@ static bool value_info(Import *d, Bytes b, Value *v, bool output) {
           n = inferred->shape[v->rank];
           if (!d->dimensions) d->dimensions = cJSON_CreateObject();
           if (!d->dimensions || !cJSON_AddNumberToObject(d->dimensions, key, (double)n))
-            return fail(d, POLY_IMPORT_ERR_INTERNAL, "output dimension allocation failed");
+            return fail(d, "IMPORT_INTERNAL", "output dimension allocation failed");
         } else if (!cJSON_IsNumber(x))
-          return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "supply dimension '%s' explicitly", key);
+          return fail(d, "IMPORT_SHAPE_MISMATCH", "supply dimension '%s' explicitly", key);
         else
           n = (int64_t)x->valuedouble;
       }
@@ -576,12 +581,12 @@ static bool same_dtype(PolyTensor *a, PolyTensor *b) {
  * graph input at import: that would freeze one caller's data into the bundle. */
 static bool onnx_const_data_bounded(Import *d, Value *v, size_t limit) {
   if (!v || !v->constant)
-    return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "shape operand depends on runtime data");
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "shape operand depends on runtime data");
   if (v->host) return true;
   /* Empty intermediate shape slices carry no data and need no residency. */
   if (!v->nbytes) return (v->host = malloc(1)) != NULL;
   if (v->nbytes > limit)
-    return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "host constant exceeds its import budget");
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "host constant exceeds its import budget");
   /* Factory temporaries live until teardown: admit both the readback and its
    * materialized buffer before evaluating, even if realization can reuse one. */
   if (!reserve_data(d, v->nbytes, 2)) return false;
@@ -593,7 +598,7 @@ static bool onnx_const_data_bounded(Import *d, Value *v, size_t limit) {
   if (!t || poly_realize_tensors(d->ctx, &t, 1, &out)) return false;
   PolyUOp *buffer = out ? (PolyUOp *)poly_uop_get_buffer_identity(out->uop_physical) : NULL;
   v->host = malloc(v->nbytes ? v->nbytes : 1);
-  return buffer && v->host && !poly_buffer_read(d->ctx, buffer, v->host, v->nbytes);
+  return buffer && v->host && !poly_buffer_read_in_scope(d->ctx, buffer, v->host, v->nbytes);
 }
 
 static bool onnx_const_data(Import *d, Value *v) {
@@ -604,7 +609,7 @@ static bool onnx_ints(Import *d, Value *v, int64_t *values, int cap, int *count)
   if (!v || v->rank > 1 ||
       (!poly_dtype_eq(v->dtype, POLY_INT64) && !poly_dtype_eq(v->dtype, POLY_INT32)) ||
       v->nbytes / poly_dtype_itemsize(v->dtype) > (size_t)cap || !onnx_const_data(d, v))
-    return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "expected constant INT32/INT64 scalar/vector");
+    return fail(d, "IMPORT_SHAPE_MISMATCH", "expected constant INT32/INT64 scalar/vector");
   size_t item = poly_dtype_itemsize(v->dtype);
   *count = (int)(v->nbytes / item);
   for (int i = 0; i < *count; i++) {
@@ -623,7 +628,7 @@ static bool onnx_floats(Import *d, Value *v, double *values, int cap, int *count
   if (!v || v->rank > 1 ||
       (!poly_dtype_eq(v->dtype, POLY_FLOAT32) && !poly_dtype_eq(v->dtype, POLY_FLOAT64)) ||
       v->nbytes / poly_dtype_itemsize(v->dtype) > (size_t)cap || !onnx_const_data(d, v))
-    return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "expected constant FLOAT/DOUBLE scalar/vector");
+    return fail(d, "IMPORT_SHAPE_MISMATCH", "expected constant FLOAT/DOUBLE scalar/vector");
   size_t item = poly_dtype_itemsize(v->dtype);
   *count = (int)(v->nbytes / item);
   for (int i = 0; i < *count; i++) {
@@ -634,8 +639,7 @@ static bool onnx_floats(Import *d, Value *v, double *values, int cap, int *count
       memcpy(&value, v->host + 4 * i, 4);
       values[i] = value;
     }
-    if (!isfinite(values[i]))
-      return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "nonfinite shape operand");
+    if (!isfinite(values[i])) return fail(d, "IMPORT_SHAPE_MISMATCH", "nonfinite shape operand");
   }
   return true;
 }
@@ -643,7 +647,7 @@ static bool onnx_floats(Import *d, Value *v, double *values, int cap, int *count
 static bool onnx_axis(Import *d, int64_t *axis, int ndim) {
   if (*axis < 0) *axis += ndim;
   return (*axis >= 0 && *axis < ndim) ||
-         fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "axis outside input rank");
+         fail(d, "IMPORT_SHAPE_MISMATCH", "axis outside input rank");
 }
 
 /* Python literals in the pinned operator programs are weak rank-zero scalars,
@@ -708,9 +712,7 @@ static bool listed(const char *list, const char *name) {
 static bool attrs(Import *d, Node *n, const char *allowed) {
   for (int i = 0; i < n->nattrs; i++) {
     if (!listed(allowed, n->attrs[i].name))
-      return fail(
-          d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported attribute '%s'", n->attrs[i].name
-      );
+      return fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported attribute '%s'", n->attrs[i].name);
   }
   return true;
 }
@@ -720,7 +722,7 @@ static int64_t attr_int(Import *d, Node *n, const char *key, int64_t fallback) {
   int64_t v;
   if (!a) return fallback;
   if (a->type != 2 || !field(d, a->proto, 3, 0, &f, true)) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "'%s' must be INT", key);
+    fail(d, "IMPORT_PARSE", "'%s' must be INT", key);
     return fallback;
   }
   memcpy(&v, &f.integer, 8);
@@ -732,11 +734,11 @@ static double attr_float(Import *d, Node *n, const char *key, double fallback) {
   float v;
   if (!a) return fallback;
   if (a->type != 1 || !field(d, a->proto, 2, 5, &f, true)) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "'%s' must be FLOAT", key);
+    fail(d, "IMPORT_PARSE", "'%s' must be FLOAT", key);
     return fallback;
   }
   memcpy(&v, f.bytes.data, 4);
-  if (!isfinite(v)) fail(d, POLY_IMPORT_ERR_PARSE, "nonfinite attribute '%s'", key);
+  if (!isfinite(v)) fail(d, "IMPORT_PARSE", "nonfinite attribute '%s'", key);
   return v;
 }
 static bool attr_ints(Import *d, Node *n, const char *key, int64_t *out, int cap, int *count) {
@@ -744,7 +746,7 @@ static bool attr_ints(Import *d, Node *n, const char *key, int64_t *out, int cap
   *count = 0;
   if (!a) return true;
   return (a->type == 7 && integers(d, a->proto, 8, out, cap, count)) ||
-         fail(d, POLY_IMPORT_ERR_PARSE, "'%s' must be INTS", key);
+         fail(d, "IMPORT_PARSE", "'%s' must be INTS", key);
 }
 static bool attr_text(Import *d, Node *n, const char *key, const char *fallback, const char **out) {
   Attr *a = attr(n, key);
@@ -757,9 +759,9 @@ static bool attr_text(Import *d, Node *n, const char *key, const char *fallback,
 }
 static bool arity_outputs(Import *d, Node *n, int min, int max, int maxout) {
   if (n->nin < min || n->nin > max || n->nout < 1 || n->nout > maxout || !n->outputs[0][0])
-    return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported input/output count");
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported input/output count");
   for (int i = 0; i < min; i++)
-    if (!n->inputs[i]) return fail(d, POLY_IMPORT_ERR_PARSE, "missing required input %d", i);
+    if (!n->inputs[i]) return fail(d, "IMPORT_PARSE", "missing required input %d", i);
   return true;
 }
 static bool arity(Import *d, Node *n, int min, int max) {
@@ -770,8 +772,8 @@ static bool broadcast(Import *d, PolyTensor *a, PolyTensor *b) {
   const int64_t *sa = shape(d, a), *sb = shape(d, b);
   for (int i = 1; i <= na && i <= nb; i++)
     if (sa[na - i] != sb[nb - i] && sa[na - i] != 1 && sb[nb - i] != 1)
-      return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "incompatible broadcast dimensions");
-  return same_dtype(a, b) || fail(d, POLY_IMPORT_ERR_DTYPE_UNSUPPORTED, "input dtypes must match");
+      return fail(d, "IMPORT_SHAPE_MISMATCH", "incompatible broadcast dimensions");
+  return same_dtype(a, b) || fail(d, "IMPORT_DTYPE_UNSUPPORTED", "input dtypes must match");
 }
 static bool broadcast_into(Import *d, PolyTensor *target, PolyTensor *value) {
   if (!broadcast(d, target, value)) return false;
@@ -800,12 +802,12 @@ static PolyTensor *matmul(Import *d, PolyTensor *a, PolyTensor *b) {
   int na = rank(d, a), nb = rank(d, b);
   const int64_t *sa = shape(d, a), *sb = shape(d, b);
   if (!na || !nb || sa[na - 1] != sb[nb > 1 ? nb - 2 : 0] || !same_dtype(a, b)) {
-    fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "incompatible MatMul shape/dtype");
+    fail(d, "IMPORT_SHAPE_MISMATCH", "incompatible MatMul shape/dtype");
     return NULL;
   }
   for (int i = 3; i <= na && i <= nb; i++)
     if (sa[na - i] != sb[nb - i] && sa[na - i] != 1 && sb[nb - i] != 1) {
-      fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "incompatible MatMul batches");
+      fail(d, "IMPORT_SHAPE_MISMATCH", "incompatible MatMul batches");
       return NULL;
     }
   return poly_tensor_dot(d->ctx, a, b);
@@ -830,7 +832,7 @@ static PolyTensor *onnx_quant_cast(Import *d, PolyTensor *x, PolyDType dtype) {
     lo = -128;
     hi = 127;
   } else {
-    fail(d, POLY_IMPORT_ERR_DTYPE_UNSUPPORTED, "quantized output must be INT8 or UINT8");
+    fail(d, "IMPORT_DTYPE_UNSUPPORTED", "quantized output must be INT8 or UINT8");
     return NULL;
   }
   return poly_tensor_cast(d->ctx, onnx_clamp(d, x, lo, hi), dtype);
@@ -1170,7 +1172,7 @@ static bool checkpoint_carry(Import *d, Value *v) {
 
 static bool loop_condition(Import *d, Value *v, bool *condition) {
   if (!v || v->rank || !poly_dtype_eq(v->dtype, POLY_BOOL) || !v->constant)
-    return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "Loop condition must be a constant scalar bool");
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "Loop condition must be a constant scalar bool");
 #ifdef POLY_TESTING
   int count = 0;
   PolyUOp **nodes = poly_uop_toposort_alloc(d->ctx, v->tensor->uop_physical, &count);
@@ -1187,7 +1189,7 @@ static bool loop_condition(Import *d, Value *v, bool *condition) {
 static PolyTensor *onnx_loop(Import *d, Node *n) {
   if (!arity_outputs(d, n, 0, ONNX_IO, ONNX_IO) || !attrs(d, n, "|body|") || n->nin < 3 ||
       n->nout != n->nin - 2) {
-    fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "Loop requires carried values without scan outputs");
+    fail(d, "IMPORT_UNSUPPORTED_OP", "Loop requires carried values without scan outputs");
     return NULL;
   }
   Attr *body = attr(n, "body");
@@ -1209,7 +1211,7 @@ static PolyTensor *onnx_loop(Import *d, Node *n) {
   }
   for (int64_t iteration = 0; iteration < trips && condition; iteration++) {
     if (iteration == ONNX_NODES) {
-      fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "Loop static iteration budget exceeded");
+      fail(d, "IMPORT_UNSUPPORTED_OP", "Loop static iteration budget exceeded");
       return NULL;
     }
     uint8_t yes = 1;
@@ -1224,14 +1226,14 @@ static PolyTensor *onnx_loop(Import *d, Node *n) {
         !onnx_subgraph(d, graph.bytes, args, n->nin, result, &count))
       return NULL;
     if (count != n->nout + 1) {
-      fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "Loop body output count mismatch");
+      fail(d, "IMPORT_SHAPE_MISMATCH", "Loop body output count mismatch");
       return NULL;
     }
     for (int i = 0; i < n->nout; i++) {
       Value *previous = args[i + 2], *next = result[i + 1];
       if (!poly_dtype_eq(previous->dtype, next->dtype) || previous->rank != next->rank ||
           memcmp(previous->shape, next->shape, next->rank * sizeof(int64_t))) {
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "Loop carried shapes/dtypes must stay fixed");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "Loop carried shapes/dtypes must stay fixed");
         return NULL;
       }
       /* Admit/materialize carries before reading the condition: a Gather in
@@ -1282,10 +1284,7 @@ static PolyTensor *onnx_attention(Import *d, Node *n) {
   if (q[0] != k[0] || q[0] != v[0] || q[3] != k[3] || k[2] != v[2] || heads[0] % heads[1])
     return NULL;
   if (heads[0] != heads[1] && heads[1] != 1) {
-    fail(
-        d, POLY_IMPORT_ERR_UNSUPPORTED_OP,
-        "multi-KV-head GQA differs between pinned Tinygrad and ONNX"
-    );
+    fail(d, "IMPORT_UNSUPPORTED_OP", "multi-KV-head GQA differs between pinned Tinygrad and ONNX");
     return NULL;
   }
   for (int i = 1; i < 3; i++) {
@@ -1316,7 +1315,7 @@ static PolyTensor *onnx_attention(Import *d, Node *n) {
     return NULL;
   if (causal && ((n->nin > 4 && n->inputs[4]) || (n->nin > 5 && n->inputs[5]))) {
     fail(
-        d, POLY_IMPORT_ERR_UNSUPPORTED_OP,
+        d, "IMPORT_UNSUPPORTED_OP",
         "causal Attention with past state differs between pinned Tinygrad and ONNX"
     );
     return NULL;
@@ -1763,7 +1762,7 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
     return NULL;
   *handled = true;
   if (!onnx_const_data_bounded(d, iv, budget)) {
-    fail(d, POLY_IMPORT_ERR_INTERNAL, "ScatterND constant evaluation failed");
+    fail(d, "IMPORT_INTERNAL", "ScatterND constant evaluation failed");
     return NULL;
   }
   /* Computed indices are a temporary host readback, not Model state. Keeping
@@ -1789,7 +1788,7 @@ static PolyTensor *onnx_scatter_constant(Import *d, Node *n, int depth, bool *ha
       if (index < -xs[axis] || index >= xs[axis]) {
         free(map);
         free(temporary);
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "ScatterND constant index out of bounds");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "ScatterND constant index out of bounds");
         return NULL;
       }
       if (index < 0) index += xs[axis];
@@ -1909,7 +1908,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
           !onnx_subgraph(d, graph.bytes, NULL, 0, branches[b], &count))
         return NULL;
       if (count != n->nout) {
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "If branch output count mismatch");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "If branch output count mismatch");
         return NULL;
       }
     }
@@ -1919,7 +1918,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
       Value *a = branches[0][i], *b = branches[1][i];
       if (!poly_dtype_eq(a->dtype, b->dtype) || a->rank != b->rank ||
           (a->rank && memcmp(a->shape, b->shape, a->rank * sizeof(int64_t)))) {
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "If requires equal branch output shapes/dtypes");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "If requires equal branch output shapes/dtypes");
         return NULL;
       }
       n->captures_runtime |= !a->constant || !b->constant;
@@ -2286,7 +2285,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
       return NULL;
     if (!quantized && wz && !onnx_single(d, wz)) {
       fail(
-          d, POLY_IMPORT_ERR_UNSUPPORTED_OP,
+          d, "IMPORT_UNSUPPORTED_OP",
           "ConvInteger per-channel zero points lack pinned broadcast correspondence"
       );
       return NULL;
@@ -2767,7 +2766,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
   if (x && !movement && !poly_dtype_is_float(x->uop_physical->dtype) &&
       !(integer_ok && poly_dtype_is_int(x->uop_physical->dtype) &&
         !poly_dtype_eq(x->uop_physical->dtype, POLY_BOOL))) {
-    fail(d, POLY_IMPORT_ERR_DTYPE_UNSUPPORTED, "unsupported operator input dtype");
+    fail(d, "IMPORT_DTYPE_UNSUPPORTED", "unsupported operator input dtype");
     return NULL;
   }
 #define UNARY(name, fn)                                                                            \
@@ -3015,7 +3014,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
           !onnx_const_data(d, training))
         return NULL;
       if (training->host[0]) {
-        fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "training Dropout requires the pinned legacy RNG");
+        fail(d, "IMPORT_UNSUPPORTED_OP", "training Dropout requires the pinned legacy RNG");
         return NULL;
       }
     }
@@ -3321,7 +3320,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
      * Reject that mismatch until the upstream correction has a reviewed port. */
     if (maximum && n->nout > 1 && shape(d, x)[0] * shape(d, x)[1] != 1) {
       fail(
-          d, POLY_IMPORT_ERR_UNSUPPORTED_OP,
+          d, "IMPORT_UNSUPPORTED_OP",
           "MaxPool indices require one batch/channel (pinned index convention)"
       );
       return NULL;
@@ -3488,7 +3487,7 @@ static PolyTensor *onnx_operation(Import *d, Node *n) {
     );
     return bias ? poly_tensor_alu2(ctx, POLY_OP_ADD, out, bias) : out;
   }
-  fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "operator is not supported");
+  fail(d, "IMPORT_UNSUPPORTED_OP", "operator is not supported");
   return NULL;
 }
 
@@ -3529,24 +3528,23 @@ static bool onnx_node(Import *d, Bytes proto) {
        !((!strcmp(domain, "com.microsoft") && d->microsoft_opset && listed(microsoft, d->op)) ||
          (!strcmp(domain, "ai.onnx.ml") && d->ml_opset && listed(ml, d->op)))))
     return fail(
-        d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported operator/domain pair '%s:%s'", domain, d->op
+        d, "IMPORT_UNSUPPORTED_OP", "unsupported operator/domain pair '%s:%s'", domain, d->op
     );
   Reader r = {.bytes = proto};
   Field f;
   while (next(&r, &f)) {
     if (f.tag == 10 || (f.tag == 8 && f.bytes.size))
       return fail(
-          d, POLY_IMPORT_ERR_UNSUPPORTED_OP,
-          "node device configurations and overloads are unsupported"
+          d, "IMPORT_UNSUPPORTED_OP", "node device configurations and overloads are unsupported"
       );
     if (f.tag == 1 || f.tag == 2) {
       const char *name;
       if (f.wire != 2 || !text(d, f.bytes, &name, true)) return false;
       if (f.tag == 1) {
-        if (n.nin == ONNX_IO) return fail(d, POLY_IMPORT_ERR_PARSE, "too many node inputs");
+        if (n.nin == ONNX_IO) return fail(d, "IMPORT_PARSE", "too many node inputs");
         Value *v = name[0] ? lookup(d, name) : NULL;
         if (name[0] && !v)
-          return fail(d, POLY_IMPORT_ERR_PARSE, "unknown/not-topological input '%s'", name);
+          return fail(d, "IMPORT_PARSE", "unknown/not-topological input '%s'", name);
         n.inputs[n.nin++] = v;
       } else {
         if (n.nout == ONNX_IO) return false;
@@ -3554,18 +3552,18 @@ static bool onnx_node(Import *d, Bytes proto) {
       }
     } else if (f.tag == 5) {
       if (f.wire != 2 || n.nattrs == 32)
-        return fail(d, POLY_IMPORT_ERR_PARSE, "too many/invalid attributes");
+        return fail(d, "IMPORT_PARSE", "too many/invalid attributes");
       Attr *a = &n.attrs[n.nattrs];
       Field type;
       if (!name_field(d, f.bytes, 1, &a->name, true) || attr(&n, a->name) ||
           !field(d, f.bytes, 20, 0, &type, true))
-        return fail(d, POLY_IMPORT_ERR_PARSE, "invalid/duplicate attribute");
+        return fail(d, "IMPORT_PARSE", "invalid/duplicate attribute");
       a->proto = f.bytes;
       a->type = (int)type.integer;
       n.nattrs++;
     }
   }
-  if (r.bad) return fail(d, POLY_IMPORT_ERR_PARSE, "truncated node");
+  if (r.bad) return fail(d, "IMPORT_PARSE", "truncated node");
   if (!strcmp(d->op, "Shape") || !strcmp(d->op, "Size")) {
     bool size = !strcmp(d->op, "Size");
     if (!arity(d, &n, 1, 1) || !attrs(d, &n, size || d->opset < 15 ? "" : "|start||end|"))
@@ -3581,7 +3579,7 @@ static bool onnx_node(Import *d, Bytes proto) {
     for (int i = 0; i < nr; i++)
       product *= shape(d, x)[i];
     if (!size && count <= 0)
-      return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "empty Shape output is unsupported");
+      return fail(d, "IMPORT_UNSUPPORTED_OP", "empty Shape output is unsupported");
     return onnx_literal(
         d, n.outputs[0], POLY_INT64, &count, size ? 0 : 1, size ? &product : shape(d, x) + first,
         size ? 8 : (size_t)count * 8
@@ -3596,12 +3594,12 @@ static bool onnx_node(Import *d, Bytes proto) {
              onnx_initializer(d, t.bytes, n.outputs[0]);
     if (attr(&n, "value_int")) {
       int64_t v = attr_int(d, &n, "value_int", 0);
-      return poly_import_last_error_code() == POLY_IMPORT_OK &&
+      return (!d->diagnostic || d->diagnostic->severity != 2) &&
              onnx_literal(d, n.outputs[0], POLY_INT64, NULL, 0, &v, 8);
     }
     if (attr(&n, "value_float")) {
       float v = (float)attr_float(d, &n, "value_float", 0);
-      return poly_import_last_error_code() == POLY_IMPORT_OK &&
+      return (!d->diagnostic || d->diagnostic->severity != 2) &&
              onnx_literal(d, n.outputs[0], POLY_FLOAT32, NULL, 0, &v, 4);
     }
     if (attr(&n, "value_ints")) {
@@ -3628,13 +3626,11 @@ static bool onnx_node(Import *d, Bytes proto) {
       int64_t dim = count;
       return !reader.bad && onnx_literal(d, n.outputs[0], POLY_FLOAT32, &dim, 1, values, count * 4);
     }
-    return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported Constant attribute");
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported Constant attribute");
   }
   PolyTensor *out = onnx_operation(d, &n);
-  if (!out || poly_import_last_error_code() != POLY_IMPORT_OK)
-    return fail(
-        d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported or invalid shape/attribute combination"
-    );
+  if (!out || (d->diagnostic && d->diagnostic->severity == 2))
+    return fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported or invalid shape/attribute combination");
   n.extra[0] = out;
   bool constant = !n.captures_runtime;
   for (int i = 0; i < n.nin; i++)
@@ -3664,7 +3660,7 @@ static bool onnx_subgraph(
     Value **outputs,
     int *nout
 ) {
-  if (d->depth == 32) return fail(d, POLY_IMPORT_ERR_PARSE, "subgraph nesting exceeds 32");
+  if (d->depth == 32) return fail(d, "IMPORT_PARSE", "subgraph nesting exceeds 32");
   const char *parent_op = d->op;
   d->scopes[++d->depth] = ++d->next_scope;
   bool ok = false;
@@ -3673,7 +3669,7 @@ static bool onnx_subgraph(
   while (next(&r, &f)) {
     if (f.tag == 5 && (f.wire != 2 || !onnx_initializer(d, f.bytes, NULL))) goto done;
     if (f.tag == 15) {
-      fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "subgraphs require dense initializers");
+      fail(d, "IMPORT_UNSUPPORTED_OP", "subgraphs require dense initializers");
       goto done;
     }
   }
@@ -3684,13 +3680,13 @@ static bool onnx_subgraph(
     if (f.tag == 11) {
       Value info = {0};
       if (f.wire != 2 || bound == nin || !value_info(d, f.bytes, &info, false)) {
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "subgraph input count/declaration mismatch");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "subgraph input count/declaration mismatch");
         goto done;
       }
       Value *source = inputs[bound++];
       if (!poly_dtype_eq(info.dtype, source->dtype) || info.rank != source->rank ||
           memcmp(info.shape, source->shape, info.rank * sizeof(int64_t))) {
-        fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "subgraph input shape/dtype mismatch");
+        fail(d, "IMPORT_SHAPE_MISMATCH", "subgraph input shape/dtype mismatch");
         goto done;
       }
       Value *v = add_value(d, info.name);
@@ -3703,7 +3699,7 @@ static bool onnx_subgraph(
       v->constant = source->constant;
     }
   if (r.bad || bound != nin) {
-    fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "subgraph input count mismatch");
+    fail(d, "IMPORT_SHAPE_MISMATCH", "subgraph input count mismatch");
     goto done;
   }
   r = (Reader){.bytes = proto};
@@ -3720,8 +3716,7 @@ static bool onnx_subgraph(
       if (!v || !poly_dtype_eq(v->dtype, info.dtype) || v->rank != info.rank ||
           (info.rank && memcmp(v->shape, info.shape, info.rank * sizeof(int64_t)))) {
         fail(
-            d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "branch output '%s' disagrees with declaration",
-            info.name
+            d, "IMPORT_SHAPE_MISMATCH", "branch output '%s' disagrees with declaration", info.name
         );
         goto done;
       }
@@ -3744,7 +3739,7 @@ static bool onnx_graph(Import *d, Bytes proto) {
     if (f.tag == 5) {
       if (f.wire != 2 || !onnx_initializer(d, f.bytes, NULL)) return false;
     } else if (f.tag == 15) {
-      return fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "sparse initializers are unsupported");
+      return fail(d, "IMPORT_UNSUPPORTED_OP", "sparse initializers are unsupported");
     }
   if (r.bad) return false;
   r = (Reader){.bytes = proto};
@@ -3756,7 +3751,7 @@ static bool onnx_graph(Import *d, Bytes proto) {
       if (v) {
         if (!v->initializer || !poly_dtype_eq(v->dtype, info.dtype) || v->rank != info.rank ||
             memcmp(v->shape, info.shape, info.rank * sizeof(int64_t)))
-          return fail(d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "initializer/input declaration mismatch");
+          return fail(d, "IMPORT_SHAPE_MISMATCH", "initializer/input declaration mismatch");
         continue;
       }
       if (nin == ONNX_IO) return false;
@@ -3780,31 +3775,29 @@ static bool onnx_graph(Import *d, Bytes proto) {
       Value info = {0};
       if (f.wire != 2 || !value_info(d, f.bytes, &info, true)) return false;
       Value *v = lookup(d, info.name);
-      if (!v || nout == ONNX_IO)
-        return fail(d, POLY_IMPORT_ERR_PARSE, "unknown output '%s'", info.name);
+      if (!v || nout == ONNX_IO) return fail(d, "IMPORT_PARSE", "unknown output '%s'", info.name);
       if (!poly_dtype_eq(v->tensor->uop_physical->dtype, info.dtype) ||
           rank(d, v->tensor) != info.rank ||
           (info.rank && memcmp(shape(d, v->tensor), info.shape, info.rank * sizeof(int64_t))))
         return fail(
-            d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "output '%s' disagrees with declared shape/dtype",
-            info.name
+            d, "IMPORT_SHAPE_MISMATCH", "output '%s' disagrees with declared shape/dtype", info.name
         );
       for (int i = 0; i < nout; i++)
-        if (!strcmp(outputs[i], v->name)) return fail(d, POLY_IMPORT_ERR_PARSE, "duplicate output");
+        if (!strcmp(outputs[i], v->name)) return fail(d, "IMPORT_PARSE", "duplicate output");
       if (poly_model_output(d->model, v->name, v->tensor) != POLY_STATUS_OK) return false;
       outputs[nout++] = v->name;
     }
   if (r.bad || !nout) return false;
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   if (poly_model_entrypoint(d->model, "forward", inputs, nin, outputs, nout, NULL) ||
       poly_model_build(d->model, &err))
-    return fail(d, POLY_IMPORT_ERR_INTERNAL, "Model build: %s", err.message);
+    return model_failure(d, "Model build failed");
   int frozen[ONNX_VALUES], n_frozen = 0;
   for (int i = 0; i < d->nvalues; i++)
     if (d->values[i].initializer) {
       Value *v = &d->values[i];
       if (poly_model_write_buf_named(d->model, v->binding, v->host, v->nbytes))
-        return fail(d, POLY_IMPORT_ERR_INTERNAL, "initializer upload failed");
+        return model_failure(d, "initializer upload failed");
       /* Inference imports do not guess which float initializers should train. */
       int index = poly_model_find_buf(d->model, v->binding);
       if (index < 0) return false;
@@ -3818,62 +3811,67 @@ PolyModel *poly_onnx_load_into(
     const uint8_t *data,
     int64_t len,
     const PolyOnnxOptions *options,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  poly_import_error_clear();
+  PolyDiagnostic local;
+  if (!diagnostic) diagnostic = &local;
+  if (diagnostic) poly_diagnostic_init(diagnostic, __func__);
   Import *d = calloc(1, sizeof(*d));
   if (!d) {
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "ONNX allocation failed");
+    poly_diagnostic_setf(
+        diagnostic, __func__, "OUT_OF_MEMORY", "import.onnx", "ONNX allocation failed"
+    );
     return NULL;
   }
+  d->diagnostic = diagnostic;
   d->options = options;
   d->op = "";
   d->strings = poly_arena_new(0);
   bool ok = false, scoped = false;
   PolyModelFactoryScope scope = {0};
+  PolyErrorScope operation;
+  uint64_t write_epoch = 0;
   if (!d->strings) {
-    fail(d, POLY_IMPORT_ERR_INTERNAL, "string arena allocation failed");
+    fail(d, "IMPORT_INTERNAL", "string arena allocation failed");
     goto done;
   }
   if (!data || len <= 0 || (uint64_t)len > ONNX_BYTES) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "expected 1..1GiB model bytes");
+    fail(d, "IMPORT_PARSE", "expected 1..1GiB model bytes");
     goto done;
   }
   if (options) {
     if (options->n_external < 0 || options->n_external > ONNX_VALUES ||
         (options->n_external &&
          (!options->external_names || !options->external_data || !options->external_lengths))) {
-      fail(d, POLY_IMPORT_ERR_PARSE, "invalid external arrays");
+      fail(d, "IMPORT_PARSE", "invalid external arrays");
       goto done;
     }
     for (int i = 0; i < options->n_external; i++) {
       if (!options->external_names[i] || !options->external_names[i][0] ||
           !options->external_data[i] || options->external_lengths[i] < 0 ||
           (uint64_t)options->external_lengths[i] > ONNX_BYTES) {
-        fail(d, POLY_IMPORT_ERR_PARSE, "invalid external entry");
+        fail(d, "IMPORT_PARSE", "invalid external entry");
         goto done;
       }
       for (int j = 0; j < i; j++)
         if (!strcmp(options->external_names[i], options->external_names[j])) {
-          fail(d, POLY_IMPORT_ERR_PARSE, "duplicate external name");
+          fail(d, "IMPORT_PARSE", "duplicate external name");
           goto done;
         }
     }
     if (options->dimensions_json) {
-      PolyModelError err = {0};
+      PolyDiagnostic err = {0};
       size_t n = strlen(options->dimensions_json);
       if (n > INT_MAX ||
           !(d->dimensions = model_factory_parse(options->dimensions_json, (int)n, &err))) {
-        fail(d, POLY_IMPORT_ERR_PARSE, "invalid dimensions JSON: %s", err.message);
+        fail(d, "IMPORT_PARSE", "invalid dimensions JSON: %s", err.message);
         goto done;
       }
       for (cJSON *v = d->dimensions->child; v; v = v->next)
         if (!cJSON_IsNumber(v) || !isfinite(v->valuedouble) || v->valuedouble < 1 ||
             v->valuedouble > ONNX_BYTES || trunc(v->valuedouble) != v->valuedouble) {
-          fail(
-              d, POLY_IMPORT_ERR_SHAPE_MISMATCH, "dimension '%s' must be a positive integer",
-              v->string
-          );
+          fail(d, "IMPORT_SHAPE_MISMATCH", "dimension '%s' must be a positive integer", v->string);
           goto done;
         }
     }
@@ -3882,20 +3880,18 @@ PolyModel *poly_onnx_load_into(
   Field g, version;
   if (!field(d, model, 1, 0, &version, true) || version.integer < 3 || version.integer > 13 ||
       !field(d, model, 7, 2, &g, true)) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "supported ONNX IR versions are 3..13");
+    fail(d, "IMPORT_PARSE", "supported ONNX IR versions are 3..13");
     goto done;
   }
   Reader r = {.bytes = model};
   Field f;
   while (next(&r, &f)) {
     if (f.tag == 26) {
-      fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "multi-device configurations are unsupported");
+      fail(d, "IMPORT_UNSUPPORTED_OP", "multi-device configurations are unsupported");
       goto done;
     }
     if (f.tag == 20 || f.tag == 25) {
-      fail(
-          d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "training graphs and local functions are unsupported"
-      );
+      fail(d, "IMPORT_UNSUPPORTED_OP", "training graphs and local functions are unsupported");
       goto done;
     }
     if (f.tag == 8) {
@@ -3910,38 +3906,55 @@ PolyModel *poly_onnx_load_into(
       if (extension) {
         if (*extension || opset.integer < 1 ||
             opset.integer > (extension == &d->ml_opset ? 3u : 1u)) {
-          fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported/duplicate opset for '%s'", domain);
+          fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported/duplicate opset for '%s'", domain);
           goto done;
         }
         *extension = (int)opset.integer;
         continue;
       }
       if (domain[0] && strcmp(domain, "ai.onnx")) {
-        fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "unsupported domain '%s'", domain);
+        fail(d, "IMPORT_UNSUPPORTED_OP", "unsupported domain '%s'", domain);
         goto done;
       }
       if (d->opset || opset.integer < 13 || opset.integer > 23) {
-        fail(d, POLY_IMPORT_ERR_UNSUPPORTED_OP, "one standard opset in 13..23 is required");
+        fail(d, "IMPORT_UNSUPPORTED_OP", "one standard opset in 13..23 is required");
         goto done;
       }
       d->opset = (int)opset.integer;
     }
   }
   if (r.bad || !d->opset) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "missing/malformed opset");
+    fail(d, "IMPORT_PARSE", "missing/malformed opset");
     goto done;
   }
   if (!model_factory_begin(&scope, ctx, device)) {
-    fail(d, POLY_IMPORT_ERR_INTERNAL, "requires idle context and executable device");
+    fail(d, "IMPORT_INTERNAL", "requires idle context and executable device");
     goto done;
   }
   scoped = true;
   d->ctx = scope.ctx;
+  poly_error_begin(d->ctx, &operation, __func__);
+  write_epoch = d->ctx->execution_write_epoch;
   d->model = poly_model_new(d->ctx, NULL);
   ok = d->model && onnx_graph(d, g.bytes);
 done:
   if (!ok) {
-    fail(d, POLY_IMPORT_ERR_PARSE, "invalid/unsupported graph");
+    /* A closed initializer can execute during import. Preserve its backend
+     * cause, or a failed Model operation, before destroying either owner. */
+    if (scoped && operation.has_error) poly_diagnostic_propagate(diagnostic, &operation.diagnostic);
+    if (d->model && diagnostic->severity != 2)
+      poly_model_error_copy(d->model, diagnostic, sizeof(*diagnostic));
+    fail(d, "IMPORT_PARSE", "invalid/unsupported graph");
+  }
+  if (scoped) {
+    if (!ok) {
+      poly_error_import(d->ctx, diagnostic);
+      poly_error_outcome(d->ctx, d->ctx->execution_write_epoch != write_epoch ? 2 : 1);
+    }
+    poly_error_end(d->ctx, &operation, ok ? 0 : -1);
+    if (!ok) *diagnostic = operation.diagnostic;
+  }
+  if (!ok) {
     poly_model_free(d->model);
     d->model = NULL;
   }
@@ -3958,7 +3971,8 @@ PolyModel *poly_onnx_load(
     const uint8_t *data,
     int64_t len,
     const PolyOnnxOptions *options,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
-  return poly_onnx_load_into(NULL, data, len, options, device);
+  return poly_onnx_load_into(NULL, data, len, options, device, diagnostic);
 }

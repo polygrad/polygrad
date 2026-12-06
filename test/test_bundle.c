@@ -14,6 +14,27 @@
 #include <limits.h>
 #include <string.h>
 
+TEST(bundle, diagnostic_constructor_outputs_are_owned) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  const uint8_t invalid[] = "invalid";
+  PolyDiagnostic error;
+  memset(&error, 0xff, sizeof(error));
+  ASSERT_TRUE(!poly_model_from_bundle_into(ctx, invalid, 7, POLY_DEVICE_INTERP, &error));
+  ASSERT_TRUE(!strcmp(error.code, "MODEL_LOAD_FAILED"));
+  ASSERT_TRUE(!strcmp(error.phase, "model.import.bundle"));
+  PolyDiagnostic snapshot = error;
+  ASSERT_TRUE(!poly_model_from_ir_into(ctx, invalid, 7, NULL, 0, POLY_DEVICE_INTERP, &error));
+  ASSERT_TRUE(!strcmp(error.phase, "model.import.ir"));
+  ASSERT_TRUE(!poly_model_from_program(invalid, 7, NULL, 0, &error));
+  ASSERT_TRUE(!strcmp(error.phase, "model.import.program"));
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(!strcmp(snapshot.phase, "model.import.bundle"));
+  ASSERT_INT_EQ(snapshot.version, 1);
+  ASSERT_INT_EQ(snapshot.size, sizeof(snapshot));
+  PASS();
+}
+
 /* Basic encode/decode */
 
 TEST(bundle, rejects_fuzz_option_count) {
@@ -25,7 +46,7 @@ TEST(bundle, rejects_fuzz_option_count) {
   fclose(file);
   ASSERT_TRUE(complete && size > 0);
   PolyCtx *ctx = poly_ctx_new();
-  ASSERT_TRUE(poly_model_from_bundle_into(ctx, bytes, (int)size, POLY_DEVICE_INTERP) == NULL);
+  ASSERT_TRUE(poly_model_from_bundle_into(ctx, bytes, (int)size, POLY_DEVICE_INTERP, NULL) == NULL);
   ASSERT_INT_EQ(ctx->n_tensors, 0);
   poly_ctx_destroy(ctx);
   PASS();
@@ -148,13 +169,13 @@ TEST(bundle, weight_json_failure_propagates_to_save) {
       bytes =
           save ? poly_model_save_bundle(model, &length) : poly_model_export_weights(model, &length);
       json_alloc_end();
-      okay = !bytes && length == 0 && poly_model_last_error(model)->code != POLY_STATUS_OK;
+      okay = !bytes && length == 0 && strcmp(test_model_diagnostic(model).code, "") != 0;
       free(bytes);
     }
   }
   bytes = poly_model_save_bundle(model, &length);
   PolyModel *restored =
-      bytes ? poly_model_from_bundle_into(ctx, bytes, length, POLY_DEVICE_INTERP) : NULL;
+      bytes ? poly_model_from_bundle_into(ctx, bytes, length, POLY_DEVICE_INTERP, NULL) : NULL;
   float actual = 0;
   bool control = restored &&
                  !poly_model_read_buf_named(restored, "weight", &actual, sizeof(actual)) &&
@@ -193,20 +214,20 @@ TEST(bundle, save_reports_failed_weight_export) {
     int length = 123;
     uint8_t *weights = poly_model_export_weights(model, &length);
     bool weights_failed = !weights && length == 0 &&
-                          poly_model_last_error(model)->code != POLY_STATUS_OK &&
-                          strstr(poly_model_last_error(model)->message, "unsupported");
+                          strcmp(test_model_diagnostic(model).code, "") != 0 &&
+                          strstr(test_model_diagnostic(model).message, "unsupported");
     free(weights);
     length = 123;
     uint8_t *bundle = poly_model_save_bundle(model, &length);
     bool save_failed = !bundle && length == 0 &&
-                       poly_model_last_error(model)->code != POLY_STATUS_OK &&
-                       strstr(poly_model_last_error(model)->message, "unsupported");
+                       strcmp(test_model_diagnostic(model).code, "") != 0 &&
+                       strstr(test_model_diagnostic(model).message, "unsupported");
     free(bundle);
     /* An explicitly empty selection is valid, including after an earlier error.
      * PARAM count alone cannot distinguish empty selections or AUX failures. */
     length = 123;
     weights = poly_model_export_weights_ex(model, &length, 0);
-    bool empty_ok = !weights && length == 0 && poly_model_last_error(model)->code == POLY_STATUS_OK;
+    bool empty_ok = !weights && length == 0 && strcmp(test_model_diagnostic(model).code, "") == 0;
     free(weights);
     uint8_t after = 0;
     float bias_after = 0;
@@ -247,7 +268,7 @@ TEST(bundle, save_preserves_weightless_and_aux_only_models) {
     PolyBundleSections sections;
     ASSERT_INT_EQ(poly_bundle_decode(bundle, length, &sections), 0);
     ASSERT_TRUE(aux ? sections.weights_len > 0 : sections.weights_len == 0);
-    PolyModel *restored = poly_model_from_bundle(bundle, length);
+    PolyModel *restored = poly_model_from_bundle(bundle, length, NULL);
     ASSERT_NOT_NULL(restored);
     float input[] = {2}, output = 0;
     PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", input, POLY_FLOAT32);
@@ -305,7 +326,7 @@ TEST(bundle, instance_save_load_roundtrip) {
   ASSERT_TRUE(memcmp(bundle, "POLYBNDL", 8) == 0);
 
   /* Load from bundle */
-  PolyModel *inst2 = poly_model_from_bundle(bundle, bundle_len);
+  PolyModel *inst2 = poly_model_from_bundle(bundle, bundle_len, NULL);
   ASSERT_NOT_NULL(inst2);
 
   /* Same structure */

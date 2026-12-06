@@ -67,7 +67,7 @@ TEST(program, compiled_roundtrip_exact_bytes_and_values) {
   int ir_len = 0;
   uint8_t *ir = program_test_ir(false, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(source);
 
   int program_len = 0;
@@ -79,7 +79,7 @@ TEST(program, compiled_roundtrip_exact_bytes_and_values) {
   ASSERT_INT_EQ(program[8], POLYGRAD_ABI_VERSION);
 
   poly_program_source_render_count_reset();
-  PolyModel *loaded = poly_model_from_program(program, program_len, NULL, 0);
+  PolyModel *loaded = poly_model_from_program(program, program_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(loaded);
   ASSERT_INT_EQ(poly_program_source_render_count(), 0);
   PolyUOp *linear = poly_model_get_sink(loaded, "forward");
@@ -157,7 +157,7 @@ TEST(program, weights_are_separate_and_required) {
   int ir_len = 0;
   uint8_t *ir = program_test_ir(true, &ir_len);
   ASSERT_NOT_NULL(ir);
-  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(source);
   float weight[2] = {4, 5};
   ASSERT_INT_EQ(poly_model_write_buf_named(source, "weight", weight, sizeof(weight)), 0);
@@ -167,9 +167,9 @@ TEST(program, weights_are_separate_and_required) {
   uint8_t *weights = poly_model_export_weights(source, &weights_len);
   ASSERT_NOT_NULL(program);
   ASSERT_NOT_NULL(weights);
-  ASSERT_TRUE(poly_model_from_program(program, program_len, NULL, 0) == NULL);
+  ASSERT_TRUE(poly_model_from_program(program, program_len, NULL, 0, NULL) == NULL);
 
-  PolyModel *loaded = poly_model_from_program(program, program_len, weights, weights_len);
+  PolyModel *loaded = poly_model_from_program(program, program_len, weights, weights_len, NULL);
   ASSERT_NOT_NULL(loaded);
   const float x[2] = {2, 3};
   float got[2] = {0};
@@ -189,9 +189,9 @@ TEST(program, rejects_wrong_format_abi_and_truncation) {
   int ir_len = 0;
   uint8_t *ir = program_test_ir(false, &ir_len);
   ASSERT_NOT_NULL(ir);
-  ASSERT_TRUE(poly_model_from_program(ir, ir_len, NULL, 0) == NULL);
+  ASSERT_TRUE(poly_model_from_program(ir, ir_len, NULL, 0, NULL) == NULL);
 
-  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0);
+  PolyModel *source = poly_model_from_ir(ir, ir_len, NULL, 0, NULL);
   ASSERT_NOT_NULL(source);
   int program_len = 0;
   uint8_t *program = poly_model_export_program(source, &program_len);
@@ -199,19 +199,19 @@ TEST(program, rejects_wrong_format_abi_and_truncation) {
 
   PolyIrSpec wrong_decoder = {0};
   ASSERT_INT_EQ(poly_ir_import(program, program_len, &wrong_decoder), -1);
-  ASSERT_TRUE(poly_model_from_program(program, program_len - 1, NULL, 0) == NULL);
+  ASSERT_TRUE(poly_model_from_program(program, program_len - 1, NULL, 0, NULL) == NULL);
 
   uint8_t *bad_abi = malloc((size_t)program_len);
   ASSERT_NOT_NULL(bad_abi);
   memcpy(bad_abi, program, (size_t)program_len);
   bad_abi[8] ^= 1;
-  ASSERT_TRUE(poly_model_from_program(bad_abi, program_len, NULL, 0) == NULL);
+  ASSERT_TRUE(poly_model_from_program(bad_abi, program_len, NULL, 0, NULL) == NULL);
 
   uint8_t *trailing = malloc((size_t)program_len + 1);
   ASSERT_NOT_NULL(trailing);
   memcpy(trailing, program, (size_t)program_len);
   trailing[program_len] = 0;
-  ASSERT_TRUE(poly_model_from_program(trailing, program_len + 1, NULL, 0) == NULL);
+  ASSERT_TRUE(poly_model_from_program(trailing, program_len + 1, NULL, 0, NULL) == NULL);
 
   free(trailing);
   free(bad_abi);

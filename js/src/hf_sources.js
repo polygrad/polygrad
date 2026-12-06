@@ -1,3 +1,4 @@
+const { diagnosticError } = require('./errors')
 'use strict'
 
 // I/O only: C selects tensors and owns names, layout, dtype and tied weights.
@@ -54,7 +55,7 @@ async function sourceReader(source, signal) {
 
 async function importSources(api, config, sources, opts) {
   const check = ok => {
-    if (!ok) throw new Error('polygrad: HF import failed: ' + (api.importLastError()?.message || 'unknown error'))
+    if (!ok) throw diagnosticError(api.importLastError(session) || {}, 'polygrad: HF import failed')
   }
   const read = async (source, offset, length) => {
     if (opts.signal) opts.signal.throwIfAborted()

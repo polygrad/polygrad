@@ -11,10 +11,10 @@ typedef struct {
   double eps;
   const char *activation;
 } ModelVisionConfig;
-bool model_vision_int(const cJSON *, const char *, int, int, int *, PolyModelError *);
-bool model_vision_float(const cJSON *, const char *, double, double *, PolyModelError *);
-bool model_vision_bool(const cJSON *, const char *, bool, bool *, PolyModelError *);
-bool model_vision_config(const cJSON *, ModelVisionConfig *, PolyModelError *);
+bool model_vision_int(const cJSON *, const char *, int, int, int *, PolyDiagnostic *);
+bool model_vision_float(const cJSON *, const char *, double, double *, PolyDiagnostic *);
+bool model_vision_bool(const cJSON *, const char *, bool, bool *, PolyDiagnostic *);
+bool model_vision_config(const cJSON *, ModelVisionConfig *, PolyDiagnostic *);
 PolyTensor *model_vision_patch(
     PolyModel *,
     const ModelVisionConfig *,
@@ -27,12 +27,12 @@ PolyTensor *
 model_vision_attention(PolyModel *, const ModelVisionConfig *, PolyTensor *, const char *const[4], const bool[4], bool, PolyTensor *, PolyTensor *);
 PolyTensor *model_vision_activation(PolyCtx *, PolyTensor *, const char *);
 PolyTensor *model_vision_scale(PolyModel *, PolyTensor *, const char *, int);
-PolyModel *model_vision_finish(PolyModel *, PolyModelError *);
+PolyModel *model_vision_finish(PolyModel *, PolyDiagnostic *);
 typedef struct {
   const char *name;
   const int64_t *shape; /* NULL accepts any shape; -1 matches one extent. */
   int ndim;
 } ModelVisionSkip;
 PolyModel *
-model_vision_import(const PolyHfDecoded *, const PolyGenericImportOpts *, PolyModel *(*)(PolyCtx *, const cJSON *, PolyModelError *), const ModelVisionSkip *);
+model_vision_import(const PolyHfDecoded *, const PolyGenericImportOpts *, PolyModel *(*)(PolyCtx *, const cJSON *, PolyDiagnostic *), const ModelVisionSkip *);
 #endif

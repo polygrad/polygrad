@@ -183,7 +183,7 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_gguf_decode':
         fn = lib.poly_gguf_decode
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_int64, ctypes.POINTER(ctypes.c_void_p)]
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_int64, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_gguf_decoded_free':
         fn = lib.poly_gguf_decoded_free
         fn.restype = None
@@ -191,7 +191,7 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_gguf_load_into':
         fn = lib.poly_gguf_load_into
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_hf_import_add_file':
         fn = lib.poly_hf_import_add_file
         fn.restype = ctypes.c_int
@@ -200,6 +200,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_hf_import_build
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_hf_import_error_copy':
+        fn = lib.poly_hf_import_error_copy
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_hf_import_feed':
         fn = lib.poly_hf_import_feed
         fn.restype = ctypes.c_int
@@ -215,7 +219,7 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_hf_import_new':
         fn = lib.poly_hf_import_new
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_hf_import_request':
         fn = lib.poly_hf_import_request
         fn.restype = ctypes.c_char_p
@@ -223,15 +227,11 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_hf_load_into':
         fn = lib.poly_hf_load_into
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)), ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)), ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_hf_plan':
         fn = lib.poly_hf_plan
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int]
-    if only is None or only == 'poly_import_last_error_message':
-        fn = lib.poly_import_last_error_message
-        fn.restype = ctypes.c_char_p
-        fn.argtypes = []
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_jit_begin_capture':
         fn = lib.poly_jit_begin_capture
         fn.restype = ctypes.c_int
@@ -380,6 +380,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_model_entrypoint_output_name
         fn.restype = ctypes.c_char_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    if only is None or only == 'poly_model_error_copy':
+        fn = lib.poly_model_error_copy
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_model_export_ir':
         fn = lib.poly_model_export_ir
         fn.restype = ctypes.POINTER(ctypes.c_uint8)
@@ -411,39 +415,35 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_model_from_bindings':
         fn = lib.poly_model_from_bindings
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyBindingSpec']), ctypes.c_int, ctypes.POINTER(types['PolyEntrypointSpec']), ctypes.c_int, ctypes.POINTER(types['PolyModelOptions']), ctypes.POINTER(types['PolyModelError'])]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyBindingSpec']), ctypes.c_int, ctypes.POINTER(types['PolyEntrypointSpec']), ctypes.c_int, ctypes.POINTER(types['PolyModelOptions']), ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_model_from_bundle':
         fn = lib.poly_model_from_bundle
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_void_p]
     if only is None or only == 'poly_model_from_bundle_into':
         fn = lib.poly_model_from_bundle_into
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     if only is None or only == 'poly_model_from_config':
         fn = lib.poly_model_from_config
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyModelError'])]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_model_from_ir':
         fn = lib.poly_model_from_ir
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_void_p]
     if only is None or only == 'poly_model_from_ir_into':
         fn = lib.poly_model_from_ir_into
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
     if only is None or only == 'poly_model_from_program':
         fn = lib.poly_model_from_program
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int, ctypes.c_void_p]
     if only is None or only == 'poly_model_import_weights':
         fn = lib.poly_model_import_weights
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int]
-    if only is None or only == 'poly_model_last_error':
-        fn = lib.poly_model_last_error
-        fn.restype = ctypes.POINTER(types['PolyModelError'])
-        fn.argtypes = [ctypes.c_void_p]
     if only is None or only == 'poly_model_param_count':
         fn = lib.poly_model_param_count
         fn.restype = ctypes.c_int
@@ -547,7 +547,7 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_onnx_load_into':
         fn = lib.poly_onnx_load_into
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int64, ctypes.POINTER(types['PolyOnnxOptions']), ctypes.c_int]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int64, ctypes.POINTER(types['PolyOnnxOptions']), ctypes.c_int, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_op_count':
         fn = lib.poly_op_count
         fn.restype = ctypes.c_int
@@ -824,6 +824,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_transformer_available
         fn.restype = ctypes.c_bool
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_transformer_error_copy':
+        fn = lib.poly_transformer_error_copy
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyDiagnostic']), ctypes.c_size_t]
     if only is None or only == 'poly_transformer_free':
         fn = lib.poly_transformer_free
         fn.restype = None
@@ -831,11 +835,7 @@ def bind(lib, types, only=None):
     if only is None or only == 'poly_transformer_from_model':
         fn = lib.poly_transformer_from_model
         fn.restype = ctypes.c_void_p
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyModelError'])]
-    if only is None or only == 'poly_transformer_last_error':
-        fn = lib.poly_transformer_last_error
-        fn.restype = ctypes.POINTER(types['PolyModelError'])
-        fn.argtypes = [ctypes.c_void_p]
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyDiagnostic'])]
     if only is None or only == 'poly_transformer_next':
         fn = lib.poly_transformer_next
         fn.restype = ctypes.c_int

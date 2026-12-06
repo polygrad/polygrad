@@ -271,7 +271,7 @@ TEST(nn, model_aux_from_host_owns_snapshot) {
       poly_model_entrypoint(model, "forward", NULL, 0, (const char *[]){"output"}, 1, NULL),
       POLY_STATUS_OK
   );
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   ASSERT_INT_EQ(poly_model_build(model, &err), POLY_STATUS_OK);
   poly_tensor_release(table);
   poly_ctx_collect(ctx);
@@ -522,7 +522,9 @@ TEST(nn, instance_linear_duplicate_prefix_rejected) {
   ASSERT_NOT_NULL(x_tensor);
   ASSERT_NOT_NULL(poly_model_linear(inst, "shared", x_tensor, 4, 8, true));
   ASSERT_TRUE(poly_model_linear(inst, "shared", x_tensor, 4, 8, true) == NULL);
-  const PolyModelError *err = poly_model_last_error(inst);
+  PolyDiagnostic err_record;
+  const PolyDiagnostic *err =
+      poly_model_error_copy(inst, &err_record, sizeof(err_record)) >= 0 ? &err_record : NULL;
   ASSERT_TRUE(err && strstr(err->message, "duplicate binding") != NULL);
 
   poly_model_free(inst);

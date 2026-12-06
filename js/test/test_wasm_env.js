@@ -23,7 +23,10 @@ async function checkEnvironment(pg, asyncMode, device, scenario) {
     try { runtime = await create({...options, env:{POLY_LOGICAL:'bad'}}) }
     catch (e) { error = e }
     finally { if (runtime) await runtime.dispose() }
-    assert(error && /poly_ctx_new failed.*POLY_LOGICAL/.test(error.message), 'null context was accepted')
+    assert(error && error.code === 'INVALID_CONFIGURATION' && /POLY_LOGICAL/.test(error.message),
+      'invalid startup environment lost its diagnostic: ' + error)
+    assert(error.diagnostic.operation === 'poly_ctx_new' && error.diagnostic.outcome === 1,
+      'startup diagnostic must identify the unpublished context')
     if (asyncMode) {
       const retry = await create({...options, env:{POLY_LOGICAL:'2'}})
       try { assert(retry._core.ctx !== 0, 'valid environment retry has no context') }

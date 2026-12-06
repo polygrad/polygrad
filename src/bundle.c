@@ -3,6 +3,7 @@
  */
 
 #include "bundle.h"
+#include "error.h"
 #include "ir.h"
 #include "safetensors.h"
 #include "model.h"
@@ -355,7 +356,8 @@ uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weigh
   int weights_len = 0;
   uint8_t *weights_data = poly_model_export_weights_ex(inst, &weights_len, weight_flags);
   /* Empty selections are valid; failed exports must not become weightless files. */
-  if (!weights_data && poly_model_last_error(inst)->code != POLY_STATUS_OK) {
+  PolyDiagnostic diagnostic;
+  if (!weights_data && poly_model_error_copy(inst, &diagnostic, sizeof(diagnostic)) > 0) {
     free(ir_data);
     if (out_len) *out_len = 0;
     return NULL;
@@ -363,6 +365,7 @@ uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weigh
 
   char *metadata_json = bundle_metadata_from_ir(ir_data, ir_len, poly_model_metadata(inst));
   if (!metadata_json) {
+    model_set_serialization_error(inst, "failed to construct bundle metadata");
     free(ir_data);
     free(weights_data);
     if (out_len) *out_len = 0;
@@ -375,6 +378,7 @@ uint8_t *poly_model_save_bundle_ex(PolyModel *inst, int *out_len, uint32_t weigh
   free(ir_data);
   free(weights_data);
   free(metadata_json);
+  if (!bundle) model_set_serialization_error(inst, "failed to encode bundle");
   return bundle;
 }
 
@@ -382,7 +386,11 @@ uint8_t *poly_model_save_bundle(PolyModel *inst, int *out_len) {
   return poly_model_save_bundle_ex(inst, out_len, POLY_EXPORT_WEIGHTS_DEFAULT);
 }
 
-static PolyModel *bundle_restore_metadata(PolyModel *model, const PolyBundleSections *sections) {
+static PolyModel *bundle_restore_metadata(
+    PolyModel *model,
+    const PolyBundleSections *sections,
+    PolyDiagnostic *diagnostic
+) {
   if (!model || !sections->metadata_json) return model;
   cJSON *meta = model_parse_metadata_json(sections->metadata_json, (size_t)sections->metadata_len);
   cJSON *application = cJSON_GetObjectItemCaseSensitive(meta, "application");
@@ -393,21 +401,33 @@ static PolyModel *bundle_restore_metadata(PolyModel *model, const PolyBundleSect
   free(json);
   cJSON_Delete(meta);
   if (!valid) {
+    if (diagnostic && diagnostic->severity != 2)
+      poly_model_error_copy(model, diagnostic, sizeof(*diagnostic));
+    poly_diagnostic_setf(
+        diagnostic, "poly_model_from_bundle", "MODEL_LOAD_FAILED", "model.import.bundle",
+        "invalid or unallocatable bundle metadata"
+    );
     poly_model_free(model);
     return NULL;
   }
   return model;
 }
 
-PolyModel *poly_model_from_bundle(const uint8_t *data, int len) {
+PolyModel *poly_model_from_bundle(const uint8_t *data, int len, PolyDiagnostic *diagnostic) {
+  if (diagnostic) diagnostic->severity = 0;
   PolyBundleSections sections;
-  if (poly_bundle_decode(data, len, &sections) != 0) return NULL;
+  if (poly_bundle_decode(data, len, &sections) != 0) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "MODEL_LOAD_FAILED", "model.import.bundle", "invalid bundle container"
+    );
+    return NULL;
+  }
 
   return bundle_restore_metadata(
       poly_model_from_ir(
-          sections.ir_data, sections.ir_len, sections.weights_data, sections.weights_len
+          sections.ir_data, sections.ir_len, sections.weights_data, sections.weights_len, diagnostic
       ),
-      &sections
+      &sections, diagnostic
   );
 }
 
@@ -415,15 +435,22 @@ PolyModel *poly_model_from_bundle_into(
     PolyCtx *ctx,
     const uint8_t *data,
     int len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 ) {
+  if (diagnostic) diagnostic->severity = 0;
   PolyBundleSections sections;
-  if (poly_bundle_decode(data, len, &sections) != 0) return NULL;
+  if (poly_bundle_decode(data, len, &sections) != 0) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "MODEL_LOAD_FAILED", "model.import.bundle", "invalid bundle container"
+    );
+    return NULL;
+  }
   return bundle_restore_metadata(
       poly_model_from_ir_into(
           ctx, sections.ir_data, sections.ir_len, sections.weights_data, sections.weights_len,
-          device
+          device, diagnostic
       ),
-      &sections
+      &sections, diagnostic
   );
 }

@@ -12,6 +12,8 @@
 #ifdef POLY_HAS_HIP
 
 #include "codegen/codegen.h"
+#include "runtime/checked.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,15 +164,44 @@ static struct {
 /* Lazy singleton state */
 
 static enum { HIP_NOT_TRIED, HIP_INIT_OK, HIP_INIT_FAIL } hip_state = HIP_NOT_TRIED;
+static pthread_once_t hip_once = PTHREAD_ONCE_INIT;
+static PolyDiagnostic hip_init_diagnostic;
 static char hip_arch_name[256] = {0};
 static char hip_isa_name[320] = {0}; /* comgr ISA prefix plus detected architecture */
 static int hip_warp_size = 64;
+
+/* Initialization is immutable after pthread_once; call failures use only the
+ * explicit caller-owned record. Cleanup cannot replace an originating cause. */
+static void hip_failure(
+    PolyDiagnostic *d,
+    const char *phase,
+    const char *domain,
+    int code,
+    const char *operation
+) {
+  if (!d || d->severity == 2) return;
+  char message[192];
+  snprintf(message, sizeof(message), "%s failed (status=%d)", operation, code);
+  poly_diagnostic_failure(d, "HIP_API_FAILED", phase, "hip", domain, code, true, message);
+}
+static void hip_loader_failure(const char *operation) {
+  const char *detail = dlerror();
+  poly_diagnostic_failure(
+      &hip_init_diagnostic, "BACKEND_LOAD_FAILED", "device.hip.open", "hip", "dlerror", 0, false,
+      operation
+  );
+  if (detail)
+    poly_diagnostic_text(
+        &hip_init_diagnostic, hip_init_diagnostic.details, sizeof(hip_init_diagnostic.details),
+        detail
+    );
+}
 
 /* dlsym helper */
 
 static void *hip_load_sym(void *lib, const char *name) {
   void *sym = dlsym(lib, name);
-  if (!sym) fprintf(stderr, "polygrad: hip: dlsym(%s) failed: %s\n", name, dlerror());
+  /* Optional/versioned lookups must not poison successful fallback. */
   return sym;
 }
 
@@ -180,7 +211,7 @@ static bool load_hip_libs(void) {
   hip_api.libhip = dlopen("libamdhip64.so.6", RTLD_LAZY);
   if (!hip_api.libhip) hip_api.libhip = dlopen("libamdhip64.so", RTLD_LAZY);
   if (!hip_api.libhip) {
-    fprintf(stderr, "polygrad: hip: cannot load libamdhip64.so: %s\n", dlerror());
+    hip_loader_failure("cannot load libamdhip64.so");
     return false;
   }
 
@@ -188,7 +219,7 @@ static bool load_hip_libs(void) {
   if (!hip_api.libcomgr) hip_api.libcomgr = dlopen("libamd_comgr.so.3", RTLD_LAZY);
   if (!hip_api.libcomgr) hip_api.libcomgr = dlopen("libamd_comgr.so", RTLD_LAZY);
   if (!hip_api.libcomgr) {
-    fprintf(stderr, "polygrad: hip: cannot load libamd_comgr.so: %s\n", dlerror());
+    hip_loader_failure("cannot load libamd_comgr.so");
     dlclose(hip_api.libhip);
     hip_api.libhip = NULL;
     return false;
@@ -198,7 +229,10 @@ static bool load_hip_libs(void) {
 #define LOAD_HIP(name)                                                                             \
   do {                                                                                             \
     *(void **)&hip_api.name = hip_load_sym(hip_api.libhip, #name);                                 \
-    if (!hip_api.name) return false;                                                               \
+    if (!hip_api.name) {                                                                           \
+      hip_loader_failure(#name);                                                                   \
+      return false;                                                                                \
+    }                                                                                              \
   } while (0)
 
   LOAD_HIP(hipInit);
@@ -210,7 +244,10 @@ static bool load_hip_libs(void) {
   if (!hip_api.hipGetDeviceProperties)
     *(void **)&hip_api.hipGetDeviceProperties =
         hip_load_sym(hip_api.libhip, "hipGetDeviceProperties");
-  if (!hip_api.hipGetDeviceProperties) return false;
+  if (!hip_api.hipGetDeviceProperties) {
+    hip_loader_failure("hipGetDeviceProperties");
+    return false;
+  }
   LOAD_HIP(hipMalloc);
   LOAD_HIP(hipFree);
   LOAD_HIP(hipMemcpy);
@@ -226,7 +263,10 @@ static bool load_hip_libs(void) {
 #define LOAD_COMGR(field, sym)                                                                     \
   do {                                                                                             \
     *(void **)&hip_api.field = hip_load_sym(hip_api.libcomgr, sym);                                \
-    if (!hip_api.field) return false;                                                              \
+    if (!hip_api.field) {                                                                          \
+      hip_loader_failure(sym);                                                                     \
+      return false;                                                                                \
+    }                                                                                              \
   } while (0)
 
   LOAD_COMGR(create_action_info, "amd_comgr_create_action_info");
@@ -300,33 +340,40 @@ done:
 
 /* Public API */
 
-int poly_hip_init(void) {
-  if (hip_state == HIP_INIT_OK) return 0;
-  if (hip_state == HIP_INIT_FAIL) return -1;
+static void hip_init_impl(void) {
   hip_state = HIP_INIT_FAIL;
 
-  if (!load_hip_libs()) return -1;
+  if (!load_hip_libs()) return;
 
   hipError_t err;
   err = hip_api.hipInit(0);
   if (err != hipSuccess) {
+    hip_failure(&hip_init_diagnostic, "device.hip.open", "hip.runtime", err, "hipInit");
     fprintf(stderr, "polygrad: hip: hipInit failed (hipError_t=%d)\n", err);
-    return -1;
+    return;
   }
 
   int dev_count = 0;
   err = hip_api.hipGetDeviceCount(&dev_count);
   if (err != hipSuccess || dev_count == 0) {
+    if (err != hipSuccess)
+      hip_failure(&hip_init_diagnostic, "device.hip.open", "hip.runtime", err, "hipGetDeviceCount");
+    else
+      poly_diagnostic_failure(
+          &hip_init_diagnostic, "BACKEND_UNAVAILABLE", "device.hip.open", "hip", NULL, 0, false,
+          "no HIP devices found"
+      );
     fprintf(
         stderr, "polygrad: hip: no HIP devices found (hipError_t=%d, count=%d)\n", err, dev_count
     );
-    return -1;
+    return;
   }
 
   err = hip_api.hipSetDevice(0);
   if (err != hipSuccess) {
+    hip_failure(&hip_init_diagnostic, "device.hip.open", "hip.runtime", err, "hipSetDevice");
     fprintf(stderr, "polygrad: hip: hipSetDevice(0) failed (hipError_t=%d)\n", err);
-    return -1;
+    return;
   }
 
   /* Query device properties via raw byte buffer with known offsets
@@ -335,8 +382,11 @@ int poly_hip_init(void) {
   memset(props, 0, sizeof(props));
   err = hip_api.hipGetDeviceProperties(props, 0);
   if (err != hipSuccess) {
+    hip_failure(
+        &hip_init_diagnostic, "device.hip.open", "hip.runtime", err, "hipGetDeviceProperties"
+    );
     fprintf(stderr, "polygrad: hip: hipGetDeviceProperties failed (hipError_t=%d)\n", err);
-    return -1;
+    return;
   }
 
   int warp_size_val;
@@ -352,12 +402,29 @@ int poly_hip_init(void) {
   snprintf(hip_isa_name, sizeof(hip_isa_name), "amdgcn-amd-amdhsa--%s", hip_arch_name);
 
   hip_state = HIP_INIT_OK;
-  return 0;
+  return;
 }
 
+static void hip_init_once(void) {
+  hip_init_impl();
+  if (hip_state != HIP_INIT_OK) {
+    if (hip_api.libcomgr) dlclose(hip_api.libcomgr);
+    if (hip_api.libhip) dlclose(hip_api.libhip);
+    hip_api.libcomgr = hip_api.libhip = NULL;
+  }
+}
+
+int poly_hip_init_checked(PolyDiagnostic *diagnostic) {
+  pthread_once(&hip_once, hip_init_once);
+  if (hip_state == HIP_INIT_OK) return 0;
+  if (diagnostic && diagnostic->severity != 2) *diagnostic = hip_init_diagnostic;
+  return -1;
+}
+int poly_hip_init(void) {
+  return poly_hip_init_checked(NULL);
+}
 bool poly_hip_available(void) {
-  if (hip_state == HIP_NOT_TRIED) poly_hip_init();
-  return hip_state == HIP_INIT_OK;
+  return poly_hip_init() == 0;
 }
 
 int poly_hip_wave_size(void) {
@@ -367,15 +434,12 @@ const char *poly_hip_arch(void) {
   return hip_arch_name;
 }
 
-void *poly_hip_alloc(size_t bytes) {
-  if (hip_state == HIP_NOT_TRIED && poly_hip_init() != 0) return NULL;
-  if (hip_state != HIP_INIT_OK) {
-    fprintf(stderr, "polygrad: hip: alloc called but HIP not initialized\n");
-    return NULL;
-  }
+void *poly_hip_alloc_checked(size_t bytes, PolyDiagnostic *diagnostic) {
+  if (poly_hip_init_checked(diagnostic) != 0) return NULL;
   void *ptr = NULL;
   hipError_t err = hip_api.hipMalloc(&ptr, bytes);
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "buffer.hip.allocate", "hip.runtime", err, "hipMalloc");
     fprintf(stderr, "polygrad: hip: hipMalloc(%zu) failed (hipError_t=%d)\n", bytes, err);
     return NULL;
   }
@@ -388,30 +452,48 @@ void poly_hip_free(void *ptr) {
   if (err != hipSuccess) fprintf(stderr, "polygrad: hip: hipFree failed (hipError_t=%d)\n", err);
 }
 
-int poly_hip_copy_htod(void *dst, const void *src, size_t bytes) {
-  if (hip_state != HIP_INIT_OK) return -1;
+int poly_hip_copy_htod_checked(
+    void *dst,
+    const void *src,
+    size_t bytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
   hipError_t err = hip_api.hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice);
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "buffer.hip.copyin", "hip.runtime", err, "hipMemcpy");
     fprintf(stderr, "polygrad: hip: hipMemcpy(HtoD) failed (hipError_t=%d)\n", err);
     return -1;
   }
   return 0;
 }
 
-int poly_hip_copy_dtoh(void *dst, const void *src, size_t bytes) {
-  if (hip_state != HIP_INIT_OK) return -1;
+int poly_hip_copy_dtoh_checked(
+    void *dst,
+    const void *src,
+    size_t bytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
   hipError_t err = hip_api.hipMemcpy(dst, src, bytes, hipMemcpyDeviceToHost);
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "buffer.hip.copyout", "hip.runtime", err, "hipMemcpy");
     fprintf(stderr, "polygrad: hip: hipMemcpy(DtoH) failed (hipError_t=%d)\n", err);
     return -1;
   }
   return 0;
 }
 
-int poly_hip_copy_dtod(void *dst, const void *src, size_t bytes) {
-  if (hip_state != HIP_INIT_OK) return -1;
+int poly_hip_copy_dtod_checked(
+    void *dst,
+    const void *src,
+    size_t bytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
   hipError_t err = hip_api.hipMemcpy(dst, src, bytes, hipMemcpyDeviceToDevice);
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "buffer.hip.copy", "hip.runtime", err, "hipMemcpy");
     fprintf(stderr, "polygrad: hip: hipMemcpy(DtoD) failed (hipError_t=%d)\n", err);
     return -1;
   }
@@ -420,9 +502,17 @@ int poly_hip_copy_dtod(void *dst, const void *src, size_t bytes) {
 
 /* Compilation via comgr (matches tinygrad's compile_hip) */
 
-PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
-  if (hip_state != HIP_INIT_OK) {
-    fprintf(stderr, "polygrad: hip: compile called but HIP not initialized\n");
+PolyHipProgram *poly_compile_hip_checked(
+    const char *source,
+    const char *fn_name,
+    PolyDiagnostic *diagnostic
+) {
+  if (poly_hip_init_checked(diagnostic) != 0) return NULL;
+  if (!source || !fn_name) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "INVALID_ARGUMENT", "compile.hip",
+        "source and entrypoint are required"
+    );
     return NULL;
   }
 
@@ -438,7 +528,7 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
   do {                                                                                             \
     st = (call);                                                                                   \
     if (st != AMD_COMGR_STATUS_SUCCESS) {                                                          \
-      fprintf(stderr, "polygrad: hip: %s failed (status=%d)\n", #call, st);                        \
+      hip_failure(diagnostic, "compile.hip", "amd.comgr", st, #call);                              \
       goto fail;                                                                                   \
     }                                                                                              \
   } while (0)
@@ -494,12 +584,15 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
         COMGR_ACTION_COMPILE_SOURCE_WITH_DEVICE_LIBS_TO_BC, action_info, ds_src, ds_bc
     );
     if (st != AMD_COMGR_STATUS_SUCCESS) {
+      hip_failure(diagnostic, "compile.hip", "amd.comgr", st, "comgr compile");
       size_t log_size;
       char *log = comgr_get_data_bytes(ds_bc, AMD_COMGR_DATA_KIND_LOG, &log_size);
       fprintf(
           stderr, "polygrad: hip: comgr compile failed (status=%d):\n%s\n", st,
           log ? log : "(no log)"
       );
+      if (log && diagnostic)
+        poly_diagnostic_text(diagnostic, diagnostic->details, sizeof(diagnostic->details), log);
       free(log);
       goto fail;
     }
@@ -511,7 +604,7 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
     COMGR_CHECK(hip_api.set_option_list(action_info, opts, 3));
     st = hip_api.do_action(COMGR_ACTION_CODEGEN_BC_TO_RELOCATABLE, action_info, ds_bc, ds_reloc);
     if (st != AMD_COMGR_STATUS_SUCCESS) {
-      fprintf(stderr, "polygrad: hip: comgr codegen failed (status=%d)\n", st);
+      hip_failure(diagnostic, "compile.hip", "amd.comgr", st, "comgr codegen");
       goto fail;
     }
   }
@@ -524,7 +617,7 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
         COMGR_ACTION_LINK_RELOCATABLE_TO_EXECUTABLE, action_info, ds_reloc, ds_exec
     );
     if (st != AMD_COMGR_STATUS_SUCCESS) {
-      fprintf(stderr, "polygrad: hip: comgr link failed (status=%d)\n", st);
+      hip_failure(diagnostic, "compile.hip", "amd.comgr", st, "comgr link");
       goto fail;
     }
   }
@@ -532,7 +625,10 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
   /* Extract HSACO */
   hsaco = comgr_get_data_bytes(ds_exec, AMD_COMGR_DATA_KIND_EXECUTABLE, &hsaco_size);
   if (!hsaco || hsaco_size == 0) {
-    fprintf(stderr, "polygrad: hip: comgr produced empty executable\n");
+    poly_diagnostic_failure(
+        diagnostic, "COMPILER_OUTPUT_INVALID", "compile.hip", "hip", "amd.comgr", 0, false,
+        "comgr produced no executable"
+    );
     goto fail;
   }
 
@@ -549,6 +645,7 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
   hipError_t hip_err = hip_api.hipModuleLoadData(&module, hsaco);
   free(hsaco);
   if (hip_err != hipSuccess) {
+    hip_failure(diagnostic, "load.hip", "hip.runtime", hip_err, "hipModuleLoadData");
     fprintf(stderr, "polygrad: hip: hipModuleLoadData failed (hipError_t=%d)\n", hip_err);
     return NULL;
   }
@@ -556,6 +653,7 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
   hipFunction_t function = NULL;
   hip_err = hip_api.hipModuleGetFunction(&function, module, fn_name);
   if (hip_err != hipSuccess) {
+    hip_failure(diagnostic, "load.hip", "hip.runtime", hip_err, "hipModuleGetFunction");
     fprintf(
         stderr,
         "polygrad: hip: hipModuleGetFunction('%s') failed (hipError_t=%d)\n"
@@ -568,6 +666,10 @@ PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
 
   PolyHipProgram *result = malloc(sizeof(PolyHipProgram));
   if (!result) {
+    poly_diagnostic_failure(
+        diagnostic, "OUT_OF_MEMORY", "load.hip", "hip", NULL, 0, false,
+        "cannot allocate HIP program"
+    );
     hip_api.hipModuleUnload(module);
     return NULL;
   }
@@ -587,7 +689,7 @@ fail:
 #undef COMGR_CHECK
 }
 
-int poly_hip_launch(
+int poly_hip_launch_checked(
     PolyHipProgram *prog,
     void **args,
     int n_args,
@@ -596,26 +698,35 @@ int poly_hip_launch(
     int gz,
     int bx,
     int by,
-    int bz
+    int bz,
+    PolyDiagnostic *diagnostic
 ) {
   (void)n_args;
-  if (!prog || hip_state != HIP_INIT_OK) return -1;
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
+  if (!prog) {
+    poly_diagnostic_setf(
+        diagnostic, __func__, "INVALID_ARGUMENT", "execute.hip", "program is required"
+    );
+    return -1;
+  }
 
   hipError_t err = hip_api.hipModuleLaunchKernel(
       (hipFunction_t)prog->function, (unsigned int)gx, (unsigned int)gy, (unsigned int)gz,
       (unsigned int)bx, (unsigned int)by, (unsigned int)bz, 0, NULL, args, NULL
   );
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "execute.hip", "hip.runtime", err, "hipModuleLaunchKernel");
     fprintf(stderr, "polygrad: hip: hipModuleLaunchKernel failed (hipError_t=%d)\n", err);
     return -1;
   }
   return 0;
 }
 
-int poly_hip_sync(void) {
-  if (hip_state != HIP_INIT_OK) return -1;
+int poly_hip_sync_checked(PolyDiagnostic *diagnostic) {
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
   hipError_t err = hip_api.hipDeviceSynchronize();
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "execute.hip.sync", "hip.runtime", err, "hipDeviceSynchronize");
     fprintf(stderr, "polygrad: hip: hipDeviceSynchronize failed (hipError_t=%d)\n", err);
     return -1;
   }
@@ -628,15 +739,56 @@ void poly_hip_program_destroy(PolyHipProgram *prog) {
   free(prog);
 }
 
-int poly_hip_memset(void *ptr, unsigned char val, size_t bytes) {
-  if (hip_state != HIP_INIT_OK) return -1;
+int poly_hip_memset_checked(
+    void *ptr,
+    unsigned char val,
+    size_t bytes,
+    PolyDiagnostic *diagnostic
+) {
+  if (poly_hip_init_checked(diagnostic) != 0) return -1;
   if (!ptr || bytes == 0) return 0;
   hipError_t err = hip_api.hipMemset(ptr, val, bytes);
   if (err != hipSuccess) {
+    hip_failure(diagnostic, "buffer.hip.memset", "hip.runtime", err, "hipMemset");
     fprintf(stderr, "polygrad: hip: hipMemset failed (hipError_t=%d)\n", err);
     return -1;
   }
   return 0;
+}
+
+void *poly_hip_alloc(size_t bytes) {
+  return poly_hip_alloc_checked(bytes, NULL);
+}
+int poly_hip_copy_htod(void *dst, const void *src, size_t bytes) {
+  return poly_hip_copy_htod_checked(dst, src, bytes, NULL);
+}
+int poly_hip_copy_dtoh(void *dst, const void *src, size_t bytes) {
+  return poly_hip_copy_dtoh_checked(dst, src, bytes, NULL);
+}
+int poly_hip_copy_dtod(void *dst, const void *src, size_t bytes) {
+  return poly_hip_copy_dtod_checked(dst, src, bytes, NULL);
+}
+PolyHipProgram *poly_compile_hip(const char *source, const char *fn_name) {
+  return poly_compile_hip_checked(source, fn_name, NULL);
+}
+int poly_hip_launch(
+    PolyHipProgram *prog,
+    void **args,
+    int n_args,
+    int gx,
+    int gy,
+    int gz,
+    int bx,
+    int by,
+    int bz
+) {
+  return poly_hip_launch_checked(prog, args, n_args, gx, gy, gz, bx, by, bz, NULL);
+}
+int poly_hip_sync(void) {
+  return poly_hip_sync_checked(NULL);
+}
+int poly_hip_memset(void *ptr, unsigned char val, size_t bytes) {
+  return poly_hip_memset_checked(ptr, val, bytes, NULL);
 }
 
 #endif /* POLY_HAS_HIP */

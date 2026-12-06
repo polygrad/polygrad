@@ -108,7 +108,12 @@ static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
   return (PolyUOp *)poly_uop_get_buffer_identity(poly_jit_tensor_base(tensor));
 }
 
-int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize) {
+static int poly_jit_prepare_inputs_impl(
+    PolyCtx *ctx,
+    PolyTensor **inputs,
+    int n_inputs,
+    bool realize
+) {
   if (!ctx || n_inputs < 0 || (n_inputs && !inputs)) return -1;
   /* Check ownership before any realization can enter a foreign context. */
   for (int i = 0; i < n_inputs; i++)
@@ -138,7 +143,7 @@ int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, boo
     /* Pinned Tensor.realize(*unrealized) schedules shared work and mutations
      * together. Input and output arrays must be distinct: realization clears
      * output slots before inspecting inputs. Already-ready replay allocates nothing. */
-    int rc = poly_realize_tensors(ctx, pending, n, outputs);
+    int rc = poly_realize_tensors_in_scope(ctx, pending, n, outputs, true);
     if (pending != inline_pending) free(pending);
     if (rc != 0) return -1;
   }
@@ -799,9 +804,14 @@ static int poly_jit_build_captured_linear(
 
 PolyJit *poly_jit_new(PolyCtx *ctx) {
   if (!ctx) return NULL;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
   PolyJit *jit = calloc(1, sizeof(*jit));
-  if (!jit) return NULL;
-  jit->ctx = ctx;
+  if (!jit)
+    poly_error_set(ctx, "OUT_OF_MEMORY", "jit.create", "failed to allocate JIT");
+  else
+    jit->ctx = ctx;
+  poly_error_end(ctx, &scope, jit ? 0 : -1);
   return jit;
 }
 
@@ -813,19 +823,30 @@ void poly_jit_free(PolyJit *jit) {
   free(jit);
 }
 
+static int jit_set_option(PolyJit *jit, bool *option, bool value, const char *operation) {
+  if (!jit) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(jit->ctx, &scope, operation);
+  int status = jit->capturing || jit->captured ? -1 : 0;
+  if (status)
+    poly_error_set(
+        jit->ctx, "BAD_STAGE", "jit.configure", "JIT options must be set before capture"
+    );
+  else
+    *option = value;
+  poly_error_end(jit->ctx, &scope, status);
+  return status;
+}
+
 int poly_jit_set_prune(PolyJit *jit, bool prune) {
-  if (!jit || jit->capturing || jit->captured) return -1;
-  jit->prune = prune;
-  return 0;
+  return jit_set_option(jit, jit ? &jit->prune : NULL, prune, __func__);
 }
 
 int poly_jit_set_strict_shapes(PolyJit *jit, bool strict) {
-  if (!jit || jit->capturing || jit->captured) return -1;
-  jit->strict_shapes = strict;
-  return 0;
+  return jit_set_option(jit, jit ? &jit->strict_shapes : NULL, strict, __func__);
 }
 
-int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
+static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   if (!jit || !jit->ctx || n_inputs < 0 || (n_inputs > 0 && !inputs)) return -1;
   /* Pinned TinyJit rejects any nested capture before replacing capture state
    * (tinygrad/engine/jit.py:278-284). A raw same-object C re-entry has no
@@ -874,7 +895,7 @@ int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   return 0;
 }
 
-int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors) {
+static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors) {
   if (!jit || !jit->ctx || !jit->capturing || n_live_tensors < 0 ||
       (n_live_tensors > 0 && !live_tensors))
     return -1;
@@ -889,6 +910,7 @@ int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_ten
       return 0;
     }
   }
+  poly_error_set(jit->ctx, "JIT_CAPTURE_FAILED", "jit.capture", "didn't JIT anything");
   poly_jit_clear(jit);
   return -1;
 }
@@ -1077,7 +1099,7 @@ fail:
   return rc;
 }
 
-int poly_jit_run_with_vars(
+static int poly_jit_run_with_vars_impl(
     PolyJit *jit,
     PolyTensor **inputs,
     int n_inputs,
@@ -1090,7 +1112,7 @@ int poly_jit_run_with_vars(
   if (n_inputs != jit->n_inputs) return jit->strict_shapes ? -3 : -1;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
-  int prepared = poly_jit_prepare_inputs(jit->ctx, inputs, n_inputs, true);
+  int prepared = poly_jit_prepare_inputs_impl(jit->ctx, inputs, n_inputs, true);
   if (prepared != 0) return prepared;
   int ret = -1;
   PolyVarBinding *effective_bindings = NULL;
@@ -1141,4 +1163,72 @@ cleanup:
 
 int poly_jit_run(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   return poly_jit_run_with_vars(jit, inputs, n_inputs, NULL, 0);
+}
+
+/* Admission, execution outcome and first-cause ownership are shared by capture
+ * and replay. Non-executing input probes remain side-effect-free while another
+ * Wasm call is suspended. */
+static void jit_operation_end(PolyCtx *ctx, PolyErrorScope *scope, uint64_t epoch, int status) {
+  if (status) {
+    poly_error_set(
+        ctx,
+        status == -2   ? "JIT_DUPLICATE_INPUT"
+        : status == -3 ? "JIT_ARGUMENT_MISMATCH"
+                       : "JIT_OPERATION_FAILED",
+        "jit",
+        status == -2   ? "duplicate inputs to JIT"
+        : status == -3 ? "args mismatch in JIT"
+                       : "JIT input preparation or replay failed"
+    );
+    poly_error_outcome(ctx, ctx->execution_write_epoch != epoch ? 2 : 1);
+  }
+  poly_error_end(ctx, scope, status);
+}
+
+int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize) {
+  if (!ctx) return -1;
+  if (!realize) return poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize);
+  PolyCtx *owner = ctx;
+  PolyErrorScope scope;
+  uint64_t epoch = owner->execution_write_epoch;
+  poly_error_begin(owner, &scope, "poly_jit_prepare_inputs");
+  int result = poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize);
+  jit_operation_end(owner, &scope, epoch, result);
+  return result;
+}
+int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
+  if (!jit || !jit->ctx) return -1;
+  PolyCtx *owner = jit->ctx;
+  PolyErrorScope scope;
+  uint64_t epoch = owner->execution_write_epoch;
+  poly_error_begin(owner, &scope, "poly_jit_begin_capture");
+  int result = poly_jit_begin_capture_impl(jit, inputs, n_inputs);
+  jit_operation_end(owner, &scope, epoch, result);
+  return result;
+}
+int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors) {
+  if (!jit || !jit->ctx) return -1;
+  PolyCtx *owner = jit->ctx;
+  PolyErrorScope scope;
+  uint64_t epoch = owner->execution_write_epoch;
+  poly_error_begin(owner, &scope, "poly_jit_end_capture");
+  int result = poly_jit_end_capture_impl(jit, live_tensors, n_live_tensors);
+  jit_operation_end(owner, &scope, epoch, result);
+  return result;
+}
+int poly_jit_run_with_vars(
+    PolyJit *jit,
+    PolyTensor **inputs,
+    int n_inputs,
+    PolyVarBinding *var_bindings,
+    int n_var_bindings
+) {
+  if (!jit || !jit->ctx) return -1;
+  PolyCtx *owner = jit->ctx;
+  PolyErrorScope scope;
+  uint64_t epoch = owner->execution_write_epoch;
+  poly_error_begin(owner, &scope, "poly_jit_run_with_vars");
+  int result = poly_jit_run_with_vars_impl(jit, inputs, n_inputs, var_bindings, n_var_bindings);
+  jit_operation_end(owner, &scope, epoch, result);
+  return result;
 }

@@ -23,6 +23,12 @@
 #include "../src/schedule/rangeify.h"
 #include "../src/schedule/schedule.h"
 #include "../src/tensor.h"
+#include "../src/model.h"
+static inline PolyDiagnostic test_model_diagnostic(const PolyModel *model) {
+  PolyDiagnostic result = {0};
+  poly_model_error_copy(model, &result, sizeof(result));
+  return result;
+}
 
 typedef void (*TestFn)(int *passed, int *failed);
 

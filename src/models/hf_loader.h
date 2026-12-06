@@ -3,7 +3,7 @@
 
 #include "../model.h"
 #include "../loaders/hf_decode.h"
-#include "../loaders/import_error.h"
+#include "../core.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -42,7 +42,8 @@ PolyHfImport *poly_hf_import_new(
     const char *config_json,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 );
 int poly_hf_import_add_file(
     PolyHfImport *session,
@@ -55,6 +56,7 @@ const char *poly_hf_import_request(PolyHfImport *session);
 int poly_hf_import_feed(PolyHfImport *session, const uint8_t *data, size_t length);
 PolyModel *poly_hf_import_finish(PolyHfImport *session);
 void poly_hf_import_free(PolyHfImport *session);
+int poly_hf_import_error_copy(const PolyHfImport *session, PolyDiagnostic *out, size_t out_size);
 
 /* Runtime-bound imports borrow ctx; the standalone form owns a new context. */
 PolyModel *poly_hf_load_into(
@@ -66,7 +68,8 @@ PolyModel *poly_hf_load_into(
     int n_weight_files,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 );
 
 PolyModel *poly_hf_load(
@@ -77,7 +80,8 @@ PolyModel *poly_hf_load(
     int n_weight_files,
     int max_batch,
     int max_seq_len,
-    PolyDevice device
+    PolyDevice device,
+    PolyDiagnostic *diagnostic
 );
 
 #ifdef __cplusplus

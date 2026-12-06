@@ -4,6 +4,7 @@
 #ifndef POLY_ERROR_H
 #define POLY_ERROR_H
 #include "core.h"
+#include <stdarg.h>
 
 /* Internal runner outcomes, distinct from preparation failure (-2). They carry
  * known causes to the owning caller without writing a shared record in workers. */
@@ -22,6 +23,38 @@ typedef struct PolyErrorScope {
 void poly_diagnostic_init(PolyDiagnostic *out, const char *operation);
 void poly_diagnostic_text(PolyDiagnostic *out, char *dst, size_t size, const char *text);
 void poly_diagnostic_copy(const PolyDiagnostic *src, PolyDiagnostic *out, size_t size);
+/* A borrowed backend record starts with severity=0. Initialize its payload only
+ * on failure, preserving the first cause across cleanup and nested helpers. */
+void poly_diagnostic_failure(
+    PolyDiagnostic *out,
+    const char *code,
+    const char *phase,
+    const char *device,
+    const char *domain,
+    int native_code,
+    bool has_native,
+    const char *message
+);
+/* Format only the first failure into caller-owned storage. The caller initializes
+ * severity before sharing a record; nested helpers never reset that record. */
+void poly_diagnostic_vsetf(
+    PolyDiagnostic *out,
+    const char *operation,
+    const char *code,
+    const char *phase,
+    const char *fmt,
+    va_list ap
+);
+void poly_diagnostic_setf(
+    PolyDiagnostic *out,
+    const char *operation,
+    const char *code,
+    const char *phase,
+    const char *fmt,
+    ...
+);
+/* Propagate a borrowed cause into another explicit owner, first failure wins. */
+void poly_diagnostic_propagate(PolyDiagnostic *out, const PolyDiagnostic *cause);
 void poly_error_begin(PolyCtx *ctx, PolyErrorScope *scope, const char *operation);
 void poly_error_end(PolyCtx *ctx, PolyErrorScope *scope, int status);
 PolyDiagnostic *poly_error_set(
@@ -45,5 +78,8 @@ int poly_realize_tensors_in_scope(
     PolyTensor **outputs,
     bool update_stats
 );
+int poly_buffer_read_in_scope(PolyCtx *ctx, PolyUOp *buf, void *dst, size_t nbytes);
+int poly_buffer_write_in_scope(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes);
+int poly_buffer_ensure_allocated_in_scope(PolyCtx *ctx, PolyUOp *buf, PolyDevice device);
 bool poly_verify_kernel_graph_in_scope(PolyCtx *ctx, PolyUOp *root);
 #endif

@@ -1343,8 +1343,10 @@ def test_optimizer_mixed_device_failure_does_not_mutate_earlier_param():
     p0_root = p0.uop.raw
     p1_root = p1.uop.raw
 
-    with pytest.raises(RuntimeError, match='optimizer step graph build failed'):
+    with pytest.raises(RuntimeError) as caught:
         opt.schedule_step()
+    assert caught.value.diagnostic['code'] == 'OPTIMIZER_GRAPH_INVALID'
+    assert caught.value.diagnostic['operation'] == 'poly_optim_build_step'
 
     assert p0.uop.raw == p0_root
     assert p1.uop.raw == p1_root

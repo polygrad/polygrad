@@ -1,3 +1,4 @@
+#include "../core.h"
 /*
  * hf_decode.h -- Generic HuggingFace config.json + weight decoder
  *
@@ -40,7 +41,8 @@ int poly_hf_decode(
     const uint8_t **weight_files,
     const int64_t *weight_lens,
     int n_weight_files,
-    PolyHfDecoded **out
+    PolyHfDecoded **out,
+    PolyDiagnostic *diagnostic
 );
 
 void poly_hf_decoded_free(PolyHfDecoded *hf);
@@ -51,9 +53,15 @@ void poly_hf_decoded_free(PolyHfDecoded *hf);
  * The JSON result has format, index (name or null), and files (sorted unique names).
  * If an index is selected but index_json is NULL, files is empty: fetch the index
  * and call again. Otherwise every selected shard must exist in files_json.
- * Returns required output bytes including NUL, or -1 with poly_import_last_error.
+ * Returns required output bytes including NUL, or -1 with a caller-owned PolyDiagnostic.
  * A NULL/short output buffer is not written; call again with the returned size. */
-int poly_hf_plan(const char *files_json, const char *index_json, char *out, int capacity);
+int poly_hf_plan(
+    const char *files_json,
+    const char *index_json,
+    char *out,
+    int capacity,
+    PolyDiagnostic *diagnostic
+);
 
 #ifdef __cplusplus
 }

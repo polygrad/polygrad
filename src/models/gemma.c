@@ -8,7 +8,7 @@ bool model_gemma_integer(
     int lo,
     int hi,
     int *out,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   if (!model_config_integer(j, key, lo, hi, false, err)) return false;
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, key);

@@ -8,7 +8,7 @@
 #include "gemma.h"
 #include "registry.h"
 #include "../loaders/bind.h"
-#include "../loaders/import_error.h"
+#include "../error.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +23,7 @@ typedef struct {
   double theta[256], eps;
 } EmbeddingConfig;
 
-static bool modalities(const cJSON *root, bool *vision, bool *audio, PolyModelError *err) {
+static bool modalities(const cJSON *root, bool *vision, bool *audio, PolyDiagnostic *err) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, "vision_config");
   const cJSON *a = cJSON_GetObjectItemCaseSensitive(root, "audio_config");
   *vision = v && !cJSON_IsNull(v);
@@ -50,7 +50,7 @@ static bool modalities(const cJSON *root, bool *vision, bool *audio, PolyModelEr
   return true;
 }
 
-static bool config(const cJSON *root, EmbeddingConfig *c, PolyModelError *err) {
+static bool config(const cJSON *root, EmbeddingConfig *c, PolyDiagnostic *err) {
   memset(c, 0, sizeof(*c));
   if (!modalities(root, &c->vision, &c->audio, err)) return false;
   const cJSON *j = cJSON_GetObjectItemCaseSensitive(root, "text_config");
@@ -236,7 +236,7 @@ static PolyModel *slot_check(
     PolyTensor *metadata,
     PolyTensor *slots,
     PolyTensor *valid,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   /* Count the same pooled/subsampled mask used for insertion, globally across
    * the batch like HF masked_scatter. No duplicate pooling rules on the host. */
@@ -256,7 +256,7 @@ static PolyModel *slot_check(
   return poly_model_from_bindings(ctx, bindings, 3, &entry, 1, NULL, err);
 }
 
-PolyModel *model_embeddinggemma2_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_embeddinggemma2_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   EmbeddingConfig c;
   if (!config(root, &c, err)) return NULL;
   PolyModel *m = poly_model_new(ctx, NULL);
@@ -477,7 +477,7 @@ PolyModel *model_embeddinggemma2_from_config(PolyCtx *ctx, const cJSON *root, Po
 fail:
   poly_model_free(image_check);
   poly_model_free(audio_check);
-  if (err && !err->code && poly_model_last_error(m)->code) *err = *poly_model_last_error(m);
+  if (m && err && err->severity != 2) poly_model_error_copy(m, err, sizeof(*err));
   model_factory_error(err, "EmbeddingGemma2", "graph construction failed");
   poly_model_free(m);
   return NULL;
@@ -488,7 +488,7 @@ PolyModel *model_embeddinggemma2_from_hf_decoded(
     const PolyGenericImportOpts *opts
 ) {
   if (!hf || !opts) return NULL;
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   cJSON *j = cJSON_Duplicate(hf->config, true);
   if (!j) return NULL;
   if (opts->max_batch > 0) {
@@ -503,7 +503,11 @@ PolyModel *model_embeddinggemma2_from_hf_decoded(
   bool has_vision, has_audio;
   if (!modalities(j, &has_vision, &has_audio, &err)) {
     cJSON_Delete(j);
-    poly_import_error_set(POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s", err.message);
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
+        err.message
+    );
     return NULL;
   }
   PolyModelFactoryScope scope;
@@ -512,15 +516,17 @@ PolyModel *model_embeddinggemma2_from_hf_decoded(
     m = model_factory_end(&scope, model_embeddinggemma2_from_config(scope.ctx, j, &err));
   cJSON_Delete(j);
   if (!m) {
-    poly_import_error_set(
-        POLY_IMPORT_ERR_UNSUPPORTED_MODEL, "%s",
+    poly_diagnostic_propagate(opts ? opts->diagnostic : NULL, &err);
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_UNSUPPORTED_MODEL", "import.bind", "%s",
         err.message[0] ? err.message : "EmbeddingGemma2 construction failed"
     );
     return NULL;
   }
   int n = poly_model_buf_count(m);
   bool *seen = calloc((size_t)n, sizeof(bool));
-  PolyBindIndex *index = poly_bind_index_create_planned(m, opts->plan);
+  PolyBindIndex *index =
+      poly_bind_index_create_planned(m, opts->plan, opts ? opts->diagnostic : NULL);
   if (!seen || !index) goto fail;
   for (int i = 0; i < hf->n_tensors; i++) {
     const PolyDecodedTensor *t = &hf->tensors[i];
@@ -534,9 +540,9 @@ PolyModel *model_embeddinggemma2_from_hf_decoded(
     int b = poly_bind_index_find(index, t->name);
     if (b < 0 || poly_model_buf_role(m, b) != POLY_ROLE_PARAM || seen[b] ||
         poly_import_bind_tensor(index, t->name, t, 0, -1) != 1) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "EmbeddingGemma2: invalid or unexpected weight '%s'",
-          t->name
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "EmbeddingGemma2: invalid or unexpected weight '%s'", t->name
       );
       goto fail;
     }
@@ -544,9 +550,9 @@ PolyModel *model_embeddinggemma2_from_hf_decoded(
   }
   for (int b = 0; b < n; b++)
     if (poly_model_buf_role(m, b) == POLY_ROLE_PARAM && !seen[b]) {
-      poly_import_error_set(
-          POLY_IMPORT_ERR_WEIGHT_MISMATCH, "EmbeddingGemma2: missing weight '%s'",
-          poly_model_buf_name(m, b)
+      poly_diagnostic_setf(
+          opts ? opts->diagnostic : NULL, __func__, "IMPORT_WEIGHT_MISMATCH", "import.bind",
+          "EmbeddingGemma2: missing weight '%s'", poly_model_buf_name(m, b)
       );
       goto fail;
     }
@@ -557,7 +563,10 @@ fail:
   free(seen);
   poly_bind_index_destroy(index);
   poly_model_free(m);
-  if (poly_import_last_error_code() == POLY_IMPORT_OK)
-    poly_import_error_set(POLY_IMPORT_ERR_INTERNAL, "EmbeddingGemma2 import allocation failed");
+  if ((!opts || !opts->diagnostic || opts->diagnostic->severity != 2))
+    poly_diagnostic_setf(
+        opts ? opts->diagnostic : NULL, __func__, "IMPORT_INTERNAL", "import.bind",
+        "EmbeddingGemma2 import allocation failed"
+    );
   return NULL;
 }

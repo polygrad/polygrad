@@ -40,7 +40,7 @@ static PolyTensor *clip_encoder(
   }
   return h;
 }
-PolyModel *model_clip_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_clip_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   ModelVisionConfig v, t;
   const cJSON *vj = cJSON_GetObjectItemCaseSensitive(root, "vision_config");
   const cJSON *tj = cJSON_GetObjectItemCaseSensitive(root, "text_config");

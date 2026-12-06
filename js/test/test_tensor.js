@@ -131,6 +131,59 @@ async function runTensorTests(pg, createRuntime) {
     assert(JSON.stringify(error.diagnostic) === before)
   }))
 
+  await test('diagnostics own Model configuration and import failures', isolatedRuntime(async rt => {
+    let configuration
+    try { rt.models.MLP({layers: [0, 2]}) } catch (error) { configuration = error }
+    assert(configuration && configuration.diagnostic, 'missing Model diagnostic')
+    assert(configuration.diagnostic.phase === 'model.config')
+    const snapshot = JSON.stringify(configuration.diagnostic)
+    for (const format of ['ONNX', 'GGUF']) {
+      let failure
+      try { rt.Model['from' + format](new Uint8Array([1, 2, 3])) } catch (error) { failure = error }
+      assert(failure && failure.code === 'IMPORT_PARSE', 'missing import cause: ' + failure)
+      assert(failure.diagnostic.phase.startsWith('import.'))
+    }
+    const value = new rt.Tensor([2]).add(3)
+    try { assertClose(await value.toArrayAsync(), [5]) } finally { value.dispose() }
+    assert(JSON.stringify(configuration.diagnostic) === snapshot, 'diagnostic was overwritten')
+  }))
+
+  await test('diagnostics own serialized Model failures', isolatedRuntime(async rt => {
+    for (const [format, phase] of [['IR', 'ir'], ['Program', 'program'], ['Bundle', 'bundle']]) {
+      let failure
+      try {
+        if (format === 'Program') await rt.Model.fromProgramAsync(new Uint8Array([1, 2, 3]))
+        else rt.Model['from' + format](new Uint8Array([1, 2, 3]))
+      } catch (error) { failure = error }
+      assert(failure && failure.code === 'MODEL_LOAD_FAILED', 'missing serialized cause: ' + failure)
+      assert(failure.diagnostic.phase === 'model.import.' + phase)
+      const snapshot = JSON.stringify(failure.diagnostic)
+      const value = new rt.Tensor([2]).add(3)
+      try { assertClose(await value.toArrayAsync(), [5]) } finally { value.dispose() }
+      assert(JSON.stringify(failure.diagnostic) === snapshot)
+    }
+  }))
+
+  await test('diagnostics preserve JIT replay cause', isolatedRuntime(async rt => {
+    const fn = rt.jitAsync((x, y) => x.floorDiv(y))
+    const x = await new rt.Tensor(new Int32Array([8, 12])).realizeAsync()
+    const divisor = await new rt.Tensor(new Int32Array([2, 3])).realizeAsync()
+    const zero = await new rt.Tensor(new Int32Array([0, 0])).realizeAsync()
+    try {
+      await fn(x, divisor)
+      await fn(x, divisor)
+      let failure
+      try { await fn(x, zero) } catch (error) { failure = error }
+      const code = rt.device === 'wasm' ? 'WASM_EXECUTION_TRAP' : 'ARITHMETIC_DOMAIN'
+      assert(failure && failure.code === code, 'lost JIT cause: ' + failure)
+      assert(failure.diagnostic.operation === 'poly_jit_run_with_vars')
+      const snapshot = JSON.stringify(failure.diagnostic)
+      const value = new rt.Tensor([2]).add(3)
+      try { assertClose(await value.toArrayAsync(), [5]) } finally { value.dispose() }
+      assert(JSON.stringify(failure.diagnostic) === snapshot)
+    } finally { await fn.dispose(); x.dispose(); divisor.dispose(); zero.dispose() }
+  }))
+
   await test('diagnostics preserve verifier cause through realization and readback', isolatedRuntime(async rt => {
     const T = rt.Tensor
     async function graph() {
@@ -1427,19 +1480,24 @@ async function runTensorTests(pg, createRuntime) {
     const root = y.uop.key;
     const count = state.pipelines.size;
     const create = device.createComputePipeline;
-    let rejected = false, attempts = 0;
+    let rejected = false, failure, attempts = 0;
     device.createComputePipeline = function(desc) {
       attempts++;
       // A real validation error returns an invalid object, not a JS exception.
       return create.call(this, {...desc, compute: {...desc.compute, entryPoint: 'missing_entry'}});
     };
-    try { await y.realizeAsync(); } catch (_) { rejected = true; }
+    try { await y.realizeAsync(); } catch (error) { rejected = true; failure = error; }
     finally { device.createComputePipeline = create; }
     assert(attempts > 0, 'pipeline validation injection was bypassed');
     assert(rejected, 'invalid WebGPU pipeline was accepted');
+    assert(failure.code === 'WEBGPU_VALIDATION_FAILED', 'lost pipeline validation cause: ' + failure);
+    assert(failure.diagnostic.phase === 'compile.webgpu');
+    assert(failure.diagnostic.message.includes('missing_entry'), 'lost WebGPU entrypoint detail');
+    const snapshot = JSON.stringify(failure.diagnostic);
     assert(state.pipelines.size === count, 'invalid pipeline entered the cache');
     assert(y.uop.key === root, 'validation failure changed the pending root');
     assertClose(await y.toArrayAsync(), [10, 17.375, 24.75, 32.125]);
+    assert(JSON.stringify(failure.diagnostic) === snapshot, 'subsequent dispatch overwrote failure');
     x.dispose(); y.dispose();
   }));
 
@@ -1472,9 +1530,12 @@ async function runTensorTests(pg, createRuntime) {
       assertClose(await y.toArrayAsync(), [4.75, 7.875, 11, 14.125]);
       passes = dispatches = submits = 0; inject = true;
       b = x.mul(3.125).contiguous(); z = b.add(1.625);
-      let failed = false;
-      try { await z.realizeAsync(); } catch (_) { failed = true; }
-      assert(dispatches === 2 && failed, 'invalid dispatch returned success');
+      let failure;
+      try { await z.realizeAsync(); } catch (error) { failure = error; }
+      assert(dispatches === 2 && failure, 'invalid dispatch returned success');
+      assert(failure.code === 'WEBGPU_VALIDATION_FAILED', 'dispatch lost validation cause');
+      assert(failure.diagnostic.phase === 'execute.webgpu');
+      assert(/workgroup|dispatch/i.test(failure.message), 'dispatch detail missing');
       inject = false;
       // These outputs have no in-place mutation: realization can restore the
       // producer roots and recompute. A retry must not return unwritten bytes.
@@ -6978,6 +7039,51 @@ async function runTensorTests(pg, createRuntime) {
     finally { valid.dispose(); x.dispose() }
   }))
 
+  await testIf(pg.device === 'cpu', 'diagnostics: Model preserves compiler cause and owner', isolatedRuntime(async rt => {
+    const model = rt.models.MLP({layers:[2, 1]})
+    const peer = rt.models.MLP({layers:[2, 1]})
+    const cc = process.env.CC, cache = process.env.POLY_CACHE
+    let error
+    try {
+      process.env.CC = '/polygrad-missing-compiler/cc'
+      process.env.POLY_CACHE = '0'
+      try { model.call('forward', {x:new Float32Array([1, 2])}) } catch (failure) { error = failure }
+    } finally {
+      if (cc === undefined) delete process.env.CC; else process.env.CC = cc
+      if (cache === undefined) delete process.env.POLY_CACHE; else process.env.POLY_CACHE = cache
+    }
+    try {
+      assert(error && error.code === 'COMPILER_LAUNCH_FAILED', 'Model lost compiler cause: ' + error)
+      assert(error.diagnostic.native_domain === 'errno' && error.diagnostic.native_code === 2)
+      const snapshot = JSON.stringify(error.diagnostic)
+      assert(rt._core.model.lastError(peer._handle).severity === 0, 'peer was contaminated')
+      model.call('forward', {x:new Float32Array([1, 2])})
+      assert(rt._core.model.lastError(model._handle).severity === 0, 'successful retry retained failure')
+      assert(JSON.stringify(error.diagnostic) === snapshot)
+    } finally { model.dispose(); peer.dispose() }
+  }))
+
+  await testIf(pg.device === 'webgpu', 'diagnostics: readback cause survives mapping and recovery', isolatedRuntime(async rt => {
+    const x = await new rt.Tensor(new Float32Array([1, 2])).realizeAsync()
+    const state = rt._core.Module.__polygradWebGpuState
+    const proto = Object.getPrototypeOf(state.buffers.values().next().value)
+    const original = proto.mapAsync
+    let error
+    try {
+      proto.mapAsync = async function() { throw new DOMException('diagnostic map failure', 'OperationError') }
+      try { await x.toArrayAsync() } catch (failure) { error = failure }
+    } finally { proto.mapAsync = original }
+    try {
+      assert(error && error.code === 'WEBGPU_VALIDATION_FAILED', 'readback cause missing: ' + error)
+      assert(error.diagnostic.phase === 'buffer.webgpu.read')
+      assert(error.diagnostic.native_domain === 'OperationError')
+      assert(error.message === 'diagnostic map failure')
+      const snapshot = JSON.stringify(error.diagnostic)
+      assertClose(await x.toArrayAsync(), [1, 2])
+      assert(JSON.stringify(error.diagnostic) === snapshot)
+    } finally { x.dispose() }
+  }))
+
   await test('integer arithmetic errors: zero divisors and continued Runtime use', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const [name, op] of integerDivisionOps) {
@@ -8674,7 +8780,9 @@ async function runTensorTests(pg, createRuntime) {
         p1._grad = await new Tensor([[0.5], [0.5], [0.5]], f32).realizeAsync()
         const p0Key = p0.uop.key
         let threw = false
-        try { opt2.scheduleStep() } catch (e) { threw = /optimizer step graph build failed/.test(String(e)) }
+        try { opt2.scheduleStep() } catch (e) {
+          threw = e.code === 'OPTIMIZER_GRAPH_INVALID' && e.diagnostic.operation === 'poly_optim_build_step'
+        }
         assert(threw, 'expected transactional multi-param optimizer rejection')
         assert(p0.uop.key === p0Key, 'param 0 was mutated despite later param failure')
         assertClose(await p0.toArrayAsync(), [3.0])

@@ -40,7 +40,7 @@ static PolyModel *mlp_build(
     PolyCtx *ctx,
     const MLPConfig *cfg,
     const cJSON *quantiles,
-    PolyModelError *err
+    PolyDiagnostic *err
 ) {
   if (!cfg || cfg->n_layers < 2 || cfg->n_layers > POLY_MLP_MAX_LAYERS) return NULL;
 
@@ -110,7 +110,7 @@ PolyModel *poly_mlp_into(PolyCtx *ctx, const MLPConfig *cfg, PolyDevice device) 
 
 /* FFI wrapper (JSON -> config -> build) */
 
-PolyModel *model_mlp_from_config(PolyCtx *ctx, const cJSON *root, PolyModelError *err) {
+PolyModel *model_mlp_from_config(PolyCtx *ctx, const cJSON *root, PolyDiagnostic *err) {
   if (!model_config_sizes(root, "layers", 2, POLY_MLP_MAX_LAYERS, true, err) ||
       !model_config_training(root, err) ||
       !model_config_choice(root, "activation", "|relu|gelu|silu|tanh|sigmoid|none|", err))

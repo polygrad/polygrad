@@ -67,7 +67,7 @@ TEST(llama, shared_dense_qk_norm_cached_and_uncached) {
         .materialize_intermediates = true};
     PolyModelFactoryScope scope;
     ASSERT_TRUE(model_factory_begin(&scope, ctx, POLY_DEVICE_INTERP));
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *cached = model_factory_end(&scope, model_transformer_build(ctx, &c, &names, &err));
     if (!cached) {
       poly_model_free(plain);
@@ -202,7 +202,7 @@ TEST(llama, malformed_config_preserves_context) {
   PolyLogicalPolicy policy = poly_ctx_get_logical_policy(ctx);
   const char *inputs[] = {"{}", "[]", "null", "{} false", "{\"hidden_size\":1.5}"};
   for (int i = 0; i < 5; i++) {
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *m = poly_model_from_config(
         ctx, "llama", inputs[i], (int)strlen(inputs[i]), POLY_DEVICE_AUTO, &err
     );
@@ -216,14 +216,14 @@ TEST(llama, malformed_config_preserves_context) {
 TEST(llama, missing_weights_reject_execution_and_export) {
   const char *json = "{\"hidden_size\":4,\"intermediate_size\":8,\"num_attention_heads\":2,"
                      "\"num_hidden_layers\":1,\"vocab_size\":8,\"tie_word_embeddings\":true}";
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *m =
       poly_model_from_config(NULL, "llama", json, (int)strlen(json), POLY_DEVICE_AUTO, &err);
   ASSERT_NOT_NULL(m);
   int32_t tokens[] = {1};
   PolyIOBinding io = POLY_IO_BINDING_ARRAY("tokens", tokens, POLY_INT32);
   ASSERT_INT_EQ(poly_model_call(m, "forward", &io, 1), -1);
-  ASSERT_TRUE(strstr(poly_model_last_error(m)->message, "not initialized") != NULL);
+  ASSERT_TRUE(strstr(test_model_diagnostic(m).message, "not initialized") != NULL);
   int len = 123;
   ASSERT_TRUE(poly_model_export_ir(m, &len) == NULL);
   ASSERT_INT_EQ(len, 0);
@@ -261,20 +261,20 @@ TEST(llama, missing_weights_reject_execution_and_export) {
 TEST(llama, rejected_bias_reports_invalid_status) {
   PolyCtx *ctx = poly_ctx_new();
   const char *json[] = {"{\"attention_bias\":true}", "{\"mlp_bias\":true}"};
-  int codes[2];
+  char codes[2][48];
   bool rejected[2];
   for (int i = 0; i < 2; i++) {
-    PolyModelError err = {0};
+    PolyDiagnostic err = {0};
     PolyModel *m =
         poly_model_from_config(ctx, "llama", json[i], (int)strlen(json[i]), POLY_DEVICE_AUTO, &err);
-    codes[i] = err.code;
+    memcpy(codes[i], err.code, sizeof(codes[i]));
     rejected[i] = !m && strstr(err.message, "must be false");
     poly_model_free(m);
   }
   poly_ctx_destroy(ctx);
   for (int i = 0; i < 2; i++) {
     ASSERT_TRUE(rejected[i]);
-    ASSERT_INT_EQ(codes[i], POLY_STATUS_INVALID);
+    ASSERT_STR_EQ(codes[i], "INVALID_ARGUMENT");
   }
   PASS();
 }

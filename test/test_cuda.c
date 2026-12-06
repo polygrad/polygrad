@@ -23,6 +23,7 @@
 #include "../src/nn/optim.h"
 #include "../src/tensor.h"
 #include "../src/utils.h"
+#include "../src/runtime/checked.h"
 #include <string.h>
 #include <pthread.h>
 #include <dlfcn.h>
@@ -40,6 +41,71 @@ typedef void *CUcontext;
 static void *cuda_init_worker(void *opaque) {
   pthread_barrier_wait(opaque);
   return (void *)(intptr_t)(poly_cuda_init() == 0);
+}
+
+TEST_BACKEND(cuda, diagnostics_native_failure_and_recovery) {
+  SKIP_IF_NO_CUDA();
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  const PolyAllocator *allocator = poly_backend_get(POLY_DEVICE_CUDA)->get_allocator();
+  float data = 3;
+  PolyBuffer host = poly_buffer_make_host_view(&data, sizeof(data));
+  /* Address 1 is not an allocation. The driver rejects the host-to-device
+   * transfer before a kernel runs; this does not poison the CUDA context. */
+  PolyBuffer invalid = {
+      .ptr = (void *)(uintptr_t)1,
+      .nbytes = sizeof(data),
+      .device = POLY_DEVICE_CUDA,
+      .allocator = allocator};
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "cuda transfer test");
+  int rc = poly_buffer_copy_in_scope(ctx, &invalid, &host);
+  poly_error_end(ctx, &scope, rc);
+  PolyDiagnostic failed;
+  int found = poly_ctx_error_copy(ctx, &failed, sizeof(failed));
+
+  poly_error_begin(ctx, &scope, "cuda recovery test");
+  void *ptr = poly_allocator_alloc_in_scope(ctx, allocator, sizeof(data), allocator->dev_ctx);
+  PolyBuffer valid = {
+      .ptr = ptr, .nbytes = sizeof(data), .device = POLY_DEVICE_CUDA, .allocator = allocator};
+  int recovered = ptr ? poly_buffer_copy_in_scope(ctx, &valid, &host) : -1;
+  poly_error_end(ctx, &scope, recovered);
+  PolyDiagnostic clean;
+  int cleared = poly_ctx_error_copy(ctx, &clean, sizeof(clean));
+  if (ptr) allocator->free(&valid, allocator->dev_ctx);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, -1);
+  ASSERT_INT_EQ(found, 1);
+  ASSERT_STR_EQ(failed.code, "CUDA_ERROR");
+  ASSERT_STR_EQ(failed.native_domain, "cuda");
+  ASSERT_STR_EQ(failed.phase, "transfer.cuda");
+  ASSERT_TRUE((failed.flags & 2) && failed.native_code != 0);
+  ASSERT_TRUE(strstr(failed.message, "cuMemcpyHtoD_v2") != NULL);
+  ASSERT_INT_EQ(recovered, 0);
+  ASSERT_INT_EQ(cleared, 0);
+  PASS();
+}
+
+TEST_BACKEND(cuda, diagnostics_nvrtc_cause_survives_cleanup) {
+  SKIP_IF_NO_CUDA();
+  PolyDiagnostic d;
+  d.severity = 0;
+  int status = 0;
+  PolyCudaProgram *program = poly_compile_cuda_with_binary_checked(
+      "extern \"C\" __global__ void broken() { missing_symbol; }", "broken", NULL, NULL, &status, &d
+  );
+  if (program) poly_cuda_program_destroy(program);
+  ASSERT_TRUE(program == NULL);
+  ASSERT_INT_EQ(status, -2);
+  ASSERT_STR_EQ(d.code, "NVRTC_ERROR");
+  ASSERT_STR_EQ(d.native_domain, "nvrtc");
+  ASSERT_TRUE((d.flags & 2) && d.native_code != 0);
+  ASSERT_TRUE(strstr(d.message, "nvrtcCompileProgram") != NULL);
+  ASSERT_TRUE(strstr(d.details, "missing_symbol") != NULL);
+  PolyDiagnostic snapshot = d;
+  poly_diagnostic_failure(&d, "CLEANUP", "test", NULL, NULL, 0, false, "must not replace cause");
+  ASSERT_TRUE(memcmp(&d, &snapshot, sizeof(d)) == 0);
+  PASS();
 }
 
 /* Run this test by exact name in a fresh process to exercise cold publication. */
@@ -2069,7 +2135,7 @@ TEST_BACKEND(cuda, instance_host_write_after_set_device_reacquire_updates_cuda_i
   const char *entry_objectives[] = {NULL};
   uint32_t entry_flags[] = {0};
 
-  PolyModelError err = {0};
+  PolyDiagnostic err = {0};
   PolyModel *inst = poly_model_from_binding_arrays(
       ctx, binding_names, binding_roles, binding_tensors, binding_flags, 2, entry_names,
       entry_inputs, entry_input_counts, entry_outputs, entry_output_counts, entry_objectives,
