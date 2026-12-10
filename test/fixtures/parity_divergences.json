@@ -35,7 +35,7 @@
       ],
       "area": "Statically invalid reads of removable staged values",
       "tinygrad": "Pinned 6f87158 remove_bufferize excludes Invalid coordinates from substitution but still removes STAGE, allowing private RANGE variables to escape. The two-row rotation/trim and PolyFlow reservoir fail kernel-graph verification. Some other dead-read graphs schedule, so this allowance is not limited to previously crashing programs. Upstream PR19548 (f47eabed6720034d27ed39a5b15b7d197731f281) replaces the rangeify architecture and fixes the public reproducer; its parent fails and the merge plus researched HEAD f969409f4dcdd78deebf077ad3cd84d9345d4ec1 pass. This local repair is not a backport of that whole rewrite.",
-      "polygrad": "Before either remove_bufferize substitution branch, detect any statically Invalid coordinate, including size-one CONST axes. A proved pure dead read returns typed zero. One supported flat AFTER is retained through INDEX(after, Invalid), with the original result dtype/shape, unless after_all_invalid could erase it. Unsupported effects, multiple or nested AFTERs, nested STAGEs and unresolved private active ranges retain STAGE. Consequent codegen/LINEAR changes remove dead copies and retain required producer effects.",
+      "polygrad": "Before either remove_bufferize substitution branch, detect any statically Invalid coordinate, including size-one CONST axes and value-preserving RESHAPE/EXPAND/PERMUTE/FLIP/SHRINK views of Invalid. PAD is not an all-invalid proof. Inspect both the staged value and every discarded coordinate. A proved pure dead read returns typed zero. One supported flat AFTER, shared by any inspected roots, is retained through INDEX(after, Invalid), with the original result dtype/shape, unless after_all_invalid could erase it. Unsupported effects, distinct or nested AFTERs, nested STAGEs and unresolved private active ranges retain STAGE. Consequent codegen/LINEAR changes remove dead copies and retain required producer effects.",
       "rationale": "Repair lexical scope and masked-read value semantics without porting the new upstream scheduler. Bare Invalid can suppress a required output STORE; bare zero can lose a mutation owned by AFTER. Keeping the masked dependency uses the existing graph and lowering contracts.",
       "approval": "User 2026-12-10 replied proceed after the proposed next step was the reservoir repair with a narrowly scoped parity row. This approval covers this reservoir batch; the separate large-gather split bypass and its signed-zero clause are not approved by this row.",
       "evidence": [
@@ -44,6 +44,9 @@
         "test/test_rangeify.c:dead_stage_read_returns_typed_zero_without_free_range",
         "test/test_rangeify.c:dead_stage_read_preserves_closed_after_effect",
         "test/test_rangeify.c:dead_stage_read_preserves_vector_shape_and_cast_dtype",
+        "test/test_rangeify.c:dead_stage_read_scans_coordinate_effects",
+        "test/test_rangeify.c:dead_stage_read_recognizes_value_preserving_invalid_shapes",
+        "test/test_rangeify.c:dead_stage_read_coordinate_effect_executes",
         "test/test_rangeify.c:dead_stage_read_retains_unsupported_effects",
         "test/test_rangeify.c:dead_stage_read_executes_effect_and_writes_zero_before_outer_alu",
         "py/tests/test_tensor.py:test_dead_stage_reservoir_preserves_values_and_fusion",

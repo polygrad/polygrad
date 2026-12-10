@@ -2344,6 +2344,142 @@ TEST(rangeify, dead_stage_read_preserves_vector_shape_and_cast_dtype) {
   PASS();
 }
 
+TEST(rangeify, dead_stage_read_scans_coordinate_effects) {
+  RangeifyEnvSave pcontig = rangeify_save_env("PCONTIG");
+  for (int policy = 0; policy < 2; policy++) {
+    setenv("PCONTIG", policy ? "3" : "0", 1);
+    for (int shared = 0; shared < 3; shared++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *r = poly_uop_range_by_id(ctx, 2, 710, POLY_AXIS_WEAK);
+      PolyUOp *p = poly_test_program_param(ctx, POLY_FLOAT32, 2, 0);
+      PolyUOp *indices = poly_test_program_param(ctx, POLY_INT32, 2, 1);
+      PolyUOp *read = poly_uop_index(ctx, indices, &r, 1);
+      PolyUOp *write =
+          poly_uop_store(ctx, read, poly_uop_add(ctx, read, poly_uop_const_like_int(ctx, read, 1)));
+      PolyUOp *after = poly_uop_after(ctx, indices, poly_uop_end(ctx, write, &r, 1));
+      PolyUOp *source = p;
+      if (shared == 1) source = after;
+      if (shared == 2) {
+        PolyUOp *pr = poly_uop_index(ctx, p, &r, 1);
+        source = poly_uop_after(
+            ctx, p,
+            poly_uop_end(ctx, poly_uop_store(ctx, pr, poly_uop_const_like_int(ctx, pr, 100)), &r, 1)
+        );
+      }
+      PolyUOp *value = poly_uop_cast(ctx, poly_uop_index(ctx, source, &r, 1), POLY_FLOAT32);
+      PolyUOp *index = dead_stage_index(ctx, value, r, true);
+      PolyUOp *zero = poly_uop_const_int(ctx, 0);
+      PolyUOp *coordinate = poly_uop_cast(ctx, poly_uop_index(ctx, after, &zero, 1), POLY_WEAKINT);
+      PolyUOp *coords[] = {coordinate, index->src[2]};
+      index = poly_uop_index(ctx, index->src[0], coords, 2);
+      PolyUOp *ret = poly_pm_rewrite(poly_pm_remove_bufferize(), ctx, index);
+      if (shared == 2) {
+        ASSERT_TRUE(ret == NULL);
+      } else {
+        ASSERT_NOT_NULL(ret);
+        ASSERT_INT_EQ(count_ops(ctx, ret, POLY_OP_STORE), 1);
+        ASSERT_INT_EQ(count_ops(ctx, ret, POLY_OP_AFTER), 1);
+        PolyUOp *active[1];
+        ASSERT_INT_EQ(poly_uop_ranges(ctx, ret, active, 1), 0);
+      }
+      poly_ctx_destroy(ctx);
+    }
+  }
+  rangeify_restore_env(&pcontig);
+  PASS();
+}
+
+TEST(rangeify, dead_stage_read_recognizes_value_preserving_invalid_shapes) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range_by_id(ctx, 2, 711, POLY_AXIS_WEAK);
+  PolyUOp *p = poly_test_program_param(ctx, POLY_FLOAT32, 2, 0);
+  PolyUOp *value = poly_uop_index(ctx, p, &r, 1);
+  PolyUOp *stage = dead_stage_index(ctx, value, r, false)->src[0];
+  PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+  PolyUOp *expanded = poly_uop_expand(ctx, invalid, (int64_t[]){3}, 1);
+  PolyUOp *reshaped = poly_uop_reshape(ctx, expanded, (int64_t[]){1, 3}, 2);
+  PolyUOp *permuted = poly_uop_permute(ctx, reshaped, (int64_t[]){1, 0}, 2);
+  PolyUOp *flipped = poly_uop_flip(ctx, expanded, (int64_t[]){0}, 1);
+  PolyUOp *shrunk = poly_uop_shrink(ctx, expanded, (int64_t[][2]){{1, 3}}, 1);
+  PolyUOp *coords[] = {invalid, expanded, reshaped, permuted, flipped, shrunk};
+  for (size_t i = 0; i < sizeof(coords) / sizeof(coords[0]); i++) {
+    PolyUOp *index = poly_uop_index(ctx, stage, &coords[i], 1);
+    PolyUOp *ret = poly_pm_rewrite(poly_pm_remove_bufferize(), ctx, index);
+    ASSERT_NOT_NULL(ret);
+    ASSERT_PTR_EQ(ret, poly_uop_const_like_int(ctx, index, 0));
+  }
+  /* Padding introduces valid zero coordinates, unlike shape-only views. */
+  PolyUOp *padded = poly_uop_pad(ctx, expanded, (int64_t[][2]){{1, 1}}, 1);
+  PolyUOp *index = poly_uop_index(ctx, stage, &padded, 1);
+  PolyUOp *ret = poly_pm_rewrite(poly_pm_remove_bufferize(), ctx, index);
+  ASSERT_TRUE(ret != poly_uop_const_like_int(ctx, index, 0));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(rangeify, dead_stage_read_coordinate_effect_executes) {
+  for (int device = 0; device < 2; device++) {
+    for (int shaped = 0; shaped < 2; shaped++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyDevice dev = device ? POLY_DEVICE_INTERP : POLY_DEVICE_CPU;
+      PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, dev);
+      PolyUOp *indices = poly_test_buffer_on_device(ctx, POLY_INT32, 1, dev);
+      PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, shaped ? 3 : 1, dev);
+      PolyUOp *r = poly_uop_range_by_id(ctx, 2, 712, POLY_AXIS_WEAK);
+      PolyUOp *ri = poly_uop_range_by_id(ctx, 1, 713, POLY_AXIS_WEAK);
+      PolyUOp *read = poly_uop_index(ctx, indices, &ri, 1);
+      PolyUOp *write =
+          poly_uop_store(ctx, read, poly_uop_add(ctx, read, poly_uop_const_like_int(ctx, read, 1)));
+      PolyUOp *after = poly_uop_after(ctx, indices, poly_uop_end(ctx, write, &ri, 1));
+      PolyUOp *zero = poly_uop_const_int(ctx, 0);
+      PolyUOp *coordinate = poly_uop_cast(ctx, poly_uop_index(ctx, after, &zero, 1), POLY_WEAKINT);
+      PolyUOp *r1 = poly_uop_range_by_id(ctx, 2, 714, POLY_AXIS_WEAK);
+      PolyUOp *flat = poly_uop_add(ctx, poly_uop_mul(ctx, r, poly_uop_const_int(ctx, 2)), r1);
+      PolyUOp *read_data = poly_uop_index(ctx, data, &flat, 1);
+      PolyUOp *value = poly_uop_add(ctx, read_data, poly_uop_const_like_int(ctx, read_data, 1));
+      PolyUOp *stage_src[] = {value, r, r1};
+      PolyUOp *stage = poly_uop(
+          ctx, POLY_OP_STAGE, value->dtype, stage_src, 3,
+          poly_arg_bufferize_opts(device ? "INTERP" : "CPU", POLY_ADDR_GLOBAL, true)
+      );
+      PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+      if (shaped) {
+        invalid = poly_uop_expand(ctx, invalid, (int64_t[]){3}, 1);
+      }
+      PolyUOp *coords[] = {coordinate, invalid};
+      PolyUOp *index = poly_uop_index(ctx, stage, coords, 2);
+      ASSERT_TRUE(poly_type_verify_tensor(ctx, index));
+      PolyUOp *ret = poly_pm_rewrite(poly_pm_remove_bufferize(), ctx, index);
+      ASSERT_NOT_NULL(ret);
+      ASSERT_INT_EQ(count_ops(ctx, ret, POLY_OP_STORE), 1);
+      ASSERT_INT_EQ(poly_uop_ndim(ctx, ret), shaped ? 1 : 0);
+      ASSERT_INT_EQ(poly_uop_max_numel(ctx, ret), shaped ? 3 : 1);
+      /* Execute the original graph too, so another pass cannot hide a lost
+       * coordinate write behind a structurally correct local replacement. */
+      PolyUOp *sink =
+          poly_uop_sink1(ctx, poly_uop_after(ctx, out, poly_test_store_to_buffer(ctx, out, index)));
+      PolyUOp *linear = poly_test_create_linear(ctx, sink);
+      ASSERT_NOT_NULL(linear);
+      ASSERT_INT_EQ(linear->n_src, 2);
+      int32_t index_value[] = {0};
+      float data_values[] = {11, 22, 33, 44}, outputs[] = {42, 42, 42};
+      PolyTestBufferView bindings[] = {
+          POLY_TEST_HOST_VIEW(data, data_values), POLY_TEST_HOST_VIEW(indices, index_value),
+          POLY_TEST_HOST_VIEW(out, outputs)};
+      ASSERT_INT_EQ(poly_test_run_linear_buffer_views(ctx, linear, bindings, 3, NULL, 0), 0);
+      ASSERT_INT_EQ(index_value[0], 1);
+      for (int lane = 0; lane < (shaped ? 3 : 1); lane++)
+        ASSERT_FLOAT_EQ(outputs[lane], 0, 0);
+      ASSERT_FLOAT_EQ(data_values[0], 11, 0);
+      ASSERT_FLOAT_EQ(data_values[1], 22, 0);
+      ASSERT_FLOAT_EQ(data_values[2], 33, 0);
+      ASSERT_FLOAT_EQ(data_values[3], 44, 0);
+      poly_ctx_destroy(ctx);
+    }
+  }
+  PASS();
+}
+
 TEST(rangeify, dead_stage_read_retains_unsupported_effects) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = poly_uop_range_by_id(ctx, 2, 702, POLY_AXIS_WEAK);

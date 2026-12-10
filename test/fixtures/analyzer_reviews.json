@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-10",
-  "basis": "Full 103-unit Clang14 scan after the scoped reservoir dead-stage repair. All 88 diagnostics match previously reviewed statements, checkers and messages; locations and existing rationales unchanged. No new or absent diagnostics or allowances. Evidence: temp/reservoir-fix-20261210/analyzer/raw.log, refresh.json and reviewed.json.",
+  "basis": "Full 103-unit Clang14 scan after the scoped dead-stage coordinate and shaped-Invalid follow-up. All 88 diagnostics match previously reviewed statements, checkers and messages; locations and existing rationales unchanged. No new or absent diagnostics or allowances. Evidence: temp/reservoir-followup-20261210/analyzer/raw.log, refresh.json and reviewed.json.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -276,7 +276,7 @@
       "src/schedule/memory.h": "fd9779aa0caafa33b1d59e1dbd492d9568e6f9a8ff74fe99a9af768ce314e66f",
       "src/schedule/multi.c": "4d60221cf622bb6df8c9c0c3851b646e2c546032183c55b7581aabc24c5f9680",
       "src/schedule/multi.h": "a903365a97e9ef424ca693743ff7f75af75744a3bd6ddf30feafc0710f419990",
-      "src/schedule/rangeify.c": "d0b810eadef17967aa30093394f91bb277c2aaa3b8807e6b9eeaa4c266c75072",
+      "src/schedule/rangeify.c": "af84ed3f6cd5f8a22e5e7a57a8f3a2fd67c4e3e66ef86cfb7ae23907d381e0b9",
       "src/schedule/rangeify.h": "c27a61cfb4e9f43a56843de4fd6082590419c64c1c9ea557f5a5bd3059f7a29b",
       "src/schedule/schedule.c": "a62bc253b1d75111875554ba86a2bd7e9221d3c6b65472f6b399ed8b405f384d",
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",

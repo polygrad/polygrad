@@ -2195,11 +2195,22 @@ static bool dead_stage_read_gate(PolyUOp *u, void *opaque) {
   case POLY_OP_CAST:
   case POLY_OP_BITCAST:
   case POLY_OP_REDUCE:
+  case POLY_OP_STACK:
     return true;
   default:
     info->safe = false;
     return false;
   }
+}
+
+static bool dead_stage_coordinate_is_invalid(PolyUOp *u) {
+  /* These views preserve every value. PAD can introduce valid zero indices,
+   * so peeling arbitrary movement ops with poly_uop_base is not sufficient. */
+  while (u && u->n_src > 0 &&
+         (u->op == POLY_OP_RESHAPE || u->op == POLY_OP_EXPAND || u->op == POLY_OP_PERMUTE ||
+          u->op == POLY_OP_FLIP || u->op == POLY_OP_SHRINK))
+    u = u->src[0];
+  return u && u->op == POLY_OP_CONST && u->arg.kind == POLY_ARG_INVALID;
 }
 
 /* PG-DIV-074: Invalid is a coordinate, not the value of a masked read. Bare
@@ -2209,12 +2220,17 @@ static bool dead_stage_read_gate(PolyUOp *u, void *opaque) {
 static PolyUOp *remove_dead_stage_read(PolyCtx *ctx, PolyUOp *index) {
   PolyUOp *stage = index->src[0];
   DeadStageRead info = {.safe = true};
-  int n = 0;
-  PolyUOp **topo =
-      poly_uop_toposort_ex_user_alloc(ctx, stage->src[0], &n, dead_stage_read_gate, &info, false);
-  if (!topo) return NULL;
-  poly_uop_toposort_free(topo);
-  if (!info.safe) return NULL;
+  /* The replacement discards coordinates too. Their AFTER dependencies have
+   * the same ownership as those in the staged value, even on a dead read. */
+  for (int root = 0; root < index->n_src; root++) {
+    PolyUOp *value = root ? index->src[root] : stage->src[0];
+    int n = 0;
+    PolyUOp **topo =
+        poly_uop_toposort_ex_user_alloc(ctx, value, &n, dead_stage_read_gate, &info, false);
+    if (!topo) return NULL;
+    poly_uop_toposort_free(topo);
+    if (!info.safe) return NULL;
+  }
 
   PolyUOp *ret;
   if (!info.after) {
@@ -2264,8 +2280,7 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
   /* Check every coordinate, even a size-one CONST axis, before either PCONTIG
    * substitution path. Skipping Invalid while removing STAGE leaks its range. */
   for (int i = 1; i < index->n_src; i++)
-    if (index->src[i]->op == POLY_OP_CONST && index->src[i]->arg.kind == POLY_ARG_INVALID)
-      return remove_dead_stage_read(ctx, index);
+    if (dead_stage_coordinate_is_invalid(index->src[i])) return remove_dead_stage_read(ctx, index);
 
   int pcontig = poly_getenv_int("PCONTIG", 0);
   RemoveBufferizeInfo info;
@@ -2335,9 +2350,7 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
   } else {
     for (int i = 0; i < n_ranges; i++) {
       PolyUOp *replacement = index->src[i + 1];
-      if (stage->src[i + 1]->op == POLY_OP_CONST ||
-          (replacement->op == POLY_OP_CONST && replacement->arg.kind == POLY_ARG_INVALID))
-        continue;
+      if (stage->src[i + 1]->op == POLY_OP_CONST) continue;
       from[n_sub] = stage->src[i + 1];
       to[n_sub++] = replacement;
     }
