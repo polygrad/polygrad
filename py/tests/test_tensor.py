@@ -16,6 +16,54 @@ from polygrad.helpers import Context
 from polygrad.uop.ops import AxisType, KernelInfo, UOp, _dispose_uops_for_ctx
 
 
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+@pytest.mark.parametrize('dtype', [dtypes.float32, dtypes.float64])
+@pytest.mark.parametrize('n,width', [(2, 8), (54, 32)])
+def test_dead_stage_reservoir_preserves_values_and_fusion(device, dtype, n, width):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        initial = np.arange(n * width, dtype=np.float64).reshape(n, 1, width)
+        a = rt.Tensor(initial, dtype=dtype).realize()
+        b = rt.Tensor(np.ones_like(initial), dtype=dtype).realize()
+
+        def step(a, b):
+            p = (a + 1).contiguous()
+            pieces = []
+            for i in range(n):
+                t = p[i]
+                moved = t[:, 1:].cat(t[:, :1], dim=1)
+                pieces.append(b[i, :, :2].cat(moved[:, 2:-2], b[i, :, -2:], dim=1))
+            return a.assign(pieces[0].stack(*pieces[1:], dim=0)).realize()
+
+        fn = rt.jit(step)
+        expected = initial.copy()
+        try:
+            for iteration in range(4):
+                expected = np.roll(expected + 1, -1, axis=-1)
+                expected[:, :, :2] = expected[:, :, -2:] = 1
+                before = rt.GlobalCounters.kernel_count
+                fn(a, b)
+                np.testing.assert_array_equal(a.numpy(), expected)
+                # The dead wrapped segment must not create one copy per slice.
+                count = rt.GlobalCounters.kernel_count - before
+                # CUDA may batch the two captured kernels into one graph launch.
+                assert count in ((1, 2) if device == 'CUDA' and iteration >= 1 else (2,))
+        finally:
+            fn.reset()
+
+
+def test_dead_stage_chained_unrealized_setitem_gradient():
+    # Tinygrad PR #15053: never substitute Invalid into the comparison inside g1.
+    g1 = Tensor.zeros(4).contiguous()
+    g1[2] = Tensor(1.)
+    g2 = Tensor.zeros(5, 4).contiguous()
+    g2[0] = g1
+    x = Tensor.arange(16).reshape(4, 4).cast(dtypes.float32)
+    np.testing.assert_array_equal(
+        x.pad(((1, 0), (0, 0))).gradient(x, gradient=g2)[0].numpy(), np.zeros((4, 4)))
+
+
 @pytest.mark.parametrize('operation,dtype,expected', [
     ('ifloordiv', 'int32', [4, 8]), ('ipow', 'float32', [64, 256]),
     ('iand', 'int32', [0, 0]), ('ior', 'int32', [10, 18]),

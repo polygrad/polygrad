@@ -187,20 +187,10 @@ async function runTensorTests(pg, createRuntime) {
   await test('diagnostics preserve verifier cause through realization and readback', isolatedRuntime(async rt => {
     const T = rt.Tensor
     async function graph() {
-      const a = new T(new Float32Array(Array.from({length:16}, (_, i) => i))).reshape([2, 1, 8])
-      const b = T.ones([2, 1, 8])
-      await a.realizeAsync(); await b.realizeAsync()
-      const p = a.add(1).contiguous(), pieces = [], owners = [a, b, p]
-      for (let i = 0; i < 2; i++) {
-        const t = p.shrink([[i, i + 1], [0, 1], [0, 8]]).reshape([1, 8])
-        const moved = t.shrink([[0, 1], [1, 8]]).cat(t.shrink([[0, 1], [0, 1]]), {dim:1})
-        const left = b.shrink([[i, i + 1], [0, 1], [0, 2]]).reshape([1, 2])
-        const right = b.shrink([[i, i + 1], [0, 1], [6, 8]]).reshape([1, 2])
-        pieces.push(left.cat(moved.shrink([[0, 1], [2, 6]]), right, {dim:1}))
-        owners.push(t, moved, left, right)
-      }
-      a.assign(pieces[0].stack(pieces[1], {dim:0}))
-      return {a, owners}
+      // Deliberately free RANGE, independent of a particular compiler defect.
+      const unbound = rt.uop.range(2, 77).cast('float32')
+      const base = await new T([1, 2]).realizeAsync(), value = new T(unbound)
+      return {a: base.add(value), owners: [unbound, base, value]}
     }
     async function fail(read) {
       const {a, owners} = await graph()
@@ -215,8 +205,8 @@ async function runTensorTests(pg, createRuntime) {
       const snapshot = JSON.stringify(d)
       assertClose(await new T([2]).add(3).toArrayAsync(), [5], 0)
       assert(JSON.stringify(d) === snapshot, 'subsequent operation overwrote error')
-      // Keep intermediates alive until the failure, as in the original example.
-      assert(owners.length === 11)
+      // Keep the synthetic graph owners alive until the failure.
+      assert(owners.length === 3)
       return error
     }
     const first = await fail(false), second = await fail(true)
@@ -8710,6 +8700,39 @@ async function runTensorTests(pg, createRuntime) {
     const rawSub = pg._core.ffi.poly_uop_binop(a.ctx, pg._core.ops.SUB, end.raw, a.raw)
     assert(composed.key !== String(pg._core.ffi.poly_uop_key(rawSub)), 'composed subtraction emitted a primitive SUB')
   })
+
+  for (const [n, width] of [[2, 8], [54, 32]]) {
+    await test(`dead stage reservoir values and fusion ${n}`, isolatedRuntime(async rt => {
+      const { Tensor } = rt
+      let expected = Array.from({length: n * width}, (_, i) => i)
+      const a = await new Tensor(new Float32Array(expected)).reshape([n, 1, width]).realizeAsync()
+      const b = await Tensor.ones([n, 1, width]).realizeAsync()
+      const fn = rt.jitAsync((a, b) => {
+        const p = a.add(1).contiguous()
+        const pieces = []
+        for (let i = 0; i < n; i++) {
+          const t = p.shrink([[i, i + 1], [0, 1], [0, width]]).reshape([1, width])
+          const moved = t.shrink([[0, 1], [1, width]]).cat(t.shrink([[0, 1], [0, 1]]), {dim: 1})
+          const boundary = b.shrink([[i, i + 1], [0, 1], [0, width]]).reshape([1, width])
+          pieces.push(boundary.shrink([[0, 1], [0, 2]]).cat(
+            moved.shrink([[0, 1], [2, width - 2]]), boundary.shrink([[0, 1], [width - 2, width]]), {dim: 1}))
+        }
+        return a.assign(Tensor.stack(...pieces, {dim: 0}))
+      })
+      try {
+        for (let iteration = 0; iteration < 4; iteration++) {
+          expected = expected.map((_, i, values) => {
+            const col = i % width
+            return col < 2 || col >= width - 2 ? 1 : values[i + 1] + 1
+          })
+          const before = rt.stats().coreStats.kernelCount
+          await fn(a, b)
+          assertClose(await a.toArrayAsync(), expected, 0)
+          assert(rt.stats().coreStats.kernelCount - before === 2, 'dead stages retained copy kernels')
+        }
+      } finally { await fn.dispose(); a.dispose(); b.dispose() }
+    }))
+  }
 
   await test('assign and optimizers share leading-singleton normalization', isolatedRuntime(async runtime => {
     const { Tensor, nn } = runtime

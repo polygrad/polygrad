@@ -129,25 +129,12 @@ def test_synthetic_verifier_snapshot_is_independent_of_reservoir():
     assert error.diagnostic == snapshot
 
 
-def reservoir(T):
-    a = T(np.arange(16, dtype=np.float32).reshape(2, 1, 8)).realize()
-    b = T.ones(2, 1, 8).realize()
-    p = (a + 1).contiguous()
-    pieces = []
-    for i in range(2):
-        t = p[i]
-        moved = t[:, 1:].cat(t[:, :1], dim=1)
-        pieces.append(b[i, :, :2].cat(moved[:, 2:-2], b[i, :, -2:], dim=1))
-    # Keep the same live intermediate Tensor owners as the original program.
-    return a.assign(pieces[0].stack(*pieces[1:], dim=0)), (b, p, t, moved, pieces)
-
-
 @pytest.mark.parametrize('read', [False, True])
 def test_verifier_error_survives_realize_and_readback(read):
-    # This inherited compiler defect is intentionally not repaired here.
-    # The C suite also tests a synthetic invalid graph independent of it.
+    # An unbound RANGE is deliberately invalid, independent of scheduler bugs.
     with Context(DEBUG=0), Runtime(device='CPU') as rt:
-        value, owners = reservoir(rt.Tensor)
+        unbound = UOp.range(rt._ctx, 2, 77).cast('float32')
+        value = rt.Tensor([1., 2.]).realize() + rt.Tensor(unbound)
         with pytest.raises(RuntimeError) as caught:
             value.numpy() if read else value.realize()
         error = caught.value

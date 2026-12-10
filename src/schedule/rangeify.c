@@ -2166,6 +2166,87 @@ static bool substitute_active_ranges(
   return ok;
 }
 
+typedef struct {
+  PolyUOp *after;
+  bool safe;
+} DeadStageRead;
+
+/* A dead read need not evaluate pure values, but AFTER owns effects that may
+ * not have been hoisted. Stop at that boundary, preserving its exact identity.
+ * Unknown operations retain STAGE rather than being assumed effect-free. */
+static bool dead_stage_read_gate(PolyUOp *u, void *opaque) {
+  DeadStageRead *info = opaque;
+  if (u->op == POLY_OP_AFTER) {
+    if (info->after && info->after != u) info->safe = false;
+    info->after = u;
+    return false;
+  }
+  if (poly_opset_has(POLY_GROUP_ALU, u->op) || poly_opset_has(POLY_GROUP_MOVEMENT, u->op))
+    return true;
+  switch (u->op) {
+  case POLY_OP_CONST:
+  case POLY_OP_RANGE:
+  case POLY_OP_PARAM:
+  case POLY_OP_BUFFER:
+  case POLY_OP_DEVICE:
+  case POLY_OP_UNIQUE:
+  case POLY_OP_INDEX:
+  case POLY_OP_LOAD:
+  case POLY_OP_CAST:
+  case POLY_OP_BITCAST:
+  case POLY_OP_REDUCE:
+    return true;
+  default:
+    info->safe = false;
+    return false;
+  }
+}
+
+/* PG-DIV-074: Invalid is a coordinate, not the value of a masked read. Bare
+ * Invalid can erase STORE or contaminate enclosing ALU; a dead read yields
+ * typed zero. Preserve a supported closed AFTER through an invalid load so
+ * scheduling still sees its effects and codegen supplies the zero value. */
+static PolyUOp *remove_dead_stage_read(PolyCtx *ctx, PolyUOp *index) {
+  PolyUOp *stage = index->src[0];
+  DeadStageRead info = {.safe = true};
+  int n = 0;
+  PolyUOp **topo =
+      poly_uop_toposort_ex_user_alloc(ctx, stage->src[0], &n, dead_stage_read_gate, &info, false);
+  if (!topo) return NULL;
+  poly_uop_toposort_free(topo);
+  if (!info.safe) return NULL;
+
+  PolyUOp *ret;
+  if (!info.after) {
+    ret = poly_uop_const_like_int(ctx, index, 0);
+  } else {
+    PolyUOp *after = info.after;
+    if (after->n_src < 2 ||
+        (after->src[0]->op != POLY_OP_PARAM && after->src[0]->op != POLY_OP_BUFFER) ||
+        poly_uop_ndim(ctx, after) != 1 || after_all_invalid(ctx, after))
+      return NULL;
+    PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+    ret = invalid ? poly_uop_index(ctx, after, &invalid, 1) : NULL;
+    ret = ret ? poly_uop_cast(ctx, ret, index->dtype) : NULL;
+    int ndim = poly_uop_ndim(ctx, index);
+    if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
+    PolyUOp *dims[POLY_MAX_DIMS];
+    for (int i = 0; i < ndim; i++)
+      if (!(dims[i] = poly_uop_shape_dim(ctx, index, i))) return NULL;
+    if (ret && ndim) ret = poly_uop_expand_symbolic(ctx, ret, dims, ndim);
+  }
+  /* Removing a binder must not expose any of its private active ranges,
+   * including ranges used by an incompletely closed effect or result shape. */
+  if (!ret) return NULL;
+  int n_active = 0;
+  PolyUOp *const *active = poly_uop_ranges_view(ctx, ret, &n_active);
+  if (n_active < 0) return NULL;
+  for (int i = 1; i < stage->n_src; i++)
+    for (int j = 0; j < n_active; j++)
+      if (stage->src[i] == active[j]) return NULL;
+  return ret;
+}
+
 /* Current Tinygrad 2026-08-22/a9069c177a9d
  * schedule/rangeify.py:remove_bufferize. */
 static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBindings *bindings) {
@@ -2179,6 +2260,12 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
     if (stage->src[i]->op != POLY_OP_RANGE && stage->src[i]->op != POLY_OP_CONST) return NULL;
   PolyUOp *value = stage->src[0];
   if (rangeify_always_run(value) || !poly_bufferize_arg_removable(stage->arg)) return NULL;
+
+  /* Check every coordinate, even a size-one CONST axis, before either PCONTIG
+   * substitution path. Skipping Invalid while removing STAGE leaks its range. */
+  for (int i = 1; i < index->n_src; i++)
+    if (index->src[i]->op == POLY_OP_CONST && index->src[i]->arg.kind == POLY_ARG_INVALID)
+      return remove_dead_stage_read(ctx, index);
 
   int pcontig = poly_getenv_int("PCONTIG", 0);
   RemoveBufferizeInfo info;
