@@ -8,6 +8,9 @@ matching input-reuse policy, and clean per-run compiler cache directories.
 Default mode measures op construction plus realize(), not readback. Correctness
 is checked outside the timed region. Use --include-readback when readback cost is
 the thing being investigated.
+
+The opt-in linalg workloads realize all factors together. For example, run
+python bench/bench_tinygrad_parity.py --workload svd_4x4 --workload svd_3x5x4
 """
 
 from __future__ import annotations
@@ -24,13 +27,16 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Union
 
 import numpy as np
 
 
-WORKLOADS = ("add_1024", "chain_1024", "sum_1024", "movement_1024", "matmul_16", "backward_1024")
+LINALG_SHAPES = {"newton_schulz_48x3": (48, 3), "qr_5x3": (5, 3), "svd_4x4": (4, 4),
+                 "svd_48x3": (48, 3), "svd_3x48": (3, 48), "svd_3x5x4": (3, 5, 4)}
+WORKLOADS = ("add_1024", "chain_1024", "sum_1024", "movement_1024", "matmul_16", "backward_1024", *LINALG_SHAPES)
 FRESH_ONLY = {"backward_1024"}
+Readback = Union[np.ndarray, tuple[np.ndarray, ...]]
 
 
 def _repo_root() -> Path:
@@ -57,7 +63,22 @@ def _as_float_array(x: Any) -> np.ndarray:
     return np.asarray(x, dtype=np.float32)
 
 
-def _check(actual: np.ndarray, expected: np.ndarray) -> dict[str, Any]:
+def _check(actual: Readback, expected: np.ndarray) -> dict[str, Any]:
+    if isinstance(actual, tuple):
+        # Compare invariants so valid sign/basis choices don't affect the result.
+        left, right = actual[0], actual[-1]
+        gram = left.swapaxes(-1, -2) @ left
+        checks = [_check(gram, np.broadcast_to(np.eye(gram.shape[-1]), gram.shape))]
+        if len(actual) == 3:
+            s = actual[1]
+            checks.append(_check(s, np.linalg.svd(expected, compute_uv=False)))
+            gram = right @ right.swapaxes(-1, -2)
+            checks.append(_check(gram, np.broadcast_to(np.eye(gram.shape[-1]), gram.shape)))
+            left = left * s[..., None, :]
+        else:
+            checks.append(_check(np.tril(right, -1), np.zeros_like(right)))
+        checks.append(_check(left @ right, expected))
+        return max(checks, key=lambda check: (not check["ok"], check["max_abs_err"] or 0.0))
     actual = _as_float_array(actual)
     expected = _as_float_array(expected)
     if actual.shape != expected.shape:
@@ -83,6 +104,24 @@ def _build_workload(Tensor: Any, name: str, mode: str) -> tuple[Callable[[], Any
 
     def tensor(x: np.ndarray):
         return _tensor_make(Tensor, x)
+
+    if name in LINALG_SHAPES:
+        a_np = np.random.default_rng(42).standard_normal(LINALG_SHAPES[name]).astype(np.float32)
+        a = tensor(a_np) if mode == "reuse-inputs" else None
+
+        def matrix():
+            return a if a is not None else tensor(a_np)
+
+        if name.startswith("svd_"):
+            return lambda: matrix().svd(full_matrices=False), a_np
+        if name.startswith("qr_"):
+            return lambda: matrix().qr(), a_np
+        # Evaluate the cubic from the small Gram matrix on the right.
+        expected = a_np.astype(np.float64)
+        expected /= np.linalg.norm(expected) + 1e-7
+        for _ in range(5):
+            expected = 1.5 * expected - 0.5 * expected @ (expected.T @ expected)
+        return lambda: matrix().newton_schulz(5, (1.5, -0.5)), expected
 
     if name == "add_1024":
         a_np = np.linspace(-1.0, 1.0, 1024, dtype=np.float32)
@@ -147,17 +186,26 @@ def _build_workload(Tensor: Any, name: str, mode: str) -> tuple[Callable[[], Any
     raise KeyError(name)
 
 
-def _execute(op: Callable[[], Any], include_readback: bool) -> tuple[Any, np.ndarray | None]:
+def _readback(out: Any) -> Readback:
+    if isinstance(out, tuple):
+        return tuple(np.asarray(t.numpy()) for t in out)
+    return np.asarray(out.numpy())
+
+
+def _execute(op: Callable[[], Any], include_readback: bool) -> tuple[Any, Readback | None]:
     out = op()
     if out is None:
         raise RuntimeError("workload returned None")
+    if isinstance(out, tuple):
+        out[0].realize(*out[1:])
+        return out, _readback(out) if include_readback else None
     if include_readback:
-        return out, np.asarray(out.numpy())
+        return out, _readback(out)
     out.realize()
     return out, None
 
 
-def _time_one(op: Callable[[], Any], include_readback: bool) -> tuple[float, Any, np.ndarray | None]:
+def _time_one(op: Callable[[], Any], include_readback: bool) -> tuple[float, Any, Readback | None]:
     t0 = time.perf_counter()
     out, arr = _execute(op, include_readback)
     return (time.perf_counter() - t0) * 1e6, out, arr
@@ -170,7 +218,7 @@ def _run_workload(Tensor: Any, cache_stats: Callable[[], dict[str, int]], name: 
 
     cold_us, cold_out, cold_arr = _time_one(op, include_readback)
     if cold_arr is None:
-        cold_arr = np.asarray(cold_out.numpy())
+        cold_arr = _readback(cold_out)
     correctness = _check(cold_arr, expected)
     cold_out = None
     cold_arr = None

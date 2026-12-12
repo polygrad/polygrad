@@ -221,17 +221,56 @@ const [a, b] = Tensor.toTypedArrays(y, y.add(1))
 ### Linear Algebra
 
 ```js
-const { Tensor } = require('polygrad')
+const { Tensor, linalg } = require('polygrad')
 
 const A = new Tensor([[4.0, 2.0], [2.0, 5.0]], { dtype: 'float32' })
 const b = new Tensor([1.0, 3.0], { dtype: 'float32' })
-const x = A.solve(b)
+const x = linalg.solve(A, b)
 
 console.log(x.toArray())
 ```
 
-Structured linalg methods are portable tensor-composed fallbacks. Current
-`lstsq` is solution-only for full-rank tall or square systems.
+The functions in `linalg` call the corresponding Tensor methods.
+`linalg.svd(A, false)` and `A.svd(false)` both return reduced factors.
+`rt.linalg` accepts tensors from the same runtime. `rt.optim` aliases
+`rt.nn.optim`.
+
+Use `svdvals` for descending singular values and `eigvalsh` for ascending
+eigenvalues of real symmetric matrices. `matrixRank(A, {atol, rtol, hermitian})`
+counts values strictly above `Math.max(atol, rtol * largest)` in int64.
+The default relative cutoff is the larger matrix dimension times the
+working precision's epsilon, or zero when a positive absolute cutoff is
+given. Use `hermitian: true` for absolute eigenvalues from the lower triangle.
+
+`vectorNorm(A, ord, dim, keepdim)` accepts one axis or a list of axes.
+`norm(A)` computes one Euclidean norm over all elements.
+`matrixNorm(A, 'fro', [-2, -1], false)` also accepts `'nuc'`, ±1, ±2 and
+±Infinity. `cond(A)` defaults to the ratio of extreme singular values.
+Orders other than ±2 require square inputs.
+
+`const [p, l, u] = linalg.lu(A)` uses partial pivoting and reconstructs
+square or rectangular inputs with `p.matmul(l).matmul(u)`. For square
+matrices, `det` returns the determinant and `slogdet` returns its sign and
+log absolute value. Use `solve` and `inv` on nonsingular matrices. Singular
+systems can produce nonfinite results. Avoid pivot ties for LU gradients.
+`x.pinv()` computes the Moore–Penrose inverse of each matrix. For a
+minimum-norm least-squares solution, `x.lstsq(b)` applies the same
+one-sided Jacobi factors directly. Both support tall, square and wide
+inputs. The optional relative cutoff in `x.pinv(1e-4)` and
+`x.lstsq(b, 1e-4)` must be a finite nonnegative number. Singular
+values at or below the cutoff times the largest are discarded. The
+default is `1e-5` for float32 and `1e-12` for float64. Earlier versions
+of `lstsq` applied this cutoff to squared singular values. The derivative
+of the retained subspace is first order. Avoid rank changes when
+differentiating. Higher derivatives of these two methods are unverified.
+
+`const [w, v] = x.eigh()` returns ascending eigenvalues and eigenvector
+columns of a real symmetric matrix or batch with fixed shapes. The lower
+triangle is used by default. Choose `x.eigh('U')` for the upper triangle.
+The unused triangle has zero gradient. Eigenvectors can flip sign and
+their gradients require distinct, well-separated eigenvalues. These
+operations compute in float64 for float64 inputs and float32 otherwise.
+
 Triangular solves support symbolic batch sizes and right-hand-side column
 counts; the triangular matrix order must remain static.
 
@@ -1155,11 +1194,32 @@ function create({ polygrad: pg }) {
 | Reductions | `sum`, `mean`, `max`, `argmax`, `sort`, `argsort`, `topk`, `var`, `std` |
 | Sampling | `logits.sampleLogits({temperature: 1, topK: 0, keepdim: false})` returns int32 last-axis indices; finite logits, captured runtime RNG, all top-k threshold ties remain eligible (`0` keeps all). |
 | Movement/indexing | `reshape`, `expand`, `permute`, `shrink`, `flip`, `pad`, `cat`, `stack`, `gather`, `takeAlongAxis`, `scatter`, `scatterReduce` |
-| Linalg | `dot`, `qr`, `triangularSolve`, `solveTriangular`, `cholesky`, `choleskySolve`, `solve`, `lstsq` |
+| Linalg | `dot`, `qr`, `svd`, `svdvals`, `eigh`, `eigvalsh`, `pinv`, `newtonSchulz`, `triangularSolve`, `solveTriangular`, `cholesky`, `choleskySolve`, `solve`, `lstsq`, `lu`, `inv`, `det`, `slogdet`, `matrixRank`, `cond`, `norm`, `vectorNorm`, `matrixNorm` |
 | Data/readback | `realize`, `realizeAsync`, `toArray`, `toArrayAsync`, `toTypedArray`, `toTypedArrayAsync`, `toTypedArrays`, `toTypedArraysAsync`, `copyFrom`, `updateFrom` |
 | Compilation | `jit`, `jitAsync`, `compile`, `compileAsync`, `Tensor.customKernel` |
 | Neural nets | `nn.Linear`, `nn.SGD`, `nn.Adam`, `nn.AdamW`, `nn.getParameters`, `nn.getStateDict` |
 | Delta attention | `nn.gatedDeltaRule(q, k, v, logDecay, beta, state)` returns `[output, finalState]`; causal chunked prefill, concrete shapes, float32 accumulation/state, no input-state mutation. |
+
+## Matrix decompositions
+
+For matrices with large or tiny entries, use
+`const [q, r] = x.qr({mode: 'reduced', stable: true})`. QR scales each
+column before factorization and restores its scale in R. This option also
+works with `'complete'` and `'r'`. Working precision is at least float32.
+Floating outputs retain the input dtype. Use float32 inputs for values
+below the normal float16 range on backends that emulate float16.
+By default QR uses the unscaled Tinygrad graph.
+
+`const [u, s, vh] = x.svd(false)` returns reduced factors. The last two
+axes are matrix dimensions, and `u.mul(s.unsqueeze(-2)).matmul(vh)`
+reconstructs each input. The default `x.svd()` returns full bases.
+Use small fixed shapes. Eager execution and Models reuse compiled
+Householder and Jacobi steps, with a separate call for each iteration.
+
+`x.newtonSchulz(5, [2, -1.5, 0.5])` divides each matrix by its Frobenius
+norm plus `eps` (default `1e-7`) and applies an odd polynomial five times.
+Coefficients are ordered by increasing odd degree. The alias
+`x.newton_schulz` takes the same arguments.
 
 ## C-authored graphs
 

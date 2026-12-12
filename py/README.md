@@ -186,18 +186,58 @@ buffer identity for compiled replay.
 ### Linear Algebra
 
 ```python
-from polygrad import Tensor
+import polygrad as pg
 
-A = Tensor([[4.0, 2.0], [2.0, 5.0]])
-b = Tensor([1.0, 3.0])
-x = A.solve(b)
+A = pg.Tensor([[4.0, 2.0], [2.0, 5.0]])
+b = pg.Tensor([1.0, 3.0])
+x = pg.linalg.solve(A, b)
 
 print(x.numpy())
 ```
 
+Every function in `pg.linalg` calls the corresponding Tensor method.
+For example, `pg.linalg.svd(A)` and `A.svd()` both return `u, s, vh`.
+`rt.linalg` checks that the inputs belong to that runtime. The optimizers
+are available as `pg.optim`, `pg.nn.optim` and their runtime equivalents.
+
+| Function | Behavior |
+| --- | --- |
+| `svdvals(A)`, `eigvalsh(A, UPLO='L')` | Descending singular values or ascending symmetric eigenvalues |
+| `lu(A)` | Partial pivoting with `A = P @ L @ U`. For an m by n matrix, L has min(m,n) columns and U has min(m,n) rows |
+| `det(A)`, `slogdet(A)` | Determinant or a pair containing its sign and log absolute value. A zero pivot gives `(0, -inf)` |
+| `solve(A, b)`, `inv(A)` | Solve a nonsingular system or compute its inverse. Singular systems can produce nonfinite results |
+| `norm(A)`, `vector_norm(A, ord=2, dim=None, keepdim=False)` | Flattened Euclidean norm by default. Use `vector_norm` for a p-norm over any selected axes |
+| `matrix_norm(A, ord='fro', dim=(-2, -1), keepdim=False)` | Frobenius, nuclear (`'nuc'`), ±1, ±2 or ±infinity norm |
+| `cond(A, p=None)` | Ratio of extreme singular values for order 2, its reciprocal for −2. Other matrix orders require square inputs |
+
+`pg.linalg.matrix_rank(A, atol=None, rtol=None, hermitian=False)` counts
+singular values strictly above `max(atol, rtol * largest)`. Set
+`hermitian=True` to use absolute eigenvalues of a symmetric matrix's
+lower triangle. By default `atol=0` and `rtol=max(m,n) * eps` in the
+working precision. A positive `atol` changes the default `rtol` to zero.
+The result has dtype int64. Use small fixed shapes for decompositions.
+For gradients through LU keep the pivot choices locally constant.
+
 Structured linalg methods are portable tensor-composed fallbacks tested against
 NumPy and Torch. They do not add LAPACK or runtime library dependencies.
-Current `lstsq` is solution-only for full-rank tall or square systems.
+`x.pinv()` computes the Moore–Penrose inverse of each matrix. For a
+minimum-norm least-squares solution, `x.lstsq(b)` applies the same
+one-sided Jacobi factors directly. Both support tall, square and wide
+inputs. The optional relative cutoff in `x.pinv(rcond=1e-4)` and
+`x.lstsq(b, rcond=1e-4)` must be a finite nonnegative number. Singular
+values at or below the cutoff times the largest are discarded. The
+default is `1e-5` for float32 and `1e-12` for float64. Earlier versions
+of `lstsq` applied this cutoff to squared singular values. The derivative
+of the retained subspace is first order. Avoid rank changes when
+differentiating. Higher derivatives of these two methods are unverified.
+
+`w, v = x.eigh()` returns ascending eigenvalues and eigenvector
+columns of a real symmetric matrix or batch with fixed shapes. The lower
+triangle is used by default. Choose `x.eigh('U')` for the upper triangle.
+The unused triangle has zero gradient. Eigenvectors can flip sign and
+their gradients require distinct, well-separated eigenvalues. These
+operations compute in float64 for float64 inputs and float32 otherwise.
+
 Triangular solves support symbolic batch sizes and right-hand-side column
 counts; the triangular matrix order must remain static.
 
@@ -877,6 +917,26 @@ def normalize(x: Tensor) -> Tensor:
 This keeps execution in the caller's Polygrad context and avoids unnecessary
 NumPy readback. The denominator guard returns zeros for constant inputs.
 
+### Matrix decompositions
+
+For matrices with large or tiny entries, `q, r = x.qr('reduced', stable=True)`
+scales each column before computing QR and restores its scale in R. This
+option also works with `'complete'` and `'r'`. Working precision is at
+least float32. Floating outputs retain the input dtype. For subnormal
+float16 values use float32 inputs on INTERP, which flushes emulated
+float16 subnormals to zero. The default `stable=False` keeps the
+unscaled Tinygrad graph.
+
+`u, s, vh = x.svd(full_matrices=False)` returns reduced factors. The last
+two axes are matrix dimensions, and `(u * s.unsqueeze(-2)) @ vh` reconstructs
+each input. The default `x.svd()` returns full bases. Use small fixed shapes.
+Eager execution and Models reuse compiled Householder and Jacobi steps,
+with a separate call for each iteration.
+
+`x.newton_schulz(steps=5, params=(2, -1.5, 0.5))` divides each matrix by
+its Frobenius norm plus `eps` (default `1e-7`) and applies an odd polynomial
+five times. Coefficients are ordered by increasing odd degree.
+
 ### C-authored graphs
 
 `tensor.qr(mode='r')` also accepts bounded row counts when every allowed row
@@ -1006,7 +1066,7 @@ it does not use relaxed multiply-add.
 | Reductions | `sum`, `mean`, `max`, `min`, `argmax`, `sort`, `argsort`, `topk`, `var`, `std` |
 | Sampling | `logits.sample_logits(temperature=1, top_k=0, keepdim=False)` returns int32 indices along the last axis; finite logits, captured runtime RNG, all ties at the top-k threshold remain eligible (`0` keeps all). |
 | Movement/indexing | `reshape`, `view`, `permute`, `transpose`, `expand`, `squeeze`, `unsqueeze`, `flatten`, `shrink`, `pad`, `flip`, `repeat`, `gather`, `take_along_axis`, `cat`, `stack`, `split`, `chunk` |
-| Linalg | `matmul`, `dot`, `linear`, `qr`, `triangular_solve`, `solve_triangular`, `cholesky`, `cholesky_solve`, `solve`, `lstsq` |
+| Linalg | `matmul`, `dot`, `linear`, `qr`, `svd`, `svdvals`, `eigh`, `eigvalsh`, `pinv`, `newton_schulz`, `triangular_solve`, `solve_triangular`, `cholesky`, `cholesky_solve`, `solve`, `lstsq`, `lu`, `inv`, `det`, `slogdet`, `matrix_rank`, `cond`, `norm`, `vector_norm`, `matrix_norm` |
 | Data/readback | `realize`, `numpy`, `item`, `tolist`, `copy_from`, `update_from`, `to`, `cpu`, `cuda`, `detach`, `clone` |
 | Compilation | `function`, `jit`, `compile`, `Tensor.custom_kernel` |
 | Tokenization | `Tokenizer.from_json`, `Tokenizer.from_gguf`, `encode`, `decode` |

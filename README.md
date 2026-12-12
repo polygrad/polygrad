@@ -873,6 +873,64 @@ still loads Polygrad. Use `polygrad.nn.Linear` for code that
 switches libraries this way. Explicit runtimes and portable Model bundles
 are Polygrad extensions.
 
+### Linear algebra
+
+Use the Tensor methods or pass the input first to `polygrad.linalg`. Both
+interfaces build the same lazy C graphs. The functional namespace is a
+Polygrad extension. The optimizer namespace is available as both
+`polygrad.optim` and `polygrad.nn.optim`.
+
+```python
+import polygrad as pg
+
+x = pg.Tensor([[3., 0.], [0., 4.], [0., 0.]])
+u, s, vh = pg.linalg.svd(x, full_matrices=False)
+assert pg.linalg.matrix_rank(x).item() == 2
+assert pg.linalg.norm(x).item() == 5
+```
+
+In an explicit Python or JavaScript runtime, use `rt.linalg.svd(x, false)`
+(`False` in Python) with a tensor from that runtime. In Python the
+equivalent method is `u, s, vh = x.svd(full_matrices=False)`.
+Reconstruct each matrix with `(u * s.unsqueeze(-2)) @ vh`. In JavaScript,
+`const [u, s, vh] = x.svd(false)` returns the same factors. Both APIs
+default to full matrices, including for batches.
+
+For QR with widely differing column magnitudes, use
+`q, r = x.qr('reduced', stable=True)` in Python or
+`const [q, r] = x.qr({mode: 'reduced', stable: true})` in JavaScript.
+This Polygrad option scales each column before the Householder steps and
+restores its scale in R. The default keeps Tinygrad's unscaled QR graph,
+whose sum of squares can overflow or underflow. Use float32 or float64
+input if values are too small for the backend's float16 arithmetic.
+
+`w, v = x.eigh()` in Python and `const [w, v] = x.eigh()` in JavaScript
+diagonalize a real symmetric matrix or a batch of them. Eigenvalues are
+ascending. Column `i` of `v` belongs to `w[i]` for a single matrix.
+Only the lower triangle is read. Use `x.eigh('U')` for the upper triangle.
+
+Use `svdvals` for descending singular values and `eigvalsh` for ascending
+eigenvalues. For matrix batches, `matrix_norm` reduces the last two axes
+by default. Plain `norm(x)` computes one Euclidean norm over all elements.
+`cond(x)` returns the ratio of largest to smallest singular value.
+
+`p, lower, upper = x.lu()` uses partial pivoting and gives
+`x = p @ lower @ upper` for square or rectangular matrices. For square
+inputs use `det` or `slogdet` (sign and log absolute determinant). Use
+`solve` for nonsingular linear systems and `inv` for an explicit inverse.
+Singular systems can produce nonfinite results. Keep dimensions small
+and fixed for decompositions, and avoid pivot ties when differentiating LU.
+
+Use `x.pinv()` for the Moore–Penrose inverse. If you only need the
+minimum-norm solution to a least-squares problem, `x.lstsq(b)` applies
+the factors directly. Both accept the same optional relative cutoff,
+for example `x.pinv(1e-4)` and `x.lstsq(b, 1e-4)`.
+
+`x.newton_schulz(5, (2, -1.5, 0.5))` in Python and
+`x.newtonSchulz(5, [2, -1.5, 0.5])` in JavaScript apply five iterations of
+an odd polynomial. Coefficients start at degree one. Each matrix is first
+divided by its Frobenius norm plus `eps` (default `1e-7`).
+
 <details markdown="1">
 <summary>Compatibility limits and intentional differences</summary>
 
@@ -890,7 +948,55 @@ reciprocal. NaN sign, payload and signaling bits can also differ. Set
 `POLY_GATHER_COLLAPSE=0` to compare with the original split policy.
 This switch affects only this optimization (PG-DIV-075).
 
-The public Tensor APIs do not yet provide SVD/Newton-Schulz,
+SVD uses the [pinned QR and Jacobi algorithm](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L1822-L1875)
+with per-matrix scaling, at least float32 working precision, direct updates
+to paired columns, size-dependent sweeps and a second QR to complete the basis
+for rank-deficient inputs.
+Singular vectors can differ in sign or basis. Empty and single-column
+matrices are supported. SVD requires fixed shapes. Eager execution and
+Models reuse compiled Householder and Jacobi steps. Each iteration still
+adds a call, and the initial QR builds a square basis even for reduced
+SVD. Start with small matrices (PG-DIV-076).
+
+`pinv` and `lstsq` apply the Jacobi rotations directly to the matrix.
+Each drops singular values at or below `rcond` times the largest in that
+matrix. Defaults are `1e-5` for float32 and `1e-12` for float64. Earlier
+versions applied the cutoff to squared singular values. Solutions can
+therefore change for poorly conditioned systems. The cutoff must be a
+finite nonnegative scalar. A zero cutoff can amplify roundoff in
+rank-deficient matrices. The first derivative accounts for changes in
+the retained subspace. Rank transitions can be discontinuous, and higher
+derivatives of these two methods are unverified.
+
+`eigh` requires fixed shapes. The matrix order and working precision
+determine the number of two-sided Jacobi sweeps. Float64 uses extra
+sweeps above order two to resolve clusters of eigenvalues.
+For a symmetric input `x`, check the residual
+`x @ v - v * w.unsqueeze(-2)` and the orthogonality of the columns of `v`.
+Eigenvector signs and bases within repeated eigenspaces can vary. Use
+distinct, well-separated eigenvalues for eigenvector gradients. These
+extensions use float64 for float64 inputs and float32 otherwise.
+
+[Compare CPU QR, SVD, eigh and pinv](bench/bench_linalg.py) on fresh NumPy
+inputs with synchronous readback. Use `--section spectral` for the two
+extensions with a common rank threshold across frameworks. Use
+`--section gradients` for polar-factor and pseudoinverse derivatives,
+including rotated matrices and nonzero discarded singular values.
+Run one framework per process, for example
+`PYTHONPATH=py python bench/bench_linalg.py polygrad`.
+
+Use `--section functional` for `det`, `inv`, `eigvalsh` and `svdvals` in
+float32 and float64. The report includes input hashes, output dtypes and
+errors against float64 NumPy. Compare `polygrad` with `polygrad-model` to
+measure the effect of capturing a graph once and reusing it for new inputs
+of the same shape. First-call times are reported separately.
+
+Add `--section eager` to measure graph construction and joint realization
+separately on resident inputs. This Polygrad diagnostic includes least
+squares and records per-sample kernel launches, numerical errors and a
+digest of each case’s output arrays. Readback is outside the timer.
+
+The public Tensor APIs do not yet provide
 `nonzero`/`masked_select` (including fixed-size variants), or borrowed-pointer `from_blob`
 construction. Tinygrad's `PYTHON` backend name is not an alias for Polygrad's
 `INTERP` backend. These are compatibility limits, not passing upstream tests;
