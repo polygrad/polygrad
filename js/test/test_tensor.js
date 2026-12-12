@@ -8720,15 +8720,25 @@ async function runTensorTests(pg, createRuntime) {
         return a.assign(Tensor.stack(...pieces, {dim: 0}))
       })
       try {
+        let eagerBytes
         for (let iteration = 0; iteration < 4; iteration++) {
           expected = expected.map((_, i, values) => {
             const col = i % width
             return col < 2 || col >= width - 2 ? 1 : values[i + 1] + 1
           })
-          const before = rt.stats().coreStats.kernelCount
+          const before = rt.stats().coreStats
           await fn(a, b)
           assertClose(await a.toArrayAsync(), expected, 0)
-          assert(rt.stats().coreStats.kernelCount - before === 2, 'dead stages retained copy kernels')
+          const after = rt.stats().coreStats
+          const launches = after.kernelCount - before.kernelCount
+          // CUDA can submit both kernels in one graph. Batching must not hide extra copies.
+          const capturedCUDA = rt.device === 'cuda' && iteration > 0 && fn.stats().captured
+          if (iteration === 0) eagerBytes = after.globalMem - before.globalMem
+          if (capturedCUDA) {
+            assert(fn.scheduleCount === 1, 'expected a single captured reservoir schedule')
+            assert(after.globalMem - before.globalMem === eagerBytes, 'captured reservoir memory traffic changed')
+          }
+          assert(launches === 2 || (capturedCUDA && launches === 1), `unexpected reservoir launches: ${launches}`)
         }
       } finally { await fn.dispose(); a.dispose(); b.dispose() }
     }))

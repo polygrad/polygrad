@@ -7,14 +7,12 @@ Timing is reported but not asserted (hardware-dependent).
 Run: python -m pytest py/tests/test_perf.py -v -s
 """
 
-import os
 import time
-import shutil
 import statistics
 import numpy as np
 import pytest
 
-from polygrad import Tensor, dtypes
+from polygrad import Runtime, Tensor, dtypes
 
 
 def test_short_eager_chain():
@@ -33,65 +31,49 @@ def test_short_eager_chain():
     print(f'\n  short eager chain: median={statistics.median(samples):.1f}us, samples={samples}')
 
 
-def _clear_disk_cache():
-    """Remove disk cache to force cold compilation."""
-    cache_dir = os.path.join(
-        os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')),
-        'polygrad'
-    )
-    if os.path.isdir(cache_dir):
-        shutil.rmtree(cache_dir)
+@pytest.fixture
+def disk_cache(tmp_path, monkeypatch):
+    # Other processes may be compiling kernels in the caller's cache.
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+    return tmp_path / 'polygrad'
 
 
 class TestDiskCache:
     """Verify disk cache speeds up repeated compilations."""
 
-    def test_cache_hit_faster_than_miss(self):
+    def test_cache_hit_faster_than_miss(self, disk_cache):
         """Second run of same graph should be faster (disk cache hit)."""
-        _clear_disk_cache()
-
         a_np = np.random.randn(100).astype(np.float32)
         b_np = np.random.randn(100).astype(np.float32)
 
-        # Cold run (cache miss)
-        t0 = time.perf_counter()
-        c = (Tensor(a_np) + Tensor(b_np)).numpy()
-        cold_ms = (time.perf_counter() - t0) * 1000
+        def measure():
+            with Runtime(device='CPU') as rt:
+                t0 = time.perf_counter()
+                c = (rt.Tensor(a_np) + rt.Tensor(b_np)).numpy()
+                elapsed = (time.perf_counter() - t0) * 1000
+                np.testing.assert_allclose(c, a_np + b_np, rtol=1e-5)
+                return elapsed
 
-        np.testing.assert_allclose(c, a_np + b_np, rtol=1e-5)
-
-        # Warm run (cache hit)
-        t0 = time.perf_counter()
-        c2 = (Tensor(a_np) + Tensor(b_np)).numpy()
-        warm_ms = (time.perf_counter() - t0) * 1000
-
-        np.testing.assert_allclose(c2, a_np + b_np, rtol=1e-5)
-
+        cold_ms = measure()
+        assert any(disk_cache.glob('*.so'))
+        warm_ms = measure()
         print(f'\n  vecadd(100): cold={cold_ms:.1f}ms, warm={warm_ms:.1f}ms, '
               f'speedup={cold_ms/max(warm_ms, 0.01):.1f}x')
 
-    def test_cache_persists_across_contexts(self):
-        """Disk cache survives PolyCtx destruction.
-        After at least one cold compilation, cache dir should have .so files."""
-        cache_dir = os.path.join(
-            os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')),
-            'polygrad'
-        )
-        # The previous test (test_cache_hit_faster_than_miss) already cleared
-        # the cache and compiled a kernel, so cache dir should exist
-        if not os.path.isdir(cache_dir):
-            # Force a fresh compilation by clearing cache
-            _clear_disk_cache()
-            (Tensor([1.0, 2.0, 3.0]) * Tensor([4.0, 5.0, 6.0])).numpy()
+    def test_cache_persists_across_contexts(self, disk_cache):
+        """A new context must reuse the compiled kernel without replacing it."""
+        def product():
+            with Runtime(device='CPU') as rt:
+                return (rt.Tensor([1., 2., 3.]) * rt.Tensor([4., 5., 6.])).numpy()
 
-        assert os.path.isdir(cache_dir), 'disk cache dir should exist'
-        cached_files = [f for f in os.listdir(cache_dir) if f.endswith('.so')]
-        assert len(cached_files) > 0, 'disk cache should have .so files'
+        def entries():
+            return {p.name: p.stat().st_mtime_ns for p in disk_cache.glob('*.so')}
 
-        # Verify results are correct (may hit in-memory or disk cache)
-        r1 = (Tensor([1.0, 2.0, 3.0]) * Tensor([4.0, 5.0, 6.0])).numpy()
-        r2 = (Tensor([1.0, 2.0, 3.0]) * Tensor([4.0, 5.0, 6.0])).numpy()
-        np.testing.assert_allclose(r1, r2)
+        np.testing.assert_array_equal(product(), [4., 10., 18.])
+        compiled = entries()
+        assert compiled, 'disk cache should have .so files'
+        np.testing.assert_array_equal(product(), [4., 10., 18.])
+        assert entries() == compiled
 
 
 class TestOverheadVsNumpy:

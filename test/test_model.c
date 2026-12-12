@@ -8135,8 +8135,9 @@ static int diagnostic_partial_copy(
     size_t nbytes,
     void *dev_ctx
 ) {
-  (void)dev_ctx;
-  memcpy(dst->ptr, src->ptr, nbytes);
+  /* The destination may be device memory. Fail only after attempting the real transfer. */
+  const PolyAllocator *original = dev_ctx;
+  original->copy_in(dst, src, nbytes, original->dev_ctx);
   return -1;
 }
 
@@ -8151,26 +8152,31 @@ TEST(model, diagnostics_partial_buffer_write_outcome) {
   ASSERT_EQ(poly_model_build(model, NULL), POLY_STATUS_OK);
   float before[] = {1, 2}, after[] = {3, 4};
   ASSERT_EQ(poly_model_write_buf_named(model, "x", before, sizeof(before)), 0);
-  PolyBuffer *storage = poly_buffer_get(ctx, poly_model_get_buffer(model, "x"));
+  PolyUOp *buf = poly_model_get_buffer(model, "x");
+  PolyBuffer *storage = poly_buffer_get(ctx, buf);
   ASSERT_NOT_NULL(storage);
   const PolyAllocator *original = storage->allocator;
+  ASSERT_NOT_NULL(original);
+  ASSERT_TRUE(original->copy_in != NULL);
   PolyDevice device = storage->device;
   PolyAllocator injected = *original;
   injected.copy_in = diagnostic_partial_copy;
-  /* A driver can report failure after touching storage. Inject that contract
-   * without GPU hardware, then restore the actual allocator before cleanup. */
+  injected.dev_ctx = (void *)original;
+  /* Host writes normally bypass the allocator. Exercise the driver path on every backend. */
   storage->allocator = &injected;
-  storage->device = POLY_DEVICE_CUDA;
+  if (original->host_addressable) storage->device = POLY_DEVICE_CUDA;
   int rc = poly_model_write_buf_named(model, "x", after, sizeof(after));
   PolyDiagnostic d;
   int found = poly_model_error_copy(model, &d, sizeof(d));
-  bool changed = memcmp(storage->ptr, after, sizeof(after)) == 0;
   storage->allocator = original;
   storage->device = device;
+  float actual[2];
+  int readback = poly_buffer_copyout(ctx, buf, actual, sizeof(actual));
   poly_model_free(model);
   poly_ctx_destroy(ctx);
   ASSERT_EQ(rc, -1);
-  ASSERT_TRUE(changed);
+  ASSERT_EQ(readback, 0);
+  ASSERT_TRUE(memcmp(actual, after, sizeof(after)) == 0);
   ASSERT_EQ(found, 1);
   ASSERT_STR_EQ(d.code, "TRANSFER_FAILED");
   ASSERT_EQ(d.outcome, 2);
