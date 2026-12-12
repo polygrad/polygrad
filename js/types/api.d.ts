@@ -166,6 +166,26 @@ export interface Compiled<A extends Tensor[], R> {
   stats(): Options
   dispose(): MaybeAsync
 }
+/** Generated Node addon. The runtime supplies the opaque native handles. */
+export interface NativeExtension {
+  abi(): number
+  manifest(): string
+  bind(resolver: unknown): boolean
+  build(context: unknown, inputs: unknown[], values: number[]): unknown[]
+}
+// TypeScript's WebAssembly.Module is empty. Its optional runtime tag accepts
+// compiled modules without admitting paths or requiring DOM types in Node.
+type CompiledWasmModule = { readonly [Symbol.toStringTag]?: 'WebAssembly.Module' }
+type ExtensionSource<Path> = ArrayBuffer | ArrayBufferView | CompiledWasmModule
+  | ([Path] extends [never] ? never : NativeExtension)
+type ExtensionMethods = Record<string, (...args: unknown[]) => unknown>
+type MethodTable<T> = Record<keyof T, (...args: never[]) => unknown>
+export interface Extension<Methods extends MethodTable<Methods> = ExtensionMethods> {
+  /** Present only for stateful authors. Supply the method signatures from the author's manifest. */
+  readonly methods?: Readonly<Methods>
+  build(tensors?: readonly Tensor[], values?: readonly number[]): Tensor[]
+  dispose(): MaybeAsync
+}
 export interface Runtime<Path extends string = string> extends Constants {
   readonly core: 'native' | 'wasm'
   readonly device: string
@@ -203,6 +223,9 @@ export interface Runtime<Path extends string = string> extends Constants {
   jit<A extends unknown[], R>(fn: (...args: A) => R, options?: Options): JitFunction<A, R>
   jitAsync<A extends unknown[], R>(fn: (...args: A) => R, options?: Options): (...args: A) => Promise<Awaited<R>>
   function<A extends Tensor[], R>(fn: (...args: A) => R, options?: Options): (...args: A) => R
+  loadExtension<Methods extends MethodTable<Methods> = ExtensionMethods>(
+    source: ExtensionSource<Path>
+  ): Promise<Extension<Methods>>
   compile<A extends Tensor[], R>(fn: (...args: A) => R, inputs: A, opts?: Options): Compiled<A, R>
   compileAsync<A extends Tensor[], R>(fn: (...args: A) => R, inputs: A, opts?: Options): Promise<Compiled<A, Promise<Awaited<R>>>>
   withLogical<R>(mode: LogicalPolicy, fn: () => R): R

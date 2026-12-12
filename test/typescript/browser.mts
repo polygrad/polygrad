@@ -6,6 +6,16 @@ rt.beam = 0
 const r: Tensor = rt.Tensor.eye(2).qr({mode: "r"})
 const logProbabilities: Tensor = r.logSoftmax(-1, "float32")
 const out = await rt.Model.load(new Uint8Array(4)).forwardAsync({x})
+declare const bytes: ArrayBuffer
+const author = await rt.loadExtension(await WebAssembly.compile(bytes))
+const gradient: Tensor = author.build([r, r, r], [0])[1]
+await author.dispose()
+await (await create().loadExtension(bytes)).dispose()
+declare const native: import("polygrad").NativeExtension
+// @ts-expect-error browser runtimes accept only Wasm sources
+rt.loadExtension(native)
+// @ts-expect-error wait for compilation before loading the module
+rt.loadExtension(WebAssembly.compile(bytes))
 await rt.dispose()
 // @ts-expect-error browser condition must select Wasm
 create({core: "native"})

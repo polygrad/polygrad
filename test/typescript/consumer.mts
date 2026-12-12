@@ -1,5 +1,5 @@
 import pg, { Tensor, createAsync, type Runtime } from "polygrad"
-import lazy, { create as asyncCreate } from "polygrad/async"
+import lazy, { create as asyncCreate, type Extension, type NativeExtension } from "polygrad/async"
 import { create, Model } from "polygrad/browser"
 import { createAsync as browser } from "polygrad/browser/async"
 import { createAsync as direct } from "polygrad/dist/polygrad.async.mjs"
@@ -9,7 +9,9 @@ const sync: Runtime = pg.create({device: "cpu"})
 const tensor: Tensor = Tensor.arange(4).reshape(2, 2).add(1)
 const rt = await createAsync({core: "wasm", device: "webgpu", webgpuSubmissionPolicy: "batched-reuse"})
 await rt.Tensor.ones(2, 2).sum().itemAsync()
-await lazy.create({core:"native"})
+declare const addon: NativeExtension
+const nativeAuthor: Extension = await (await lazy.create({core:"native"})).loadExtension(addon)
+await nativeAuthor.dispose()
 await asyncCreate()
 await browser({core:"wasm", device:"webgpu"})
 await direct({device:"cpu"})
@@ -22,3 +24,18 @@ create({core:"native"})
 Model.load("model.pgb")
 // @ts-expect-error async-only ESM has no Tensor export
 import { Tensor as missing } from "polygrad/async"
+
+interface ExampleMethods {
+  example_static_dim(value: Tensor, axis: number): number
+}
+// @ts-expect-error a method table contains callable signatures
+rt.loadExtension<{example_static_dim: number}>(new Uint8Array(8))
+const author = await rt.loadExtension<ExampleMethods>(new Uint8Array(8))
+if (author.methods) {
+  const dim: number = author.methods.example_static_dim(tensor, 0)
+  // @ts-expect-error method arguments follow the supplied manifest types
+  author.methods.example_static_dim(1, 0)
+  // @ts-expect-error the method table is frozen
+  author.methods.example_static_dim = () => 1
+}
+await author.dispose()

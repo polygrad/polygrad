@@ -49,3 +49,23 @@ for (const key of ["debug", "maxKernelBuffers", "transcendental", "beam", "beamC
 }
 // @ts-expect-error compiler switches require integer values
 runtime.noopt = true
+
+declare const addon: pg.NativeExtension
+const loading: Promise<pg.Extension> = runtime.loadExtension(addon)
+loading.then(async author => {
+  const outputs: pg.Tensor[] = author.build([x, x, x], [0])
+  author.build()
+  // @ts-expect-error extension inputs must be Tensors
+  author.build([values])
+  // @ts-expect-error scalar arguments must be numbers
+  author.build([x], ["0"])
+  // @ts-expect-error stateless authors have no methods
+  author.methods.example_live()
+  if (author.methods) {
+    // @ts-expect-error the manifest determines the result type
+    const count: number = author.methods.example_live()
+  }
+  await author.dispose()
+})
+// @ts-expect-error load an addon or Wasm source, not a path
+runtime.loadExtension("author.node")
