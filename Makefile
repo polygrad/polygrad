@@ -1576,8 +1576,13 @@ clean:
 
 # Clang Static Analyzer (requires clang)
 ANALYZER_REVIEW_DIR ?=
-.PHONY: test-analyze-reviewed test-analyzer-review
+# Match the source set and flags used by check_analyzer.py without
+# enabling GPU runtime tests on a CPU-only host.
+.PHONY: test-analyze-reviewed analyze-reviewed-config test-analyzer-review
 test-analyze-reviewed:
+	@$(MAKE) --no-print-directory HAS_CUDA=1 HAS_HIP=0 analyze-reviewed-config
+
+analyze-reviewed-config:
 	@$(PARITY_PY) scripts/check_analyzer.py --make '$(RELEASE_MAKE)' \
 		--clang '$(ANALYZER_CC)' \
 		--output '$(ANALYZER_REVIEW_DIR)' --sources '$(ANALYZE_SRC)' \

@@ -3,6 +3,8 @@
 import copy
 import json
 import runpy
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +19,19 @@ def test_verify_uses_reviewed_analysis():
     rule = next(line for line in (ROOT / 'Makefile').read_text(encoding='utf-8').splitlines() if line.startswith('verify:'))
     assert 'test-analyze-reviewed' in rule.split()
     assert 'analyze' not in rule.split()
+
+
+@pytest.mark.parametrize('cuda, hip', [(0, 0), (1, 0), (0, 1)])
+def test_reviewed_analysis_uses_the_same_sources_across_host_backends(cuda, hip):
+    review = json.loads((ROOT / 'test/fixtures/analyzer_reviews.json').read_text())
+    plan = subprocess.check_output(
+        ['make', '--no-print-directory', '-n', 'test-analyze-reviewed',
+         f'HAS_CUDA={cuda}', f'HAS_HIP={hip}', 'HAS_X86=1'],
+        cwd=ROOT, text=True)
+    args = shlex.split(plan.replace('\\\n', ' '))
+    for field in ('sources', 'flags'):
+        selected = shlex.split(args[args.index('--' + field) + 1])
+        assert selected == review['context'][field]
 
 
 def test_context_tracks_cli_headers(tmp_path):
