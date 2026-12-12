@@ -6448,7 +6448,7 @@ static PolyPatternMatcher *poly_devectorizer2_stage(void) {
    * graph_rewrite fixed point.  In particular indexing_simplify must see an
    * INDEX produced by devectorizer2 before the rewrite leaves this stage. */
   PolyPatternMatcher *symbolic_devectorizer =
-      poly_pm_concat(poly_symbolic_simple(), poly_devectorizer2());
+      poly_pm_concat(poly_symbolic_simple_shaped(), poly_devectorizer2());
   g_devectorizer2_stage =
       poly_pm_thread_cache(poly_pm_concat(symbolic_devectorizer, poly_indexing_simplify()));
   poly_pm_destroy(symbolic_devectorizer);

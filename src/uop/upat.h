@@ -192,6 +192,8 @@ bool poly_exec_bitcast_const(PolyDType from, PolyDType to, PolyArg value, PolyAr
 /* Symbolic simplification rules */
 
 PolyPatternMatcher *poly_symbolic_simple(void);
+/* Preserve all-Invalid STACK shapes until address lanes are scalarized. */
+PolyPatternMatcher *poly_symbolic_simple_shaped(void);
 PolyPatternMatcher *poly_symbolic(void);
 /* Pinned tinygrad's broader codegen-stage `sym` matcher. */
 PolyPatternMatcher *poly_sym(void);

@@ -526,6 +526,7 @@
   "poly_sym": {"exclude":"C-only"},
   "poly_symbolic": {"exclude":"C-only"},
   "poly_symbolic_simple": {"exclude":"C-only"},
+  "poly_symbolic_simple_shaped": {"exclude":"C-only"},
   "poly_tc_base_shape_str": {"exclude":"C-only"},
   "poly_tc_base_upcast_axes": {"exclude":"C-only"},
   "poly_tc_count_local": {"exclude":"C-only"},

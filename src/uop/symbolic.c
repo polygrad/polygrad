@@ -5839,6 +5839,7 @@ static PolyUOp *rule_remove_invalid_stack(PolyCtx *ctx, PolyUOp *stack, const Po
 /* Build the symbolic_simple PatternMatcher */
 
 static _Thread_local PolyPatternMatcher *g_symbolic_simple = NULL;
+static _Thread_local PolyPatternMatcher *g_symbolic_simple_shaped = NULL;
 static _Thread_local PolyPatternMatcher *g_symbolic = NULL;
 static _Thread_local PolyPatternMatcher *g_sym = NULL;
 static _Thread_local PolyPatternMatcher *g_pm_data_invalid = NULL;
@@ -5900,8 +5901,6 @@ static PolyPatternMatcher *poly_pm_data_invalid(void) {
   binary_non_comparison.bits[0] &= ~POLY_GROUP_COMPARISON.bits[0];
   binary_non_comparison.bits[1] &= ~POLY_GROUP_COMPARISON.bits[1];
   PolyRule rules[] = {
-      {poly_upat_repeat_src(poly_upat_op(POLY_OP_STACK, NULL, 0, NULL), upat_invalid()),
-       rule_propagate_invalid_stack},
       {poly_upat_ops1(unary, upat_invalid(), NULL), rule_propagate_invalid_unary},
       {poly_upat_ops1(unary, upat_invalid_gate(), "op"), rule_propagate_invalid_unary},
       {poly_upat_ops2(POLY_GROUP_BINARY, upat_invalid_gate(), poly_upat_any("y"), "alu"),
@@ -5939,8 +5938,8 @@ static PolyPatternMatcher *poly_pm_data_invalid(void) {
   return g_pm_data_invalid;
 }
 
-PolyPatternMatcher *poly_symbolic_simple(void) {
-  if (g_symbolic_simple) return g_symbolic_simple;
+PolyPatternMatcher *poly_symbolic_simple_shaped(void) {
+  if (g_symbolic_simple_shaped) return g_symbolic_simple_shaped;
   PolyDType bool_dtype[] = {POLY_BOOL};
   PolyDType weakint_dtype[] = {POLY_WEAKINT};
   PolyDType integer_bool_dtypes[] = {
@@ -6225,11 +6224,27 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
   int n = sizeof(rules) / sizeof(rules[0]);
   PolyPatternMatcher *local = poly_pm_new(rules, n);
   PolyPatternMatcher *with_invalid = poly_pm_concat(poly_pm_data_invalid(), local);
-  g_symbolic_simple = poly_pm_thread_cache_scoped(
-      &g_symbolic_simple, poly_pm_concat(with_invalid, poly_mop_cleanup())
+  g_symbolic_simple_shaped = poly_pm_thread_cache_scoped(
+      &g_symbolic_simple_shaped, poly_pm_concat(with_invalid, poly_mop_cleanup())
   );
   poly_pm_destroy(with_invalid);
   poly_pm_destroy(local);
+  return g_symbolic_simple_shaped;
+}
+
+PolyPatternMatcher *poly_symbolic_simple(void) {
+  if (g_symbolic_simple) return g_symbolic_simple;
+  /* Pinned invalid_pat.broadcast() collapses a stack to one sentinel.
+   * Keep this rule in ordinary symbolic rewriting. During devectorization
+   * each address lane must survive until its masked LOAD or STORE folds. */
+  PolyRule rule = {
+      poly_upat_repeat_src(poly_upat_op(POLY_OP_STACK, NULL, 0, NULL), upat_invalid()),
+      rule_propagate_invalid_stack};
+  PolyPatternMatcher *broadcast = poly_pm_new(&rule, 1);
+  g_symbolic_simple = poly_pm_thread_cache_scoped(
+      &g_symbolic_simple, poly_pm_concat(broadcast, poly_symbolic_simple_shaped())
+  );
+  poly_pm_destroy(broadcast);
   return g_symbolic_simple;
 }
 

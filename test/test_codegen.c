@@ -9722,6 +9722,29 @@ TEST(codegen, devectorizer2_composes_complete_pm_mops_like_current_tinygrad) {
   PASS();
 }
 
+TEST(codegen, devectorizer2_preserves_all_invalid_reshaped_lanes) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_uop_param(ctx, POLY_FLOAT32, 6, 0, POLY_ADDR_GLOBAL);
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *coords[] = {invalid, invalid, invalid, invalid, invalid, invalid};
+  PolyUOp *stack = poly_uop_stack(ctx, coords, 6);
+  PolyUOp *shape = poly_uop_reshape(ctx, stack, (int64_t[]){2, 3}, 2);
+  PolyUOp *indexed = poly_uop_index(ctx, buf, &shape, 1);
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, indexed, poly_arg_none());
+  PolyUOp *out = poly_apply_devectorizer2_stage(ctx, load, (PolyRendererCaps){.max_vec_width = 1});
+  ASSERT_NOT_NULL(out);
+  PolyShape dims = poly_uop_max_shape_cached(ctx, out);
+  ASSERT_INT_EQ(dims.ndim, 2);
+  ASSERT_INT_EQ(dims.dims[0], 2);
+  ASSERT_INT_EQ(dims.dims[1], 3);
+  int count = 0;
+  PolyUOp **topo = poly_uop_toposort(ctx, out, &count);
+  for (int i = 0; i < count; i++)
+    ASSERT_TRUE(topo[i]->op != POLY_OP_LOAD && topo[i]->op != POLY_OP_INDEX);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, devectorizer2_indexes_reshaped_stack_into_distinct_memory_lanes) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
