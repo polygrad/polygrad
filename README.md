@@ -144,6 +144,13 @@ try {
 }
 ```
 
+For a nonlinear example, run `python py/examples/train_relu.py` from the
+repository root, then `node js/examples/predict_relu.js`. The first script
+trains a two-unit ReLU network on absolute values, exports `relu.pgb`, and
+writes nine held-out inputs and predictions to `relu.json`. The second loads
+the bundle, runs those inputs, and checks the predictions against Python
+with an absolute tolerance of 0.00001. Set `POLY_CORE=wasm` to test Wasm.
+
 Polygrad adds three pieces around tinygrad's compiler core:
 
 - **Model and helpers:** capture Tensor computations or construct supported

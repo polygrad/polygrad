@@ -409,11 +409,17 @@ def main() -> None:
     completed = False
     subprocess.run([sys.executable, str(ROOT / 'py/examples/linear_export.py'), str(work / 'linear.pgb')],
                    check=True, capture_output=True, text=True)
+    subprocess.run([sys.executable, str(ROOT / 'py/examples/train_relu.py'), str(work)], check=True)
     for core in cores:
         result = subprocess.run(['node', str(ROOT / 'js/examples/linear_predict.js'), str(work / 'linear.pgb')],
                                 env={**os.environ, 'POLY_CORE': core}, check=True, capture_output=True, text=True)
         np.testing.assert_allclose(json.loads(result.stdout), [11, 14, 17, 20, 23], atol=1e-4)
         print(f'linear example {core}: pass (named prediction, path save/load)')
+        result = subprocess.run(['node', str(ROOT / 'js/examples/predict_relu.js'), str(work)],
+                                env={**os.environ, 'POLY_CORE': core}, check=True, stdout=subprocess.PIPE, text=True)
+        comparison = json.loads(result.stdout)
+        assert comparison['core'] == core
+        print(f"ReLU example {core}: max held-out prediction difference {comparison['error']}")
     export_c_lstm(work)
     export_custom(work)
     export_variable(work)
