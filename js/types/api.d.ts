@@ -1,0 +1,207 @@
+import type { DType, LogicalPolicy, NumericArray, Shape, Tensor, TensorConstructor, UOp } from './tensor.js'
+export type * from './tensor.js'
+
+export interface RuntimeOptions {
+  core?: 'auto' | 'native' | 'wasm'
+  device?: string
+  env?: Record<string, string>
+  kernels?: boolean
+  logical?: LogicalPolicy
+  webgpuSubmissionPolicy?: 'batched-reuse' | 'separate-fresh'
+}
+export interface BrowserOptions extends RuntimeOptions {
+  core?: 'auto' | 'wasm'
+  device?: 'auto' | 'cpu' | 'interp' | 'webgpu'
+}
+type Options = Record<string, unknown>
+type Bytes = ArrayBuffer | Uint8Array
+type OptimizerKind = number | 'sgd' | 'adam' | 'adamw'
+type Inputs = Record<string, NumericArray | Tensor | number[]>
+type Outputs = Record<string, NumericArray>
+type Bindings = Record<string, Tensor>
+type MaybeAsync = void | Promise<void>
+export interface FitOptions {
+  epochs?: number
+  batchSize?: number
+  remainder?: 'keep' | 'drop' | 'error'
+  entrypoint?: string
+  onStep?: (step: number, loss: number) => void
+  optimizer?: OptimizerKind
+  lr?: number
+}
+
+export interface Model<Path extends string = string> {
+  readonly paramCount: number
+  readonly bufCount: number
+  paramName(i: number): string
+  paramShape(i: number): Shape
+  paramDtype(i: number): DType
+  paramData(i: number): NumericArray
+  paramDataAsync(i: number): Promise<NumericArray>
+  paramTrainable(i: number): boolean
+  setParamTrainable(i: number, trainable: boolean): void
+  bufName(i: number): string
+  bufRole(i: number): number
+  bufShape(i: number): Shape
+  bufDtype(i: number): DType
+  bufData(i: number): NumericArray
+  bufDataAsync(i: number): Promise<NumericArray>
+  bufTrainable(i: number): boolean
+  setBufTrainable(i: number, trainable: boolean): void
+  findBuf(name: string): number
+  setTrainable(name: string, trainable: boolean): void
+  setMetadata(key: string, value: string): void
+  getMetadata(key: string): string | null
+  place(device: string): void
+  placeAsync(device: string): Promise<void>
+  readBuffer(name: string): NumericArray
+  readBufferAsync(name: string): Promise<NumericArray>
+  writeBuffer(name: string, data: NumericArray): void
+  writeBufferAsync(name: string, data: NumericArray): Promise<void>
+  forward(io: Inputs): Outputs
+  forwardAsync(io: Inputs): Promise<Outputs>
+  call(entrypoint: string, io: Inputs, options?: Options): Outputs
+  callAsync(entrypoint: string, io: Inputs, options?: Options): Promise<Outputs>
+  trainStep(io: Inputs, entrypoint?: string): number
+  trainStepAsync(io: Inputs, entrypoint?: string): Promise<number>
+  setOptimizer(kind: OptimizerKind, lr?: number, beta1?: number, beta2?: number, eps?: number,
+               weightDecay?: number, momentum?: number, nesterov?: boolean, classic?: boolean): void
+  setLearningRate(lr: number): void
+  setLearningRateAsync(lr: number): Promise<void>
+  fit(io: Inputs, options?: FitOptions): number[]
+  fitAsync(io: Inputs, options?: FitOptions): Promise<number[]>
+  exportWeights(options?: Options): Uint8Array
+  exportWeightsAsync(options?: Options): Promise<Uint8Array>
+  importWeights(bytes: Bytes): void
+  importWeightsAsync(bytes: Bytes): Promise<void>
+  saveBundle(options?: Options): Uint8Array
+  saveBundleAsync(options?: Options): Promise<Uint8Array>
+  save(destination?: Path | Options | null, options?: Options): Uint8Array
+  saveAsync(destination?: Path | Options | null, options?: Options): Promise<Uint8Array>
+  dispose(): MaybeAsync
+}
+export interface Constants {
+  readonly ROLE_PARAM: number
+  readonly ROLE_INPUT: number
+  readonly ROLE_TARGET: number
+  readonly ROLE_OUTPUT: number
+  readonly ROLE_AUX: number
+  readonly OPTIM_NONE: number
+  readonly OPTIM_SGD: number
+  readonly OPTIM_ADAM: number
+  readonly OPTIM_ADAMW: number
+}
+export interface ModelConstructor<Path extends string = string> extends Constants {
+  load(source: Bytes | Path): Model<Path>
+  fromBundle(bytes: Bytes): Model<Path>
+  fromIR(ir: Bytes, weights: Bytes): Model<Path>
+  fromProgram(program: Bytes, weights: Bytes): Model<Path>
+  fromProgramAsync(program: Bytes, weights: Bytes): Promise<Model<Path>>
+  fromBindings(bindings: unknown[], entries: unknown[], modules?: unknown[]): Model<Path>
+  fromBindingsAsync(bindings: unknown[], entries: unknown[], modules?: unknown[]): Promise<Model<Path>>
+  fromCallable(fn: (...args: Tensor[]) => Tensor | Bindings, options: Options): Model<Path>
+  fromCallableAsync(fn: (...args: Tensor[]) => Tensor | Bindings, options: Options): Promise<Model<Path>>
+  fromTensors(spec: Options): Model<Path>
+  fromGGUF(bytes: Bytes, options?: Options): Model<Path>
+  fromONNX(bytes: Bytes, options?: Options): Model<Path>
+}
+export interface Tokenizer {
+  readonly vocabSize: number
+  readonly bosId: number
+  readonly eosId: number
+  encode(text: string): ArrayLike<number>
+  decode(ids: ArrayLike<number>): string
+  free(): void
+}
+export interface Layer {
+  call(x: Tensor): Tensor
+}
+interface WeightedLayer extends Layer {
+  weight: Tensor
+  bias: Tensor | null
+}
+interface Optimizer {
+  step(): void
+  zeroGrad(): void
+  dispose(): void
+}
+type OptimizerFactory = new (params: Tensor[], lrOrOptions?: number | Options) => Optimizer
+interface State {
+  getParameters(model: object): Tensor[]
+  getStateDict(model: object): Bindings
+  loadStateDict(model: object, state: Bindings, options?: Options): Tensor[]
+  loadStateDictAsync(model: object, state: Bindings, options?: Options): Promise<Tensor[]>
+}
+export interface NN extends State {
+  Linear: new (inputs: number, outputs: number, options?: {bias?: boolean}) => WeightedLayer
+  Embedding: new (vocabSize: number, embedDim: number) => Layer & { weight: Tensor }
+  Dropout: new (p?: number) => Layer
+  LayerNorm: new (shape: number | Shape, options?: Options) => Layer
+  LayerNorm2d: NN['LayerNorm']
+  RMSNorm: new (dim: number, options?: Options) => Layer
+  BatchNorm: NN['RMSNorm']
+  InstanceNorm: NN['RMSNorm']
+  GroupNorm: new (groups: number, channels: number, options?: Options) => Layer
+  Conv2d: new (inputs: number, outputs: number, kernelSize: number | Shape, options?: Options) => WeightedLayer
+  ConvTranspose2d: NN['Conv2d']
+  SGD: OptimizerFactory
+  Adam: OptimizerFactory
+  AdamW: OptimizerFactory
+  state: State
+  optim: Record<'SGD' | 'Adam' | 'AdamW' | 'LARS' | 'LAMB' | 'RMSprop', OptimizerFactory>
+}
+
+export interface JitFunction<A extends unknown[], R> {
+  (...args: A): R
+  async(...args: A): Promise<Awaited<R>>
+  callAsync(...args: A): Promise<Awaited<R>>
+  readonly scheduleCount: number
+  reset(): void
+  dispose(): MaybeAsync
+  stats(): Options
+}
+export interface Compiled<A extends Tensor[], R> {
+  call(...args: A): R
+  run(inputs: A): R
+  stats(): Options
+  dispose(): MaybeAsync
+}
+export interface Runtime<Path extends string = string> extends Constants {
+  readonly core: 'native' | 'wasm'
+  readonly device: string
+  readonly caps: Options
+  readonly supportsModel: boolean
+  defaultFloat: DType
+  defaultInt: DType
+  Tensor: TensorConstructor
+  Model: ModelConstructor<Path>
+  Tokenizer: {
+    fromGGUF(bytes: Bytes): Tokenizer
+    fromJSON(bytes: Bytes, options?: Options): Tokenizer
+  }
+  nn: NN
+  models: {
+    MLP(options: Options): Model<Path>
+    MLPAsync(options: Options): Promise<Model<Path>>
+    list(): {name: string, constructible: boolean, hf: boolean, gguf: boolean}[]
+  }
+  uop: {
+    key(value: UOp): string
+    shape(value: UOp): Shape
+    dtype(value: UOp): DType | null
+    op(value: UOp): number
+    hasBufferIdentity(value: UOp): boolean
+  }
+  jit<A extends unknown[], R>(fn: (...args: A) => R, options?: Options): JitFunction<A, R>
+  jitAsync<A extends unknown[], R>(fn: (...args: A) => R, options?: Options): (...args: A) => Promise<Awaited<R>>
+  function<A extends Tensor[], R>(fn: (...args: A) => R, options?: Options): (...args: A) => R
+  compile<A extends Tensor[], R>(fn: (...args: A) => R, inputs: A, opts?: Options): Compiled<A, R>
+  compileAsync<A extends Tensor[], R>(fn: (...args: A) => R, inputs: A, opts?: Options): Promise<Compiled<A, Promise<Awaited<R>>>>
+  withLogical<R>(mode: LogicalPolicy, fn: () => R): R
+  stats(): {core: string, device: string, caps: Options, coreStats: Record<string, number> | null, jit: Options | null}
+  canRun(query: Options): boolean
+  collect(): void
+  clearScheduleCache(): void
+  resetCounters(): void
+  dispose(): MaybeAsync
+}

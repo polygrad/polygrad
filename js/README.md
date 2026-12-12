@@ -30,6 +30,12 @@ or build and train them in JavaScript; browser execution needs no Python server.
 npm install polygrad
 ```
 
+The package includes TypeScript declarations for CommonJS, ESM and browser
+imports. Use TypeScript 5.2 or newer with `moduleResolution` set to `NodeNext`
+for Node. With `bundler` resolution, add `"browser"` to `customConditions`
+to select the browser declarations. Use `createAsync` from `polygrad/async`
+for WebGPU. Browser models load bundle bytes, while Node also accepts paths.
+
 Requires Node 18 or newer. The CPU backend needs a C compiler at runtime:
 clang is recommended, with GCC as the fallback when clang is absent.
 Generated float16 kernels require clang's `__fp16` support. Wasm needs neither.

@@ -38,6 +38,9 @@ run('make', ['-C', repoDir, 'wasm-pkg'], makeEnv)
 run('bash', [path.join(scriptsDir, 'build-browser.sh')])
 
 const required = [
+  ...['node', 'node-async', 'browser', 'browser-async'].flatMap(entry =>
+    ['ts', 'mts'].map(ext => path.join(pkgDir, 'types', entry + '.d.' + ext))),
+  ...['api', 'errors', 'sync', 'tensor', 'unary'].map(name => path.join(pkgDir, 'types', name + '.d.ts')),
   path.join(pkgDir, 'csrc'),
   path.join(pkgDir, 'wasm', 'core.async.js'),
   path.join(pkgDir, 'wasm', 'core.sync.js'),

@@ -67,6 +67,20 @@ def python_install(work, env, wheel=False, sdk=False):
         (work / scratch).unlink(missing_ok=True)
 
 
+def check_typescript(prefix, work, env):
+    # Resolve declarations through the installed package and its export conditions.
+    fixtures = ROOT / 'test/typescript'
+    for source in fixtures.iterdir():
+        shutil.copyfile(source, prefix / source.name)
+    local = ROOT / 'js/node_modules/.bin/tsc'
+    command = [str(local) if local.is_file() else 'tsc', '--strict', '--noEmit', '--target', 'es2020']
+    run(command + ['--module', 'NodeNext', '--moduleResolution', 'NodeNext',
+                   'consumer.cts', 'consumer.mts'], prefix, env, work / 'typescript-node.log')
+    run(command + ['--module', 'esnext', '--moduleResolution', 'bundler',
+                   '--customConditions', 'browser', '--allowSyntheticDefaultImports', 'false',
+                   'browser.mts'], prefix, env, work / 'typescript-browser.log')
+
+
 def node_install(work, env, npm, node, sdk=False, browser=False):
     run([npm, 'pack', '--ignore-scripts=false', '--pack-destination', str(work)],
         ROOT / 'js', env, work / 'pack.log')
@@ -102,6 +116,8 @@ def node_install(work, env, npm, node, sdk=False, browser=False):
             raise RuntimeError(f'{lane}: unexpected native addon presence at {addon}')
         run([node, str(ROOT / 'test/package_install_node.cjs'), expected],
             prefix, env, work / f'{lane}-runtime.log')
+        if lane == 'native':
+            check_typescript(prefix, work, env)
         # Exercise the same state transitions against installed package code,
         # before publication, rather than importing the checkout's runtime.
         run([node, '-e', '''

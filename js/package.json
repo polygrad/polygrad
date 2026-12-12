@@ -8,60 +8,133 @@
   "exports": {
     ".": {
       "browser": {
-        "import": "./dist/polygrad.sync.mjs",
-        "require": "./dist/polygrad.sync.js",
+        "import": {
+          "types": "./types/browser.d.mts",
+          "default": "./dist/polygrad.sync.mjs"
+        },
+        "require": {
+          "types": "./types/browser.d.ts",
+          "default": "./dist/polygrad.sync.js"
+        },
         "default": "./dist/polygrad.sync.mjs"
       },
       "node": {
-        "require": "./src/index.js",
-        "import": "./src/index.mjs"
+        "require": {
+          "types": "./types/node.d.ts",
+          "default": "./src/index.js"
+        },
+        "import": {
+          "types": "./types/node.d.mts",
+          "default": "./src/index.mjs"
+        }
       },
-      "require": "./src/index.js",
-      "import": "./dist/polygrad.sync.mjs",
+      "require": {
+        "types": "./types/node.d.ts",
+        "default": "./src/index.js"
+      },
+      "import": {
+        "types": "./types/browser.d.mts",
+        "default": "./dist/polygrad.sync.mjs"
+      },
       "default": "./dist/polygrad.sync.mjs"
     },
     "./browser": {
       "browser": {
-        "import": "./dist/polygrad.sync.mjs",
-        "require": "./dist/polygrad.sync.js",
+        "import": {
+          "types": "./types/browser.d.mts",
+          "default": "./dist/polygrad.sync.mjs"
+        },
+        "require": {
+          "types": "./types/browser.d.ts",
+          "default": "./dist/polygrad.sync.js"
+        },
         "default": "./dist/polygrad.sync.mjs"
       },
-      "import": "./dist/polygrad.sync.mjs",
-      "require": "./dist/polygrad.sync.js",
+      "import": {
+        "types": "./types/browser.d.mts",
+        "default": "./dist/polygrad.sync.mjs"
+      },
+      "require": {
+        "types": "./types/browser.d.ts",
+        "default": "./dist/polygrad.sync.js"
+      },
       "default": "./dist/polygrad.sync.mjs"
     },
     "./async": {
       "browser": {
-        "import": "./dist/polygrad.async.mjs",
-        "require": "./dist/polygrad.async.js",
+        "import": {
+          "types": "./types/browser-async.d.mts",
+          "default": "./dist/polygrad.async.mjs"
+        },
+        "require": {
+          "types": "./types/browser-async.d.ts",
+          "default": "./dist/polygrad.async.js"
+        },
         "default": "./dist/polygrad.async.mjs"
       },
       "node": {
-        "require": "./src/index.async.js",
-        "import": "./src/index.async.mjs"
+        "require": {
+          "types": "./types/node-async.d.ts",
+          "default": "./src/index.async.js"
+        },
+        "import": {
+          "types": "./types/node-async.d.mts",
+          "default": "./src/index.async.mjs"
+        }
       },
-      "require": "./src/index.async.js",
-      "import": "./src/index.async.mjs",
+      "require": {
+        "types": "./types/node-async.d.ts",
+        "default": "./src/index.async.js"
+      },
+      "import": {
+        "types": "./types/node-async.d.mts",
+        "default": "./src/index.async.mjs"
+      },
       "default": "./src/index.async.mjs"
     },
     "./browser/async": {
       "browser": {
-        "import": "./dist/polygrad.async.mjs",
-        "require": "./dist/polygrad.async.js",
+        "import": {
+          "types": "./types/browser-async.d.mts",
+          "default": "./dist/polygrad.async.mjs"
+        },
+        "require": {
+          "types": "./types/browser-async.d.ts",
+          "default": "./dist/polygrad.async.js"
+        },
         "default": "./dist/polygrad.async.mjs"
       },
-      "import": "./dist/polygrad.async.mjs",
-      "require": "./dist/polygrad.async.js",
+      "import": {
+        "types": "./types/browser-async.d.mts",
+        "default": "./dist/polygrad.async.mjs"
+      },
+      "require": {
+        "types": "./types/browser-async.d.ts",
+        "default": "./dist/polygrad.async.js"
+      },
       "default": "./dist/polygrad.async.mjs"
     },
     "./package.json": "./package.json",
-    "./dist/polygrad.sync.js": "./dist/polygrad.sync.js",
-    "./dist/polygrad.sync.mjs": "./dist/polygrad.sync.mjs",
-    "./dist/polygrad.async.js": "./dist/polygrad.async.js",
-    "./dist/polygrad.async.mjs": "./dist/polygrad.async.mjs"
+    "./dist/polygrad.sync.js": {
+      "types": "./types/browser.d.ts",
+      "default": "./dist/polygrad.sync.js"
+    },
+    "./dist/polygrad.sync.mjs": {
+      "types": "./types/browser.d.mts",
+      "default": "./dist/polygrad.sync.mjs"
+    },
+    "./dist/polygrad.async.js": {
+      "types": "./types/browser-async.d.ts",
+      "default": "./dist/polygrad.async.js"
+    },
+    "./dist/polygrad.async.mjs": {
+      "types": "./types/browser-async.d.mts",
+      "default": "./dist/polygrad.async.mjs"
+    }
   },
   "files": [
     "src/",
+    "types/",
     "dist/",
     "wasm/",
     "csrc/",
@@ -89,7 +162,8 @@
   "sideEffects": false,
   "devDependencies": {
     "esbuild": "^0.27.3",
-    "playwright": "^1.58.2"
+    "playwright": "^1.58.2",
+    "typescript": "5.2.2"
   },
   "engines": {
     "node": ">=18"
@@ -108,5 +182,6 @@
     "machine-learning"
   ],
   "author": "Anton Troynikov",
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/node.d.ts"
 }

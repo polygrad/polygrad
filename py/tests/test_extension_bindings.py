@@ -348,7 +348,7 @@ def test_binding_rules_handwritten_consumers_are_explicit(generator):
 def test_binding_rules_clean_generation_matches_shipped_glue(generator, tmp_path):
     generator.core(output=tmp_path)
     generated = [p for p in tmp_path.rglob('*') if p.is_file()]
-    assert len(generated) == 14
+    assert len(generated) == 15
     for path in generated:
         assert path.read_bytes() == (ROOT / path.relative_to(tmp_path)).read_bytes()
     generator.core(check=True, output=tmp_path)
@@ -510,7 +510,8 @@ def test_clean_sdist_regenerates_missing_bindings(tmp_path):
                                                      '_sdk', '_generated*.py', 'extension_api.json',
                                                      'frontend_exports.h'))
     shutil.copyfile(ROOT / 'Makefile', tmp_path / 'Makefile')
-    (tmp_path / 'js').mkdir()
+    (tmp_path / 'js/src').mkdir(parents=True)
+    shutil.copyfile(ROOT / 'js/src/tensor.js', tmp_path / 'js/src/tensor.js')
     shutil.copyfile(ROOT / 'js/extension_native.h', tmp_path / 'js/extension_native.h')
     shutil.copyfile(ROOT / 'js/extension_method_native.h', tmp_path / 'js/extension_method_native.h')
     for directory in ('test', 'bench'):

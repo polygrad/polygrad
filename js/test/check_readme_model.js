@@ -10,7 +10,7 @@ async function checkReadmeModel(browser, port, device, packageDir) {
   assert(match, 'root README browser Model example is missing')
   const base = `http://127.0.0.1:${port}`
   const entry = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
-    .exports['./async'].browser.import
+    .exports['./async'].browser.import.default
   // Resolve the package's browser export as a bundler would. CPU/INTERP exercise
   // the documented device substitution; the WebGPU example runs unchanged.
   assert(match[1].includes("from 'polygrad/async'"))
