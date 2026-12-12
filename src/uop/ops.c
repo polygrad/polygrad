@@ -963,21 +963,22 @@ static bool cse_eq(const void *a, const void *b) {
   return true;
 }
 
-typedef struct {
-  PolyMap *live;
-  CseKey **keys;
-  PolyUOp **uops;
-  uint32_t *hashes;
-  size_t count;
-} CseEvictionRows;
+static bool keep_live_cse(const void *key, void *value, void *data) {
+  (void)key;
+  return poly_map_get(data, poly_ptr_hash(value), value, poly_ptr_eq) != NULL;
+}
 
-static void collect_dead_cse_row(const void *key, void *value, void *userdata) {
-  CseEvictionRows *rows = userdata;
-  if (!rows || !key || !value || poly_map_get(rows->live, poly_ptr_hash(value), value, poly_ptr_eq))
-    return;
-  rows->keys[rows->count] = (CseKey *)key;
-  rows->uops[rows->count] = value;
-  rows->hashes[rows->count++] = cse_hash(key);
+typedef struct {
+  PolyCtx *ctx;
+  PolyMap *live;
+} UOpSweep;
+
+static bool keep_live_storage(const void *key, void *value, void *data) {
+  UOpSweep *sweep = data;
+  if (poly_map_get(sweep->live, poly_ptr_hash(key), key, poly_ptr_eq)) return true;
+  sweep->ctx->uop_storage_bytes -= uop_storage_size(value);
+  uop_storage_dispose(value);
+  return false;
 }
 
 int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
@@ -985,25 +986,11 @@ int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
    * UOps (uop/ops.py:186-202,238-245). Remove each dead weak row and its
    * non-moving C record at the same outer safe point. */
   if (!ctx || !ctx->cse || !live) return -1;
-  size_t capacity = poly_map_len(ctx->cse);
-  CseKey **keys = capacity ? poly_compiler_malloc(capacity * sizeof(*keys)) : NULL;
-  PolyUOp **uops = capacity ? poly_compiler_malloc(capacity * sizeof(*uops)) : NULL;
-  uint32_t *hashes = capacity ? poly_compiler_malloc(capacity * sizeof(*hashes)) : NULL;
-  if (capacity && (!keys || !uops || !hashes)) {
-    free(keys);
-    free(uops);
-    free(hashes);
-    return -1;
-  }
-  CseEvictionRows rows = {.live = live, .keys = keys, .uops = uops, .hashes = hashes};
-  poly_map_foreach(ctx->cse, collect_dead_cse_row, &rows);
-  for (size_t i = 0; i < rows.count; i++) {
-    poly_map_remove(ctx->cse, rows.hashes[i], rows.keys[i], cse_eq);
-    uop_storage_free(ctx, rows.uops[i]);
-  }
-  free(keys);
-  free(uops);
-  free(hashes);
+  /* The storage record owns the CSE key. Drop every weak reference before
+   * disposing any records, without hashing dead nodes or allocating rows. */
+  poly_map_retain(ctx->cse, keep_live_cse, live);
+  UOpSweep sweep = {ctx, live};
+  poly_map_retain(ctx->uop_storage, keep_live_storage, &sweep);
   return 0;
 }
 

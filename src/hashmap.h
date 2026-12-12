@@ -16,4 +16,12 @@ bool poly_map_try_set(
     bool (*eq)(const void *a, const void *b)
 );
 
+/* Filter in place. The predicate may dispose rejected entries but must
+ * neither inspect nor mutate this map during the sweep. */
+void poly_map_retain(
+    PolyMap *m,
+    bool (*keep)(const void *key, void *value, void *data),
+    void *data
+);
+
 #endif

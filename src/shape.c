@@ -541,23 +541,16 @@ PolyShape poly_ctx_peek_shape(PolyCtx *ctx, const PolyUOp *u) {
 
 typedef struct {
   PolyMap *live;
-  PolyUOp **keys;
-  size_t count;
-} ShapeEvictionRows;
-
-typedef struct {
-  PolyMap *live;
   PolyUOp **roots;
   int count;
   int capacity;
   bool failed;
 } ShapeValueRoots;
 
-static void collect_dead_shape_row(const void *key, void *value, void *userdata) {
-  (void)value;
-  ShapeEvictionRows *rows = userdata;
-  if (!rows || !key || poly_map_get(rows->live, poly_ptr_hash(key), key, poly_ptr_eq)) return;
-  rows->keys[rows->count++] = (PolyUOp *)key;
+static bool keep_live_shape(const void *key, void *value, void *live) {
+  if (poly_map_get(live, poly_ptr_hash(key), key, poly_ptr_eq)) return true;
+  shape_cache_entry_free(value);
+  return false;
 }
 
 static void destroy_shape_row(const void *key, void *value, void *userdata) {
@@ -619,18 +612,7 @@ int poly_shape_cache_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
   /* Tinygrad 2026-08-22/a9069c177a9d recursive_property stores shape only on
    * its live UOp (uop/ops.py:217-228). */
   if (!ctx || !ctx->shape_cache || !live) return -1;
-  size_t capacity = poly_map_len(ctx->shape_cache);
-  PolyUOp **keys = capacity ? poly_compiler_malloc(capacity * sizeof(*keys)) : NULL;
-  if (capacity && !keys) return -1;
-  ShapeEvictionRows rows = {.live = live, .keys = keys};
-  poly_map_foreach(ctx->shape_cache, collect_dead_shape_row, &rows);
-  for (size_t i = 0; i < rows.count; i++) {
-    ShapeCacheEntry *entry =
-        poly_map_get(ctx->shape_cache, poly_ptr_hash(rows.keys[i]), rows.keys[i], poly_ptr_eq);
-    poly_map_remove(ctx->shape_cache, poly_ptr_hash(rows.keys[i]), rows.keys[i], poly_ptr_eq);
-    shape_cache_entry_free(entry);
-  }
-  free(keys);
+  poly_map_retain(ctx->shape_cache, keep_live_shape, live);
   return 0;
 }
 

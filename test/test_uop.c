@@ -10,6 +10,7 @@
 #include "../src/frontend.h"
 #include "../src/engine/realize.h"
 #include "../src/placer.h"
+#include "../src/hashmap.h"
 #include "../src/ctx.h"
 #include "../src/device.h"
 #include "../src/tensor.h"
@@ -4055,6 +4056,51 @@ TEST(hashmap, grow) {
   }
 
   poly_map_destroy(m);
+  PASS();
+}
+
+typedef struct {
+  unsigned int mask;
+  int visits[12];
+} MapFilter;
+
+static bool retain_selected(const void *key, void *value, void *data) {
+  MapFilter *filter = data;
+  int index = *(const int *)key;
+  filter->visits[index]++;
+  return value == key && (filter->mask & (1u << index));
+}
+
+TEST(hashmap, retain_wraparound_clusters_and_reinsert) {
+  /* All subsets of a 75%-full map with equal hashes, a cluster crossing
+   * slot zero, and holes that cannot be filled past an entry's home. */
+  int keys[12];
+  const uint32_t hashes[] = {14, 1, 15, 14, 0, 0, 13, 17, 7, 7, 9, 8};
+  PolyMap *map = poly_map_new(16);
+  ASSERT_NOT_NULL(map);
+  for (unsigned int mask = 0; mask < (1u << 12); mask++) {
+    poly_map_clear(map);
+    MapFilter filter = {.mask = mask};
+    for (int i = 0; i < 12; i++) {
+      keys[i] = i;
+      poly_map_set(map, hashes[i], &keys[i], &keys[i], int_key_eq);
+    }
+    poly_map_retain(map, retain_selected, &filter);
+    int remaining = 0;
+    for (int i = 0; i < 12; i++) {
+      ASSERT_INT_EQ(filter.visits[i], 1);
+      bool kept = (mask & (1u << i)) != 0;
+      ASSERT_PTR_EQ(poly_map_get(map, hashes[i], &keys[i], int_key_eq), kept ? &keys[i] : NULL);
+      remaining += kept;
+    }
+    ASSERT_INT_EQ(poly_map_len(map), remaining);
+    for (int i = 11; i >= 0; i--)
+      if (!(mask & (1u << i))) poly_map_set(map, hashes[i], &keys[i], &keys[i], int_key_eq);
+    ASSERT_INT_EQ(poly_map_len(map), 12);
+    for (int i = 0; i < 12; i++)
+      ASSERT_PTR_EQ(poly_map_get(map, hashes[i], &keys[i], int_key_eq), &keys[i]);
+  }
+  poly_map_destroy(map);
   PASS();
 }
 

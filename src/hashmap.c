@@ -199,6 +199,40 @@ void poly_map_remove(
   }
 }
 
+void poly_map_retain(
+    PolyMap *m,
+    bool (*keep)(const void *key, void *value, void *data),
+    void *data
+) {
+  if (!m || !m->len || !keep) return;
+  /* Start after an empty slot so even a wrapping probe cluster is visited
+   * once in order. The load factor guarantees at least one such slot. */
+  size_t slot = 0, holes = 0;
+  while (m->entries[slot].occupied)
+    slot++;
+  for (size_t i = 1; i < m->cap; i++) {
+    slot = (slot + 1) & (m->cap - 1);
+    PolyMapEntry *e = &m->entries[slot];
+    if (!e->occupied) {
+      holes = 0;
+    } else if (!keep(e->key, e->value, data)) {
+      e->occupied = false;
+      m->len--;
+      holes++;
+    } else if (holes) {
+      /* Robin Hood insertion orders home slots within a cluster. Shift
+       * across the preceding holes, stopping at this entry's home. Earlier
+       * holes are now unreachable by all later entries in the cluster. */
+      size_t distance = probe_distance(m, e->hash, slot);
+      if (holes > distance) holes = distance;
+      if (holes) {
+        m->entries[(slot - holes) & (m->cap - 1)] = *e;
+        e->occupied = false;
+      }
+    }
+  }
+}
+
 void poly_map_clear(PolyMap *m) {
   if (!m) return;
   memset(m->entries, 0, m->cap * sizeof(PolyMapEntry));
