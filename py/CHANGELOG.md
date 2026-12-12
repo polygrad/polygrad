@@ -8,6 +8,23 @@ checkpoint replacement to require complete persistent
 state, speeds up NumPy readback and JIT input validation, and fixes compiler,
 math, and residency defects.
 
+- Replace the legacy Model and import error records with shared diagnostics.
+  Native callers can copy the error and check whether a failed operation may
+  have written output before deciding to retry.
+- Fix a compiler crash in reservoir updates. A statically masked read can
+  yield zero while still preserving required writes in the value or index.
+- Avoid the partial-sum buffer and second kernel when the compiler proves
+  that a large gather selects at most one element per output. The proof adds
+  scheduling time. Direct reads can preserve negative zero and NaN bits that
+  a sum would change. This can change the sign of a subsequent reciprocal.
+  Set `POLY_GATHER_COLLAPSE=0` before import for the default runtime, or
+  before creating a new runtime, to use the original split policy.
+- Support an explicit dtype in `softmax`, `log_softmax` and `softmin`.
+  Subtract the maximum before casting to match Tinygrad v0.14.0.
+- Accept positional device and dtype in `Tensor`, the `x=` operand in
+  `matmul` and positional dtype in `arange`, `linspace`, `eye` and `full`.
+  Keep `matmul(other=...)` for existing callers. Add `allclose`, `nbytes`,
+  `empty_like`, `randn_like` and `var_mean`.
 - Share leading-singleton broadcasting normalization across `Tensor.assign` and
   all optimizers (`SGD`, `Adam`, `AdamW`, `RMSprop`, `LARS`, `LAMB`) while
   preserving `expand()` left-padding and transactional optimizer validation.
@@ -178,7 +195,8 @@ math, and residency defects.
 - Make INTERP float-to-integer casts wrap finite values at every integer width
   and reject infinities and NaNs, matching the pinned Python interpreter backend.
 
-C ABI and saved model formats are unchanged.
+This release requires C ABI 109. Rebuild native extensions against the new
+headers. The saved model formats are unchanged.
 
 ## 0.7.2 (2026-10-27)
 

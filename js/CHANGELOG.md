@@ -8,6 +8,22 @@ checkpoint replacement to require complete persistent
 state, adds `webgpuSubmissionPolicy`, resolves browser CommonJS imports without
 custom aliases, and fixes WebGPU, compiler, and residency defects.
 
+- Replace the legacy Model and import error records with shared diagnostics.
+  Native callers can copy the error and check whether a failed operation may
+  have written output before deciding to retry.
+- Fix a compiler crash in reservoir updates. A statically masked read can
+  yield zero while still preserving required writes in the value or index.
+- Avoid the partial-sum buffer and second kernel when the compiler proves
+  that a large gather selects at most one element per output. The proof adds
+  scheduling time. Direct reads can preserve negative zero and NaN bits that
+  a sum would change. This can change the sign of a subsequent reciprocal.
+  To restore the original split policy, set `POLY_GATHER_COLLAPSE=0` before
+  native runtime creation or pass `env: { POLY_GATHER_COLLAPSE: '0' }` at Wasm
+  startup.
+- Support an explicit dtype in `softmax`, `log_softmax` and `softmin`.
+  Subtract the maximum before casting to match Tinygrad v0.14.0.
+- Ship TypeScript declarations for CommonJS, ESM, browser and async entry
+  points. Browser Model loaders accept bytes. Node also accepts file paths.
 - Share leading-singleton broadcasting normalization across `Tensor.assign` and
   all optimizers (`SGD`, `Adam`, `AdamW`, `RMSprop`, `LARS`, `LAMB`) while
   preserving `expand()` left-padding and transactional optimizer validation.
@@ -198,7 +214,8 @@ custom aliases, and fixes WebGPU, compiler, and residency defects.
 - Make INTERP float-to-integer casts wrap finite values at every integer width
   and reject infinities and NaNs, matching the pinned Python interpreter backend.
 
-C ABI and saved model formats are unchanged.
+This release requires C ABI 109. Rebuild native extensions against the new
+headers. The saved model formats are unchanged.
 
 ## 0.7.2 (2026-10-27)
 
