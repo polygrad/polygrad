@@ -356,6 +356,20 @@ def export_custom(work: Path) -> None:
         rt.dispose()
 
 
+def export_linalg(work: Path) -> None:
+    # Both programs carry precompiled FUNCTION bodies across the PGIR boundary.
+    def net(x):
+        u, s, vh = x.svd(False)
+        return {'reconstruction': (u * s.unsqueeze(-2)) @ vh, 'solution': x.lstsq(x[:, 0])}
+
+    with create(device='interp', logical='always') as rt:
+        model = rt.Model(net, inputs={'x': rt.Tensor.empty(3, 2)})
+        try:
+            (work / 'python-linalg.bundle').write_bytes(model.save())
+        finally:
+            model.dispose()
+
+
 def export_variable(work: Path) -> None:
     from polygrad.tensor import Variable
     rt = create(device='interp',logical='always')
@@ -422,6 +436,7 @@ def main() -> None:
         print(f"ReLU example {core}: max held-out prediction difference {comparison['error']}")
     export_c_lstm(work)
     export_custom(work)
+    export_linalg(work)
     export_variable(work)
     export_stateful(work)
     for case in vision_cases():

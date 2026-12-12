@@ -78,6 +78,21 @@ async function main() {
       statefulLoss = await stateful.trainStepAsync({x:new Float32Array(16).fill(1),y:new Float32Array(16)})
       writeBytes(path.join(dir,`javascript-${core}-stateful.bundle`),await stateful.saveAsync())
     } finally { await stateful.dispose() }
+    const linalgBytes = readBytes(path.join(dir, 'python-linalg.bundle'))
+    const linalg = pg.Model.load(linalgBytes)
+    try {
+      for (const x of [[0, 2, 2, 3, 1, 2], [5, 4, 0, 1, 6, -3]]) {
+        const {reconstruction, solution} = await linalg.forwardAsync({x: new Float32Array(x)})
+        // The RHS is the first column of each full-rank input.
+        for (const [actual, expected] of [[reconstruction, x], [solution, [1, 0]]]) {
+          if (actual.length !== expected.length || actual.some((v, i) => !Number.isFinite(v) || Math.abs(v - expected[i]) > 1e-5))
+            throw new Error('SVD reconstruction or least-squares solution changed across frontends')
+        }
+      }
+      const saved = await linalg.saveAsync()
+      if (saved.length !== linalgBytes.length || saved.some((b, i) => b !== linalgBytes[i]))
+        throw new Error('noncanonical linear algebra bundle')
+    } finally { await linalg.dispose() }
     const variable = pg.Model.load(readBytes(path.join(dir,'python-variable.bundle')))
     try {
       for (const n of [17,3,11]) {

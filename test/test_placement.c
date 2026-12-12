@@ -54,14 +54,22 @@ TEST(placement, model_function_admits_only_closed_value_bodies) {
   PolyUOp *device_x = placement_buffer(ctx, 4, POLY_DEVICE_INTERP);
   PolyUOp *other = placement_buffer(ctx, 3, POLY_DEVICE_AUTO);
   PolyUOp *param = poly_uop_param(ctx, 0, x);
+  PolyCallInfo inner_info = {.name = "inner", .precompile = true};
+  PolyUOp *inner_body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, param, poly_arg_none());
+  PolyUOp *inner = poly_uop2(
+      ctx, POLY_OP_FUNCTION, POLY_VOID, inner_body, param, poly_arg_call_info(&inner_info)
+  );
   PolyUOp *cases[] = {
       poly_uop_mul(ctx, param, param),
       poly_uop_add(ctx, param, x), /* Even an outer binding cannot be captured. */
       poly_uop_param(ctx, 1, x),
       poly_uop_param(ctx, 0, device_x),
       poly_uop_param(ctx, 0, other),
-      param};
-  for (int i = 0; i < 6; i++) {
+      param,
+      poly_uop1(ctx, POLY_OP_GETTUPLE, param->dtype, inner, poly_arg_int(0)),
+      poly_uop_after(ctx, param, poly_uop_store_val(ctx, param, param))};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    ASSERT_NOT_NULL(cases[i]);
     PolyCallInfo info = {.name = "portable", .precompile = true, .has_aux = i == 5};
     PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, cases[i], poly_arg_none());
     PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
@@ -70,6 +78,40 @@ TEST(placement, model_function_admits_only_closed_value_bodies) {
     PolyUOp *placed = x;
     ASSERT_INT_EQ(poly_place_roots(ctx, &sink, 1, &x, &device_x, 1, &placed), i == 0 ? 0 : -1);
     if (i != 0) ASSERT_PTR_EQ(placed, x);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(placement, model_preserves_multiple_function_results) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *from[3], *to[3];
+  for (int i = 0; i < 3; i++) {
+    from[i] = placement_buffer(ctx, 4, POLY_DEVICE_AUTO);
+    to[i] = placement_buffer(ctx, 4, POLY_DEVICE_INTERP);
+  }
+  PolyUOp *p = poly_uop_param(ctx, 0, from[0]);
+  PolyUOp *body = poly_uop2(
+      ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_mul(ctx, p, p), poly_uop_add(ctx, p, p),
+      poly_arg_none()
+  );
+  PolyCallInfo info = {.name = "pair", .precompile = true};
+  PolyUOp *fn =
+      poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, from[0], poly_arg_call_info(&info));
+  PolyUOp *stores[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, p->dtype, fn, poly_arg_int(i));
+    stores[i] = poly_uop_store_val(ctx, from[1 + i], out);
+  }
+  PolyUOp *root = poly_uop_sink(ctx, stores, 2), *placed = NULL;
+  ASSERT_INT_EQ(poly_place_roots(ctx, &root, 1, from, to, 3, &placed), 0);
+  ASSERT_NOT_NULL(placed);
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *out = placed->src[i]->src[1];
+    ASSERT_INT_EQ(out->op, POLY_OP_GETTUPLE);
+    ASSERT_INT_EQ(out->arg.i, i);
+    ASSERT_PTR_EQ(out->src[0]->src[0], body);
+    ASSERT_PTR_EQ(out->src[0]->src[1], to[0]);
   }
   poly_ctx_destroy(ctx);
   PASS();
