@@ -28,11 +28,23 @@ const source: pg.UOp | undefined = x.uop.src[0]
 x.shard_(["cpu", "cuda"], 0)
 const sourceShape: pg.Shape = runtime.uop.shape(x.uop)
 
+const ns: pg.Tensor = x.newtonSchulz(3, [1.5, -0.5])
+const nsAlias: pg.Tensor = x.newton_schulz(0, new Float64Array(), 0)
+const svd: [pg.Tensor, pg.Tensor, pg.Tensor] = x.svd(false)
+// @ts-expect-error SVD returns three tensors
+const svdPair: [pg.Tensor, pg.Tensor] = x.svd()
+const eigenpair: [pg.Tensor, pg.Tensor] = x.eigh("U")
+const pseudo: pg.Tensor = x.pinv(1e-4)
+const solution: pg.Tensor = x.lstsq(x, 1e-4)
+// @ts-expect-error Only the lower or upper triangle is selectable
+x.eigh("both")
 const qrDefault: [pg.Tensor, pg.Tensor] = x.qr()
 const qrComplete: [pg.Tensor, pg.Tensor] = x.qr("complete")
 const qrReduced: [pg.Tensor, pg.Tensor] = x.qr({mode: "reduced"})
 const rOnly: pg.Tensor = x.qr("r")
 const rFromOptions: pg.Tensor = x.qr({mode: "r"})
+const qrStable: [pg.Tensor, pg.Tensor] = x.qr({stable: true})
+const rStable: pg.Tensor = x.qr({mode: "r", stable: true})
 declare const mode: "r" | "reduced"
 const qrResult: pg.Tensor | [pg.Tensor, pg.Tensor] = x.qr({mode})
 const qrByName: pg.Tensor | [pg.Tensor, pg.Tensor] = x.qr(mode)

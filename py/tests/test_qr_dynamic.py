@@ -86,12 +86,13 @@ def test_qr_dynamic_rows_rejects_unsupported_contract(case):
             x.dispose()
 
 
-def test_qr_dynamic_rows_full_rank_gradient():
+@pytest.mark.parametrize('stable', [False, True])
+def test_qr_dynamic_rows_full_rank_gradient(stable):
     with Runtime(device='CPU', logical='always') as rt:
         rows = rt.Variable('rows', 2, 5).bind(2)
         x = rt.Tensor.empty(rows, 2, dtype='float64')
         def graph(x):
-            r = x.qr('r')
+            r = x.qr('r', stable=stable)
             return {'r': r, 'gradient': r.sum().gradient(x)[0]}
         model = rt.Model(graph, inputs={'x': x})
         try:

@@ -256,15 +256,20 @@ export interface Tensor extends UnaryMethods<Tensor> {
   scatter_reduce: Tensor['scatterReduce']
   dot(w: Tensor, dtype?: DType): Tensor
   matmul(other: Tensor, reverse?: boolean, dtype?: DType): Tensor
-  qr(options: 'r' | {mode: 'r'}): Tensor
-  qr(options?: QRPairMode | {mode?: QRPairMode}): Pair
-  qr(options?: QRMode | {mode?: QRMode}): Tensor | Pair
+  newtonSchulz(steps: number, params: readonly number[] | Float64Array, eps?: number): Tensor
+  newton_schulz: Tensor['newtonSchulz']
+  svd(fullMatrices?: boolean): [Tensor, Tensor, Tensor]
+  qr(options: 'r' | {mode: 'r', stable?: boolean}): Tensor
+  qr(options?: QRPairMode | {mode?: QRPairMode, stable?: boolean}): Pair
+  qr(options?: QRMode | {mode?: QRMode, stable?: boolean}): Tensor | Pair
   triangularSolve(b: Tensor, options?: TriangularOptions): Tensor
   solveTriangular: Tensor['triangularSolve']
   cholesky(options?: {upper?: boolean}): Tensor
   choleskySolve(b: Tensor, options?: {upper?: boolean}): Tensor
   solve(b: Tensor): Tensor
-  lstsq(b: Tensor): Tensor
+  eigh(uplo?: 'L' | 'U'): Pair
+  pinv(rcond?: number): Tensor
+  lstsq(b: Tensor, rcond?: number): Tensor
   linear(weight: Tensor, bias?: Tensor | null, dtype?: DType): Tensor
   sequential(layers: Layer[]): Tensor
   maxPool2d(kernelSize: number | Shape, options: PoolOptions & {returnIndices: true}): Pair

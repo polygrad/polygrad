@@ -16,6 +16,11 @@ const { UOp } = require('./uop/ops')
 const { PolyAsyncRequired } = require('./errors')
 const { assertJitBufferAccess, assertJitExecution } = require('./jit')
 
+function checkedRcond(rcond) {
+  if (!Number.isFinite(rcond) || rcond < 0) throw new RangeError('rcond must be finite and nonnegative')
+  return rcond
+}
+
 /**
  * Strong frontend owner registry. Maps C-side PolyBuffer* address value ->
  * TypedArray that backs that imported HOST residency. This is intentionally
@@ -2945,6 +2950,35 @@ function createBoundTensorClass(runtime) {
       return reverse ? other.dot(this, dtype) : this.dot(other, dtype)
     }
 
+    newtonSchulz(steps, params, eps = 1e-7) {
+      if (this.ndim < 2) throw new RangeError('NS only works for two or more dims')
+      if (!Number.isInteger(steps) || steps > 0x7fffffff) throw new RangeError('invalid Newton-Schulz steps')
+      const coefficients = steps > 0 ? Float64Array.from(params) : new Float64Array()
+      if (steps > 0 && !coefficients.length) throw new TypeError('expected polynomial coefficients')
+      const core = this._rt._core.ffi.poly_tensor_newton_schulz(
+        this._ctx, this._tensor, Math.max(0, steps), coefficients, coefficients.length, eps
+      )
+      if (!core) throw new Error('poly_tensor_newton_schulz failed')
+      return this._makeResultFromCore(core)
+    }
+
+    newton_schulz(steps, params, eps) {
+      return this.newtonSchulz(steps, params, eps)
+    }
+
+    svd(fullMatrices = true) {
+      if (this.ndim < 2) throw new RangeError('expected two or more dimensions')
+      const outputs = this._rt._core.ffi.poly_tensor_svd(this._ctx, this._tensor, fullMatrices)
+      return outputs.map(tensor => this._makeResultFromCore(tensor))
+    }
+
+    eigh(uplo = 'L') {
+      if (uplo !== 'L' && uplo !== 'U') throw new RangeError("uplo must be 'L' or 'U'")
+      if (this.ndim < 2 || this.shape.at(-2) !== this.shape.at(-1)) throw new RangeError('eigh requires square matrices')
+      const outputs = this._rt._core.ffi.poly_tensor_eigh(this._ctx, this._tensor, uplo === 'U')
+      return outputs.map(tensor => this._makeResultFromCore(tensor))
+    }
+
     qr(opts) {
       let mode = 'complete'
       if (typeof opts === 'string') mode = opts
@@ -2952,9 +2986,9 @@ function createBoundTensorClass(runtime) {
       const modeId = mode === 'complete' ? 0 : mode === 'reduced' ? 1 : mode === 'r' ? 2 : -1
       if (modeId < 0) throw new Error("qr mode must be 'complete', 'reduced', or 'r'")
       const { ffi } = this._rt._core
-      if (!ffi.poly_tensor_qr_ex) throw new Error('poly_tensor_qr_ex is required for Tensor.qr')
-      const pair = ffi.poly_tensor_qr_ex(this._ctx, this._tensor, modeId)
-      if (!pair || pair.length !== 2 || !pair[1] || (modeId !== 2 && !pair[0])) throw new Error('poly_tensor_qr_ex failed')
+      const build = opts?.stable ? ffi.poly_tensor_qr_stable : ffi.poly_tensor_qr_ex
+      const pair = build(this._ctx, this._tensor, modeId)
+      if (!pair || pair.length !== 2 || !pair[1] || (modeId !== 2 && !pair[0])) throw new Error('Tensor.qr failed')
       if (modeId === 2) return this._makeResultFromCore(pair[1])
       return [
         this._makeResultFromCore(pair[0]),
@@ -3023,11 +3057,21 @@ function createBoundTensorClass(runtime) {
       return this._makeResultFromCore(core)
     }
 
-    lstsq(b) {
+    pinv(rcond) {
+      const { ffi } = this._rt._core
+      const core = rcond === undefined
+        ? ffi.poly_tensor_pinv(this._ctx, this._tensor)
+        : ffi.poly_tensor_pinv_rcond(this._ctx, this._tensor, checkedRcond(rcond))
+      if (!core) throw new RangeError('pinv requires fixed matrix dimensions')
+      return this._makeResultFromCore(core)
+    }
+
+    lstsq(b, rcond) {
       if (!(b instanceof Tensor)) b = new Tensor(b)
       const { ffi } = this._rt._core
-      if (!ffi.poly_tensor_lstsq) throw new Error('poly_tensor_lstsq is required for Tensor.lstsq')
-      const core = ffi.poly_tensor_lstsq(this._ctx, this._tensor, b._tensor)
+      const core = rcond === undefined
+        ? ffi.poly_tensor_lstsq(this._ctx, this._tensor, b._tensor)
+        : ffi.poly_tensor_lstsq_rcond(this._ctx, this._tensor, b._tensor, checkedRcond(rcond))
       if (!core) throw new Error(`cannot lstsq A.shape=${JSON.stringify(this.shape)} and b.shape=${JSON.stringify(b.shape)}`)
       return this._makeResultFromCore(core)
     }

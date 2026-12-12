@@ -6,6 +6,7 @@ Supports float32 (default) and float64 dtypes.
 import ctypes
 import functools
 import math
+import operator
 import pathlib
 import sys
 import weakref
@@ -19,6 +20,12 @@ from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, d
 from polygrad.uop.ops import UOp
 from polygrad.device import Buffer
 from polygrad.helpers import TRAINING, _logical_policy_name, _logical_state_name, _normalize_logical_policy
+
+
+def _checked_rcond(rcond):
+    if not math.isfinite(rcond) or rcond < 0:
+        raise ValueError('rcond must be finite and nonnegative')
+    return float(rcond)
 
 
 # Global registry of live Tensors. Keys are weakrefs so GC'd tensors vanish
@@ -3067,17 +3074,60 @@ class Tensor:
             x = other
         return x.dot(self, dtype=dtype) if reverse else self.dot(x, dtype=dtype)
 
-    def qr(self, mode='complete'):
+    def newton_schulz(self, steps: int, params: tuple[int, ...], eps: float = 1.0e-7):
+        """Apply an odd Newton–Schulz polynomial to each normalized matrix."""
+        if self.ndim < 2:
+            raise AssertionError("NS only works for two or more dims")
+        steps = operator.index(steps)
+        if steps > 0x7fffffff:
+            raise OverflowError("steps exceed the C int range")
+        values = tuple(params) if steps > 0 else ()
+        if steps > 0 and not values:
+            raise TypeError("reduce() of empty iterable with no initial value")
+        coefficients = (ctypes.c_double * len(values))(*values)
+        core = _ffi._lib.poly_tensor_newton_schulz(
+            self._ctx, self._tensor, max(steps, 0), coefficients, len(values), eps
+        )
+        return self._make_result_from_core(core, self.shape)
+
+    def svd(self, full_matrices=True):
+        """Return U, descending singular values and Vh for the last two axes."""
+        if self.ndim < 2:
+            raise AssertionError(f"expected two or more dimensions, got {self.ndim}")
+        u, s, vh = _ffi._ptr(), _ffi._ptr(), _ffi._ptr()
+        rc = _ffi._lib.poly_tensor_svd(
+            self._ctx, self._tensor, full_matrices, ctypes.byref(u), ctypes.byref(s), ctypes.byref(vh)
+        )
+        if rc != 0:
+            raise RuntimeError('poly_tensor_svd failed')
+        return tuple(self._make_result_from_core(t, None) for t in (u, s, vh))
+
+    def eigh(self, UPLO='L'):
+        """Return ascending eigenvalues and eigenvector columns of a real symmetric matrix.
+
+        Only the selected triangle ('L' for lower or 'U' for upper) is read.
+        """
+        if UPLO not in ('L', 'U'):
+            raise ValueError("UPLO must be 'L' or 'U'")
+        w, v = _ffi._ptr(), _ffi._ptr()
+        rc = _ffi._lib.poly_tensor_eigh(self._ctx, self._tensor, UPLO == 'U', ctypes.byref(w), ctypes.byref(v))
+        if rc != 0:
+            raise ValueError(f'eigh requires fixed square matrices, got {self.shape}')
+        return self._make_result_from_core(w, None), self._make_result_from_core(v, None)
+
+    def qr(self, mode='complete', *, stable=False):
+        """Return Householder factors. With stable=True, scale columns before QR and restore R."""
         mode_id = {'complete': 0, 'reduced': 1, 'r': 2}.get(mode)
         if mode_id is None:
             raise ValueError("qr mode must be 'complete', 'reduced', or 'r'")
         q = _ffi._ptr()
         r = _ffi._ptr()
-        rc = _ffi._lib.poly_tensor_qr_ex(
+        build = _ffi._lib.poly_tensor_qr_stable if stable else _ffi._lib.poly_tensor_qr_ex
+        rc = build(
             self._ctx, self._tensor, mode_id, ctypes.byref(q), ctypes.byref(r)
         )
         if rc != 0 or not r or (mode_id != 2 and not q):
-            raise RuntimeError('poly_tensor_qr_ex failed')
+            raise RuntimeError('poly_tensor_qr_stable failed' if stable else 'poly_tensor_qr_ex failed')
         if mode_id == 2:
             r_current = self._core_uop_raw(r)
             return self._make_result_from_core(
@@ -3150,10 +3200,27 @@ class Tensor:
             core, _shape_from_uop(self._ctx, current)
         )
 
-    def lstsq(self, b):
+    def pinv(self, rcond=None):
+        """Moore-Penrose inverse, retaining singular values above rcond * max(s).
+
+        The default relative cutoff is 1e-5 for float32 and 1e-12 for float64.
+        """
+        if rcond is None:
+            core = _ffi._lib.poly_tensor_pinv(self._ctx, self._tensor)
+        else:
+            core = _ffi._lib.poly_tensor_pinv_rcond(self._ctx, self._tensor, _checked_rcond(rcond))
+        if not core:
+            raise ValueError(f'pinv requires fixed matrix dimensions, got {self.shape}')
+        return self._make_result_from_core(core, None)
+
+    def lstsq(self, b, rcond=None):
+        """Minimum-norm least-squares solution with the same relative cutoff as pinv."""
         if not isinstance(b, Tensor):
             b = self._ensure_tensor(b)
-        core = _ffi._lib.poly_tensor_lstsq(self._ctx, self._tensor, b._tensor)
+        if rcond is None:
+            core = _ffi._lib.poly_tensor_lstsq(self._ctx, self._tensor, b._tensor)
+        else:
+            core = _ffi._lib.poly_tensor_lstsq_rcond(self._ctx, self._tensor, b._tensor, _checked_rcond(rcond))
         if not core:
             raise ValueError(f'cannot lstsq A.shape={self.shape} and b.shape={b.shape}')
         current = self._core_uop_raw(core)

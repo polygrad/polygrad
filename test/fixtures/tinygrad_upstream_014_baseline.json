@@ -1836,16 +1836,10 @@
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_newton_schulz": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'newton_schulz'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Tensor.newton_schulz is not exposed; no host numerical implementation is substituted.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_qr_general": {
       "expected": {
@@ -1863,42 +1857,24 @@
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_general": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Tensor.svd is not exposed; no host numerical implementation is substituted.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_identity": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Tensor.svd is not exposed; no host numerical implementation is substituted.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_identity_4x4": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Tensor.svd is not exposed; no host numerical implementation is substituted.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_large": {
       "expected": {
@@ -1915,68 +1891,38 @@
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_nonfull_2_2": {
       "expected": {
-        "status": "failed",
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        }
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "category": "frontend-api",
-      "reason": "CHECK_OOB=0 now admits the body, which stops at missing Tensor.svd. SVD numerical assertions remain unexecuted."
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_nonfull_2_2_2_2_3": {
       "expected": {
-        "status": "failed",
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        }
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "category": "frontend-api",
-      "reason": "CHECK_OOB=0 now admits the body, which stops at missing Tensor.svd. SVD numerical assertions remain unexecuted."
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_nonfull_3_5": {
       "expected": {
-        "status": "failed",
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        }
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "category": "frontend-api",
-      "reason": "CHECK_OOB=0 now admits the body, which stops at missing Tensor.svd. SVD numerical assertions remain unexecuted."
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_nonfull_5_3": {
       "expected": {
-        "status": "failed",
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        }
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "category": "frontend-api",
-      "reason": "CHECK_OOB=0 now admits the body, which stops at missing Tensor.svd. SVD numerical assertions remain unexecuted."
+      "reason": ""
     },
     "polygrad:test/unit/test_linalg.py::TestLinAlg::test_svd_rank1": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/unit/test_linalg.py:LINE: AttributeError: 'Tensor' object has no attribute 'svd'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Tensor.svd is not exposed; no host numerical implementation is substituted.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/unit/test_tensor_io.py::TestTensorIO::test_read": {
       "expected": {

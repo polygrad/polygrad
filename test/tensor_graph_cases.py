@@ -9,6 +9,7 @@ operation, dtype, argument, source order, arity, and node sharing are retained.
 from __future__ import annotations
 
 import argparse
+import functools
 import ctypes
 import json
 import math
@@ -2530,6 +2531,23 @@ for _name, _formula, _shapes in (
 ):
     CASES[f'execution_einsum_{_name}'] = ('tensor', lambda f=_formula, s=_shapes: execution_einsum_graph(f, s))
 CASES['execution_einsum_accumulation'] = ('tensor', lambda: execution_einsum_graph('ij->i', [(2,3)], 'int8'))
+
+
+def newton_schulz_graph(shape, steps, params, dtype):
+    x = Tensor.empty(*shape, dtype=dtype, device='CPU').realize()
+    y = x.newton_schulz(steps, params)
+    return {'physical': y.uop, 'logical': logical(y)}
+
+
+for _name, _shape, _steps, _params, _dtype in (
+    ('normalize', (2, 3), 0, (), 'float32'),
+    ('polynomial', (2, 2, 3), 2, (2.0, -1.5, 0.5), 'float32'),
+    ('tall', (3, 2), 1, (2, -1), 'float64'),
+    ('half', (2, 2), 1, (1.5, -0.5), 'float16'),
+    ('integer', (2, 2), 1, (1.5, -0.5), 'int32'),
+):
+    CASES[f'newton_schulz_{_name}'] = ('tensor', functools.partial(
+        newton_schulz_graph, _shape, _steps, _params, _dtype))
 
 
 def configured_dtype_graph(kind, float_dtype, int_dtype):

@@ -5618,6 +5618,61 @@ async function runTensorTests(pg, createRuntime) {
       )
   })
 
+  await test('linalg Newton-Schulz polynomial and normalization', async () => {
+    const x = new Tensor([[3, 0], [0, 4], [0, 0]])
+    assertClose(await x.newtonSchulz(0, [], 0).toArray(), [0.6, 0, 0, 0.8, 0, 0])
+    const y = x.newton_schulz(1, new Float64Array([1.5, -0.5]), 0)
+    assertShape(y.shape, [3, 2])
+    assertClose(await y.toArray(), [0.792, 0, 0, 0.944, 0, 0])
+    assertClose(await Tensor.zeros(2, 2).newtonSchulz(2, [1, -0.5]).toArray(), [0, 0, 0, 0])
+    for (const [steps, params] of [[1, []], [1.5, [1]], [2 ** 32, [1]]]) {
+      let threw = false
+      try { x.newtonSchulz(steps, params) } catch (_) { threw = true }
+      assert(threw, 'invalid polynomial arguments should fail')
+    }
+    for (const params of [new Float32Array(2), new Float64Array(1)]) {
+      let threw = false
+      try { x._rt._core.ffi.poly_tensor_newton_schulz(x._ctx, x._tensor, 1, params, 2, 0) }
+      catch (err) { threw = err instanceof RangeError }
+      assert(threw, 'coefficient element type and count must match the C signature')
+    }
+  })
+
+  await test('linalg SVD full and reduced factors', async () => {
+    const x = new Tensor([[0, 3, 0], [4, 0, 0]])
+    const [u, s, vh] = x.svd(false)
+    assertShape(u.shape, [2, 2])
+    assertShape(s.shape, [2])
+    assertShape(vh.shape, [2, 3])
+    assertClose(await u.mul(s.unsqueeze(-2)).matmul(vh).toArray(), [0, 3, 0, 4, 0, 0])
+    assertClose(await s.toArray(), [4, 3])
+    const full = x.svd()
+    assertShape(full[2].shape, [3, 3])
+    assertClose(await full[2].dot(full[2].transpose(0, 1)).toArray(), [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  })
+
+  await test('SVD polar gradient at orthogonal columns', async () => {
+    const x = new Tensor([[2, 0], [0, 1]], {dtype: 'float32'})
+    const [u, , vh] = x.svd(false)
+    const loss = u.matmul(vh).mul(new Tensor([[0, 1], [0, 0]])).sum()
+    const [gradient] = loss.gradient(x)
+    // At a positive diagonal, d(U Vh)[0,1] = (dx[0,1] - dx[1,0]) / (x[0,0] + x[1,1]).
+    assertClose(await gradient.toArray(), [0, 1 / 3, -1 / 3, 0], 1e-5)
+  })
+
+  await test('qr stable rescales each column independently', async () => {
+    const x = new Tensor([[3e-22, 4e20], [4e-22, -3e20], [0, 0]])
+    const [q, r] = x.qr({mode: 'reduced', stable: true})
+    const only = x.qr({mode: 'r', stable: true})
+    const scale = new Tensor([1e-22, 1e20])
+    assertShape(q.shape, [3, 2])
+    assertShape(only.shape, [2, 2])
+    assertClose(await q.transpose(0, 1).dot(q).toArray(), [1, 0, 0, 1])
+    for (const factor of [r, only]) {
+      assertClose(await q.dot(factor.div(scale)).toArray(), [3, 4, 4, -3, 0, 0])
+    }
+  })
+
   await test('qr matches tinygrad probe', async () => {
     const cases = [
       { arr: [[1, 2], [3, 4]], q: [2, 2], r: [2, 2], flat: [1, 2, 3, 4] },
@@ -5845,6 +5900,66 @@ async function runTensorTests(pg, createRuntime) {
       new Tensor([[1, 1, 1], [1, 1, 1]]).solve(new Tensor([1, 1]))
     } catch (e) { ok = true }
     assert(ok, 'expected solve to reject non-square A')
+  })
+
+  await test('spectral signed eigenpairs and triangle selection', async () => {
+    const x = new Tensor([[[0, 100], [2, 0]], [[4, 100], [0, -1]]])
+    const [w, v] = x.eigh()
+    assertShape(w.shape, [2, 2])
+    assertShape(v.shape, [2, 2, 2])
+    const vt = v.transpose(-2, -1)
+    assertClose(await v.mul(w.unsqueeze(-2)).matmul(vt).toArray(), [0, 2, 2, 0, 4, 0, 0, -1], 1e-5)
+    assertClose(await vt.matmul(v).toArray(), [1, 0, 0, 1, 1, 0, 0, 1], 1e-5)
+    assertClose(await w.toArray(), [-2, 2, -1, 4], 1e-5)
+    const upper = await x.eigh('U')[0].toArray()
+    assertClose(upper.slice(0, 2), [-100, 100], 2e-5)
+    // A scaled reflection with a repeated eigenvalue. Check the equation
+    // without prescribing a particular basis in the two-dimensional space.
+    const a = new Tensor([[2, -2, 1], [-2, -1, 2], [1, 2, 2]])
+    const [values, basis] = a.eigh()
+    const residual = a.matmul(basis).sub(basis.mul(values.unsqueeze(-2)))
+    assertClose(await residual.toArray(), Array(9).fill(0), 1e-5)
+    assertClose(await values.toArray(), [-3, 3, 3], 1e-5)
+    assertClose(await basis.transpose(-2, -1).matmul(basis).toArray(),
+      [1, 0, 0, 0, 1, 0, 0, 0, 1], 1e-5)
+    let invalid = false
+    try { x.eigh('both') } catch (e) { invalid = e instanceof RangeError }
+    assert(invalid, 'invalid triangle selector')
+  })
+
+  await test('spectral pseudoinverse and rank cutoff', async () => {
+    const a = new Tensor([[4, 0], [0, 1], [0, 0]])
+    const b = new Tensor([2, -3, 10])
+    assertClose(await a.pinv().toArray(), [.25, 0, 0, 0, 1, 0])
+    assertClose(await a.pinv(.25).toArray(), [.25, 0, 0, 0, 0, 0])
+    assertClose(await a.lstsq(b, .25).toArray(), [.5, 0])
+    assertClose(await a.lstsq(b, 0).toArray(), [.5, -3])
+    const wide = new Tensor([[1, 1, 0], [2, 2, 0]])
+    assertClose(await wide.pinv().toArray(), [.1, .2, .1, .2, 0, 0], 1e-5)
+    for (const cutoff of [NaN, Infinity, -1]) {
+      for (const run of [() => a.pinv(cutoff), () => a.lstsq(b, cutoff)]) {
+        let invalid = false
+        try { run() } catch (e) { invalid = e instanceof RangeError }
+        assert(invalid, 'invalid relative cutoff')
+      }
+    }
+  })
+
+  await test('spectral gradients at repeated singular values', async () => {
+    const x = new Tensor([[1, 0], [0, 1]], {dtype: 'float32'})
+    const loss = x.pinv().mul(new Tensor([[0, 1], [0, 0]])).sum()
+    assertClose(await loss.gradient(x)[0].toArray(), [0, -1, 0, 0], 1e-5)
+    const a = new Tensor([[2, 0], [1, 2]], {dtype: 'float32'})
+    const [w] = a.eigh()
+    assertClose(await w.square().sum().gradient(a)[0].toArray(), [4, 0, 4, 4], 1e-5)
+  })
+
+  await test('lstsq retains weak singular directions in tall and wide systems', async () => {
+    const a = new Tensor([[1, 0], [0, 0.001], [0, 0]])
+    const x = a.lstsq(new Tensor([2, 0.003, 1]))
+    assertClose(await x.toArray(), [2, 3], 1e-5)
+    const y = a.transpose(-2, -1).lstsq(new Tensor([2, 0.003]))
+    assertClose(await y.toArray(), [2, 3, 0], 1e-5)
   })
 
   await test('lstsq matches numpy torch probe', async () => {
@@ -8667,6 +8782,20 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await accepted(x).toArray(), [13,24])
     const obj = {weight:closure, forward:pg.function(function(a) { return a.add(this.weight) })}
     assertClose(await obj.forward(x).toArray(), [13,24])
+  })
+  await test('frontend parity function precompiled gradients', async () => {
+    for (const precompile of [false, true]) {
+      for (const precompileBackward of [false, true]) {
+        const pair = pg.function(a => [a.exp(), a.square(), a.add(1)], {precompile, precompileBackward})
+        const x = new Tensor([0.25, 0.875], {dtype:'float32'})
+        await x.realize()
+        const [p, q] = pair(x)
+        const [grad] = p.add(q).sum().gradient(x)
+        const [second] = grad.sum().gradient(x)
+        assertClose(await grad.toArray(), [Math.exp(0.25) + 0.5, Math.exp(0.875) + 1.75], 1e-5)
+        assertClose(await second.toArray(), [Math.exp(0.25) + 2, Math.exp(0.875) + 2], 1e-5)
+      }
+    }
   })
   await test('frontend parity function snapshots state and rejects invalid owners', async () => {
     const state = new Tensor([1], {dtype:'float32'}), x = new Tensor([3], {dtype:'float32'})

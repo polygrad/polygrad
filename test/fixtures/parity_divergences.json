@@ -25,6 +25,44 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-077",
+      "status": "pending_evidence",
+      "stages": ["tensor"],
+      "area": "Opt-in column scaling for QR",
+      "tinygrad": "The pinned QR uses the column sum of squares directly. It exposes no scaling option.",
+      "polygrad": "stable=True divides each column by a positive scale before Householder steps and rescales R. Compute in at least float32. Reuse the same static and bounded-row contracts as ordinary QR. Default QR remains unchanged.",
+      "rationale": "Protect the column norm from extreme input magnitudes without changing default graph parity. The output dtype and the backend's emulated float storage still constrain representable results.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/mixin/op.py:qr",
+        "src/tensor.c:qr_scaled",
+        "py/tests/test_linalg.py:test_qr_stable_mixed_columns",
+        "py/tests/test_qr_dynamic.py:test_qr_dynamic_rows_full_rank_gradient"
+      ],
+      "close_when": "Review this extension against future upstream scaling support. No parity mismatch is permitted by this entry."
+    },
+    {
+      "id": "PG-DIV-076",
+      "status": "pending_evidence",
+      "stages": ["tensor"],
+      "area": "SVD stability and basis completion",
+      "tinygrad": "The pinned QR and Jacobi decomposition performs 4*k rounds, divides by nonzero singular values and embeds the leading basis into a full identity. It leaves zero columns in the basis for a zero matrix and splits an empty pair list at k=1.",
+      "polygrad": "Use a detached maximum magnitude per matrix before QR, at least float32 arithmetic, size-dependent sweeps for convergence and a second QR on sorted columns to complete the basis. Update paired columns of stacked U and V directly and cycle the columns to maintain the reference pairing order. Use the scaled rationalized tangent so a zero correlation preserves the rotation derivative for distinct norms. Rotate the leading Q columns directly. Reuse precompiled Householder and Jacobi steps in eager and placed Model execution. Skip rotations for k below two and use two rotations for the single pair at k=2, including one refinement for near-parallel columns. Default Tensor.qr and the Newton-Schulz polynomial retain their existing graphs.",
+      "rationale": "Avoid overflow and underflow in the initial sum of squares. Preserve orthonormal factors when the input loses rank and gradients at orthogonal columns with distinct norms. The resulting SVD graph and singular vector choices can differ from the pin.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/mixin/op.py:svd",
+        "src/tensor.c:svd_build",
+        "src/engine/realize.c:poly_linear_effect_sink",
+        "test/test_placement.c:model_preserves_precompiled_function_boundaries",
+        "py/tests/test_linalg.py:test_linalg_model_roundtrip",
+        "bench/bench_linalg.py",
+        "py/tests/test_linalg.py:test_linalg_gradient",
+        "py/tests/test_linalg.py:test_svd_and_qr_rank_deficient_batches",
+        "py/tests/test_linalg.py:test_svd_scaling_and_dtype",
+        "py/tests/test_linalg.py:test_svd_zero_or_one_column"
+      ],
+      "close_when": "Review the graph differences against the next pin and retain numerical tests for reconstruction, orthogonality and sorted singular values. This entry grants no parity allowance."
+    },
+    {
       "id": "PG-DIV-075",
       "status": "approved",
       "stages": [
