@@ -77,6 +77,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_clamp: (a0, a1, a2, a3) => Module._poly_tensor_clamp((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0)),
   poly_tensor_clone: (a0, a1, a2) => Module._poly_tensor_clone((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_clone_into: (a0, a1, a2) => Module._poly_tensor_clone_into((a0 || 0), (a1 || 0), (a2 || 0)),
+  poly_tensor_cond: (a0, a1, a2) => Module._poly_tensor_cond((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_const_float_by_id: (a0, a1, a2, a3) => Module._poly_tensor_const_float_by_id((a0 || 0), a1, Number(a2), Number(a3)),
   poly_tensor_const_int_by_id: (a0, a1, a2, a3) => Module._poly_tensor_const_int_by_id((a0 || 0), integer64(a1, false), Number(a2), Number(a3)),
   poly_tensor_const_like_float: (a0, a1, a2) => Module._poly_tensor_const_like_float((a0 || 0), (a1 || 0), a2),
@@ -93,6 +94,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_cummin: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_cummin, [(a0 || 0), (a1 || 0), Number(a2)], 'poly_tensor_cummin', 2),
   poly_tensor_cumprod: (a0, a1, a2) => Module._poly_tensor_cumprod((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_cumsum: (a0, a1, a2) => Module._poly_tensor_cumsum((a0 || 0), (a1 || 0), Number(a2)),
+  poly_tensor_det: (a0, a1) => Module._poly_tensor_det((a0 || 0), (a1 || 0)),
   poly_tensor_detach: (a0, a1) => Module._poly_tensor_detach((a0 || 0), (a1 || 0)),
   poly_tensor_diag: (a0, a1) => Module._poly_tensor_diag((a0 || 0), (a1 || 0)),
   poly_tensor_diagonal: (a0, a1, a2, a3, a4) => Module._poly_tensor_diagonal((a0 || 0), (a1 || 0), integer64(a2, false), Number(a3), Number(a4)),
@@ -102,6 +104,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_dot_dtype_by_id: (a0, a1, a2, a3) => Module._poly_tensor_dot_dtype_by_id((a0 || 0), (a1 || 0), (a2 || 0), Number(a3)),
   poly_tensor_dropout: (a0, a1, a2, a3) => Module._poly_tensor_dropout((a0 || 0), (a1 || 0), a2, Number(a3)),
   poly_tensor_eigh: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_eigh, [(a0 || 0), (a1 || 0), +!!a2], 'poly_tensor_eigh', 2),
+  poly_tensor_eigvalsh: (a0, a1, a2) => Module._poly_tensor_eigvalsh((a0 || 0), (a1 || 0), +!!a2),
   poly_tensor_elu: (a0, a1, a2) => Module._poly_tensor_elu((a0 || 0), (a1 || 0), a2),
   poly_tensor_elu_tensor: (a0, a1, a2) => Module._poly_tensor_elu_tensor((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_embedding_apply: (a0, a1, a2) => Module._poly_tensor_embedding_apply((a0 || 0), (a1 || 0), (a2 || 0)),
@@ -140,6 +143,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_hardswish: (a0, a1) => Module._poly_tensor_hardswish((a0 || 0), (a1 || 0)),
   poly_tensor_index_select: (a0, a1, a2, a3) => Module._poly_tensor_index_select((a0 || 0), (a1 || 0), Number(a2), (a3 || 0)),
   poly_tensor_instancenorm_apply: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_instancenorm_apply((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), Number(a4), a5),
+  poly_tensor_inv: (a0, a1) => Module._poly_tensor_inv((a0 || 0), (a1 || 0)),
   poly_tensor_isclose: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_isclose((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), +!!a5),
   poly_tensor_isfinite: (a0, a1) => Module._poly_tensor_isfinite((a0 || 0), (a1 || 0)),
   poly_tensor_isinf: (a0, a1) => Module._poly_tensor_isinf((a0 || 0), (a1 || 0)),
@@ -176,6 +180,9 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_lstm_cell: (a0, a1, a2, a3, a4, a5, a6, a7) => callTensorOutputs(Module._poly_tensor_lstm_cell, [(a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), (a5 || 0), (a6 || 0), (a7 || 0)], 'poly_tensor_lstm_cell', 2),
   poly_tensor_lstsq: (a0, a1, a2) => Module._poly_tensor_lstsq((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_lstsq_rcond: (a0, a1, a2, a3) => Module._poly_tensor_lstsq_rcond((a0 || 0), (a1 || 0), (a2 || 0), a3),
+  poly_tensor_lu: (a0, a1) => callTensorOutputs(Module._poly_tensor_lu, [(a0 || 0), (a1 || 0)], 'poly_tensor_lu', 3),
+  poly_tensor_matrix_norm: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_matrix_norm((a0 || 0), (a1 || 0), Number(a2), Number(a3), Number(a4), +!!a5),
+  poly_tensor_matrix_rank: (a0, a1, a2, a3, a4) => Module._poly_tensor_matrix_rank((a0 || 0), (a1 || 0), a2, a3, +!!a4),
   poly_tensor_max: (a0, a1, a2, a3, a4) => {
     if (!Array.isArray(a2) || !Number.isInteger(a3) || a3 < 0 || a3 > 64 || a2.length !== a3 * 1) throw new RangeError('invalid dimension array')
     for (const value of a2) integer64(value)
@@ -285,6 +292,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_sign: (a0, a1) => Module._poly_tensor_sign((a0 || 0), (a1 || 0)),
   poly_tensor_silu: (a0, a1) => Module._poly_tensor_silu((a0 || 0), (a1 || 0)),
   poly_tensor_sinh: (a0, a1) => Module._poly_tensor_sinh((a0 || 0), (a1 || 0)),
+  poly_tensor_slogdet: (a0, a1) => callTensorOutputs(Module._poly_tensor_slogdet, [(a0 || 0), (a1 || 0)], 'poly_tensor_slogdet', 2),
   poly_tensor_softmax: (a0, a1, a2) => Module._poly_tensor_softmax((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_softmax_dtype_by_id: (a0, a1, a2, a3, a4) => Module._poly_tensor_softmax_dtype_by_id((a0 || 0), (a1 || 0), Number(a2), Number(a3), +!!a4),
   poly_tensor_softplus: (a0, a1, a2) => Module._poly_tensor_softplus((a0 || 0), (a1 || 0), a2),
@@ -305,6 +313,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     return callWithInt64(Module._poly_tensor_sum_dtype_by_id, (a0 || 0), (a1 || 0), a2, Number(a3), +!!a4, Number(a5))
   },
   poly_tensor_svd: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_svd, [(a0 || 0), (a1 || 0), +!!a2], 'poly_tensor_svd', 3),
+  poly_tensor_svdvals: (a0, a1) => Module._poly_tensor_svdvals((a0 || 0), (a1 || 0)),
   poly_tensor_tan: (a0, a1) => Module._poly_tensor_tan((a0 || 0), (a1 || 0)),
   poly_tensor_tanh: (a0, a1) => Module._poly_tensor_tanh((a0 || 0), (a1 || 0)),
   poly_tensor_to_device: (a0, a1, a2) => Module._poly_tensor_to_device((a0 || 0), (a1 || 0), Number(a2)),
@@ -323,6 +332,11 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     if (!Array.isArray(a2) || !Number.isInteger(a3) || a3 < 0 || a3 > 64 || a2.length !== a3 * 1) throw new RangeError('invalid dimension array')
     for (const value of a2) integer64(value)
     return callWithInt64(Module._poly_tensor_var_axes, (a0 || 0), (a1 || 0), a2, Number(a3), +!!a4, (a5 || 0))
+  },
+  poly_tensor_vector_norm: (a0, a1, a2, a3, a4, a5) => {
+    if (!Array.isArray(a3) || !Number.isInteger(a4) || a4 < 0 || a4 > 64 || a3.length !== a4 * 1) throw new RangeError('invalid dimension array')
+    for (const value of a3) integer64(value)
+    return callWithArrays(Module._poly_tensor_vector_norm, [(a0 || 0), (a1 || 0), a2, a3, Number(a4), +!!a5], [3])
   },
   poly_type_verify_kernel_graph: (a0, a1) => Module._poly_type_verify_kernel_graph((a0 || 0), (a1 || 0)),
   poly_uop_abs: (a0, a1) => Module._poly_uop_abs((a0 || 0), (a1 || 0)),

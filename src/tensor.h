@@ -537,6 +537,55 @@ int poly_tensor_eigh(
     PolyTensor **out_v
 );
 
+/* Value-only spectral operations use the same ordering as svd and eigh.
+ * Rank uses max(atol, rtol * largest). Pass -1 for automatic rtol. */
+PolyTensor *poly_tensor_svdvals(PolyCtx *ctx, PolyTensor *src);
+PolyTensor *poly_tensor_eigvalsh(PolyCtx *ctx, PolyTensor *src, bool upper);
+PolyTensor *poly_tensor_matrix_rank(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    double atol,
+    double rtol,
+    bool hermitian
+);
+PolyTensor *poly_tensor_vector_norm(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    double order,
+    int64_t *axes,
+    int n_axes,
+    bool keepdim
+);
+/* Matrix orders ±1 and ±2 use their numerical values. */
+enum { POLY_NORM_FRO = 0, POLY_NORM_NUC = 3, POLY_NORM_INF = 4 };
+PolyTensor *poly_tensor_matrix_norm(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int order,
+    int row_axis,
+    int col_axis,
+    bool keepdim
+);
+PolyTensor *poly_tensor_cond(PolyCtx *ctx, PolyTensor *src, int order);
+
+/* Partial pivoting, A = P @ L @ U. P is m by m, L is m by min(m,n)
+ * and U is min(m,n) by n. All output slots are distinct and owned. */
+int poly_tensor_lu(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    PolyTensor **out_p,
+    PolyTensor **out_l,
+    PolyTensor **out_u
+);
+PolyTensor *poly_tensor_inv(PolyCtx *ctx, PolyTensor *src);
+PolyTensor *poly_tensor_det(PolyCtx *ctx, PolyTensor *src);
+int poly_tensor_slogdet(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    PolyTensor **out_sign,
+    PolyTensor **out_logabsdet
+);
+
 int poly_tensor_sort(
     PolyCtx *ctx,
     PolyTensor *src,

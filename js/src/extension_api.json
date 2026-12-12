@@ -1404,6 +1404,27 @@
     "ownership": "borrowed",
     "cleanup": false
   },
+  "poly_tensor_cond": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "int",
+        "order"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_const_float_by_id": {
     "return": "PolyTensor *",
     "args": [
@@ -1718,6 +1739,23 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_det": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_detach": {
     "return": "PolyTensor *",
     "args": [
@@ -1934,6 +1972,27 @@
     ],
     "failure": -1,
     "ownership": "value",
+    "cleanup": false
+  },
+  "poly_tensor_eigvalsh": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "_Bool",
+        "upper"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
     "cleanup": false
   },
   "poly_tensor_elu": {
@@ -2512,6 +2571,23 @@
       [
         "double",
         "eps"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
+  "poly_tensor_inv": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
       ]
     ],
     "arrays": [],
@@ -3129,6 +3205,116 @@
       [
         "double",
         "rcond"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
+  "poly_tensor_lu": {
+    "return": "int",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "PolyTensor **",
+        "out_p"
+      ],
+      [
+        "PolyTensor **",
+        "out_l"
+      ],
+      [
+        "PolyTensor **",
+        "out_u"
+      ]
+    ],
+    "arrays": [
+      [
+        2,
+        -1,
+        4,
+        "out"
+      ],
+      [
+        3,
+        -1,
+        4,
+        "out"
+      ],
+      [
+        4,
+        -1,
+        4,
+        "out"
+      ]
+    ],
+    "failure": -1,
+    "ownership": "value",
+    "cleanup": false
+  },
+  "poly_tensor_matrix_norm": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "int",
+        "order"
+      ],
+      [
+        "int",
+        "row_axis"
+      ],
+      [
+        "int",
+        "col_axis"
+      ],
+      [
+        "_Bool",
+        "keepdim"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
+  "poly_tensor_matrix_rank": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "double",
+        "atol"
+      ],
+      [
+        "double",
+        "rtol"
+      ],
+      [
+        "_Bool",
+        "hermitian"
       ]
     ],
     "arrays": [],
@@ -4343,6 +4529,44 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_slogdet": {
+    "return": "int",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "PolyTensor **",
+        "out_sign"
+      ],
+      [
+        "PolyTensor **",
+        "out_logabsdet"
+      ]
+    ],
+    "arrays": [
+      [
+        2,
+        -1,
+        4,
+        "out"
+      ],
+      [
+        3,
+        -1,
+        4,
+        "out"
+      ]
+    ],
+    "failure": -1,
+    "ownership": "value",
+    "cleanup": false
+  },
   "poly_tensor_softmax": {
     "return": "PolyTensor *",
     "args": [
@@ -4754,6 +4978,23 @@
     "ownership": "value",
     "cleanup": false
   },
+  "poly_tensor_svdvals": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_tan": {
     "return": "PolyTensor *",
     "args": [
@@ -5021,6 +5262,46 @@
       [
         2,
         3,
+        8,
+        "in"
+      ]
+    ],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
+  "poly_tensor_vector_norm": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "double",
+        "order"
+      ],
+      [
+        "int64_t *",
+        "axes"
+      ],
+      [
+        "int",
+        "n_axes"
+      ],
+      [
+        "_Bool",
+        "keepdim"
+      ]
+    ],
+    "arrays": [
+      [
+        3,
+        4,
         8,
         "in"
       ]

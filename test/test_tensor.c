@@ -6787,6 +6787,66 @@ TEST(pe, linalg_spectral_outputs_and_cutoffs) {
   PASS();
 }
 
+TEST(pe, linalg_factor_ownership_and_reductions) {
+  PolyCtx *foreign = poly_ctx_new();
+  for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, policy), 0);
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3, 3}, 3, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(x);
+    PolyTensor *p = x, *l = x, *u = x, *sign = x, *logabs = x;
+    ASSERT_INT_EQ(poly_tensor_lu(foreign, x, &p, &l, &u), -1);
+    ASSERT_TRUE(!p && !l && !u);
+    ASSERT_INT_EQ(poly_tensor_lu(ctx, x, &p, &p, &u), -1);
+    ASSERT_INT_EQ(poly_tensor_slogdet(ctx, x, &sign, &sign), -1);
+    ASSERT_PTR_EQ(poly_tensor_det(foreign, x), NULL);
+    ASSERT_PTR_EQ(poly_tensor_inv(foreign, x), NULL);
+    ASSERT_PTR_EQ(poly_tensor_svdvals(foreign, x), NULL);
+    ASSERT_PTR_EQ(poly_tensor_eigvalsh(foreign, x, false), NULL);
+    ASSERT_PTR_EQ(poly_tensor_matrix_rank(ctx, x, NAN, -1, false), NULL);
+    ASSERT_PTR_EQ(poly_tensor_vector_norm(ctx, x, 2, NULL, 1, false), NULL);
+    ASSERT_PTR_EQ(poly_tensor_matrix_norm(ctx, x, POLY_NORM_NUC, -1, 2, true), NULL);
+    ASSERT_PTR_EQ(poly_tensor_cond(ctx, x, 99), NULL);
+    for (int fail = 0; fail < 5; fail++) {
+      poly_test_tensor_alloc_fail_after(fail < 3 ? fail : fail - 3);
+      int rc = fail < 3 ? poly_tensor_lu(ctx, x, &p, &l, &u)
+                        : poly_tensor_slogdet(ctx, x, &sign, &logabs);
+      poly_test_tensor_alloc_fail_after(-1);
+      ASSERT_INT_EQ(rc, -1);
+      ASSERT_TRUE(fail < 3 ? (!p && !l && !u) : (!sign && !logabs));
+      ASSERT_INT_EQ(ctx->n_tensors, 1);
+    }
+    ASSERT_INT_EQ(poly_tensor_lu(ctx, x, &p, &l, &u), 0);
+    ASSERT_INT_EQ(poly_tensor_slogdet(ctx, x, &sign, &logabs), 0);
+    int64_t axes[] = {0, 2};
+    PolyTensor *outputs[] = {
+        p,
+        l,
+        u,
+        sign,
+        logabs,
+        poly_tensor_det(ctx, x),
+        poly_tensor_inv(ctx, x),
+        poly_tensor_svdvals(ctx, x),
+        poly_tensor_eigvalsh(ctx, x, true),
+        poly_tensor_matrix_rank(ctx, x, 0, -1, false),
+        poly_tensor_vector_norm(ctx, x, 2, axes, 2, false),
+        poly_tensor_matrix_norm(ctx, x, POLY_NORM_INF, -2, -1, true),
+        poly_tensor_cond(ctx, x, 2)};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(*outputs); i++) {
+      ASSERT_NOT_NULL(outputs[i]);
+      ASSERT_NOT_NULL(outputs[i]->uop_physical);
+      ASSERT_INT_EQ(outputs[i]->uop_logical != NULL, policy != POLY_LOGICAL_NEVER);
+      poly_tensor_release(outputs[i]);
+    }
+    poly_tensor_release(x);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    poly_ctx_destroy(ctx);
+  }
+  poly_ctx_destroy(foreign);
+  PASS();
+}
+
 TEST(pe, linalg_svd_allocation_failure_releases_partial_outputs) {
   PolyCtx *ctx = poly_ctx_new();
   PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_CPU);
