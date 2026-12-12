@@ -385,6 +385,18 @@ static PolyUOp *canonical_shape_dim(PolyCtx *ctx, int64_t max_dim, PolyUOp *dim_
   return dim ? poly_graph_rewrite(ctx, dim, poly_symbolic()) : NULL;
 }
 
+/* Tinygrad compares prod(ps) and prod(marg) as integers when the shapes
+ * are concrete (uop/ops.py:421-424). Never compare allocation maxima for
+ * symbolic dimensions. Fall back to the exact expression on overflow. */
+static int64_t static_shape_product(const int64_t *dims, PolyUOp *const *dim_uops, int ndim) {
+  for (int i = 0; dim_uops && i < ndim; i++) {
+    PolyUOp *dim = dim_uops[i];
+    int64_t size;
+    if (dim && (dim->n_src || poly_uop_const_i64(dim, &size) != 0 || size != dims[i])) return -1;
+  }
+  return poly_shape_numel_checked(dims, ndim);
+}
+
 static PolyUOp *exact_shape_product(
     PolyCtx *ctx,
     const int64_t *max_dims,
@@ -753,6 +765,7 @@ static bool broadcast_shape_entries(
 static PolyUOp *shape_resolve_function_dim(PolyCtx *ctx, PolyUOp *dim, PolyUOp *function) {
   if (!ctx || !dim || !function || function->op != POLY_OP_FUNCTION || function->n_src < 1)
     return NULL;
+  if (dim->n_src == 0 && shape_dim_is_static(dim)) return dim;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, dim, &n_topo, NULL, false);
   if (!topo) return NULL;
@@ -1111,15 +1124,18 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
 
   /* RESHAPE: pinned tensor form is (value, shape_to_shape_arg(shape)). */
   if (op == POLY_OP_RESHAPE && u->arg.kind == POLY_ARG_NONE && u->n_src == 2) {
-    int8_t in_ndim = SRC_NDIM(0);
-    if (in_ndim < 0) return make_entry_none(ctx);
+    ShapeCacheEntry *input = shape_cache_lookup(ctx, u->src[0]);
+    if (!input || input->ndim < 0) return make_entry_none(ctx);
     int64_t dims[POLY_MAX_DIMS];
     PolyUOp *dim_uops[POLY_MAX_DIMS];
     int n = 0;
     if (!shape_arg_values(ctx, u->src[1], dims, dim_uops, &n)) return make_entry_none(ctx);
-    /* Pinned uop/ops.py:330-333 requires exact input/output cardinality.
-     * Compare canonical products, not products of allocation maxima. */
-    PolyUOp *input_product = exact_shape_product(ctx, SRC_DIMS(0), SRC_DIM_UOPS(0), in_ndim);
+    int64_t input_size = static_shape_product(input->dims, input->dim_uops, input->ndim);
+    int64_t output_size = static_shape_product(dims, dim_uops, n);
+    if (input_size >= 0 && output_size >= 0)
+      return input_size == output_size ? make_entry_dims_uops(ctx, dims, dim_uops, n)
+                                       : make_entry_none(ctx);
+    PolyUOp *input_product = exact_shape_product(ctx, input->dims, input->dim_uops, input->ndim);
     PolyUOp *output_product = exact_shape_product(ctx, dims, dim_uops, n);
     if (!input_product || !output_product) return make_entry_none(ctx);
     if (input_product != output_product) {

@@ -488,6 +488,33 @@ TEST(shape, reshape_expand_reject_negative_shape_ranges) {
   PASS();
 }
 
+TEST(shape, reshape_checked_static_products_and_symbolic_maxima) {
+  /* Shape queries only. Python integers distinguish these products even
+   * though both would wrap to zero in unsigned 64-bit arithmetic. */
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  int64_t huge = INT64_C(1) << 62;
+  PolyUOp *noop = poly_uop0(ctx, POLY_OP_NOOP, POLY_FLOAT32, poly_arg_none());
+  PolyUOp *large = poly_uop_reshape(ctx, noop, (int64_t[]){huge, 4}, 2);
+  PolyUOp *empty = poly_uop_reshape(ctx, noop, (int64_t[]){huge, 4, 0}, 3);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, poly_uop_reshape(ctx, large, (int64_t[]){2, huge, 2}, 3)), 3);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, poly_uop_reshape(ctx, large, (int64_t[]){huge, 8}, 2)), -1);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, poly_uop_reshape(ctx, empty, (int64_t[]){0}, 1)), 1);
+  PolyUOp *scalar = poly_uop_reshape(ctx, poly_test_buffer(ctx, POLY_FLOAT32, 1), NULL, 0);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, scalar), 0);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, poly_uop_reshape(ctx, scalar, (int64_t[]){1, 1}, 2)), 2);
+
+  PolyUOp *n =
+      poly_uop_variable(ctx, "rows", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
+  PolyUOp *symbolic = poly_test_buffer_var(ctx, POLY_FLOAT32, n, NULL, 0);
+  ASSERT_NOT_NULL(symbolic);
+  PolyUOp *wrong = poly_uop_reshape(ctx, symbolic, (int64_t[]){2, 4}, 2);
+  ASSERT_NOT_NULL(wrong);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, wrong), -1);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(shape, reshape_cardinality_and_expand_use_exact_dimensions) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

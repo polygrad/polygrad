@@ -786,6 +786,31 @@ static PolyUOp *binding_publication_call(PolyCtx *ctx, int64_t value, bool used)
   );
 }
 
+TEST(schedule_runtime, shared_kernel_preserves_binding_across_schedules) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  for (int i = 0; i < 3; i++) {
+    int64_t value = INT64_C(4294967303) + i;
+    PolyUOp *outer = binding_publication_call(ctx, value, true);
+    PolyUOp *kernel = outer->src[0]->src[0];
+    PolyUOp *repeated = poly_uop2(ctx, POLY_OP_LINEAR, POLY_VOID, kernel, kernel, poly_arg_none());
+    PolyUOp *call =
+        poly_uop2(ctx, POLY_OP_CALL, POLY_VOID, repeated, outer->src[1], poly_arg_none());
+    PolyVarBinding *bindings = NULL;
+    int count = 0;
+    PolyUOp *linear = poly_create_linear_with_vars(ctx, call, &bindings, &count);
+    ASSERT_NOT_NULL(linear);
+    ASSERT_INT_EQ(linear->n_src, 2);
+    ASSERT_INT_EQ(count, 1);
+    ASSERT_TRUE(bindings[0].value == value);
+    for (int j = 0; j < 2; j++)
+      ASSERT_PTR_EQ(bindings[0].var, linear->src[j]->src[0]->src[0]);
+    free(bindings);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(schedule_runtime, binding_publication_rejects_narrowing) {
   /* create_linear_with_vars preserves values and PARAM substitution together. */
   const int64_t values[] = {

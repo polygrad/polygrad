@@ -110,7 +110,7 @@ int poly_test_device_query_count(bool reset) {
  * singleton/empty tuples, must not pass through constructor canonicalization. */
 PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
   if (!ctx || !u) return NULL;
-  if (u->device_cache) return u->device_cache;
+  if (u->device_cache || u->device_absent) return u->device_cache;
   if (cache) {
     void *cached = poly_map_get(cache, poly_ptr_hash(u), u, poly_ptr_eq);
     if (cached) return cached == &no_device_uop_cache_value ? NULL : cached;
@@ -120,6 +120,7 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
 #endif
 
   PolyUOp *result = NULL;
+  bool known = false;
   if (u->op == POLY_OP_DEVICE) {
     if (u->arg.kind == POLY_ARG_STRING || u->arg.kind == POLY_ARG_STRING_TUPLE) result = u;
   } else if ((u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) &&
@@ -131,6 +132,8 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
       );
     else if (u->arg.param->device)
       result = poly_device_uop_from_name(ctx, u->arg.param->device);
+    else
+      known = true;
   } else if (u->op == POLY_OP_STAGE && u->arg.kind == POLY_ARG_BUFFERIZE_OPTS) {
     if (u->arg.bufferize_opts.device_is_tuple)
       result = poly_uop0(
@@ -139,6 +142,8 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
       );
     else if (u->arg.bufferize_opts.device)
       result = poly_device_uop_from_name(ctx, u->arg.bufferize_opts.device);
+    else
+      known = true;
   } else if (u->op == POLY_OP_COPY && u->arg.kind == POLY_ARG_STRING) {
     result = poly_device_uop_from_name(ctx, u->arg.str);
   } else if (u->op == POLY_OP_COPY && u->arg.kind == POLY_ARG_STRING_TUPLE) {
@@ -152,6 +157,7 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
                  : poly_device_uop_from_name(ctx, u->arg.allreduce.device);
   } else if (u->op == POLY_OP_AFTER && u->n_src >= 1) {
     result = poly_uop_device_uop_cached(ctx, u->src[0], cache);
+    known = u->src[0]->device_absent;
   } else if (u->op == POLY_OP_MSELECT && u->n_src >= 1 && u->arg.kind == POLY_ARG_INT) {
     PolyUOp *source_device = poly_uop_device_uop_cached(ctx, u->src[0], cache);
     if (source_device && source_device->arg.kind == POLY_ARG_STRING_TUPLE && u->arg.i >= 0 &&
@@ -171,14 +177,18 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
     if (complete)
       result = poly_uop0(ctx, POLY_OP_DEVICE, POLY_VOID, poly_arg_string_tuple(names, u->n_src));
     free(names);
-  } else if (u->op != POLY_OP_CONST) {
-    for (int i = 0; i < u->n_src && !result; i++)
+  } else {
+    known = true;
+    for (int i = 0; u->op != POLY_OP_CONST && i < u->n_src && !result; i++) {
       result = poly_uop_device_uop_cached(ctx, u->src[i], cache);
+      if (!result && !u->src[i]->device_absent) known = false;
+    }
   }
 
-  /* Pinned UOp.device is a recursive_property. Cache successful results on
-   * the node even without a pass-local map. NULL can also mean allocation
-   * failure, so do not make it a permanent negative result. */
+  /* Like the pin's recursive_property, visit shared deviceless expressions
+   * once even without a pass-local map. A synthesized DEVICE can fail to
+   * allocate. Only memoize absence proved all the way down to the leaves. */
+  u->device_absent = !result && known;
   u->device_cache = result;
   if (cache)
     poly_map_set(

@@ -2692,6 +2692,26 @@ TEST(uop, device_admission_reuses_immutable_proof) {
   PASS();
 }
 
+TEST(uop, device_property_memoizes_shared_deviceless_graphs) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *node = poly_uop_const_float(ctx, 1.0);
+  for (int i = 0; i < 16; ++i)
+    node = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, node, node, poly_arg_none());
+  poly_test_device_query_count(true);
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, node, NULL), NULL);
+  int visits = poly_test_device_query_count(false);
+  ASSERT_TRUE(visits <= 17);
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, node, NULL), NULL);
+  ASSERT_INT_EQ(poly_test_device_query_count(false), visits);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *mixed = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, node, x, poly_arg_none());
+  ASSERT_PTR_EQ(
+      poly_uop_device_uop_cached(ctx, mixed, NULL), poly_device_uop(ctx, POLY_DEVICE_CPU)
+  );
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, device_property_reuses_node_owned_result) {
   PolyCtx *ctx = poly_ctx_new();
   PolyParamArg arg = {.slot = 0, .addrspace = POLY_ADDR_GLOBAL, .device = "CPU:1"};

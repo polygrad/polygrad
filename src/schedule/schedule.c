@@ -5,6 +5,7 @@
 #include "ctx.h"
 #include "device.h"
 #include "engine/jit.h"
+#include "hashmap.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
 #include "schedule/memory.h"
@@ -766,11 +767,21 @@ static bool append_var(PolyUOp ***vars, int *count, int *capacity, PolyUOp *var)
 static bool collect_used_vars(PolyCtx *ctx, PolyUOp *linear, PolyUOp ***vars_out, int *count_out) {
   PolyUOp **vars = NULL;
   int count = 0, capacity = 0;
+  /* The union depends only on each immutable AST. Preserve the first
+   * occurrence order for expressions shared by different kernels. */
+  PolyMap *seen = linear->n_src > 1 ? poly_map_try_new(16) : NULL;
+  if (linear->n_src > 1 && !seen) return false;
   for (int i = 0; i < linear->n_src; i++) {
     PolyUOp *call = linear->src[i];
     if (!call || call->op != POLY_OP_CALL || call->n_src < 1) goto fail;
+    PolyUOp *ast = call->src[0];
+    if (seen) {
+      uint32_t hash = poly_ptr_hash(ast);
+      if (poly_map_get(seen, hash, ast, poly_ptr_eq)) continue;
+      if (!poly_map_try_set(seen, hash, ast, ast, poly_ptr_eq)) goto fail;
+    }
     int n_topo = 0;
-    PolyUOp **topo = poly_uop_toposort_alloc(ctx, call->src[0], &n_topo);
+    PolyUOp **topo = poly_uop_toposort_alloc(ctx, ast, &n_topo);
     if (!topo) goto fail;
     bool ok = true;
     for (int j = 0; j < n_topo; j++)
@@ -781,10 +792,12 @@ static bool collect_used_vars(PolyCtx *ctx, PolyUOp *linear, PolyUOp ***vars_out
     poly_uop_toposort_free(topo);
     if (!ok) goto fail;
   }
+  poly_map_destroy(seen);
   *vars_out = vars;
   *count_out = count;
   return true;
 fail:
+  poly_map_destroy(seen);
   free(vars);
   return false;
 }
@@ -909,7 +922,11 @@ static bool same_copy_index(PolyUOp *left, PolyUOp *right) {
 }
 
 /* Current Tinygrad schedule/__init__.py:assert_all_same_devices. */
-static bool assert_all_same_devices(PolyCtx *ctx, PolyUOp *ast) {
+static bool assert_all_same_devices(PolyCtx *ctx, PolyUOp *ast, PolyMap *validated) {
+  /* PARAM devices are properties of the AST. COPY eligibility still depends
+   * on each CALL's concrete arguments and must be checked before this. */
+  uint32_t hash = poly_ptr_hash(ast);
+  if (validated && poly_map_get(validated, hash, ast, poly_ptr_eq)) return true;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, ast, &n_topo);
   if (!topo) return false;
@@ -928,7 +945,7 @@ static bool assert_all_same_devices(PolyCtx *ctx, PolyUOp *ast) {
     }
   }
   poly_uop_toposort_free(topo);
-  return ok;
+  return ok && (!validated || poly_map_try_set(validated, hash, ast, ast, poly_ptr_eq));
 }
 
 /* Current tinygrad schedule/__init__.py:simplify_copy_kernel. */
@@ -949,7 +966,7 @@ static PolyUOp *simplify_copy_kernel(PolyCtx *ctx, PolyUOp *sink) {
 }
 
 /* Current tinygrad schedule/__init__.py:copy_kernel_to_copy_uop. */
-static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call) {
+static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *validated) {
   if (!ctx || !call || call->op != POLY_OP_CALL || call->n_src < 3 || !call->src[0] ||
       call->src[0]->op != POLY_OP_SINK)
     return call;
@@ -959,32 +976,33 @@ static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call) {
   bool same_device = dst_device == src_device;
   bool disk = dst_device && dst_device->arg.kind == POLY_ARG_STRING &&
               strncmp(dst_device->arg.str, "DISK", 4) == 0;
-  if (same_device && !disk) return assert_all_same_devices(ctx, call->src[0]) ? call : NULL;
+  if (same_device && !disk)
+    return assert_all_same_devices(ctx, call->src[0], validated) ? call : NULL;
 
   PolyUOp *sink = simplify_copy_kernel(ctx, call->src[0]);
   if (!sink || sink->op != POLY_OP_SINK || sink->n_src != 1)
-    return assert_all_same_devices(ctx, call->src[0]) ? call : NULL;
+    return assert_all_same_devices(ctx, call->src[0], validated) ? call : NULL;
   PolyUOp *effect = sink->src[0], *range = NULL;
   if (effect->op == POLY_OP_END) {
     if (effect->n_src != 2 || !effect->src[0] || !effect->src[1] ||
         effect->src[1]->op != POLY_OP_RANGE)
-      return assert_all_same_devices(ctx, sink) ? call : NULL;
+      return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
     range = effect->src[1];
     effect = effect->src[0];
   }
   if (!effect || effect->op != POLY_OP_STORE || effect->n_src != 2)
-    return assert_all_same_devices(ctx, sink) ? call : NULL;
+    return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
   PolyUOp *dst = effect->src[0], *src = effect->src[1];
   if (!dst || !src || dst->op != POLY_OP_INDEX || src->op != POLY_OP_INDEX || dst->n_src != 2 ||
       src->n_src != 2 || !dst->src[0] || !src->src[0] || dst->src[0]->op != POLY_OP_PARAM ||
       src->src[0]->op != POLY_OP_PARAM || !same_copy_index(dst->src[1], src->src[1]) ||
       (range && dst->src[1] != range))
-    return assert_all_same_devices(ctx, sink) ? call : NULL;
+    return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
   PolyUOp *dst_param = dst->src[0], *src_param = src->src[0];
   if (dst_param->arg.kind != POLY_ARG_PARAM || !dst_param->arg.param ||
       src_param->arg.kind != POLY_ARG_PARAM || !src_param->arg.param ||
       dst_param->arg.param->slot != 0 || src_param->arg.param->slot != 1 || !dst_device)
-    return assert_all_same_devices(ctx, sink) ? call : NULL;
+    return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
 
   PolyUOp *copy = poly_uop_copy_to_device(ctx, src_param, dst_device);
   if (!copy) return NULL;
@@ -1004,15 +1022,22 @@ PolyUOp *poly_copy_from_store(PolyCtx *ctx, PolyUOp *linear) {
   if (!ctx || !linear || linear->op != POLY_OP_LINEAR) return NULL;
   PolyUOp **calls = linear->n_src > 0 ? malloc((size_t)linear->n_src * sizeof(*calls)) : NULL;
   if (linear->n_src > 0 && !calls) return NULL;
+  PolyMap *validated = linear->n_src > 1 ? poly_map_try_new(16) : NULL;
+  if (linear->n_src > 1 && !validated) {
+    free(calls);
+    return NULL;
+  }
   bool changed = false;
   for (int i = 0; i < linear->n_src; i++) {
-    calls[i] = copy_kernel_to_copy_uop(ctx, linear->src[i]);
+    calls[i] = copy_kernel_to_copy_uop(ctx, linear->src[i], validated);
     if (!calls[i]) {
+      poly_map_destroy(validated);
       free(calls);
       return NULL;
     }
     changed |= calls[i] != linear->src[i];
   }
+  poly_map_destroy(validated);
   PolyUOp *ret = changed
                      ? poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, calls, linear->n_src, linear->arg)
                      : linear;

@@ -4072,6 +4072,34 @@ TEST(rangeify, recursive_allreduce_schedule_matches_pinned_topology_and_values) 
   PASS();
 }
 
+TEST(rangeify, schedule_shared_sink_checks_each_copy_destination) {
+  /* The same kernel body can run locally or copy between concrete devices.
+   * Validation of a previous local CALL must not bypass COPY recognition. */
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *c = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *dst = poly_uop_index(ctx, poly_uop_param(ctx, 0, a), &zero, 1);
+  PolyUOp *src = poly_uop_index(ctx, poly_uop_param(ctx, 1, b), &zero, 1);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, dst, src));
+  ASSERT_NOT_NULL(sink);
+  PolyUOp *local = poly_uop3(ctx, POLY_OP_CALL, POLY_VOID, sink, a, b, poly_arg_none());
+  PolyUOp *transfer = poly_uop3(ctx, POLY_OP_CALL, POLY_VOID, sink, c, b, poly_arg_none());
+  PolyUOp *linear =
+      poly_uop3(ctx, POLY_OP_LINEAR, POLY_VOID, local, transfer, local, poly_arg_none());
+  PolyUOp *out = poly_copy_from_store(ctx, linear);
+  ASSERT_NOT_NULL(out);
+  ASSERT_PTR_EQ(out->src[0], local);
+  ASSERT_INT_EQ(out->src[1]->src[0]->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(out->src[1]->src[1], c);
+  ASSERT_PTR_EQ(out->src[1]->src[2], b);
+  ASSERT_PTR_EQ(out->src[2], local);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(rangeify, schedule_rejects_noncopy_exact_device_mismatch) {
   /* Current tinygrad schedule/__init__.py:147-178 validates every PARAM
    * device after COPY recognition, including ordinals beyond src[1:2]. */
