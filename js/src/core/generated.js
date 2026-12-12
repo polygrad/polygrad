@@ -277,6 +277,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorPair) => ({
   poly_tensor_silu: (a0, a1) => Module._poly_tensor_silu((a0 || 0), (a1 || 0)),
   poly_tensor_sinh: (a0, a1) => Module._poly_tensor_sinh((a0 || 0), (a1 || 0)),
   poly_tensor_softmax: (a0, a1, a2) => Module._poly_tensor_softmax((a0 || 0), (a1 || 0), Number(a2)),
+  poly_tensor_softmax_dtype_by_id: (a0, a1, a2, a3, a4) => Module._poly_tensor_softmax_dtype_by_id((a0 || 0), (a1 || 0), Number(a2), Number(a3), +!!a4),
   poly_tensor_softplus: (a0, a1, a2) => Module._poly_tensor_softplus((a0 || 0), (a1 || 0), a2),
   poly_tensor_softplus_tensor: (a0, a1, a2, a3) => Module._poly_tensor_softplus_tensor((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0)),
   poly_tensor_softsign: (a0, a1) => Module._poly_tensor_softsign((a0 || 0), (a1 || 0)),

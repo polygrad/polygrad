@@ -509,6 +509,14 @@ int poly_tensor_topk(
     PolyTensor **out_indices
 );
 
+PolyTensor *poly_tensor_softmax_dtype(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int axis,
+    const PolyDType *dtype,
+    bool logarithmic
+);
+
 PolyTensor *poly_tensor_softmax(PolyCtx *ctx, PolyTensor *src, int axis);
 
 PolyTensor *poly_tensor_log_softmax(PolyCtx *ctx, PolyTensor *src, int axis);

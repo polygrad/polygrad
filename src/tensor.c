@@ -7958,40 +7958,39 @@ PolyTensor *poly_tensor_lstsq(PolyCtx *ctx, PolyTensor *a, PolyTensor *b) {
 
 /* Softmax */
 
-PolyUOp *poly_uop_softmax(PolyCtx *ctx, PolyUOp *x, int axis) {
+static PolyUOp *softmax_root(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    int axis,
+    const PolyDType *dtype,
+    bool logarithmic
+) {
   if (!ctx || !x) return NULL;
   int64_t axis64 = axis;
-  /* Literal pinned _softmax: ordinary keepdim MAX/subtract broadcasting must
-   * preserve exact symbolic shape entries (mixin/__init__.py:743-747). */
+  /* Pinned mixin/op.py:_softmax shifts in the input dtype. Casting before
+   * subtraction can round distinct large logits to the same value. Keep
+   * ordinary keepdim broadcasting to retain exact symbolic dimensions. */
   PolyUOp *m = max_axes_root(ctx, x, &axis64, 1, true);
   m = m ? poly_uop_detach(ctx, m) : NULL;
   PolyUOp *shifted = m ? poly_uop_sub(ctx, x, m) : NULL;
-  PolyUOp *e = poly_uop_exp(ctx, shifted);
-  if (!e) return NULL;
-
-  PolyUOp *s = sum_axes_root(ctx, e, &axis64, 1, true);
-  /* Pinned softmax is e * ss.reciprocal(), with ordinary broadcast
-   * (mixin/__init__.py:749-770). */
-  PolyUOp *reciprocal = s ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, s) : NULL;
+  if (shifted && dtype) shifted = poly_uop_cast(ctx, shifted, *dtype);
+  PolyUOp *e = shifted ? poly_uop_exp(ctx, shifted) : NULL;
+  PolyUOp *sum = e ? sum_axes_root(ctx, e, &axis64, 1, true) : NULL;
+  if (!sum) return NULL;
+  if (logarithmic) {
+    PolyUOp *log_sum = poly_uop_log(ctx, sum);
+    return log_sum ? poly_uop_sub(ctx, shifted, log_sum) : NULL;
+  }
+  PolyUOp *reciprocal = poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, sum);
   return reciprocal ? poly_uop_mul(ctx, e, reciprocal) : NULL;
 }
 
-PolyUOp *poly_uop_log_softmax(PolyCtx *ctx, PolyUOp *x, int axis) {
-  if (!ctx || !x) return NULL;
-  int64_t axis64 = axis;
-  /* Pinned log_softmax consumes the same exact _softmax prefix before
-   * subtracting log(sum) (mixin/__init__.py:743-747,772-793). */
-  PolyUOp *m = max_axes_root(ctx, x, &axis64, 1, true);
-  m = m ? poly_uop_detach(ctx, m) : NULL;
-  PolyUOp *shifted = m ? poly_uop_sub(ctx, x, m) : NULL;
-  PolyUOp *e = poly_uop_exp(ctx, shifted);
-  if (!e) return NULL;
+PolyUOp *poly_uop_softmax(PolyCtx *ctx, PolyUOp *x, int axis) {
+  return softmax_root(ctx, x, axis, NULL, false);
+}
 
-  PolyUOp *s = sum_axes_root(ctx, e, &axis64, 1, true);
-  PolyUOp *log_s = poly_uop_log(ctx, s);
-  /* Pinned log_softmax is m - ss.log(), with subtraction and broadcasting
-   * supplied by the same high-level helpers (mixin/__init__.py:772-793). */
-  return log_s ? poly_uop_sub(ctx, shifted, log_s) : NULL;
+PolyUOp *poly_uop_log_softmax(PolyCtx *ctx, PolyUOp *x, int axis) {
+  return softmax_root(ctx, x, axis, NULL, true);
 }
 
 /* The Tensor boundary applies composed Tensor methods independently to the retained logical
@@ -9018,24 +9017,29 @@ PolyTensor *poly_tensor_dot(PolyCtx *ctx, PolyTensor *src, PolyTensor *weight) {
   return poly_tensor_dot_dtype(ctx, src, weight, NULL);
 }
 
-PolyTensor *poly_tensor_softmax(PolyCtx *ctx, PolyTensor *src, int axis) {
+PolyTensor *poly_tensor_softmax_dtype(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int axis,
+    const PolyDType *dtype,
+    bool logarithmic
+) {
   int build_logical = tensor_unary_builds_logical(ctx, src);
   if (build_logical < 0) return NULL;
   PolyUOp *current = tensor_current_uop(src);
   if (!current) return NULL;
-  PolyUOp *logical = build_logical ? poly_uop_softmax(ctx, src->uop_logical, axis) : NULL;
-  PolyUOp *physical = poly_uop_softmax(ctx, current, axis);
+  PolyUOp *logical =
+      build_logical ? softmax_root(ctx, src->uop_logical, axis, dtype, logarithmic) : NULL;
+  PolyUOp *physical = softmax_root(ctx, current, axis, dtype, logarithmic);
   return tensor_unary_result(ctx, src, logical, physical);
 }
 
+PolyTensor *poly_tensor_softmax(PolyCtx *ctx, PolyTensor *src, int axis) {
+  return poly_tensor_softmax_dtype(ctx, src, axis, NULL, false);
+}
+
 PolyTensor *poly_tensor_log_softmax(PolyCtx *ctx, PolyTensor *src, int axis) {
-  int build_logical = tensor_unary_builds_logical(ctx, src);
-  if (build_logical < 0) return NULL;
-  PolyUOp *current = tensor_current_uop(src);
-  if (!current) return NULL;
-  PolyUOp *logical = build_logical ? poly_uop_log_softmax(ctx, src->uop_logical, axis) : NULL;
-  PolyUOp *physical = poly_uop_log_softmax(ctx, current, axis);
-  return tensor_unary_result(ctx, src, logical, physical);
+  return poly_tensor_softmax_dtype(ctx, src, axis, NULL, true);
 }
 
 static PolyUOp *cross_entropy(

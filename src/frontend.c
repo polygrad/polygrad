@@ -578,6 +578,18 @@ PolyTensor *poly_tensor_sum_dtype_by_id(
   return poly_tensor_sum_dtype(ctx, src, axes, n_axes, keepdim, &dtype);
 }
 
+PolyTensor *poly_tensor_softmax_dtype_by_id(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int axis,
+    int dtype_id,
+    bool logarithmic
+) {
+  PolyDType dtype;
+  if (!poly_dtype_by_id(dtype_id, &dtype)) return NULL;
+  return poly_tensor_softmax_dtype(ctx, src, axis, &dtype, logarithmic);
+}
+
 PolyTensor *poly_tensor_dot_dtype_by_id(
     PolyCtx *ctx,
     PolyTensor *src,

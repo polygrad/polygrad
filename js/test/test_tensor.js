@@ -5321,6 +5321,18 @@ async function runTensorTests(pg, createRuntime) {
     assert(threw, 'expected topk sorted_=false to throw')
   })
 
+  await test('typed softmax shifts before casting', async () => {
+    const x = new Tensor([1000, 999.9, 998], { dtype: 'float32' })
+    for (const method of ['softmax', 'logSoftmax', 'softmin']) {
+      const out = x[method](0, 'float16')
+      const values = await out.toArray()
+      assert(values[0] !== values[1], method + ' rounded away the difference')
+      const ref = method === 'logSoftmax' ? [-0.714, -0.814, -2.714]
+        : method === 'softmax' ? [0.490, 0.443, 0.066] : [0.105, 0.116, 0.778]
+      assertClose(values, ref, 0.003)
+    }
+  })
+
   await test('softmax', async () => {
     const t = new Tensor([1, 2, 3])
     const arr = await (await t.softmax()).toArray()

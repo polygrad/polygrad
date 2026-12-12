@@ -869,9 +869,11 @@ are Polygrad extensions.
 <details markdown="1">
 <summary>Compatibility limits and intentional differences</summary>
 
-Some Python signatures differ. For example, pass `device` and `dtype` by
-keyword when constructing a Tensor. Polygrad's `softmax` currently accepts
-only the axis argument.
+The Tensor constructor accepts positional `device` and `dtype`. Both
+`matmul(x=...)` and the earlier Polygrad spelling `matmul(other=...)` work.
+For `softmax`, `log_softmax` and `softmin`, the optional `dtype` casts the
+shifted logits before exponentiation. The original maximum and subtraction
+use the input dtype.
 
 By default, Polygrad avoids splitting a large gather when it proves a
 bounds-checked indexed read can replace the reduction. This removes the
@@ -1289,7 +1291,8 @@ host RAM/swap and device memory.
 and defaults of the [tested Python calls](test/tinygrad_compat_cases.py).
 It also runs shared model programs to compare graphs, outputs, gradients,
 optimizer updates and JIT replay. Matching signatures alone do not guarantee
-matching behavior.
+matching behavior. The report also inventories missing, differing and
+Polygrad-only public Tensor members under `tensor_api`.
 
 The default upstream selection is `backend/test_ops.py`. Each output directory
 must be new:

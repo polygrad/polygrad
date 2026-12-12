@@ -342,6 +342,8 @@ def bind(lib):
     lib.poly_tensor_sinh.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_softmax.restype = ctypes.c_void_p
     lib.poly_tensor_softmax.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    lib.poly_tensor_softmax_dtype_by_id.restype = ctypes.c_void_p
+    lib.poly_tensor_softmax_dtype_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_softplus.restype = ctypes.c_void_p
     lib.poly_tensor_softplus.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_softplus_tensor.restype = ctypes.c_void_p

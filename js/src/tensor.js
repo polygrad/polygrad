@@ -2284,19 +2284,22 @@ function createBoundTensorClass(runtime) {
 
     // --- Softmax ---
 
-    softmax(axis) {
-      if (axis === undefined) axis = -1
+    _softmax(axis, dtype, logarithmic) {
       this._resolveDim(axis)
-      const core = this._rt._core.ffi.poly_tensor_softmax(this._ctx, this._tensor, axis)
-      return this._makeResultFromCore(core)
+      const ffi = this._rt._core.ffi
+      if (dtype == null) {
+        const op = logarithmic ? ffi.poly_tensor_log_softmax : ffi.poly_tensor_softmax
+        return this._makeResultFromCore(op(this._ctx, this._tensor, axis))
+      }
+      const id = DTYPE_ID[dtype]
+      if (id === undefined) throw new Error(`unsupported dtype: ${dtype}`)
+      return this._makeResultFromCore(
+        ffi.poly_tensor_softmax_dtype_by_id(this._ctx, this._tensor, axis, id, logarithmic))
     }
 
-    logSoftmax(axis) {
-      if (axis === undefined) axis = -1
-      this._resolveDim(axis)
-      const core = this._rt._core.ffi.poly_tensor_log_softmax(this._ctx, this._tensor, axis)
-      return this._makeResultFromCore(core)
-    }
+    softmax(axis = -1, dtype = null) { return this._softmax(axis, dtype, false) }
+
+    logSoftmax(axis = -1, dtype = null) { return this._softmax(axis, dtype, true) }
 
     // --- Movement ops ---
 
@@ -2607,7 +2610,7 @@ function createBoundTensorClass(runtime) {
 
     softmin(axis = -1, dtype = null) {
       const x = this.neg()
-      return (dtype == null ? x : x.cast(dtype)).softmax(axis)
+      return x.softmax(axis, dtype)
     }
 
     stdMean(axis, keepdim = false, correction = 1) { return [this.std(axis, keepdim, correction), this.mean(axis, keepdim)] }

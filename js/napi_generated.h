@@ -3182,6 +3182,30 @@ static napi_value napi_poly_tensor_softmax(napi_env env, napi_callback_info info
   NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
   return make_external(env, poly_tensor_softmax(a0, a1, a2));
 }
+static napi_value napi_poly_tensor_softmax_dtype_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 5) {
+    napi_throw_type_error(env, NULL, "poly_tensor_softmax_dtype_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  int32_t a3;
+  napi_value v3;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
+  NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
+  bool a4;
+  napi_value b4;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[4], &b4));
+  NAPI_CALL(env, napi_get_value_bool(env, b4, &a4));
+  return make_external(env, poly_tensor_softmax_dtype_by_id(a0, a1, a2, a3, a4));
+}
 static napi_value napi_poly_tensor_softplus(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;

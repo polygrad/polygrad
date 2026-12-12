@@ -202,9 +202,9 @@ def _bound_tensor_class(ctx, runtime):
             kwargs['device'] = runtime._device
 
     class RuntimeTensor(Tensor):
-        def __init__(self, data=None, *args, **kwargs):
-            bind_defaults(kwargs)
-            super().__init__(data, *args, **kwargs)
+        def __init__(self, data=None, device=None, dtype=None, **kwargs):
+            kwargs.setdefault('_ctx', live_ctx())
+            super().__init__(data, runtime._device if device is None else device, dtype, **kwargs)
 
         @staticmethod
         def const(value, dtype=None):
@@ -226,9 +226,10 @@ def _bound_tensor_class(ctx, runtime):
             return Tensor.ones(*shape, **kwargs)
 
         @staticmethod
-        def full(shape, fill_value, **kwargs):
+        def full(shape, fill_value, dtype=None, device=None, buffer=True, **kwargs):
+            kwargs['device'] = device
             bind_defaults(kwargs)
-            return Tensor.full(shape, fill_value, **kwargs)
+            return Tensor.full(shape, fill_value, dtype, buffer=buffer, **kwargs)
 
         @staticmethod
         def invalids(*shape, **kwargs):
@@ -236,9 +237,9 @@ def _bound_tensor_class(ctx, runtime):
             return Tensor.invalids(*shape, **kwargs)
 
         @staticmethod
-        def arange(start, stop=None, step=1, **kwargs):
+        def arange(start, stop=None, step=1, dtype=None, **kwargs):
             bind_defaults(kwargs)
-            return Tensor.arange(start, stop, step, **kwargs)
+            return Tensor.arange(start, stop, step, dtype, **kwargs)
 
         @staticmethod
         def rand(*shape, **kwargs):
@@ -266,14 +267,14 @@ def _bound_tensor_class(ctx, runtime):
             return Tensor.randperm(n, **kwargs)
 
         @staticmethod
-        def linspace(start, stop, steps, **kwargs):
+        def linspace(start, stop, steps, dtype=None, **kwargs):
             bind_defaults(kwargs)
-            return Tensor.linspace(start, stop, steps, **kwargs)
+            return Tensor.linspace(start, stop, steps, dtype, **kwargs)
 
         @staticmethod
-        def eye(n, m=None, **kwargs):
+        def eye(n, m=None, dtype=None, **kwargs):
             bind_defaults(kwargs)
-            return Tensor.eye(n, m, **kwargs)
+            return Tensor.eye(n, m, dtype, **kwargs)
 
         @staticmethod
         def empty(*shape, **kwargs):

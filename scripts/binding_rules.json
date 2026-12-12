@@ -765,6 +765,8 @@
   "poly_tensor_silu": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_sinh": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_softmax": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
+  "poly_tensor_softmax_dtype": {"exclude":"C-only"},
+  "poly_tensor_softmax_dtype_by_id": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_softplus": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_softplus_tensor": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_softsign": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},

@@ -16,6 +16,59 @@ from polygrad.helpers import Context
 from polygrad.uop.ops import AxisType, KernelInfo, UOp, _dispose_uops_for_ctx
 
 
+@pytest.mark.parametrize('method', ['softmax', 'log_softmax', 'softmin'])
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+def test_typed_softmax_after_subtraction(method, device):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        # Casting before subtraction rounds the first two logits to the same value.
+        x = rt.Tensor([[1000., 999.9, 998.], [-1000., -998.5, -999.75]])
+        y = getattr(x, method)(1, dtype=dtypes.float16)
+        raw = -x if method == 'softmin' else x
+        shifted = (raw - raw.max(axis=1, keepdim=True).detach()).half()
+        exp = shifted.exp()
+        total = exp.sum(axis=1, keepdim=True)
+        reference = shifted - total.log() if method == 'log_softmax' else exp * total.reciprocal()
+        assert y.dtype == reference.dtype
+        assert y.uop.raw == reference.uop.raw
+        weights = rt.Tensor([[1., 2., 4.], [3., 2., 1.]])
+        grad, = (weights * y).sum().gradient(x)
+        assert np.isfinite(grad.numpy()).all()
+        assert y.numpy()[0, 0] != y.numpy()[0, 1]
+
+
+def test_shared_tensor_constructor_and_matmul():
+    x = Tensor([[1., 2.]], 'CPU', dtypes.float32)
+    w = Tensor([[3.], [4.]], device='CPU')
+    assert x.matmul(x=w).item() == x.matmul(other=w).item() == 11.
+    assert w.matmul(x=x, reverse=True).item() == 11.
+    with pytest.raises(TypeError):
+        x.matmul(w, other=w)
+    with pytest.raises(TypeError):
+        x.matmul()
+    with Runtime(device='INTERP') as rt:
+        assert rt.Tensor([1.], None, dtypes.float32).device.upper() == 'INTERP'
+        assert rt.Tensor([1.], 'CPU', dtypes.float64).dtype == dtypes.float64
+
+
+def test_shared_tensor_factories_and_like_methods():
+    with Runtime(device='CPU') as rt:
+        for cls in (Tensor, rt.Tensor):
+            x = cls.full((2, 2), 3, dtypes.float32, 'CPU', False)
+            assert x.nbytes() == 16
+            assert x.allclose(cls.full((2, 2), 3.)).item()
+            assert not x.allclose(cls.eye(2, None, dtypes.float32)).item()
+            variance, mean = x.var_mean(axis=1)
+            assert variance.tolist() == [0., 0.] and mean.tolist() == [3., 3.]
+            assert cls.arange(0, 3, 1, dtypes.int32).tolist() == [0, 1, 2]
+            assert cls.linspace(1, 3, 3, dtypes.float32).tolist() == [1., 2., 3.]
+            for like in (x.empty_like, x.randn_like):
+                y = like(dtypes.float64)
+                assert y._ctx == x._ctx and y.shape == x.shape and y.dtype == dtypes.float64
+            assert np.isfinite(x.randn_like().numpy()).all()
+
+
 @pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
 @pytest.mark.parametrize('operation', ['getitem', 'gather'])
 @pytest.mark.parametrize('n', [32767, 32768, 32771, 38178])

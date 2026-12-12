@@ -715,6 +715,11 @@ def case_log_int32():
     return {"physical": out.uop, "logical": logical(out)}
 
 
+def typed_softmax(method):
+    out = getattr(typed_realized_empty("float16"), method)(axis=1, dtype="float32")
+    return {"physical": out.uop, "logical": logical(out)}
+
+
 def case_softmax_float16():
     out = typed_realized_empty("float16").softmax(axis=1)
     return {"physical": out.uop, "logical": logical(out)}
@@ -2184,6 +2189,9 @@ CASES = {
     "sign_occurrence": ("tensor", case_sign_occurrence),
     "sign_uint32": ("tensor", case_sign_uint32),
     "silu_occurrence": ("tensor", case_silu_occurrence),
+    "softmax_float16_acc_float32": ("tensor", lambda: typed_softmax("softmax")),
+    "log_softmax_float16_acc_float32": ("tensor", lambda: typed_softmax("log_softmax")),
+    "softmin_float16_acc_float32": ("tensor", lambda: typed_softmax("softmin")),
     "softmax_float16": ("tensor", case_softmax_float16),
     "softmax_float32": ("tensor", case_softmax_float32),
     "sort_float32": ("tensor", case_sort_float32),

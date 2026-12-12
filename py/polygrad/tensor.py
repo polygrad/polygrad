@@ -608,7 +608,7 @@ class Tensor:
     .numpy() or .item() is called.
     """
 
-    def __init__(self, data=None, *, dtype=None, device=None, logical=None, _ctx=None, _uop=None,
+    def __init__(self, data=None, device=None, dtype=None, *, logical=None, _ctx=None, _uop=None,
                  _data=None, _shape=None, _dtype=None, _device=None, _tensor=None):
         from . import _default_ctx
         # Variable wrappers carry the existing PARAM/AFTER graph, not host data.
@@ -1609,6 +1609,9 @@ class Tensor:
             core, _shape_from_uop(self._ctx, result_raw)
         )
 
+    def nbytes(self):
+        return int(self.numel()) * self.element_size()
+
     def element_size(self):
         """Storage bytes per element; weak dtypes have no storage width."""
         if self.dtype in dtypes.weaks:
@@ -2183,6 +2186,9 @@ class Tensor:
         core = _ffi._lib.poly_tensor_isclose(self._ctx, self._tensor, other._tensor, rtol._tensor, atol._tensor, bool(equal_nan))
         return self._make_result_from_core(core, None)
 
+    def allclose(self, other, rtol=1e-5, atol=1e-8, equal_nan=False):
+        return self.isclose(other, rtol=rtol, atol=atol, equal_nan=equal_nan).all()
+
     def copysign(self, other):
         other = self._ensure_tensor(other)
         core = _ffi._lib.poly_tensor_copysign(self._ctx, self._tensor, other._tensor)
@@ -2350,15 +2356,22 @@ class Tensor:
 
     # --- Softmax ---
 
-    def softmax(self, axis=-1):
+    def _softmax(self, axis, dtype, logarithmic):
         self._resolve_dim(axis)
-        core = _ffi._lib.poly_tensor_softmax(self._ctx, self._tensor, int(axis))
+        lib = _ffi._lib
+        if dtype is None:
+            op = lib.poly_tensor_log_softmax if logarithmic else lib.poly_tensor_softmax
+            core = op(self._ctx, self._tensor, int(axis))
+        else:
+            core = lib.poly_tensor_softmax_dtype_by_id(
+                self._ctx, self._tensor, int(axis), _dtype_id(_dtype_name(dtype)), logarithmic)
         return self._make_result_from_core(core, self.shape)
 
-    def log_softmax(self, axis=-1):
-        self._resolve_dim(axis)
-        core = _ffi._lib.poly_tensor_log_softmax(self._ctx, self._tensor, int(axis))
-        return self._make_result_from_core(core, self.shape)
+    def softmax(self, axis=-1, dtype=None):
+        return self._softmax(axis, dtype, False)
+
+    def log_softmax(self, axis=-1, dtype=None):
+        return self._softmax(axis, dtype, True)
 
     def sample_logits(self, temperature=1.0, top_k=0, keepdim=False):
         """Sample int32 last-axis indices using the runtime RNG (capturable by Model).
@@ -2729,8 +2742,10 @@ class Tensor:
         return self._make_result_from_core(core, None)
 
     def softmin(self, axis=-1, dtype=None):
-        x = -self
-        return (x if dtype is None else x.cast(dtype)).softmax(axis)
+        return (-self).softmax(axis, dtype)
+
+    def var_mean(self, axis=None, keepdim=False, correction=1):
+        return self.var(axis, keepdim, correction), self.mean(axis, keepdim)
 
     def std_mean(self, axis=None, keepdim=False, correction=1):
         return self.std(axis, keepdim, correction), self.mean(axis, keepdim)
@@ -3044,8 +3059,13 @@ class Tensor:
             core, _shape_from_uop(self._ctx, current)
         )
 
-    def matmul(self, other, reverse=False, dtype=None):
-        return other.dot(self, dtype=dtype) if reverse else self.dot(other, dtype=dtype)
+    def matmul(self, x=..., reverse=False, dtype=None, *, other=...):
+        # v0.7.2 exposed other= for the operand named x in tinygrad.
+        if (x is ...) == (other is ...):
+            raise TypeError("matmul requires exactly one operand (x or other)")
+        if x is ...:
+            x = other
+        return x.dot(self, dtype=dtype) if reverse else self.dot(x, dtype=dtype)
 
     def qr(self, mode='complete'):
         mode_id = {'complete': 0, 'reduced': 1, 'r': 2}.get(mode)
@@ -3526,13 +3546,13 @@ class Tensor:
         return Tensor.full(_shape_tuple(*shape), 1.0, **kwargs)
 
     @staticmethod
-    def full(shape, fill_value, **kwargs):
-        buffer = bool(kwargs.pop('buffer', True))
+    def full(shape, fill_value, dtype=None, device=None, buffer=True, **kwargs):
+        kwargs['device'] = device
         ctx, dev = _creation_meta(kwargs)
         shape = (shape,) if isinstance(shape, int) else _shape_tuple(shape)
         fill_value = _py_scalar(fill_value)
-        dtype_explicit = 'dtype' in kwargs
-        inferred = kwargs.get('dtype', dtypes.from_py(fill_value))
+        dtype_explicit = dtype is not None
+        inferred = dtype if dtype_explicit else dtypes.from_py(fill_value)
         dtype_name = _dtype_name(inferred, default='float32')
         if any(_is_symbolic_dim(s) for s in shape):
             if buffer:
@@ -3569,7 +3589,7 @@ class Tensor:
         )
 
     @staticmethod
-    def arange(start, stop=None, step=1, **kwargs):
+    def arange(start, stop=None, step=1, dtype=None, **kwargs):
         ctx, dev = _creation_meta(kwargs)
         start = _py_scalar(start)
         stop = _py_scalar(stop) if stop is not None else None
@@ -3584,10 +3604,10 @@ class Tensor:
             raw = _ffi._lib.poly_uop_arange_extent(ctx, _shape_dim_uop_raw(ctx, stop))
             if not raw:
                 raise RuntimeError('poly_uop_arange_extent failed')
-            return Tensor(UOp(ctx, raw), dtype=kwargs.get('dtype', dtypes.default_int), _ctx=ctx, device=dev)
+            return Tensor(UOp(ctx, raw), dtype=dtype or dtypes.default_int, _ctx=ctx, device=dev)
 
         lo, hi = (start, stop-step) if step > 0 else (stop-step, start)
-        inferred = kwargs.get('dtype')
+        inferred = dtype
         if inferred is None:
             inferred = dtypes.default_float if any(isinstance(x, float) for x in (start, stop, step)) else dtypes.default_int
             if inferred is dtypes.default_int and (lo < inferred.min or inferred.max < hi):
@@ -3635,6 +3655,18 @@ class Tensor:
         return _created_tensor(
             ctx, tensor, dtype_name, dev, 'poly_tensor_rand_by_id'
         )
+
+    def empty_like(self, dtype=None, device=None):
+        return Tensor.empty(self.shape, dtype=strong_dtype(self.dtype) if dtype is None else dtype,
+                            device=self.device if device is None else device, _ctx=self._ctx)
+
+    def randn_like(self, dtype=None, **kwargs):
+        dt = to_dtype(dtype or self.dtype)
+        if dt in dtypes.weaks and dtype is None:
+            raise ValueError(f'randn_like requires an explicit dtype for {dt}')
+        # Match the pin's two uniform draws, including their order in the RNG stream.
+        src = self.stack(self).rand_like(**{**kwargs, 'dtype': dtypes.float32})
+        return src[0].mul(2 * math.pi).cos().mul((1 - src[1]).log().mul(-2).sqrt()).cast(dt)
 
     def rand_like(self, **kwargs):
         # Direct single-device port of pinned mixin/rand.py:70-86. Polygrad's
@@ -3737,9 +3769,9 @@ class Tensor:
         return Tensor.rand(int(n), device=device, **kwargs).argsort().cast(dtype)
 
     @staticmethod
-    def linspace(start, stop, steps, **kwargs):
+    def linspace(start, stop, steps, dtype=None, **kwargs):
         ctx, dev = _creation_meta(kwargs)
-        dtype_name = _dtype_name(kwargs.get('dtype', dtypes.default_float), default='float32')
+        dtype_name = _dtype_name(dtype, default=dtypes.default_float)
         tensor = _ffi._lib.poly_tensor_linspace_by_id(
             ctx,
             float(_py_scalar(start)),
@@ -3753,9 +3785,9 @@ class Tensor:
         )
 
     @staticmethod
-    def eye(n, m=None, **kwargs):
+    def eye(n, m=None, dtype=None, **kwargs):
         ctx, dev = _creation_meta(kwargs)
-        dtype_name = _dtype_name(kwargs.get('dtype', dtypes.default_float), default='float32')
+        dtype_name = _dtype_name(dtype, default=dtypes.default_float)
         rows = _require_i64(_py_scalar(n), 'n')
         cols = rows if m is None else _require_i64(_py_scalar(m), 'm')
         if rows < 0 or cols < 0:

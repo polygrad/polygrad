@@ -275,14 +275,18 @@ TEST(tensor, typed_core_and_ffi_share_graphs) {
         poly_tensor_bitcast(ctx, x, POLY_UINT32),
         poly_tensor_sum_dtype(ctx, x, axes, 1, false, &dtype),
         poly_tensor_dot_dtype(ctx, x, x, &dtype),
+        poly_tensor_softmax_dtype(ctx, x, 1, &dtype, false),
+        poly_tensor_softmax_dtype(ctx, x, 1, &dtype, true),
     };
     PolyTensor *adapted[] = {
         poly_tensor_cast_by_id(ctx, x, f64),
         poly_tensor_bitcast_by_id(ctx, x, u32),
         poly_tensor_sum_dtype_by_id(ctx, x, axes, 1, false, f64),
         poly_tensor_dot_dtype_by_id(ctx, x, x, f64),
+        poly_tensor_softmax_dtype_by_id(ctx, x, 1, f64, false),
+        poly_tensor_softmax_dtype_by_id(ctx, x, 1, f64, true),
     };
-    for (int i = 0; i < 4; i++) {
+    for (size_t i = 0; i < sizeof(typed) / sizeof(*typed); i++) {
       ASSERT_NOT_NULL(typed[i]);
       ASSERT_NOT_NULL(adapted[i]);
       /* Equal graph roots are stronger than equal sampled values here: the
@@ -292,6 +296,7 @@ TEST(tensor, typed_core_and_ffi_share_graphs) {
       poly_tensor_release(typed[i]);
       poly_tensor_release(adapted[i]);
     }
+    ASSERT_TRUE(poly_tensor_softmax_dtype_by_id(ctx, x, 1, -1, false) == NULL);
     ASSERT_TRUE(poly_tensor_cast_by_id(ctx, x, -1) == NULL);
     ASSERT_TRUE(poly_tensor_bitcast_by_id(ctx, x, -1) == NULL);
     ASSERT_TRUE(poly_tensor_sum_dtype_by_id(ctx, x, axes, 1, false, -1) == NULL);

@@ -64,6 +64,21 @@ def compare_case(name, tc, pc, entries):
     return result
 
 
+def tensor_inventory(reference, candidate):
+    # A wider signature may accept all reference calls. Keep the inventory
+    # separate from both the explicit signature checks and runtime comparisons.
+    common = reference.keys() & candidate.keys()
+    return {
+        "missing": sorted(reference.keys() - candidate.keys()),
+        "polygrad_only": sorted(candidate.keys() - reference.keys()),
+        "different": {k: {"tinygrad": reference[k], "polygrad": candidate[k]}
+                      for k in sorted(common) if reference[k] != candidate[k]},
+        "same_signature": sorted(k for k in common if reference[k] == candidate[k] and reference[k].startswith("(")),
+        "shared_attributes": sorted(k for k in common if reference[k] == candidate[k] == "attribute"),
+        "uninspectable": sorted(k for k in common if reference[k] == candidate[k] == "uninspectable"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tinygrad")
@@ -98,6 +113,7 @@ def main():
 
     report = {"schema_version": 1, "reference_commit": commit, "cases": {},
               "matching_signatures": len(tg["signatures"]),
+              "tensor_api": tensor_inventory(tg["tensor_api"], pg["tensor_api"]),
               "summary": {"pass": 0, "fail": 0}}
     for name in sorted(tg["cases"]):
         result = compare_case(name, tg["cases"][name], pg["cases"][name], entries)

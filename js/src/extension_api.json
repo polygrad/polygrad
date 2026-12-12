@@ -4174,6 +4174,35 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_softmax_dtype_by_id": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "int",
+        "axis"
+      ],
+      [
+        "int",
+        "dtype_id"
+      ],
+      [
+        "_Bool",
+        "logarithmic"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_softplus": {
     "return": "PolyTensor *",
     "args": [
