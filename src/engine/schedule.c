@@ -3274,15 +3274,17 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
   const PolyProgramInfo *info = poly_program_info(NULL, runner->program);
   if (!info || n_args != runner->n_params + runner->n_vars) return -1;
 
-  int abi_n_args = runner->n_params;
+  /* X86 isel sorts live parameters by slot and assigns consecutive ABI
+   * positions. A removed buffer leaves a gap in the original slot numbers,
+   * not in the call. ProgramInfo.vars includes core_id in that same order. */
+  if (info->n_vars < 0 || info->n_vars > INT_MAX - runner->n_params) return -1;
+  int abi_n_args = runner->n_params + info->n_vars;
   int core_id_slot = -1;
   for (int i = 0; i < info->n_vars; i++) {
     PolyUOp *var = info->vars[i];
-    int slot =
-        var && var->arg.kind == POLY_ARG_PARAM && var->arg.param ? (int)var->arg.param->slot : -1;
-    if (slot < 0) return -1;
-    if (slot + 1 > abi_n_args) abi_n_args = slot + 1;
-    if (poly_program_var_is_runtime(var)) core_id_slot = slot;
+    if (!var || var->arg.kind != POLY_ARG_PARAM || !var->arg.param || var->arg.param->slot < 0)
+      return -1;
+    if (poly_program_var_is_runtime(var)) core_id_slot = runner->n_params + i;
   }
 
   int status_slot = abi_n_args;
@@ -3303,9 +3305,8 @@ static int x86_execute_fn(void *self, void **args, int n_args) {
       if (abi_args != stack_args) free(abi_args);
       return -1;
     }
-    PolyUOp *var = info->vars[info_idx];
-    int slot = (int)var->arg.param->slot;
-    abi_args[slot] = (void *)(intptr_t)(*(int64_t *)args[runner->n_params + v]);
+    abi_args[runner->n_params + info_idx] =
+        (void *)(intptr_t)(*(int64_t *)args[runner->n_params + v]);
   }
 
   int threads = runner->grid[0] > 1 ? runner->grid[0] : 1;

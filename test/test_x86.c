@@ -408,6 +408,50 @@ TEST_BACKEND(x86, generated_kernel_many_arguments) {
   PASS();
 }
 
+TEST_BACKEND(x86, sparse_buffers_keep_scalar_arguments_compact) {
+  /* Buffer 1 is unused. The runtime scalar has original slot 3 but
+   * exactly two pointers precede it in the emitted function. */
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_X86);
+  PolyUOp *out = poly_test_program_param(ctx, POLY_INT32, 1, 0);
+  PolyUOp *in = poly_test_program_param(ctx, POLY_INT32, 1, 2);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *var =
+      poly_uop_variable(ctx, "offset", poly_arg_int(1), poly_arg_int(9), POLY_INT32, 1, true);
+  PolyUOp *value =
+      poly_uop1(ctx, POLY_OP_LOAD, POLY_INT32, poly_uop_index(ctx, in, &zero, 1), poly_arg_none());
+  PolyUOp *store = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, poly_uop_index(ctx, out, &zero, 1),
+      poly_uop_add(ctx, value, var), poly_arg_none()
+  );
+  PolyUOp *args[] = {
+      poly_test_kernel_sink(ctx, &store, 1, "sparse_scalar"),
+      poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_X86),
+      poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_X86),
+      poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_X86)};
+  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, args, 4, poly_arg_none());
+  PolyUOp *linear =
+      poly_compile_linear(ctx, poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, call, poly_arg_none()), 0);
+  ASSERT_NOT_NULL(linear);
+  const PolyProgramInfo *info = poly_program_info(ctx, poly_test_linear_call_body(linear, 0));
+  ASSERT_NOT_NULL(info);
+  ASSERT_INT_EQ(info->n_globals, 2);
+  ASSERT_INT_EQ(info->globals[1], 2);
+  ASSERT_INT_EQ(info->n_vars, 1);
+  ASSERT_INT_EQ(poly_program_buffer_slot(info->vars[0]), 3);
+  int32_t base = 41;
+  ASSERT_INT_EQ(poly_buffer_write(ctx, args[3], &base, sizeof(base)), 0);
+  for (int i = 1; i <= 9; i += 4) {
+    PolyVarBinding binding = {.var = var, .value = i};
+    ASSERT_INT_EQ(poly_run_linear(ctx, linear, &binding, 1, NULL, 0, true, true, false), 0);
+    int32_t got = 0;
+    ASSERT_INT_EQ(poly_buffer_read(ctx, args[1], &got, sizeof(got)), 0);
+    ASSERT_INT_EQ(got, base + i);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, compiler_hex_source_error_contract) {
   /* X86Compiler.compile delegates to bytes.fromhex: whitespace separates bytes,
    * malformed input raises ValueError rather than a recoverable RuntimeError. */
