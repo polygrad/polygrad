@@ -370,6 +370,35 @@ static bool compact_params(
   return true;
 }
 
+/* Pinned mixin/gradient.py:35-45. A precompiled forward has materialized
+ * outputs. Pass their selectors to the backward FUNCTION and replace the
+ * matching expressions in its body with PARAMs. compact_params removes
+ * any outputs the derivative doesn't read. */
+static PolyUOp *reuse_forward_outputs(
+    PolyCtx *ctx,
+    PolyUOp *function,
+    PolyUOp *body,
+    PolyUOp **args,
+    int start
+) {
+  PolyUOp *tuple = function->src[0];
+  int n = tuple->n_src;
+  PolyUOp **params = malloc((size_t)n * sizeof(*params));
+  if (!params) return NULL;
+  PolyUOp *result = NULL;
+  for (int i = 0; i < n; i++) {
+    params[i] = poly_uop_param(ctx, start + i, tuple->src[i]);
+    args[start + i] =
+        poly_uop1(ctx, POLY_OP_GETTUPLE, tuple->src[i]->dtype, function, poly_arg_int(i));
+    if (!params[i] || !args[start + i]) goto done;
+  }
+  if (poly_uop_substitute_many_walk(ctx, &body, 1, tuple->src, params, n, &result) != 0)
+    result = NULL;
+done:
+  free(params);
+  return result;
+}
+
 /* Gradient construction: tinygrad/mixin/gradient.py:compute_gradient and pm_gradient. */
 
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
@@ -505,8 +534,7 @@ static PolyMap *compute_gradient(
 
     /* Pinned call_gradient differentiates the value-producing TUPLE body
      * against only needed PARAM slots, compacts its arguments, and emits one
-     * backward FUNCTION (tinygrad/mixin/gradient.py:23-47). Custom grad_fxn and
-     * precompiled execution remain fail-closed until those behaviors land. */
+     * backward FUNCTION (tinygrad/mixin/gradient.py:23-47). */
     case POLY_OP_FUNCTION: {
       if (u->n_src < 1 || !u->src[0] || u->src[0]->op != POLY_OP_TUPLE || !g ||
           g->op != POLY_OP_TUPLE || g->n_src != u->src[0]->n_src) {
@@ -514,13 +542,13 @@ static PolyMap *compute_gradient(
         GRAD_REVERSE_FAIL();
       }
       if (u->arg.kind != POLY_ARG_CALL_INFO || !u->arg.call_info ||
-          u->arg.call_info->has_grad_fxn || u->arg.call_info->has_aux ||
-          u->arg.call_info->precompile || u->arg.call_info->precompile_backward) {
+          u->arg.call_info->has_grad_fxn || u->arg.call_info->has_aux) {
         fprintf(stderr, "polygrad: autograd: unsupported FUNCTION CallInfo\n");
         GRAD_REVERSE_FAIL();
       }
       int n_args = u->n_src - 1;
       int n_outputs = g->n_src;
+      int n_all_args = n_args + n_outputs + (u->arg.call_info->precompile ? n_outputs : 0);
       PolyUOp **params_by_slot =
           n_args > 0 ? calloc((size_t)n_args, sizeof(*params_by_slot)) : NULL;
       int n_body_topo = 0;
@@ -543,11 +571,9 @@ static PolyMap *compute_gradient(
       int *needed_slots = n_args > 0 ? malloc((size_t)n_args * sizeof(*needed_slots)) : NULL;
       PolyUOp **root_grad_parts =
           n_outputs > 0 ? malloc((size_t)n_outputs * sizeof(*root_grad_parts)) : NULL;
-      PolyUOp **all_args = (n_args + n_outputs) > 0
-                               ? malloc((size_t)(n_args + n_outputs) * sizeof(*all_args))
-                               : NULL;
+      PolyUOp **all_args = n_all_args ? malloc((size_t)n_all_args * sizeof(*all_args)) : NULL;
       if ((n_args > 0 && (!needed_params || !needed_slots)) ||
-          (n_outputs > 0 && !root_grad_parts) || (n_args + n_outputs > 0 && !all_args)) {
+          (n_outputs > 0 && !root_grad_parts) || (n_all_args > 0 && !all_args)) {
         free(params_by_slot);
         free(needed_params);
         free(needed_slots);
@@ -630,11 +656,14 @@ static PolyMap *compute_gradient(
       if (n_grad_bodies > 0) {
         PolyUOp *backward_body =
             poly_uop(ctx, POLY_OP_TUPLE, POLY_VOID, grad_bodies, n_grad_bodies, poly_arg_none());
+        if (backward_body && u->arg.call_info->precompile)
+          backward_body =
+              reuse_forward_outputs(ctx, u, backward_body, all_args, n_args + n_outputs);
         PolyUOp *compact_body = NULL;
         PolyUOp **compact_args = NULL;
         int n_compact_args = 0;
         if (!backward_body || !compact_params(
-                                  ctx, backward_body, all_args, n_args + n_outputs, &compact_body,
+                                  ctx, backward_body, all_args, n_all_args, &compact_body,
                                   &compact_args, &n_compact_args
                               )) {
           free(grad_bodies);
@@ -668,7 +697,7 @@ static PolyMap *compute_gradient(
         memcpy(backward_name + name_len, "_backward", sizeof("_backward"));
         PolyCallInfo backward_info = {
             .name = backward_name,
-            .precompile = false,
+            .precompile = u->arg.call_info->precompile_backward,
             .precompile_backward = false,
             .has_grad_fxn = false,
             .grad_fxn_key = 0,

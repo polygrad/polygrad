@@ -3339,13 +3339,15 @@
       "stages": ["autograd", "python-api"],
       "area": "Advanced FUNCTION backward",
       "tinygrad": "call_gradient supports precompile, precompile_backward and grad_fxn; precompiled backward can reuse forward outputs as PARAM inputs.",
-      "polygrad": "FUNCTION forward accepts the precompile flags, but core backward rejects either flag, custom grad_fxn and auxiliary CallInfo. Python function rejects grad_fxn at construction. Tensor custom-kernel callbacks are a separate implemented frontend surface.",
+      "polygrad": "FUNCTION backward handles both precompile flags independently and reuses materialized forward outputs. Core backward still rejects custom grad_fxn and auxiliary CallInfo. Python function rejects grad_fxn at construction. Tensor custom-kernel callbacks are a separate implemented frontend surface.",
       "rationale": "Explicit rejection is not implementation parity or approval to exclude the capability from release claims.",
       "approval": null,
       "evidence": [
         "references/tinygrad_latest/tinygrad/mixin/gradient.py:call_gradient",
         "src/mixin/gradient.c:compute_gradient",
         "py/polygrad/function.py:_function",
+        "test/test_uop.c:graph_owner_function_precompiled_gradient_reuses_forward",
+        "py/tests/test_function.py:test_function_precompile_gradients",
         "test/test_uop.c:graph_owner_function_unsupported_gradient_flags_fail_closed",
         "py/tests/test_function.py:test_function_rejects_unimplemented_custom_gradient",
         "temp/graph-owner-closeout-20260912.VLB3sF/tinygrad-complete.log"

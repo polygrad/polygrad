@@ -32,6 +32,7 @@ struct PolyUOp {
   PolyUOp *device_cache;
   uint8_t device_admission; /* 0 unknown, 1 supported, 2 unsupported. */
   uint8_t placement_admission; /* 0 unknown, 1 complete, 2 has unplaced BUFFER. */
+  bool has_precompiled_function; /* Outer graph only. Set with placement_admission. */
   bool device_absent; /* Proven deviceless, distinct from a failed DEVICE allocation. */
 };
 

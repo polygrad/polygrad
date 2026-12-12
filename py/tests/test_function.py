@@ -172,12 +172,31 @@ def test_function_nested_precompile_flattens_recursive_linear_calls():
 
 def test_function_precompile_backward_flag_does_not_change_forward():
     # Pinned function.py:31-79 carries precompile_backward independently of
-    # the forward precompile flag. Backward compilation remains a later gate.
+    # the forward precompile flag.
     @function(precompile_backward=True)
     def doubled(x):
         return x * 2.0
 
     np.testing.assert_array_equal(doubled(Tensor([2.0, 3.0])).numpy(), [4.0, 6.0])
+
+
+@pytest.mark.parametrize("forward", [False, True])
+@pytest.mark.parametrize("backward", [False, True])
+def test_function_precompile_gradients(forward, backward):
+    # Pinned mixin/gradient.py:23-47 may reuse materialized forward outputs.
+    # The unused third output has no upstream gradient or backward argument.
+    @function(precompile=forward, precompile_backward=backward)
+    def pair(x):
+        return x.exp(), x * x, x + 1
+
+    a = np.array([0.25, 0.875], dtype=np.float32)
+    x = Tensor(a).realize()
+    p, q, _ = pair(x)
+    grad, = (p + q).sum().gradient(x)
+    second, = grad.sum().gradient(x)
+    Tensor.realize(p, q, grad, second)
+    np.testing.assert_allclose(grad.numpy(), np.exp(a) + 2 * a, rtol=1e-6)
+    np.testing.assert_allclose(second.numpy(), np.exp(a) + 2, rtol=1e-6)
 
 
 def test_function_keeps_distinct_implicit_occurrences_over_one_buffer():

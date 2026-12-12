@@ -4,6 +4,7 @@
 #include "../error.h"
 #include "engine/realize.h"
 #include "device.h"
+#include "hashmap.h"
 #include "ctx.h"
 #include "engine/jit.h"
 #include "engine/schedule.h"
@@ -68,6 +69,8 @@ typedef struct {
   PolyMap *original_uops;
   PolyMap *device_memo;
   PolyMap *axis_memo;
+  PolyMap *precompiled_sinks;
+  bool effect_sink; /* Existing STORE targets. Only lower precompiled functions. */
   bool publication_phase;
   bool failed;
 } PolyTransformToCallCtx;
@@ -376,6 +379,12 @@ static bool poly_transform_to_call_append_store(PolyTransformToCallCtx *tctx, Po
   return true;
 }
 
+static void free_precompiled_sink(const void *key, void *value, void *data) {
+  (void)key;
+  (void)data;
+  free(value);
+}
+
 static void poly_transform_to_call_ctx_free(PolyTransformToCallCtx *tctx) {
   if (!tctx) return;
   free(tctx->stores);
@@ -388,6 +397,9 @@ static void poly_transform_to_call_ctx_free(PolyTransformToCallCtx *tctx) {
   poly_map_destroy(tctx->original_uops);
   poly_map_destroy(tctx->device_memo);
   poly_map_destroy(tctx->axis_memo);
+  poly_map_foreach(tctx->precompiled_sinks, free_precompiled_sink, NULL);
+  poly_map_destroy(tctx->precompiled_sinks);
+  tctx->precompiled_sinks = NULL;
   tctx->stores = NULL;
   tctx->cached_orig = NULL;
   tctx->cached_repl = NULL;
@@ -1235,69 +1247,32 @@ static PolyUOp *poly_callify_shrink_to_like(PolyCtx *ctx, PolyUOp *value, PolyUO
   return poly_uop_shrink_symbolic(ctx, value, starts, sizes, ndim);
 }
 
-/* Pinned Tensor.transform_precompiled_call (tinygrad/tensor.py:109-141):
- * allocate explicit outputs, redirect the
- * TUPLE body into output PARAMs, turn FUNCTION into opaque CALL, and expose
- * each result as AFTER(output, CALL). */
-static PolyUOp *poly_transform_precompiled_call(
+/* Only the TUPLE body and the ordered, exact output PARAM views determine
+ * the rewritten SINK. Remember one target signature per body for this pass.
+ * Buffers, input bindings, call metadata and AFTER edges remain per invocation. */
+typedef struct {
+  PolyUOp *sink;
+  PolyUOp *targets[];
+} PrecompiledSink;
+
+static PolyUOp *precompiled_output_sink(
     PolyCtx *ctx,
     PolyTransformToCallCtx *tctx,
-    PolyUOp *function
+    PolyUOp *body,
+    PolyUOp **targets
 ) {
-  if (!ctx || !tctx || !function || function->op != POLY_OP_FUNCTION || function->n_src < 1 ||
-      function->arg.kind != POLY_ARG_CALL_INFO || !function->arg.call_info ||
-      !function->arg.call_info->precompile)
-    return NULL;
-  PolyUOp *body = function->src[0];
-  if (!body || body->op != POLY_OP_TUPLE || body->n_src <= 0) return NULL;
-
-  int n_inputs = function->n_src - 1;
   int n_outputs = body->n_src;
-  PolyUOp **inputs = n_inputs > 0 ? malloc((size_t)n_inputs * sizeof(*inputs)) : NULL;
-  PolyUOp **resolved = malloc((size_t)n_outputs * sizeof(*resolved));
-  PolyUOp **outputs = malloc((size_t)n_outputs * sizeof(*outputs));
-  PolyUOp **targets = malloc((size_t)n_outputs * sizeof(*targets));
-  PolyUOp **items = malloc((size_t)n_outputs * sizeof(*items));
-  PolyUOp **from = malloc((size_t)n_outputs * sizeof(*from));
-  PolyUOp **to = malloc((size_t)n_outputs * sizeof(*to));
-  PolyUOp **rewritten = malloc((size_t)n_outputs * sizeof(*rewritten));
-  PolyUOp **call_src = malloc((size_t)(1 + n_inputs + n_outputs) * sizeof(*call_src));
-  PolyUOp **tuple_src = malloc((size_t)n_outputs * sizeof(*tuple_src));
-  if ((n_inputs > 0 && !inputs) || !resolved || !outputs || !targets || !items || !from || !to ||
-      !rewritten || !call_src || !tuple_src) {
-    free(inputs);
-    free(resolved);
-    free(outputs);
-    free(targets);
-    free(items);
-    free(from);
-    free(to);
-    free(rewritten);
-    free(call_src);
-    free(tuple_src);
-    return NULL;
-  }
+  if (!tctx->precompiled_sinks) tctx->precompiled_sinks = poly_map_try_new(16);
+  if (!tctx->precompiled_sinks) return NULL;
+  uint32_t hash = poly_ptr_hash(body);
+  PrecompiledSink *cached = poly_map_get(tctx->precompiled_sinks, hash, body, poly_ptr_eq);
+  size_t bytes = (size_t)n_outputs * sizeof(*targets);
+  if (cached && memcmp(cached->targets, targets, bytes) == 0) return cached->sink;
 
+  PolyUOp **items = malloc(4 * bytes);
+  if (!items) return NULL;
+  PolyUOp **from = items + n_outputs, **to = from + n_outputs, **rewritten = to + n_outputs;
   bool ok = true;
-  for (int i = 0; ok && i < n_inputs; i++) {
-    PolyUOp *input = function->src[i + 1];
-    inputs[i] = input && input->op != POLY_OP_AFTER ? poly_uop_contiguous(ctx, input) : input;
-    ok = inputs[i] != NULL;
-  }
-  for (int i = 0; ok && i < n_outputs; i++) {
-    resolved[i] = poly_uop1(ctx, POLY_OP_GETTUPLE, body->src[i]->dtype, function, poly_arg_int(i));
-    PolyShape shape =
-        resolved[i] ? poly_uop_max_shape_cached(ctx, resolved[i]) : (PolyShape){.ndim = -1};
-    PolyUOp *allocated = resolved[i] ? poly_transform_to_call_empty_buffer_like(
-                                           ctx, tctx, resolved[i]->dtype, shape, resolved[i]
-                                       )
-                                     : NULL;
-    outputs[i] = allocated ? poly_callify_shrink_to_like(ctx, allocated, resolved[i]) : NULL;
-    PolyUOp *param = outputs[i] ? poly_uop_param(ctx, n_inputs + i, outputs[i]) : NULL;
-    targets[i] = param ? poly_callify_shrink_to_like(ctx, param, body->src[i]) : NULL;
-    ok = resolved[i] && outputs[i] && targets[i];
-  }
-
   int n_sub = 0;
   for (int i = 0; ok && i < n_outputs; i++) {
     PolyUOp *source = body->src[i];
@@ -1389,21 +1364,74 @@ static PolyUOp *poly_transform_precompiled_call(
     ok = false;
   if (ok && n_sub == 0) memcpy(rewritten, items, (size_t)n_outputs * sizeof(*rewritten));
 
-  PolyUOp *call = NULL;
-  if (ok) {
-    PolyUOp *sink = poly_uop_sink_n(ctx, rewritten, n_outputs);
-    call_src[0] = sink;
-    for (int i = 0; i < n_inputs; i++)
-      call_src[1 + i] = inputs[i];
-    for (int i = 0; i < n_outputs; i++)
-      call_src[1 + n_inputs + i] = outputs[i];
-    call = sink ? poly_uop(
-                      ctx, POLY_OP_CALL, function->dtype, call_src, 1 + n_inputs + n_outputs,
-                      function->arg
-                  )
-                : NULL;
-    ok = call != NULL;
+  PolyUOp *sink = ok ? poly_uop_sink_n(ctx, rewritten, n_outputs) : NULL;
+  free(items);
+  if (!sink) return NULL;
+  if (!cached) {
+    cached = malloc(sizeof(*cached) + bytes);
+    if (!cached || !poly_map_try_set(tctx->precompiled_sinks, hash, body, cached, poly_ptr_eq)) {
+      free(cached);
+      return NULL;
+    }
   }
+  cached->sink = sink;
+  memcpy(cached->targets, targets, bytes);
+  return sink;
+}
+
+/* Pinned Tensor.transform_precompiled_call (tinygrad/tensor.py:109-141):
+ * allocate explicit outputs, redirect the
+ * TUPLE body into output PARAMs, turn FUNCTION into opaque CALL, and expose
+ * each result as AFTER(output, CALL). */
+static PolyUOp *poly_transform_precompiled_call(
+    PolyCtx *ctx,
+    PolyTransformToCallCtx *tctx,
+    PolyUOp *function
+) {
+  if (!ctx || !tctx || !function || function->op != POLY_OP_FUNCTION || function->n_src < 1 ||
+      function->arg.kind != POLY_ARG_CALL_INFO || !function->arg.call_info ||
+      !function->arg.call_info->precompile)
+    return NULL;
+  PolyUOp *body = function->src[0];
+  if (!body || body->op != POLY_OP_TUPLE || body->n_src <= 0) return NULL;
+
+  int n_inputs = function->n_src - 1;
+  int n_outputs = body->n_src;
+  /* CALL sources followed by three temporary output lists. Source counts
+   * are bounded by the uint16_t arity of FUNCTION and TUPLE. */
+  int n_call = 1 + n_inputs + n_outputs;
+  if (n_call > UINT16_MAX) return NULL;
+  PolyUOp **call_src = malloc((size_t)(n_call + 3 * n_outputs) * sizeof(*call_src));
+  if (!call_src) return NULL;
+  PolyUOp **inputs = call_src + 1, **outputs = inputs + n_inputs;
+  PolyUOp **resolved = call_src + n_call, **targets = resolved + n_outputs;
+  PolyUOp **tuple_src = targets + n_outputs;
+
+  bool ok = true;
+  for (int i = 0; ok && i < n_inputs; i++) {
+    PolyUOp *input = function->src[i + 1];
+    inputs[i] = input && input->op != POLY_OP_AFTER ? poly_uop_contiguous(ctx, input) : input;
+    ok = inputs[i] != NULL;
+  }
+  for (int i = 0; ok && i < n_outputs; i++) {
+    resolved[i] = poly_uop1(ctx, POLY_OP_GETTUPLE, body->src[i]->dtype, function, poly_arg_int(i));
+    PolyShape shape =
+        resolved[i] ? poly_uop_max_shape_cached(ctx, resolved[i]) : (PolyShape){.ndim = -1};
+    PolyUOp *allocated = resolved[i] ? poly_transform_to_call_empty_buffer_like(
+                                           ctx, tctx, resolved[i]->dtype, shape, resolved[i]
+                                       )
+                                     : NULL;
+    outputs[i] = allocated ? poly_callify_shrink_to_like(ctx, allocated, resolved[i]) : NULL;
+    PolyUOp *param = outputs[i] ? poly_uop_param(ctx, n_inputs + i, outputs[i]) : NULL;
+    targets[i] = param ? poly_callify_shrink_to_like(ctx, param, body->src[i]) : NULL;
+    ok = resolved[i] && outputs[i] && targets[i];
+  }
+
+  call_src[0] = ok ? precompiled_output_sink(ctx, tctx, body, targets) : NULL;
+  PolyUOp *call =
+      call_src[0] ? poly_uop(ctx, POLY_OP_CALL, function->dtype, call_src, n_call, function->arg)
+                  : NULL;
+  ok = call != NULL;
   for (int i = 0; ok && i < n_outputs; i++) {
     PolyUOp *after_src[2] = {outputs[i], call};
     PolyUOp *after = poly_uop(ctx, POLY_OP_AFTER, outputs[i]->dtype, after_src, 2, poly_arg_none());
@@ -1413,16 +1441,7 @@ static PolyUOp *poly_transform_precompiled_call(
   PolyUOp *ret =
       ok ? poly_uop(ctx, POLY_OP_TUPLE, POLY_VOID, tuple_src, n_outputs, poly_arg_none()) : NULL;
 
-  free(inputs);
-  free(resolved);
-  free(outputs);
-  free(targets);
-  free(items);
-  free(from);
-  free(to);
-  free(rewritten);
   free(call_src);
-  free(tuple_src);
   return ret;
 }
 
@@ -1584,7 +1603,7 @@ static PolyUOp *poly_transform_to_call_rewrite_nested_contiguous(
    * Carry the original tag onto the shaped AFTER so ordinary finalize_after
    * publishes the provider's fresh storage. Explicit assignment destinations
    * still go through their existing STORE/hazard rules. */
-  if (ret->op == POLY_OP_REDUCE && ctx->kernel_policy != 0) {
+  if (!tctx->effect_sink && ret->op == POLY_OP_REDUCE && ctx->kernel_policy != 0) {
     PolyUOp *selected = poly_kernel_select_node(ctx, ret);
     if (!selected) return NULL;
     if (selected != ret) {
@@ -1631,6 +1650,11 @@ static PolyUOp *poly_transform_to_call_rewrite_nested_contiguous(
     PolyUOp *selected = ret->src[0]->src[ret->arg.i];
     poly_map_set(memo, poly_ptr_hash(u), u, selected, poly_ptr_eq);
     return selected;
+  }
+
+  if (tctx->effect_sink) {
+    poly_map_set(memo, poly_ptr_hash(u), u, ret, poly_ptr_eq);
+    return ret;
   }
 
   /* Pinned pm_early_transform_tensor_graph runs contiguous_mops_to_view
@@ -2257,6 +2281,18 @@ PolyUOp *poly_linear_effect_sink(
     fprintf(stderr, "[polygrad:linear_effect] begin sink=%p n_src=%d\n", (void *)sink, sink->n_src);
     fflush(stderr);
   }
+  /* A placed Model already owns its outputs. Lower its precompiled value
+   * calls before wrapping the SINK, retaining the original STORE targets.
+   * Reuse the same bottom-up pass as Tensor.realize for shared selectors. */
+  if (sink->has_precompiled_function) {
+    PolyTransformToCallCtx tctx = {.effect_sink = true};
+    PolyMap *memo = poly_map_new(256);
+    if (!memo) return NULL;
+    sink = poly_transform_to_call_rewrite_nested_contiguous(ctx, sink, NULL, &tctx, memo);
+    poly_map_destroy(memo);
+    poly_transform_to_call_ctx_free(&tctx);
+    if (!sink || tctx.failed) return NULL;
+  }
   PolyUOp *outer_call = poly_transform_to_call_wrap_call(ctx, sink);
   PolyUOp *linear =
       outer_call
@@ -2394,8 +2430,11 @@ bool poly_tensor_root_has_unplaced_buffer(PolyCtx *ctx, PolyUOp *root) {
     poly_ctx_scratch_rewind(ctx, scratch);
     return true;
   }
-  bool unplaced = false;
+  bool unplaced = false, precompiled = false;
   for (int i = 0; i < n; i++) {
+    if (topo[i] && topo[i]->op == POLY_OP_FUNCTION && topo[i]->arg.kind == POLY_ARG_CALL_INFO &&
+        topo[i]->arg.call_info && topo[i]->arg.call_info->precompile)
+      precompiled = true;
     if (topo[i] && topo[i]->op == POLY_OP_BUFFER && !poly_uop_is_variable(topo[i]) &&
         poly_uop_device(topo[i]) == POLY_DEVICE_AUTO) {
       unplaced = true;
@@ -2405,6 +2444,7 @@ bool poly_tensor_root_has_unplaced_buffer(PolyCtx *ctx, PolyUOp *root) {
   poly_ctx_scratch_rewind(ctx, scratch);
   /* Placement is an immutable graph property, not a residency/validity check.
    * Rewritten roots get their own proof; failed traversals above stay uncached. */
+  root->has_precompiled_function = precompiled;
   root->placement_admission = unplaced ? 2 : 1;
   return unplaced;
 }

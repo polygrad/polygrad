@@ -884,17 +884,42 @@ TEST(uop, graph_owner_unshard_dtype_follows_replaced_source) {
   PASS();
 }
 
+TEST(uop, graph_owner_function_precompiled_gradient_reuses_forward) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+  PolyUOp *seed = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+  PolyUOp *p = poly_uop_param(ctx, 0, x);
+  PolyUOp *exp = poly_uop1(ctx, POLY_OP_EXP2, x->dtype, p, poly_arg_none());
+  PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, exp, poly_arg_none());
+  for (int flags = 0; flags < 4; flags++) {
+    PolyCallInfo info = {
+        .name = "exp2", .precompile = flags & 1, .precompile_backward = (flags & 2) != 0};
+    PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
+    PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, fn, poly_arg_int(0));
+    PolyUOp *grad = NULL;
+    ASSERT_INT_EQ(poly_uop_grad_many(ctx, out, seed, &x, 1, &grad), 0);
+    ASSERT_NOT_NULL(grad);
+    ASSERT_INT_EQ(grad->op, POLY_OP_GETTUPLE);
+    PolyUOp *back = grad->src[0];
+    ASSERT_INT_EQ(back->op, POLY_OP_FUNCTION);
+    ASSERT_INT_EQ(back->arg.call_info->precompile, info.precompile_backward);
+    ASSERT_FALSE(back->arg.call_info->precompile_backward);
+    /* d exp2(x) only needs the result and the seed. Slots compact in order. */
+    ASSERT_INT_EQ(back->n_src, 3);
+    ASSERT_PTR_EQ(back->src[1], info.precompile ? seed : x);
+    ASSERT_PTR_EQ(back->src[2], info.precompile ? out : seed);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, graph_owner_function_unsupported_gradient_flags_fail_closed) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
   PolyUOp *plain = gradient_function_square(ctx, x)->src[0];
   PolyUOp *seed = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
-  for (int kind = 0; kind < 3; kind++) {
-    PolyCallInfo info = {
-        .name = "unsupported",
-        .precompile = kind == 0,
-        .precompile_backward = kind == 1,
-        .has_grad_fxn = kind == 2};
+  for (int kind = 0; kind < 2; kind++) {
+    PolyCallInfo info = {.name = "unsupported", .has_aux = kind == 0, .has_grad_fxn = kind == 1};
     PolyUOp *fn = poly_uop(
         ctx, POLY_OP_FUNCTION, POLY_VOID, plain->src, plain->n_src, poly_arg_call_info(&info)
     );

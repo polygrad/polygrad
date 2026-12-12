@@ -48,6 +48,64 @@ TEST(placement, bounded_views_preserve_launch_metadata_and_store_shape) {
   PASS();
 }
 
+TEST(placement, model_function_admits_only_closed_value_bodies) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = placement_buffer(ctx, 4, POLY_DEVICE_AUTO);
+  PolyUOp *device_x = placement_buffer(ctx, 4, POLY_DEVICE_INTERP);
+  PolyUOp *other = placement_buffer(ctx, 3, POLY_DEVICE_AUTO);
+  PolyUOp *param = poly_uop_param(ctx, 0, x);
+  PolyUOp *cases[] = {
+      poly_uop_mul(ctx, param, param),
+      poly_uop_add(ctx, param, x), /* Even an outer binding cannot be captured. */
+      poly_uop_param(ctx, 1, x),
+      poly_uop_param(ctx, 0, device_x),
+      poly_uop_param(ctx, 0, other),
+      param};
+  for (int i = 0; i < 6; i++) {
+    PolyCallInfo info = {.name = "portable", .precompile = true, .has_aux = i == 5};
+    PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, cases[i], poly_arg_none());
+    PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
+    PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, fn, poly_arg_int(0));
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, x, out));
+    PolyUOp *placed = x;
+    ASSERT_INT_EQ(poly_place_roots(ctx, &sink, 1, &x, &device_x, 1, &placed), i == 0 ? 0 : -1);
+    if (i != 0) ASSERT_PTR_EQ(placed, x);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(placement, model_preserves_precompiled_function_boundaries) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *from[] = {
+      placement_buffer(ctx, 4, POLY_DEVICE_AUTO), placement_buffer(ctx, 4, POLY_DEVICE_AUTO)};
+  PolyUOp *to[] = {
+      placement_buffer(ctx, 4, POLY_DEVICE_INTERP), placement_buffer(ctx, 4, POLY_DEVICE_INTERP)};
+  PolyUOp *p = poly_uop_param(ctx, 0, from[0]);
+  PolyUOp *body =
+      poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_mul(ctx, p, p), poly_arg_none());
+  PolyCallInfo info = {.name = "square", .precompile = true};
+  PolyUOp *value = from[0];
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *fn =
+        poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, value, poly_arg_call_info(&info));
+    value = poly_uop1(ctx, POLY_OP_GETTUPLE, p->dtype, fn, poly_arg_int(0));
+  }
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, from[1], value));
+  PolyUOp *placed = NULL;
+  ASSERT_INT_EQ(poly_place_roots(ctx, &sink, 1, from, to, 2, &placed), 0);
+  PolyVarBinding *bindings = NULL;
+  int n = 0;
+  PolyUOp *linear = poly_linear_effect_sink(ctx, placed, &bindings, &n);
+  free(bindings);
+  ASSERT_NOT_NULL(linear);
+  /* Inlining would fuse the three multiplications into a single kernel. */
+  ASSERT_TRUE(linear->n_src >= 3);
+  ASSERT_TRUE(poly_uop_reachable(ctx, linear, to[1]));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(placement, logical_bindings_reproduce_eager_value_and_instance_sink) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

@@ -480,6 +480,36 @@ static bool place_validate_pure_logical(
   return valid;
 }
 
+/* A Model SINK can contain a pure value FUNCTION. Its body is opaque
+ * to the outer binding walk. Check that it reads only its positional
+ * unplaced PARAMs and scalar shape bindings, with no nested calls,
+ * effects or captured storage. */
+static bool place_validate_value_function(PolyCtx *ctx, PolyUOp *fn) {
+  if (fn->n_src < 2 || fn->src[0]->op != POLY_OP_TUPLE || fn->arg.kind != POLY_ARG_CALL_INFO ||
+      !fn->arg.call_info || fn->arg.call_info->has_grad_fxn || fn->arg.call_info->has_aux)
+    return false;
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, fn->src[0], &n, place_logical_gate, false);
+  if (!topo) return false;
+  bool valid = true;
+  for (int i = 0; i < n && valid; i++) {
+    PolyUOp *u = topo[i];
+    if (poly_uop_is_bound_var(u)) continue;
+    if (u->op == POLY_OP_PARAM) {
+      const PolyParamArg *p = u->arg.kind == POLY_ARG_PARAM ? u->arg.param : NULL;
+      valid = p && !p->device && !p->device_is_tuple && !p->has_axis && p->slot >= 0 &&
+              p->slot < fn->n_src - 1 && place_binding_shape_eq(ctx, u, fn->src[1 + p->slot]);
+    } else {
+      valid = u == fn->src[0] || poly_opset_has(POLY_GROUP_ELEMENTWISE, u->op) ||
+              poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || u->op == POLY_OP_CONST ||
+              u->op == POLY_OP_STACK || u->op == POLY_OP_REDUCE || u->op == POLY_OP_CONTIGUOUS ||
+              u->op == POLY_OP_DETACH;
+    }
+  }
+  poly_uop_toposort_free(topo);
+  return valid;
+}
+
 static bool place_validate_logical_root(
     PolyCtx *ctx,
     PolyUOp *root,
@@ -513,6 +543,8 @@ static bool place_validate_logical_root(
               place_binding_index(logical_bindings, n_bindings, target) >= 0;
     } else if (u->op == POLY_OP_AFTER) {
       valid = u->n_src >= 2;
+    } else if (u->op == POLY_OP_FUNCTION) {
+      valid = place_validate_value_function(ctx, u);
     } else {
       valid = !place_logical_forbidden_op(u->op) &&
               (!place_exact_buffer_identity(u) ||

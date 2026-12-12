@@ -4692,6 +4692,62 @@ TEST(realize, precompiled_copied_output_keeps_dependency_on_store_value) {
   PASS();
 }
 
+TEST(realize, precompiled_shared_body_rebinds_ordered_output_slots) {
+  /* The same TUPLE can be called with an extra unused input. Its output
+   * PARAM slots must move, and even identical signatures need fresh storage. */
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *extra = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_INTERP);
+  PolyUOp *p = poly_uop_param(ctx, 0, extra);
+  PolyUOp *sum = poly_uop_contiguous(ctx, poly_uop_add(ctx, p, p));
+  PolyUOp *body =
+      poly_uop2(ctx, POLY_OP_TUPLE, POLY_VOID, sum, poly_uop_mul(ctx, p, p), poly_arg_none());
+  PolyCallInfo info = {.precompile = true};
+  PolyUOp *requests[8], *results[8];
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *input = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_INTERP);
+    PolyUOp *args[] = {body, input, extra};
+    PolyUOp *fn =
+        poly_uop(ctx, POLY_OP_FUNCTION, POLY_VOID, args, i == 2 ? 3 : 2, poly_arg_call_info(&info));
+    ASSERT_NOT_NULL(fn);
+    for (int j = 0; j < 2; j++)
+      requests[2 * i + j] = poly_uop1(ctx, POLY_OP_GETTUPLE, POLY_FLOAT32, fn, poly_arg_int(j));
+  }
+  PolyUOp *outer = poly_transform_to_call(ctx, requests, 8, results);
+  ASSERT_NOT_NULL(outer);
+  int n_topo = 0, calls = 0, extended = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, outer, &n_topo);
+  ASSERT_NOT_NULL(topo);
+  for (int i = 0; i < n_topo; i++) {
+    PolyUOp *call = topo[i];
+    if (call->op != POLY_OP_CALL || call->arg.kind != POLY_ARG_CALL_INFO ||
+        !call->arg.call_info->precompile)
+      continue;
+    calls++;
+    int inputs = call->n_src - 3;
+    extended += inputs == 2;
+    ASSERT_INT_EQ(call->src[0]->op, POLY_OP_SINK);
+    ASSERT_INT_EQ(call->src[0]->n_src, 2);
+    for (int j = 0; j < 2; j++) {
+      PolyUOp *after = call->src[0]->src[j];
+      ASSERT_INT_EQ(after->op, POLY_OP_AFTER);
+      PolyUOp *target = after->src[0];
+      ASSERT_INT_EQ(target->op, POLY_OP_PARAM);
+      ASSERT_INT_EQ(target->arg.param->slot, inputs + j);
+    }
+  }
+  poly_uop_toposort_free(topo);
+  ASSERT_INT_EQ(calls, 4);
+  ASSERT_INT_EQ(extended, 1);
+  for (int i = 0; i < 8; i++) {
+    ASSERT_NOT_NULL(results[i]);
+    for (int j = 0; j < i; j++)
+      ASSERT_TRUE(results[i] != results[j]);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, precompiled_function_becomes_opaque_output_call) {
   /* Pinned callify.py:101-142 replaces a precompiled value FUNCTION with an
    * opaque CALL whose SINK stores into explicit output PARAMs, then exposes
