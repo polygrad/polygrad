@@ -921,6 +921,11 @@ inputs use `det` or `slogdet` (sign and log absolute determinant). Use
 Singular systems can produce nonfinite results. Keep dimensions small
 and fixed for decompositions, and avoid pivot ties when differentiating LU.
 
+In C, check for a null result from single-output Tensor builders and a
+nonzero return from multi-output decompositions. Invalid shapes or
+cutoffs can fail without publishing a new `PolyDiagnostic`. Only use
+the output slots after a successful call.
+
 Use `x.pinv()` for the Moore–Penrose inverse. If you only need the
 minimum-norm solution to a least-squares problem, `x.lstsq(b)` applies
 the factors directly. Both accept the same optional relative cutoff,
@@ -958,6 +963,15 @@ Models reuse compiled Householder and Jacobi steps. Each iteration still
 adds a call, and the initial QR builds a square basis even for reduced
 SVD. Start with small matrices (PG-DIV-076).
 
+Use distinct, well-separated singular values when differentiating individual
+singular vectors. At a repeated positive singular value the vectors can
+rotate together. The polar factor `u @ vh` of a nonsingular matrix
+still has a unique first derivative. Use `svdvals` when you only need
+singular values to skip basis completion and its gradient calculations.
+For the first derivative, the solver treats a pair as tied when its gap
+is at most `sqrt(eps) * (s[i] + s[j])` in the working precision. Higher
+derivatives of the singular vectors are unsupported.
+
 `pinv` and `lstsq` apply the Jacobi rotations directly to the matrix.
 Each drops singular values at or below `rcond` times the largest in that
 matrix. Defaults are `1e-5` for float32 and `1e-12` for float64. Earlier
@@ -966,7 +980,16 @@ therefore change for poorly conditioned systems. The cutoff must be a
 finite nonnegative scalar. A zero cutoff can amplify roundoff in
 rank-deficient matrices. The first derivative accounts for changes in
 the retained subspace. Rank transitions can be discontinuous, and higher
-derivatives of these two methods are unverified.
+derivatives of these two methods are unverified. For consistent rank
+diagnostics, set `matrix_rank(rtol=t, atol=0)` and use the same `t` as
+`rcond` in both solvers. Their defaults differ. A zero cutoff cannot
+recover directions lost to rounding or underflow.
+
+Saved SVD and least-squares models can contain precompiled functions.
+The loading runtime must support placing these functions in a Model.
+For C extensions, check the runtime's exported Tensor methods as well as
+the ABI number. In particular, an author importing `poly_tensor_qr_stable`
+requires that method even when a particular input uses ordinary QR.
 
 `eigh` requires fixed shapes. The matrix order and working precision
 determine the number of two-sided Jacobi sweeps. Float64 uses extra

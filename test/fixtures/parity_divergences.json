@@ -42,12 +42,12 @@
     },
     {
       "id": "PG-DIV-076",
-      "status": "pending_evidence",
+      "status": "approved",
       "stages": ["tensor"],
       "area": "SVD stability and basis completion",
       "tinygrad": "The pinned QR and Jacobi decomposition performs 4*k rounds, divides by nonzero singular values and embeds the leading basis into a full identity. It leaves zero columns in the basis for a zero matrix and splits an empty pair list at k=1.",
-      "polygrad": "Use a detached maximum magnitude per matrix before QR, at least float32 arithmetic, size-dependent sweeps for convergence and a second QR on sorted columns to complete the basis. Update paired columns of stacked U and V directly and cycle the columns to maintain the reference pairing order. Use the scaled rationalized tangent so a zero correlation preserves the rotation derivative for distinct norms. Rotate the leading Q columns directly. Reuse precompiled Householder and Jacobi steps in eager and placed Model execution. Skip rotations for k below two and use two rotations for the single pair at k=2, including one refinement for near-parallel columns. Default Tensor.qr and the Newton-Schulz polynomial retain their existing graphs.",
-      "rationale": "Avoid overflow and underflow in the initial sum of squares. Preserve orthonormal factors when the input loses rank and gradients at orthogonal columns with distinct norms. The resulting SVD graph and singular vector choices can differ from the pin.",
+      "polygrad": "Bound the matrix scale before QR and compute in at least float32. Reuse precompiled Householder and Jacobi steps. Cycle stacked U and V columns through the reference pair order with size-dependent sweeps. Skip pairs below order two and use one rotation and one refinement at order two. Sort by descending singular value, complete the basis with a second QR and rotate the leading Q columns. Differentiate the converged bases, keeping the relative rotation at a repeated positive singular value.",
+      "rationale": "Limit overflow without unnecessarily erasing small directions. Complete orthonormal factors for rank-deficient inputs. A tied subspace has no unique basis, but the polar product of a nonsingular matrix has a unique derivative.",
       "evidence": [
         "references/tinygrad_latest/tinygrad/mixin/op.py:svd",
         "src/tensor.c:svd_build",
@@ -58,9 +58,53 @@
         "py/tests/test_linalg.py:test_linalg_gradient",
         "py/tests/test_linalg.py:test_svd_and_qr_rank_deficient_batches",
         "py/tests/test_linalg.py:test_svd_scaling_and_dtype",
-        "py/tests/test_linalg.py:test_svd_zero_or_one_column"
+        "py/tests/test_linalg.py:test_svd_zero_or_one_column",
+        "test/tensor_graph_cases.py",
+        "py/tests/test_linalg.py:test_spectral_extreme_separation",
+        "py/tests/test_linalg.py:test_svd_polar_gradient_repeated_spectrum",
+        "py/tests/test_linalg.py:test_svd_rotated_polar_gradient",
+        "py/tests/test_linalg.py:test_svd_basis_projector_gradients"
       ],
-      "close_when": "Review the graph differences against the next pin and retain numerical tests for reconstruction, orthogonality and sorted singular values. This entry grants no parity allowance."
+      "close_when": "Recheck these exact SVD pairs on the next pin. Retain tests for reconstruction, orthogonality, sorted values and supported gradients. No numerical or default QR waiver.",
+      "approval": "User 2026-12-12 approved the scoped SVD graph differences for scaling, Jacobi sweeps, reusable step bodies and basis completion.",
+      "graph_pairs": {
+        "svd_batch_odd_s": {
+          "tinygrad": "36bba8ab84fcf66252c0907995e56f662763ab2fa12e34be96072435fd479963",
+          "polygrad": "8d09cc78bc5e44fda65f357a36c2c4d069ef82432e7f88e78c589f03a7a767c8"
+        },
+        "svd_batch_odd_u": {
+          "tinygrad": "2d20dddaf696542e3c09ae6277a904535b51e804d240746fe51ac869455b57b5",
+          "polygrad": "5225e1a841b59be0061aa64c7a70603c4673743ce6b8cb4ee75cbbcbcb51ca58"
+        },
+        "svd_batch_odd_vh": {
+          "tinygrad": "e62550c15b3ba9346081570a8a45d02aeffd3e687ea7c1961d0d2dacebe43751",
+          "polygrad": "127a761deee1a152a16b18c1329842c066f0da52067dba80c92a0287bac78e6c"
+        },
+        "svd_tall_reduced_s": {
+          "tinygrad": "a54b9ebc378044f2d17306ea123662f0adc9cf8f3c4f7e49e80868da0d0d0931",
+          "polygrad": "a1ee659280142baa59007bc6b8654ee6c15cf61b771fe9ac5c4452a46082a438"
+        },
+        "svd_tall_reduced_u": {
+          "tinygrad": "4648abb96acff076d06b72b9e94a2e74eb3db020b7361de6acfa45b08e9497d0",
+          "polygrad": "37a25d07f3bd68adb0a3d08eaefeda120bf07e9c0de500bb68cbf49e0c60cf3d"
+        },
+        "svd_tall_reduced_vh": {
+          "tinygrad": "0abe2943b371b1e7ef2a8a9cd06c630a1f6273f623cdefa905008af357b1d296",
+          "polygrad": "ce84d8bba6455a855229163abad209645d24dfac3bb3171b79a1be62e2453772"
+        },
+        "svd_wide_full_s": {
+          "tinygrad": "96a73714ebbb7906a6fdb8b7c5e67761e648267a10d5b17fa7574e7d272a766b",
+          "polygrad": "799fe785c092cb210c14a6030296bfd64f1ccdcdeae1a2bccde93051182d6dc7"
+        },
+        "svd_wide_full_u": {
+          "tinygrad": "20e626bfe3261593ab1be0bf49a16e00909130aca4feb325a7b867b6a0e1f4c8",
+          "polygrad": "410d1c9b6503cac272026a9c6b28c4a55524ebb4f58a64c9986ece4afd018c3c"
+        },
+        "svd_wide_full_vh": {
+          "tinygrad": "a31263d3f4494f75dce7145206c829d7559a399fc3ea8f64e052ee7afaf7dbca",
+          "polygrad": "7bb175039041ad8834b702ace932d0db9b6092d93b705968e1e0520f02622715"
+        }
+      }
     },
     {
       "id": "PG-DIV-075",

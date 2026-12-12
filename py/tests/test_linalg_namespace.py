@@ -225,3 +225,36 @@ def test_pivoted_solve_symbolic_batch_and_rhs_gradient():
                     np.testing.assert_allclose(result[key], ref, rtol=3e-5, atol=3e-5)
         finally:
             model.dispose()
+
+
+@pytest.mark.parametrize('batch', [
+    [[[0., 2.], [0., 3.]], [[0., 0.], [0., 0.]], [[0., -1.], [2., 0.]]],
+    [[[1., 2., 1.], [0., 0., 2.], [0., 0., 3.]],
+     [[0., 1., 2.], [0., 2., 1.], [0., 3., 1.]],
+     [[0., 1., 2.], [0., 2., 4.], [0., 3., 6.]]]])
+def test_det_gradient_zero_pivot(batch):
+    a = np.asarray(batch)
+    x = Tensor(a)
+    grad, = x.det().sum().gradient(x)
+    cofactors = np.empty_like(a)
+    for i, j in np.ndindex(a.shape[-2:]):
+        minor = np.delete(np.delete(a, i, axis=-2), j, axis=-1)
+        cofactors[:, i, j] = (-1)**(i+j) * np.linalg.det(minor)
+    np.testing.assert_allclose(grad.numpy(), cofactors, atol=1e-12)
+
+
+def test_solve_static_row_views():
+    # Pivot selection is dynamic. The three reads of the fixed row per
+    # elimination step must not materialize additional masked reductions.
+    n = 4
+    x = Tensor(np.eye(n)).solve(Tensor(np.ones(n)))
+    pending, visited, masked = [x.uop], set(), 0
+    while pending:
+        u = pending.pop()
+        if u.raw in visited:
+            continue
+        visited.add(u.raw)
+        if u.op_name == 'REDUCE' and u.src[0].op_name == 'WHERE':
+            masked += 1
+        pending.extend(u.src)
+    assert masked <= 3 * (n - 1) + n

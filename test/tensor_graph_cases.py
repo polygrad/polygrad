@@ -2533,6 +2533,22 @@ for _name, _formula, _shapes in (
 CASES['execution_einsum_accumulation'] = ('tensor', lambda: execution_einsum_graph('ij->i', [(2,3)], 'int8'))
 
 
+def svd_graph(shape, full, index):
+    y = realized_empty(*shape).svd(full_matrices=full)[index]
+    return {'physical': y.uop, 'logical': logical(y)}
+
+
+# Keep independent fingerprints for all three outputs. The pin cannot
+# construct the single-column case, which has a numerical regression test.
+for _name, _shape, _full in (
+    ('tall_reduced', (3, 2), False),
+    ('wide_full', (2, 4), True),
+    ('batch_odd', (2, 3, 3), False),
+):
+    for _i, _output in enumerate(('u', 's', 'vh')):
+        CASES[f'svd_{_name}_{_output}'] = ('tensor', functools.partial(svd_graph, _shape, _full, _i))
+
+
 def newton_schulz_graph(shape, steps, params, dtype):
     x = Tensor.empty(*shape, dtype=dtype, device='CPU').realize()
     y = x.newton_schulz(steps, params)

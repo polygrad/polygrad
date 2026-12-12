@@ -633,3 +633,111 @@ def test_pinv_bounded_batch_and_static_matrix_order():
                 np.testing.assert_allclose(out['p'], np.linalg.pinv(a, rcond=.05), atol=1e-5, rtol=1e-5)
         finally:
             model.dispose()
+
+
+@pytest.mark.parametrize('dtype,peak,small,large', [
+    (np.float32, 1e38, 1e-10, 1e30), (np.float64, 1e308, 1e-20, 1e290)])
+def test_lstsq_extreme_rhs_scales(dtype, peak, small, large):
+    # The answer is moderate, but applying the normalized inverse to the
+    # original RHS first would require an intermediate value of 8 * peak.
+    a = np.diag(np.array([peak, peak / 8], dtype=dtype))
+    b = np.array([[peak, 0, peak / 8], [peak, 0, peak / 4]], dtype=dtype)
+    for extra_rows, extra_cols in ((0, 0), (1, 0), (0, 1)):
+        inputs = np.pad(a, ((0, extra_rows), (0, extra_cols)))
+        rhs = np.pad(b, ((0, extra_rows), (0, 0)))
+        expected = np.pad([[1., 0, .125], [8., 0, 2.]], ((0, extra_cols), (0, 0)))
+        np.testing.assert_allclose(Tensor(inputs).lstsq(Tensor(rhs)).numpy(), expected, rtol=2e-6)
+    # The orthogonal component of b can dwarf A. Forming max(b) / max(A)
+    # would overflow even though the retained component is exactly one.
+    a = np.array([[small], [0]], dtype=dtype)
+    b = np.array([small, large], dtype=dtype)
+    np.testing.assert_allclose(Tensor(a).lstsq(Tensor(b)).numpy(), [1.], rtol=2e-6)
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_lstsq_scale_before_projection(dtype):
+    # The projection onto [1, 1] / sqrt(2) overflows if the compiler
+    # moves the RHS scale outside the reduction.
+    peak = np.finfo(dtype).max * .75
+    a = np.array([[peak, peak / 4], [peak, -peak / 4]], dtype=dtype)
+    b = np.full((2, 1), peak, dtype=dtype)
+    np.testing.assert_allclose(Tensor(a).lstsq(Tensor(b)).numpy(), [[1.], [0.]], atol=2e-6)
+
+
+@pytest.mark.parametrize('dtype,tiny,part,large', [
+    (np.float32, 1e-30, 1e-8, 1e38), (np.float64, 1e-200, 1e-42, 1e308)])
+def test_lstsq_fused_sum_preserves_scale_order(dtype, tiny, part, large):
+    # The last RHS entry is orthogonal to both columns. Its magnitude
+    # must not erase the first two entries or overflow a fused reduction.
+    a = np.array([[tiny, 0], [0, tiny], [0, 0]], dtype=dtype)
+    for value in (part, tiny):
+        b = np.array([value, 2 * value, large], dtype=dtype)
+        total = Tensor(a).lstsq(Tensor(b)).sum()
+        np.testing.assert_allclose(total.numpy(), 3 * value / tiny, rtol=3e-6)
+
+
+@pytest.mark.parametrize('dtype,tiny,peak', [(np.float32, 1e-30, 1e38), (np.float64, 1e-200, 1e308)])
+def test_min_norm_squared_result(dtype, tiny, peak):
+    # Squaring the scale separately overflows or underflows. Consume the
+    # result immediately so a prior realization cannot mask this bug.
+    a = Tensor(np.eye(3, 2, dtype=dtype) * tiny)
+    b = Tensor(np.array([tiny, 2 * tiny, 0], dtype=dtype))
+    np.testing.assert_allclose(a.lstsq(b).square().sum().numpy(), 5., rtol=3e-6)
+    d = Tensor(np.diag(np.array([peak, .1], dtype=dtype)))
+    np.testing.assert_allclose(d.pinv(0.).square().sum().numpy(), 100., rtol=3e-6)
+
+
+@pytest.mark.parametrize('dtype,peak,small', [(np.float32, 1e38, 1e-12), (np.float64, 1e308, 1e-20)])
+def test_spectral_extreme_separation(dtype, peak, small):
+    # Both diagonal entries and both reciprocals are representable. The
+    # smaller entry divided by the larger one is not.
+    d = np.array([peak, small], dtype=dtype)
+    x = Tensor(np.diag(d))
+    np.testing.assert_allclose(x.svdvals().numpy(), d, atol=0, rtol=3e-6)
+    np.testing.assert_allclose(x.eigvalsh().numpy(), d[::-1], atol=0, rtol=3e-6)
+    np.testing.assert_allclose(x.pinv(0.).numpy(), np.diag(1 / d), atol=0, rtol=3e-6)
+    assert x.matrix_rank(atol=0., rtol=0.).item() == 2
+
+
+def test_svd_polar_gradient_repeated_spectrum():
+    # The orthogonal polar factor is unique at any nonsingular matrix,
+    # including repeated singular values where the two bases are not.
+    a = np.array([np.eye(2), [[.6, -.8], [.8, .6]], np.diag([2., 1.])])
+    x = Tensor(a)
+    u, _, vh = x.svd(False)
+    grad, = (u @ vh)[:, 0, 1].sum().gradient(x)
+    def loss(z):
+        left, _, right = np.linalg.svd(z, full_matrices=False)
+        return (left @ right)[:, 0, 1].sum()
+    np.testing.assert_allclose(grad.numpy(), _central_diff(a, loss), atol=1e-8, rtol=1e-7)
+
+
+def test_svd_rotated_polar_gradient():
+    # An intermediate Jacobi pivot can be arbitrarily close to a tie.
+    # Compare against a basis-invariant loss at exact and partial repeats.
+    rng = np.random.default_rng(42)
+    def orthogonal():
+        return np.linalg.qr(rng.normal(size=(3, 3)))[0]
+    spectra = [(3., 2., 1.), (1., 1., 1.), (2., 1., 1.), (1., 1., .25)]
+    a = np.stack([orthogonal() @ np.diag(d) @ orthogonal() for d in spectra for _ in range(3)])
+    weight = rng.normal(size=a.shape)
+    x = Tensor(a)
+    u, _, vh = x.svd(False)
+    grad, = ((u @ vh) * Tensor(weight)).sum().gradient(x)
+    def loss(z):
+        left, _, right = np.linalg.svd(z, full_matrices=False)
+        return ((left @ right) * weight).sum()
+    np.testing.assert_allclose(grad.numpy(), _central_diff(a, loss), atol=1e-8, rtol=1e-7)
+
+
+def test_svd_basis_projector_gradients():
+    a = np.array([[1., 2., 3.], [-1., .5, 1.], [1., 0., 1.], [0., 1., 0.]])
+    x = Tensor(a)
+    u, _, vh = x.svd(False)
+    # A common rotation of both bases cancels in the polar product, so
+    # check individual sign-invariant left and right projectors as well.
+    grad, = (u[0, 0].square() + vh[1, 0].square()).gradient(x)
+    def loss(z):
+        left, _, right = np.linalg.svd(z, full_matrices=False)
+        return left[0, 0]**2 + right[1, 0]**2
+    np.testing.assert_allclose(grad.numpy(), _central_diff(a, loss), atol=1e-8, rtol=1e-7)

@@ -7560,6 +7560,15 @@ int poly_uop_qr(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp **out_r) {
   return poly_uop_qr_ex(ctx, x, POLY_QR_COMPLETE, out_q, out_r);
 }
 
+/* Bound the squared Frobenius norm with room for a Jacobi rotation.
+ * Scaling all the way to unit magnitude can underflow small, otherwise
+ * representable directions. Keep as much exponent range as possible. */
+static PolyUOp *linalg_downscale(PolyCtx *ctx, PolyUOp *peak, int64_t rows, int64_t cols) {
+  double limit = peak->dtype.bitsize == 64 ? DBL_MAX : FLT_MAX;
+  double target = 0.25 * sqrt(limit / (double)rows / (double)cols);
+  return poly_uop_div(ctx, peak, poly_uop_const_typed(ctx, peak->dtype, target));
+}
+
 /* Equilibrate a matrix before Householder steps. QR permits a different
  * positive scale per column (A D^-1 = Q R' implies A = Q (R' D)). SVD
  * requires one scale for the entire matrix to preserve the right basis.
@@ -7584,6 +7593,11 @@ static PolyUOp *linalg_scaled_input(
   PolyUOp *max = max_axes_root(ctx, poly_uop_abs(ctx, x), axes, per_column ? 1 : 2, true);
   if (!max) return NULL;
   PolyUOp *floor = poly_uop_const_typed(ctx, compute, compute.bitsize == 64 ? DBL_MIN : FLT_MIN);
+  if (!per_column) {
+    PolyUOp *down = linalg_downscale(ctx, max, shape[ndim - 2], shape[ndim - 1]);
+    PolyUOp *up = poly_uop_minimum(ctx, max, poly_uop_const_typed(ctx, compute, 1));
+    max = poly_uop_maximum(ctx, down, up);
+  }
   *scale = poly_uop_detach(ctx, poly_uop_maximum(ctx, max, floor));
   if (!*scale) return NULL;
   /* Materialize before squaring. Moving the reciprocal outside the sum
@@ -7650,7 +7664,7 @@ static PolyUOp *jacobi_rotate(
   return poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, count, -1));
 }
 
-typedef enum { JACOBI_SVD, JACOBI_EIGH, JACOBI_MIN_NORM } JacobiMode;
+typedef enum { JACOBI_SVD, JACOBI_EIGH } JacobiMode;
 
 /* One-sided SVD follows OpMixin.svd (tinygrad v0.14.0, mixin/op.py:1821–1875).
  * Symmetric eigenproblems use the same rotations on both sides of A.
@@ -7720,9 +7734,9 @@ static PolyUOp *jacobi_round(
   PolyUOp *sign = poly_uop_where(ctx, poly_uop_ne(ctx, d, zero), d, g);
   hyp = poly_uop_where(ctx, poly_uop_gt(ctx, zero, sign), poly_uop_elementwise_neg(ctx, hyp), hyp);
   PolyUOp *t = poly_uop_div(ctx, g, poly_uop_add(ctx, d, hyp));
-  /* Individual angles become singular at repeated values. Minimum-norm
-   * solves differentiate the converged subspaces in linalg_dual_basis. */
-  if (mode == JACOBI_MIN_NORM) t = poly_uop_detach(ctx, t);
+  /* One-sided Jacobi differentiates the converged subspaces below.
+   * Individual rotation derivatives are singular at repeated values. */
+  if (!symmetric) t = poly_uop_detach(ctx, t);
   PolyUOp *c = poly_uop_div(
       ctx, one, poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, one, poly_uop_square(ctx, t)))
   );
@@ -7876,6 +7890,52 @@ static int svd_qr(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp **out_r) {
 
 static PolyUOp *vector_norm_root(PolyCtx *, PolyUOp *, double, int64_t *, int, bool);
 
+/* Differentiate the square R = U diag(s) V^T after convergence. For
+ * M = U^T dR V and skew rotations L = U^T dU and H = V^T dV,
+ *   Mij + Mji = (sj - si) (Lij + Hij)
+ *   Mij - Mji = (sj + si) (Lij - Hij).
+ * At a tie the common rotation is arbitrary. Keep the relative rotation
+ * so U V^T still has its unique derivative at a nonsingular R. The zero
+ * displacement carries the first derivative without changing the factors. */
+static int svd_basis_tangent(
+    PolyCtx *ctx,
+    PolyUOp *r,
+    PolyUOp *s,
+    PolyUOp **left,
+    PolyUOp **right
+) {
+  PolyUOp *u = poly_uop_detach(ctx, *left), *v = poly_uop_detach(ctx, *right);
+  PolyUOp *delta = poly_uop_sub(ctx, r, poly_uop_detach(ctx, r));
+  if (!u || !v || !delta) return -1;
+  PolyUOp *m = poly_uop_dot(ctx, poly_transpose_last2(ctx, u), poly_uop_dot(ctx, delta, v));
+  PolyUOp *mt = poly_transpose_last2(ctx, m);
+  PolyUOp *sj = poly_unsqueeze_axis(ctx, poly_uop_detach(ctx, s), -2);
+  PolyUOp *si = poly_transpose_last2(ctx, sj);
+  if (!m || !mt || !si || !sj) return -1;
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *one = poly_uop_const_int(ctx, 1);
+  PolyUOp *gap = poly_uop_sub(ctx, sj, si), *sum = poly_uop_add(ctx, sj, si);
+  double eps = r->dtype.bitsize == 64 ? DBL_EPSILON : FLT_EPSILON;
+  PolyUOp *tol = poly_uop_mul(ctx, sum, poly_uop_const_typed(ctx, r->dtype, sqrt(eps)));
+  PolyUOp *separate = poly_uop_gt(ctx, poly_uop_abs(ctx, gap), tol);
+  PolyUOp *positive = poly_uop_gt(ctx, sum, zero);
+  if (!separate || !positive) return -1;
+  PolyUOp *common = poly_uop_div(
+      ctx, poly_uop_where(ctx, separate, poly_uop_add(ctx, m, mt), zero),
+      poly_uop_where(ctx, separate, gap, one)
+  );
+  PolyUOp *relative = poly_uop_div(
+      ctx, poly_uop_where(ctx, positive, poly_uop_sub(ctx, m, mt), zero),
+      poly_uop_where(ctx, positive, sum, one)
+  );
+  if (!common || !relative) return -1;
+  PolyUOp *half = poly_uop_const_typed(ctx, r->dtype, 0.5);
+  PolyUOp *l = poly_uop_mul(ctx, half, poly_uop_add(ctx, common, relative));
+  PolyUOp *h = poly_uop_mul(ctx, half, poly_uop_sub(ctx, common, relative));
+  *left = poly_uop_add(ctx, u, poly_uop_dot(ctx, u, l));
+  *right = poly_uop_add(ctx, v, poly_uop_dot(ctx, v, h));
+  return *left && *right ? 0 : -1;
+}
+
 static int svd_components(
     PolyCtx *ctx,
     PolyUOp *x,
@@ -7937,7 +7997,7 @@ static int svd_components(
     PolyUOp *alignment = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, basis, u), -2, 1);
     PolyUOp *flip = poly_uop_gt(ctx, poly_uop_const_int(ctx, 0), alignment);
     u = poly_uop_where(ctx, flip, poly_uop_elementwise_neg(ctx, basis), basis);
-    if (!u) return -1;
+    if (!u || (k > 1 && svd_basis_tangent(ctx, r, s, &u, &v) != 0)) return -1;
   }
   /* Q @ block_diag(U, I) only rotates the leading k columns. Avoid a
    * rows-by-rows product and cancellation from adding/subtracting identity. */
@@ -8084,12 +8144,24 @@ int poly_tensor_svd(
   return tensor_decomposition(ctx, src, full_matrices, svd_build, out_u, out_s, out_vh);
 }
 
+/* Select a fixed row without specializing the batch or the RHS width. */
+static PolyUOp *lu_row(PolyCtx *ctx, PolyUOp *x, int64_t k) {
+  int ndim = x ? poly_uop_ndim(ctx, x) : -1;
+  if (ndim < 2 || ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++) {
+    starts[i] = broadcast_shape_const(ctx, i == ndim - 2 ? k : 0);
+    sizes[i] = i == ndim - 2 ? broadcast_shape_const(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
+  }
+  return poly_uop_shrink_symbolic(ctx, x, starts, sizes, ndim);
+}
+
 /* Swap complete rows, including multipliers stored in earlier columns.
- * Reducing the selected rows keeps batch axes and RHS widths symbolic. */
-static PolyUOp *lu_swap(PolyCtx *ctx, PolyUOp *x, PolyUOp *row, PolyUOp *pivot) {
+ * Only the data-dependent pivot needs a masked reduction. */
+static PolyUOp *lu_swap(PolyCtx *ctx, PolyUOp *x, int64_t k, PolyUOp *row, PolyUOp *pivot) {
   if (!x || !row || !pivot) return NULL;
   PolyUOp *zero = poly_uop_const_typed(ctx, x->dtype, 0);
-  PolyUOp *a = poly_uop_sum_reduce(ctx, poly_uop_where(ctx, row, x, zero), -2, 1);
+  PolyUOp *a = lu_row(ctx, x, k);
   PolyUOp *b = poly_uop_sum_reduce(ctx, poly_uop_where(ctx, pivot, x, zero), -2, 1);
   return a && b ? poly_uop_where(ctx, row, b, poly_uop_where(ctx, pivot, a, x)) : NULL;
 }
@@ -8103,9 +8175,11 @@ static PolyUOp *lu_factor(
     int64_t n,
     PolyUOp **rhs,
     PolyUOp **permutation,
-    PolyUOp **parity
+    PolyUOp **parity,
+    bool preserve_cofactors
 ) {
   if (!a || m < 0 || n < 0 || m > INT32_MAX || n > INT32_MAX) return NULL;
+  if (preserve_cofactors && (m != n || !parity)) return NULL;
   if (!m || !n) return a;
   PolyUOp *rows = poly_uop_reshape(ctx, arange_default_int(ctx, 0, m, 1), (int64_t[]){m, 1}, 2);
   PolyUOp *cols = arange_default_int(ctx, 0, n, 1);
@@ -8117,6 +8191,27 @@ static PolyUOp *lu_factor(
     PolyUOp *row = poly_uop_eq(ctx, rows, index);
     if (k + 1 == m) break;
     PolyUOp *column = poly_linalg_slice_last2(ctx, a, 0, m, k, k + 1);
+    if (preserve_cofactors) {
+      /* In a rank n-1 determinant, a vanishing pivot column can still
+       * have nonzero cofactors. The remaining columns must be independent,
+       * so swapping with the next column suffices to move the zero to
+       * the last diagonal. At lower rank every cofactor is already zero.
+       * The log determinant has no derivative at a singular matrix. */
+      PolyUOp *rest =
+          poly_uop_where(ctx, poly_uop_ge(ctx, rows, index), poly_uop_abs(ctx, column), zero);
+      PolyUOp *swap = poly_uop_eq(ctx, poly_uop_max_reduce(ctx, rest, -2, 1), zero);
+      PolyUOp *next = poly_linalg_slice_last2(ctx, a, 0, m, k + 1, k + 2);
+      PolyUOp *j = poly_uop_const_exact_int(ctx, POLY_INT32, k + 1);
+      if (!swap || !next || !j) return NULL;
+      PolyUOp *moved = poly_uop_where(
+          ctx, poly_uop_eq(ctx, cols, index), next,
+          poly_uop_where(ctx, poly_uop_eq(ctx, cols, j), column, a)
+      );
+      a = poly_uop_where(ctx, swap, moved, a);
+      column = poly_uop_where(ctx, swap, next, column);
+      *parity = poly_uop_where(ctx, swap, poly_uop_elementwise_neg(ctx, *parity), *parity);
+      if (!a || !column || !*parity) return NULL;
+    }
     /* argmax selects the first tie. Exclude processed rows even when the
      * entire remaining column is zero. */
     PolyUOp *scores = poly_uop_where(
@@ -8132,8 +8227,8 @@ static PolyUOp *lu_factor(
       );
       if (!*parity) return NULL;
     }
-    if (permutation && !(*permutation = lu_swap(ctx, *permutation, row, pivot))) return NULL;
-    a = lu_swap(ctx, a, row, pivot);
+    if (permutation && !(*permutation = lu_swap(ctx, *permutation, k, row, pivot))) return NULL;
+    a = lu_swap(ctx, a, k, row, pivot);
     if (!a) return NULL;
     PolyUOp *diag = poly_linalg_slice_last2(ctx, a, k, k + 1, k, k + 1);
     column = poly_linalg_slice_last2(ctx, a, 0, m, k, k + 1);
@@ -8144,8 +8239,8 @@ static PolyUOp *lu_factor(
     PolyUOp *factor = poly_uop_div(ctx, poly_uop_where(ctx, below, column, zero), safe);
     if (!factor) return NULL;
     if (rhs) {
-      PolyUOp *b = lu_swap(ctx, *rhs, row, pivot);
-      PolyUOp *bk = poly_uop_sum_reduce(ctx, poly_uop_where(ctx, row, b, zero), -2, 1);
+      PolyUOp *b = lu_swap(ctx, *rhs, k, row, pivot);
+      PolyUOp *bk = lu_row(ctx, b, k);
       *rhs = poly_uop_sub(ctx, b, poly_uop_mul(ctx, factor, bk));
       if (!*rhs) return NULL;
     }
@@ -8169,7 +8264,8 @@ static PolyUOp *poly_lu_solve_prepared(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   PolyDType dtype = poly_linalg_compute_dtype(a, b);
   PolyUOp *rhs = poly_linalg_cast_compute(ctx, b, dtype);
   if (!rhs) return NULL;
-  PolyUOp *lu = lu_factor(ctx, poly_linalg_cast_compute(ctx, a, dtype), n, n, &rhs, NULL, NULL);
+  PolyUOp *lu =
+      lu_factor(ctx, poly_linalg_cast_compute(ctx, a, dtype), n, n, &rhs, NULL, NULL, false);
   return lu ? poly_uop_triangular_solve(ctx, lu, poly_uop_contiguous(ctx, rhs), 1, 0, 0) : NULL;
 }
 
@@ -8181,7 +8277,7 @@ static int lu_build(PolyCtx *ctx, PolyUOp *x, bool option, PolyUOp *out[3]) {
   PolyDType dt = poly_linalg_compute_dtype(x, NULL);
   shape[ndim - 1] = m;
   PolyUOp *p = poly_uop_expand(ctx, poly_uop_eye_dtype(ctx, m, m, dt), shape, ndim);
-  PolyUOp *lu = lu_factor(ctx, poly_linalg_cast_compute(ctx, x, dt), m, n, NULL, &p, NULL);
+  PolyUOp *lu = lu_factor(ctx, poly_linalg_cast_compute(ctx, x, dt), m, n, NULL, &p, NULL, false);
   if (!p || !lu) return -1;
   /* Row operations give P^T A = L U. Publish A = P L U. */
   out[0] = poly_transpose_last2(ctx, p);
@@ -8235,7 +8331,8 @@ static int determinant_build(PolyCtx *ctx, PolyUOp *x, bool logarithmic, PolyUOp
   }
   shape[ndim - 2] = shape[ndim - 1] = 1;
   parity = poly_uop_reshape(ctx, parity, shape, ndim);
-  PolyUOp *lu = lu_factor(ctx, poly_linalg_cast_compute(ctx, x, dt), n, n, NULL, NULL, &parity);
+  PolyUOp *lu =
+      lu_factor(ctx, poly_linalg_cast_compute(ctx, x, dt), n, n, NULL, NULL, &parity, !logarithmic);
   if (!lu) return -1;
   parity = poly_uop_reshape(ctx, parity, shape, ndim - 2);
   PolyUOp *d = diagonal_root(ctx, lu, 0, -2, -1);
@@ -8632,7 +8729,7 @@ static PolyUOp *linalg_min_norm(PolyCtx *ctx, PolyUOp *a, PolyUOp *b, const doub
   PolyUOp *v = poly_uop_eye_dtype(ctx, k, k, compute_dt);
   if (!v) return NULL;
   v = poly_linalg_broadcast_last(ctx, v, batch, ndim - 2, 2);
-  if (linalg_jacobi(ctx, m < n ? n : m, k, ndim, JACOBI_MIN_NORM, &u, &v) != 0) return NULL;
+  if (linalg_jacobi(ctx, m < n ? n : m, k, ndim, JACOBI_SVD, &u, &v) != 0) return NULL;
 
   /* A relative threshold at or above one rejects every direction. Clamp
    * before narrowing to the compute dtype. Compare in singular-value
@@ -8668,10 +8765,32 @@ static PolyUOp *linalg_min_norm(PolyCtx *ctx, PolyUOp *a, PolyUOp *b, const doub
   /* Apply V diag(1/s) U^T to b without sorting or completing a null
    * space. Swap the bases back for underdetermined systems. */
   PolyUOp *projected = poly_transpose_last2(ctx, m < n ? v : u);
-  if (b) projected = poly_uop_dot(ctx, projected, b);
+  if (b) {
+    /* The projection can grow a column by sqrt(m), and a singular
+     * value can reach sqrt(m*n) times the largest entry. Scale both
+     * by the same power of two, just enough to bound both products.
+     * Scaling by max(abs(b)) can erase a small projection when an
+     * orthogonal component of b is large. */
+    int exponent;
+    frexp(sqrt((double)m * (double)n), &exponent);
+    PolyUOp *shrink = poly_uop_const_typed(ctx, compute_dt, ldexp(1.0, -exponent));
+    if (!shrink) return NULL;
+    projected =
+        poly_uop_dot(ctx, projected, poly_uop_contiguous(ctx, poly_uop_mul(ctx, b, shrink)));
+    /* The maximum must enclose the scaled magnitude. Pulling shrink
+     * outside it lets reciprocal folding form s*magnitude first, which
+     * can overflow even when the solution is finite. */
+    PolyUOp *denom_scale = poly_uop_maximum(ctx, poly_uop_mul(ctx, magnitude, shrink), shrink);
+    s = poly_uop_mul(ctx, s, denom_scale);
+    magnitude = poly_uop_minimum(ctx, magnitude, one);
+  }
   PolyUOp *weights = poly_uop_div(ctx, projected, poly_transpose_last2(ctx, s));
   weights = poly_uop_where(ctx, poly_transpose_last2(ctx, keep), weights, zero);
-  PolyUOp *x = poly_uop_div(ctx, poly_uop_dot(ctx, m < n ? u : v, weights), magnitude);
+  PolyUOp *x = poly_uop_dot(ctx, m < n ? u : v, weights);
+  /* Finish both scales before a consumer can factor them out of a
+   * reduction. Squaring either scale separately can turn a finite
+   * squared norm into inf or NaN. */
+  x = poly_uop_contiguous(ctx, poly_uop_div(ctx, x, magnitude));
   if (!x) return NULL;
   return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }

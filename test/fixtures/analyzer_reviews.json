@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-12",
-  "basis": "Clang 14 text-path review of all 103 units after the linear algebra, scheduling and graph changes. All 83 diagnostics match prior statements, messages, columns and checkers. Eleven diagnostics moved. Separate scans of placer.c at 5828068 and this revision confirmed that three prior diagnostics disappeared. No new warnings are allowed.",
+  "basis": "Clang 14 text-path review of all 103 units after the linear algebra, scheduling and graph changes. The final Tensor changes shift four existing einsum, rearrange and scatter findings by 119 lines. Retain the reviewed statements, messages, columns, checkers and dispositions. No new warnings are allowed.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -286,7 +286,7 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "ae74e9d4b88aae2c437a77421f8934bdd26b167173f486f0de4c0fe64e475e55",
+      "src/tensor.c": "9ed442a6894d7d74188ac3ebfe7d43c58c7fc3cf52d7b955e893214ff07b48bc",
       "src/tensor.h": "85e5eef856cca74ecafbf2713a342db66f7b2f37e07a0cff28bffd756cb341b9",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
@@ -964,7 +964,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10690,
+      "line": 10809,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -973,7 +973,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10782,
+      "line": 10901,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -982,7 +982,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 11160,
+      "line": 11279,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -991,7 +991,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 11412,
+      "line": 11531,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

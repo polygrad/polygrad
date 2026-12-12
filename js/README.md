@@ -263,6 +263,8 @@ default is `1e-5` for float32 and `1e-12` for float64. Earlier versions
 of `lstsq` applied this cutoff to squared singular values. The derivative
 of the retained subspace is first order. Avoid rank changes when
 differentiating. Higher derivatives of these two methods are unverified.
+For consistent rank diagnostics use `x.matrixRank({rtol: t, atol: 0})`
+and pass the same relative cutoff to both solvers. Their defaults differ.
 
 `const [w, v] = x.eigh()` returns ascending eigenvalues and eigenvector
 columns of a real symmetric matrix or batch with fixed shapes. The lower
@@ -1215,6 +1217,12 @@ axes are matrix dimensions, and `u.mul(s.unsqueeze(-2)).matmul(vh)`
 reconstructs each input. The default `x.svd()` returns full bases.
 Use small fixed shapes. Eager execution and Models reuse compiled
 Householder and Jacobi steps, with a separate call for each iteration.
+
+Use distinct, well-separated singular values when differentiating individual
+singular vectors. At a repeated positive singular value the vectors can
+rotate together. The polar factor `u.matmul(vh)` of a nonsingular matrix
+still has a unique first derivative. Use `svdvals` when you only need
+singular values to skip basis completion and its gradient calculations.
 
 `x.newtonSchulz(5, [2, -1.5, 0.5])` divides each matrix by its Frobenius
 norm plus `eps` (default `1e-7`) and applies an odd polynomial five times.

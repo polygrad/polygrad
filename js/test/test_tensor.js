@@ -5729,13 +5729,30 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await full[2].dot(full[2].transpose(0, 1)).toArray(), [1, 0, 0, 0, 1, 0, 0, 0, 1])
   })
 
-  await test('SVD polar gradient at orthogonal columns', async () => {
-    const x = new Tensor([[2, 0], [0, 1]], {dtype: 'float32'})
-    const [u, , vh] = x.svd(false)
-    const loss = u.matmul(vh).mul(new Tensor([[0, 1], [0, 0]])).sum()
-    const [gradient] = loss.gradient(x)
-    // At a positive diagonal, d(U Vh)[0,1] = (dx[0,1] - dx[1,0]) / (x[0,0] + x[1,1]).
-    assertClose(await gradient.toArray(), [0, 1 / 3, -1 / 3, 0], 1e-5)
+  await test('linalg SVD polar gradient at orthogonal columns', async () => {
+    for (const d of [1, 2]) {
+      const x = new Tensor([[d, 0], [0, 1]], {dtype: 'float32'})
+      const [u, , vh] = x.svd(false)
+      const loss = u.matmul(vh).mul(new Tensor([[0, 1], [0, 0]])).sum()
+      const [gradient] = loss.gradient(x)
+      // The product has a unique derivative even when the bases do not.
+      assertClose(await gradient.toArray(), [0, 1 / (d + 1), -1 / (d + 1), 0], 1e-5)
+    }
+  })
+
+  await test('linalg singular determinant retains the off-diagonal cofactor', async () => {
+    const x = new Tensor([[0, 2], [0, 3]], {dtype: 'float32'})
+    const [gradient] = x.det().gradient(x)
+    assertClose(await gradient.toArray(), [3, 0, -2, 0])
+  })
+
+  await test('linalg least squares avoids overflow before rescaling', async () => {
+    const a = new Tensor([[1e38, 0], [0, 1.25e37]], {dtype: 'float32'})
+    const b = new Tensor([1e38, 1e38], {dtype: 'float32'})
+    assertClose(await a.lstsq(b).toArray(), [1, 8], 1e-5)
+    const tiny = new Tensor([[1e-30, 0], [0, 1e-30], [0, 0]], {dtype: 'float32'})
+    const mixed = new Tensor([1e-30, 2e-30, 1e38], {dtype: 'float32'})
+    assertClose([await tiny.lstsq(mixed).square().sum().item()], [5], 1e-5)
   })
 
   await test('qr stable rescales each column independently', async () => {
