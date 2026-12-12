@@ -101,6 +101,10 @@ assert not live
     ('newton_schulz', 'newtonSchulz', 'newton_schulz'), ('svd', 'svd', 'svd'),
     ('eigh', 'eigh', 'eigh'), ('pinv', 'pinv', 'pinv'), ('pinv', 'pinv', 'pinv_rcond'),
     ('lstsq', 'lstsq', 'lstsq_rcond'),
+    ('svdvals', 'svdvals', 'svdvals'), ('eigvalsh', 'eigvalsh', 'eigvalsh'),
+    ('lu', 'lu', 'lu'), ('det', 'det', 'det'), ('slogdet', 'slogdet', 'slogdet'),
+    ('inv', 'inv', 'inv'), ('matrix_rank', 'matrixRank', 'matrix_rank'), ('cond', 'cond', 'cond'),
+    ('vector_norm', 'vectorNorm', 'vector_norm'), ('matrix_norm', 'matrixNorm', 'matrix_norm'),
 ])
 def test_composite_frontends_delegate_to_core(python_name, js_name, core_name):
     # Reviewed ownership inventory, not a ban on host argument normalization.
@@ -125,6 +129,7 @@ def test_generated_abi_covers_arrays_and_owned_tensor_pairs():
         'pool', 'avg_pool2d', 'max_pool2d', 'batchnorm', 'layernorm_axes_apply',
         'sort', 'topk', 'cummax', 'cummin', 'qr_ex', 'lstm_cell', 'batchnorm_stats',
         'newton_schulz', 'svd', 'qr_stable', 'eigh', 'pinv', 'pinv_rcond', 'lstsq_rcond',
+        'lu', 'slogdet', 'vector_norm',
     }
     assert {'poly_tensor_' + name for name in expected} <= names
 

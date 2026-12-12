@@ -20,6 +20,9 @@ assert Path(polygrad.__file__).resolve().is_relative_to(prefix), polygrad.__file
 assert Path(_ffi.get_lib()._name).resolve().is_relative_to(prefix), _ffi.get_lib()._name
 assert Path(np.__file__).resolve().is_relative_to(prefix), np.__file__
 print({'python': sys.version, 'numpy': np.__version__}, flush=True)
+assert polygrad.optim is optim
+assert polygrad.linalg.det(Tensor([[0., 3.], [2., 1.]])).item() == -6
+np.testing.assert_allclose(polygrad.linalg.svdvals(Tensor([[3., 0.], [0., 4.]])).numpy(), [4, 3])
 # Same IQ3_XXS block and pinned-output digest as test_gguf.py. Execute it on
 # the minimum interpreter: parsing/importing alone misses newer int methods.
 block = ((np.arange(98, dtype=np.uint16) * 37 + 11) & 0xFF).astype(np.uint8)

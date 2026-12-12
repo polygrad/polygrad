@@ -28,6 +28,15 @@ def _checked_rcond(rcond):
     return float(rcond)
 
 
+def _matrix_order(order):
+    # Non-numeric matrix orders in src/tensor.h.
+    try:
+        return {'fro': 0, 'nuc': 3, 1: 1, -1: -1, 2: 2, -2: -2,
+                math.inf: 4, -math.inf: -4}[order]
+    except (TypeError, KeyError):
+        raise ValueError(f'unsupported matrix norm order {order!r}') from None
+
+
 # Global registry of live Tensors. Keys are weakrefs so GC'd tensors vanish
 # automatically. Used for post-realize retargeting and backward graph
 # discovery, matching tinygrad's live-tensor registry.
@@ -3102,6 +3111,101 @@ class Tensor:
             raise RuntimeError('poly_tensor_svd failed')
         return tuple(self._make_result_from_core(t, None) for t in (u, s, vh))
 
+    def svdvals(self):
+        """Return singular values in descending order."""
+        core = _ffi._lib.poly_tensor_svdvals(self._ctx, self._tensor)
+        if not core:
+            raise ValueError('svdvals requires matrices with fixed shapes')
+        return self._make_result_from_core(core, None)
+
+    def eigvalsh(self, UPLO='L'):
+        """Return ascending eigenvalues of real symmetric matrices."""
+        if UPLO not in ('L', 'U'):
+            raise ValueError("UPLO must be 'L' or 'U'")
+        core = _ffi._lib.poly_tensor_eigvalsh(self._ctx, self._tensor, UPLO == 'U')
+        if not core:
+            raise ValueError('eigvalsh requires fixed square matrices')
+        return self._make_result_from_core(core, None)
+
+    def matrix_rank(self, *, atol=None, rtol=None, hermitian=False):
+        """Count values above max(atol, rtol * largest) for each matrix."""
+        for tol in (atol, rtol):
+            if tol is not None and (not math.isfinite(tol) or tol < 0):
+                raise ValueError('rank tolerances must be finite and nonnegative')
+        core = _ffi._lib.poly_tensor_matrix_rank(
+            self._ctx, self._tensor, 0. if atol is None else float(atol),
+            -1. if rtol is None else float(rtol), bool(hermitian))
+        if not core:
+            raise ValueError('matrix_rank requires fixed matrices, square for hermitian=True')
+        return self._make_result_from_core(core, None)
+
+    def vector_norm(self, ord=2, dim=None, keepdim=False):
+        """Compute a vector p-norm over the given axes, or the flattened input."""
+        dims = range(self.ndim) if dim is None else dim if isinstance(dim, (tuple, list)) else (dim,)
+        axes, n = _int64_array([self._resolve_dim(operator.index(d)) for d in dims])
+        core = _ffi._lib.poly_tensor_vector_norm(
+            self._ctx, self._tensor, float(ord), axes, n, bool(keepdim))
+        if not core:
+            raise ValueError('invalid vector norm order, empty reduction or duplicate dimensions')
+        return self._make_result_from_core(core, None)
+
+    def matrix_norm(self, ord='fro', dim=(-2, -1), keepdim=False):
+        """Frobenius, nuclear, or induced matrix norm on a pair of axes."""
+        if not isinstance(dim, (tuple, list)) or len(dim) != 2:
+            raise ValueError('matrix_norm requires two dimensions')
+        row, col = (self._resolve_dim(operator.index(d)) for d in dim)
+        core = _ffi._lib.poly_tensor_matrix_norm(
+            self._ctx, self._tensor, _matrix_order(ord), row, col, bool(keepdim))
+        if not core:
+            raise ValueError('matrix_norm requires two distinct matrix dimensions and a valid reduction')
+        return self._make_result_from_core(core, None)
+
+    def norm(self, ord=None, dim=None, keepdim=False):
+        """Select a vector or matrix norm. With no arguments use the flattened 2-norm."""
+        if dim is None and ord is not None:
+            dim = tuple(range(self.ndim))
+        if isinstance(dim, (tuple, list)):
+            if len(dim) == 2:
+                return self.matrix_norm('fro' if ord is None else ord, dim, keepdim)
+            if len(dim) != 1:
+                raise ValueError('norm with an explicit order requires one or two dimensions')
+        return self.vector_norm(2 if ord is None else ord, dim, keepdim)
+
+    def cond(self, p=None):
+        """Condition number in the specified matrix norm, defaulting to the 2-norm."""
+        core = _ffi._lib.poly_tensor_cond(self._ctx, self._tensor, _matrix_order(2 if p is None else p))
+        if not core:
+            raise ValueError('cond needs nonempty matrices, square for orders other than 2 and -2')
+        return self._make_result_from_core(core, None)
+
+    def lu(self):
+        """Return partial-pivoting factors P, L, U satisfying self = P @ L @ U."""
+        p, l, u = _ffi._ptr(), _ffi._ptr(), _ffi._ptr()
+        if _ffi._lib.poly_tensor_lu(self._ctx, self._tensor, ctypes.byref(p), ctypes.byref(l), ctypes.byref(u)):
+            raise ValueError('lu requires fixed matrices')
+        return tuple(self._make_result_from_core(t, None) for t in (p, l, u))
+
+    def det(self):
+        """Determinant of each square matrix."""
+        core = _ffi._lib.poly_tensor_det(self._ctx, self._tensor)
+        if not core:
+            raise ValueError('det requires fixed square matrices')
+        return self._make_result_from_core(core, None)
+
+    def slogdet(self):
+        """Return the determinant sign and natural log of its absolute value."""
+        sign, logabs = _ffi._ptr(), _ffi._ptr()
+        if _ffi._lib.poly_tensor_slogdet(self._ctx, self._tensor, ctypes.byref(sign), ctypes.byref(logabs)):
+            raise ValueError('slogdet requires fixed square matrices')
+        return tuple(self._make_result_from_core(t, None) for t in (sign, logabs))
+
+    def inv(self):
+        """Invert nonsingular square matrices using a pivoted solve."""
+        core = _ffi._lib.poly_tensor_inv(self._ctx, self._tensor)
+        if not core:
+            raise ValueError('inv requires square matrices')
+        return self._make_result_from_core(core, None)
+
     def eigh(self, UPLO='L'):
         """Return ascending eigenvalues and eigenvector columns of a real symmetric matrix.
 
@@ -3145,8 +3249,7 @@ class Tensor:
         )
 
     def triangular_solve(self, b, upper=False, transpose_a=False, unit_diagonal=False):
-        if not isinstance(b, Tensor):
-            b = self._ensure_tensor(b)
+        b = self._ensure_tensor(b)
         core = _ffi._lib.poly_tensor_triangular_solve(
             self._ctx, self._tensor, b._tensor,
             int(bool(upper)), int(bool(transpose_a)), int(bool(unit_diagonal))
@@ -3175,8 +3278,7 @@ class Tensor:
         )
 
     def cholesky_solve(self, b, upper=False):
-        if not isinstance(b, Tensor):
-            b = self._ensure_tensor(b)
+        b = self._ensure_tensor(b)
         core = _ffi._lib.poly_tensor_cholesky_solve(
             self._ctx, self._tensor, b._tensor, int(bool(upper))
         )
@@ -3190,8 +3292,7 @@ class Tensor:
         )
 
     def solve(self, b):
-        if not isinstance(b, Tensor):
-            b = self._ensure_tensor(b)
+        b = self._ensure_tensor(b)
         core = _ffi._lib.poly_tensor_solve(self._ctx, self._tensor, b._tensor)
         if not core:
             raise ValueError(f'cannot solve A.shape={self.shape} and b.shape={b.shape}')
@@ -3215,8 +3316,7 @@ class Tensor:
 
     def lstsq(self, b, rcond=None):
         """Minimum-norm least-squares solution with the same relative cutoff as pinv."""
-        if not isinstance(b, Tensor):
-            b = self._ensure_tensor(b)
+        b = self._ensure_tensor(b)
         if rcond is None:
             core = _ffi._lib.poly_tensor_lstsq(self._ctx, self._tensor, b._tensor)
         else:

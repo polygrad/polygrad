@@ -11,6 +11,9 @@ const pg = local('polygrad')
 const expected = process.argv[2]
 const rt = pg.create({ device: 'cpu' })
 assert.equal(rt.core, expected)
+assert.equal(rt.optim, rt.nn.optim)
+assert.equal(pg.linalg.det(new rt.Tensor([[0, 3], [2, 1]])).item(), -6)
+assert.deepEqual(Array.from(rt.linalg.svdvals(new rt.Tensor([[3, 0], [0, 4]])).toArray()), [4, 3])
 assert.deepEqual(Array.from(new rt.Tensor([1, 2, 3]).mul(2).toArray()), [2, 4, 6])
 const model = rt.models.Sequential({
   input: { name: 'x', shape: [1], dtype: 'float32' },

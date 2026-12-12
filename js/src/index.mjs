@@ -18,6 +18,8 @@ export const compileAsync = cjs.compileAsync
 export const Model = cjs.Model
 export const models = cjs.models
 export const Tokenizer = cjs.Tokenizer
+export const linalg = cjs.linalg
+export const optim = cjs.optim
 export const nn = cjs.nn
 
 export const ROLE_PARAM = cjs.ROLE_PARAM

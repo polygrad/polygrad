@@ -1,4 +1,4 @@
-import type { DType, LogicalPolicy, NumericArray, Shape, Tensor, TensorConstructor, UOp } from './tensor.js'
+import type { DType, Linalg, LogicalPolicy, NumericArray, Shape, Tensor, TensorConstructor, UOp } from './tensor.js'
 export type * from './tensor.js'
 
 export interface RuntimeOptions {
@@ -208,6 +208,8 @@ export interface Runtime<Path extends string = string> extends Constants {
     fromJSON(bytes: Bytes, options?: Options): Tokenizer
   }
   nn: NN
+  linalg: Linalg
+  optim: NN['optim']
   models: {
     MLP(options: Options): Model<Path>
     MLPAsync(options: Options): Promise<Model<Path>>

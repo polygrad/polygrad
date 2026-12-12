@@ -7,6 +7,8 @@ export const Tensor: API.TensorConstructor
 export type Tokenizer = API.Tokenizer
 export const Tokenizer: API.Runtime['Tokenizer']
 export const nn: API.NN
+export const linalg: API.Linalg
+export const optim: API.NN['optim']
 export const uop: API.Runtime['uop']
 export const jit: API.Runtime['jit']
 export const jitAsync: API.Runtime['jitAsync']

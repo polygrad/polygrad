@@ -5597,6 +5597,84 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('functional linalg delegates to the same lazy graphs', async () => {
+    assert(pg.optim === pg.nn.optim)
+    const a = new Tensor([[4, 1], [1, 3]])
+    const b = new Tensor([2, 1])
+    const args = {
+      solve: [b], solveTriangular: [b], solve_triangular: [b], triangularSolve: [b], triangular_solve: [b],
+      choleskySolve: [b], cholesky_solve: [b], lstsq: [b], newtonSchulz: [1, [1.5, -.5]],
+      newton_schulz: [1, [1.5, -.5]], qr: [{mode: 'r', stable: true}], svd: [false],
+      matrixRank: [{rtol: .1}], matrixNorm: ['nuc'], vectorNorm: [3, -1, true]
+    }
+    const before = pg.stats().coreStats.launchCount
+    for (const [name, fn] of Object.entries(pg.linalg)) {
+      const params = args[name] || []
+      const expected = [a[name](...params)].flat()
+      const actual = [fn(a, ...params)].flat()
+      assert(actual.length === expected.length, name)
+      for (let i = 0; i < actual.length; i++) {
+        assert(actual[i].uopPhysical.key === expected[i].uopPhysical.key, name)
+        assert(actual[i].uopLogical?.key === expected[i].uopLogical?.key, name)
+      }
+    }
+    assert(pg.stats().coreStats.launchCount === before, 'graph construction launched kernels')
+    const other = await createRuntime()
+    try {
+      const y = new other.Tensor([[1, 0], [0, 1]])
+      for (const f of [() => pg.linalg.inv(y), () => pg.linalg.solve(a, y),
+        () => pg.linalg.lstsq(a, y), () => pg.linalg.choleskySolve(a, y), () => pg.linalg.solveTriangular(a, y)]) {
+        let rejected = false
+        try { f() } catch (e) { rejected = /Runtime/.test(e.message) }
+        assert(rejected, 'foreign input must be rejected')
+      }
+    } finally { await other.dispose() }
+  })
+
+  await test('functional linalg pivoted LU, determinant and inverse', async () => {
+    const la = pg.linalg
+    const a = new Tensor([[[0, 2, 1], [3, 4, 0]], [[0, 1, 2], [0, 3, 4]]])
+    const [p, lower, upper] = la.lu(a)
+    assertShape(p.shape, [2, 2, 2])
+    assertShape(lower.shape, [2, 2, 2])
+    assertShape(upper.shape, [2, 2, 3])
+    assertClose(await p.matmul(lower).matmul(upper).toArray(), await a.toArray())
+    const x = new Tensor([[1, 2, 3], [2, 4, 1], [3, 1, .5]])
+    const [sign, logabs] = la.slogdet(x)
+    assertClose(await sign.toArray(), [-1])
+    assertClose(await logabs.toArray(), [Math.log(25)])
+    assertClose(await la.det(x).toArray(), [-25])
+    assertClose(await la.inv(x).matmul(x).toArray(), [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    const singular = la.slogdet(new Tensor([[0, 1], [0, 2]]))
+    assert(await singular[0].item() === 0 && await singular[1].item() === -Infinity)
+    const fresh = new Tensor([[1, 2, 3], [2, 4, 1], [3, 1, .5]])
+    assertClose(await la.det(fresh).gradient(fresh)[0].toArray(), [1, 2, -10, 2, -8.5, 5, -10, 5, 0])
+  })
+
+  await test('functional linalg spectra, norms and cutoffs', async () => {
+    const la = pg.linalg
+    const a = new Tensor([[[3, 0], [0, -4]], [[1, 0], [0, 0]]])
+    assertClose(await la.svdvals(a).toArray(), [4, 3, 1, 0])
+    assertClose(await la.eigvalsh(a).toArray(), [-4, 3, 0, 1])
+    assertClose(Array.from(await la.matrixRank(a).toArray(), Number), [2, 1], 0)
+    assertClose(Array.from(await la.matrix_rank(a, {atol: 3, hermitian: true}).toArray(), Number), [1, 0], 0)
+    assertClose(await la.vectorNorm(a, 2, [-1, -2]).toArray(), [5, 1])
+    assertClose(await la.vector_norm(a, 0, -1).toArray(), [1, 1, 1, 0])
+    assertClose(await la.matrixNorm(a, 'nuc').toArray(), [7, 1])
+    assertClose(await la.matrix_norm(a, -Infinity).toArray(), [3, 0])
+    assertClose(await la.norm(a).toArray(), [Math.sqrt(26)])
+    assertClose(await la.norm(a, 2, [-1, -2]).toArray(), [4, 1])
+    const cond = await la.cond(a).toArray()
+    assert(Math.abs(cond[0] - 4/3) < 1e-5 && cond[1] === Infinity)
+    assertClose([(await la.vectorNorm(new Tensor(new Float32Array([3e25, 4e25]))).item()) / 1e25], [5])
+    for (const fail of [() => la.vectorNorm(a, 2, [0, -3]), () => la.matrixRank(a, {rtol: -1}),
+      () => la.cond(a, 3), () => la.matrixNorm(a, 'bad'), () => la.eigvalsh(a, 'both')]) {
+      let rejected = false
+      try { fail() } catch (e) { rejected = e instanceof RangeError }
+      assert(rejected, 'invalid arguments must be rejected')
+    }
+  })
+
   await test('linalg construction bypasses frontend substitution', async () => {
     assert(Tensor.prototype._physicalizeResult === undefined,
       'legacy frontend substitution helper must stay deleted')

@@ -49,6 +49,7 @@ function defaultGetter(name) {
 }
 
 const api = {
+  linalg: require('./linalg').createLinalg(),
   create,
   createAsync,
   getDefaultRuntime,
@@ -68,6 +69,7 @@ Object.defineProperties(api, {
   Model: defaultGetter('Model'),
   models: defaultGetter('models'),
   Tokenizer: defaultGetter('Tokenizer'),
+  optim: defaultGetter('optim'),
   nn: defaultGetter('nn')
 })
 

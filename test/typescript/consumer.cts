@@ -31,6 +31,19 @@ const sourceShape: pg.Shape = runtime.uop.shape(x.uop)
 const ns: pg.Tensor = x.newtonSchulz(3, [1.5, -0.5])
 const nsAlias: pg.Tensor = x.newton_schulz(0, new Float64Array(), 0)
 const svd: [pg.Tensor, pg.Tensor, pg.Tensor] = x.svd(false)
+const factors: typeof svd = runtime.linalg.lu(x)
+const reduced: typeof svd = pg.linalg.svd(x, false)
+const functionalR: pg.Tensor = runtime.linalg.qr(x, {mode: "r", stable: true})
+const functionalPair: [pg.Tensor, pg.Tensor] = pg.linalg.qr(x)
+const logDet: typeof functionalPair = runtime.linalg.slogdet(x)
+const norm: pg.Tensor = pg.linalg.matrix_norm(x, "nuc", [0, 1], true)
+const rank: pg.Tensor = runtime.linalg.matrixRank(x, {hermitian: true, rtol: 1e-5})
+const optim: typeof pg.nn.optim = runtime.optim
+const optimizerFactory: typeof runtime.nn.Adam = pg.optim.Adam
+// @ts-expect-error R-only mode returns one tensor.
+const badPair: typeof functionalPair = runtime.linalg.qr(x, "r")
+// @ts-expect-error A matrix norm must select two dimensions.
+pg.linalg.matrixNorm(x, "fro", [0])
 // @ts-expect-error SVD returns three tensors
 const svdPair: [pg.Tensor, pg.Tensor] = x.svd()
 const eigenpair: [pg.Tensor, pg.Tensor] = x.eigh("U")

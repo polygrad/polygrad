@@ -40,6 +40,19 @@ type Bounds = readonly (readonly [number, number] | null)[]
 type Pair = [Tensor, Tensor]
 type QRPairMode = 'complete' | 'reduced'
 type QRMode = QRPairMode | 'r'
+type MatrixOrder = number | 'fro' | 'nuc'
+type LinalgMethod = 'svd' | 'svdvals' | 'eigh' | 'eigvalsh' | 'lu' | 'cholesky' | 'choleskySolve'
+  | 'solve' | 'solveTriangular' | 'triangularSolve' | 'lstsq' | 'inv' | 'pinv' | 'det' | 'slogdet'
+  | 'matrixRank' | 'cond' | 'norm' | 'vectorNorm' | 'matrixNorm' | 'newtonSchulz'
+  | 'cholesky_solve' | 'solve_triangular' | 'triangular_solve' | 'matrix_rank'
+  | 'vector_norm' | 'matrix_norm' | 'newton_schulz'
+export type Linalg = {
+  [K in LinalgMethod]: (x: Tensor, ...args: Parameters<Tensor[K]>) => ReturnType<Tensor[K]>
+} & {
+  qr(x: Tensor, options: 'r' | {mode: 'r', stable?: boolean}): Tensor
+  qr(x: Tensor, options?: QRPairMode | {mode?: QRPairMode, stable?: boolean}): Pair
+  qr(x: Tensor, options?: QRMode | {mode?: QRMode, stable?: boolean}): Tensor | Pair
+}
 type Reduction = 'mean' | 'sum' | 'none'
 type ReductionOptions = Axes | {axis?: Axes, keepdim?: boolean}
 type ShapeArgs<O> = Dimensions | [Shape, O] | [...number[], O]
@@ -259,13 +272,27 @@ export interface Tensor extends UnaryMethods<Tensor> {
   newtonSchulz(steps: number, params: readonly number[] | Float64Array, eps?: number): Tensor
   newton_schulz: Tensor['newtonSchulz']
   svd(fullMatrices?: boolean): [Tensor, Tensor, Tensor]
+  eigvalsh(uplo?: 'L' | 'U'): Tensor
+  matrixRank(options?: {atol?: number, rtol?: number, hermitian?: boolean}): Tensor
+  matrix_rank: Tensor['matrixRank']
+  vectorNorm(ord?: number, dim?: Axes, keepdim?: boolean): Tensor
+  vector_norm: Tensor['vectorNorm']
+  matrixNorm(ord?: MatrixOrder, dim?: readonly [number, number], keepdim?: boolean): Tensor
+  matrix_norm: Tensor['matrixNorm']
+  norm(ord?: MatrixOrder | null, dim?: Axes, keepdim?: boolean): Tensor
+  cond(p?: MatrixOrder | null): Tensor
+  lu(): [Tensor, Tensor, Tensor]
+  slogdet(): Pair
   qr(options: 'r' | {mode: 'r', stable?: boolean}): Tensor
   qr(options?: QRPairMode | {mode?: QRPairMode, stable?: boolean}): Pair
   qr(options?: QRMode | {mode?: QRMode, stable?: boolean}): Tensor | Pair
   triangularSolve(b: Tensor, options?: TriangularOptions): Tensor
   solveTriangular: Tensor['triangularSolve']
+  triangular_solve(b: Tensor, upper?: boolean, transpose_a?: boolean, unit_diagonal?: boolean): Tensor
+  solve_triangular: Tensor['triangular_solve']
   cholesky(options?: {upper?: boolean}): Tensor
   choleskySolve(b: Tensor, options?: {upper?: boolean}): Tensor
+  cholesky_solve(b: Tensor, upper?: boolean): Tensor
   solve(b: Tensor): Tensor
   eigh(uplo?: 'L' | 'U'): Pair
   pinv(rcond?: number): Tensor

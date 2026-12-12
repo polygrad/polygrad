@@ -46,6 +46,8 @@ function testNodeCjsRoot() {
     if (typeof pg.Model !== 'function' || 'Instance' in pg) throw new Error('incorrect Model export')
     const rt = pg.create({core:'wasm'})
     if (rt && typeof rt.then === 'function') throw new Error('create returned Promise')
+    if (pg.optim !== pg.nn.optim || rt.optim !== rt.nn.optim) throw new Error('optimizer namespace')
+    if (pg.linalg.det(new rt.Tensor([[2, 0], [0, 3]])).item() !== 6) throw new Error('linalg export')
     if (pg.Model.fromDefinition || typeof pg.models.Graph !== 'function') throw new Error('incorrect factory namespace')
     if (!(rt.models.Transformer.prototype instanceof rt.Model)) throw new Error('missing Transformer subclass')
     if ('appendTokens' in rt.Model.prototype) throw new Error('generic Model exposes generation')
@@ -61,12 +63,13 @@ function testNodeCjsRoot() {
 
 function testNodeEsmRoot() {
   const out = nodeModuleEval(`
-    import { Tensor, Model, create, disposeDefault, function as capture } from 'polygrad'
+    import { Tensor, Model, create, disposeDefault, linalg, nn, optim, function as capture } from 'polygrad'
     for (const name of ['fromCallable', 'fromCallableAsync', 'fromTensors', 'load']) {
       if (typeof Model[name] !== 'function') throw new Error('missing Model.' + name + ' export')
     }
     const rt = create({core:'wasm'})
     if (rt && typeof rt.then === 'function') throw new Error('create returned Promise')
+    if (optim !== nn.optim || linalg.norm(new Tensor([3,4])).item() !== 5) throw new Error('functional exports')
     const y = capture(x => x.mul(3))(new Tensor([1,2,3]))
     console.log(Array.from(y.toArray()).join(','))
     disposeDefault(); rt.dispose()
@@ -76,10 +79,11 @@ function testNodeEsmRoot() {
 
 function testBrowserConditionSync() {
   const out = nodeModuleEval(`
-    import { Tensor, Model, create, disposeDefault, function as capture } from 'polygrad'
+    import { Tensor, Model, create, disposeDefault, linalg, nn, optim, function as capture } from 'polygrad'
     if (typeof Model.fromTensors !== 'function') throw new Error('missing browser Model export')
     const rt = create({core:'wasm'})
     if (rt && typeof rt.then === 'function') throw new Error('create returned Promise')
+    if (optim !== nn.optim || linalg.norm(new Tensor([3,4])).item() !== 5) throw new Error('functional exports')
     const y = capture(x => x.mul(4))(new Tensor([1,2,3]))
     console.log(Array.from(y.toArray()).join(','))
     disposeDefault(); rt.dispose()

@@ -16,6 +16,15 @@ const { UOp } = require('./uop/ops')
 const { PolyAsyncRequired } = require('./errors')
 const { assertJitBufferAccess, assertJitExecution } = require('./jit')
 
+// Non-numeric matrix orders in src/tensor.h.
+function matrixOrder(ord) {
+  if (ord === 'fro') return 0
+  if (ord === 'nuc') return 3
+  if (ord === Infinity || ord === -Infinity) return Math.sign(ord) * 4
+  if ([1, -1, 2, -2].includes(ord)) return ord
+  throw new RangeError('unsupported matrix norm order')
+}
+
 function checkedRcond(rcond) {
   if (!Number.isFinite(rcond) || rcond < 0) throw new RangeError('rcond must be finite and nonnegative')
   return rcond
@@ -2972,6 +2981,90 @@ function createBoundTensorClass(runtime) {
       return outputs.map(tensor => this._makeResultFromCore(tensor))
     }
 
+    svdvals() {
+      const core = this._rt._core.ffi.poly_tensor_svdvals(this._ctx, this._tensor)
+      if (!core) throw new RangeError('svdvals requires matrices with fixed shapes')
+      return this._makeResultFromCore(core)
+    }
+
+    eigvalsh(uplo = 'L') {
+      if (uplo !== 'L' && uplo !== 'U') throw new RangeError("uplo must be 'L' or 'U'")
+      const core = this._rt._core.ffi.poly_tensor_eigvalsh(this._ctx, this._tensor, uplo === 'U')
+      if (!core) throw new RangeError('eigvalsh requires fixed square matrices')
+      return this._makeResultFromCore(core)
+    }
+
+    matrixRank({ atol = 0, rtol, hermitian = false } = {}) {
+      for (const tol of [atol, rtol]) {
+        if (tol !== undefined && (!Number.isFinite(tol) || tol < 0)) {
+          throw new RangeError('rank tolerances must be finite and nonnegative')
+        }
+      }
+      const core = this._rt._core.ffi.poly_tensor_matrix_rank(this._ctx, this._tensor, atol, rtol ?? -1, hermitian)
+      if (!core) throw new RangeError('matrixRank requires fixed matrices, square for hermitian=true')
+      return this._makeResultFromCore(core)
+    }
+
+    matrix_rank(opts) { return this.matrixRank(opts) }
+
+    vectorNorm(ord = 2, dim = null, keepdim = false) {
+      if (typeof ord !== 'number' || Number.isNaN(ord)) throw new RangeError('invalid vector norm order')
+      const axes = dim === null ? Array.from({ length: this.ndim }, (_, i) => i)
+        : (Array.isArray(dim) ? dim : [dim]).map(d => this._resolveDim(d))
+      const core = this._rt._core.ffi.poly_tensor_vector_norm(this._ctx, this._tensor, ord, axes, axes.length, keepdim)
+      if (!core) throw new RangeError('invalid vector norm axes or empty reduction')
+      return this._makeResultFromCore(core)
+    }
+
+    vector_norm(ord, dim, keepdim) { return this.vectorNorm(ord, dim, keepdim) }
+
+    matrixNorm(ord = 'fro', dim = [-2, -1], keepdim = false) {
+      if (!Array.isArray(dim) || dim.length !== 2) throw new RangeError('matrixNorm requires two dimensions')
+      const [row, col] = dim.map(d => this._resolveDim(d))
+      const core = this._rt._core.ffi.poly_tensor_matrix_norm(this._ctx, this._tensor, matrixOrder(ord), row, col, keepdim)
+      if (!core) throw new RangeError('matrixNorm requires two distinct matrix dimensions and a valid reduction')
+      return this._makeResultFromCore(core)
+    }
+
+    matrix_norm(ord, dim, keepdim) { return this.matrixNorm(ord, dim, keepdim) }
+
+    norm(ord = null, dim = null, keepdim = false) {
+      if (dim === null && ord !== null) dim = Array.from({ length: this.ndim }, (_, i) => i)
+      if (Array.isArray(dim)) {
+        if (dim.length === 2) return this.matrixNorm(ord ?? 'fro', dim, keepdim)
+        if (dim.length !== 1) throw new RangeError('norm with an explicit order requires one or two dimensions')
+      }
+      return this.vectorNorm(ord ?? 2, dim, keepdim)
+    }
+
+    cond(p = 2) {
+      const core = this._rt._core.ffi.poly_tensor_cond(this._ctx, this._tensor, matrixOrder(p ?? 2))
+      if (!core) throw new RangeError('cond needs nonempty matrices, square for orders other than 2 and -2')
+      return this._makeResultFromCore(core)
+    }
+
+    lu() {
+      const outputs = this._rt._core.ffi.poly_tensor_lu(this._ctx, this._tensor)
+      return outputs.map(tensor => this._makeResultFromCore(tensor))
+    }
+
+    det() {
+      const core = this._rt._core.ffi.poly_tensor_det(this._ctx, this._tensor)
+      if (!core) throw new RangeError('det requires fixed square matrices')
+      return this._makeResultFromCore(core)
+    }
+
+    slogdet() {
+      const outputs = this._rt._core.ffi.poly_tensor_slogdet(this._ctx, this._tensor)
+      return outputs.map(tensor => this._makeResultFromCore(tensor))
+    }
+
+    inv() {
+      const core = this._rt._core.ffi.poly_tensor_inv(this._ctx, this._tensor)
+      if (!core) throw new RangeError('inv requires square matrices')
+      return this._makeResultFromCore(core)
+    }
+
     eigh(uplo = 'L') {
       if (uplo !== 'L' && uplo !== 'U') throw new RangeError("uplo must be 'L' or 'U'")
       if (this.ndim < 2 || this.shape.at(-2) !== this.shape.at(-1)) throw new RangeError('eigh requires square matrices')
@@ -2996,8 +3089,15 @@ function createBoundTensorClass(runtime) {
       ]
     }
 
+    _linalgRhs(b) {
+      if (b?._rt && b._rt !== this._rt) throw new TypeError('Tensor operands must belong to the same Runtime')
+      if (!(b instanceof Tensor)) return new Tensor(b)
+      b._requireLive()
+      return b
+    }
+
     triangularSolve(b, opts) {
-      if (!(b instanceof Tensor)) b = new Tensor(b)
+      b = this._linalgRhs(b)
       opts = opts || {}
       const { ffi } = this._rt._core
       if (!ffi.poly_tensor_triangular_solve) {
@@ -3020,6 +3120,9 @@ function createBoundTensorClass(runtime) {
     }
 
     solveTriangular(b, opts) { return this.triangularSolve(b, opts) }
+    solve_triangular(b, upper, transpose_a, unit_diagonal) {
+      return this.triangular_solve(b, upper, transpose_a, unit_diagonal)
+    }
 
     cholesky(opts) {
       opts = opts || {}
@@ -3031,7 +3134,7 @@ function createBoundTensorClass(runtime) {
     }
 
     choleskySolve(b, opts) {
-      if (!(b instanceof Tensor)) b = new Tensor(b)
+      b = this._linalgRhs(b)
       opts = opts || {}
       const { ffi } = this._rt._core
       if (!ffi.poly_tensor_cholesky_solve) {
@@ -3049,7 +3152,7 @@ function createBoundTensorClass(runtime) {
     cholesky_solve(b, upper) { return this.choleskySolve(b, { upper }) }
 
     solve(b) {
-      if (!(b instanceof Tensor)) b = new Tensor(b)
+      b = this._linalgRhs(b)
       const { ffi } = this._rt._core
       if (!ffi.poly_tensor_solve) throw new Error('poly_tensor_solve is required for Tensor.solve')
       const core = ffi.poly_tensor_solve(this._ctx, this._tensor, b._tensor)
@@ -3067,7 +3170,7 @@ function createBoundTensorClass(runtime) {
     }
 
     lstsq(b, rcond) {
-      if (!(b instanceof Tensor)) b = new Tensor(b)
+      b = this._linalgRhs(b)
       const { ffi } = this._rt._core
       const core = rcond === undefined
         ? ffi.poly_tensor_lstsq(this._ctx, this._tensor, b._tensor)

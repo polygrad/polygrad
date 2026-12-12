@@ -11,6 +11,7 @@ export interface UnaryMethods<T> {
   ceil(): T
   cos(): T
   cosh(): T
+  det(): T
   diag(): T
   digamma(): T
   erf(): T
@@ -20,6 +21,7 @@ export interface UnaryMethods<T> {
   expm1(): T
   floor(): T
   hardswish(): T
+  inv(): T
   isfinite(): T
   isnan(): T
   lgamma(): T
@@ -45,6 +47,7 @@ export interface UnaryMethods<T> {
   sinh(): T
   softsign(): T
   square(): T
+  svdvals(): T
   tan(): T
   tanh(): T
 }

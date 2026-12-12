@@ -5,6 +5,7 @@ const { createBoundJit, assertJitExecution } = require('./jit')
 const { createBoundFunction } = require('./function')
 const { createBoundModels } = require('./models')
 const { createBoundModules } = require('./nn/modules')
+const { createLinalg } = require('./linalg')
 const { createBoundOptim } = require('./nn/optim')
 const state = require('./nn/state')
 const { createBoundTensorClass, normalizeLogicalPolicy } = require('./tensor')
@@ -64,6 +65,7 @@ class PolyRuntime {
     try {
       this.uop = createBoundUopNamespace(this)
       this.Tensor = createBoundTensorClass(this)
+      this.linalg = createLinalg(this)
       this.jit = createBoundJit(this)
       this.function = createBoundFunction(this)
       this.compile = this.jit.compile
@@ -83,6 +85,7 @@ class PolyRuntime {
       this.OPTIM_ADAMW = this.Model.OPTIM_ADAMW
       const modules = createBoundModules(this)
       const optim = createBoundOptim(this)
+      this.optim = optim
       this.nn = {
         ...modules,
         ...state,
