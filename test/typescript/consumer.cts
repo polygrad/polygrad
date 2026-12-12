@@ -27,3 +27,25 @@ const source: pg.UOp | undefined = x.uop.src[0]
 // @ts-expect-error multi-device sharding is unsupported in JS
 x.shard_(["cpu", "cuda"], 0)
 const sourceShape: pg.Shape = runtime.uop.shape(x.uop)
+
+const qrDefault: [pg.Tensor, pg.Tensor] = x.qr()
+const qrComplete: [pg.Tensor, pg.Tensor] = x.qr("complete")
+const qrReduced: [pg.Tensor, pg.Tensor] = x.qr({mode: "reduced"})
+const rOnly: pg.Tensor = x.qr("r")
+const rFromOptions: pg.Tensor = x.qr({mode: "r"})
+declare const mode: "r" | "reduced"
+const qrResult: pg.Tensor | [pg.Tensor, pg.Tensor] = x.qr({mode})
+const qrByName: pg.Tensor | [pg.Tensor, pg.Tensor] = x.qr(mode)
+// @ts-expect-error a dynamic mode can return a pair
+const single: pg.Tensor = x.qr(mode)
+// @ts-expect-error R-only mode does not produce a pair
+const pair: [pg.Tensor, pg.Tensor] = x.qr("r")
+// @ts-expect-error unsupported QR mode
+x.qr({mode: "raw"})
+
+for (const key of ["debug", "maxKernelBuffers", "transcendental", "beam", "beamCompare", "ignoreBeamCache", "noopt"] as const) {
+  const saved: number = runtime[key]
+  runtime[key] = saved
+}
+// @ts-expect-error compiler switches require integer values
+runtime.noopt = true

@@ -173,6 +173,14 @@ export interface Runtime<Path extends string = string> extends Constants {
   readonly supportsModel: boolean
   defaultFloat: DType
   defaultInt: DType
+  /** Compiler policy setters require an idle runtime and signed 32-bit integers. */
+  debug: number
+  maxKernelBuffers: number
+  transcendental: number
+  beam: number
+  beamCompare: number
+  ignoreBeamCache: number
+  noopt: number
   Tensor: TensorConstructor
   Model: ModelConstructor<Path>
   Tokenizer: {

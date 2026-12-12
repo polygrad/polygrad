@@ -176,6 +176,9 @@ def preflight(variables):
                    ['-c', 'import scipy.special'], None))
     for name, default in (('EMCC', 'emcc'), ('NODE', 'node')):
         checks.append((name, shlex.split(variables.get(name, default)) + ['--version'], None))
+    # Match the installed-package gate's local compiler preference.
+    tsc = ROOT / 'js/node_modules/.bin/tsc'
+    checks.append(('TSC', [str(tsc) if tsc.is_file() else 'tsc', '--version'], None))
     for name, default in (('CLANG_FORMAT', 'clang-format-14'), ('ANALYZER_CC', 'clang-14')):
         checks.append((name, shlex.split(variables.get(name, default)) + ['--version'], None))
     fixture_failures = fixture_errors(variables)
@@ -190,6 +193,11 @@ def preflight(variables):
             if result.returncode:
                 failed = True
                 print(f'{name}: preflight failed (exit {result.returncode})')
+            if name == 'TSC':
+                version = re.match(r'Version (\d+)\.(\d+)\b', result.stdout)
+                if not version or tuple(map(int, version.groups())) < (5, 2):
+                    failed = True
+                    print('TSC: installed package checks require TypeScript 5.2 or newer')
             if name == 'CLANG_FORMAT' and not re.search(r'\bversion 14\.', result.stdout):
                 failed = True
                 print('CLANG_FORMAT: release formatting requires version 14')

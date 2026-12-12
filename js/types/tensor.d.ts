@@ -38,6 +38,8 @@ type Axes = number | Shape | null
 type Dimensions = number[] | [Shape]
 type Bounds = readonly (readonly [number, number] | null)[]
 type Pair = [Tensor, Tensor]
+type QRPairMode = 'complete' | 'reduced'
+type QRMode = QRPairMode | 'r'
 type Reduction = 'mean' | 'sum' | 'none'
 type ReductionOptions = Axes | {axis?: Axes, keepdim?: boolean}
 type ShapeArgs<O> = Dimensions | [Shape, O] | [...number[], O]
@@ -254,7 +256,9 @@ export interface Tensor extends UnaryMethods<Tensor> {
   scatter_reduce: Tensor['scatterReduce']
   dot(w: Tensor, dtype?: DType): Tensor
   matmul(other: Tensor, reverse?: boolean, dtype?: DType): Tensor
-  qr(options?: {mode?: 'complete' | 'reduced'}): Pair
+  qr(options: 'r' | {mode: 'r'}): Tensor
+  qr(options?: QRPairMode | {mode?: QRPairMode}): Pair
+  qr(options?: QRMode | {mode?: QRMode}): Tensor | Pair
   triangularSolve(b: Tensor, options?: TriangularOptions): Tensor
   solveTriangular: Tensor['triangularSolve']
   cholesky(options?: {upper?: boolean}): Tensor

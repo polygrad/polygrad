@@ -20,7 +20,7 @@ custom aliases, and fixes WebGPU, compiler, and residency defects.
   To restore the original split policy, set `POLY_GATHER_COLLAPSE=0` before
   native runtime creation or pass `env: { POLY_GATHER_COLLAPSE: '0' }` at Wasm
   startup.
-- Support an explicit dtype in `softmax`, `log_softmax` and `softmin`.
+- Support an explicit dtype in `softmax`, `logSoftmax` and `softmin`.
   Subtract the maximum before casting to match Tinygrad v0.14.0.
 - Ship TypeScript declarations for CommonJS, ESM, browser and async entry
   points. Browser Model loaders accept bytes. Node also accepts file paths.

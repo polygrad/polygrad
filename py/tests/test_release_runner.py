@@ -172,8 +172,11 @@ def test_release_preflight_decodes_diagnostics_under_ascii_locale(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('missing', ['scipy', 'mpmath'])
-def test_release_preflight_requires_python_numerical_references(runner, monkeypatch, missing):
+@pytest.mark.parametrize('missing,tsc,expected', [
+    ('scipy', 'Version 5.2.2', 1), ('mpmath', 'Version 5.2.2', 1),
+    (None, None, 1), (None, 'Version 5.1.6', 1), (None, 'Version 5.2.2', 0),
+])
+def test_release_preflight_checks_numerical_references_and_typescript(runner, monkeypatch, missing, tsc, expected):
     monkeypatch.setitem(runner['preflight'].__globals__, 'fixture_errors', lambda _: [])
     review = json.loads((ROOT / 'test/fixtures/analyzer_reviews.json').read_text())
 
@@ -181,13 +184,18 @@ def test_release_preflight_requires_python_numerical_references(runner, monkeypa
         output = 'clang-format version 14.0.6\n'
         if command[0] == 'analyzer':
             output = review['context']['clang']
-        failed = command[0] == 'test-python' and missing in command[-1]
+        if Path(command[0]).name == 'tsc':
+            assert command[1:] == ['--version']
+            if tsc is None:
+                raise FileNotFoundError(command[0])
+            output = tsc
+        failed = missing is not None and command[0] == 'test-python' and missing in command[-1]
         return subprocess.CompletedProcess(command, int(failed), output,
                                            f'No module named {missing}' if failed else '')
 
     monkeypatch.setattr(subprocess, 'run', run)
     assert runner['preflight'](dict(PYTHON='test-python', SPECIAL_PYTHON='special-python',
-                                    ANALYZER_CC='analyzer')) == 1
+                                    ANALYZER_CC='analyzer')) == expected
 
 
 @pytest.mark.parametrize('tool,version', [('CLANG_FORMAT', 'clang-format version 18.0.0'),
