@@ -82,12 +82,22 @@ def main():
         raise RuntimeError("unsupported compatibility artifact schema")
     if set(tg["cases"]) != set(pg["cases"]):
         raise RuntimeError("compatibility case sets differ")
+    if not tg.get("signatures") or not pg.get("signatures"):
+        raise RuntimeError("missing public API signatures")
+    mismatches = []
+    for name in sorted(tg["signatures"].keys() | pg["signatures"].keys()):
+        expected, actual = tg["signatures"].get(name), pg["signatures"].get(name)
+        if expected != actual:
+            mismatches.append(f"{name}: tinygrad {expected}, polygrad {actual}")
+    if mismatches:
+        raise RuntimeError("public API signatures differ\n" + "\n".join(mismatches))
     entries = graph_compare.validate_register(
         graph_compare.load(ROOT / "test/fixtures/parity_divergences.json"),
         ROOT / "references/tinygrad_latest",
     )
 
     report = {"schema_version": 1, "reference_commit": commit, "cases": {},
+              "matching_signatures": len(tg["signatures"]),
               "summary": {"pass": 0, "fail": 0}}
     for name in sorted(tg["cases"]):
         result = compare_case(name, tg["cases"][name], pg["cases"][name], entries)
@@ -95,6 +105,7 @@ def main():
         report["summary"]["pass" if result["passed"] else "fail"] += 1
 
     Path(args.output).write_text(json.dumps(report, sort_keys=True) + "\n")
+    print(f"matching public API signatures: {report['matching_signatures']}")
     print(f"tinygrad compatibility: {report['summary']['pass']} pass, "
           f"{report['summary']['fail']} fail")
     if report["summary"]["fail"]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,43 @@ REFERENCE_COMMIT = json.loads(
 )["reference"]["commit"]
 BEAUTIFUL_MNIST = ROOT / "references" / "tinygrad_latest" / "examples" / "beautiful_mnist.py"
 CONVNEXT = ROOT / "references" / "tinygrad_latest" / "extra" / "models" / "convnext.py"
+
+
+def public_signatures():
+    # Keep an explicit set. Intersecting dir() results would hide removed methods.
+    groups = (
+        ("", tinygrad, "Context GlobalCounters function getenv"),
+        ("nn.", nn, """BatchNorm BatchNorm2d BatchNorm3d Conv2d ConvTranspose2d GroupNorm
+                      InstanceNorm LSTMCell LayerNorm LayerNorm2d Linear RMSNorm"""),
+        ("nn.optim.", nn.optim, "OptimizerGroup"),
+        ("Tensor.", Tensor, """
+            __getitem__ abs acos acosh all any argmax argmin argsort asin asinh assign atan
+            atanh avg_pool2d backward batchnorm bfloat16 binary_crossentropy_logits bitcast
+            bitwise_not bool cast ceil celu chunk clamp clip clone contiguous_backward conv2d
+            conv_transpose2d copysign cos cosh cummax cummin cumprod cumsum custom_kernel
+            data detach diag diagonal dot double dropout element_size elu erf exp exp2 flatten
+            flip float floor from_url full_like gather gelu glorot_uniform gradient half
+            hardsigmoid hardswish hardtanh int interpolate is_floating_point is_param_ isclose
+            isfinite isinf isnan item kaiming_normal kaiming_uniform layernorm leaky_relu lerp
+            linear log log10 log2 logaddexp logcumsumexp logical_not logsigmoid logsumexp long
+            manual_seed masked_fill max max_numel max_pool2d max_unpool2d mean meshgrid min
+            mish neg nll_loss normal normalize numel numpy one_hot ones ones_like pad pad_to
+            permute prod quick_gelu rand_like randint randperm realize reciprocal relu relu6
+            repeat_interleave replace reshape roll round rsqrt scaled_dot_product_attention
+            scaled_uniform scatter scatter_reduce sequential shard_ short shrink shrink_to
+            sigmoid sign silu sin sinh size softmin softplus softsign sort split sqrt square
+            squeeze std std_mean sum swish tan tanh threefry to to_ tolist topk tril triu trunc
+            unflatten unfold unsqueeze var where zeros zeros_like
+        """),
+    )
+    result = {}
+    for prefix, owner, names in groups:
+        for name in names.split():
+            sig = inspect.signature(getattr(owner, name))
+            # Compare how callers bind arguments, independently of type annotations.
+            params = [p.replace(annotation=inspect.Parameter.empty) for p in sig.parameters.values()]
+            result[prefix + name] = str(inspect.Signature(params))
+    return result
 
 
 class MLP:
@@ -383,5 +421,6 @@ print(json.dumps({
     "schema_version": 1,
     "engine": ENGINE,
     "reference_commit": REFERENCE_COMMIT,
+    "signatures": public_signatures(),
     "cases": {name: case_builders[name]() for name in selected_cases},
 }, sort_keys=True))

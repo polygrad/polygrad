@@ -335,17 +335,32 @@ def test_model_compatibility_artifact_uses_canonical_reference(tmp_path):
     register = json.loads((ROOT / 'test/fixtures/parity_divergences.json').read_text(encoding='utf-8'))
     assert artifact['reference_commit'] == register['reference']['commit']
 
+    def reject_pair(reference, candidate, expected):
+        baseline, changed = tmp_path / 'baseline.json', tmp_path / 'changed.json'
+        baseline.write_text(json.dumps(reference))
+        changed.write_text(json.dumps(candidate))
+        run = subprocess.run(
+            [sys.executable, 'test/compare_tinygrad_compat.py', str(baseline), str(changed),
+             '--output', str(tmp_path / 'report.json')],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        assert run.returncode != 0 and expected in run.stderr, run.stderr
+
+    signatures = artifact['signatures']
+    assert signatures['Tensor.gather'] == '(self, dim, index)'
+    for name, signature in [('Tensor.gather', '(self, axis, index)'),
+                            ('Tensor.sum', '(self, axis=None, keepdim=True, dtype=None)'),
+                            ('nn.Linear', None)]:
+        changed = signatures.copy()
+        if signature is None:
+            del changed[name]
+        else:
+            changed[name] = signature
+        reject_pair(artifact, dict(artifact, signatures=changed), f'{name}: tinygrad')
+
     # A canonical label must not make a genuinely stale artifact acceptable.
-    artifact['reference_commit'] = '0' * 40
-    stale = tmp_path / 'stale.json'
-    stale.write_text(json.dumps(artifact))
-    rejected = subprocess.run(
-        [sys.executable, 'test/compare_tinygrad_compat.py', str(stale), str(stale),
-         '--output', str(tmp_path / 'report.json')],
-        cwd=ROOT, env=env, capture_output=True, text=True,
-    )
-    assert rejected.returncode != 0
-    assert 'stale compatibility source lock' in rejected.stderr
+    stale = dict(artifact, reference_commit='0' * 40)
+    reject_pair(stale, stale, 'stale compatibility source lock')
 
 
 def test_python_x86_target_selects_frontend_and_core_device():

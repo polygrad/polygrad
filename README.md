@@ -845,8 +845,41 @@ PROGRAMs, JIT capture/replay and backend lowering. The pinned reference is
 [tinygrad v0.14.0](https://github.com/tinygrad/tinygrad/tree/v0.14.0), commit
 `6f87158d77f66a36d5f8bbe915170b24e2acabe8`.
 
+For Python code using the shared API, you can change the first line below to
+`import tinygrad as polygrad`. Both versions select the same elements and
+accumulate a gradient of two at the repeated index.
+
+<!-- readme-test: tinygrad -->
+```python
+import polygrad
+
+x = polygrad.Tensor([1., 2., 3.])
+idx = polygrad.Tensor([2, 0, 2])
+y = x.gather(dim=0, index=idx)
+grad, = y.sum().gradient(x)
+assert y.numpy().tolist() == [3., 1., 3.]
+assert grad.numpy().tolist() == [1., 0., 2.]
+```
+
+The alias binds one local name. A separate `from polygrad.nn import Linear`
+still loads Polygrad. Use `polygrad.nn.Linear` for code that
+switches libraries this way. Explicit runtimes and portable Model bundles
+are Polygrad extensions.
+
 <details markdown="1">
 <summary>Compatibility limits and intentional differences</summary>
+
+Some Python signatures differ. For example, pass `device` and `dtype` by
+keyword when constructing a Tensor. Polygrad's `softmax` currently accepts
+only the axis argument.
+
+By default, Polygrad avoids splitting a large gather when it proves a
+bounds-checked indexed read can replace the reduction. This removes the
+partial-sum buffer and second kernel. A selected `-0.0` can stay negative
+where adding partial sums gives `+0.0`, changing the sign of a subsequent
+reciprocal. NaN sign, payload and signaling bits can also differ. Set
+`POLY_GATHER_COLLAPSE=0` to compare with the original split policy.
+This switch affects only this optimization (PG-DIV-075).
 
 The public Tensor APIs do not yet provide SVD/Newton-Schulz,
 `nonzero`/`masked_select` (including fixed-size variants), or borrowed-pointer `from_blob`
@@ -1085,8 +1118,10 @@ It does not publish packages; logs are under `build/manylinux/run.*/build.log`.
 ## Tests
 
 `make test-readme` checks links and runs the local Python/Node examples,
-including setup for multi-block workflows. Shell blocks are syntax-checked;
-JSON is parsed. Browser blocks are explicitly excluded, and the HF download
+including setup for multi-block workflows. The gather example also runs with
+the clean v0.14.0 checkout at `references/tinygrad_latest` using `PARITY_PY`.
+Shell blocks are syntax-checked and JSON is parsed. Browser blocks are
+explicitly excluded, and the HF download
 example requires `README_NETWORK=1`. These exclusions are reported as skips.
 
 <details markdown="1">
@@ -1249,6 +1284,12 @@ KV caching/bundle export. Float32 weights alone exceed 4 GB; allow additional
 host RAM/swap and device memory.
 
 ### Tinygrad compatibility
+
+`make test-compat-tinygrad-tier1` compares the names, order, parameter kinds
+and defaults of the [tested Python calls](test/tinygrad_compat_cases.py).
+It also runs shared model programs to compare graphs, outputs, gradients,
+optimizer updates and JIT replay. Matching signatures alone do not guarantee
+matching behavior.
 
 The default upstream selection is `backend/test_ops.py`. Each output directory
 must be new:

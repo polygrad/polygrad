@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,10 +36,25 @@ def test_readme_normalize_constant_input(tmp_path, dtype):
     run_example('python', code + f'\nassert normalize(Tensor([2., 2., 2.], dtype="{dtype}")).numpy().tolist() == [0., 0., 0.]\n', tmp_path)
 
 
-def run_example(lang, code, work):
+def run_example(lang, code, work, *, tinygrad=False):
     env = dict(os.environ, POLY_LIB=str(Path(_ffi._lib._name).resolve()), PYTHONPATH=str(ROOT / 'py'),
                POLY_DEV='CPU', DEV='CPU', POLY_DEBUG='0')
-    if lang == 'python':
+    if tinygrad:
+        assert lang == 'python' and code.startswith('import polygrad\n')
+        ref = json.loads((ROOT / 'test/fixtures/parity_divergences.json').read_text())['reference']
+        pin = (ROOT / ref['root']).resolve()
+        runpy.run_path(str(ROOT / 'test/ir_backport.py'))['require_pin'](pin, ref['commit'])
+        env.update(PYTHONPATH=str(pin), DEBUG='0')
+        # A local alias must work without the submodule adapters used by upstream model tests.
+        code = code.replace('import polygrad\n', 'import tinygrad as polygrad\n', 1)
+        code += f'\nfrom pathlib import Path\nassert Path(polygrad.__file__).resolve().parent == Path({str(pin / "tinygrad")!r})\n'
+        default = ROOT / 'references/.venv-tinygrad-py311/bin/python'
+        python = shlex.split(os.environ.get('PARITY_PY', str(default) if default.exists() else sys.executable))
+        # Examples run outside the checkout. Preserve the virtualenv's interpreter symlink.
+        if os.path.dirname(python[0]):
+            python[0] = str(ROOT / python[0])
+        command = [*python, '-c', code]
+    elif lang == 'python':
         command = [sys.executable, '-c', code]
     else:
         node = shutil.which('node')
@@ -63,7 +80,7 @@ def model_bundle(tmp_path_factory):
 @pytest.mark.parametrize('path,index,lang,code,mode', BLOCKS,
                          ids=[f'{p}:{i}:{lang}' for p, i, lang, _, _ in BLOCKS])
 def test_readme_block(path, index, lang, code, mode, tmp_path, request):
-    assert mode in {'run', 'browser', 'browser-model', 'network', 'config', 'export', 'package', 'extension'}, mode
+    assert mode in {'run', 'browser', 'browser-model', 'network', 'config', 'export', 'package', 'extension', 'tinygrad'}, mode
     if mode == 'browser-model':
         pytest.skip('Executed on browser CPU/interpreter/WebGPU by make test-readme-browser')
     if mode == 'browser':
@@ -118,6 +135,8 @@ def test_readme_block(path, index, lang, code, mode, tmp_path, request):
         code += ('\nassert y.numpy().tolist() == [11., 22., 33., 44.]\n' if lang == 'python' else
                  "\nif (JSON.stringify(Array.from(y.toArray())) !== '[11,22,33,44]') throw Error('kernel values');\n")
     output = run_example(lang, code, tmp_path)
+    if mode == 'tinygrad':
+        assert run_example(lang, code, tmp_path, tinygrad=True) == output
     if "Model.load('linear.pgb')" in code and mode != 'export':
         values = [float(v) for v in re.findall(r'-?\d+(?:\.\d+)?(?:e[+-]?\d+)?', output)]
         assert values == pytest.approx([11, 14, 17, 20, 23], abs=0.1), output
