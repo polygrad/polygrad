@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-12",
-  "basis": "Clang 14 text-path review of 103 units for the axis-aware gather query, compact map entries and matcher bindings. The five moved split, substitution and matcher diagnostics retain their statements and invariants. Query cleanup detaches the ownership list before freeing it. No additional warning is allowed.",
+  "basis": "Clang 14 text-path review of all 103 units after the linear algebra, scheduling and graph changes. All 83 diagnostics match prior statements, messages, columns and checkers. Eleven diagnostics moved. Separate scans of placer.c at 5828068 and this revision confirmed that three prior diagnostics disappeared. No new warnings are allowed.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -133,7 +133,7 @@
       "src/bigint.h": "1eaf520fbafdbe147cbffef1cf10153e5add242fbdf001556809fcd2ca7b10da",
       "src/bundle.c": "33f5950685df0ea12d3b21c766e2f428884218638d9c16b83969ffcf0ea5f7f9",
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
-      "src/codegen/codegen.c": "530856f1c5dc31cb6242da0f04ecff463edaacdf513856087f0f878c0d48938b",
+      "src/codegen/codegen.c": "7287e2e7c2346dace214b326d60cb138430b04ab5f4a57b30bb99096362a4caf",
       "src/codegen/codegen.h": "cf75627a338f1e2ca35f59c2a0531d04541c626a19502fc7641ca833f1e59711",
       "src/codegen/decomp/dtype.c": "84b07c42446b01cf3406f54c999eed876ecdba99110970a32aa035044f55d8fa",
       "src/codegen/decomp/dtype.h": "8af2dbab4872edc2864b1ba3826c7832337fabe1e1d11f39d1bf954c9de78c78",
@@ -160,16 +160,16 @@
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
       "src/engine/jit.c": "b2ec4fdfda6ee8a4de8fac629103b910fa882b2d3fb89ea2f5543f8179388154",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
-      "src/engine/realize.c": "5b919506d3c97da3145e1e267bb515ab832962fda1a4b485f88fd78095ab11c4",
+      "src/engine/realize.c": "ca63f0550206eaac98c75876a8af5276ffa47bde0882cb9c620ab58d0741309c",
       "src/engine/realize.h": "0efb03179b956db6da7005b5ef2094237cacd641837d2bf4b86a36d5e06366c1",
-      "src/engine/schedule.c": "18e84f775bd432561480ecd3fef864c047b147eaacfb9bb8a4fe7a974cd9ccb7",
+      "src/engine/schedule.c": "827eec1575d1e1f33b3e9abdf67251af7c9872975e426e80584d3109f2e38ab1",
       "src/engine/schedule.h": "f63a347c434a7727ffe1c29dc2ae5e9d223bb0605b74359e49c5d1419a7ef1be",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "c9bcc733bcb23da2e18dc954560947d8f36b89a374a43f3d2b8d999b9018fbd6",
       "src/frontend.h": "257918da28c997734fc6544c1b78f3cfe40705b67cfdc3baacf399df9bcacce5",
-      "src/frontend_exports.h": "41d8ce11824670269b929000a258138c0dea101699efce07fcb7e912465dd4b4",
-      "src/hashmap.c": "1d048bdf6fb77b407ae44f6c0ae6b4f6bf4334897b407b398ef1c0261881ced5",
-      "src/hashmap.h": "7a1c412272fbc84a9a3ce445700d91def4b3e83a19008190b7f198f3f25fa071",
+      "src/frontend_exports.h": "8cdec1497e64434847e2de868d9f5c3145beb82137972b7114e3414beff90d5d",
+      "src/hashmap.c": "03ec0e92201c7a04a4f797a670b8b6f91530d74ef061f660b33bd33ed4895848",
+      "src/hashmap.h": "188fe3ed67f8f6bbe59a26cb2bb180206ea043155d569dc18dd43912c4a42ade",
       "src/interp.c": "689452be8e659c25f3eb3c8fe0b076dc96c5f08a9ddb39a95ca2a252418138e5",
       "src/interp.h": "f7e9fc227c39afc4548582d2ff9878911638a5cab7d867547972ce0672afffab",
       "src/ir.c": "f8fb09ef3ad289120b9136b30a4db8e7b1e12ef2e2b13053428c3f70d5569b7e",
@@ -201,7 +201,7 @@
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
       "src/mixin/elementwise.c": "51f6a0e2dcfb0c7d367ec50b97357168ce5bf7715d7d9dfe06c479882368956c",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
-      "src/mixin/gradient.c": "ef335758150d67810d625914dc36c1ba5467f119d8ae9ba80646516b4ae91c4a",
+      "src/mixin/gradient.c": "6e27ddc9607083f6e5c85ef204358d2680762ccbff74f9d80cf4305e10874406",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
       "src/mixin/movement.c": "95f8caf971767639d4048ef1f690801cc6c915ff65c73b7ef054b4d510aef427",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",
@@ -249,7 +249,7 @@
       "src/nn/optim.c": "270eee492ed925fb388b619d6d8a17177a6c18fc28eff04e6ee9d69030f4b3ae",
       "src/nn/optim.h": "cae7f0046954b864fee2d0886d32f26932b424896a1192cc9c804b8cf4789198",
       "src/ops.c": "843a98f8dc4ffc67f3b23db1b9ee94f161fd099977edeff88012852674fa37ae",
-      "src/placer.c": "e46b0630d799b2cc8045d8df258035237df090f411145739e3a3341d37c09f2b",
+      "src/placer.c": "38fd4aaedeadc7e1dbbd7f8f106baa5919d31c2e7fa3634c12e6ca057d963de2",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
       "src/renderer/cstyle.c": "552995877fb3e85663f3f52e5570e4d81386f6a4634c7db4156bafcb4f848270",
@@ -282,26 +282,26 @@
       "src/schedule/multi.h": "a903365a97e9ef424ca693743ff7f75af75744a3bd6ddf30feafc0710f419990",
       "src/schedule/rangeify.c": "fddbe534499c241c874f57b24d138db533dd523cc4a4d07d1e5fd5aa6c3fbb79",
       "src/schedule/rangeify.h": "e5ff0d60b60edf60f98efe3bebedded536a07431c7eb8539f119eb291f15548d",
-      "src/schedule/schedule.c": "a62bc253b1d75111875554ba86a2bd7e9221d3c6b65472f6b399ed8b405f384d",
+      "src/schedule/schedule.c": "af8d3fc51ca79ec4576ae00dcf04db445be9926269397d2833646fda1ee68962",
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
-      "src/shape.c": "2999c93a19d89277d2bca13bf5fb346b333b996a630f15a6399069c644b246f5",
-      "src/tensor.c": "f94026996bacb601234875988cd45e465d5ba579bed647e94345d9243e8478df",
-      "src/tensor.h": "258da0dcaaac4d896f755731e25639dc7d749d51328da912df58d51e2461a901",
+      "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
+      "src/tensor.c": "ae74e9d4b88aae2c437a77421f8934bdd26b167173f486f0de4c0fe64e475e55",
+      "src/tensor.h": "85e5eef856cca74ecafbf2713a342db66f7b2f37e07a0cff28bffd756cb341b9",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
       "src/tokenizer_unicode.h": "85de7153a678ba06b70a1848a1a220269fae21e4b20360d0f732474fb37f10c5",
       "src/uop/key.c": "d90b33682c637cc941709aa948e0656e96087704d39678b941aa779ed6f7bf9b",
       "src/uop/movement.c": "15b5b64f47a25884867831ae66af97c69db54bf55d58abf9c2e306c98f3df67b",
       "src/uop/movement.h": "77aaeaa2f2cded76e9df85dfb91e6dc78ca9a96d0de39fa289187cae979e22bf",
-      "src/uop/ops.c": "b4bb27b0446c1d497412e49471afb25563b9596dacb1f6913a3ef5b2b86eafbe",
-      "src/uop/ops.h": "0df0ca8c72be613ebc335a44bad86d44b784004550483d42ea534c9bc8b8b09a",
+      "src/uop/ops.c": "fb01349f6ae93bbd6ad45e28a1da0f983a2c803d8944625eb6b3be08569ff43f",
+      "src/uop/ops.h": "c69aa938df438c86828a993206c68c3e9fa192bbcb4bf3d07cefb6744225e30c",
       "src/uop/spec.c": "88c2125c5fd8e4342c0eaa15d0de5033b50e6a7e58edde5d5441a650220dcb3d",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "4c36cbb50b6172ac9830c8359d933cd342a923fe8b6731d7c8ef3994efc39b21",
+      "src/uop/symbolic.c": "65b58902c032a93a05aa73c605cbba180be68742c26ded94884e2eee90db3eac",
       "src/uop/symbolic.h": "8d090de546afcbc9df90ca7f64a4691884487959d464fcf9d5583cfb30f27f21",
       "src/uop/upat.c": "9e3ccd737f641864aebabdc8a7b0cec9358fb1578c172442036e3bd8badb2df5",
-      "src/uop/upat.h": "faed415d22c7a5d7de874984fb69c5dec7140bb613b834e9121d359237217213",
+      "src/uop/upat.h": "5e1e5efaac6d12bab5abaf28cd8844028e4fa134ae746f8775a886e527b1044d",
       "src/uop/weak.c": "3928baf865cc17bd7657bc850cde83c8265e0d43350b920778ace7e9dbb55a47",
       "src/uop/weak.h": "d0f3f949f8edf4e2e3ceb2dfba421d7a1c8114db26dea9ce2771ab0c4616695c",
       "src/utils.c": "b920a2e457b363c2cd11b1b6174bd9d557ebe6c4f8cdbc210957214bf770204f",
@@ -415,21 +415,21 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 1324,
+      "line": 1299,
       "column": 23,
       "message": "Array access (from variable 'deps') results in a null pointer dereference",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "AFTER dependency count is bounded before addition; published UOps reject NULL sources."
+      "rationale": "precompiled_output_sink counts and copies the same immutable AFTER sources. Each copy requires at least one dependency, and the bounded count and allocation are checked before the copy loop."
     },
     {
       "path": "src/engine/realize.c",
-      "line": 1374,
+      "line": 1349,
       "column": 46,
       "message": "Access to field 'dtype' results in a dereference of a null pointer (loaded from variable 'source')",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "AFTER dependency count is bounded before addition; published UOps reject NULL sources."
+      "rationale": "The tuple output and each AFTER value are published UOp sources. poly_uop rejects null sources and the traversal only follows src[0] on nodes with at least one source."
     },
     {
       "path": "src/engine/schedule.c",
@@ -451,7 +451,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4541,
+      "line": 4542,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -460,7 +460,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4952,
+      "line": 4953,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -820,39 +820,12 @@
     },
     {
       "path": "src/placer.c",
-      "line": 754,
-      "column": 32,
-      "message": "Use of memory allocated with size zero",
-      "checker": "unix.Malloc",
-      "disposition": "false_positive",
-      "rationale": "A nonnegative binding index implies n_bindings>0 and checked table allocations."
-    },
-    {
-      "path": "src/placer.c",
-      "line": 782,
-      "column": 13,
-      "message": "Use of memory allocated with size zero",
-      "checker": "unix.Malloc",
-      "disposition": "false_positive",
-      "rationale": "A nonnegative binding index implies n_bindings>0 and checked table allocations."
-    },
-    {
-      "path": "src/placer.c",
-      "line": 812,
+      "line": 854,
       "column": 11,
       "message": "Use of memory allocated with size zero",
       "checker": "unix.Malloc",
       "disposition": "false_positive",
-      "rationale": "A nonnegative binding index implies n_bindings>0 and checked table allocations."
-    },
-    {
-      "path": "src/placer.c",
-      "line": 905,
-      "column": 12,
-      "message": "Use of memory allocated with size zero",
-      "checker": "unix.Malloc",
-      "disposition": "false_positive",
-      "rationale": "A nonnegative binding index implies n_bindings>0 and checked table allocations."
+      "rationale": "place_binding_index returns a nonnegative index only from the range [0, n_bindings). The failure branch exits before indexing output_bindings, whose allocation is checked whenever n_bindings is positive."
     },
     {
       "path": "src/renderer/isa/x86.c",
@@ -973,7 +946,7 @@
     },
     {
       "path": "src/schedule/schedule.c",
-      "line": 550,
+      "line": 551,
       "column": 27,
       "message": "Array access (from variable 'args') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -982,7 +955,7 @@
     },
     {
       "path": "src/shape.c",
-      "line": 505,
+      "line": 517,
       "column": 36,
       "message": "Branch condition evaluates to a garbage value",
       "checker": "core.uninitialized.Branch",
@@ -991,39 +964,39 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9819,
+      "line": 10690,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "poly_uop_einsum first obtains each complete shape through uop_shape and rejects negative rank. It requires the input specification length to equal that rank, copies all dimensions into trace_shapes, and keeps trace specification length and x_ndim synchronized whenever a repeated axis is removed. Thus ci2<slen indexes the initialized x_shape prefix. The complete einsum owner is unchanged from the previous line9626 review; only the earlier triangular helper grew."
+      "rationale": "poly_uop_einsum first obtains each complete shape through uop_shape and rejects negative rank. It requires the input specification length to equal that rank, copies all dimensions into trace_shapes, and keeps trace specification length and x_ndim synchronized whenever a repeated axis is removed. Thus ci2<slen indexes the initialized x_shape prefix."
     },
     {
       "path": "src/tensor.c",
-      "line": 9911,
+      "line": 10782,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Each einsum trace_shapes row is initialized for its validated input specification length. Diagonal extraction replaces both the specification and shape with final_ndim entries, preserving their equal lengths. The rebuilding loop reads only d<strlen(input_specs[t]), which is that initialized prefix. Same unchanged einsum owner and statement as old line9718."
+      "rationale": "Each einsum trace_shapes row is initialized for its validated input specification length. Diagonal extraction replaces both the specification and shape with final_ndim entries, preserving their equal lengths. The rebuilding loop reads only d<strlen(input_specs[t]), which is that initialized prefix."
     },
     {
       "path": "src/tensor.c",
-      "line": 10289,
+      "line": 11160,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Rearrange starts with all ndim entries copied by successful uop_shape, then each unflatten step fills every new_shape entry before copying and updating cur_ndim. The token bijection and cur_ndim==n_lt check bound permutation indices. Each flatten group validates gs/ge against cur_ndim, reads only its initialized prefix, fills all nn result slots, then updates the stored prefix/count together. Statement and shape bookkeeping are unchanged from old line10096."
+      "rationale": "Rearrange starts with all ndim entries copied by successful uop_shape, then each unflatten step fills every new_shape entry before copying and updating cur_ndim. The token bijection and cur_ndim==n_lt check bound permutation indices. Each flatten group validates gs/ge against cur_ndim, reads only its initialized prefix, fills all nn result slots, then updates the stored prefix/count together."
     },
     {
       "path": "src/tensor.c",
-      "line": 10541,
+      "line": 11412,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
       "disposition": "false_positive",
-      "rationale": "poly_pad_to_scatter_self requires uop_shape to return ndim+1. For every positive rank, uop_shape validates cached dims/out_shape and copies all shape.ndim dimensions before returning. Therefore i<ndim accesses initialized cur_shape and the caller-provided self_shape. This is the unchanged scatter owner from old line10348, not an einsum invariant."
+      "rationale": "poly_pad_to_scatter_self requires uop_shape to return ndim+1. For every positive rank, uop_shape validates cached dims/out_shape and copies all shape.ndim dimensions before returning. Therefore i<ndim accesses initialized cur_shape and the caller-provided self_shape."
     },
     {
       "path": "src/uop/symbolic.c",
