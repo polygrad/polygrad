@@ -1,6 +1,8 @@
 /* ctx.c -- PolyCtx lifecycle: create, destroy, accessors */
 
+#include "compiler_query.h"
 #include "ctx.h"
+#include "hashmap.h"
 #include "error.h"
 #include "device.h"
 #include "engine/schedule.h"
@@ -10,6 +12,8 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
+
+_Thread_local PolyCompilerQuery *poly_active_compiler_query;
 
 /* Tinygrad UOps disappear through Python refcounts, so stable JIT replay has
  * no global tracing pass. C batches its nonmoving mark/sweep until unreclaimed
@@ -82,9 +86,10 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   PolyLogicalPolicy logical_policy = POLY_LOGICAL_UNTIL_REALIZE;
   if (logical_env && !logical_policy_from_env(logical_env, &logical_policy))
     return ctx_new_failure(d, "INVALID_CONFIGURATION", "invalid POLY_LOGICAL: expected 0, 1, or 2");
-  PolyCtx *ctx = malloc(sizeof(PolyCtx));
+  PolyCtx *ctx = poly_compiler_malloc(sizeof(PolyCtx));
   if (!ctx) return ctx_new_failure(d, "OUT_OF_MEMORY", "context allocation failed");
   ctx->error_scope = NULL;
+  ctx->compiler_query_active = false;
   ctx->next_operation_id = 0;
   ctx->last_error_severity = 0;
   ctx->last_error_outcome = 0;
@@ -93,16 +98,17 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->arena = poly_arena_new(0);
   ctx->kernel_policy = getenv("POLY_KERNELS") ? poly_getenv_int("POLY_KERNELS", 0) == 1 : -1;
   ctx->kernel_policy_locked = false;
+  ctx->gather_collapse = poly_getenv_flag_default("POLY_GATHER_COLLAPSE", true);
   ctx->scratch = poly_arena_new(0);
-  ctx->cse = poly_map_new(256);
-  ctx->uop_storage = poly_map_new(256);
+  ctx->cse = poly_map_try_new(256);
+  ctx->uop_storage = poly_map_try_new(256);
   ctx->uop_storage_bytes = 0;
   ctx->uop_storage_high_water = 0;
-  ctx->schedule_cache = poly_map_new(16);
-  ctx->to_program_cache = poly_map_new(16);
-  ctx->runtime_cache = poly_map_new(16);
-  ctx->local_size_cache = poly_map_new(16);
-  ctx->graph_cache = poly_map_new(8);
+  ctx->schedule_cache = poly_map_try_new(16);
+  ctx->to_program_cache = poly_map_try_new(16);
+  ctx->runtime_cache = poly_map_try_new(16);
+  ctx->local_size_cache = poly_map_try_new(16);
+  ctx->graph_cache = poly_map_try_new(8);
   ctx->runtime_artifact_entries = 0;
   ctx->runtime_artifact_live_bytes = 0;
   ctx->launch_count = 0;
@@ -120,15 +126,15 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->kernel_count = 0;
   ctx->mem_used = 0;
   memset(ctx->mem_used_per_device, 0, sizeof(ctx->mem_used_per_device));
-  ctx->mem_used_by_device = poly_map_new(8);
+  ctx->mem_used_by_device = poly_map_try_new(8);
   ctx->stats_suppression_depth = 0;
-  ctx->shape_cache = poly_map_new(64);
-  ctx->buffers = poly_map_new(64);
-  ctx->retained_uops = poly_map_new(16);
-  ctx->residency_refs = poly_map_new(16);
-  ctx->residency_candidates = poly_map_new(16);
-  ctx->buffer_records = poly_map_new(64);
-  ctx->buffer_owners = poly_map_new(64);
+  ctx->shape_cache = poly_map_try_new(64);
+  ctx->buffers = poly_map_try_new(64);
+  ctx->retained_uops = poly_map_try_new(16);
+  ctx->residency_refs = poly_map_try_new(16);
+  ctx->residency_candidates = poly_map_try_new(16);
+  ctx->buffer_records = poly_map_try_new(64);
+  ctx->buffer_owners = poly_map_try_new(64);
   ctx->residency_refs_valid = true;
   ctx->check_residency = poly_getenv_flag("POLY_CHECK_RESIDENCY");
 #ifdef POLY_TESTING
@@ -143,7 +149,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->collecting = false;
   ctx->execution_depth = 0;
   ctx->execution_write_epoch = 0;
-  ctx->rng_states = poly_map_new(8);
+  ctx->rng_states = poly_map_try_new(8);
   ctx->rng_seed = (uint64_t)time(NULL);
   ctx->rng_device_count = 0;
   ctx->tensors = NULL;
@@ -155,7 +161,8 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   if (!ctx->arena || !ctx->scratch || !ctx->cse || !ctx->uop_storage || !ctx->schedule_cache ||
       !ctx->to_program_cache || !ctx->runtime_cache || !ctx->local_size_cache ||
       !ctx->graph_cache || !ctx->mem_used_by_device || !ctx->shape_cache || !ctx->buffers ||
-      !ctx->retained_uops || !ctx->residency_refs || !ctx->rng_states) {
+      !ctx->retained_uops || !ctx->residency_refs || !ctx->residency_candidates ||
+      !ctx->buffer_records || !ctx->buffer_owners || !ctx->rng_states) {
     if (ctx->arena) poly_arena_destroy(ctx->arena);
     if (ctx->scratch) poly_arena_destroy(ctx->scratch);
     if (ctx->cse) poly_map_destroy(ctx->cse);
@@ -296,7 +303,7 @@ static void free_buffer_record(const void *key, void *value, void *userdata) {
 /* This index shares PolyMap's fatal-OOM policy: publishing incomplete storage
  * ownership would allow a later collection to free an aliased allocation. */
 static void *residency_resize(void *ptr, size_t size) {
-  void *out = realloc(ptr, size);
+  void *out = poly_compiler_realloc(ptr, size);
   if (!out) {
     fprintf(stderr, "polygrad: storage ownership allocation failed\n");
     abort();
@@ -463,7 +470,8 @@ static bool residency_ref_update(PolyCtx *ctx, PolyUOp *root, bool acquire) {
       }
 #endif
       size_t size = needed > capacity * 2 ? needed : capacity * 2;
-      PolyUOp **grown = size <= SIZE_MAX / sizeof(*stack) ? malloc(size * sizeof(*stack)) : NULL;
+      PolyUOp **grown =
+          size <= SIZE_MAX / sizeof(*stack) ? poly_compiler_malloc(size * sizeof(*stack)) : NULL;
       if (!grown) {
         ok = false;
         break;
@@ -561,7 +569,7 @@ static bool ir_mark_root(IrMarker *marker, PolyUOp *root) {
   if (!root) return true;
   if (marker->n_stack >= marker->cap_stack) {
     int capacity = marker->cap_stack ? marker->cap_stack * 2 : 256;
-    PolyUOp **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+    PolyUOp **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
     if (!stack) return false;
     marker->stack = stack;
     marker->cap_stack = capacity;
@@ -576,7 +584,7 @@ static bool ir_mark_root(IrMarker *marker, PolyUOp *root) {
       int capacity = marker->cap_stack;
       while (capacity - marker->n_stack < n_edges)
         capacity *= 2;
-      PolyUOp **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+      PolyUOp **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
       if (!stack) return false;
       marker->stack = stack;
       marker->cap_stack = capacity;
@@ -593,7 +601,7 @@ static bool ir_mark_root(IrMarker *marker, PolyUOp *root) {
         int capacity = marker->cap_stack;
         while (capacity - marker->n_stack < n_meta)
           capacity *= 2;
-        PolyUOp **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+        PolyUOp **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
         if (!stack) return false;
         marker->stack = stack;
         marker->cap_stack = capacity;
@@ -610,7 +618,7 @@ static bool ir_mark_root(IrMarker *marker, PolyUOp *root) {
         int capacity = marker->cap_stack;
         while (capacity - marker->n_stack < 3)
           capacity *= 2;
-        PolyUOp **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+        PolyUOp **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
         if (!stack) return false;
         marker->stack = stack;
         marker->cap_stack = capacity;
@@ -644,7 +652,7 @@ static bool mark_buffer_ir_root(BufferIrMarker *marker, PolyBuffer *root) {
   if (!root) return true;
   if (marker->n_stack >= marker->cap_stack) {
     int capacity = marker->cap_stack ? marker->cap_stack * 2 : 64;
-    PolyBuffer **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+    PolyBuffer **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
     if (!stack) return false;
     marker->stack = stack;
     marker->cap_stack = capacity;
@@ -663,7 +671,7 @@ static bool mark_buffer_ir_root(BufferIrMarker *marker, PolyBuffer *root) {
       int capacity = marker->cap_stack;
       while (capacity - marker->n_stack < n_owned)
         capacity *= 2;
-      PolyBuffer **stack = realloc(marker->stack, (size_t)capacity * sizeof(*stack));
+      PolyBuffer **stack = poly_compiler_realloc(marker->stack, (size_t)capacity * sizeof(*stack));
       if (!stack) return false;
       marker->stack = stack;
       marker->cap_stack = capacity;
@@ -955,7 +963,7 @@ static PolyDeviceMemoryEntry *poly_ctx_memory_entry(
   PolyDeviceMemoryEntry *entry =
       poly_map_get(ctx->mem_used_by_device, poly_ptr_hash(device_uop), device_uop, poly_ptr_eq);
   if (entry || !create) return entry;
-  entry = malloc(sizeof(*entry));
+  entry = poly_compiler_malloc(sizeof(*entry));
   if (!entry) return NULL;
   *entry = (PolyDeviceMemoryEntry){.device_uop = device_uop, .bytes = 0};
   poly_map_set(ctx->mem_used_by_device, poly_ptr_hash(device_uop), device_uop, entry, poly_ptr_eq);

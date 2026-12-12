@@ -5,6 +5,7 @@
  * these same promotion rules independently for logical and physical roots.
  */
 
+#include "compiler_query.h"
 #include "mixin/elementwise.h"
 #include "bigint.h"
 #include <math.h>
@@ -33,7 +34,7 @@ static bool weak_const_uniform(PolyUOp *root, PolyUOp *base) {
 
 static PolyUOp *remint_weak_const(PolyCtx *ctx, PolyUOp *u, PolyDType dt) {
   if (u->op == POLY_OP_CONST) return poly_uop_const_like_dtype(ctx, u, u->arg, dt);
-  PolyUOp **src = malloc((size_t)u->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
   src[0] = remint_weak_const(ctx, src[0], dt);

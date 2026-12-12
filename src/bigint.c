@@ -1,3 +1,4 @@
+#include "compiler_query.h"
 #include "bigint.h"
 
 #include <math.h>
@@ -16,7 +17,15 @@ static void normalize(PolyInt *v) {
 }
 
 static bool alloc_limbs(PolyInt *v, size_t n) {
-  v->limbs = n ? calloc(n, sizeof(uint32_t)) : NULL;
+  /* A node budget cannot bound repeated squaring of arbitrary Python integers.
+   * Optional compiler proofs reject such growth; ordinary weakint is unchanged. */
+  if (n > 64 && poly_compiler_query_fail()) {
+    v->limbs = NULL;
+    v->n_limbs = 0;
+    v->sign = 0;
+    return false;
+  }
+  v->limbs = n ? poly_compiler_calloc(n, sizeof(uint32_t)) : NULL;
   v->n_limbs = v->limbs ? n : 0;
   v->sign = 0;
   return n == 0 || v->limbs != NULL;
@@ -267,7 +276,7 @@ static bool add_small_abs(PolyInt *value, uint32_t add) {
     carry = cur >> 32;
   }
   if (carry) {
-    uint32_t *grown = realloc(value->limbs, (value->n_limbs + 1) * sizeof(uint32_t));
+    uint32_t *grown = poly_compiler_realloc(value->limbs, (value->n_limbs + 1) * sizeof(uint32_t));
     if (!grown) return false;
     value->limbs = grown;
     value->limbs[value->n_limbs++] = (uint32_t)carry;
@@ -309,7 +318,7 @@ static bool shl1_inplace(PolyInt *a) {
     carry = cur >> 32;
   }
   if (carry) {
-    uint32_t *grown = realloc(a->limbs, (a->n_limbs + 1) * sizeof(uint32_t));
+    uint32_t *grown = poly_compiler_realloc(a->limbs, (a->n_limbs + 1) * sizeof(uint32_t));
     if (!grown) return false;
     a->limbs = grown;
     a->limbs[a->n_limbs++] = (uint32_t)carry;
@@ -402,7 +411,8 @@ bool poly_int_bitwise(PolyInt *out, PolyOps op, const PolyInt *a, const PolyInt 
   if (op != POLY_OP_AND && op != POLY_OP_OR && op != POLY_OP_XOR) return false;
   size_t bits = (bit_length(a) > bit_length(b) ? bit_length(a) : bit_length(b)) + 1;
   size_t n = (bits + 31) / 32;
-  uint32_t *ta = calloc(n, sizeof(uint32_t)), *tb = calloc(n, sizeof(uint32_t));
+  uint32_t *ta = poly_compiler_calloc(n, sizeof(uint32_t)),
+           *tb = poly_compiler_calloc(n, sizeof(uint32_t));
   if (!ta || !tb || !alloc_limbs(out, n)) {
     free(ta);
     free(tb);
@@ -473,7 +483,7 @@ fail:
 bool poly_int_truncate(PolyInt *out, const PolyInt *value, int bits, bool is_unsigned) {
   if (!out || !value || bits <= 0) return false;
   size_t n = ((size_t)bits + 31) / 32;
-  uint32_t *twos = calloc(n, sizeof(uint32_t));
+  uint32_t *twos = poly_compiler_calloc(n, sizeof(uint32_t));
   if (!twos) return false;
   to_twos(twos, n, value);
   if (bits % 32) twos[n - 1] &= (UINT32_C(1) << (bits % 32)) - 1;
@@ -513,7 +523,7 @@ static uint32_t div_small_inplace(PolyInt *value, uint32_t divisor) {
 
 char *poly_int_to_decimal(const PolyInt *value) {
   if (!value || poly_int_is_zero(value)) {
-    char *zero = malloc(2);
+    char *zero = poly_compiler_malloc(2);
     if (zero) memcpy(zero, "0", 2);
     return zero;
   }
@@ -525,8 +535,8 @@ char *poly_int_to_decimal(const PolyInt *value) {
   PolyInt tmp = {0};
   if (!poly_int_copy(&tmp, value)) return NULL;
   tmp.sign = 1;
-  char *digits = malloc(cap);
-  uint32_t *chunks = malloc((cap / 9 + 2) * sizeof(uint32_t));
+  char *digits = poly_compiler_malloc(cap);
+  uint32_t *chunks = poly_compiler_malloc((cap / 9 + 2) * sizeof(uint32_t));
   if (!digits || !chunks) {
     free(digits);
     free(chunks);
@@ -559,7 +569,7 @@ static bool mul_small_inplace(PolyInt *value, uint32_t factor) {
     carry = cur >> 32;
   }
   if (carry) {
-    uint32_t *grown = realloc(value->limbs, (value->n_limbs + 1) * sizeof(uint32_t));
+    uint32_t *grown = poly_compiler_realloc(value->limbs, (value->n_limbs + 1) * sizeof(uint32_t));
     if (!grown) return false;
     value->limbs = grown;
     value->limbs[value->n_limbs++] = (uint32_t)carry;

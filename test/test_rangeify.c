@@ -5983,6 +5983,142 @@ TEST(rangeify, earliest_pm_mops_removes_movement_from_end) {
   PASS();
 }
 
+/* PG-DIV-075: the proof uses the same range-level collapse rule as codegen.
+ * These tests inspect scheduling, not merely the resulting gathered values. */
+TEST(rangeify, large_gather_avoids_partial_sum_buffer) {
+  RangeifyEnvSave split = rangeify_save_env("SPLIT_REDUCEOP");
+  RangeifyEnvSave threshold = rangeify_save_env("REDUCEOP_SPLIT_THRESHOLD");
+  RangeifyEnvSave size = rangeify_save_env("REDUCEOP_SPLIT_SIZE");
+  setenv("SPLIT_REDUCEOP", "1", 1);
+  setenv("REDUCEOP_SPLIT_THRESHOLD", "32768", 1);
+  setenv("REDUCEOP_SPLIT_SIZE", "22", 1);
+  for (int computed = 0; computed < 2; computed++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 38178, POLY_DEVICE_CPU);
+    PolyUOp *indices = poly_test_buffer_on_device(ctx, POLY_INT64, 38178, POLY_DEVICE_CPU);
+    if (computed) data = poly_uop_add(ctx, data, poly_uop_const_like_int(ctx, data, 1));
+    PolyUOp *gather = poly_uop_gather_dim(ctx, data, 0, indices);
+    PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, gather));
+    ASSERT_NOT_NULL(rewritten);
+    ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), 0);
+    PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 38178, POLY_DEVICE_CPU);
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, gather));
+    PolyUOp *graph = poly_get_kernel_graph(ctx, sink);
+    ASSERT_NOT_NULL(graph);
+    ASSERT_INT_EQ(count_ops(ctx, graph, POLY_OP_CALL), 1);
+    poly_ctx_destroy(ctx);
+  }
+  rangeify_restore_env(&size);
+  rangeify_restore_env(&threshold);
+  rangeify_restore_env(&split);
+  PASS();
+}
+
+TEST(rangeify, large_gathers_and_dense_sum_split_independently) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 38178, POLY_DEVICE_CPU);
+  PolyUOp *shared = poly_uop_add(ctx, x, poly_uop_const_like_int(ctx, x, 1));
+  /* Many distinct selections share one producer. No fixed-size list of
+   * candidates or graph-wide switch should change the neighboring real sum. */
+  PolyUOp *roots[18];
+  for (int i = 0; i < 17; i++) {
+    PolyUOp *ids = poly_test_buffer_on_device(ctx, POLY_INT32, 4, POLY_DEVICE_CPU);
+    roots[i] = poly_uop_gather_dim(ctx, shared, 0, ids);
+    ASSERT_NOT_NULL(roots[i]);
+  }
+  roots[17] = poly_uop_reduce_axis(ctx, POLY_OP_ADD, x, (int64_t[]){0}, 1);
+  PolyUOp *sink = poly_uop_sink(ctx, roots, 18);
+  PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, sink);
+  ASSERT_NOT_NULL(rewritten);
+  ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), 1);
+  ASSERT_PTR_EQ(poly_apply_earliest_rewrites(ctx, rewritten), rewritten);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+static PolyUOp *gather_test_reduction(PolyCtx *ctx, PolyUOp *root) {
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n), *red = NULL;
+  for (int i = 0; i < n; i++)
+    if (topo[i]->op == POLY_OP_REDUCE && topo[i]->arg.kind == POLY_ARG_REDUCE) red = topo[i];
+  poly_uop_toposort_free(topo);
+  return red;
+}
+
+TEST(rangeify, gather_proof_is_private_and_budgeted) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 38178, POLY_DEVICE_CPU);
+  PolyUOp *indices = poly_test_buffer_on_device(ctx, POLY_INT32, 38178, POLY_DEVICE_CPU);
+  PolyUOp *red = gather_test_reduction(ctx, poly_uop_gather_dim(ctx, data, 0, indices));
+  ASSERT_NOT_NULL(red);
+  size_t cse = poly_map_len(ctx->cse), shapes = poly_map_len(ctx->shape_cache);
+  size_t bytes = ctx->uop_storage_bytes;
+  int64_t unique = ctx->next_unique_id;
+  uint64_t operation = ctx->next_operation_id;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    ASSERT_FALSE(poly_gather_collapse_proven(ctx, red, 0, 100000));
+    ASSERT_FALSE(poly_gather_collapse_proven(ctx, red, 4096, 0));
+    ASSERT_TRUE(poly_gather_collapse_proven(ctx, red, 4096, 100000));
+    ASSERT_TRUE(poly_active_compiler_query == NULL);
+    ASSERT_EQ(poly_map_len(ctx->cse), cse);
+    ASSERT_EQ(poly_map_len(ctx->shape_cache), shapes);
+    ASSERT_EQ(ctx->uop_storage_bytes, bytes);
+    ASSERT_EQ(ctx->next_unique_id, unique);
+    ASSERT_EQ(ctx->next_operation_id, operation);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(rangeify, gather_proof_rejects_dense_multihit_and_wrapping_ranges) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 38178, POLY_DEVICE_CPU);
+  PolyUOp *r = poly_uop_arange(ctx, 0, 38178, 1);
+  PolyUOp *zero = poly_uop_const_like_int(ctx, data, 0);
+  for (int mode = 0; mode < 4; mode++) {
+    PolyUOp *value = data;
+    if (mode) {
+      PolyUOp *coord = mode == 2 ? poly_uop_cast(ctx, r, POLY_UINT8) : r;
+      PolyUOp *cond = poly_uop2(
+          ctx, mode == 1 ? POLY_OP_CMPLT : POLY_OP_CMPNE, POLY_BOOL, coord,
+          poly_uop_const_like_int(ctx, coord, 5), poly_arg_none()
+      );
+      /* Mode 2 repeats the same selected value every 256 positions. Mode 3
+       * is a dense all-but-one sum, not a one-hot gather. */
+      value =
+          mode == 2 ? poly_uop_where(ctx, cond, zero, data) : poly_uop_where(ctx, cond, data, zero);
+    }
+    PolyUOp *red = poly_uop_reduce_axis(ctx, POLY_OP_ADD, value, (int64_t[]){0}, 1);
+    ASSERT_NOT_NULL(red);
+    ASSERT_FALSE(poly_gather_collapse_proven(ctx, red, 4096, 100000));
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(rangeify, gather_proof_preserves_checked_arithmetic) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_INT32, 38178, POLY_DEVICE_CPU);
+  PolyUOp *divisor = poly_test_buffer_on_device(ctx, POLY_INT32, 38178, POLY_DEVICE_CPU);
+  PolyUOp *indices = poly_test_buffer_on_device(ctx, POLY_INT32, 2, POLY_DEVICE_CPU);
+  PolyOps ops[] = {POLY_OP_CDIV, POLY_OP_CMOD, POLY_OP_FLOORDIV, POLY_OP_FLOORMOD};
+  for (int i = 0; i < 4; i++) {
+    for (int safe = 0; safe < 2; safe++) {
+      PolyUOp *denominator = safe ? poly_uop_const_like_int(ctx, data, 2) : divisor;
+      PolyUOp *computed = poly_uop2(ctx, ops[i], POLY_INT32, data, denominator, poly_arg_none());
+      PolyUOp *gather = poly_uop_gather_dim(ctx, computed, 0, indices);
+      PolyUOp *red = gather_test_reduction(ctx, gather);
+      ASSERT_NOT_NULL(red);
+      ASSERT_INT_EQ(poly_gather_collapse_proven(ctx, red, 4096, 100000), safe);
+      PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, gather));
+      ASSERT_NOT_NULL(rewritten);
+      ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), !safe);
+    }
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(rangeify, earliest_split_reduceop_static_threshold_topology) {
   /* Pinned rangeify.py:102-123:
    * REDUCE(32768, axis 0) becomes

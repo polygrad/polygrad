@@ -17,6 +17,204 @@ from polygrad.uop.ops import AxisType, KernelInfo, UOp, _dispose_uops_for_ctx
 
 
 @pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+@pytest.mark.parametrize('operation', ['getitem', 'gather'])
+@pytest.mark.parametrize('n', [32767, 32768, 32771, 38178])
+def test_large_gather_single_kernel_and_signed_zero(device, operation, n):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        data = np.arange(n, dtype=np.float64)
+        data[:5] = [-0.0, np.nan, np.inf, -np.inf, 0.0]
+        indices = np.arange(n, dtype=np.int32)
+        indices[-4:] = [0, 0, n - 1, 5]
+        source = rt.Tensor(data).realize()
+        index = rt.Tensor(indices).realize()
+        output = source[index] if operation == 'getitem' else source.gather(0, index)
+        before = rt.GlobalCounters.kernel_count
+        actual = output.numpy()
+        np.testing.assert_array_equal(actual, data[indices])
+        np.testing.assert_array_equal(np.signbit(actual), np.signbit(data[indices]))
+        assert rt.GlobalCounters.kernel_count - before == 1
+
+
+@pytest.mark.parametrize('operation', ['getitem', 'gather'])
+def test_gather_collapse_policy_belongs_to_runtime(monkeypatch, operation):
+    data = np.arange(38178, dtype=np.float64)
+    data[0] = -0.0
+    ids = np.array([4, 0, 4], dtype=np.int32)
+
+    def check(rt, split):
+        x, idx = rt.Tensor(data).realize(), rt.Tensor(ids).realize()
+        before = rt.GlobalCounters.kernel_count
+        out = (x[idx] if operation == 'getitem' else x.gather(0, idx)).numpy()
+        np.testing.assert_array_equal(out, data[ids])
+        assert rt.GlobalCounters.kernel_count - before == (2 if split else 1)
+        assert np.signbit(out[1]) == (not split)
+
+    monkeypatch.setenv('SPLIT_REDUCEOP', '1')
+    monkeypatch.setenv('POLY_GATHER_COLLAPSE', '0')
+    with Runtime(device='CPU') as original:
+        monkeypatch.setenv('POLY_GATHER_COLLAPSE', '1')
+        with Runtime(device='CPU') as optimized:
+            check(original, True)
+            monkeypatch.setenv('POLY_GATHER_COLLAPSE', '0')
+            check(optimized, False)
+            check(original, True)
+    monkeypatch.setenv('SPLIT_REDUCEOP', '0')
+    with Runtime(device='CPU') as unsplit:
+        check(unsplit, False)
+
+
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+@pytest.mark.parametrize('operation', ['getitem', 'gather'])
+@pytest.mark.parametrize('bits', [32, 64])
+def test_large_gather_nan_bits_match_unsplit_read(device, operation, bits):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    patterns = ([0x7f800001, 0x7fc01234, 0xffc01234] if bits == 32 else
+                [0x7ff0000000000001, 0x7ff8000000001234, 0xfff8000000001234])
+    with Runtime(device=device) as rt:
+        index = rt.Tensor(np.arange(len(patterns), dtype=np.int32)).realize()
+        results = []
+        for n in (16, 38178):
+            data = np.zeros(n, dtype=f'uint{bits}')
+            data[:len(patterns)] = patterns
+            source = rt.Tensor(data.view(f'float{bits}')).realize()
+            selected = source[index] if operation == 'getitem' else source.gather(0, index)
+            # Compare through integer bitcast: Python float conversion can quiet
+            # signaling NaNs. Each backend retains its existing unsplit behavior.
+            results.append(selected.bitcast(getattr(dtypes, f'uint{bits}')).numpy())
+        np.testing.assert_array_equal(results[1], results[0])
+
+
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+@pytest.mark.parametrize('operation', ['floor', 'trunc', 'mod', 'fmod'])
+def test_large_gather_preserves_computed_integer_faults(device, operation):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        data = np.arange(38178, dtype=np.int32)
+        denominators = np.zeros_like(data)
+        denominators[[2, 7]] = 1
+        source = rt.Tensor(data).realize()
+        divisor = rt.Tensor(denominators).realize()
+        index = rt.Tensor(np.array([2, 7], dtype=np.int32)).realize()
+        value = {'floor': lambda: source // divisor,
+                 'trunc': lambda: source.div(divisor, rounding_mode='trunc'),
+                 'mod': lambda: source % divisor,
+                 'fmod': lambda: source.fmod(divisor)}[operation]()
+        # Both selected elements are valid. The existing split still evaluates
+        # faulting source positions; this optimization must not remove errors.
+        with pytest.raises(RuntimeError) as error:
+            value.gather(0, index).numpy()
+        assert error.value.code == 'ARITHMETIC_DOMAIN'
+        np.testing.assert_array_equal(source.numpy(), data)
+
+
+@pytest.mark.parametrize('operation', ['getitem', 'gather'])
+@pytest.mark.parametrize('computed', [False, True])
+def test_large_gather_fusion_and_wide_bounds(operation, computed):
+    with Runtime(device='CPU') as rt:
+        n = 38178
+        data = np.arange(n, dtype=np.float64)
+        source = rt.Tensor(data).realize()
+        # Equal low 32 bits must not turn either wide invalid index into 5.
+        indices = np.array([5, 2**32 + 5, -2**32 + 5, n, 0, n - 1, -1, -n, -n - 1], dtype=np.int64)
+        index = rt.Tensor(indices).realize()
+        if computed:
+            source = (source + 3) * 2
+        selected = source[index] if operation == 'getitem' else source.gather(0, index)
+        output = selected * 3 - 1
+        normalized = np.where(indices < 0, indices + n, indices) if operation == 'getitem' else indices
+        valid = (normalized >= 0) & (normalized < n)
+        expected = np.zeros(len(indices), dtype=np.float64)
+        expected[valid] = data[normalized[valid]]
+        if computed:
+            expected[valid] = (expected[valid] + 3) * 2
+        before = rt.GlobalCounters.kernel_count
+        np.testing.assert_array_equal(output.numpy(), expected * 3 - 1)
+        assert rt.GlobalCounters.kernel_count - before == 1
+
+
+@pytest.mark.parametrize('computed', [False, True])
+def test_large_gather_embedding_rows(computed):
+    with Runtime(device='CPU') as rt:
+        data = np.arange(38178 * 4, dtype=np.float32).reshape(38178, 4)
+        source = rt.Tensor(data).realize()
+        index = rt.Tensor(np.array([38177, 5, 0, 5], dtype=np.int32)).realize()
+        if computed:
+            source = source * 2 - 3
+        output = source[index]
+        expected = data[[38177, 5, 0, 5]]
+        if computed:
+            expected = expected * 2 - 3
+        before = rt.GlobalCounters.kernel_count
+        np.testing.assert_array_equal(output.numpy(), expected)
+        assert rt.GlobalCounters.kernel_count - before == 1
+
+
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+@pytest.mark.parametrize('n', [32768, 38178])
+def test_large_gather_signed_zero_consumer(device, n):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        data = np.zeros(n, dtype=np.float32)
+        data[1] = -0.0
+        source = rt.Tensor(data).realize()
+        index = rt.Tensor(np.array([1, 0, n], dtype=np.int32)).realize()
+        # A fused consumer observes the selected bit pattern. An invalid
+        # index must still supply positive zero.
+        selected = source.gather(0, index)
+        result = (selected.reciprocal() > 0).where(10, 20)
+        before = rt.GlobalCounters.kernel_count
+        np.testing.assert_array_equal(result.numpy(), [20, 10, 10])
+        assert rt.GlobalCounters.kernel_count - before == 1
+
+
+def test_large_gather_shared_producer_and_dense_sum():
+    with Runtime(device='CPU') as rt:
+        n = 38178
+        data = np.arange(n, dtype=np.float64)
+        source = rt.Tensor(data).realize()
+        index = rt.Tensor(np.array([1, 6, 9], dtype=np.int32)).realize()
+        other = rt.Tensor(np.array([n - 1, 5, 0], dtype=np.int32)).realize()
+        source.assign(source + 7)
+        index.assign(index + 1)
+        shared = source * 2
+        a = shared.gather(0, index) * 3 - 1
+        b = shared[other]
+        total = shared.sum()
+        a.realize(b, total, shared)
+        expected = (data + 7) * 2
+        np.testing.assert_array_equal(a.numpy(), expected[[2, 7, 10]] * 3 - 1)
+        np.testing.assert_array_equal(b.numpy(), expected[[-1, 5, 0]])
+        np.testing.assert_array_equal(total.numpy(), expected.sum())
+        np.testing.assert_array_equal(shared.numpy(), expected)
+        np.testing.assert_array_equal(index.numpy(), [2, 7, 10])
+
+
+def test_large_gather_keeps_pending_mutations_and_backward_sum():
+    with Runtime(device='CPU') as rt:
+        n = 38178
+        data = np.arange(n, dtype=np.float32)
+        source = rt.Tensor(data).realize()
+        index = rt.Tensor(np.arange(16, dtype=np.int32)).realize()
+        source.assign(source + 7)
+        index.assign(index + 3)
+        np.testing.assert_array_equal(source[index].numpy(), data[3:19] + 7)
+        np.testing.assert_array_equal(source.numpy(), data + 7)
+        np.testing.assert_array_equal(index.numpy(), np.arange(16) + 3)
+        # The backward scatter-add reduces over 32768 output positions. Its
+        # indexed value depends on that range, so it must retain the real sum.
+        parameter = rt.Tensor(np.arange(16, dtype=np.float32)).realize()
+        repeated = np.arange(32768, dtype=np.int32) % 16
+        selected = parameter[rt.Tensor(repeated).realize()]
+        grad = selected.sum().gradient(parameter)[0]
+        np.testing.assert_array_equal(grad.numpy(), np.full(16, 2048, dtype=np.float32))
+
+
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
 @pytest.mark.parametrize('dtype', [dtypes.float32, dtypes.float64])
 @pytest.mark.parametrize('n,width', [(2, 8), (54, 32)])
 def test_dead_stage_reservoir_preserves_values_and_fusion(device, dtype, n, width):

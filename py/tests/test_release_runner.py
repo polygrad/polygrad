@@ -85,7 +85,8 @@ def test_c_gate_has_no_browser_build_and_browser_snapshot_runs_serially(ctype_lo
     assert re.search(r'^test: (.*)$', makefile, re.M).group(1).split() == [
         'build/polygrad_test', 'test-alloc-failures', 'test-hip-diagnostics',
         'test-settings', 'test-model-diagnostics']
-    assert re.search(r'^test-alloc-failures: (.*)$', makefile, re.M).group(1) == '$(ALLOC_FAILURE_TESTS)'
+    assert re.search(r'^test-alloc-failures: (.*)$', makefile, re.M).group(1).split() == [
+        '$(ALLOC_FAILURE_TESTS)', 'build/test_gather_query']
     # A recipe, not a sibling prerequisite: both browser steps write js/dist.
     assert 'test-browser: test-js-browser\n\t$(MAKE) test-wasm-performance-structure\n' in makefile
     assert 'test-wasm-performance-structure update-wasm-performance-structure: test-bench-wasm wasm-pkg' in makefile

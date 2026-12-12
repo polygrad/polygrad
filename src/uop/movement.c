@@ -166,7 +166,8 @@ PolyPatternMatcher *poly_mop_cleanup(void) {
       POLY_RULE(poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL), index_on_index),
       POLY_RULE(poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL), index_on_shaped_index),
   };
-  g_mop_cleanup =
-      poly_pm_thread_cache(poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_mop_cleanup = poly_pm_thread_cache_scoped(
+      &g_mop_cleanup, poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_mop_cleanup;
 }

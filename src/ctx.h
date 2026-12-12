@@ -9,6 +9,7 @@
 
 #include "polygrad.h"
 #include "arena.h"
+#include "compiler_query.h"
 
 /* Minimum allocation budget between automatic IR sweeps; large retained
  * graphs use a proportional budget so tracing cost is amortized. */
@@ -29,6 +30,9 @@ struct PolyCtx {
   uint32_t last_error_operation_id;
   const char *last_error_operation; /* Static operation name for clean snapshots. */
   uint32_t next_operation_id;
+  /* Fits the existing native padding. Only private contexts consult the TLS
+   * query owner; ordinary compiler paths need no TLS lookup or shifted caches. */
+  bool compiler_query_active;
   PolyArena *arena;
   PolyArena *scratch;
   PolyMap *cse;
@@ -106,6 +110,7 @@ struct PolyCtx {
   PolyLogicalPolicy logical_policy;
   int kernel_policy; /* -1 Wasm GEMM only, 0 off, 1 all; environment sampled at creation */
   bool kernel_policy_locked;
+  bool gather_collapse; /* Fixed for the lifetime of the context's schedule cache. */
   PolyFrontendBufferReleaseFn frontend_buffer_release;
   PolyDiagnostic last_error; /* Read only when last_error_severity == 2. */
 };
@@ -127,6 +132,8 @@ PolyUOp **poly_toposort_ex_user_scratch(
 );
 
 int64_t poly_ctx_next_unique_id(PolyCtx *ctx);
+/* Borrowed cached shape only: never computes, allocates, or changes the cache. */
+PolyShape poly_ctx_peek_shape(PolyCtx *ctx, const PolyUOp *u);
 void poly_ctx_record_memory_alloc_exact(
     PolyCtx *ctx,
     PolyUOp *device_uop,

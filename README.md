@@ -587,9 +587,15 @@ DEV=CPU                 # also CUDA, HIP, X86, INTERP, CPU:X86
 POLY_DEV=CPU            # Polygrad-specific override of DEV
 POLY_LIB=/path/to/libpolygrad.so
 POLY_CORE=native        # or wasm
+POLY_GATHER_COLLAPSE=1  # set to 0 to keep Tinygrad's reduction splitting for gathers
 POLY_DUMP_KERNELS=1
 BEAM=4
 ```
+
+Set `POLY_GATHER_COLLAPSE` before importing Polygrad for the default Python
+runtime, or before creating a new runtime. Each C context keeps its setting
+for its lifetime. For Wasm, pass `env: { POLY_GATHER_COLLAPSE: '0' }` at
+module initialization. With `SPLIT_REDUCEOP=0`, splitting is already disabled.
 
 Explicit device choices override `POLY_DEV`, which overrides Tinygrad's `DEV`.
 Both environment names accept case-insensitive single backend names and

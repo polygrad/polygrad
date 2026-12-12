@@ -5,6 +5,8 @@
  * C owns weak UOp records and their immutable argument payloads.
  */
 
+#include "compiler_query.h"
+#include "hashmap.h"
 #include "polygrad.h"
 #include "bigint.h"
 #include "utils.h"
@@ -84,7 +86,7 @@ PolyUOp *poly_uop_get_idx(PolyCtx *ctx, PolyUOp *u) {
     PolyUOp *stack_src[16];
     PolyUOp **src = u->n_src <= (int)(sizeof(stack_src) / sizeof(stack_src[0]))
                         ? stack_src
-                        : malloc((size_t)u->n_src * sizeof(*src));
+                        : poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
     if (!src) return NULL;
     for (int i = 0; i < u->n_src; i++) {
       src[i] = poly_uop_get_idx(ctx, u->src[i]);
@@ -107,7 +109,7 @@ PolyUOp *poly_uop_get_valid(PolyCtx *ctx, PolyUOp *u) {
     PolyUOp *stack_src[16];
     PolyUOp **src = u->n_src <= (int)(sizeof(stack_src) / sizeof(stack_src[0]))
                         ? stack_src
-                        : malloc((size_t)u->n_src * sizeof(*src));
+                        : poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
     if (!src) return NULL;
     for (int i = 0; i < u->n_src; i++) {
       src[i] = poly_uop_get_valid(ctx, u->src[i]);
@@ -144,7 +146,7 @@ char poly_uop_axis_letter(PolyArg arg) {
 char *poly_uop_range_str(PolyArg arg) {
   int n_extra = poly_range_n_extra(arg);
   size_t cap = 24 + (size_t)n_extra * 24;
-  char *name = malloc(cap);
+  char *name = poly_compiler_malloc(cap);
   if (!name) return NULL;
   int used = 0;
   for (int i = -1; i < n_extra; i++) {
@@ -168,7 +170,7 @@ static bool split_uops_append(SplitUOps *out, PolyUOp *u) {
   if (out->count == out->capacity) {
     if (out->capacity > INT_MAX / 2) return false;
     int capacity = out->capacity ? out->capacity * 2 : 16;
-    PolyUOp **items = realloc(out->items, (size_t)capacity * sizeof(*items));
+    PolyUOp **items = poly_compiler_realloc(out->items, (size_t)capacity * sizeof(*items));
     if (!items) return false;
     out->items = items;
     out->capacity = capacity;
@@ -816,7 +818,7 @@ static PolyUOpStorage *uop_storage_new(PolyCtx *ctx, int n_src) {
   if (!ctx || n_src < 0 || (size_t)n_src > (SIZE_MAX - sizeof(PolyUOpStorage)) / sizeof(PolyUOp *))
     return NULL;
   size_t size = sizeof(PolyUOpStorage) + (size_t)n_src * sizeof(PolyUOp *);
-  PolyUOpStorage *storage = calloc(1, size);
+  PolyUOpStorage *storage = poly_compiler_calloc(1, size);
   return storage;
 }
 
@@ -834,7 +836,7 @@ const uint8_t *poly_uop_cache_digest(PolyCtx *ctx, PolyUOp *u, const uint8_t dig
   PolyUOpStorage *storage = uop_storage_get(ctx, u);
   if (!storage) return NULL;
   if (!storage->digest) {
-    storage->digest = malloc(32);
+    storage->digest = poly_compiler_malloc(32);
     if (!storage->digest) return NULL;
     memcpy(storage->digest, digest, 32);
     ctx->uop_storage_bytes += 32;
@@ -848,7 +850,7 @@ static void *uop_storage_alloc(PolyUOpStorage *storage, size_t size, size_t alig
   if (!storage || align > _Alignof(max_align_t) || size > SIZE_MAX - sizeof(PolyUOpOwnedAllocation))
     return NULL;
   size_t bytes = sizeof(PolyUOpOwnedAllocation) + size;
-  PolyUOpOwnedAllocation *allocation = malloc(bytes);
+  PolyUOpOwnedAllocation *allocation = poly_compiler_malloc(bytes);
   if (!allocation) return NULL;
   allocation->next = storage->allocations;
   allocation->bytes = bytes;
@@ -896,12 +898,14 @@ static void uop_storage_dispose(PolyUOpStorage *storage) {
   free(storage);
 }
 
-static void uop_storage_register(PolyCtx *ctx, PolyUOpStorage *storage) {
+static bool uop_storage_register(PolyCtx *ctx, PolyUOpStorage *storage) {
   PolyUOp *uop = &storage->uop;
-  poly_map_set(ctx->uop_storage, poly_ptr_hash(uop), uop, storage, poly_ptr_eq);
+  if (!poly_map_try_set(ctx->uop_storage, poly_ptr_hash(uop), uop, storage, poly_ptr_eq))
+    return false;
   ctx->uop_storage_bytes += uop_storage_size(storage);
   if (ctx->uop_storage_bytes > ctx->uop_storage_high_water)
     ctx->uop_storage_high_water = ctx->uop_storage_bytes;
+  return true;
 }
 
 static void uop_storage_free(PolyCtx *ctx, PolyUOp *uop) {
@@ -982,9 +986,9 @@ int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
    * non-moving C record at the same outer safe point. */
   if (!ctx || !ctx->cse || !live) return -1;
   size_t capacity = poly_map_len(ctx->cse);
-  CseKey **keys = capacity ? malloc(capacity * sizeof(*keys)) : NULL;
-  PolyUOp **uops = capacity ? malloc(capacity * sizeof(*uops)) : NULL;
-  uint32_t *hashes = capacity ? malloc(capacity * sizeof(*hashes)) : NULL;
+  CseKey **keys = capacity ? poly_compiler_malloc(capacity * sizeof(*keys)) : NULL;
+  PolyUOp **uops = capacity ? poly_compiler_malloc(capacity * sizeof(*uops)) : NULL;
+  uint32_t *hashes = capacity ? poly_compiler_malloc(capacity * sizeof(*hashes)) : NULL;
   if (capacity && (!keys || !uops || !hashes)) {
     free(keys);
     free(uops);
@@ -1455,6 +1459,13 @@ static PolyUOp *poly_uop_internal(
    * (op,dtype,src,arg,tag), including INS. Tags distinguish occurrences. */
   PolyUOp *existing = poly_map_get(ctx->cse, h, &key, cse_eq);
   if (existing) return existing;
+  if (ctx->compiler_query_active) {
+    if (poly_active_compiler_query->failed || !poly_active_compiler_query->nodes_left) {
+      poly_active_compiler_query->failed = true;
+      return NULL;
+    }
+    poly_active_compiler_query->nodes_left--;
+  }
 
   /* C ownership mechanics for Tinygrad's weak UOp objects: one non-moving
    * record owns the node, ordered sources, and CSE key. */
@@ -1497,8 +1508,14 @@ static PolyUOp *poly_uop_internal(
   CseKey *stored_key = &storage->key;
   *stored_key = (CseKey){op, dtype, u->src, (uint16_t)n_src, u->arg, tag, u->tag_arg};
 
-  uop_storage_register(ctx, storage);
-  poly_map_set(ctx->cse, h, stored_key, u, cse_eq);
+  if (!uop_storage_register(ctx, storage)) {
+    uop_storage_dispose(storage);
+    return NULL;
+  }
+  if (!poly_map_try_set(ctx->cse, h, stored_key, u, cse_eq)) {
+    uop_storage_free(ctx, u);
+    return NULL;
+  }
   return u;
 }
 
@@ -1822,7 +1839,7 @@ static PolyUOp **toposort_result_alloc(PolyCtx *ctx, int cap, PolyTopoResultStor
   size_t nbytes = (size_t)cap * sizeof(PolyUOp *);
   switch (storage) {
   case POLY_TOPO_RESULT_OWNED:
-    return malloc(nbytes);
+    return poly_compiler_malloc(nbytes);
   case POLY_TOPO_RESULT_SCRATCH:
     return ctx ? poly_ctx_scratch_alloc(ctx, nbytes, _Alignof(PolyUOp *)) : NULL;
   case POLY_TOPO_RESULT_ARENA:
@@ -1864,8 +1881,8 @@ static PolyUOp **toposort_worker(
   /* DFS stack: pairs of (UOp*, state) where state 0=first visit, 1=children pushed */
   int stack_cap = 256;
   int stack_top = 0;
-  PolyUOp **stack = malloc(stack_cap * sizeof(PolyUOp *));
-  int *state = malloc(stack_cap * sizeof(int));
+  PolyUOp **stack = poly_compiler_malloc(stack_cap * sizeof(PolyUOp *));
+  int *state = poly_compiler_malloc(stack_cap * sizeof(int));
   if (!stack || !state) {
     free(stack);
     free(state);
@@ -1908,8 +1925,8 @@ static PolyUOp **toposort_worker(
         if (poly_map_get(visited, ch, u->src[i], poly_ptr_eq) != NULL) continue;
         if (stack_top >= stack_cap) {
           stack_cap *= 2;
-          PolyUOp **new_stack = realloc(stack, (size_t)stack_cap * sizeof(PolyUOp *));
-          int *new_state = realloc(state, (size_t)stack_cap * sizeof(int));
+          PolyUOp **new_stack = poly_compiler_realloc(stack, (size_t)stack_cap * sizeof(PolyUOp *));
+          int *new_state = poly_compiler_realloc(state, (size_t)stack_cap * sizeof(int));
           if (!new_stack || !new_state) {
             free(new_stack ? new_stack : stack);
             free(new_state ? new_state : state);
@@ -1934,9 +1951,10 @@ static PolyUOp **toposort_worker(
 
       if (n >= cap) {
         int new_cap = cap * 2;
-        PolyUOp **new_result = (storage == POLY_TOPO_RESULT_OWNED)
-                                   ? realloc(result, (size_t)new_cap * sizeof(PolyUOp *))
-                                   : toposort_result_alloc(ctx, new_cap, storage);
+        PolyUOp **new_result =
+            (storage == POLY_TOPO_RESULT_OWNED)
+                ? poly_compiler_realloc(result, (size_t)new_cap * sizeof(PolyUOp *))
+                : toposort_result_alloc(ctx, new_cap, storage);
         if (!new_result) {
           free(stack);
           free(state);
@@ -2108,8 +2126,10 @@ int poly_uop_range_arg_cmp(PolyArg a, PolyArg b) {
 
 /* These count/bool queries have no recoverable error channel. Match their
  * PolyMap's fatal allocation policy instead of returning a false empty set
- * that can silently remove reduction loops from the compiled graph. */
-static _Noreturn void range_cache_failed(void) {
+ * that can silently remove reduction loops from the compiled graph. A private
+ * query has an explicit failed flag: none of its provisional answers can escape. */
+static void range_cache_failed(void) {
+  if (poly_compiler_query_fail()) return;
   fprintf(stderr, "polygrad: range cache computation failed\n");
   abort();
 }
@@ -2130,19 +2150,26 @@ static PolyRangeSet *range_set_new(PolyCtx *ctx, PolyUOp *owner, int cap) {
   return s;
 }
 
-static void range_set_grow(PolyCtx *ctx, PolyRangeSet *s, int need) {
-  if (need <= s->cap) return;
+static bool range_set_grow(PolyCtx *ctx, PolyRangeSet *s, int need) {
+  if (need <= s->cap) return true;
   int new_cap = s->cap;
   while (new_cap < need)
     new_cap = new_cap > INT_MAX / 2 ? INT_MAX : new_cap * 2;
-  if ((size_t)new_cap > SIZE_MAX / sizeof(PolyUOp *)) range_cache_failed();
+  if ((size_t)new_cap > SIZE_MAX / sizeof(PolyUOp *)) {
+    range_cache_failed();
+    return false;
+  }
   PolyUOp **new_items = uop_storage_alloc_live(
       ctx, s->storage, (size_t)new_cap * sizeof(PolyUOp *), _Alignof(PolyUOp *)
   );
-  if (!new_items) range_cache_failed();
+  if (!new_items) {
+    range_cache_failed();
+    return false;
+  }
   memcpy(new_items, s->items, (size_t)s->n * sizeof(PolyUOp *));
   s->items = new_items;
   s->cap = new_cap;
+  return true;
 }
 
 static bool range_set_contains(const PolyRangeSet *s, PolyUOp *r) {
@@ -2153,8 +2180,11 @@ static bool range_set_contains(const PolyRangeSet *s, PolyUOp *r) {
 
 static void range_set_add(PolyCtx *ctx, PolyRangeSet *s, PolyUOp *r) {
   if (range_set_contains(s, r)) return;
-  if (s->n == INT_MAX) range_cache_failed();
-  range_set_grow(ctx, s, s->n + 1);
+  if (s->n == INT_MAX) {
+    range_cache_failed();
+    return;
+  }
+  if (!range_set_grow(ctx, s, s->n + 1)) return;
   s->items[s->n++] = r;
 }
 
@@ -2341,7 +2371,7 @@ struct PolyUOpCache {
 };
 
 PolyUOpCache *poly_uop_cache_new(void) {
-  PolyUOpCache *c = malloc(sizeof(PolyUOpCache));
+  PolyUOpCache *c = poly_compiler_malloc(sizeof(PolyUOpCache));
   if (!c) return NULL;
   c->ranges = poly_map_new(64);
   c->ended = poly_map_new(64);
@@ -2416,7 +2446,7 @@ PolyUOp *poly_uop_buf_uop(PolyCtx *ctx, PolyUOp *u) {
     return src ? poly_uop1(ctx, POLY_OP_MSELECT, u->dtype, src, u->arg) : NULL;
   }
   if (u->op == POLY_OP_MSTACK) {
-    PolyUOp **src = u->n_src > 0 ? malloc((size_t)u->n_src * sizeof(*src)) : NULL;
+    PolyUOp **src = u->n_src > 0 ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src)) : NULL;
     if (u->n_src > 0 && !src) return NULL;
     bool ok = true;
     for (int i = 0; i < u->n_src; i++) {
@@ -2501,14 +2531,17 @@ bool poly_uop_in_ranges_ex(PolyCtx *ctx, PolyUOp *u, PolyUOp *r, PolyUOpCache *c
     return range_set_contains((const PolyRangeSet *)u->ranges_cache, r);
   PolyMap *memo = cache ? cache->ranges : poly_map_new(64);
   PolyMap *ended = cache ? cache->ended : poly_map_new(64);
-  if (!memo) return false;
+  if (!memo) {
+    if (!cache) poly_map_destroy(ended);
+    return false;
+  }
   if (!ended) {
     if (!cache) poly_map_destroy(memo);
     return false;
   }
   const PolyRangeSet *s = compute_ranges_with_ended(ctx, u, memo, ended);
   if (!s) range_cache_failed();
-  bool found = range_set_contains(s, r);
+  bool found = s && range_set_contains(s, r);
   if (!cache) {
     poly_map_destroy(memo);
     poly_map_destroy(ended);
@@ -2525,8 +2558,7 @@ static const PolyRangeSet *uop_ranges_set(PolyCtx *ctx, PolyUOp *u, PolyUOpCache
   if (u->ranges_cache) return u->ranges_cache;
   PolyMap *memo = cache ? cache->ranges : poly_map_new(64);
   PolyMap *ended = cache ? cache->ended : poly_map_new(64);
-  if (!memo || !ended) range_cache_failed();
-  const PolyRangeSet *s = compute_ranges_with_ended(ctx, u, memo, ended);
+  const PolyRangeSet *s = memo && ended ? compute_ranges_with_ended(ctx, u, memo, ended) : NULL;
   if (!s) range_cache_failed();
   if (!cache) {
     poly_map_destroy(memo);
@@ -2585,7 +2617,7 @@ static char *param_bound_string(PolyArg arg) {
   else
     snprintf(text, sizeof(text), "%.17g", arg.f);
   size_t size = strlen(text) + 1;
-  char *copy = malloc(size);
+  char *copy = poly_compiler_malloc(size);
   if (copy) memcpy(copy, text, size);
   return copy;
 }
@@ -2900,7 +2932,7 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
 char *poly_uop_str(PolyUOp *u) {
   size_t length = 0;
   if (!u || !uop_print_one(u, NULL, &length, 0)) return NULL;
-  char *buf = malloc(length + 1);
+  char *buf = poly_compiler_malloc(length + 1);
   if (!buf) return NULL;
   size_t pos = 0;
   if (!uop_print_one(u, buf, &pos, length + 1) || pos != length) {
@@ -2938,7 +2970,7 @@ char *poly_uop_graph_str(PolyUOp *root) {
     }
     if (pass == 0) {
       capacity = pos + 1;
-      text = malloc(capacity);
+      text = poly_compiler_malloc(capacity);
       if (!text) goto fail;
     } else
       text[pos] = '\0';
@@ -3360,7 +3392,7 @@ PolyUOp *poly_uop_vconst_like(PolyCtx *ctx, PolyUOp *ref, PolyArg val) {
   if (!scalar || count == 1) return scalar;
   if (count == 0) return poly_uop_stack(ctx, NULL, 0);
   PolyUOp *inline_src[16];
-  PolyUOp **src = count > 16 ? malloc((size_t)count * sizeof(*src)) : inline_src;
+  PolyUOp **src = count > 16 ? poly_compiler_malloc((size_t)count * sizeof(*src)) : inline_src;
   if (!src) return NULL;
   for (int64_t i = 0; i < count; i++)
     src[i] = scalar;
@@ -3415,7 +3447,7 @@ PolyUOp *poly_uop_stack(PolyCtx *ctx, PolyUOp **src, int n_src) {
 
   PolyUOp *inline_src[16];
   PolyUOp **promoted = n_src > (int)(sizeof(inline_src) / sizeof(inline_src[0]))
-                           ? malloc((size_t)n_src * sizeof(*promoted))
+                           ? poly_compiler_malloc((size_t)n_src * sizeof(*promoted))
                            : inline_src;
   if (!promoted) return NULL;
   for (int i = 0; i < n_src; i++) {
@@ -3535,6 +3567,7 @@ PolyUOp *poly_uop_alu2(PolyCtx *ctx, PolyOps op, PolyUOp *a, PolyUOp *b) {
 }
 
 PolyUOp *poly_uop_alu3(PolyCtx *ctx, PolyOps op, PolyUOp *a, PolyUOp *b, PolyUOp *c) {
+  if (!ctx || !a || !b || !c) return NULL;
   PolyDType dt = a->dtype;
   if (op == POLY_OP_WHERE) {
     if (!poly_dtype_is_bool(a->dtype)) return NULL;
@@ -3775,7 +3808,7 @@ PolyUOp *poly_uop_group(PolyCtx *ctx, PolyUOp **srcs, int n_src) {
 
 PolyUOp *poly_uop_end(PolyCtx *ctx, PolyUOp *body, PolyUOp **ranges, int n_ranges) {
   if (!ctx || !body || n_ranges < 0 || (n_ranges > 0 && !ranges)) return NULL;
-  PolyUOp **src = malloc((size_t)(n_ranges + 1) * sizeof(PolyUOp *));
+  PolyUOp **src = poly_compiler_malloc((size_t)(n_ranges + 1) * sizeof(PolyUOp *));
   if (!src) return NULL;
   src[0] = body;
   for (int i = 0; i < n_ranges; i++) {
@@ -3807,7 +3840,7 @@ PolyUOp *poly_uop_sink_ex(PolyCtx *ctx, PolyUOp **srcs, int n_src, const char *n
 
 PolyUOp *poly_uop_call(PolyCtx *ctx, PolyUOp *body, PolyUOp **args, int n_args) {
   if (!ctx || !body || n_args < 0 || (n_args > 0 && !args)) return NULL;
-  PolyUOp **src = malloc((size_t)(n_args + 1) * sizeof(PolyUOp *));
+  PolyUOp **src = poly_compiler_malloc((size_t)(n_args + 1) * sizeof(PolyUOp *));
   if (!src) return NULL;
   src[0] = body;
   for (int i = 0; i < n_args; i++) {
@@ -3847,10 +3880,10 @@ PolyUOp *poly_uop_reduce(
     return NULL;
   }
   if (n_ranges == 0) return expr;
-  PolyUOp **src = malloc((size_t)(n_ranges + 1) * sizeof(PolyUOp *));
+  PolyUOp **src = poly_compiler_malloc((size_t)(n_ranges + 1) * sizeof(PolyUOp *));
   if (!src) return NULL;
-  PolyUOp **from = malloc((size_t)n_ranges * sizeof(PolyUOp *));
-  PolyUOp **to = malloc((size_t)n_ranges * sizeof(PolyUOp *));
+  PolyUOp **from = poly_compiler_malloc((size_t)n_ranges * sizeof(PolyUOp *));
+  PolyUOp **to = poly_compiler_malloc((size_t)n_ranges * sizeof(PolyUOp *));
   if (!from || !to) {
     free(src);
     free(from);
@@ -3919,7 +3952,7 @@ typedef struct {
 static bool sub_stack_push(SubFrame **stack, int *n, int *cap, SubFrame f) {
   if (*n >= *cap) {
     int new_cap = (*cap > 0) ? (*cap * 2) : 256;
-    SubFrame *new_stack = realloc(*stack, (size_t)new_cap * sizeof(SubFrame));
+    SubFrame *new_stack = poly_compiler_realloc(*stack, (size_t)new_cap * sizeof(SubFrame));
     if (!new_stack) return false;
     *stack = new_stack;
     *cap = new_cap;
@@ -4026,7 +4059,7 @@ static bool substitute_iter(
     PolyUOp *src_buf[POLY_MAX_DIMS + 2];
     PolyUOp **new_srcs = src_buf;
     if ((size_t)u->n_src > sizeof(src_buf) / sizeof(src_buf[0])) {
-      new_srcs = malloc((size_t)u->n_src * sizeof(PolyUOp *));
+      new_srcs = poly_compiler_malloc((size_t)u->n_src * sizeof(PolyUOp *));
       if (!new_srcs) {
         ok = false;
         break;

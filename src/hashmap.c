@@ -6,15 +6,17 @@
  */
 
 #include "polygrad.h"
+#include "hashmap.h"
+#include "compiler_query.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
   uint32_t hash;
+  bool occupied;
   const void *key;
   void *value;
-  bool occupied;
 } PolyMapEntry;
 
 struct PolyMap {
@@ -33,19 +35,35 @@ static size_t probe_distance(PolyMap *m, uint32_t hash, size_t slot) {
   return (slot + m->cap - ideal) & (m->cap - 1);
 }
 
-PolyMap *poly_map_new(size_t initial_cap) {
+static PolyMap *map_try_new(size_t initial_cap) {
   if (initial_cap < 16) initial_cap = 16;
   /* round up to power of 2 */
   size_t cap = 1;
-  while (cap < initial_cap)
+  while (cap < initial_cap) {
+    if (cap > SIZE_MAX / 2) return NULL;
     cap <<= 1;
+  }
+  if (cap > SIZE_MAX / sizeof(PolyMapEntry)) return NULL;
 
-  PolyMap *m = malloc(sizeof(PolyMap));
-  if (!m) poly_map_oom();
-  m->entries = calloc(cap, sizeof(PolyMapEntry));
-  if (!m->entries) poly_map_oom();
+  PolyMap *m = poly_compiler_malloc(sizeof(PolyMap));
+  if (!m) return NULL;
+  m->entries = poly_compiler_calloc(cap, sizeof(PolyMapEntry));
+  if (!m->entries) {
+    free(m);
+    return NULL;
+  }
   m->cap = cap;
   m->len = 0;
+  return m;
+}
+
+PolyMap *poly_map_try_new(size_t initial_cap) {
+  return map_try_new(initial_cap);
+}
+
+PolyMap *poly_map_new(size_t initial_cap) {
+  PolyMap *m = map_try_new(initial_cap);
+  if (!m && !poly_compiler_query_fail()) poly_map_oom();
   return m;
 }
 
@@ -59,7 +77,9 @@ size_t poly_map_len(PolyMap *m) {
   return m ? m->len : 0;
 }
 
-static void map_grow(PolyMap *m);
+/* Constructor/growth cap <= SIZE_MAX / sizeof(PolyMapEntry), so load-factor
+ * multiplications below cannot overflow (entries are larger than four bytes). */
+static bool map_try_grow(PolyMap *m);
 
 void *poly_map_get(
     PolyMap *m,
@@ -67,6 +87,7 @@ void *poly_map_get(
     const void *key,
     bool (*eq)(const void *a, const void *b)
 ) {
+  if (!m) return NULL;
   size_t slot = hash & (m->cap - 1);
   size_t dist = 0;
   for (;;) {
@@ -79,17 +100,17 @@ void *poly_map_get(
   }
 }
 
-void poly_map_set(
+/* Both checked and legacy insertion keep the original hot loop inline. An
+ * out-of-line shared body adds a second register-save/call frame per insertion. */
+static inline __attribute__((always_inline)) void map_insert(
     PolyMap *m,
     uint32_t hash,
     const void *key,
     void *value,
     bool (*eq)(const void *a, const void *b)
 ) {
-  if (m->len * 4 >= m->cap * 3) map_grow(m);
-
   size_t slot = hash & (m->cap - 1);
-  PolyMapEntry incoming = {hash, key, value, true};
+  PolyMapEntry incoming = {.hash = hash, .key = key, .value = value, .occupied = true};
   size_t dist = 0;
 
   for (;;) {
@@ -117,12 +138,42 @@ void poly_map_set(
   }
 }
 
+bool poly_map_try_set(
+    PolyMap *m,
+    uint32_t hash,
+    const void *key,
+    void *value,
+    bool (*eq)(const void *a, const void *b)
+) {
+  if (!m || (m->len * 4 >= m->cap * 3 && !map_try_grow(m))) {
+    poly_compiler_query_fail();
+    return false;
+  }
+  map_insert(m, hash, key, value, eq);
+  return true;
+}
+
+void poly_map_set(
+    PolyMap *m,
+    uint32_t hash,
+    const void *key,
+    void *value,
+    bool (*eq)(const void *a, const void *b)
+) {
+  if (!m || (m->len * 4 >= m->cap * 3 && !map_try_grow(m))) {
+    if (!poly_compiler_query_fail()) poly_map_oom();
+    return;
+  }
+  map_insert(m, hash, key, value, eq);
+}
+
 void poly_map_remove(
     PolyMap *m,
     uint32_t hash,
     const void *key,
     bool (*eq)(const void *a, const void *b)
 ) {
+  if (!m) return;
   size_t slot = hash & (m->cap - 1);
   size_t dist = 0;
   for (;;) {
@@ -161,14 +212,14 @@ void poly_map_foreach(PolyMap *m, PolyMapIterFn fn, void *userdata) {
   }
 }
 
-static void map_grow(PolyMap *m) {
+static bool map_try_grow(PolyMap *m) {
   size_t old_cap = m->cap;
   PolyMapEntry *old = m->entries;
   size_t new_cap = old_cap * 2;
-  if (new_cap <= old_cap) poly_map_oom();
+  if (new_cap <= old_cap || new_cap > SIZE_MAX / sizeof(PolyMapEntry)) return false;
 
-  PolyMapEntry *entries = calloc(new_cap, sizeof(PolyMapEntry));
-  if (!entries) poly_map_oom();
+  PolyMapEntry *entries = poly_compiler_calloc(new_cap, sizeof(PolyMapEntry));
+  if (!entries) return false;
   m->entries = entries;
   m->cap = new_cap;
   m->len = 0;
@@ -199,4 +250,5 @@ static void map_grow(PolyMap *m) {
     }
   }
   free(old);
+  return true;
 }

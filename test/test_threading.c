@@ -226,6 +226,45 @@ TEST(threading, independent_contexts_smoke) {
   PASS();
 }
 
+static void *threading_gather_query_worker(void *opaque) {
+  bool *passed = opaque;
+  PolyCtx *ctx = poly_ctx_new();
+  if (!ctx) return NULL;
+  PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 38178, POLY_DEVICE_CPU);
+  PolyUOp *indices = poly_test_buffer_on_device(ctx, POLY_INT32, 16, POLY_DEVICE_CPU);
+  PolyUOp *gather = poly_uop_gather_dim(ctx, data, 0, indices), *reduce = NULL;
+  int n = 0;
+  PolyUOp **topo = gather ? poly_uop_toposort_alloc(ctx, gather, &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (topo[i]->op == POLY_OP_REDUCE) reduce = topo[i];
+  poly_uop_toposort_free(topo);
+  bool ok = reduce != NULL;
+  /* Alternate declined and successful proofs. Each thread must release its
+   * private matcher slots without disturbing its live construction caches. */
+  for (int i = 0; ok && i < 12; i++) {
+    bool expected = i % 2 != 0;
+    ok = poly_gather_collapse_proven(ctx, reduce, expected ? 4096 : 0, 100000) == expected;
+  }
+  poly_ctx_destroy(ctx);
+  *passed = ok;
+  return NULL;
+}
+
+TEST(threading, independent_gather_query_ownership) {
+  pthread_t threads[4];
+  bool passed[4] = {false};
+  int status[4];
+  for (int i = 0; i < 4; i++)
+    status[i] = pthread_create(&threads[i], NULL, threading_gather_query_worker, &passed[i]);
+  for (int i = 0; i < 4; i++)
+    if (!status[i]) pthread_join(threads[i], NULL);
+  for (int i = 0; i < 4; i++) {
+    ASSERT_INT_EQ(status[i], 0);
+    ASSERT_TRUE(passed[i]);
+  }
+  PASS();
+}
+
 typedef struct {
   pthread_mutex_t mutex;
   pthread_cond_t cond;

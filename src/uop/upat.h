@@ -117,6 +117,10 @@ PolyPatternMatcher *poly_pm_new_named(const PolyNamedRule *rules, int n_rules);
  * borrowed pattern tree for automatic cleanup when the constructing thread
  * exits. Ordinary public matchers retain caller-managed lifetime. */
 PolyPatternMatcher *poly_pm_thread_cache(PolyPatternMatcher *pm);
+/* Cold matcher factories register their cache slot so private compiler queries
+ * can discard newly constructed descriptors without changing existing caches. */
+PolyPatternMatcher *poly_pm_thread_cache_scoped(PolyPatternMatcher **slot, PolyPatternMatcher *pm);
+void poly_pm_query_cleanup(void);
 void poly_pm_destroy(PolyPatternMatcher *pm);
 PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop);
 PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b);

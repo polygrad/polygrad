@@ -4508,6 +4508,81 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await out3.toArray(), [0, 9, 4, 1, 20, 17, 12, 21])
   })
 
+  await test('large gather single kernel and signed zero', isolatedRuntime(async rt => {
+    const { Tensor } = rt
+    for (const n of [32767, 32768, 32771, 38178]) {
+      const data = Float32Array.from({length: n}, (_, i) => i)
+      data[0] = -0
+      const indices = Int32Array.from({length: n}, (_, i) => i)
+      indices[n - 1] = 0
+      const source = await new Tensor(data).realizeAsync()
+      const index = await new Tensor(indices, {dtype: 'int32'}).realizeAsync()
+      try {
+        for (const operation of ['getitem', 'gather']) {
+          const out = operation === 'getitem' ? source.getitem(index) : source.gather(0, index)
+          try {
+            const before = rt.stats().coreStats.kernelCount
+            const actual = await out.toArrayAsync()
+            assertClose(actual, Array.from(indices, i => data[i]), 0)
+            assert(Object.is(actual[0], -0) && Object.is(actual[n - 1], -0), 'selected negative zero lost')
+            assert(rt.stats().coreStats.kernelCount - before === 1, 'gather retained a partial-sum kernel')
+          } finally { out.dispose() }
+        }
+      } finally { source.dispose(); index.dispose() }
+    }
+  }))
+
+  await test('large gather fused reciprocal observes signed zero', isolatedRuntime(async rt => {
+    const { Tensor } = rt
+    const data = new Float32Array(38178)
+    data[1] = -0
+    const source = await new Tensor(data).realizeAsync()
+    const index = await new Tensor(new Int32Array([1, 0, data.length]), {dtype: 'int32'}).realizeAsync()
+    const selected = source.gather(0, index)
+    const out = selected.reciprocal()
+    try {
+      const before = rt.stats().coreStats.kernelCount
+      const result = await out.toArrayAsync()
+      assert(result[0] === -Infinity && result[1] === Infinity && result[2] === Infinity,
+             'reciprocal must distinguish selected -0 from +0 and out-of-bounds zero')
+      assert(rt.stats().coreStats.kernelCount - before === 1, 'gather reciprocal did not fuse')
+    } finally { out.dispose(); selected.dispose(); source.dispose(); index.dispose() }
+  }))
+
+  await test('large gather NaN bits match unsplit read', isolatedRuntime(async rt => {
+    const { Tensor } = rt
+    const index = await new Tensor(new Int32Array([0, 1, 2]), {dtype: 'int32'}).realizeAsync()
+    try {
+      for (const operation of ['getitem', 'gather']) {
+        const results = []
+        for (const n of [16, 38178]) {
+          const bits = new Uint32Array(n)
+          bits.set([0x7f800001, 0x7fc01234, 0xffc01234])
+          const source = await new Tensor(new Float32Array(bits.buffer)).realizeAsync()
+          const selected = operation === 'getitem' ? source.getitem(index) : source.gather(0, index)
+          const out = selected.bitcast('uint32')
+          try { results.push(await out.toArrayAsync()) }
+          finally { out.dispose(); selected.dispose(); source.dispose() }
+        }
+        assertClose(results[1], results[0], 0)
+      }
+    } finally { index.dispose() }
+  }))
+
+  await test('large computed gather fuses downstream arithmetic', isolatedRuntime(async rt => {
+    const { Tensor } = rt
+    const data = Float32Array.from({length: 38178}, (_, i) => i)
+    const source = await new Tensor(data).realizeAsync()
+    const index = await new Tensor(new Int32Array([0, 5, 38177, 38178]), {dtype: 'int32'}).realizeAsync()
+    const computed = source.add(3).mul(2)
+    const out = computed.gather(0, index).mul(3).sub(1)
+    try {
+      const before = rt.stats().coreStats.kernelCount
+      assertClose(await out.toArrayAsync(), [17, 47, 229079, -1], 0)
+      assert(rt.stats().coreStats.kernelCount - before === 1, 'computed gather did not fuse')
+    } finally { out.dispose(); computed.dispose(); index.dispose(); source.dispose() }
+  }))
+
   await test('large gather split reduction', async () => {
     for (const n of [32767, 32768, 60000, 150000]) {
       const data = Float32Array.from({ length: n }, (_, i) => i % 113 - 57)
@@ -6955,6 +7030,29 @@ async function runTensorTests(pg, createRuntime) {
     try { await fn() } catch (e) { error = e }
     assert(error instanceof Error, `${label}: invalid integer arithmetic must fail`)
   }
+
+  await test('large gather preserves computed integer faults', isolatedRuntime(async rt => {
+    const data = Int32Array.from({length: 38178}, (_, i) => i)
+    const denominators = new Int32Array(data.length)
+    denominators[2] = denominators[7] = 1
+    const source = await new rt.Tensor(data).realizeAsync()
+    const divisor = await new rt.Tensor(denominators).realizeAsync()
+    const index = await new rt.Tensor(new Int32Array([2, 7])).realizeAsync()
+    try {
+      for (const [name, op] of integerDivisionOps) {
+        const computed = op(source, divisor)
+        const out = computed.gather(0, index)
+        try {
+          let error
+          try { await out.toArrayAsync() } catch (e) { error = e }
+          assert(error instanceof Error, `${name}: unselected arithmetic fault was removed`)
+          assert(error.diagnostic && ['ARITHMETIC_DOMAIN', 'WASM_EXECUTION_TRAP'].includes(error.diagnostic.code),
+            `${name}: expected an arithmetic diagnostic`)
+        } finally { out.dispose(); computed.dispose() }
+      }
+      assertClose(await source.toArrayAsync(), Array.from(data), 0)
+    } finally { index.dispose(); divisor.dispose(); source.dispose() }
+  }))
 
   await testIf(['cpu', 'x86', 'interp', 'wasm'].includes(pg.device),
     'diagnostics: execution cause survives mutation failure', isolatedRuntime(async rt => {

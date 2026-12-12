@@ -6,6 +6,7 @@
  * storage owned by the context (see uop/ops.c).
  */
 
+#include "compiler_query.h"
 #include "polygrad.h"
 #include "arena.h"
 #include <stdlib.h>
@@ -15,7 +16,7 @@
 
 static PolyArenaBlock *block_new(size_t cap) {
   if (cap > SIZE_MAX - sizeof(PolyArenaBlock)) return NULL;
-  PolyArenaBlock *b = malloc(sizeof(PolyArenaBlock) + cap);
+  PolyArenaBlock *b = poly_compiler_malloc(sizeof(PolyArenaBlock) + cap);
   if (!b) return NULL;
   b->next = NULL;
   b->cap = cap;
@@ -25,7 +26,7 @@ static PolyArenaBlock *block_new(size_t cap) {
 
 PolyArena *poly_arena_new(size_t initial_cap) {
   if (initial_cap == 0) initial_cap = ARENA_DEFAULT_CAP;
-  PolyArena *a = malloc(sizeof(PolyArena));
+  PolyArena *a = poly_compiler_malloc(sizeof(PolyArena));
   if (!a) return NULL;
   a->head = block_new(initial_cap);
   if (!a->head) {

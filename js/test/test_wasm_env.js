@@ -36,6 +36,7 @@ async function checkEnvironment(pg, asyncMode, device, scenario) {
   }
   if (scenario !== 'default' && scenario !== 'inherit') options.env = {
     REDUCEOP_SPLIT_THRESHOLD: '1024', BEAM_COMPARE: '0',
+    ...(scenario === 'env' ? { POLY_GATHER_COLLAPSE: '0' } : {}),
     ...(scenario === 'disabled' ? { SPLIT_REDUCEOP: '0' } : {}),
     ...(scenario === 'budget' ? { REDUCEOP_SPLIT_SIZE: '0' } : {}),
     ...(scenario === 'invalid' ? { REDUCEOP_SPLIT_THRESHOLD: '1e3' } : {}),
@@ -70,6 +71,14 @@ async function checkEnvironment(pg, asyncMode, device, scenario) {
       assert(error && /environment.*initialized/i.test(error.message), 'late explicit key was not rejected')
     }
     if (scenario === 'env') {
+      const x = await new rt.Tensor(Float32Array.from({ length: 8192 }, (_, i) => i)).realizeAsync()
+      const idx = await new rt.Tensor(new Int32Array([5, 0, 5])).realizeAsync()
+      const before = rt.stats().coreStats.kernelCount
+      const y = x.gather(0, idx)
+      try {
+        assert(Array.from(await y.toArrayAsync()).join() === '5,0,5', 'split gather values changed')
+        assert(rt.stats().coreStats.kernelCount - before === 2, 'gather collapse opt-out ignored')
+      } finally { await y.dispose(); await idx.dispose(); await x.dispose() }
       const same = await create(options)
       try { assert(await count(same) === 2, 'matching environment rejected or changed') }
       finally { await same.dispose() }
@@ -106,7 +115,7 @@ async function main() {
     for (const mode of ['sync', 'async']) for (const scenario of ['default','env','inherit','disabled','budget','invalid','overflow','invalid-context','linearize']) {
       const env = { ...process.env }
       env.POLY_TEST_ENV_SECRET = 'environment-retention-regression-sentinel'
-      for (const k of ['SPLIT_REDUCEOP','REDUCEOP_SPLIT_THRESHOLD','REDUCEOP_SPLIT_SIZE','BEAM','NOOPT','BEAM_COMPARE']) delete env[k]
+      for (const k of ['SPLIT_REDUCEOP','POLY_GATHER_COLLAPSE','REDUCEOP_SPLIT_THRESHOLD','REDUCEOP_SPLIT_SIZE','BEAM','NOOPT','BEAM_COMPARE']) delete env[k]
       if (scenario === 'inherit') Object.assign(env,{REDUCEOP_SPLIT_THRESHOLD:'1024',BEAM_COMPARE:'0'})
       if (scenario === 'env') Object.assign(env,{REDUCEOP_SPLIT_THRESHOLD:'32768',BEAM_COMPARE:'1'})
       const result=spawnSync(process.execPath,[__filename,'--child',mode,scenario],{env,encoding:'utf8'})

@@ -1,21 +1,31 @@
-#include "../src/error.h"
 #include <assert.h>
 #include <stdio.h>
 #include "fail_allocation.h"
+#include "../src/error.h"
+#include "../src/arena.c"
+#include "../src/hashmap.c"
 #include "../src/diagnostic.c"
 #include "../src/ctx.c"
 
 int main(void) {
   PolyDiagnostic d;
-  /* The first context allocation is recoverable. Other owners' existing
-   * fatal OOM policies are outside this diagnostic-transport contract. */
-  fail_allocation_at(0);
-  assert(poly_ctx_new_checked(&d, sizeof(d)) == NULL);
-  assert(allocation_count == 1);
-  assert(d.severity == 2 && d.outcome == 1);
-  assert(strcmp(d.code, "OUT_OF_MEMORY") == 0);
+  /* Context creation owns its arena and map allocations too. Every failed
+   * bootstrap allocation must unwind before a caller can retry. */
   fail_allocation_at(-1);
   PolyCtx *ctx = poly_ctx_new_checked(&d, sizeof(d));
+  assert(ctx && d.severity == 0);
+  int bootstrap_allocations = allocation_count;
+  assert(bootstrap_allocations >= 37);
+  poly_ctx_destroy(ctx);
+  for (int i = 0; i < bootstrap_allocations; i++) {
+    fail_allocation_at(i);
+    assert(poly_ctx_new_checked(&d, sizeof(d)) == NULL);
+    assert(allocation_count > i);
+    assert(d.severity == 2 && d.outcome == 1);
+    assert(strcmp(d.code, "OUT_OF_MEMORY") == 0);
+  }
+  fail_allocation_at(-1);
+  ctx = poly_ctx_new_checked(&d, sizeof(d));
   assert(ctx && d.severity == 0);
   PolyErrorScope scope;
   fail_allocation_at(0);
@@ -39,6 +49,9 @@ int main(void) {
   assert(allocation_count == 0);
   fail_allocation_at(-1);
   poly_ctx_destroy(ctx);
-  puts("diagnostics: bootstrap OOM and allocation-free report/copy passed");
+  printf(
+      "diagnostics: %d bootstrap failures and allocation-free report/copy passed\n",
+      bootstrap_allocations
+  );
   return 0;
 }

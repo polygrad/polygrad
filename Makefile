@@ -54,7 +54,8 @@ PROJECT_HEADERS := $(shell find src test bench vendor -type f -name '*.h' -print
 ANALYZE_SRC = $(filter-out vendor/%,$(sort $(SRC) $(CODEC_SRC)))
 CODEC_SRC += src/models/vision.c src/models/clip.c src/models/vit.c src/models/dinov2.c src/models/dinov3.c
 CODEC_SRC += src/models/whisper.c src/models/qwen35.c
-ANALYZE_FLAGS ?=
+# Text paths also support diagnostics crossing inline helper/header boundaries.
+ANALYZE_FLAGS ?= --analyzer-output text
 FORMAT_SRC := $(shell find src test bench cli examples/c -type f \( -name '*.c' -o -name '*.h' \) -print | sort)
 
 ifeq ($(HAS_CUDA), 1)
@@ -310,7 +311,7 @@ test-qr: build/polygrad_test build/libpolygrad.so
 	PYTHONPATH=py POLY_LIB=$(abspath build/libpolygrad.so) $(PYTHON) -m pytest -q py/tests/test_qr_dynamic.py py/tests/test_tensor.py -k qr
 
 .PHONY: test-alloc-failures
-ALLOC_FAILURE_TESTS := build/test_ir_alloc_failures build/test_model_config_alloc_failures build/test_model_alloc_failures build/test_diagnostic_alloc_failures build/test_buffer_alloc_failures
+ALLOC_FAILURE_TESTS := build/test_ir_alloc_failures build/test_model_config_alloc_failures build/test_model_alloc_failures build/test_diagnostic_alloc_failures build/test_buffer_alloc_failures build/test_hashmap_alloc_failures
 ifeq ($(HAS_X86),1)
   ALLOC_FAILURE_TESTS += build/test_x86_alloc_failures
 endif
@@ -322,16 +323,31 @@ $(ALLOC_FAILURE_TESTS): build/test_%: test/test_%.c build/libpolygrad.a $(PROJEC
 build/test_ir_alloc_failures: src/ir.c
 build/test_model_config_alloc_failures: src/models/registry.c
 build/test_model_alloc_failures: src/model.c
-build/test_diagnostic_alloc_failures: src/ctx.c src/diagnostic.c
+build/test_diagnostic_alloc_failures: src/ctx.c src/diagnostic.c src/arena.c src/hashmap.c
 build/test_buffer_alloc_failures: src/device.c
+build/test_hashmap_alloc_failures: src/hashmap.c
 build/test_x86_alloc_failures: src/renderer/isa/x86.c
 
-test-alloc-failures: $(ALLOC_FAILURE_TESTS)
+# The private proof crosses compiler owners; instrument the complete linked core
+# with one fault counter, using the same build configuration in every unit.
+build/test_gather_query: test/test_gather_query.c $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS_DEBUG) -UNDEBUG -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup
+
+.PHONY: test-gather-query
+test-gather-query: build/test_gather_query
+	$(SAN_RUN) ./build/test_gather_query
+	$(SAN_RUN) ./build/test_gather_query --instrumentation
+
+test-alloc-failures: $(ALLOC_FAILURE_TESTS) build/test_gather_query
 	$(SAN_RUN) ./build/test_ir_alloc_failures
 	$(SAN_RUN) ./build/test_model_config_alloc_failures
 	$(SAN_RUN) ./build/test_model_alloc_failures
 	$(SAN_RUN) ./build/test_diagnostic_alloc_failures
 	$(SAN_RUN) ./build/test_buffer_alloc_failures
+	$(SAN_RUN) ./build/test_hashmap_alloc_failures
+	$(SAN_RUN) ./build/test_gather_query
+	$(SAN_RUN) ./build/test_gather_query --instrumentation
 ifeq ($(HAS_X86),1)
 	$(SAN_RUN) ./build/test_x86_alloc_failures
 endif

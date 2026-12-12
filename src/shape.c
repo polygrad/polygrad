@@ -7,6 +7,8 @@
  * Reference: tinygrad uop/ops.py lines 206-296 (_shape property)
  */
 
+#include "compiler_query.h"
+#include "hashmap.h"
 #include "polygrad.h"
 #include "ctx.h"
 #include "device.h"
@@ -48,7 +50,7 @@ static void *shape_alloc(size_t size) {
   }
   if (test_shape_alloc_fail_after > 0) test_shape_alloc_fail_after--;
 #endif
-  return malloc(size);
+  return poly_compiler_malloc(size);
 }
 
 /* Heap-allocate a shape with copied dims */
@@ -526,10 +528,15 @@ static ShapeCacheEntry *make_entry_1d(PolyCtx *ctx, int64_t dim0) {
   return make_entry_dims_uops(ctx, &dim0, NULL, 1);
 }
 
-static ShapeCacheEntry *shape_cache_lookup(PolyCtx *ctx, PolyUOp *u) {
+static ShapeCacheEntry *shape_cache_lookup(PolyCtx *ctx, const PolyUOp *u) {
   if (!ctx || !u) return NULL;
   PolyMap *cache = poly_ctx_shape_cache(ctx);
   return poly_map_get(cache, poly_ptr_hash(u), u, poly_ptr_eq);
+}
+
+PolyShape poly_ctx_peek_shape(PolyCtx *ctx, const PolyUOp *u) {
+  ShapeCacheEntry *entry = shape_cache_lookup(ctx, u);
+  return entry ? (PolyShape){entry->dims, entry->ndim} : POLY_SHAPE_NONE;
 }
 
 typedef struct {
@@ -575,7 +582,7 @@ static void collect_live_shape_value_roots(const void *key, void *value, void *u
     if (!entry->dim_uops[i]) continue;
     if (rows->count >= rows->capacity) {
       int capacity = rows->capacity ? rows->capacity * 2 : 32;
-      PolyUOp **roots = realloc(rows->roots, (size_t)capacity * sizeof(*roots));
+      PolyUOp **roots = poly_compiler_realloc(rows->roots, (size_t)capacity * sizeof(*roots));
       if (!roots) {
         rows->failed = true;
         return;
@@ -613,7 +620,7 @@ int poly_shape_cache_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
    * its live UOp (uop/ops.py:217-228). */
   if (!ctx || !ctx->shape_cache || !live) return -1;
   size_t capacity = poly_map_len(ctx->shape_cache);
-  PolyUOp **keys = capacity ? malloc(capacity * sizeof(*keys)) : NULL;
+  PolyUOp **keys = capacity ? poly_compiler_malloc(capacity * sizeof(*keys)) : NULL;
   if (capacity && !keys) return -1;
   ShapeEvictionRows rows = {.live = live, .keys = keys};
   poly_map_foreach(ctx->shape_cache, collect_dead_shape_row, &rows);
@@ -767,8 +774,8 @@ static PolyUOp *shape_resolve_function_dim(PolyCtx *ctx, PolyUOp *dim, PolyUOp *
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, dim, &n_topo, NULL, false);
   if (!topo) return NULL;
-  PolyUOp **from = n_topo > 0 ? malloc((size_t)n_topo * sizeof(*from)) : NULL;
-  PolyUOp **to = n_topo > 0 ? malloc((size_t)n_topo * sizeof(*to)) : NULL;
+  PolyUOp **from = n_topo > 0 ? poly_compiler_malloc((size_t)n_topo * sizeof(*from)) : NULL;
+  PolyUOp **to = n_topo > 0 ? poly_compiler_malloc((size_t)n_topo * sizeof(*to)) : NULL;
   if (n_topo > 0 && (!from || !to)) {
     free(from);
     free(to);
@@ -814,7 +821,7 @@ static ShapeCacheEntry *ensure_shape(PolyCtx *ctx, PolyUOp *u) {
    * Filtering only afterward repeatedly walks retained training history. */
   PolyUOp **topo = poly_toposort_ex_user_scratch(ctx, u, &n_topo, shape_uncached, ctx, true);
 #ifdef POLY_TESTING
-  test_shape_walk_nodes += (size_t)n_topo;
+  if (!ctx->compiler_query_active) test_shape_walk_nodes += (size_t)n_topo;
 #endif
   PolyMap *cache = poly_ctx_shape_cache(ctx);
   if (!topo) {
@@ -833,7 +840,11 @@ static ShapeCacheEntry *ensure_shape(PolyCtx *ctx, PolyUOp *u) {
       poly_ctx_scratch_rewind(ctx, scratch);
       return NULL;
     }
-    poly_map_set(cache, poly_ptr_hash(cur), cur, entry, poly_ptr_eq);
+    if (!poly_map_try_set(cache, poly_ptr_hash(cur), cur, entry, poly_ptr_eq)) {
+      shape_cache_entry_free(entry);
+      poly_ctx_scratch_rewind(ctx, scratch);
+      return NULL;
+    }
   }
 
   cached = shape_cache_lookup(ctx, u);
@@ -964,7 +975,8 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
 
   if (op == POLY_OP_CUSTOM || op == POLY_OP_CUSTOMI) {
     if (poly_dtype_eq(u->dtype, POLY_VOID)) return make_entry_none(ctx);
-    ShapeCacheEntry **entries = u->n_src ? malloc((size_t)u->n_src * sizeof(*entries)) : NULL;
+    ShapeCacheEntry **entries =
+        u->n_src ? poly_compiler_malloc((size_t)u->n_src * sizeof(*entries)) : NULL;
     if (u->n_src && !entries) return make_entry_none(ctx);
     int n_entries = 0;
     for (int i = 0; i < u->n_src; i++) {
@@ -1307,7 +1319,8 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
   }
 
   if (poly_opset_has(POLY_GROUP_ALU, op) || op == POLY_OP_CAST) {
-    ShapeCacheEntry **entries = u->n_src ? malloc((size_t)u->n_src * sizeof(*entries)) : NULL;
+    ShapeCacheEntry **entries =
+        u->n_src ? poly_compiler_malloc((size_t)u->n_src * sizeof(*entries)) : NULL;
     if (u->n_src && !entries) return make_entry_none(ctx);
     bool valid = u->n_src > 0;
     for (int i = 0; i < u->n_src; i++) {

@@ -1,5 +1,6 @@
 /* C implementation of tinygrad schedule/rangeify.py. */
-
+#define _POSIX_C_SOURCE 200809L
+#include "compiler_query.h"
 #include "../error.h"
 #include "schedule/rangeify.h"
 #include "schedule/allreduce.h"
@@ -101,7 +102,7 @@ static PolyUOp *end_store_ranges(PolyCtx *ctx, PolyUOp *store, PolyUOp *index, b
   int capacity = n_index + n_target;
   if (!capacity) return store;
   if ((size_t)capacity + 1 > SIZE_MAX / sizeof(PolyUOp *)) return NULL;
-  PolyUOp **src = malloc(((size_t)capacity + 1) * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc(((size_t)capacity + 1) * sizeof(*src));
   if (!src) return NULL;
   src[0] = store;
   int n = 1;
@@ -138,7 +139,7 @@ static PolyUOp *bufferize_to_store(PolyCtx *ctx, int *slot_counter, PolyUOp *sta
   if (value->op == POLY_OP_AFTER) {
     PolyUOp *buf = poly_uop_buf_uop(ctx, value);
     if (!buf) return NULL;
-    PolyUOp **after_src = malloc((size_t)value->n_src * sizeof(*after_src));
+    PolyUOp **after_src = poly_compiler_malloc((size_t)value->n_src * sizeof(*after_src));
     if (!after_src) return NULL;
     int n_after = 1;
     after_src[0] = buf;
@@ -236,7 +237,7 @@ static PolyUOp *index_weak_buffer(PolyCtx *ctx, PolyUOp *index, const PolyBindin
       index->src[0]->op != POLY_OP_CAST || index->src[0]->n_src != 1 ||
       !poly_dtype_is_weak(index->src[0]->dtype))
     return NULL;
-  PolyUOp **src = malloc((size_t)index->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)index->n_src * sizeof(*src));
   if (!src) return NULL;
   src[0] = index->src[0]->src[0];
   for (int i = 1; i < index->n_src; i++)
@@ -267,7 +268,7 @@ static PolyUOp *move_reshape_through_multi(
   (void)bindings;
   if (!multi || (multi->op != POLY_OP_MSELECT && multi->op != POLY_OP_MSTACK) || multi->n_src < 1)
     return NULL;
-  PolyUOp **src = malloc((size_t)multi->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)multi->n_src * sizeof(*src));
   if (!src) return NULL;
   bool ok = true;
   for (int i = 0; i < multi->n_src; i++) {
@@ -286,7 +287,7 @@ static PolyUOp *move_reshape_through_multi(
 static PolyUOp *remove_call_reshapes(PolyCtx *ctx, PolyUOp *call, const PolyBindings *bindings) {
   (void)bindings;
   if (!call || call->op != POLY_OP_CALL) return NULL;
-  PolyUOp **src = malloc((size_t)call->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)call->n_src * sizeof(*src));
   if (!src) return NULL;
   bool changed = false;
   for (int i = 0; i < call->n_src; i++) {
@@ -313,7 +314,7 @@ static PolyUOp *remove_invalid_store(PolyCtx *ctx, PolyUOp *store, const PolyBin
 static PolyUOp *remove_noop_afters(PolyCtx *ctx, PolyUOp *after, const PolyBindings *bindings) {
   (void)bindings;
   if (!after || after->op != POLY_OP_AFTER || after->n_src < 1) return NULL;
-  PolyUOp **src = malloc((size_t)after->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)after->n_src * sizeof(*src));
   if (!src) return NULL;
   int n_src = 1;
   src[0] = after->src[0];
@@ -345,7 +346,7 @@ PolyPatternMatcher *poly_pm_add_buffers(void) {
   };
   PolyPatternMatcher *rules_pm = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   PolyPatternMatcher *with_flatten = poly_pm_concat(poly_pm_mops(), rules_pm);
-  pm = poly_pm_thread_cache(with_flatten);
+  pm = poly_pm_thread_cache_scoped(&pm, with_flatten);
   poly_pm_destroy(rules_pm);
   return pm;
 }
@@ -371,7 +372,7 @@ static void *kernel_split_alloc(size_t size) {
 #ifdef POLY_TESTING
   if (kernel_split_fail_after >= 0 && kernel_split_fail_after-- == 0) return NULL;
 #endif
-  return malloc(size);
+  return poly_compiler_malloc(size);
 }
 
 /* C storage for current Tinygrad LocalAddBufferContext.map. */
@@ -642,7 +643,8 @@ static PolyPatternMatcher *poly_to_define_global(void) {
       {poly_upat_op(POLY_OP_STAGE, NULL, 0, "b"), remove_bufferize_device},
       {poly_upat_op(POLY_OP_RANGE, NULL, 0, "r"), renumber_range},
   };
-  pm = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  pm =
+      poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return pm;
 }
 
@@ -653,7 +655,8 @@ static PolyPatternMatcher *poly_rangeify_codegen(void) {
       {poly_upat_op(POLY_OP_CONTIGUOUS, NULL, 0, "x"), get_contiguous},
       {poly_upat_op(POLY_OP_NOOP, NULL, 0, "x"), remove_noop},
   };
-  pm = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  pm =
+      poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return pm;
 }
 
@@ -664,7 +667,7 @@ static PolyPatternMatcher *poly_kernel_split(void) {
       poly_pm_concat(poly_to_define_global(), poly_pm_flatten_range());
   PolyPatternMatcher *all = poly_pm_concat(to_define_and_flatten, poly_rangeify_codegen());
   poly_pm_destroy(to_define_and_flatten);
-  pm = poly_pm_thread_cache(all);
+  pm = poly_pm_thread_cache_scoped(&pm, all);
   return pm;
 }
 
@@ -764,7 +767,7 @@ static PolyPatternMatcher *poly_split_kernels(void) {
   PolyOpSet ops = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_STORE);
   ops = poly_opset_add(ops, POLY_OP_END);
   PolyRule rules[] = {{poly_upat_ops(ops, NULL, 0, "x"), split_store}};
-  pm = poly_pm_thread_cache(poly_pm_new(rules, 1));
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, 1));
   return pm;
 }
 
@@ -806,7 +809,7 @@ static PolyUOp *strip_zero_offset_shrink(PolyUOp *u) {
 static PolyUOp *no_indexing_calls(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_CALL || root->n_src < 1) return NULL;
-  PolyUOp **src = malloc((size_t)root->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)root->n_src * sizeof(*src));
   if (!src) return NULL;
   bool changed = false;
   for (int i = 0; i < root->n_src; i++) {
@@ -816,7 +819,7 @@ static PolyUOp *no_indexing_calls(PolyCtx *ctx, PolyUOp *root, const PolyBinding
     } else if (arg && arg->op == POLY_OP_SHRINK) {
       src[i] = strip_zero_offset_shrink(arg);
     } else if (arg && arg->op == POLY_OP_MSTACK) {
-      PolyUOp **members = malloc((size_t)arg->n_src * sizeof(*members));
+      PolyUOp **members = poly_compiler_malloc((size_t)arg->n_src * sizeof(*members));
       if (!members) {
         free(src);
         return NULL;
@@ -844,7 +847,7 @@ static PolyPatternMatcher *poly_pm_no_indexing_calls(void) {
   static _Thread_local PolyPatternMatcher *pm = NULL;
   if (pm) return pm;
   PolyRule rules[] = {{poly_upat_op(POLY_OP_CALL, NULL, 0, "u"), no_indexing_calls}};
-  pm = poly_pm_thread_cache(poly_pm_new(rules, 1));
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, 1));
   return pm;
 }
 
@@ -1012,8 +1015,9 @@ static PolyUOp *mops_move_after(PolyCtx *ctx, PolyUOp *after, const PolyBindings
   if (poly_uop_addrspace(moved, &space) && space == POLY_ADDR_ALU) return NULL;
 
   PolyUOp *after_inline[16];
-  PolyUOp **after_src =
-      after->n_src <= 16 ? after_inline : malloc((size_t)after->n_src * sizeof(*after_src));
+  PolyUOp **after_src = after->n_src <= 16
+                            ? after_inline
+                            : poly_compiler_malloc((size_t)after->n_src * sizeof(*after_src));
   if (!after_src) return NULL;
   after_src[0] = moved->src[0];
   for (int i = 1; i < after->n_src; i++)
@@ -1023,8 +1027,9 @@ static PolyUOp *mops_move_after(PolyCtx *ctx, PolyUOp *after, const PolyBindings
   if (!inner_after) return NULL;
 
   PolyUOp *moved_inline[16];
-  PolyUOp **moved_src =
-      moved->n_src <= 16 ? moved_inline : malloc((size_t)moved->n_src * sizeof(*moved_src));
+  PolyUOp **moved_src = moved->n_src <= 16
+                            ? moved_inline
+                            : poly_compiler_malloc((size_t)moved->n_src * sizeof(*moved_src));
   if (!moved_src) return NULL;
   moved_src[0] = inner_after;
   for (int i = 1; i < moved->n_src; i++)
@@ -1040,7 +1045,7 @@ static PolyUOp *mops_index_value_after(PolyCtx *ctx, PolyUOp *index, const PolyB
   PolyUOp *after = index->src[0];
   PolyAddrSpace space;
   if (!poly_uop_addrspace(after, &space) || space != POLY_ADDR_ALU || after->n_src < 1) return NULL;
-  PolyUOp **src = malloc((size_t)after->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)after->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, after->src, (size_t)after->n_src * sizeof(*src));
   src[0] = poly_uop_index(ctx, src[0], index->src + 1, index->n_src - 1);
@@ -1060,7 +1065,8 @@ static PolyUOp *mops_end_movement(PolyCtx *ctx, PolyUOp *end, const PolyBindings
     return NULL;
 
   PolyUOp *inline_src[16];
-  PolyUOp **src = end->n_src <= 16 ? inline_src : malloc((size_t)end->n_src * sizeof(*src));
+  PolyUOp **src =
+      end->n_src <= 16 ? inline_src : poly_compiler_malloc((size_t)end->n_src * sizeof(*src));
   if (!src) return NULL;
   src[0] = movement->src[0];
   for (int i = 1; i < end->n_src; i++)
@@ -1087,7 +1093,9 @@ PolyPatternMatcher *poly_pm_mops(void) {
        mops_move_after},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_END, end_src, 1, "end")), mops_end_movement},
   };
-  g_pm_mops = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_mops = poly_pm_thread_cache_scoped(
+      &g_pm_mops, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_mops;
 }
 
@@ -1191,6 +1199,16 @@ static bool split_reduceop_expanded_axes(
   return true;
 }
 
+/* Proof budgets apply only after the pinned split policy finds a candidate. */
+#define GATHER_QUERY_NODES 4096
+#define GATHER_QUERY_STEPS 100000
+
+typedef struct {
+  bool defer, pending;
+} EarlyReductions;
+
+static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce);
+
 static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
   if (!ctx || !(reduce->op == POLY_OP_REDUCE && reduce->arg.kind == POLY_ARG_REDUCE) || !x ||
       !poly_getenv_flag_default("SPLIT_REDUCEOP", true))
@@ -1232,6 +1250,15 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
     }
   }
   if (split_axis < 0) return NULL;
+  EarlyReductions *state = poly_graph_rewrite_userctx();
+  if (state && state->defer) {
+    if (gather_candidate(ctx, reduce)) {
+      state->pending = true;
+      return NULL;
+    }
+  } else if (poly_gather_collapse_proven(ctx, reduce, GATHER_QUERY_NODES, GATHER_QUERY_STEPS)) {
+    return NULL;
+  }
 
   int64_t split_shape[POLY_MAX_DIMS];
   int split_ndim = x_ndim + 1;
@@ -1336,7 +1363,8 @@ static PolyUOp *rangeify_resolve_function(PolyCtx *ctx, PolyUOp *call) {
     PolyUOp *result = poly_map_get(sub_map, poly_ptr_hash(u), u, poly_ptr_eq);
     if (!result) {
       PolyUOp *src_stack[16];
-      PolyUOp **src = u->n_src > 16 ? malloc((size_t)u->n_src * sizeof(*src)) : src_stack;
+      PolyUOp **src =
+          u->n_src > 16 ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src)) : src_stack;
       if (!src) {
         ok = false;
         break;
@@ -1531,7 +1559,8 @@ static PolyUOp *earliest_sink_bases(PolyCtx *ctx, PolyUOp *sink, const PolyBindi
   (void)bindings;
   if (!sink || sink->op != POLY_OP_SINK) return NULL;
   PolyUOp *inline_src[16];
-  PolyUOp **src = sink->n_src <= 16 ? inline_src : malloc((size_t)sink->n_src * sizeof(*src));
+  PolyUOp **src =
+      sink->n_src <= 16 ? inline_src : poly_compiler_malloc((size_t)sink->n_src * sizeof(*src));
   if (!src) return NULL;
   bool changed = false;
   for (int i = 0; i < sink->n_src; i++) {
@@ -1725,7 +1754,7 @@ static PolyPatternMatcher *earliest_rewrites(void) {
   PolyPatternMatcher *specific = poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   PolyPatternMatcher *mops_cleanup = poly_pm_concat(poly_pm_mops(), poly_mop_cleanup());
   PolyPatternMatcher *combined = poly_pm_concat(mops_cleanup, specific);
-  g_earliest_rewrites = poly_pm_thread_cache(combined);
+  g_earliest_rewrites = poly_pm_thread_cache_scoped(&g_earliest_rewrites, combined);
   poly_pm_destroy(mops_cleanup);
   poly_pm_destroy(specific);
   return g_earliest_rewrites;
@@ -1733,7 +1762,15 @@ static PolyPatternMatcher *earliest_rewrites(void) {
 
 /* Current tinygrad schedule/rangeify.py:earliest_rewrites. */
 PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink) {
-  return poly_graph_rewrite_ctx_ex2(ctx, sink, earliest_rewrites(), NULL, true, false);
+  /* Bottom-up matching sees a reduction again when its sources change.
+   * Defer the private proof until that rewrite has stabilized. Resolve
+   * each surviving reduction independently, before assigning any ranges. */
+  EarlyReductions state = {.defer = true};
+  PolyPatternMatcher *pm = earliest_rewrites();
+  PolyUOp *normalized = poly_graph_rewrite_ctx_ex2(ctx, sink, pm, &state, true, false);
+  if (!normalized || !state.pending) return normalized;
+  state.defer = false;
+  return poly_graph_rewrite_ctx_ex2(ctx, normalized, pm, &state, true, false);
 }
 
 static bool rangeify_always_run(PolyUOp *u) {
@@ -1877,7 +1914,7 @@ static PolyUOp *index_deviceless_mstack(
   for (int i = 1; i < stack->n_src; i++)
     if (stack->src[i] != value) return NULL;
   if (poly_uop_device_uop_cached(ctx, value, NULL)) return NULL;
-  PolyUOp **src = malloc((size_t)index->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)index->n_src * sizeof(*src));
   if (!src) return NULL;
   src[0] = value;
   for (int i = 1; i < index->n_src; i++)
@@ -1903,7 +1940,9 @@ PolyPatternMatcher *poly_pm_const_buffer_folding(void) {
        index_deviceless_mstack},
   };
   PolyPatternMatcher *local = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
-  g_pm_const_buffer_folding = poly_pm_thread_cache(poly_pm_concat(poly_pm_mops(), local));
+  g_pm_const_buffer_folding = poly_pm_thread_cache_scoped(
+      &g_pm_const_buffer_folding, poly_pm_concat(poly_pm_mops(), local)
+  );
   poly_pm_destroy(local);
   return g_pm_const_buffer_folding;
 }
@@ -1945,7 +1984,7 @@ static bool remove_bufferize_info_add(
       if ((*items)[i] == u) return true;
   if (*count == *cap) {
     int next_cap = *cap ? *cap * 2 : 16;
-    PolyUOp **next = realloc(*items, (size_t)next_cap * sizeof(*next));
+    PolyUOp **next = poly_compiler_realloc(*items, (size_t)next_cap * sizeof(*next));
     if (!next) return false;
     *items = next;
     *cap = next_cap;
@@ -1960,7 +1999,7 @@ static bool remove_bufferize_collect(PolyCtx *ctx, PolyUOp *root, RemoveBufferiz
   memset(info, 0, sizeof(*info));
 
   int cap = 64;
-  PolyUOp **stack = malloc(cap * sizeof(PolyUOp *));
+  PolyUOp **stack = poly_compiler_malloc(cap * sizeof(PolyUOp *));
   if (!stack) return false;
   int top = 0;
 
@@ -2018,7 +2057,7 @@ static bool remove_bufferize_collect(PolyCtx *ctx, PolyUOp *root, RemoveBufferiz
       if (!rmap_get(visited, src)) {
         if (top >= cap) {
           cap *= 2;
-          void *tmp = realloc(stack, cap * sizeof(PolyUOp *));
+          void *tmp = poly_compiler_realloc(stack, cap * sizeof(PolyUOp *));
           if (!tmp) goto fail;
           stack = tmp;
         }
@@ -2110,7 +2149,8 @@ static bool substitute_active_ranges(
     }
     if (!result) {
       PolyUOp *src_stack[16];
-      PolyUOp **src = u->n_src > 16 ? malloc((size_t)u->n_src * sizeof(*src)) : src_stack;
+      PolyUOp **src =
+          u->n_src > 16 ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src)) : src_stack;
       if (!src) {
         ok = false;
         break;
@@ -2306,10 +2346,12 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
   }
 
   int n_ranges = stage->n_src - 1;
-  PolyUOp **from = n_ranges ? malloc((size_t)n_ranges * sizeof(*from)) : NULL;
-  PolyUOp **to = n_ranges ? malloc((size_t)n_ranges * sizeof(*to)) : NULL;
-  PolyUOp **pcontig_from = n_ranges ? malloc((size_t)n_ranges * sizeof(*pcontig_from)) : NULL;
-  PolyUOp **pcontig_to = n_ranges ? malloc((size_t)n_ranges * sizeof(*pcontig_to)) : NULL;
+  PolyUOp **from = n_ranges ? poly_compiler_malloc((size_t)n_ranges * sizeof(*from)) : NULL;
+  PolyUOp **to = n_ranges ? poly_compiler_malloc((size_t)n_ranges * sizeof(*to)) : NULL;
+  PolyUOp **pcontig_from =
+      n_ranges ? poly_compiler_malloc((size_t)n_ranges * sizeof(*pcontig_from)) : NULL;
+  PolyUOp **pcontig_to =
+      n_ranges ? poly_compiler_malloc((size_t)n_ranges * sizeof(*pcontig_to)) : NULL;
   if (n_ranges && (!from || !to || !pcontig_from || !pcontig_to)) {
     free(from);
     free(to);
@@ -2359,8 +2401,8 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
   PolyUOp *ret = value;
   if (n_sub && !substitute_active_ranges(ctx, value, from, to, n_sub, &ret)) goto keep_bufferize;
   if (n_pcontig > 0) {
-    PolyUOp **stage_src = malloc((size_t)(n_pcontig + 1) * sizeof(*stage_src));
-    PolyUOp **index_src = malloc((size_t)(n_pcontig + 1) * sizeof(*index_src));
+    PolyUOp **stage_src = poly_compiler_malloc((size_t)(n_pcontig + 1) * sizeof(*stage_src));
+    PolyUOp **index_src = poly_compiler_malloc((size_t)(n_pcontig + 1) * sizeof(*index_src));
     if (!stage_src || !index_src) {
       free(stage_src);
       free(index_src);
@@ -2415,8 +2457,9 @@ PolyPatternMatcher *poly_pm_remove_bufferize(void) {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "store")), store_self_noop},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_END, NULL, 0, "end")), store_self_noop},
   };
-  g_pm_remove_bufferize =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_remove_bufferize = poly_pm_thread_cache_scoped(
+      &g_pm_remove_bufferize, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_remove_bufferize;
 }
 
@@ -2425,11 +2468,363 @@ static PolyPatternMatcher *poly_pm_rangeify_cleanup(void) {
   if (g_pm_rangeify_cleanup) return g_pm_rangeify_cleanup;
   PolyPatternMatcher *symbolic_reduce = poly_pm_concat(poly_symbolic(), poly_pm_reduce_simplify());
   PolyPatternMatcher *with_const = poly_pm_concat(symbolic_reduce, poly_pm_const_buffer_folding());
-  g_pm_rangeify_cleanup =
-      poly_pm_thread_cache(poly_pm_concat(with_const, poly_pm_remove_bufferize()));
+  g_pm_rangeify_cleanup = poly_pm_thread_cache_scoped(
+      &g_pm_rangeify_cleanup, poly_pm_concat(with_const, poly_pm_remove_bufferize())
+  );
   poly_pm_destroy(symbolic_reduce);
   poly_pm_destroy(with_const);
   return g_pm_rangeify_cleanup;
+}
+
+/* An optional proof, never a graph rewrite in the caller's context. The input
+ * walk is deliberately bounded before allocating a context. Buffer/AFTER
+ * identities become private parameters; scalar index arithmetic is retained. */
+#define GATHER_QUERY_INPUTS 256
+
+/* Axes count from the right so implicit broadcasts and EXPAND align.
+ * Follow only the selection predicate. A generated coordinate repeated along
+ * the reduced axis cannot collapse the sum, regardless of its total size.
+ * Admission never proves injectivity or substitutes an index. */
+enum { GATHER_VALUE, GATHER_MASK, GATHER_INDEX, GATHER_UNIFORM };
+
+/* Integer arange uses a scan over a broadcast constant. A PAD or REDUCE
+ * over runtime input is not evidence that the predicate has an axis
+ * coordinate. Walk the data operand through views, ignoring shape metadata.
+ * The private collapse still has to prove single-hit selection. */
+static bool gather_constant_source(PolyUOp *u, int *budget) {
+  while (u && --*budget >= 0) {
+    if (u->op == POLY_OP_CONST) return true;
+    if (!u->n_src || !(poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || u->op == POLY_OP_CAST ||
+                       u->op == POLY_OP_REDUCE))
+      return false;
+    u = u->src[0];
+  }
+  return false;
+}
+
+/* Admission only. A comparison against the coordinate is useful when the
+ * nonzero value is on the equality arm. Reject unrecognized predicates. */
+static PolyUOp *gather_literal(PolyUOp *u, int *left) {
+  while (u && --*left >= 0) {
+    if (u->op == POLY_OP_CONST) return u;
+    if (!u->n_src || (u->op != POLY_OP_EXPAND && u->op != POLY_OP_RESHAPE && u->op != POLY_OP_CAST))
+      return NULL;
+    u = u->src[0];
+  }
+  return NULL;
+}
+
+static bool gather_value_candidate(PolyUOp *u, int *left, int depth) {
+  if (!u || --*left < 0 || depth > 64) return false;
+  switch (u->op) {
+  case POLY_OP_CONST:
+  case POLY_OP_BUFFER:
+  case POLY_OP_PARAM:
+  case POLY_OP_AFTER:
+    return true;
+  case POLY_OP_CDIV:
+  case POLY_OP_CMOD:
+  case POLY_OP_FLOORDIV:
+  case POLY_OP_FLOORMOD: {
+    /* An early rejection only. Casts, padding and signed overflow still
+     * require the actual scalar arithmetic check after rangeification. */
+    if (u->n_src != 2) return false;
+    PolyUOp *den = gather_literal(u->src[1], left);
+    if (!den || den->arg.kind != POLY_ARG_INT || den->arg.i <= 0) return false;
+    break;
+  }
+  default:
+    break;
+  }
+  if (u->op == POLY_OP_CAST || poly_opset_has(POLY_GROUP_MOVEMENT, u->op))
+    return u->n_src && gather_value_candidate(u->src[0], left, depth + 1);
+  if (!poly_opset_has(POLY_GROUP_ALU, u->op)) return false;
+  for (int i = 0; i < u->n_src; i++)
+    if (!gather_value_candidate(u->src[i], left, depth + 1)) return false;
+  return true;
+}
+
+static bool gather_selection_candidate(PolyUOp *u, int *left) {
+  if (u->n_src != 3) return false;
+  PolyUOp *cond = u->src[0];
+  if (cond->op != POLY_OP_CMPNE || cond->n_src != 2) return false;
+  bool inverted = poly_dtype_is_bool(cond->src[0]->dtype);
+  if (inverted) {
+    PolyUOp *t = gather_literal(cond->src[1], left);
+    if (!t || t->arg.kind != POLY_ARG_BOOL || !t->arg.b) return false;
+  }
+  PolyUOp *z = gather_literal(u->src[inverted ? 2 : 1], left);
+  if (!z || !((z->arg.kind == POLY_ARG_INT && z->arg.i == 0) ||
+              (z->arg.kind == POLY_ARG_FLOAT && z->arg.f == 0) ||
+              (z->arg.kind == POLY_ARG_BOOL && !z->arg.b)))
+    return false;
+  return gather_value_candidate(u->src[inverted ? 1 : 2], left, 0);
+}
+
+static bool gather_axis_candidate(
+    PolyCtx *ctx,
+    PolyUOp *u,
+    int trailing,
+    int stage,
+    int *budget,
+    int depth
+) {
+  if (!u || depth > 64 || --*budget < 0 || u->n_src > POLY_MAX_DIMS + 1) return false;
+  if (stage == GATHER_UNIFORM && u->op == POLY_OP_CONST) return true;
+  if (!u->n_src) return false;
+  /* A freshly constructed permutation can precede shape caching. Its
+   * tuple already describes the rank and the source axis exactly. */
+  if (u->op == POLY_OP_PERMUTE && u->arg.kind == POLY_ARG_INT_TUPLE) {
+    int rank = u->arg.int_tuple.n;
+    if (rank > POLY_MAX_DIMS || trailing < 0 || trailing >= rank) return false;
+    int64_t mapped = u->arg.int_tuple.vals[rank - 1 - trailing];
+    return mapped >= 0 && mapped < rank &&
+           gather_axis_candidate(ctx, u->src[0], rank - 1 - (int)mapped, stage, budget, depth + 1);
+  }
+  PolyShape s = poly_ctx_peek_shape(ctx, u);
+  /* A leading axis introduced by broadcasting is as invariant as
+   * an explicit singleton. A missing shape (ndim = -1) proves nothing. */
+  if (stage == GATHER_UNIFORM && s.ndim >= 0 && trailing >= s.ndim) return true;
+  if (trailing < 0 || trailing >= s.ndim || s.ndim > POLY_MAX_DIMS) return false;
+  int axis = s.ndim - trailing - 1;
+  if (s.dims[axis] <= 1) return stage == GATHER_UNIFORM && s.dims[axis] == 1;
+  int n = 1;
+  switch (u->op) {
+  case POLY_OP_RESHAPE: {
+    /* Require the same axis extent and row-major stride. Decline mixed axes. */
+    PolyShape in = poly_ctx_peek_shape(ctx, u->src[0]);
+    int64_t stride, before = 1;
+    if (in.ndim <= 0 || in.ndim > POLY_MAX_DIMS ||
+        !split_reduceop_shape_product(s.dims + axis + 1, trailing, &stride) || stride <= 0)
+      return false;
+    int j = in.ndim - 1;
+    for (; j >= 0; j--) {
+      if (before == stride && in.dims[j] == s.dims[axis]) break;
+      if (in.dims[j] <= 0 || before > stride / in.dims[j]) return false;
+      before *= in.dims[j];
+    }
+    if (j < 0) return false;
+    trailing = in.ndim - j - 1;
+    break;
+  }
+  case POLY_OP_CAST:
+    if (stage == GATHER_INDEX && poly_dtype_is_int(u->dtype) && !poly_dtype_is_weak(u->dtype)) {
+      int width = (int)u->dtype.bitsize - !poly_dtype_is_unsigned(u->dtype);
+      if (width <= 0 || (width < 63 && (uint64_t)s.dims[axis] > (UINT64_C(1) << width)))
+        return false;
+    }
+    break;
+  case POLY_OP_EXPAND:
+  case POLY_OP_SHRINK:
+  case POLY_OP_FLIP:
+    break;
+  case POLY_OP_WHERE:
+    if (stage != GATHER_VALUE || !gather_selection_candidate(u, budget)) return false;
+    stage = GATHER_MASK;
+    break;
+  case POLY_OP_CMPNE:
+    if (stage != GATHER_MASK || u->n_src != 2) return false;
+    if (poly_dtype_is_int(u->src[0]->dtype)) {
+      /* A direct index has to be constant along this reduction. An
+       * elementwise comparison to another vector may have many hits. */
+      for (int i = 0; i < 2; ++i)
+        if (gather_axis_candidate(ctx, u->src[i], trailing, GATHER_INDEX, budget, depth + 1) &&
+            gather_axis_candidate(ctx, u->src[1 - i], trailing, GATHER_UNIFORM, budget, depth + 1))
+          return true;
+      return false;
+    }
+    n = 2;
+    break;
+  case POLY_OP_REDUCE:
+  case POLY_OP_PAD:
+    return stage == GATHER_INDEX && gather_constant_source(u, budget);
+  default:
+    /* Admit the ADD bias in the integer scan construction. Arbitrary
+     * arithmetic on a coordinate can repeat or discard positions. */
+    if (stage != GATHER_INDEX || u->op != POLY_OP_ADD) return false;
+    n = u->n_src;
+  }
+  for (int i = 0; i < n; i++)
+    if (gather_axis_candidate(ctx, u->src[i], trailing, stage, budget, depth + 1)) return true;
+  return false;
+}
+
+typedef struct {
+  PolyUOp *original[GATHER_QUERY_INPUTS];
+  PolyUOp *copy[GATHER_QUERY_INPUTS];
+  int count;
+  int edges_left;
+} GatherQueryGraph;
+
+static bool gather_query_collect(GatherQueryGraph *g, PolyUOp *u, int depth) {
+  if (!u || depth > 64 || --g->edges_left < 0 || u->n_src > POLY_MAX_DIMS + 1 || u->tag ||
+      u->tag_arg.kind != POLY_ARG_NONE)
+    return false;
+  for (int i = 0; i < g->count; i++) {
+    if (g->original[i] == u) return true;
+  }
+  bool boundary = u->op == POLY_OP_AFTER;
+  if (boundary && u->n_src < 1) return false;
+  if (!(poly_opset_has(POLY_GROUP_ALU, u->op) || poly_opset_has(POLY_GROUP_MOVEMENT, u->op) ||
+        u->op == POLY_OP_REDUCE || u->op == POLY_OP_CONST || u->op == POLY_OP_BUFFER ||
+        u->op == POLY_OP_PARAM || u->op == POLY_OP_DEVICE || u->op == POLY_OP_UNIQUE ||
+        u->op == POLY_OP_STACK || u->op == POLY_OP_CAST || boundary))
+    return false;
+  /* Do not copy graph-valued/custom metadata across contexts. */
+  switch (u->arg.kind) {
+  case POLY_ARG_NONE:
+  case POLY_ARG_INT:
+  case POLY_ARG_FLOAT:
+  case POLY_ARG_BOOL:
+  case POLY_ARG_DTYPE:
+    break;
+  case POLY_ARG_STRING:
+    if (!u->arg.str || strnlen(u->arg.str, 128) == 128) return false;
+    break;
+  case POLY_ARG_INT_TUPLE:
+    if (u->arg.int_tuple.n < 0 || u->arg.int_tuple.n > POLY_MAX_DIMS) return false;
+    break;
+  case POLY_ARG_REDUCE:
+    if (u->arg.reduce.num_axes < 0 || u->arg.reduce.num_axes > POLY_MAX_DIMS) return false;
+    break;
+  case POLY_ARG_PARAM: {
+    const PolyParamArg *p = u->arg.param;
+    if (!p || p->device_is_tuple || (p->name && strnlen(p->name, 128) == 128) ||
+        (p->device && strnlen(p->device, 128) == 128) ||
+        (p->has_minmax && (p->min_val.kind == POLY_ARG_BIGINT || p->max_val.kind == POLY_ARG_BIGINT)
+        ))
+      return false;
+    break;
+  }
+  default:
+    return false;
+  }
+  int n_src = boundary ? 1 : u->n_src;
+  for (int i = 0; i < n_src; i++)
+    if (!gather_query_collect(g, u->src[i], depth + 1)) return false;
+  if (g->count == GATHER_QUERY_INPUTS) return false;
+  g->original[g->count++] = u;
+  return true;
+}
+
+static PolyUOp *gather_query_clone(PolyCtx *ctx, GatherQueryGraph *g) {
+  for (int i = 0; i < g->count; i++) {
+    PolyUOp *u = g->original[i], *src[POLY_MAX_DIMS + 1];
+    int n = u->op == POLY_OP_AFTER ? 1 : u->n_src;
+    for (int j = 0; j < n; j++) {
+      src[j] = NULL;
+      for (int k = 0; k < i; k++)
+        if (g->original[k] == u->src[j]) src[j] = g->copy[k];
+      if (!src[j]) return NULL;
+    }
+    PolyUOp *copy =
+        u->op == POLY_OP_AFTER ? src[0] : poly_uop(ctx, u->op, u->dtype, src, n, u->arg);
+    if (!copy) return NULL;
+    if (u->op == POLY_OP_BUFFER || u->op == POLY_OP_AFTER || u->op == POLY_OP_PARAM)
+      copy = poly_uop_param(ctx, i, copy);
+    if (!copy) return NULL;
+    g->copy[i] = copy;
+  }
+  return g->copy[g->count - 1];
+}
+
+static bool gather_query_arithmetic_safe(PolyCtx *ctx, PolyUOp *root) {
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
+  if (!topo) return false;
+  bool safe = true;
+  /* Removing partial sums can stop evaluating unselected source positions.
+   * Check after indexing exposes scalar operands (a broadcast constant is not
+   * a scalar interval), before cleanup/collapse can discard those positions.
+   * Reuse the runtime's domain proof entirely inside the private context. */
+  for (int i = 0; i < n; i++) {
+    if (poly_uop_integer_division_may_fault(ctx, topo[i])) {
+      safe = false;
+      break;
+    }
+  }
+  poly_uop_toposort_free(topo);
+  return safe;
+}
+
+/* Before collapse the sole reduction must own the cloned target's range.
+ * Afterwards neither that range nor any reduction may remain reachable. */
+static bool gather_query_structure(PolyCtx *ctx, PolyUOp *root, PolyUOp *range, bool collapsed) {
+  if (!range || range->op != POLY_OP_RANGE) return false;
+  int n = 0, reductions = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
+  if (!topo) return false;
+  bool valid = true;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op == POLY_OP_REDUCE) {
+      if (collapsed || ++reductions > 1 || u->n_src != 2 || u->src[1] != range) {
+        valid = false;
+        break;
+      }
+    }
+    /* A proof of one direct read may not hide another materialization. */
+    if ((collapsed && u == range) || u->op == POLY_OP_STAGE || u->op == POLY_OP_CONTIGUOUS ||
+        u->op == POLY_OP_AFTER || u->op == POLY_OP_CALL || u->op == POLY_OP_COPY) {
+      valid = false;
+      break;
+    }
+  }
+  poly_uop_toposort_free(topo);
+  return valid && (collapsed || reductions == 1);
+}
+
+static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce) {
+  if (!owner || !owner->gather_collapse || poly_active_compiler_query) return false;
+  if (!reduce || reduce->op != POLY_OP_REDUCE || reduce->n_src != 1 ||
+      reduce->arg.kind != POLY_ARG_REDUCE || reduce->arg.reduce.op != POLY_OP_ADD ||
+      reduce->arg.reduce.num_axes != 1)
+    return false;
+  /* Tensor REDUCE has already moved its reduced axes to the front. */
+  int budget = GATHER_QUERY_INPUTS;
+  PolyUOp *body = reduce->src[0];
+  if (!body) return false;
+  int rank = body->op == POLY_OP_PERMUTE && body->arg.kind == POLY_ARG_INT_TUPLE
+                 ? body->arg.int_tuple.n
+                 : poly_ctx_peek_shape(owner, body).ndim;
+  return rank > 0 && gather_axis_candidate(owner, body, rank - 1, GATHER_VALUE, &budget, 0);
+}
+
+bool poly_gather_collapse_proven(PolyCtx *owner, PolyUOp *reduce, size_t nodes, size_t steps) {
+  if (!gather_candidate(owner, reduce) || !nodes || !steps) return false;
+  GatherQueryGraph graph;
+  graph.count = 0;
+  graph.edges_left = GATHER_QUERY_INPUTS * 4;
+  if (!gather_query_collect(&graph, reduce, 0)) return false;
+
+  PolyCompilerQuery query = {.nodes_left = nodes, .steps_left = steps};
+  PolyCompilerQuery *previous = poly_active_compiler_query;
+  poly_active_compiler_query = &query;
+  PolyCtx *scratch = poly_ctx_new();
+  bool proven = false;
+  if (!scratch) goto done;
+  scratch->compiler_query_active = true;
+  PolyUOp *copy = gather_query_clone(scratch, &graph);
+  query.target = copy;
+  PolyUOp *output = copy ? poly_uop_param(scratch, GATHER_QUERY_INPUTS, copy) : NULL;
+  PolyUOp *store = output ? poly_uop_store_val(scratch, output, copy) : NULL;
+  PolyUOp *sink = store ? poly_uop_sink1(scratch, store) : NULL;
+  PolyUOp *lowered = sink && !query.failed ? poly_run_rangeify(scratch, sink, false) : NULL;
+  if (!lowered || query.failed || !gather_query_arithmetic_safe(scratch, lowered)) goto done;
+  PolyUOp *simple = poly_graph_rewrite(scratch, lowered, poly_pm_rangeify_cleanup());
+  if (!simple || query.failed || !gather_query_structure(scratch, simple, query.range, false))
+    goto done;
+  /* Counting zero remaining REDUCEs alone would also accept unrelated
+   * constant folds. Require the exact bounds/overflow-checked single-hit rule
+   * to fire, and reject any materialization left by the rangeification probe. */
+  PolyUOp *collapsed = poly_graph_rewrite(scratch, simple, poly_pm_load_collapse());
+  proven = collapsed && !query.failed && query.single_hit_collapses == 1 &&
+           gather_query_structure(scratch, collapsed, query.range, true);
+done:
+  poly_ctx_destroy(scratch);
+  poly_pm_query_cleanup();
+  poly_active_compiler_query = previous;
+  return proven && !query.failed;
 }
 
 #ifdef POLY_TESTING
@@ -2440,7 +2835,7 @@ static void *limit_bufs_realloc(void *ptr, size_t size) {
 #ifdef POLY_TESTING
   if (limit_bufs_fail_after >= 0 && limit_bufs_fail_after-- == 0) return NULL;
 #endif
-  return realloc(ptr, size);
+  return poly_compiler_realloc(ptr, size);
 }
 
 /* Current Tinygrad schedule/rangeify.py:_limit_bufs visitor.  STAGE, AFTER,
@@ -2908,7 +3303,8 @@ static PolyPatternMatcher *poly_pm_copy_to_store(void) {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "store")), convert_store_copy},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_COPY, NULL, 0, "copy")), convert_copy},
   };
-  pm = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  pm =
+      poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return pm;
 }
 
@@ -2936,7 +3332,8 @@ static PolyPatternMatcher *poly_pm_add_param_range_tags(void) {
   PolyRule rules[] = {
       {poly_upat_ops(ops, NULL, 0, "x"), add_param_range_tag},
   };
-  pm = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  pm =
+      poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return pm;
 }
 

@@ -5,6 +5,9 @@
  * unified_rewrite (top-down mode).
  */
 
+#include "compiler_query.h"
+#include "ctx.h"
+#include "hashmap.h"
 #include "uop/upat.h"
 #include "arena.h"
 #include "bigint.h"
@@ -67,7 +70,7 @@ static PolyUPatThreadRegistry *upat_thread_registry_get(bool create) {
     return NULL;
   PolyUPatThreadRegistry *registry = pthread_getspecific(g_upat_thread_key);
   if (!registry && create) {
-    registry = calloc(1, sizeof(*registry));
+    registry = poly_compiler_calloc(1, sizeof(*registry));
     if (!registry) return NULL;
     if (pthread_setspecific(g_upat_thread_key, registry) != 0) {
       free(registry);
@@ -83,7 +86,7 @@ static bool upat_thread_register(void *ptr, bool matcher) {
   if (!registry) return false;
   for (PolyUPatThreadOwned *owned = registry->head; owned; owned = owned->next)
     if (owned->ptr == ptr && owned->matcher == matcher) return true;
-  PolyUPatThreadOwned *owned = malloc(sizeof(*owned));
+  PolyUPatThreadOwned *owned = poly_compiler_malloc(sizeof(*owned));
   if (!owned) return false;
   *owned = (PolyUPatThreadOwned){.ptr = ptr, .matcher = matcher, .next = registry->head};
   registry->head = owned;
@@ -129,17 +132,82 @@ static PolyOps opset_first(PolyOpSet s) {
   return (PolyOps)0;
 }
 
+/* A speculative query owns every descriptor it creates, including incomplete
+ * pattern trees. Existing TLS matchers remain borrowed and their stats/traces
+ * are not touched. Cache slots created here are reset before descriptors die. */
+static bool query_pattern_own(void *ptr, bool matcher) {
+  PolyCompilerQuery *query = poly_active_compiler_query;
+  if (!query) return true;
+  PolyUPatThreadOwned *owned = poly_compiler_malloc(sizeof(*owned));
+  if (!owned) return false;
+  *owned = (PolyUPatThreadOwned){.ptr = ptr, .matcher = matcher, .next = query->patterns};
+  query->patterns = owned;
+  return true;
+}
+
+static void query_pattern_forget(void *ptr) {
+  if (!poly_active_compiler_query) return;
+  PolyUPatThreadOwned **link = &poly_active_compiler_query->patterns;
+  while (*link) {
+    if ((*link)->ptr == ptr) {
+      PolyUPatThreadOwned *owned = *link;
+      *link = owned->next;
+      free(owned);
+      return;
+    }
+    link = &(*link)->next;
+  }
+}
+
+void poly_pm_query_cleanup(void) {
+  PolyCompilerQuery *query = poly_active_compiler_query;
+  if (!query) return;
+  for (size_t i = 0; i < query->n_cache_slots; i++)
+    *query->cache_slots[i] = NULL;
+  query->n_cache_slots = 0;
+  /* Detach the list before destruction. Individual destructors also work for
+   * early releases and otherwise search the remaining list on every call. */
+  PolyUPatThreadOwned *owned = query->patterns;
+  query->patterns = NULL;
+  while (owned) {
+    PolyUPatThreadOwned *next = owned->next;
+    if (owned->matcher)
+      pm_destroy_one(owned->ptr);
+    else
+      upat_free_one(owned->ptr);
+    free(owned);
+    owned = next;
+  }
+}
+
+PolyPatternMatcher *poly_pm_thread_cache_scoped(PolyPatternMatcher **slot, PolyPatternMatcher *pm) {
+  PolyCompilerQuery *query = poly_active_compiler_query;
+  if (!query) return poly_pm_thread_cache(pm);
+  if (!pm) return NULL;
+  if (query->n_cache_slots == sizeof(query->cache_slots) / sizeof(*query->cache_slots)) {
+    query->failed = true;
+    return NULL;
+  }
+  query->cache_slots[query->n_cache_slots++] = slot;
+  return pm;
+}
+
 /* Pattern constructors */
 
 static PolyUPat *upat_alloc(void) {
-  return calloc(1, sizeof(PolyUPat));
+  PolyUPat *p = poly_compiler_calloc(1, sizeof(PolyUPat));
+  if (p && !query_pattern_own(p, false)) {
+    free(p);
+    return NULL;
+  }
+  return p;
 }
 
 static PolyOpSet compute_early_reject(PolyUPat **src, int n_src) {
   PolyOpSet rej = {{0, 0}};
   if (!src) return rej;
   for (int i = 0; i < n_src; i++) {
-    if (src[i]->has_ops && opset_popcount(src[i]->ops) == 1)
+    if (src[i] && src[i]->has_ops && opset_popcount(src[i]->ops) == 1)
       rej = poly_opset_add(rej, opset_first(src[i]->ops));
   }
   return rej;
@@ -147,19 +215,21 @@ static PolyOpSet compute_early_reject(PolyUPat **src, int n_src) {
 
 static PolyUPat **dup_src(PolyUPat **src, int n) {
   if (!src || n == 0) return NULL;
-  PolyUPat **d = malloc(n * sizeof(PolyUPat *));
-  memcpy(d, src, n * sizeof(PolyUPat *));
+  PolyUPat **d = poly_compiler_malloc(n * sizeof(PolyUPat *));
+  if (d) memcpy(d, src, n * sizeof(PolyUPat *));
   return d;
 }
 
 PolyUPat *poly_upat_any(const char *name) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->name = name;
   return p;
 }
 
 PolyUPat *poly_upat_cvar(const char *name) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->has_ops = true;
   p->ops = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CONST);
   p->name = name;
@@ -168,6 +238,7 @@ PolyUPat *poly_upat_cvar(const char *name) {
 
 PolyUPat *poly_upat_const_val(PolyArg val) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->has_ops = true;
   p->ops = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CONST);
   p->match_arg = true;
@@ -179,7 +250,7 @@ PolyUPat *poly_upat_const(PolyArg val, PolyDType dtype) {
   /* tinygrad 2026-08-22/a9069c177a9d uop/ops.py:1368 UPat.const. */
   PolyUPat *p = poly_upat_const_val(val);
   if (!p) return NULL;
-  p->dtypes = malloc(sizeof(*p->dtypes));
+  p->dtypes = poly_compiler_malloc(sizeof(*p->dtypes));
   if (!p->dtypes) {
     upat_free_one(p);
     return NULL;
@@ -191,9 +262,14 @@ PolyUPat *poly_upat_const(PolyArg val, PolyDType dtype) {
 
 PolyUPat *poly_upat_op(PolyOps op, PolyUPat **src, int n_src, const char *name) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->has_ops = true;
   p->ops = poly_opset_add((PolyOpSet){{0, 0}}, op);
   p->src = dup_src(src, n_src);
+  if (src && n_src && !p->src) {
+    upat_free_one(p);
+    return NULL;
+  }
   p->n_src = n_src;
   p->strict_length = (src != NULL);
   p->name = name;
@@ -203,9 +279,14 @@ PolyUPat *poly_upat_op(PolyOps op, PolyUPat **src, int n_src, const char *name) 
 
 PolyUPat *poly_upat_ops(PolyOpSet ops, PolyUPat **src, int n_src, const char *name) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->has_ops = true;
   p->ops = ops;
   p->src = dup_src(src, n_src);
+  if (src && n_src && !p->src) {
+    upat_free_one(p);
+    return NULL;
+  }
   p->n_src = n_src;
   p->strict_length = (src != NULL);
   p->name = name;
@@ -226,7 +307,7 @@ PolyUPat *poly_upat_op2(PolyOps op, PolyUPat *s0, PolyUPat *s1, const char *name
 PolyUPat *poly_upat_op2c(PolyOps op, PolyUPat *s0, PolyUPat *s1, const char *name) {
   PolyUPat *arr[] = {s0, s1};
   PolyUPat *p = poly_upat_op(op, arr, 2, name);
-  p->commutative = true;
+  if (p) p->commutative = true;
   return p;
 }
 
@@ -266,7 +347,7 @@ PolyUPat *poly_upat_repeat_src(PolyUPat *p, PolyUPat *src) {
   /* Tinygrad 2026-08-22/a9069c177a9d uop/ops.py:1299-1301 stores
    * `src=UPat(...)` as one repeated source pattern. */
   if (!p || !src) return NULL;
-  PolyUPat **repeated = malloc(sizeof(*repeated));
+  PolyUPat **repeated = poly_compiler_malloc(sizeof(*repeated));
   if (!repeated) return NULL;
   repeated[0] = src;
   free(p->src);
@@ -287,7 +368,7 @@ PolyUPat *poly_upat_named(PolyUPat *p, const char *name) {
 PolyUPat *poly_upat_set_dtype(PolyUPat *p, const PolyDType *dtypes, int n) {
   /* C constructor mechanics for Tinygrad UPat(..., dtype=...). */
   if (!p || !dtypes || n <= 0) return p;
-  PolyDType *copy = malloc((size_t)n * sizeof(*copy));
+  PolyDType *copy = poly_compiler_malloc((size_t)n * sizeof(*copy));
   if (!copy) return NULL;
   memcpy(copy, dtypes, (size_t)n * sizeof(*copy));
   free(p->dtypes);
@@ -298,8 +379,13 @@ PolyUPat *poly_upat_set_dtype(PolyUPat *p, const PolyDType *dtypes, int n) {
 
 PolyUPat *poly_upat_dtype(const char *name, PolyDType *dtypes, int n) {
   PolyUPat *p = upat_alloc();
+  if (!p) return NULL;
   p->name = name;
-  p->dtypes = malloc(n * sizeof(PolyDType));
+  p->dtypes = poly_compiler_malloc(n * sizeof(PolyDType));
+  if (!p->dtypes) {
+    upat_free_one(p);
+    return NULL;
+  }
   memcpy(p->dtypes, dtypes, n * sizeof(PolyDType));
   p->n_dtypes = n;
   return p;
@@ -319,6 +405,7 @@ PolyUPat *poly_upat_or_casted(PolyUPat *p) {
 
 static void upat_free_one(PolyUPat *p) {
   if (!p) return;
+  query_pattern_forget(p);
   free(p->src);
   free(p->dtypes);
   free(p);
@@ -376,7 +463,8 @@ static bool bindings_add(PolyBindings *b, const char *name, PolyUOp *uop) {
   int extra_idx = b->n - POLY_BINDINGS_INLINE;
   if (extra_idx >= b->extra_cap) {
     int new_cap = b->extra_cap ? b->extra_cap * 2 : 16;
-    PolyBindingEntry *new_extra = realloc(b->extra, (size_t)new_cap * sizeof(PolyBindingEntry));
+    PolyBindingEntry *new_extra =
+        poly_compiler_realloc(b->extra, (size_t)new_cap * sizeof(PolyBindingEntry));
     if (!new_extra) return false;
     b->extra = new_extra;
     b->extra_cap = new_cap;
@@ -634,7 +722,7 @@ static void *pm_index_realloc(void *ptr, size_t bytes) {
   }
   if (pm_index_fail_after > 0) pm_index_fail_after--;
 #endif
-  return realloc(ptr, bytes);
+  return poly_compiler_realloc(ptr, bytes);
 }
 
 /* PatternMatcher.pdict construction: publish an index only after allocation.
@@ -660,27 +748,33 @@ static PolyPatternMatcher *poly_pm_new_impl(
     int n_rules
 ) {
   if (n_rules < 0 || (n_rules > 0 && !rules)) return NULL;
-  PolyPatternMatcher *pm = calloc(1, sizeof(PolyPatternMatcher));
+  PolyPatternMatcher *pm = poly_compiler_calloc(1, sizeof(PolyPatternMatcher));
   if (!pm) return NULL;
+  if (!query_pattern_own(pm, true)) {
+    free(pm);
+    return NULL;
+  }
   if (n_rules > 0) {
-    pm->rules = malloc((size_t)n_rules * sizeof(PolyRule));
-    pm->stats = calloc((size_t)n_rules, sizeof(PolyRuleStats));
+    pm->rules = poly_compiler_malloc((size_t)n_rules * sizeof(PolyRule));
+    pm->stats = poly_compiler_calloc((size_t)n_rules, sizeof(PolyRuleStats));
     if (!pm->rules || !pm->stats) {
-      free(pm->rules);
-      free(pm->stats);
-      free(pm);
+      pm_destroy_one(pm);
       return NULL;
     }
     memcpy(pm->rules, rules, (size_t)n_rules * sizeof(PolyRule));
   }
   pm->n_rules = n_rules;
-  pm->stats_enabled = pm_stats_env_enabled();
-  pm->trace_fp = pm_trace_open(&pm->trace_owned);
+  pm->stats_enabled = !poly_active_compiler_query && pm_stats_env_enabled();
+  pm->trace_fp = poly_active_compiler_query ? NULL : pm_trace_open(&pm->trace_owned);
   for (int i = 0; i < n_rules; i++)
     pm->stats[i].name = (names && names[i]) ? names[i] : "<unnamed>";
 
   for (int i = 0; i < n_rules; i++) {
     PolyUPat *p = rules[i].pat;
+    if (!p || (poly_active_compiler_query && poly_active_compiler_query->failed)) {
+      poly_pm_destroy(pm);
+      return NULL;
+    }
     if (!p->has_ops) {
       /* Pattern matches any op — add to all op lists */
       for (int j = 0; j < POLY_OP_COUNT; j++) {
@@ -709,8 +803,8 @@ PolyPatternMatcher *poly_pm_new_named(const PolyNamedRule *rules, int n_rules) {
   if (n_rules < 0 || (n_rules > 0 && !rules)) return NULL;
   if (n_rules == 0) return poly_pm_new_impl(NULL, NULL, 0);
 
-  PolyRule *plain = malloc((size_t)n_rules * sizeof(PolyRule));
-  const char **names = malloc((size_t)n_rules * sizeof(const char *));
+  PolyRule *plain = poly_compiler_malloc((size_t)n_rules * sizeof(PolyRule));
+  const char **names = poly_compiler_malloc((size_t)n_rules * sizeof(const char *));
   if (!plain || !names) {
     free(plain);
     free(names);
@@ -735,6 +829,7 @@ static void upat_thread_cache_register_pattern(PolyUPat *pat) {
 
 PolyPatternMatcher *poly_pm_thread_cache(PolyPatternMatcher *pm) {
   if (!pm) return NULL;
+  if (poly_active_compiler_query) return pm;
   for (int i = 0; i < pm->n_rules; i++)
     upat_thread_cache_register_pattern(pm->rules[i].pat);
   (void)upat_thread_register(pm, true);
@@ -743,6 +838,7 @@ PolyPatternMatcher *poly_pm_thread_cache(PolyPatternMatcher *pm) {
 
 static void pm_destroy_one(PolyPatternMatcher *pm) {
   if (!pm) return;
+  query_pattern_forget(pm);
   for (int i = 0; i < POLY_OP_COUNT; i++)
     free(pm->by_op[i].indices);
   if (pm->trace_owned && pm->trace_fp) fclose(pm->trace_fp);
@@ -774,11 +870,17 @@ static bool upat_rewrite_continue(PolyBindings *binds, void *opaque) {
   return state->result != NULL;
 }
 
-PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
-  if (!pm || !uop) return NULL;
+/* Keep one matching algorithm, specialized by the compiler so ordinary rules
+ * do not carry statistics/trace branches through every candidate attempt. */
+static inline __attribute__((always_inline)) PolyUOp *pm_rewrite_impl(
+    PolyCtx *ctx,
+    PolyPatternMatcher *pm,
+    PolyUOp *uop,
+    bool instrumented
+) {
   int op = (int)uop->op;
-  if (op < 0 || op >= POLY_OP_COUNT || pm->by_op[op].n == 0) return NULL;
-
+  bool trace = instrumented && pm->trace_fp;
+  bool statistics = instrumented && pm->stats_enabled;
   /* Compute src ops bitmask for early reject */
   PolyOpSet src_ops = {{0, 0}};
   for (int i = 0; i < uop->n_src; i++)
@@ -787,9 +889,9 @@ PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
   for (int i = 0; i < pm->by_op[op].n; i++) {
     int idx = pm->by_op[op].indices[i];
     PolyRule *rule = &pm->rules[idx];
-    PolyRuleStats *st = pm->stats_enabled ? &pm->stats[idx] : NULL;
-    PolyRuleStats *trace_st = pm->trace_fp ? &pm->stats[idx] : st;
-    double t0 = (st || pm->trace_fp) ? poly_now_ms() : 0.0;
+    PolyRuleStats *st = statistics ? &pm->stats[idx] : NULL;
+    PolyRuleStats *trace_st = trace ? &pm->stats[idx] : st;
+    double t0 = (st || trace) ? poly_now_ms() : 0.0;
     if (st) st->candidates++;
 
     /* Early reject: required ops must appear in sources */
@@ -799,7 +901,12 @@ PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
     }
     if (st) st->attempts++;
 
-    PolyBindings binds = {.n = 0};
+    /* Appending a binding initializes both fields. No slot at or beyond
+     * n may be read, including after pattern backtracking. */
+    PolyBindings binds;
+    binds.n = 0;
+    binds.extra = NULL;
+    binds.extra_cap = 0;
     PatRewriteContinuation rewrite = {
         .rule = rule,
         .ctx = ctx,
@@ -810,7 +917,7 @@ PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
     poly_bindings_free(&binds);
     if (rewrite.matched && st) st->pattern_matches++;
     if (accepted && rewrite.result != NULL) {
-      double dt = (st || pm->trace_fp) ? poly_now_ms() - t0 : 0.0;
+      double dt = (st || trace) ? poly_now_ms() - t0 : 0.0;
       if (st) {
         if (rewrite.result != uop) {
           st->rewrites++;
@@ -818,12 +925,34 @@ PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
         }
         st->total_ms += dt;
       }
-      if (rewrite.result != uop) pm_trace_emit_rewrite(pm, trace_st, uop, rewrite.result, dt);
+      if (trace && rewrite.result != uop)
+        pm_trace_emit_rewrite(pm, trace_st, uop, rewrite.result, dt);
       return rewrite.result;
     }
     if (st) st->total_ms += poly_now_ms() - t0;
   }
   return NULL;
+}
+
+PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop) {
+  if (!pm || !uop) return NULL;
+  int op = (int)uop->op;
+  if (op < 0 || op >= POLY_OP_COUNT || pm->by_op[op].n == 0) return NULL;
+
+  PolyCompilerQuery *query = ctx && ctx->compiler_query_active ? poly_active_compiler_query : NULL;
+  /* Charge the bounded rule block once; ordinary rewrites keep the inner
+   * candidate loop free of speculative-query checks. Untried rules are an
+   * intentionally conservative charge, never a way to exceed the budget. */
+  if (query) {
+    size_t attempts = (size_t)pm->by_op[op].n;
+    if (query->failed || query->steps_left < attempts) {
+      query->failed = true;
+      return NULL;
+    }
+    query->steps_left -= attempts;
+  }
+  if (!query && (pm->stats_enabled || pm->trace_fp)) return pm_rewrite_impl(ctx, pm, uop, true);
+  return pm_rewrite_impl(ctx, pm, uop, false);
 }
 
 int poly_pm_rule_count(const PolyPatternMatcher *pm) {
@@ -851,8 +980,9 @@ PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b)
   if ((size_t)total > SIZE_MAX / sizeof(PolyRule) ||
       (size_t)total > SIZE_MAX / sizeof(const char *))
     return NULL;
-  PolyRule *combined = total > 0 ? malloc((size_t)total * sizeof(PolyRule)) : NULL;
-  const char **names = total > 0 ? malloc((size_t)total * sizeof(const char *)) : NULL;
+  PolyRule *combined = total > 0 ? poly_compiler_malloc((size_t)total * sizeof(PolyRule)) : NULL;
+  const char **names =
+      total > 0 ? poly_compiler_malloc((size_t)total * sizeof(const char *)) : NULL;
   if (total > 0 && (!combined || !names)) {
     free(combined);
     free(names);
@@ -891,7 +1021,7 @@ typedef struct {
 static bool ws_push(WorkStack *ws, PolyUOp *n, int stage, PolyUOp *new_n) {
   if (ws->top >= ws->cap) {
     int new_cap = ws->cap ? ws->cap * 2 : 256;
-    WorkItem *new_items = realloc(ws->items, (size_t)new_cap * sizeof(WorkItem));
+    WorkItem *new_items = poly_compiler_realloc(ws->items, (size_t)new_cap * sizeof(WorkItem));
     if (!new_items) return false;
     ws->items = new_items;
     ws->cap = new_cap;
@@ -908,11 +1038,14 @@ typedef struct WaitNode {
 
 static bool waitlist_add(PolyMap *wl, PolyUOp *key, WorkItem item) {
   uint32_t h = poly_ptr_hash(key);
-  WaitNode *node = malloc(sizeof(WaitNode));
+  WaitNode *node = poly_compiler_malloc(sizeof(WaitNode));
   if (!node) return false;
   node->item = item;
   node->next = poly_map_get(wl, h, key, poly_ptr_eq);
-  poly_map_set(wl, h, key, node, poly_ptr_eq);
+  if (!poly_map_try_set(wl, h, key, node, poly_ptr_eq)) {
+    free(node);
+    return false;
+  }
   return true;
 }
 
@@ -997,6 +1130,7 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
 ) {
   if (!ctx || !sink) return NULL;
 
+  PolyCompilerQuery *query = ctx->compiler_query_active ? poly_active_compiler_query : NULL;
   void *prev_userctx = g_graph_rewrite_userctx;
   g_graph_rewrite_userctx = user_ctx;
 
@@ -1009,7 +1143,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
   int stack_limit = rewrite_stack_limit();
 
   if (!replace || !on_stack || !waitlist) {
-    fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+    if (!poly_active_compiler_query)
+      fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
     failed = true;
     goto cleanup;
   }
@@ -1017,18 +1152,19 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
   /* Mark root as on_stack and push. */
   poly_map_set(on_stack, poly_ptr_hash(sink), sink, (void *)(uintptr_t)1, poly_ptr_eq);
   if (!ws_push(&ws, sink, 0, sink)) {
-    fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+    if (!poly_active_compiler_query)
+      fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
     failed = true;
     goto cleanup;
   }
 
   while (ws.top > 0) {
-    if (poly_compile_timed_out()) {
+    if (poly_compile_timed_out() || !poly_compiler_query_step(query)) {
       failed = true;
       goto cleanup;
     }
     if (ws.top > stack_limit) {
-      fprintf(stderr, "polygrad: graph_rewrite stack overflow\n");
+      if (!poly_active_compiler_query) fprintf(stderr, "polygrad: graph_rewrite stack overflow\n");
       failed = true;
       break;
     }
@@ -1049,7 +1185,7 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
         int n_seen_inline = 0;
         PolyMap *seen = NULL;
         while (cur) {
-          if (poly_compile_timed_out()) {
+          if (poly_compile_timed_out() || !poly_compiler_query_step(query)) {
             poly_map_destroy(seen);
             failed = true;
             goto cleanup;
@@ -1064,7 +1200,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
           if (!already_seen && seen)
             already_seen = poly_map_get(seen, poly_ptr_hash(cur), cur, poly_ptr_eq) != NULL;
           if (already_seen) {
-            fprintf(stderr, "polygrad: graph_rewrite fixed-point cycle\n");
+            if (!poly_active_compiler_query)
+              fprintf(stderr, "polygrad: graph_rewrite fixed-point cycle\n");
             if (seen) poly_map_destroy(seen);
             failed = true;
             goto cleanup;
@@ -1075,7 +1212,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
             if (!seen) {
               seen = poly_map_new(32);
               if (!seen) {
-                fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+                if (!poly_active_compiler_query)
+                  fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
                 failed = true;
                 goto cleanup;
               }
@@ -1110,7 +1248,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
 
       /* Stage 1 rebuilds from rewritten sources and applies top-down rewrite. */
       if (!ws_push(&ws, n, 1, new_n)) {
-        fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+        if (!poly_active_compiler_query)
+          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
         failed = true;
         goto cleanup;
       }
@@ -1120,7 +1259,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
         if (poly_map_get(on_stack, poly_ptr_hash(x), x, poly_ptr_eq)) continue;
         poly_map_set(on_stack, poly_ptr_hash(x), x, (void *)(uintptr_t)1, poly_ptr_eq);
         if (!ws_push(&ws, x, 0, x)) {
-          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+          if (!poly_active_compiler_query)
+            fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
           failed = true;
           goto cleanup;
         }
@@ -1131,9 +1271,11 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
       bool any_changed = false;
       bool heap_src = (new_n->n_src > 16);
       PolyUOp *new_src_buf[16];
-      PolyUOp **new_src = heap_src ? malloc((size_t)new_n->n_src * sizeof(PolyUOp *)) : new_src_buf;
+      PolyUOp **new_src =
+          heap_src ? poly_compiler_malloc((size_t)new_n->n_src * sizeof(PolyUOp *)) : new_src_buf;
       if (heap_src && !new_src) {
-        fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+        if (!poly_active_compiler_query)
+          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
         failed = true;
         goto cleanup;
       }
@@ -1142,7 +1284,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
         PolyUOp *rx = replace_get(replace, new_n->src[i]);
         if (!rx) {
           if (!waitlist_add(waitlist, new_n->src[i], (WorkItem){n, 1, new_n})) {
-            fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+            if (!poly_active_compiler_query)
+              fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
             if (heap_src) free(new_src);
             failed = true;
             goto cleanup;
@@ -1164,7 +1307,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
         if (!new_src_n || new_src_n == new_n) {
           replace_set(replace, n, new_n);
           if (!waitlist_flush(waitlist, n, &ws)) {
-            fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+            if (!poly_active_compiler_query)
+              fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
             if (heap_src) free(new_src);
             failed = true;
             goto cleanup;
@@ -1189,7 +1333,8 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
 
       /* Push the new node for full rewrite, then link back in stage 2. */
       if (!ws_push(&ws, n, 2, new_src_n) || !ws_push(&ws, new_src_n, 0, new_src_n)) {
-        fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+        if (!poly_active_compiler_query)
+          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
         failed = true;
         goto cleanup;
       }
@@ -1198,14 +1343,16 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
       PolyUOp *replaced = replace_get(replace, new_n);
       if (!replaced) {
         if (!waitlist_add(waitlist, new_n, (WorkItem){n, 2, new_n})) {
-          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+          if (!poly_active_compiler_query)
+            fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
           failed = true;
           goto cleanup;
         }
       } else {
         replace_set(replace, n, replaced);
         if (!waitlist_flush(waitlist, n, &ws)) {
-          fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
+          if (!poly_active_compiler_query)
+            fprintf(stderr, "polygrad: graph_rewrite allocation failure\n");
           failed = true;
           goto cleanup;
         }
@@ -1215,14 +1362,16 @@ PolyUOp *poly_graph_rewrite_ctx_ex2(
 
   if (poly_compile_timed_out()) failed = true;
   if (!failed && waitlist && poly_map_len(waitlist) > 0) {
-    fprintf(stderr, "polygrad: graph_rewrite unresolved waitlist\n");
+    if (!poly_active_compiler_query)
+      fprintf(stderr, "polygrad: graph_rewrite unresolved waitlist\n");
     failed = true;
   }
 
   if (!failed) {
     result = replace_get(replace, sink);
     if (!result) {
-      fprintf(stderr, "polygrad: graph_rewrite root was not rewritten\n");
+      if (!poly_active_compiler_query)
+        fprintf(stderr, "polygrad: graph_rewrite root was not rewritten\n");
       failed = true;
     }
   }
@@ -1309,7 +1458,8 @@ PolyUOp *poly_graph_walk_rewrite(
       /* Rebuild with rewritten sources */
       bool heap_src = (n->n_src > 16);
       PolyUOp *new_src_buf[16];
-      PolyUOp **new_src = heap_src ? malloc(n->n_src * sizeof(PolyUOp *)) : new_src_buf;
+      PolyUOp **new_src =
+          heap_src ? poly_compiler_malloc(n->n_src * sizeof(PolyUOp *)) : new_src_buf;
       bool changed = false;
 
       for (int i = 0; i < n->n_src; i++) {

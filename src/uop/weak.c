@@ -5,6 +5,7 @@
  * commit/lowering machinery, including pm_lower_index_dtype.
  */
 
+#include "compiler_query.h"
 #include "uop/weak.h"
 #include "utils.h"
 #include <stdlib.h>
@@ -77,7 +78,7 @@ static PolyDType dtype_from_uop(PolyUOp *u, PolyUOp **src, int n_src) {
 static PolyUOp *commit_srcs_at(PolyCtx *ctx, PolyUOp *u, PolyDType dtype) {
   PolyUOp *src_inline[16];
   PolyUOp **src = u->n_src > (int)(sizeof(src_inline) / sizeof(src_inline[0]))
-                      ? malloc((size_t)u->n_src * sizeof(*src))
+                      ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src))
                       : src_inline;
   if (!src) return NULL;
   bool changed = false;
@@ -137,7 +138,7 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
   (void)b;
   PolyUOp *src_inline[16];
   PolyUOp **src = u->n_src > (int)(sizeof(src_inline) / sizeof(src_inline[0]))
-                      ? malloc((size_t)u->n_src * sizeof(*src))
+                      ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src))
                       : src_inline;
   if (!src) return NULL;
   bool changed = false;
@@ -185,7 +186,7 @@ static PolyUOp *lower_weak_after_value(PolyCtx *ctx, PolyUOp *u, const PolyBindi
   if (u->n_src < 1) return NULL;
   PolyUOp *value = weak_cast_src(u->src[0]);
   if (!value || poly_dtype_is_weak(value->dtype)) return NULL;
-  PolyUOp **src = malloc((size_t)u->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
   src[0] = value;
@@ -267,7 +268,7 @@ static PolyUOp *commit_weak_store(PolyCtx *ctx, PolyUOp *u, const PolyBindings *
   (void)b;
   PolyUOp *src_inline[16];
   PolyUOp **src = u->n_src > (int)(sizeof(src_inline) / sizeof(src_inline[0]))
-                      ? malloc((size_t)u->n_src * sizeof(*src))
+                      ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src))
                       : src_inline;
   if (!src) return NULL;
   memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
@@ -363,7 +364,7 @@ PolyUOp *poly_lower_weak_srcs(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
 
   PolyUOp *src_inline[16];
   PolyUOp **src = u->n_src > (int)(sizeof(src_inline) / sizeof(src_inline[0]))
-                      ? malloc((size_t)u->n_src * sizeof(*src))
+                      ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src))
                       : src_inline;
   if (!src) return NULL;
   bool changed = false;
@@ -387,7 +388,7 @@ static PolyUOp *narrow_gated_long_index(PolyCtx *ctx, PolyUOp *idx, const PolyBi
   PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_INT32);
   PolyUOp *valid =
       poly_uop3(ctx, POLY_OP_WHERE, POLY_INT32, coord->src[0], narrow, invalid, poly_arg_none());
-  PolyUOp **src = malloc((size_t)idx->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)idx->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, idx->src, (size_t)idx->n_src * sizeof(*src));
   src[1] = valid;

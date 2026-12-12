@@ -1,0 +1,467 @@
+/* Optional compiler analysis must never turn allocation failure into a crash,
+ * a partial proof, a caller-state change, or a leaked private context. Linker
+ * wrappers inject only while that private scope is active, including allocations
+ * in the shared passes, not in this harness or the caller's graph construction. */
+#include "polygrad.h"
+#include "ctx.h"
+#include "device.h"
+#include "mixin/movement.h"
+#include "bigint.h"
+#include "error.h"
+#include "uop/ops.h"
+#include "uop/upat.h"
+#include "codegen/simplify.h"
+#include <unistd.h>
+#include <sys/stat.h>
+#include "schedule/rangeify.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *ptr, size_t size);
+char *__real_strdup(const char *text);
+static int fail_at = -1, allocations;
+static bool fail_allocation(void) {
+  return poly_active_compiler_query && allocations++ == fail_at;
+}
+void *__wrap_malloc(size_t size) {
+  return fail_allocation() ? NULL : __real_malloc(size);
+}
+void *__wrap_calloc(size_t count, size_t size) {
+  return fail_allocation() ? NULL : __real_calloc(count, size);
+}
+void *__wrap_realloc(void *ptr, size_t size) {
+  return fail_allocation() ? NULL : __real_realloc(ptr, size);
+}
+char *__wrap_strdup(const char *text) {
+  return fail_allocation() ? NULL : __real_strdup(text);
+}
+
+static PolyUOp *find_reduction(PolyCtx *ctx, PolyUOp *root) {
+  int count = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &count), *red = NULL;
+  assert(topo);
+  for (int i = 0; i < count; i++)
+    if (topo[i]->op == POLY_OP_REDUCE) red = topo[i];
+  poly_uop_toposort_free(topo);
+  assert(red);
+  return red;
+}
+
+static void check_query(PolyCtx *ctx, PolyUOp *red, bool expected) {
+  PolyDiagnostic before, after;
+  int before_status = poly_ctx_error_copy(ctx, &before, sizeof(before));
+  size_t cse = poly_map_len(ctx->cse), shapes = poly_map_len(ctx->shape_cache);
+  size_t bytes = ctx->uop_storage_bytes;
+  uint64_t operation = ctx->next_operation_id;
+  assert(poly_gather_collapse_proven(ctx, red, 4096, 100000) == expected);
+  assert(!poly_active_compiler_query);
+  assert(poly_ctx_error_copy(ctx, &after, sizeof(after)) == before_status);
+  assert(memcmp(&before, &after, sizeof(before)) == 0);
+  assert(poly_map_len(ctx->cse) == cse && poly_map_len(ctx->shape_cache) == shapes);
+  assert(ctx->uop_storage_bytes == bytes && ctx->next_operation_id == operation);
+}
+
+static void check_borrowed_instrumentation(void) {
+  char path[] = "/tmp/polygrad-gather-query-trace-XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0);
+  close(fd);
+  setenv("POLY_TRACK_MATCH_STATS", "1", 1);
+  setenv("POLY_REWRITE_TRACE_JSON", path, 1);
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_uop(ctx, POLY_OP_DEVICE, POLY_VOID, NULL, 0, poly_arg_str("CPU"));
+  PolyUOp *data = poly_uop_new_buffer(ctx, device, 38178, POLY_FLOAT64, 0);
+  PolyUOp *indices = poly_uop_new_buffer(ctx, device, 38178, POLY_INT64, 1);
+  PolyUOp *red = find_reduction(ctx, poly_uop_gather_dim(ctx, data, 0, indices));
+  PolyPatternMatcher *matchers[] = {poly_symbolic(), poly_pm_load_collapse()};
+  PolyRuleStats *before[2];
+  int counts[2];
+  for (int m = 0; m < 2; m++) {
+    counts[m] = poly_pm_rule_count(matchers[m]);
+    before[m] = calloc((size_t)counts[m], sizeof(PolyRuleStats));
+    assert(before[m]);
+    for (int i = 0; i < counts[m]; i++)
+      assert(poly_pm_get_rule_stats(matchers[m], i, &before[m][i]) == 0);
+  }
+  struct stat old_file, new_file;
+  assert(stat(path, &old_file) == 0);
+  check_query(ctx, red, true);
+  assert(stat(path, &new_file) == 0 && new_file.st_size == old_file.st_size);
+  for (int m = 0; m < 2; m++) {
+    for (int i = 0; i < counts[m]; i++) {
+      PolyRuleStats after;
+      assert(poly_pm_get_rule_stats(matchers[m], i, &after) == 0);
+      assert(memcmp(&after, &before[m][i], sizeof(after)) == 0);
+    }
+    free(before[m]);
+  }
+  poly_ctx_destroy(ctx);
+  unlink(path);
+  puts("gather query: borrowed matcher statistics and traces unchanged");
+}
+
+static int count_partials(PolyCtx *ctx, PolyUOp *root) {
+  int n = 0, partials = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
+  assert(topo);
+  for (int i = 0; i < n; ++i)
+    partials += topo[i]->op == POLY_OP_CONTIGUOUS;
+  poly_uop_toposort_free(topo);
+  return partials;
+}
+
+static void check_disabled(void) {
+  setenv("POLY_GATHER_COLLAPSE", "0", 1);
+  PolyCtx *ctx = poly_ctx_new();
+  unsetenv("POLY_GATHER_COLLAPSE");
+  assert(ctx);
+  PolyUOp *device = poly_device_uop(ctx, POLY_DEVICE_CPU);
+  PolyUOp *data = poly_uop_new_buffer(ctx, device, 38178, POLY_FLOAT64, 0);
+  PolyUOp *ids = poly_uop_new_buffer(ctx, device, 4, POLY_INT32, 1);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_gather_dim(ctx, data, 0, ids));
+  allocations = 0;
+  PolyUOp *graph = poly_apply_earliest_rewrites(ctx, sink);
+  assert(graph && allocations == 0 && count_partials(ctx, graph) == 1);
+  poly_ctx_destroy(ctx);
+}
+
+static void check_independent_fallback(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop(ctx, POLY_DEVICE_CPU);
+  PolyUOp *data = poly_uop_new_buffer(ctx, device, 38178, POLY_FLOAT64, 0);
+  PolyUOp *roots[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *ids = poly_uop_new_buffer(ctx, device, 4, POLY_INT32, i + 1);
+    roots[i] = poly_uop_gather_dim(ctx, data, 0, ids);
+  }
+  PolyUOp *sink = poly_uop_sink(ctx, roots, 2);
+  for (int fail = 1; fail >= 0; fail--) {
+    fail_at = fail ? 0 : -1;
+    allocations = 0;
+    PolyUOp *graph = poly_apply_earliest_rewrites(ctx, sink);
+    fail_at = -1;
+    /* The failed query neither disables its sibling nor poisons a retry. */
+    assert(graph && allocations > 1 && !poly_active_compiler_query);
+    assert(count_partials(ctx, graph) == fail);
+  }
+  poly_ctx_destroy(ctx);
+}
+
+static void check_mask_admission(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  assert(ctx);
+  PolyUOp *device = poly_device_uop(ctx, POLY_DEVICE_CPU);
+  PolyUOp *data = poly_uop_new_buffer(ctx, device, 38178, POLY_FLOAT32, 0);
+  for (int integer = 0; integer < 2; integer++) {
+    PolyUOp *mask = poly_uop_new_buffer(ctx, device, 38178, integer ? POLY_INT32 : POLY_FLOAT32, 1);
+    PolyUOp *condition = poly_uop2(
+        ctx, POLY_OP_CMPNE, POLY_BOOL, mask, poly_uop_const_like_int(ctx, mask, 0), poly_arg_none()
+    );
+    PolyUOp *value = poly_uop_where(ctx, condition, data, poly_uop_const_like_int(ctx, data, 0));
+    PolyUOp *red = poly_uop_reduce_axis(ctx, POLY_OP_ADD, value, (int64_t[]){0}, 1);
+    allocations = 0;
+    check_query(ctx, red, false);
+    /* A data mask has no generated coordinate to collapse. Reject it before
+     * allocating a context, regardless of floating-point or integer dtype. */
+    assert(allocations == 0);
+  }
+  /* Even an actual coordinate can match multiple times when the other
+   * comparison operand varies along the same axis. */
+  PolyUOp *ids = poly_uop_new_buffer(ctx, device, 38178, POLY_INT32, 2);
+  PolyUOp *r = poly_uop_arange_int_dtype(ctx, 0, 38178, 1, POLY_INT32);
+  PolyUOp *cond = poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, r, ids, poly_arg_none());
+  PolyUOp *v = poly_uop_where(ctx, cond, poly_uop_const_like_int(ctx, data, 0), data);
+  PolyUOp *red = poly_uop_reduce_axis(ctx, POLY_OP_ADD, v, (int64_t[]){0}, 1);
+  allocations = 0;
+  check_query(ctx, red, false);
+  PolyUOp *graph = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, red));
+  assert(graph && count_partials(ctx, graph) == 1 && allocations == 0);
+  poly_ctx_destroy(ctx);
+  puts("gather query: ordinary data masks rejected without private allocations");
+}
+
+static void check_scatter_width(int width) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop(ctx, POLY_DEVICE_CPU);
+  PolyUOp *ids = poly_uop_new_buffer(ctx, device, 38178, POLY_INT32, 0);
+  PolyUOp *values = poly_uop_new_buffer(ctx, device, 38178, POLY_FLOAT32, 1);
+  PolyUOp *r = poly_uop_cast(ctx, poly_uop_arange(ctx, 0, width, 1), POLY_INT32);
+  ids = poly_uop_expand(
+      ctx, poly_uop_reshape(ctx, ids, (int64_t[]){38178, 1}, 2), (int64_t[]){38178, width}, 2
+  );
+  values = poly_uop_expand(
+      ctx, poly_uop_reshape(ctx, values, (int64_t[]){38178, 1}, 2), (int64_t[]){38178, width}, 2
+  );
+  r = poly_uop_expand(
+      ctx, poly_uop_reshape(ctx, r, (int64_t[]){1, width}, 2), (int64_t[]){38178, width}, 2
+  );
+  PolyUOp *condition = poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, ids, r, poly_arg_none());
+  PolyUOp *masked = poly_uop_where(ctx, condition, poly_uop_const_like_int(ctx, values, 0), values);
+  PolyUOp *reduce = poly_uop_reduce_axis(ctx, POLY_OP_ADD, masked, (int64_t[]){0}, 1);
+  allocations = 0;
+  check_query(ctx, reduce, false);
+  assert(allocations == 0);
+  allocations = 0;
+  PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, reduce));
+  assert(rewritten);
+  assert(count_partials(ctx, rewritten) == 1 && allocations == 0);
+  poly_ctx_destroy(ctx);
+}
+
+static void check_data_generated_masks(void) {
+  for (int kind = 0; kind < 3; kind++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *device = poly_device_uop(ctx, POLY_DEVICE_CPU);
+    int64_t n = 38178;
+    PolyUOp *data = poly_uop_new_buffer(ctx, device, n, POLY_FLOAT32, 0);
+    PolyUOp *mask = poly_uop_new_buffer(ctx, device, kind ? 2 * n : n - 2, POLY_INT32, 1);
+    if (!kind)
+      mask = poly_uop_pad(ctx, mask, (int64_t[][2]){{1, 1}}, 1);
+    else {
+      mask = poly_uop_reshape(ctx, mask, (int64_t[]){2, n}, 2);
+      mask = poly_uop_reduce_axis(ctx, POLY_OP_ADD, mask, (int64_t[]){0}, 1);
+      if (kind == 2) mask = poly_uop_add(ctx, mask, poly_uop_const_like_int(ctx, mask, 1));
+    }
+    assert(mask);
+    PolyUOp *pred = poly_uop2(
+        ctx, POLY_OP_CMPNE, POLY_BOOL, mask, poly_uop_const_like_int(ctx, mask, 0), poly_arg_none()
+    );
+    PolyUOp *val = poly_uop_where(ctx, pred, poly_uop_const_like_int(ctx, data, 0), data);
+    PolyUOp *red = poly_uop_reduce_axis(ctx, POLY_OP_ADD, val, (int64_t[]){0}, 1);
+    assert(red);
+    allocations = 0;
+    check_query(ctx, red, false);
+    int count = allocations;
+    allocations = 0;
+    PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, red));
+    assert(rewritten);
+    int partial = count_partials(ctx, rewritten);
+    printf(
+        "mask=%s private=%d earliest=%d partials=%d\n",
+        kind == 0   ? "pad"
+        : kind == 1 ? "reduce"
+                    : "reduce_plus",
+        count, allocations, partial
+    );
+    assert(partial == 1 && count == 0 && allocations == 0);
+    poly_ctx_destroy(ctx);
+  }
+}
+
+/* The generated coordinate varies between output columns and is constant
+ * on the reduced axis, even at and beyond the index count. */
+static void check_scatter_admission(void) {
+  const int widths[] = {16, 38177, 38178, 65536};
+  for (size_t i = 0; i < sizeof(widths) / sizeof(widths[0]); i++)
+    check_scatter_width(widths[i]);
+}
+
+static void check_views(void) {
+  for (int kind = 0; kind < 5; kind++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *dev = poly_device_uop(ctx, POLY_DEVICE_CPU);
+    int64_t n = 38178, m = 4;
+    PolyUOp *x = poly_uop_new_buffer(ctx, dev, n, POLY_FLOAT64, 0);
+    PolyUOp *idx = poly_uop_new_buffer(ctx, dev, m, POLY_INT32, 1);
+    PolyUOp *red = find_reduction(ctx, poly_uop_gather_dim(ctx, x, 0, idx));
+    PolyUOp *body = red->src[0];
+    /* Freshly constructed reductions need not have populated the permutation shape cache. */
+    assert(body->op == POLY_OP_PERMUTE);
+    int uncached = poly_ctx_peek_shape(ctx, body).ndim < 0;
+    if (kind) {
+      assert(poly_uop_ndim(ctx, body) == 2);
+      if (kind == 1) body = poly_uop_reshape(ctx, body, (int64_t[]){n, 1, m, 1}, 4);
+      if (kind == 2) {
+        body = poly_uop_reshape(ctx, body, (int64_t[]){n, 1, m}, 3);
+        body = poly_uop_reshape(ctx, body, (int64_t[]){n, m}, 2);
+      }
+      if (kind == 3) {
+        body = poly_uop_reshape(ctx, body, (int64_t[]){n, 1, m}, 3);
+        body = poly_uop_permute(ctx, body, (int64_t[]){1, 2, 0}, 3);
+      }
+      /* Combining two input axes is outside the read-only stride proof. */
+      if (kind == 4) {
+        PolyUOp *r = poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_INT32);
+        r = poly_uop_reshape(ctx, r, (int64_t[]){n / 2, 2}, 2);
+        PolyUOp *v = poly_uop_reshape(ctx, x, (int64_t[]){n / 2, 2}, 2);
+        PolyUOp *cond = poly_uop2(
+            ctx, POLY_OP_CMPNE, POLY_BOOL, r, poly_uop_const_like_int(ctx, r, 4), poly_arg_none()
+        );
+        body = poly_uop_where(ctx, cond, poly_uop_const_like_int(ctx, v, 0), v);
+        body = poly_uop_reshape(ctx, body, (int64_t[]){n}, 1);
+      }
+      red = poly_uop_reduce_axis(ctx, POLY_OP_ADD, body, (int64_t[]){kind == 3 ? 2 : 0}, 1);
+      assert(red);
+    }
+    allocations = 0;
+    check_query(ctx, red, kind != 4);
+    printf("view=%d initial_permute_uncached=%d private=%d\n", kind, uncached, allocations);
+    assert(uncached && (kind == 4 ? allocations == 0 : allocations > 0));
+    poly_ctx_destroy(ctx);
+  }
+}
+
+/* Selecting -0 exposes whether a failed private query actually executed
+ * the split, including its extra +0 additions, through a fused consumer. */
+static void check_execution_fallback(void) {
+  for (int fail = 0; fail <= 1; fail++) {
+    PolyCtx *ctx = poly_ctx_new();
+    double *data = calloc(38178, sizeof(*data));
+    assert(ctx && data);
+    data[2] = -0.0;
+    data[3] = 4;
+    int32_t ids[] = {2, 3};
+    PolyTensor *x = poly_tensor_from_host(
+        ctx, data, 38178 * sizeof(*data), POLY_FLOAT64, (int64_t[]){38178}, 1
+    );
+    PolyTensor *idx = poly_tensor_from_host(ctx, ids, sizeof(ids), POLY_INT32, (int64_t[]){2}, 1);
+    PolyTensor *cpu_x = poly_tensor_to_device(ctx, x, POLY_DEVICE_CPU);
+    PolyTensor *cpu_idx = poly_tensor_to_device(ctx, idx, POLY_DEVICE_CPU);
+    PolyTensor *selected = poly_tensor_gather_dim(ctx, cpu_x, 0, cpu_idx);
+    PolyTensor *inv = poly_tensor_reciprocal(ctx, selected);
+    assert(inv);
+    double out[2];
+    allocations = 0;
+    fail_at = fail ? 0 : -1;
+    assert(poly_tensor_read(ctx, inv, out, sizeof(out)) == 0);
+    fail_at = -1;
+    printf(
+        "private failure=%d allocations=%d reciprocal=%g,%g\n", fail, allocations, out[0], out[1]
+    );
+    assert(allocations > 0 && !poly_active_compiler_query);
+    assert(out[0] == (fail ? INFINITY : -INFINITY) && out[1] == 0.25);
+    poly_tensor_release(inv);
+    poly_tensor_release(selected);
+    poly_tensor_release(cpu_idx);
+    poly_tensor_release(cpu_x);
+    poly_tensor_release(idx);
+    poly_tensor_release(x);
+    poly_ctx_destroy(ctx);
+    free(data);
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--fallback") == 0) {
+    check_disabled();
+    check_independent_fallback();
+    check_execution_fallback();
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "--scatter-admission") == 0) {
+    check_scatter_admission();
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "--admission") == 0) {
+    check_mask_admission();
+    check_data_generated_masks();
+    check_views();
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], "--instrumentation") == 0) {
+    check_borrowed_instrumentation();
+    return 0;
+  }
+  /* Optional proof limits do not constrain ordinary arbitrary-precision math. */
+  PolyInt one = {0}, large = {0}, rejected = {0};
+  assert(poly_int_from_i64(&one, 1));
+  assert(poly_int_shl(&large, &one, 2048) && large.n_limbs == 65);
+  PolyCompilerQuery bounded = {0};
+  poly_active_compiler_query = &bounded;
+  assert(!poly_int_shl(&rejected, &one, 2048) && bounded.failed);
+  poly_active_compiler_query = NULL;
+  poly_int_free(&rejected);
+  poly_int_free(&large);
+  poly_int_free(&one);
+  int failures = 0;
+  for (int computed = 0; computed < 3; computed++) {
+    PolyCtx *ctx = poly_ctx_new();
+    assert(ctx);
+    PolyUOp *device = poly_uop(ctx, POLY_OP_DEVICE, POLY_VOID, NULL, 0, poly_arg_str("CPU"));
+    PolyUOp *data =
+        poly_uop_new_buffer(ctx, device, 38178, computed == 2 ? POLY_INT32 : POLY_FLOAT64, 0);
+    PolyUOp *indices = poly_uop_new_buffer(ctx, device, 38178, POLY_INT64, 1);
+    if (computed == 1) data = poly_uop_add(ctx, data, poly_uop_const_like_int(ctx, data, 3));
+    if (computed == 2)
+      data = poly_uop2(
+          ctx, POLY_OP_CDIV, POLY_INT32, data, poly_uop_const_like_int(ctx, data, 2),
+          poly_arg_none()
+      );
+    PolyUOp *gather = poly_uop_gather_dim(ctx, data, 0, indices);
+    PolyUOp *red = find_reduction(ctx, gather);
+    PolyErrorScope scope;
+    poly_error_begin(ctx, &scope, "caller");
+    poly_error_set(ctx, "CALLER_ERROR", "test", "private proof must preserve this");
+    poly_error_end(ctx, &scope, -1);
+
+    fail_at = -1;
+    allocations = 0;
+    check_query(ctx, red, true);
+    int count = allocations;
+    assert(count > 37);
+    PolyCompilerQuery outer = {.steps_left = 17, .nodes_left = 7};
+    poly_active_compiler_query = &outer;
+    assert(!poly_gather_collapse_proven(ctx, red, 4096, 100000));
+    assert(poly_active_compiler_query == &outer && !outer.failed);
+    assert(allocations == count && outer.steps_left == 17 && outer.nodes_left == 7);
+    poly_active_compiler_query = NULL;
+    for (int i = 0; i < count; i++) {
+      fail_at = i;
+      allocations = 0;
+      check_query(ctx, red, false);
+      assert(allocations > i);
+    }
+    failures += count;
+    fail_at = -1;
+    allocations = 0;
+    check_query(ctx, red, true);
+    /* Cold matcher slots and partially built descriptors are rolled back too. */
+    assert(allocations == count);
+
+    if (!computed) {
+      bool proved = false;
+      size_t budget;
+      for (budget = 0; budget <= 4096; budget++) {
+        proved = poly_gather_collapse_proven(ctx, red, budget, 100000);
+        assert(!poly_active_compiler_query);
+        if (proved) break;
+      }
+      assert(proved && budget > 0);
+      printf("gather query: node budget needs %zu\n", budget);
+      for (budget = 0; budget <= 100000; budget++) {
+        proved = poly_gather_collapse_proven(ctx, red, 4096, budget);
+        assert(!poly_active_compiler_query);
+        if (proved) break;
+      }
+      assert(proved && budget > 0);
+      printf("gather query: rewrite budget needs %zu\n", budget);
+    }
+    /* Failure in the optional proof must leave the scheduler's old split,
+     * not fail the live compilation or partially publish the unsplit graph. */
+    fail_at = 0;
+    allocations = 0;
+    PolyUOp *fallback = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, gather));
+    assert(fallback && allocations > 0);
+    fail_at = -1;
+    assert(count_partials(ctx, fallback) == 1);
+    poly_ctx_destroy(ctx);
+    printf("gather query: %d allocation failures, computed=%d, retry passed\n", count, computed);
+    fflush(stdout);
+  }
+  /* Schedule live admission cases only after fault injection, so the first
+   * private proof also exercises construction of cold matcher caches. */
+  check_mask_admission();
+  check_data_generated_masks();
+  check_views();
+  check_scatter_admission();
+  check_disabled();
+  check_independent_fallback();
+  check_execution_fallback();
+  printf("gather query: %d allocation failures rejected with caller state preserved\n", failures);
+  return 0;
+}

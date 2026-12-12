@@ -5,6 +5,7 @@
  * constant folding, cast folding, basic identities.
  */
 
+#include "compiler_query.h"
 #include "uop/upat.h"
 #include "bigint.h"
 #include "ctx.h"
@@ -760,9 +761,9 @@ static void poly_uop_minmax_compute(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int
           int new_cap = stack_cap * 2;
           MinMaxFrame *new_stack = NULL;
           if (stack == stack_buf)
-            new_stack = malloc((size_t)new_cap * sizeof(MinMaxFrame));
+            new_stack = poly_compiler_malloc((size_t)new_cap * sizeof(MinMaxFrame));
           else
-            new_stack = realloc(stack, (size_t)new_cap * sizeof(MinMaxFrame));
+            new_stack = poly_compiler_realloc(stack, (size_t)new_cap * sizeof(MinMaxFrame));
           if (!new_stack) {
             ok = false;
             break;
@@ -2045,7 +2046,7 @@ static bool exact_int_range_query(
   if (!ctx || !root || !out) return false;
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
-  ExactIntRange *ranges = n > 0 ? calloc((size_t)n, sizeof(*ranges)) : NULL;
+  ExactIntRange *ranges = n > 0 ? poly_compiler_calloc((size_t)n, sizeof(*ranges)) : NULL;
 #ifdef POLY_TESTING
   if (exact_int_range_alloc_fail) {
     free(ranges);
@@ -2280,7 +2281,7 @@ static PolyUOp *rule_after_canonicalize(PolyCtx *ctx, PolyUOp *root, const PolyB
   }
 
   PolyUOp *inline_srcs[64];
-  PolyUOp **srcs = cap <= 64 ? inline_srcs : malloc(cap * sizeof(*srcs));
+  PolyUOp **srcs = cap <= 64 ? inline_srcs : poly_compiler_malloc(cap * sizeof(*srcs));
   if (!srcs) return NULL;
   int n_src = 1;
   srcs[0] = root->src[0];
@@ -2711,8 +2712,8 @@ static bool where_on_load_can_move(PolyCtx *ctx, PolyUOp *clause, PolyUOp *idx) 
     return false;
   }
 
-  PolyUOp **idx_ranges = malloc((size_t)n_idx_topo * sizeof(*idx_ranges));
-  PolyUOp **clause_ranges = malloc((size_t)n_clause_topo * sizeof(*clause_ranges));
+  PolyUOp **idx_ranges = poly_compiler_malloc((size_t)n_idx_topo * sizeof(*idx_ranges));
+  PolyUOp **clause_ranges = poly_compiler_malloc((size_t)n_clause_topo * sizeof(*clause_ranges));
   if (!idx_ranges || !clause_ranges) {
     free(idx_ranges);
     free(clause_ranges);
@@ -2776,8 +2777,8 @@ static PolyUOp *where_on_load(PolyCtx *ctx, PolyUOp *cond, PolyUOp *index, PolyU
     free(load_clauses);
     return NULL;
   }
-  PolyUOp **moved = malloc((size_t)n_where * sizeof(*moved));
-  PolyUOp **keep = malloc((size_t)n_where * sizeof(*keep));
+  PolyUOp **moved = poly_compiler_malloc((size_t)n_where * sizeof(*moved));
+  PolyUOp **keep = poly_compiler_malloc((size_t)n_where * sizeof(*keep));
   if (!moved || !keep) {
     free(where_clauses);
     free(load_clauses);
@@ -2803,7 +2804,7 @@ static PolyUOp *where_on_load(PolyCtx *ctx, PolyUOp *cond, PolyUOp *index, PolyU
     return NULL;
   }
 
-  PolyUOp **valids = malloc((size_t)(n_moved + 1) * sizeof(*valids));
+  PolyUOp **valids = poly_compiler_malloc((size_t)(n_moved + 1) * sizeof(*valids));
   if (!valids) {
     free(moved);
     free(keep);
@@ -2862,8 +2863,9 @@ PolyPatternMatcher *poly_pm_move_where_on_load(void) {
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, "w"), where_on_load_rule},
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, "w"), where_on_load_reverse_rule},
   };
-  g_pm_move_where_on_load =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_move_where_on_load = poly_pm_thread_cache_scoped(
+      &g_pm_move_where_on_load, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_move_where_on_load;
 }
 
@@ -2940,7 +2942,7 @@ PolyUOp *poly_uop_given_valid(PolyCtx *ctx, PolyUOp *valid, PolyUOp *uop, bool t
   int n_clauses = 0;
   PolyUOp **clauses = poly_uop_split(valid, POLY_OP_AND, &n_clauses);
   if (!clauses) return uop;
-  PolyValidExprBound *bounds = calloc((size_t)n_clauses, sizeof(*bounds));
+  PolyValidExprBound *bounds = poly_compiler_calloc((size_t)n_clauses, sizeof(*bounds));
   if (!bounds) {
     free(clauses);
     return uop;
@@ -3004,7 +3006,7 @@ PolyUOp *poly_uop_given_valid(PolyCtx *ctx, PolyUOp *valid, PolyUOp *uop, bool t
             !poly_uop_reachable(ctx, uop, terms[j]))
           irreducible = false;
       if (irreducible) {
-        PolyUOp **candidates = malloc((size_t)n_terms * sizeof(*candidates));
+        PolyUOp **candidates = poly_compiler_malloc((size_t)n_terms * sizeof(*candidates));
         bool complete = candidates != NULL;
         for (int j = 0; candidates && j < n_terms; j++) {
           int64_t term_lo = 0, term_hi = 0;
@@ -3046,8 +3048,8 @@ PolyUOp *poly_uop_given_valid(PolyCtx *ctx, PolyUOp *valid, PolyUOp *uop, bool t
     }
   }
 
-  PolyUOp **exprs = malloc((size_t)n_bounds * sizeof(*exprs));
-  PolyUOp **fakes = malloc((size_t)n_bounds * sizeof(*fakes));
+  PolyUOp **exprs = poly_compiler_malloc((size_t)n_bounds * sizeof(*exprs));
+  PolyUOp **fakes = poly_compiler_malloc((size_t)n_bounds * sizeof(*fakes));
   int n_candidates = 0;
   for (int i = 0; exprs && fakes && i < n_bounds; i++) {
     if (!bounds[i].fake) continue;
@@ -3082,8 +3084,8 @@ static PolyUOp *rule_simplify_valid(PolyCtx *ctx, PolyUOp *valid, const PolyBind
     return NULL;
   int n = 0;
   PolyUOp **clauses = poly_uop_split(valid, POLY_OP_AND, &n);
-  int *priorities = n > 0 ? malloc((size_t)n * sizeof(*priorities)) : NULL;
-  PolyUOp **ret = n > 0 ? malloc((size_t)n * sizeof(*ret)) : NULL;
+  int *priorities = n > 0 ? poly_compiler_malloc((size_t)n * sizeof(*priorities)) : NULL;
+  PolyUOp **ret = n > 0 ? poly_compiler_malloc((size_t)n * sizeof(*ret)) : NULL;
   if (!clauses || !priorities || !ret) {
     free(clauses);
     free(priorities);
@@ -3145,7 +3147,7 @@ static PolyUOp *rule_gated_given_valid(PolyCtx *ctx, PolyUOp *root, const PolyBi
 static bool valid_clause_reaches_value_range(PolyCtx *ctx, PolyUOp *clause, PolyUOp *value) {
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, clause, &n_topo);
-  PolyUOp **ranges = n_topo > 0 ? malloc((size_t)n_topo * sizeof(*ranges)) : NULL;
+  PolyUOp **ranges = n_topo > 0 ? poly_compiler_malloc((size_t)n_topo * sizeof(*ranges)) : NULL;
   int n_ranges = ranges ? poly_uop_ranges(ctx, clause, ranges, n_topo) : 0;
   /* A failed query cannot justify dropping a validity clause. */
   bool reaches = !ranges || n_ranges < 0;
@@ -3162,7 +3164,7 @@ static PolyUOp *rule_drop_and_clauses(PolyCtx *ctx, PolyUOp *root, const PolyBin
   if (!invalid_gate_parts(root, &cond, &value, &invalid)) return NULL;
   int n = 0, n_keep = 0;
   PolyUOp **clauses = poly_uop_split(cond, POLY_OP_AND, &n);
-  PolyUOp **keep = n > 0 ? malloc((size_t)n * sizeof(*keep)) : NULL;
+  PolyUOp **keep = n > 0 ? poly_compiler_malloc((size_t)n * sizeof(*keep)) : NULL;
   if (!clauses || !keep) {
     free(clauses);
     free(keep);
@@ -3190,8 +3192,9 @@ PolyPatternMatcher *poly_pm_simplify_valid(void) {
        rule_simplify_valid},
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, "root"), rule_gated_given_valid},
   };
-  g_pm_simplify_valid =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_simplify_valid = poly_pm_thread_cache_scoped(
+      &g_pm_simplify_valid, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_simplify_valid;
 }
 
@@ -3200,8 +3203,9 @@ PolyPatternMatcher *poly_pm_drop_and_clauses(void) {
   PolyRule rules[] = {
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, "root"), rule_drop_and_clauses},
   };
-  g_pm_drop_and_clauses =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_drop_and_clauses = poly_pm_thread_cache_scoped(
+      &g_pm_drop_and_clauses, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_drop_and_clauses;
 }
 
@@ -4283,10 +4287,10 @@ static bool add_term_list_push(PolyAddTermList *list, PolyUOp *u) {
     int new_cap = list->cap * 2;
     PolyUOp **new_items = NULL;
     if (list->items == list->inline_items) {
-      new_items = malloc((size_t)new_cap * sizeof(*new_items));
+      new_items = poly_compiler_malloc((size_t)new_cap * sizeof(*new_items));
       if (new_items) memcpy(new_items, list->items, (size_t)list->count * sizeof(*new_items));
     } else {
-      new_items = realloc(list->items, (size_t)new_cap * sizeof(*new_items));
+      new_items = poly_compiler_realloc(list->items, (size_t)new_cap * sizeof(*new_items));
     }
     if (!new_items) return false;
     list->items = new_items;
@@ -4367,7 +4371,7 @@ static PolyUOp *rule_sym_reduce_mul_chain(PolyCtx *ctx, PolyUOp *root, const Pol
 
   PolyUOp *inside_value = product_terms(ctx, root->dtype, inside.items, inside.count, root->src[0]);
   if (!inside_value) goto fail;
-  PolyUOp **reduce_src = malloc((size_t)root->n_src * sizeof(*reduce_src));
+  PolyUOp **reduce_src = poly_compiler_malloc((size_t)root->n_src * sizeof(*reduce_src));
   if (!reduce_src) goto fail;
   reduce_src[0] = inside_value;
   for (int i = 1; i < root->n_src; i++)
@@ -4566,7 +4570,8 @@ static PolyUOp *lt_uop_divides(PolyCtx *ctx, PolyUOp *u, const PolyInt *factor) 
   }
   if (u->op == POLY_OP_STACK) {
     PolyUOp *inline_src[16];
-    PolyUOp **src = u->n_src <= 16 ? inline_src : malloc((size_t)u->n_src * sizeof(*src));
+    PolyUOp **src =
+        u->n_src <= 16 ? inline_src : poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
     if (!src) return NULL;
     bool ok = true;
     for (int i = 0; i < u->n_src; i++)
@@ -4628,8 +4633,8 @@ static PolyUOp *rule_lt_folding(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
     add_term_list_free(&terms);
     goto cleanup;
   }
-  PolyUOp **unit = calloc((size_t)terms.count, sizeof(*unit));
-  PolyUOp **non_unit = calloc((size_t)terms.count, sizeof(*non_unit));
+  PolyUOp **unit = poly_compiler_calloc((size_t)terms.count, sizeof(*unit));
+  PolyUOp **non_unit = poly_compiler_calloc((size_t)terms.count, sizeof(*non_unit));
   if (!unit || !non_unit) {
     free(unit);
     free(non_unit);
@@ -4789,11 +4794,11 @@ static PolyUOp *try_fold_divmod_congruence(
 ) {
   if (n_bases <= 0) return NULL;
 
-  int64_t(*choices)[2] = calloc((size_t)n_bases, sizeof(*choices));
-  int *n_choices = calloc((size_t)n_bases, sizeof(*n_choices));
-  int *idx = calloc((size_t)n_bases, sizeof(*idx));
-  int64_t *rems = calloc((size_t)n_bases, sizeof(*rems));
-  int64_t *coeffs = calloc((size_t)n_bases, sizeof(*coeffs));
+  int64_t(*choices)[2] = poly_compiler_calloc((size_t)n_bases, sizeof(*choices));
+  int *n_choices = poly_compiler_calloc((size_t)n_bases, sizeof(*n_choices));
+  int *idx = poly_compiler_calloc((size_t)n_bases, sizeof(*idx));
+  int64_t *rems = poly_compiler_calloc((size_t)n_bases, sizeof(*rems));
+  int64_t *coeffs = poly_compiler_calloc((size_t)n_bases, sizeof(*coeffs));
   if (!choices || !n_choices || !idx || !rems || !coeffs) {
     free(choices);
     free(n_choices);
@@ -4887,7 +4892,7 @@ static PolyUOp *try_nest_by_factor(
     int n_terms,
     int64_t additive_const
 ) {
-  int64_t *divs = calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*divs));
+  int64_t *divs = poly_compiler_calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*divs));
   if (!divs) return NULL;
   int n_divs = 0;
   for (int i = 0; i < n_terms; i++) {
@@ -4904,7 +4909,7 @@ static PolyUOp *try_nest_by_factor(
   int best_size = 0;
   PolyUOp **b_parts = NULL;
   if (root->op == POLY_OP_FLOORMOD) {
-    b_parts = calloc((size_t)n_terms + 1, sizeof(*b_parts));
+    b_parts = poly_compiler_calloc((size_t)n_terms + 1, sizeof(*b_parts));
     if (!b_parts) {
       free(divs);
       return NULL;
@@ -4979,8 +4984,8 @@ static PolyUOp *try_factor_remainder(
   bool constant = y->op == POLY_OP_CONST && y->arg.kind == POLY_ARG_INT && y->arg.i > 0;
   int64_t c = constant ? y->arg.i : 1;
 
-  PolyUOp **quo = calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*quo));
-  PolyUOp **rem = calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*rem));
+  PolyUOp **quo = poly_compiler_calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*quo));
+  PolyUOp **rem = poly_compiler_calloc((size_t)(n_terms > 0 ? n_terms : 1), sizeof(*rem));
   if (!quo || !rem) {
     free(quo);
     free(rem);
@@ -5258,11 +5263,11 @@ static PolyUOp *fold_divmod_general(PolyCtx *ctx, PolyUOp *root) {
 
   /* Separate additive constant from non-constant terms */
   int64_t additive_const = 0;
-  PolyUOp **nc_terms = calloc((size_t)n_terms, sizeof(*nc_terms));
-  int64_t *nc_factors = calloc((size_t)n_terms, sizeof(*nc_factors));
-  PolyUOp **bases = calloc((size_t)n_terms, sizeof(*bases));
-  int64_t *base_mins = calloc((size_t)n_terms, sizeof(*base_mins));
-  int64_t *base_maxs = calloc((size_t)n_terms, sizeof(*base_maxs));
+  PolyUOp **nc_terms = poly_compiler_calloc((size_t)n_terms, sizeof(*nc_terms));
+  int64_t *nc_factors = poly_compiler_calloc((size_t)n_terms, sizeof(*nc_factors));
+  PolyUOp **bases = poly_compiler_calloc((size_t)n_terms, sizeof(*bases));
+  int64_t *base_mins = poly_compiler_calloc((size_t)n_terms, sizeof(*base_mins));
+  int64_t *base_maxs = poly_compiler_calloc((size_t)n_terms, sizeof(*base_maxs));
   if (!nc_terms || !nc_factors || !bases || !base_mins || !base_maxs) {
     free(nc_terms);
     free(nc_factors);
@@ -5781,7 +5786,7 @@ static PolyUOp *rule_clean_up_group_sink(PolyCtx *ctx, PolyUOp *root, const Poly
     }
   }
   if (!changed) return NULL;
-  PolyUOp **src = n_src ? malloc((size_t)n_src * sizeof(*src)) : NULL;
+  PolyUOp **src = n_src ? poly_compiler_malloc((size_t)n_src * sizeof(*src)) : NULL;
   if (n_src && !src) return NULL;
   int at = 0;
   for (int i = 0; i < root->n_src; i++) {
@@ -5812,7 +5817,7 @@ static PolyUOp *rule_remove_invalid_stack(PolyCtx *ctx, PolyUOp *stack, const Po
   (void)b;
   if (!stack || stack->op != POLY_OP_STACK || stack->n_src <= 0) return NULL;
   bool changed = false;
-  PolyUOp **src = malloc((size_t)stack->n_src * sizeof(*src));
+  PolyUOp **src = poly_compiler_malloc((size_t)stack->n_src * sizeof(*src));
   if (!src) return NULL;
   for (int i = 0; i < stack->n_src; i++) {
     if (is_invalid_const_uop(stack->src[i])) {
@@ -5850,8 +5855,9 @@ PolyPatternMatcher *poly_pm_clean_up_group_sink(void) {
       {poly_upat_op1(POLY_OP_GROUP, poly_upat_any("x"), NULL), rule_group_singleton},
       {poly_upat_ops(sink_group, NULL, 0, "root"), rule_clean_up_group_sink},
   };
-  g_pm_clean_up_group_sink =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_clean_up_group_sink = poly_pm_thread_cache_scoped(
+      &g_pm_clean_up_group_sink, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_clean_up_group_sink;
 }
 
@@ -5861,8 +5867,9 @@ PolyPatternMatcher *poly_pm_remove_invalid(void) {
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, "where"), rule_remove_invalid_gate},
       {poly_upat_op(POLY_OP_STACK, NULL, 0, "stack"), rule_remove_invalid_stack},
   };
-  g_pm_remove_invalid =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_remove_invalid = poly_pm_thread_cache_scoped(
+      &g_pm_remove_invalid, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_remove_invalid;
 }
 
@@ -5926,8 +5933,9 @@ static PolyPatternMatcher *poly_pm_data_invalid(void) {
       {poly_upat_allow_any_len(poly_upat_op1(POLY_OP_LOAD, upat_invalid_index(), "x")),
        rule_fold_invalid_load_store},
   };
-  g_pm_data_invalid =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_pm_data_invalid = poly_pm_thread_cache_scoped(
+      &g_pm_data_invalid, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_pm_data_invalid;
 }
 
@@ -6217,7 +6225,9 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
   int n = sizeof(rules) / sizeof(rules[0]);
   PolyPatternMatcher *local = poly_pm_new(rules, n);
   PolyPatternMatcher *with_invalid = poly_pm_concat(poly_pm_data_invalid(), local);
-  g_symbolic_simple = poly_pm_thread_cache(poly_pm_concat(with_invalid, poly_mop_cleanup()));
+  g_symbolic_simple = poly_pm_thread_cache_scoped(
+      &g_symbolic_simple, poly_pm_concat(with_invalid, poly_mop_cleanup())
+  );
   poly_pm_destroy(with_invalid);
   poly_pm_destroy(local);
   return g_symbolic_simple;
@@ -6230,7 +6240,9 @@ static PolyPatternMatcher *poly_commutative(void) {
       {poly_upat_ops2(POLY_GROUP_COMMUTATIVE, poly_upat_any(NULL), poly_upat_any(NULL), "x"),
        rule_commutative_index_tuplize_order},
   };
-  g_commutative = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_commutative = poly_pm_thread_cache_scoped(
+      &g_commutative, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_commutative;
 }
 
@@ -6251,8 +6263,9 @@ static PolyPatternMatcher *poly_div_and_mod_symbolic(void) {
        ),
        rule_cancel_divmod},
   };
-  g_div_and_mod_symbolic =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  g_div_and_mod_symbolic = poly_pm_thread_cache_scoped(
+      &g_div_and_mod_symbolic, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
+  );
   return g_div_and_mod_symbolic;
 }
 
@@ -6522,7 +6535,7 @@ PolyPatternMatcher *poly_symbolic(void) {
   poly_pm_destroy(local);
   poly_pm_destroy(with_commutative);
   poly_pm_destroy(with_local);
-  g_symbolic = poly_pm_thread_cache(with_divmod);
+  g_symbolic = poly_pm_thread_cache_scoped(&g_symbolic, with_divmod);
   return g_symbolic;
 }
 
@@ -6650,7 +6663,9 @@ PolyPatternMatcher *poly_sym(void) {
   PolyPatternMatcher *extra = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   PolyPatternMatcher *with_valid = poly_pm_concat(poly_symbolic(), poly_pm_simplify_valid());
   PolyPatternMatcher *with_extra = poly_pm_concat(with_valid, extra);
-  g_sym = poly_pm_thread_cache(poly_pm_concat(with_extra, poly_pm_clean_up_group_sink()));
+  g_sym = poly_pm_thread_cache_scoped(
+      &g_sym, poly_pm_concat(with_extra, poly_pm_clean_up_group_sink())
+  );
   poly_pm_destroy(with_valid);
   poly_pm_destroy(with_extra);
   poly_pm_destroy(extra);

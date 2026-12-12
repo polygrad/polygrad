@@ -1,5 +1,7 @@
 /* C implementation of tinygrad schedule/indexing.py. */
 
+#include "compiler_query.h"
+#include "hashmap.h"
 #include "schedule/indexing.h"
 #include "ctx.h"
 #include "device.h"
@@ -54,11 +56,11 @@ static bool indexing_alloc_fails(const char *site) {
 }
 
 static void *indexing_alloc(size_t size, const char *site) {
-  return indexing_alloc_fails(site) ? NULL : malloc(size);
+  return indexing_alloc_fails(site) ? NULL : poly_compiler_malloc(size);
 }
 
 static void *indexing_realloc(void *ptr, size_t size, const char *site) {
-  return indexing_alloc_fails(site) ? NULL : realloc(ptr, size);
+  return indexing_alloc_fails(site) ? NULL : poly_compiler_realloc(ptr, size);
 }
 
 static PolyUOp *index_const(PolyCtx *ctx, int64_t value) {
@@ -99,8 +101,9 @@ static PolyPatternMatcher *poly_pm_reshape_indexing(void) {
   /* Pinned tinygrad/schedule/indexing.py:125-127. The three matchers run as
    * one fixed-point rewrite over the complete ordered coordinate SINK. */
   PolyPatternMatcher *symbolic_valid = poly_pm_concat(poly_symbolic(), poly_pm_simplify_valid());
-  g_pm_reshape_indexing =
-      poly_pm_thread_cache(poly_pm_concat(symbolic_valid, poly_pm_drop_and_clauses()));
+  g_pm_reshape_indexing = poly_pm_thread_cache_scoped(
+      &g_pm_reshape_indexing, poly_pm_concat(symbolic_valid, poly_pm_drop_and_clauses())
+  );
   poly_pm_destroy(symbolic_valid);
   return g_pm_reshape_indexing;
 }
@@ -109,7 +112,9 @@ static PolyPatternMatcher *poly_pm_pad_valid(void) {
   if (g_pm_pad_valid) return g_pm_pad_valid;
   /* Pinned tinygrad/schedule/indexing.py:136-141 simplifies the newly added
    * PAD validity before wrapping the shifted coordinate in WHERE(...,Invalid). */
-  g_pm_pad_valid = poly_pm_thread_cache(poly_pm_concat(poly_symbolic(), poly_pm_simplify_valid()));
+  g_pm_pad_valid = poly_pm_thread_cache_scoped(
+      &g_pm_pad_valid, poly_pm_concat(poly_symbolic(), poly_pm_simplify_valid())
+  );
   return g_pm_pad_valid;
 }
 
@@ -133,7 +138,7 @@ static bool pad_wrapper_valid_from_coords(
                   : dim_valid;
   }
   *valid_out = valid;
-  if (valid && poly_getenv_int("POLY_TRACE_PAD_VALID", 0)) {
+  if (!ctx->compiler_query_active && valid && poly_getenv_int("POLY_TRACE_PAD_VALID", 0)) {
     static _Thread_local int pad_valid_index = 0;
     int n_topo = 0, n_and = 0;
     PolyUOp **topo = poly_uop_toposort_alloc(NULL, valid, &n_topo);
@@ -199,9 +204,9 @@ bool poly_apply_reshape(
   if (!coordinate_topo && range_cap != 0) return false;
   poly_uop_toposort_free(coordinate_topo);
   PolyUOp **original_ranges =
-      range_cap > 0 ? malloc((size_t)range_cap * sizeof(*original_ranges)) : NULL;
+      range_cap > 0 ? poly_compiler_malloc((size_t)range_cap * sizeof(*original_ranges)) : NULL;
   PolyUOp **placeholder_ranges =
-      range_cap > 0 ? malloc((size_t)range_cap * sizeof(*placeholder_ranges)) : NULL;
+      range_cap > 0 ? poly_compiler_malloc((size_t)range_cap * sizeof(*placeholder_ranges)) : NULL;
   if (range_cap > 0 && (!original_ranges || !placeholder_ranges)) {
     free(original_ranges);
     free(placeholder_ranges);
@@ -674,7 +679,10 @@ PolyMap *poly_consumer_map_build(PolyCtx *ctx, PolyUOp *sink) {
     if (!poly_map_get(cmap, h, topo[i], poly_ptr_eq)) {
       PolyConsumerList *cl = consumer_list_new();
       if (!cl) goto fail;
-      poly_map_set(cmap, h, topo[i], cl, poly_ptr_eq);
+      if (!poly_map_try_set(cmap, h, topo[i], cl, poly_ptr_eq)) {
+        free_consumer_list_entry(topo[i], cl, NULL);
+        goto fail;
+      }
     }
   }
 
@@ -801,7 +809,10 @@ static PolyEndingRanges *ending_get_or_create(PolyMap *m, PolyUOp *key) {
   if (er) return er;
   er = ending_new();
   if (!er) return NULL;
-  poly_map_set(m, poly_ptr_hash(key), key, er, poly_ptr_eq);
+  if (!poly_map_try_set(m, poly_ptr_hash(key), key, er, poly_ptr_eq)) {
+    ending_destroy(key, er, NULL);
+    return NULL;
+  }
   return er;
 }
 
@@ -874,7 +885,10 @@ static bool realize_mark(PolyIndexingCtx *ictx, PolyUOp *u) {
   if (!ri) return false;
   ri->axes = NULL;
   ri->n_axes = -1; /* -1 = all axes (not yet populated with specific list) */
-  poly_map_set(ictx->realize_map, h, u, ri, poly_ptr_eq);
+  if (!poly_map_try_set(ictx->realize_map, h, u, ri, poly_ptr_eq)) {
+    free(ri);
+    return false;
+  }
   return true;
 }
 
@@ -1001,7 +1015,11 @@ static bool ictx_shape(PolyIndexingCtx *ictx, PolyUOp *u, PolyShape *out) {
     }
     memcpy(stored->dims, s.dims, (size_t)s.ndim * sizeof(*stored->dims));
   }
-  poly_map_set(ictx->shape_cache, poly_ptr_hash(u), u, stored, poly_ptr_eq);
+  if (!poly_map_try_set(ictx->shape_cache, poly_ptr_hash(u), u, stored, poly_ptr_eq)) {
+    free(stored->dims);
+    free(stored);
+    return false;
+  }
   *out = *stored;
   return true;
 }
@@ -1032,7 +1050,10 @@ static bool range_map_set_valid(
   re->n_out = n_out;
   re->valid = valid;
   PolyRangeEntry *old = poly_map_get(ictx->range_map, poly_ptr_hash(u), u, poly_ptr_eq);
-  poly_map_set(ictx->range_map, poly_ptr_hash(u), u, re, poly_ptr_eq);
+  if (!poly_map_try_set(ictx->range_map, poly_ptr_hash(u), u, re, poly_ptr_eq)) {
+    free_range_entry(u, re, NULL);
+    return false;
+  }
   if (old) free_range_entry(u, old, NULL);
   return true;
 }
@@ -1194,7 +1215,7 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, sink, &n_uops, NULL, false);
   if (!topo) return false;
   PolyUOp **range_scratch = pcontig > 1 && n_uops > 0 && !range_scratch_alloc_fails()
-                                ? malloc((size_t)n_uops * sizeof(*range_scratch))
+                                ? poly_compiler_malloc((size_t)n_uops * sizeof(*range_scratch))
                                 : NULL;
   /* Python run_rangeify raises on allocation failure. Do not silently select
    * a different PCONTIG policy or publish a partially propagated range map. */
@@ -1245,11 +1266,12 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
     int consumer_cap = consumers ? consumers->count : 0;
     PolyUOp *(*consumer_rngs_buf)[POLY_MAX_DIMS] =
         consumer_cap > 0 && !range_scratch_alloc_fails()
-            ? calloc((size_t)consumer_cap, sizeof(*consumer_rngs_buf))
+            ? poly_compiler_calloc((size_t)consumer_cap, sizeof(*consumer_rngs_buf))
             : NULL;
-    int *consumer_rngs_lens = consumer_cap > 0 && !range_scratch_alloc_fails()
-                                  ? calloc((size_t)consumer_cap, sizeof(*consumer_rngs_lens))
-                                  : NULL;
+    int *consumer_rngs_lens =
+        consumer_cap > 0 && !range_scratch_alloc_fails()
+            ? poly_compiler_calloc((size_t)consumer_cap, sizeof(*consumer_rngs_lens))
+            : NULL;
     if (consumer_cap > 0 && (!consumer_rngs_buf || !consumer_rngs_lens)) {
       free(consumer_rngs_buf);
       free(consumer_rngs_lens);
@@ -1875,10 +1897,11 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
     PolyUOp *u = topo[i];
     bool src_changed = false;
     PolyUOp *new_src_buf[16] = {0};
-    PolyUOp **new_src =
-        u->n_src > (int)(sizeof(new_src_buf) / sizeof(new_src_buf[0]))
-            ? (indexing_alloc_fails("rewrite") ? NULL : calloc((size_t)u->n_src, sizeof(*new_src)))
-            : new_src_buf;
+    PolyUOp **new_src = u->n_src > (int)(sizeof(new_src_buf) / sizeof(new_src_buf[0]))
+                            ? (indexing_alloc_fails("rewrite")
+                                   ? NULL
+                                   : poly_compiler_calloc((size_t)u->n_src, sizeof(*new_src)))
+                            : new_src_buf;
     if (!new_src) {
       ok = false;
       break;
@@ -1941,7 +1964,7 @@ static PolyPatternMatcher *poly_pm_fix_deviceless(void) {
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STAGE, NULL, 0, "stage")), rule_fix_deviceless},
   };
-  pm = poly_pm_thread_cache(poly_pm_new(rules, 1));
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, 1));
   return pm;
 }
 
@@ -1981,6 +2004,11 @@ PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug) {
   if (!poly_realize_map_build(ictx, sink) || !poly_range_propagate(ictx, sink)) {
     poly_indexing_ctx_destroy(ictx);
     return NULL;
+  }
+  if (ctx->compiler_query_active) {
+    PolyCompilerQuery *query = poly_active_compiler_query;
+    PolyRangeEntry *entry = poly_range_map_get(ictx, query->target);
+    if (entry && entry->n_in > 0) query->range = entry->in_rngs[0];
   }
   PolyUOp *rangeified = poly_apply_rangeify(ictx, sink);
   if (debug) {
