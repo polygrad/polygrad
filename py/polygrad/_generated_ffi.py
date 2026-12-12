@@ -154,6 +154,8 @@ def bind(lib):
     lib.poly_tensor_dot_dtype_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_dropout.restype = ctypes.c_void_p
     lib.poly_tensor_dropout.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_int]
+    lib.poly_tensor_eigh.restype = ctypes.c_int
+    lib.poly_tensor_eigh.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_elu.restype = ctypes.c_void_p
     lib.poly_tensor_elu.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_elu_tensor.restype = ctypes.c_void_p
@@ -260,6 +262,8 @@ def bind(lib):
     lib.poly_tensor_lstm_cell.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_lstsq.restype = ctypes.c_void_p
     lib.poly_tensor_lstsq.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_lstsq_rcond.restype = ctypes.c_void_p
+    lib.poly_tensor_lstsq_rcond.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_max.restype = ctypes.c_void_p
     lib.poly_tensor_max.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_max_pool2d.restype = ctypes.c_void_p
@@ -280,6 +284,8 @@ def bind(lib):
     lib.poly_tensor_ndtri_exp.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_neg.restype = ctypes.c_void_p
     lib.poly_tensor_neg.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_newton_schulz.restype = ctypes.c_void_p
+    lib.poly_tensor_newton_schulz.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_double]
     lib.poly_tensor_nll_loss.restype = ctypes.c_void_p
     lib.poly_tensor_nll_loss.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_normalize.restype = ctypes.c_void_p
@@ -296,12 +302,18 @@ def bind(lib):
     lib.poly_tensor_pad_value_int.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_int64]
     lib.poly_tensor_permute.restype = ctypes.c_void_p
     lib.poly_tensor_permute.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
+    lib.poly_tensor_pinv.restype = ctypes.c_void_p
+    lib.poly_tensor_pinv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_pinv_rcond.restype = ctypes.c_void_p
+    lib.poly_tensor_pinv_rcond.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_pool.restype = ctypes.c_void_p
     lib.poly_tensor_pool.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64)]
     lib.poly_tensor_prod.restype = ctypes.c_void_p
     lib.poly_tensor_prod.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_qr_ex.restype = ctypes.c_int
     lib.poly_tensor_qr_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    lib.poly_tensor_qr_stable.restype = ctypes.c_int
+    lib.poly_tensor_qr_stable.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_quick_gelu.restype = ctypes.c_void_p
     lib.poly_tensor_quick_gelu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_reciprocal.restype = ctypes.c_void_p
@@ -362,6 +374,8 @@ def bind(lib):
     lib.poly_tensor_sum.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_sum_dtype_by_id.restype = ctypes.c_void_p
     lib.poly_tensor_sum_dtype_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool, ctypes.c_int]
+    lib.poly_tensor_svd.restype = ctypes.c_int
+    lib.poly_tensor_svd.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_tan.restype = ctypes.c_void_p
     lib.poly_tensor_tan.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_tanh.restype = ctypes.c_void_p

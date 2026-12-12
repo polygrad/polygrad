@@ -250,25 +250,25 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     }
   }
 
-  function callTensorPair(fn, args, name, optional = false) {
+  function callTensorOutputs(fn, args, name, count, optional = false) {
     if (optional && !args.pop()) return fn(...args, 0)
-    const ptr = malloc(8)
+    const ptr = malloc(count * 4)
     if (!ptr) throw new Error('Tensor result allocation failed')
-    heap32().fill(0, ptr >>> 2, (ptr >>> 2) + 2)
+    heap32().fill(0, ptr >>> 2, (ptr >>> 2) + count)
     let transferred = false
     try {
       const first = optional ? fn(...args, ptr + 4) : 0
       if (optional) heap32()[ptr >>> 2] = first
-      const rc = optional ? 0 : fn(...args, ptr, ptr + 4)
+      const rc = optional ? 0 : fn(...args, ...Array.from({ length: count }, (_, i) => ptr + 4 * i))
       if (rc !== 0) throw new Error(`${name} failed (rc=${rc})`)
       if (optional && !first) return null
-      const result = [heap32()[ptr >>> 2] >>> 0, heap32()[(ptr >>> 2) + 1] >>> 0]
+      const result = Array.from({ length: count }, (_, i) => heap32()[(ptr >>> 2) + i] >>> 0)
       transferred = true
       return result
     } finally {
-      // Output slots own references until both handles have reached the caller.
+      // Output slots own references until all handles have reached the caller.
       if (!transferred) {
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < count; i++) {
           const tensor = heap32()[(ptr >>> 2) + i] >>> 0
           if (tensor) Module._poly_tensor_release(tensor)
         }
@@ -441,9 +441,13 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     const allocations = []
     try {
       for (const index of indices) {
-        const ptr = writeInt64Array(args[index])
-        if (!ptr && args[index].length) throw new Error('Tensor argument allocation failed')
+        const values = args[index]
+        const doubles = values instanceof Float64Array
+        if (doubles && values.byteLength > 0xffffffff) throw new RangeError('double array too large')
+        const ptr = doubles ? malloc(values.byteLength) : writeInt64Array(values)
+        if (!ptr && values.length) throw new Error('Tensor argument allocation failed')
         allocations.push(ptr)
+        if (doubles) heapF64().set(values, ptr >>> 3)
         args[index] = ptr
       }
       return fn(...args)
@@ -923,7 +927,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   }
 
   const ffi = {
-    ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorPair),
+    ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs),
     // Simple ops (no int64 arrays)
     poly_ctx_new: createCheckedContext,
     poly_ctx_error_copy: copyContextDiagnostic,

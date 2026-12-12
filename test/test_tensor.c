@@ -6708,19 +6708,124 @@ TEST(pe, qr_e2e_matches_tinygrad_probe) {
 
 extern void poly_test_tensor_alloc_fail_after(int count);
 
+TEST(pe, linalg_newton_schulz_and_svd_roots) {
+  PolyCtx *foreign = poly_ctx_new();
+  const double params[] = {2, -1.5, 0.5};
+  for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, policy), 0);
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3, 2}, 3, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(x);
+    ASSERT_PTR_EQ(poly_tensor_newton_schulz(foreign, x, 2, params, 3, 0), NULL);
+    ASSERT_PTR_EQ(poly_tensor_newton_schulz(ctx, x, 1, NULL, 0, 0), NULL);
+    PolyTensor *y = poly_tensor_newton_schulz(ctx, x, 2, params, 3, 0);
+    ASSERT_NOT_NULL(y);
+    ASSERT_PTR_EQ(y->uop_physical, poly_uop_newton_schulz(ctx, x->uop_physical, 2, params, 3, 0));
+    ASSERT_PTR_EQ(y->uop_logical, poly_uop_newton_schulz(ctx, x->uop_logical, 2, params, 3, 0));
+    PolyTensor *u, *s, *vh;
+    ASSERT_INT_EQ(poly_tensor_svd(foreign, x, true, &u, &s, &vh), -1);
+    ASSERT_TRUE(!u && !s && !vh);
+    ASSERT_INT_EQ(poly_tensor_svd(ctx, x, false, &u, &s, &u), -1);
+    ASSERT_INT_EQ(poly_tensor_svd(ctx, x, false, &u, &s, &vh), 0);
+    PolyTensor *outputs[] = {u, s, vh};
+    for (int i = 0; i < 3; i++) {
+      ASSERT_NOT_NULL(outputs[i]);
+      ASSERT_NOT_NULL(outputs[i]->uop_physical);
+      ASSERT_INT_EQ(outputs[i]->uop_logical != NULL, policy != POLY_LOGICAL_NEVER);
+      ASSERT_INT_EQ(poly_tensor_device(outputs[i]), POLY_DEVICE_CPU);
+      poly_tensor_release(outputs[i]);
+    }
+    poly_tensor_release(y);
+    poly_tensor_release(x);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    poly_ctx_destroy(ctx);
+  }
+  poly_ctx_destroy(foreign);
+  PASS();
+}
+
+TEST(pe, linalg_spectral_outputs_and_cutoffs) {
+  PolyCtx *foreign = poly_ctx_new();
+  for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, policy), 0);
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3, 3}, 3, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(x);
+    PolyTensor *w = x, *v = x;
+    ASSERT_INT_EQ(poly_tensor_eigh(foreign, x, false, &w, &v), -1);
+    ASSERT_TRUE(!w && !v);
+    ASSERT_INT_EQ(poly_tensor_eigh(ctx, x, false, &w, &w), -1);
+    ASSERT_PTR_EQ(poly_tensor_pinv(foreign, x), NULL);
+    ASSERT_PTR_EQ(poly_tensor_pinv_rcond(ctx, x, -1), NULL);
+    ASSERT_PTR_EQ(poly_tensor_lstsq_rcond(ctx, x, x, INFINITY), NULL);
+    ASSERT_PTR_EQ(poly_tensor_lstsq_rcond(ctx, x, NULL, 0), NULL);
+    ASSERT_PTR_EQ(poly_tensor_lstsq(ctx, x, NULL), NULL);
+    for (int fail = 0; fail < 2; fail++) {
+      poly_test_tensor_alloc_fail_after(fail);
+      int rc = poly_tensor_eigh(ctx, x, false, &w, &v);
+      poly_test_tensor_alloc_fail_after(-1);
+      ASSERT_INT_EQ(rc, -1);
+      ASSERT_TRUE(!w && !v);
+      ASSERT_INT_EQ(ctx->n_tensors, 1);
+    }
+    ASSERT_INT_EQ(poly_tensor_eigh(ctx, x, true, &w, &v), 0);
+    PolyTensor *outputs[] = {
+        w, v, poly_tensor_pinv(ctx, x), poly_tensor_pinv_rcond(ctx, x, .1),
+        poly_tensor_lstsq_rcond(ctx, x, x, 0)};
+    for (int i = 0; i < 5; i++) {
+      ASSERT_NOT_NULL(outputs[i]);
+      ASSERT_NOT_NULL(outputs[i]->uop_physical);
+      ASSERT_INT_EQ(outputs[i]->uop_logical != NULL, policy != POLY_LOGICAL_NEVER);
+      ASSERT_INT_EQ(poly_tensor_device(outputs[i]), POLY_DEVICE_CPU);
+      poly_tensor_release(outputs[i]);
+    }
+    poly_tensor_release(x);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    poly_ctx_destroy(ctx);
+  }
+  poly_ctx_destroy(foreign);
+  PASS();
+}
+
+TEST(pe, linalg_svd_allocation_failure_releases_partial_outputs) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(x);
+  int owners = ctx->n_tensors;
+  for (int fail = 0; fail < 3; fail++) {
+    PolyTensor *u = x, *s = x, *vh = x;
+    poly_test_tensor_alloc_fail_after(fail);
+    int rc = poly_tensor_svd(ctx, x, true, &u, &s, &vh);
+    poly_test_tensor_alloc_fail_after(-1);
+    ASSERT_INT_EQ(rc, -1);
+    ASSERT_TRUE(!u && !s && !vh);
+    ASSERT_INT_EQ(ctx->n_tensors, owners);
+  }
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(pe, qr_output_allocation_failure_releases_partial_pair) {
   PolyCtx *ctx = poly_ctx_new();
   PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){3, 2}, 2, POLY_DEVICE_CPU);
   ASSERT_NOT_NULL(x);
   int owners = ctx->n_tensors;
-  for (int fail = 0; fail < 2; fail++) {
-    PolyTensor *q = NULL, *r = NULL;
-    poly_test_tensor_alloc_fail_after(fail);
-    int rc = poly_tensor_qr_ex(ctx, x, POLY_QR_COMPLETE, &q, &r);
-    poly_test_tensor_alloc_fail_after(-1);
-    ASSERT_INT_EQ(rc, -1);
-    ASSERT_TRUE(q == NULL && r == NULL);
-    ASSERT_INT_EQ(ctx->n_tensors, owners);
+  for (int stable = 0; stable <= 1; stable++) {
+    int (*build)(PolyCtx *, PolyTensor *, int, PolyTensor **, PolyTensor **) =
+        stable ? poly_tensor_qr_stable : poly_tensor_qr_ex;
+    PolyTensor *alias = x;
+    ASSERT_INT_EQ(build(ctx, x, POLY_QR_COMPLETE, &alias, &alias), -1);
+    ASSERT_PTR_EQ(alias, NULL);
+    for (int fail = 0; fail < 2; fail++) {
+      PolyTensor *q = x, *r = x;
+      poly_test_tensor_alloc_fail_after(fail);
+      int rc = build(ctx, x, POLY_QR_COMPLETE, &q, &r);
+      poly_test_tensor_alloc_fail_after(-1);
+      ASSERT_INT_EQ(rc, -1);
+      ASSERT_TRUE(q == NULL && r == NULL);
+      ASSERT_INT_EQ(ctx->n_tensors, owners);
+    }
   }
   poly_tensor_release(x);
   poly_ctx_destroy(ctx);
@@ -6751,6 +6856,11 @@ TEST(pe, qr_dynamic_rows_preserves_both_roots_and_binding) {
     if (topo[i] == bound) found++;
   poly_uop_toposort_free(topo);
   ASSERT_INT_EQ(found, 1); /* Capture's sample must not replace the live row extent. */
+  poly_tensor_release(r);
+  ASSERT_INT_EQ(poly_tensor_qr_stable(ctx, x, POLY_QR_R_ONLY, NULL, &r), 0);
+  ASSERT_NOT_NULL(r->uop_logical);
+  ASSERT_NOT_NULL(r->uop_physical);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, r->uop_physical)[0], 3);
   poly_tensor_release(r);
   ASSERT_INT_EQ(ctx->n_tensors, 1);
   for (int mode = POLY_QR_COMPLETE; mode <= POLY_QR_REDUCED; mode++) {

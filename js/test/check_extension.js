@@ -117,6 +117,20 @@ async function checkExtension(pg,source,create) {
     const ownerCount=pg.stats().coreStats.tensorRecords
     for(const kind of [16,17])reject(()=>author.build([matrix,matrix,matrix],[kind]),/construction failed/)
     if(pg.stats().coreStats.tensorRecords!==ownerCount)throw Error('failed QR author retained output')
+    const a=own(new pg.Tensor([[0,3,0],[4,0,0]]))
+    const [ns,sigma]=author.build([a,a,a],[18]);own(ns);own(sigma)
+    for(const [t,expected] of [[ns,[0,.792,0,.944,0,0]],[sigma,[4,3]]]) {
+      const actual=await t.toTypedArrayAsync()
+      if(actual.length!==expected.length||actual.some((v,i)=>!(Math.abs(v-expected[i])<1e-5)))
+        throw Error('linalg author output mismatch')
+    }
+    const diagonal=own(new pg.Tensor([[4,0],[0,-1]]))
+    const [eig,basis]=author.build([diagonal,diagonal,diagonal],[19]);own(eig);own(basis)
+    const [pinv,solution]=author.build([diagonal,diagonal,diagonal],[20]);own(pinv);own(solution)
+    equal(await eig.toArrayAsync(),[-1,4])
+    equal((await basis.toArrayAsync()).map(Math.abs),[0,1,1,0])
+    equal(await pinv.toArrayAsync(),[.25,0,0,0])
+    equal(await solution.toArrayAsync(),[1,0,0,0])
     const arrays=author.build([theta,X,y],[4]);arrays.forEach(own)
     equal(await arrays[0].toArrayAsync(),[2,3])
     equal(await arrays[1].toArrayAsync(),[1,2,3])

@@ -123,21 +123,25 @@ static napi_value make_external_pair(napi_env env, void *a, void *b) {
   return out;
 }
 
-static napi_value generated_tensor_pair(
+static napi_value generated_tensor_outputs(
     napi_env env,
     int rc,
-    PolyTensor *first,
-    PolyTensor *second,
+    PolyTensor **items,
+    size_t count,
     const char *name
 ) {
-  napi_value out = NULL, a = NULL, b = NULL;
-  /* Transfer both owned handles together; externals have no release finalizer. */
-  if (rc == 0 && napi_create_array_with_length(env, 2, &out) == napi_ok &&
-      (a = make_external(env, first)) && (b = make_external(env, second)) &&
-      napi_set_element(env, out, 0, a) == napi_ok && napi_set_element(env, out, 1, b) == napi_ok)
-    return out;
-  if (first) poly_tensor_release(first);
-  if (second) poly_tensor_release(second);
+  napi_value out = NULL;
+  /* Transfer all owned handles together. Externals have no release finalizer. */
+  if (rc == 0 && napi_create_array_with_length(env, count, &out) == napi_ok) {
+    size_t i = 0;
+    for (; i < count; i++) {
+      napi_value item = make_external(env, items[i]);
+      if (!item || napi_set_element(env, out, i, item) != napi_ok) break;
+    }
+    if (i == count) return out;
+  }
+  for (size_t i = 0; i < count; i++)
+    if (items[i]) poly_tensor_release(items[i]);
   bool pending = false;
   napi_is_exception_pending(env, &pending);
   if (!pending) napi_throw_error(env, NULL, name);

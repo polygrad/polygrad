@@ -277,6 +277,38 @@ def test_extension_model_gradient_and_lifetime():
         extension.build([], [])
 
 
+def test_extension_spectral_pairs():
+    with create(device='CPU', logical='always') as rt:
+        author = rt.load_extension(LIB)
+        x = rt.Tensor([[4., 0.], [0., -1.]])
+        w, v = author.build([x, x, x], [19])
+        p, sol = author.build([x, x, x], [20])
+        author.dispose()
+        try:
+            np.testing.assert_allclose(w.numpy(), [-1., 4.])
+            np.testing.assert_allclose(abs(v.numpy()), [[0., 1.], [1., 0.]])
+            np.testing.assert_allclose(p.numpy(), [[.25, 0.], [0., 0.]])
+            np.testing.assert_allclose(sol.numpy(), [[1., 0.], [0., 0.]])
+        finally:
+            for t in (w, v, p, sol, x):
+                t.dispose()
+
+
+def test_extension_linalg_coefficients_and_singular_values():
+    with create(device='CPU', logical='always') as rt:
+        author = rt.load_extension(LIB)
+        x = rt.Tensor([[0., 3., 0.], [4., 0., 0.]])
+        ns, s = author.build([x, x, x], [18])
+        author.dispose()
+        try:
+            np.testing.assert_allclose(ns.numpy(), [[0., .792, 0.], [.944, 0., 0.]], atol=1e-6)
+            np.testing.assert_allclose(s.numpy(), [4., 3.], atol=1e-6)
+        finally:
+            ns.dispose()
+            s.dispose()
+            x.dispose()
+
+
 @pytest.mark.parametrize('kind', [13, 14])
 def test_extension_qr_bounded_rows_and_nullable_output(kind):
     with create(device='CPU', logical='always') as rt:

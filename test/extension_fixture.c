@@ -6,6 +6,32 @@ int extension_density(PolyCtx *ctx, PolyTensor **inputs, int kind, PolyTensor **
   int count = 0, ok = 0;
   int64_t axis = 0;
   outputs[0] = outputs[1] = NULL;
+  if (kind == 19) return poly_tensor_eigh(ctx, inputs[0], false, outputs, outputs + 1) == 0;
+  if (kind == 20) {
+    outputs[0] = poly_tensor_pinv_rcond(ctx, inputs[0], .25);
+    if (!outputs[0]) return 0;
+    outputs[1] = poly_tensor_lstsq_rcond(ctx, inputs[0], inputs[1], .25);
+    if (!outputs[1]) {
+      poly_tensor_release(outputs[0]);
+      outputs[0] = NULL;
+      return 0;
+    }
+    return 1;
+  }
+  if (kind == 18) {
+    const double coefficients[] = {1.5, -0.5};
+    PolyTensor *u, *s, *vh;
+    if (poly_tensor_svd(ctx, inputs[0], false, &u, &s, &vh) != 0) return 0;
+    poly_tensor_release(u);
+    poly_tensor_release(vh);
+    outputs[0] = poly_tensor_newton_schulz(ctx, inputs[0], 1, coefficients, 2, 0);
+    if (!outputs[0]) {
+      poly_tensor_release(s);
+      return 0;
+    }
+    outputs[1] = s;
+    return 1;
+  }
   if (kind >= 13 && kind <= 17) {
     if (kind == 15)
       return poly_tensor_qr_ex(ctx, inputs[0], POLY_QR_COMPLETE, outputs, outputs + 1) == 0;

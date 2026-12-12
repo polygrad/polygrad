@@ -461,6 +461,17 @@ PolyTensor *poly_tensor_minimum(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 
 PolyTensor *poly_tensor_dot(PolyCtx *ctx, PolyTensor *src, PolyTensor *weight);
 
+/* Normalize each matrix once, then apply the odd polynomial for each step.
+ * Coefficients are borrowed only during graph construction. */
+PolyTensor *poly_tensor_newton_schulz(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int steps,
+    const double *coefficients,
+    int n_coefficients,
+    double eps
+);
+
 /* QR uses fixed matrix dimensions except R-only mode, which also accepts
  * bounded rows with minimum >= the fixed column count and fixed batch axes.
  * Outputs are owned; out_q may be NULL in R-only mode. Failure publishes none. */
@@ -470,6 +481,27 @@ int poly_tensor_qr_ex(
     int mode,
     PolyTensor **out_q,
     PolyTensor **out_r
+);
+
+/* Same modes and ownership as poly_tensor_qr_ex. Equilibrate columns
+ * before QR at float32 or higher precision and restore the scales in R. */
+int poly_tensor_qr_stable(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int mode,
+    PolyTensor **out_q,
+    PolyTensor **out_r
+);
+
+/* Fixed-shape QR/Jacobi decomposition. Returns three owned tensors U, S, Vh
+ * in distinct slots, or -1 without publishing partial results. */
+int poly_tensor_svd(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    bool full_matrices,
+    PolyTensor **out_u,
+    PolyTensor **out_s,
+    PolyTensor **out_vh
 );
 
 PolyTensor *poly_tensor_triangular_solve(
@@ -487,7 +519,23 @@ PolyTensor *poly_tensor_cholesky_solve(PolyCtx *ctx, PolyTensor *chol, PolyTenso
 
 PolyTensor *poly_tensor_solve(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 
+/* Minimum-norm solutions and Moore-Penrose inverse. A finite rcond >= 0
+ * retains singular values strictly above rcond * max(s). Default relative
+ * cutoffs are 1e-5 for float32 and 1e-12 for float64 computation. */
 PolyTensor *poly_tensor_lstsq(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
+PolyTensor *poly_tensor_lstsq_rcond(PolyCtx *ctx, PolyTensor *a, PolyTensor *b, double rcond);
+PolyTensor *poly_tensor_pinv(PolyCtx *ctx, PolyTensor *a);
+PolyTensor *poly_tensor_pinv_rcond(PolyCtx *ctx, PolyTensor *a, double rcond);
+
+/* Real symmetric, fixed-shape. Read only the chosen triangle. Return owned
+ * ascending eigenvalues and corresponding eigenvector columns. */
+int poly_tensor_eigh(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    bool upper,
+    PolyTensor **out_w,
+    PolyTensor **out_v
+);
 
 int poly_tensor_sort(
     PolyCtx *ctx,

@@ -176,6 +176,7 @@ def test_binding_rules_reject_unsupported_exposed_signature(generator):
 
 @pytest.mark.parametrize('contract,match', [
     ({'frontend': 'pair'}, 'owned-output'),
+    ({'frontend': 'triple'}, 'owned-output'),
     ({'frontend': 'optional'}, 'owned-output'),
     ({'frontend': 'direct', 'manual': ['python']}, 'duplicate handwritten'),
     ({'frontend': 'direct', 'exclude': 'C-only'}, 'exclusion'),
@@ -186,6 +187,22 @@ def test_binding_rules_reject_contradictory_contracts(generator, contract, match
     decls = generator.declarations('typedef struct PolyTensor PolyTensor; PolyTensor *poly_probe(void);')
     with pytest.raises(ValueError, match=match):
         generator.validate_rules(decls, {'poly_probe': contract})
+
+
+def test_generated_tuple_with_coefficients(generator):
+    decls = generator.declarations(
+        'typedef struct PolyTensor PolyTensor; '
+        'int poly_probe(const double *params, int count, PolyTensor **a, PolyTensor **b, PolyTensor **c);')
+    rules = {'poly_probe': {'frontend': 'triple', 'arrays': {
+        'params': {'length': 'count', 'width': 8, 'direction': 'in'}}}}
+    generator.validate_rules(decls, rules)
+    files = generator.frontend_bindings(decls, rules)
+    wasm = files['js/src/core/generated.js']
+    assert 'a0 instanceof Float64Array' in wasm and 'a0.length !== a1' in wasm
+    assert "callTensorOutputs(Module._poly_probe, args, 'poly_probe', 3)" in wasm
+    assert 'poly_probe(a0, a1, &out[0], &out[1], &out[2])' in files['js/napi_generated.h']
+    ffi = files['py/polygrad/_generated_ffi.py']
+    assert 'ctypes.POINTER(ctypes.c_double)' in ffi and ffi.count('ctypes.POINTER(ctypes.c_void_p)') == 3
 
 
 def test_binding_rules_ignore_static_header_helpers(generator):
@@ -616,15 +633,17 @@ def test_borrowed_model_method(generator):
     assert methods[0]['args'][0]['kind'] == 'model'
 
 
-def test_qr_author_import_and_nullable_output(tmp_path):
+@pytest.mark.parametrize('name', ['poly_tensor_qr_ex', 'poly_tensor_qr_stable'])
+def test_qr_author_import_and_nullable_output(tmp_path, name):
     source = tmp_path / 'qr.c'
     source.write_text('#include "polygrad.h"\n'
         'int build(PolyCtx*c,PolyTensor**x,PolyTensor**y){'
-        'return poly_tensor_qr_ex(c,x[0],POLY_QR_R_ONLY,0,y)==0;}\n')
+        f'return {name}(c,x[0],POLY_QR_R_ONLY,0,y)==0;}}\n')
     subprocess.run([sys.executable, str(ROOT/'scripts/extension_bindings.py'), '--source',
                     str(source), '--entry', 'build', '--inputs', '1', '--outputs', '1',
                     '--output', str(tmp_path/'out')], check=True)
-    api = json.loads((ROOT/'js/src/extension_api.json').read_text())['poly_tensor_qr_ex']
+    assert name in json.loads((tmp_path/'out/manifest.json').read_text())['imports']
+    api = json.loads((ROOT/'js/src/extension_api.json').read_text())[name]
     assert api['nullable_arrays'] == [3]
     assert api['arrays'] == [[3, -1, 4, 'out'], [4, -1, 4, 'out']]
 

@@ -20,6 +20,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <float.h>
 #include <limits.h>
 #include <string.h>
 #include <math.h>
@@ -174,6 +175,7 @@ static PolyUOp *pad_value_arg(
 );
 static PolyUOp *reduce_last(PolyCtx *ctx, PolyOps op, PolyUOp *x);
 static int tensor_static_shape(PolyCtx *ctx, PolyUOp *u, int64_t *shape);
+static PolyUOp *diagonal_root(PolyCtx *ctx, PolyUOp *x, int64_t offset, int dim1, int dim2);
 static PolyUOp *sum_axes_root_dtype(
     PolyCtx *ctx,
     PolyUOp *x,
@@ -6718,29 +6720,6 @@ static PolyUOp *poly_linalg_full(
   return poly_full_from_scalar(ctx, shape, ndim, poly_uop_const_typed(ctx, dt, value));
 }
 
-static PolyUOp *poly_linalg_eye_like(PolyCtx *ctx, const int64_t *shape, int ndim, PolyDType dt) {
-  /* Explicit index widths belong to the existing Jacobi/solve algorithms.
-   * Untyped Tensor.eye and QR instead use the configured range owner. */
-  if (!ctx || !shape || ndim < 2 || shape[ndim - 2] != shape[ndim - 1]) return NULL;
-  int64_t n = shape[ndim - 1];
-  PolyUOp *rows = poly_uop_reshape(
-      ctx, poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_UINT32), (int64_t[]){n, 1}, 2
-  );
-  PolyUOp *cols = poly_uop_reshape(
-      ctx, poly_uop_arange_int_dtype(ctx, 0, n, 1, POLY_UINT32), (int64_t[]){1, n}, 2
-  );
-  PolyUOp *eye = poly_uop_eq(ctx, rows, cols);
-  if (!poly_dtype_eq(dt, POLY_BOOL)) eye = poly_uop_cast(ctx, eye, dt);
-  if (ndim == 2) return eye;
-
-  int64_t view_shape[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim - 2; i++)
-    view_shape[i] = 1;
-  view_shape[ndim - 2] = n;
-  view_shape[ndim - 1] = n;
-  return poly_uop_expand(ctx, poly_uop_reshape(ctx, eye, view_shape, ndim), (int64_t *)shape, ndim);
-}
-
 static PolyUOp *poly_linalg_row_mask(PolyCtx *ctx, int ndim, int64_t n, int row_axis, int64_t row) {
   if (!ctx || ndim < 1 || ndim > POLY_MAX_DIMS || row_axis < 0 || row_axis >= ndim) return NULL;
   int64_t mask_shape[POLY_MAX_DIMS];
@@ -6765,23 +6744,6 @@ static PolyUOp *poly_linalg_slice_last2(
     int64_t col0,
     int64_t col1
 );
-
-static PolyUOp *poly_linalg_position_mask(
-    PolyCtx *ctx,
-    int ndim,
-    int64_t n,
-    int64_t row,
-    int64_t col
-) {
-  PolyUOp *rm = poly_linalg_row_mask(ctx, ndim, n, ndim - 2, row);
-  PolyUOp *cm = poly_linalg_col_mask(ctx, ndim, n, ndim - 1, col);
-  if (!rm || !cm) return NULL;
-  PolyUOp *rm_bc = rm, *cm_bc = cm;
-  int64_t out_shape[POLY_MAX_DIMS];
-  int out_ndim = 0;
-  if (!poly_uop_broadcast_pair(ctx, &rm_bc, &cm_bc, out_shape, &out_ndim)) return NULL;
-  return poly_uop_alu2(ctx, POLY_OP_AND, rm_bc, cm_bc);
-}
 
 static PolyUOp *poly_linalg_onehot_pivot_mask(PolyCtx *ctx, PolyUOp *u, int64_t k) {
   int64_t shape[POLY_MAX_DIMS];
@@ -6906,139 +6868,6 @@ static bool poly_linalg_prepare_system_inputs(
   *a_io = a;
   *b_io = b;
   return true;
-}
-
-static PolyUOp *poly_linalg_symmetrize(PolyCtx *ctx, PolyUOp *x, PolyDType dt) {
-  PolyUOp *xt = poly_transpose_last2(ctx, x);
-  if (!xt) return NULL;
-  return poly_uop_mul(ctx, poly_uop_add(ctx, x, xt), poly_uop_const_typed(ctx, dt, 0.5));
-}
-
-static PolyUOp *poly_linalg_jacobi_rotation(
-    PolyCtx *ctx,
-    PolyUOp *d,
-    int64_t p,
-    int64_t q,
-    PolyDType dt
-) {
-  int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, d, shape);
-  if (ndim < 2 || shape[ndim - 2] != shape[ndim - 1]) return NULL;
-  int64_t n = shape[ndim - 1];
-
-  PolyUOp *app = poly_linalg_slice_last2(ctx, d, p, p + 1, p, p + 1);
-  PolyUOp *aqq = poly_linalg_slice_last2(ctx, d, q, q + 1, q, q + 1);
-  PolyUOp *apq = poly_linalg_slice_last2(ctx, d, p, p + 1, q, q + 1);
-  if (!app || !aqq || !apq) return NULL;
-
-  PolyUOp *zero = poly_uop_const_typed(ctx, dt, 0.0);
-  PolyUOp *one = poly_uop_const_typed(ctx, dt, 1.0);
-  PolyUOp *neg_one = poly_uop_const_typed(ctx, dt, -1.0);
-  PolyUOp *two = poly_uop_const_typed(ctx, dt, 2.0);
-  PolyUOp *eps = poly_uop_const_typed(ctx, dt, poly_dtype_eq(dt, POLY_FLOAT64) ? 1e-14 : 1e-7);
-  PolyUOp *active = poly_uop_gt(ctx, poly_uop_abs(ctx, apq), eps);
-
-  PolyUOp *theta = poly_uop_div(ctx, poly_uop_sub(ctx, aqq, app), poly_uop_mul(ctx, two, apq));
-  PolyUOp *sign_theta = poly_uop_where(ctx, poly_uop_ge(ctx, theta, zero), one, neg_one);
-  PolyUOp *t = poly_uop_div(
-      ctx, sign_theta,
-      poly_uop_add(
-          ctx, poly_uop_abs(ctx, theta),
-          poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, poly_uop_mul(ctx, theta, theta), one))
-      )
-  );
-  t = poly_uop_where(ctx, active, t, zero);
-  PolyUOp *c = poly_uop_div(
-      ctx, one, poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, one, poly_uop_mul(ctx, t, t)))
-  );
-  PolyUOp *s = poly_uop_mul(ctx, t, c);
-  c = poly_uop_where(ctx, active, c, one);
-  s = poly_uop_where(ctx, active, s, zero);
-
-  PolyUOp *g = poly_linalg_eye_like(ctx, shape, ndim, dt);
-  PolyUOp *mask_pp = poly_linalg_position_mask(ctx, ndim, n, p, p);
-  PolyUOp *mask_qq = poly_linalg_position_mask(ctx, ndim, n, q, q);
-  PolyUOp *mask_pq = poly_linalg_position_mask(ctx, ndim, n, p, q);
-  PolyUOp *mask_qp = poly_linalg_position_mask(ctx, ndim, n, q, p);
-  if (!g || !mask_pp || !mask_qq || !mask_pq || !mask_qp) return NULL;
-  g = poly_uop_where(ctx, mask_pp, c, g);
-  g = poly_uop_where(ctx, mask_qq, c, g);
-  g = poly_uop_where(ctx, mask_pq, s, g);
-  g = poly_uop_where(ctx, mask_qp, poly_uop_mul(ctx, neg_one, s), g);
-  return g;
-}
-
-static int poly_linalg_eigh_jacobi(
-    PolyCtx *ctx,
-    PolyUOp *sym,
-    PolyDType dt,
-    PolyUOp **out_vecs,
-    PolyUOp **out_diag_inv
-) {
-  if (!ctx || !sym || !out_vecs || !out_diag_inv) return -1;
-  *out_vecs = NULL;
-  *out_diag_inv = NULL;
-
-  int64_t shape[POLY_MAX_DIMS];
-  int ndim = uop_shape(ctx, sym, shape);
-  if (ndim < 2 || ndim > POLY_MAX_DIMS || shape[ndim - 2] != shape[ndim - 1]) return -1;
-  int64_t n = shape[ndim - 1];
-  if (n <= 0) return -1;
-
-  PolyUOp *d = poly_linalg_symmetrize(ctx, sym, dt);
-  PolyUOp *v = poly_linalg_eye_like(ctx, shape, ndim, dt);
-  if (!d || !v) return -1;
-
-  int sweeps = n <= 2 ? 8 : 10;
-  for (int sweep = 0; sweep < sweeps; sweep++) {
-    for (int64_t p = 0; p < n; p++) {
-      for (int64_t q = p + 1; q < n; q++) {
-        PolyUOp *g = poly_linalg_jacobi_rotation(ctx, d, p, q, dt);
-        if (!g) return -1;
-        PolyUOp *gt = poly_transpose_last2(ctx, g);
-        if (!gt) return -1;
-        d = poly_uop_dot(ctx, poly_uop_dot(ctx, gt, d), g);
-        v = poly_uop_dot(ctx, v, g);
-        if (!d || !v) return -1;
-      }
-    }
-  }
-
-  int64_t scalar_shape[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim - 2; i++)
-    scalar_shape[i] = shape[i];
-  scalar_shape[ndim - 2] = 1;
-  scalar_shape[ndim - 1] = 1;
-  PolyUOp *zero_scalar = poly_linalg_full(ctx, scalar_shape, ndim, dt, 0.0);
-  if (!zero_scalar) return -1;
-  PolyUOp *max_abs = zero_scalar;
-  for (int64_t i = 0; i < n; i++) {
-    PolyUOp *eig = poly_linalg_slice_last2(ctx, d, i, i + 1, i, i + 1);
-    if (!eig) return -1;
-    max_abs = poly_uop_maximum(ctx, max_abs, poly_uop_abs(ctx, eig));
-    if (!max_abs) return -1;
-  }
-
-  PolyUOp *rcond = poly_uop_const_typed(ctx, dt, poly_dtype_eq(dt, POLY_FLOAT64) ? 1e-12 : 1e-5);
-  PolyUOp *tol = poly_uop_mul(ctx, max_abs, rcond);
-  PolyUOp *diag_inv = poly_linalg_full(ctx, shape, ndim, dt, 0.0);
-  PolyUOp *zero = poly_uop_const_typed(ctx, dt, 0.0);
-  PolyUOp *one = poly_uop_const_typed(ctx, dt, 1.0);
-  if (!tol || !diag_inv || !zero || !one) return -1;
-
-  for (int64_t i = 0; i < n; i++) {
-    PolyUOp *eig = poly_linalg_slice_last2(ctx, d, i, i + 1, i, i + 1);
-    PolyUOp *keep = eig ? poly_uop_gt(ctx, poly_uop_abs(ctx, eig), tol) : NULL;
-    PolyUOp *inv = keep ? poly_uop_where(ctx, keep, poly_uop_div(ctx, one, eig), zero) : NULL;
-    PolyUOp *mask = poly_linalg_position_mask(ctx, ndim, n, i, i);
-    PolyUOp *term = (mask && inv) ? poly_uop_where(ctx, mask, inv, zero) : NULL;
-    diag_inv = term ? poly_uop_add(ctx, diag_inv, term) : NULL;
-    if (!diag_inv) return -1;
-  }
-
-  *out_vecs = v;
-  *out_diag_inv = diag_inv;
-  return 0;
 }
 
 PolyUOp *poly_uop_triangular_solve(
@@ -7509,7 +7338,8 @@ PolyUOp *poly_uop_newton_schulz(
     double eps
 ) {
   int64_t shape[POLY_MAX_DIMS];
-  if (!ctx || !x || n_coefficients <= 0 || !coefficients) return NULL;
+  if (!ctx || !x || n_coefficients < 0 || (steps > 0 && (!n_coefficients || !coefficients)))
+    return NULL;
   int ndim = uop_shape(ctx, x, shape);
   if (ndim < 2) return NULL;
   if (shape[ndim - 2] > shape[ndim - 1]) {
@@ -7542,6 +7372,27 @@ PolyUOp *poly_uop_newton_schulz(
   return g;
 }
 
+PolyTensor *poly_tensor_newton_schulz(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int steps,
+    const double *coefficients,
+    int n_coefficients,
+    double eps
+) {
+  if (!src) return NULL;
+  int build_logical = tensor_unary_builds_logical(ctx, src);
+  if (build_logical < 0) return NULL;
+  PolyUOp *physical =
+      poly_uop_newton_schulz(ctx, src->uop_physical, steps, coefficients, n_coefficients, eps);
+  if (!physical) return NULL;
+  PolyUOp *logical =
+      build_logical
+          ? poly_uop_newton_schulz(ctx, src->uop_logical, steps, coefficients, n_coefficients, eps)
+          : NULL;
+  return tensor_unary_result(ctx, src, logical, physical);
+}
+
 static PolyUOp *poly_qr_column(PolyCtx *ctx, PolyUOp *r, int64_t col, bool symbolic_rows) {
   int64_t shape[POLY_MAX_DIMS];
   int ndim = uop_shape(ctx, r, shape);
@@ -7569,6 +7420,44 @@ static PolyUOp *poly_qr_column(PolyCtx *ctx, PolyUOp *r, int64_t col, bool symbo
   for (int i = 0; i < ndim - 1; i++)
     out_shape[i] = shape[i];
   return poly_uop_reshape(ctx, s, out_shape, ndim - 1);
+}
+
+static int qr_householder(
+    PolyCtx *ctx,
+    PolyUOp *col_i,
+    PolyUOp *active_rows,
+    PolyUOp *at_i,
+    int ndim,
+    PolyUOp **out_v,
+    PolyUOp **out_w
+) {
+  if (!col_i || !active_rows || !at_i) return -1;
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *one = poly_uop_const_int(ctx, 1);
+
+  PolyUOp *x_vec = poly_uop_where(ctx, active_rows, col_i, zero);
+  PolyUOp *norm = poly_uop_alu1(
+      ctx, POLY_OP_SQRT, poly_uop_sum_reduce(ctx, poly_uop_square(ctx, x_vec), ndim - 2, 1)
+  );
+  PolyUOp *x0 = poly_uop_sum_reduce(ctx, poly_uop_where(ctx, at_i, x_vec, zero), ndim - 2, 1);
+  PolyUOp *active = poly_uop_ne(ctx, norm, zero);
+  PolyUOp *sgn = poly_uop_where(ctx, poly_uop_ne(ctx, x0, zero), poly_uop_sign(ctx, x0), one);
+  PolyUOp *u0 = poly_uop_add(ctx, x0, poly_uop_mul(ctx, sgn, norm));
+
+  PolyUOp *safe_u0 = poly_uop_where(ctx, active, u0, one);
+  PolyUOp *v_num = poly_uop_where(ctx, at_i, u0, x_vec);
+  if (!v_num || !safe_u0) return -1;
+  PolyUOp *v_vec = poly_uop_div(ctx, v_num, safe_u0);
+  PolyUOp *v = poly_unsqueeze_axis(ctx, v_vec, -1);
+
+  PolyUOp *safe_norm = poly_uop_where(ctx, active, norm, one);
+  PolyUOp *w_scale = poly_uop_div(ctx, poly_uop_mul(ctx, sgn, u0), safe_norm);
+  PolyUOp *w = poly_uop_mul(
+      ctx, poly_unsqueeze_axis(ctx, poly_uop_where(ctx, active, w_scale, zero), -1), v
+  );
+  *out_v = v;
+  *out_w = w;
+  return v && w ? 0 : -1;
 }
 
 /* Tensor.qr, mixin/op.py:1803-1821. Keep integer inputs intact until the
@@ -7614,9 +7503,6 @@ static int poly_qr_build(
   PolyUOp *idx = symbolic_rows ? poly_uop_arange_extent(ctx, poly_uop_shape_dim(ctx, x, ndim - 2))
                                : arange_default_int(ctx, 0, m, 1);
   int64_t steps = symbolic_rows ? n : (m < n ? m : n);
-  PolyUOp *zero = poly_uop_const_int(ctx, 0);
-  PolyUOp *one = poly_uop_const_int(ctx, 1);
-
   for (int64_t i = 0; i < steps; i++) {
     PolyUOp *i_c = poly_uop_const_int(ctx, i);
     PolyUOp *at_i = poly_uop_eq(ctx, idx, i_c);
@@ -7624,27 +7510,8 @@ static int poly_qr_build(
     PolyUOp *col_i = poly_qr_column(ctx, r, i, symbolic_rows);
     if (!col_i) return -1;
 
-    PolyUOp *x_vec = poly_uop_where(ctx, active_rows, col_i, zero);
-    PolyUOp *norm = poly_uop_alu1(
-        ctx, POLY_OP_SQRT, poly_uop_sum_reduce(ctx, poly_uop_square(ctx, x_vec), ndim - 2, 1)
-    );
-    PolyUOp *x0 = poly_uop_sum_reduce(ctx, poly_uop_where(ctx, at_i, x_vec, zero), ndim - 2, 1);
-    PolyUOp *active = poly_uop_ne(ctx, norm, zero);
-    PolyUOp *sgn = poly_uop_where(ctx, poly_uop_ne(ctx, x0, zero), poly_uop_sign(ctx, x0), one);
-    PolyUOp *u0 = poly_uop_add(ctx, x0, poly_uop_mul(ctx, sgn, norm));
-
-    PolyUOp *safe_u0 = poly_uop_where(ctx, active, u0, one);
-    PolyUOp *v_num = poly_uop_where(ctx, at_i, u0, x_vec);
-    if (!v_num || !safe_u0) return -1;
-    PolyUOp *v_vec = poly_uop_div(ctx, v_num, safe_u0);
-    PolyUOp *v = poly_unsqueeze_axis(ctx, v_vec, -1);
-
-    PolyUOp *safe_norm = poly_uop_where(ctx, active, norm, one);
-    PolyUOp *w_scale = poly_uop_div(ctx, poly_uop_mul(ctx, sgn, u0), safe_norm);
-    PolyUOp *w = poly_uop_mul(
-        ctx, poly_unsqueeze_axis(ctx, poly_uop_where(ctx, active, w_scale, zero), -1), v
-    );
-
+    PolyUOp *v, *w;
+    if (qr_householder(ctx, col_i, active_rows, at_i, ndim, &v, &w) != 0) return -1;
     PolyUOp *v_t = poly_transpose_last2(ctx, v);
     PolyUOp *w_t = symbolic_rows ? NULL : poly_transpose_last2(ctx, w);
     if (!v_t || (!symbolic_rows && !w_t)) return -1;
@@ -7713,6 +7580,469 @@ int poly_uop_qr_ex(PolyCtx *ctx, PolyUOp *x, int mode, PolyUOp **out_q, PolyUOp 
 
 int poly_uop_qr(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp **out_r) {
   return poly_uop_qr_ex(ctx, x, POLY_QR_COMPLETE, out_q, out_r);
+}
+
+/* Equilibrate a matrix before Householder steps. QR permits a different
+ * positive scale per column (A D^-1 = Q R' implies A = Q (R' D)). SVD
+ * requires one scale for the entire matrix to preserve the right basis.
+ * Hold the scale fixed during differentiation, since the rescaled result
+ * is independent of it. Keep the reciprocal finite even for subnormals. */
+static PolyUOp *linalg_scaled_input(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    bool per_column,
+    PolyDType *dtype,
+    PolyUOp **scale
+) {
+  int64_t shape[POLY_MAX_DIMS];
+  int ndim = uop_shape(ctx, x, shape);
+  if (ndim < 2) return NULL;
+  *dtype = poly_dtype_is_float(x->dtype) ? x->dtype : poly_dtype_strong(POLY_WEAKFLOAT);
+  PolyDType compute = dtype->bitsize < 32 ? POLY_FLOAT32 : *dtype;
+  x = poly_linalg_cast_compute(ctx, x, compute);
+  *scale = NULL;
+  if (!x || !shape[ndim - 2] || !shape[ndim - 1]) return x;
+  int64_t axes[] = {ndim - 2, ndim - 1};
+  PolyUOp *max = max_axes_root(ctx, poly_uop_abs(ctx, x), axes, per_column ? 1 : 2, true);
+  if (!max) return NULL;
+  PolyUOp *floor = poly_uop_const_typed(ctx, compute, compute.bitsize == 64 ? DBL_MIN : FLT_MIN);
+  *scale = poly_uop_detach(ctx, poly_uop_maximum(ctx, max, floor));
+  if (!*scale) return NULL;
+  /* Materialize before squaring. Moving the reciprocal outside the sum
+   * of squares would bring back overflow in the unscaled input. */
+  return poly_uop_contiguous(ctx, poly_uop_div(ctx, x, *scale));
+}
+
+static int qr_scaled(PolyCtx *ctx, PolyUOp *x, int mode, PolyUOp **out_q, PolyUOp **out_r) {
+  PolyDType dtype;
+  PolyUOp *scale, *q = NULL, *r = NULL;
+  x = linalg_scaled_input(ctx, x, true, &dtype, &scale);
+  if (!x || poly_uop_qr_ex(ctx, x, mode, &q, &r) != 0) return -1;
+  if (scale) r = poly_uop_mul(ctx, r, scale);
+  *out_r = r ? poly_uop_cast(ctx, r, dtype) : NULL;
+  *out_q = q ? poly_uop_cast(ctx, q, dtype) : NULL;
+  return *out_r && (mode == POLY_QR_R_ONLY || *out_q) ? 0 : -1;
+}
+
+/* Apply disjoint plane rotations on the right, then cycle the partners
+ * for the next round. The left and reversed right halves are views. */
+static PolyUOp *jacobi_rotate(
+    PolyCtx *ctx,
+    PolyUOp *uv,
+    PolyUOp *c,
+    PolyUOp *s,
+    PolyUOp *tau,
+    int64_t rows,
+    int64_t k,
+    int ndim
+) {
+  int64_t h = k / 2, axis = ndim - 1;
+  PolyUOp *left = poly_linalg_slice_last2(ctx, uv, 0, rows, 0, h);
+  PolyUOp *right = poly_linalg_slice_last2(ctx, uv, 0, rows, k - h, k);
+  right = poly_uop_flip(ctx, right, &axis, 1);
+  if (!left || !right) return NULL;
+  PolyUOp *x, *y;
+  if (tau) {
+    /* c = 1 - s*tau. Form the correction before adding it to the column
+     * so a rounded cosine of one doesn't lose the quadratic term. */
+    PolyUOp *dx = poly_uop_add(ctx, right, poly_uop_mul(ctx, tau, left));
+    PolyUOp *dy = poly_uop_sub(ctx, left, poly_uop_mul(ctx, tau, right));
+    if (!dx || !dy) return NULL;
+    x = poly_uop_sub(ctx, left, poly_uop_mul(ctx, s, dx));
+    y = poly_uop_add(ctx, right, poly_uop_mul(ctx, s, dy));
+  } else {
+    x = poly_uop_sub(ctx, poly_uop_mul(ctx, c, left), poly_uop_mul(ctx, s, right));
+    y = poly_uop_add(ctx, poly_uop_mul(ctx, s, left), poly_uop_mul(ctx, c, right));
+  }
+  if (!x || !y) return NULL;
+
+  /* In the pin, every column index decreases modulo the period. Moving
+   * the data right by one gives the same partners. Pin column 0 for even
+   * orders, and carry the unpaired middle column through for odd orders. */
+  int fixed = k % 2 == 0, count = 0;
+  PolyUOp *parts[4];
+  if (fixed) parts[count++] = poly_linalg_slice_last2(ctx, x, 0, rows, 0, 1);
+  parts[count++] = poly_linalg_slice_last2(ctx, y, 0, rows, 0, 1);
+  if (h > fixed) parts[count++] = poly_linalg_slice_last2(ctx, x, 0, rows, fixed, h);
+  if (!fixed) parts[count++] = poly_linalg_slice_last2(ctx, uv, 0, rows, h, h + 1);
+  if (h > 1)
+    parts[count++] = poly_uop_flip(ctx, poly_linalg_slice_last2(ctx, y, 0, rows, 1, h), &axis, 1);
+  for (int i = 0; i < count; i++)
+    if (!parts[i]) return NULL;
+  return poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, count, -1));
+}
+
+typedef enum { JACOBI_SVD, JACOBI_EIGH, JACOBI_MIN_NORM } JacobiMode;
+
+/* One-sided SVD follows OpMixin.svd (tinygrad v0.14.0, mixin/op.py:1821–1875).
+ * Symmetric eigenproblems use the same rotations on both sides of A.
+ * Stack A over V so each pair updates both matrices with the same angle. */
+static PolyUOp *jacobi_round(
+    PolyCtx *ctx,
+    PolyUOp *uv,
+    int64_t m,
+    int64_t k,
+    int ndim,
+    JacobiMode mode
+) {
+  bool symmetric = mode == JACOBI_EIGH;
+  int64_t h = k / 2, axis = ndim - 1;
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *one = poly_uop_const_int(ctx, 1);
+  PolyUOp *a = poly_linalg_slice_last2(ctx, uv, 0, m, 0, h);
+  PolyUOp *b = poly_linalg_slice_last2(ctx, uv, 0, m, k - h, k);
+  b = poly_uop_flip(ctx, b, &axis, 1);
+  if (!a || !b) return NULL;
+  PolyUOp *alpha, *beta, *gamma, *threshold = NULL;
+  if (symmetric) {
+    /* The paired diagonal and off-diagonal entries of A itself, rather
+     * than inner products of columns. Keep one row for broadcasting. */
+    int64_t row = ndim - 2;
+    PolyUOp *reversed = poly_uop_flip(ctx, b, &row, 1);
+    alpha = poly_unsqueeze_axis(ctx, diagonal_root(ctx, a, 0, -2, -1), -2);
+    beta = poly_unsqueeze_axis(ctx, diagonal_root(ctx, reversed, 0, -2, -1), -2);
+    gamma = poly_unsqueeze_axis(ctx, diagonal_root(ctx, b, 0, -2, -1), -2);
+    if (k > 2) {
+      /* Near a multiple eigenvalue, a tiny pivot can cause a large
+       * rotation that redistributes the remaining off-diagonal entries.
+       * Defer the pair while both its gap and twice its pivot are small
+       * compared with the largest coupling in either column. Reversing
+       * the second column aligns both diagonals for a single reduction. */
+      PolyUOp *pair = poly_uop_maximum(ctx, poly_uop_abs(ctx, a), poly_uop_abs(ctx, reversed));
+      PolyUOp *diag = poly_uop_eye_dtype(ctx, k, h, POLY_BOOL);
+      PolyUOp *off = poly_uop_where(ctx, diag, zero, pair);
+      PolyUOp *residual = poly_uop_max_reduce(ctx, off, -2, 1);
+      threshold = poly_uop_mul(ctx, residual, poly_uop_const_typed(ctx, uv->dtype, 0.125));
+      if (!threshold) return NULL;
+    }
+  } else {
+    alpha = poly_uop_sum_reduce(ctx, poly_uop_square(ctx, a), -2, 1);
+    beta = poly_uop_sum_reduce(ctx, poly_uop_square(ctx, b), -2, 1);
+    gamma = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, a, b), -2, 1);
+  }
+  if (!alpha || !beta || !gamma) return NULL;
+
+  /* Rationalize the pin's tangent in terms of d = beta-alpha, g = 2*gamma.
+   * t = g / (d + copysign(hypot(d,g), d)) preserves dt/dg = 1/(2*d)
+   * at orthogonal columns. Branching on gamma == 0 would lose that
+   * derivative. Scale both terms together before squaring and choose
+   * t = 1 at equal norms with nonzero correlation, as in the pin. */
+  PolyUOp *d = poly_uop_sub(ctx, beta, alpha);
+  PolyUOp *g = poly_uop_mul(ctx, poly_uop_const_int(ctx, 2), gamma);
+  PolyUOp *size = poly_uop_maximum(ctx, poly_uop_abs(ctx, d), poly_uop_abs(ctx, g));
+  if (!size) return NULL;
+  PolyUOp *active = threshold ? poly_uop_gt(ctx, size, threshold) : poly_uop_ne(ctx, size, zero);
+  PolyUOp *floor =
+      poly_uop_const_typed(ctx, uv->dtype, uv->dtype.bitsize == 64 ? DBL_MIN : FLT_MIN);
+  PolyUOp *scale = poly_uop_detach(ctx, poly_uop_maximum(ctx, size, floor));
+  d = poly_uop_where(ctx, active, poly_uop_div(ctx, d, scale), one);
+  g = poly_uop_where(ctx, active, poly_uop_div(ctx, g, scale), zero);
+  PolyUOp *hyp = poly_uop_alu1(
+      ctx, POLY_OP_SQRT, poly_uop_add(ctx, poly_uop_square(ctx, d), poly_uop_square(ctx, g))
+  );
+  PolyUOp *sign = poly_uop_where(ctx, poly_uop_ne(ctx, d, zero), d, g);
+  hyp = poly_uop_where(ctx, poly_uop_gt(ctx, zero, sign), poly_uop_elementwise_neg(ctx, hyp), hyp);
+  PolyUOp *t = poly_uop_div(ctx, g, poly_uop_add(ctx, d, hyp));
+  /* Individual angles become singular at repeated values. Minimum-norm
+   * solves differentiate the converged subspaces in linalg_dual_basis. */
+  if (mode == JACOBI_MIN_NORM) t = poly_uop_detach(ctx, t);
+  PolyUOp *c = poly_uop_div(
+      ctx, one, poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_add(ctx, one, poly_uop_square(ctx, t)))
+  );
+  PolyUOp *s = poly_uop_mul(ctx, c, t);
+  if (!c || !s) return NULL;
+  /* The two-sided similarity applies each angle twice. Use the same
+   * half-angle correction on both sides (Numerical Recipes, §11.1).
+   * One-sided Jacobi retains its direct rotation of column pairs. */
+  PolyUOp *tau = symmetric ? poly_uop_div(ctx, s, poly_uop_add(ctx, one, c)) : NULL;
+  if (symmetric && !tau) return NULL;
+  PolyUOp *next = jacobi_rotate(ctx, uv, c, s, tau, m + k, k, ndim);
+  if (!next || !symmetric) return next;
+
+  /* J includes the partner permutation. Complete A <- J^T A J while
+   * keeping V <- V J. Never construct a dense rotation matrix. */
+  PolyUOp *at = poly_transpose_last2(ctx, poly_linalg_slice_last2(ctx, next, 0, k, 0, k));
+  PolyUOp *v = poly_linalg_slice_last2(ctx, next, k, 2 * k, 0, k);
+  if (!at || !v) return NULL;
+  at = jacobi_rotate(ctx, at, c, s, tau, k, k, ndim);
+  PolyUOp *parts[] = {poly_transpose_last2(ctx, at), v};
+  return parts[0] ? poly_uop_contiguous(ctx, poly_uop_cat(ctx, parts, 2, -2)) : NULL;
+}
+
+/* A repeated value FUNCTION keeps one copy of the round in the graph.
+ * Both eager and placed Model execution schedule the step independently
+ * of its callers. Only the state changes from one call to the next. */
+static PolyUOp *linalg_iterate(
+    PolyCtx *ctx,
+    const char *name,
+    PolyUOp *state,
+    PolyUOp *step,
+    int64_t count
+) {
+  if (!state || !step) return NULL;
+  PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, step, poly_arg_none());
+  if (!body) return NULL;
+  PolyCallInfo info = {.name = name, .precompile = true, .precompile_backward = true};
+  for (int64_t i = 0; i < count; i++) {
+    PolyUOp *fn =
+        poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, state, poly_arg_call_info(&info));
+    if (!fn) return NULL;
+    state = poly_uop1(ctx, POLY_OP_GETTUPLE, step->dtype, fn, poly_arg_int(0));
+    if (!state) return NULL;
+  }
+  return state;
+}
+
+/* Jacobi on m by k columns stacked above the k by k right
+ * basis. SVD starts from a square R. Least squares can start directly
+ * from the taller operand without ever forming a square left basis. */
+static int linalg_jacobi(
+    PolyCtx *ctx,
+    int64_t m,
+    int64_t k,
+    int ndim,
+    JacobiMode mode,
+    PolyUOp **left,
+    PolyUOp **right
+) {
+  bool symmetric = mode == JACOBI_EIGH;
+  PolyUOp *u = *left, *v = *right;
+  if (!u || !v || (symmetric && m != k) || m < k || k < 0 || k > INT32_MAX || m > INT64_MAX - k)
+    return -1;
+  if (k > 1) {
+    PolyUOp *uv = poly_uop_contiguous(ctx, poly_uop_cat(ctx, (PolyUOp *[]){u, v}, 2, -2));
+    if (!uv) return -1;
+    /* Complete sweeps restore the original column order. Keep at least
+     * the pin's 4*k rounds, with an extra sweep per doubling of k for
+     * ill-conditioned inputs. No data-dependent host reads. */
+    int64_t period = k % 2 ? k : k - 1;
+    int64_t levels = 0;
+    for (int64_t span = 1; span < k; span *= 2)
+      levels++;
+    /* A graded spectrum can expose successively smaller clusters as
+     * the residual falls. Allow two sweeps per doubling and a final
+     * refinement to resolve those clusters at double precision. */
+    int64_t sweeps = symmetric && uv->dtype.bitsize == 64 ? 5 + 2 * levels : 4 + levels;
+    if (sweeps * period < 4 * k) sweeps = (4 * k + period - 1) / period;
+    PolyUOp *param = poly_uop_param(ctx, 0, uv);
+    PolyUOp *step = param ? jacobi_round(ctx, param, m, k, ndim, mode) : NULL;
+    /* Order two has only one pair. For the one-sided problem, refine
+     * the residual correlation after cancellation in a weak column. */
+    int64_t rounds = k == 2 ? (symmetric ? 1 : 2) : sweeps * period;
+    uv = linalg_iterate(ctx, symmetric ? "eigh_jacobi" : "svd_jacobi", uv, step, rounds);
+    if (!uv) return -1;
+    u = poly_linalg_slice_last2(ctx, uv, 0, m, 0, k);
+    v = poly_linalg_slice_last2(ctx, uv, m, m + k, 0, k);
+    if (!u || !v) return -1;
+  }
+
+  *left = u;
+  *right = v;
+  return 0;
+}
+
+/* QR of a tall or square matrix inside SVD. Each Householder reflector
+ * acts on [R | Q^T] from the left. Cycle the processed column to the end
+ * so the next column is always first. Shift the active-row mask down one
+ * row per call. After n iterations the columns are [Q^T | R]. */
+static int svd_qr(PolyCtx *ctx, PolyUOp *x, PolyUOp **out_q, PolyUOp **out_r) {
+  int64_t shape[POLY_MAX_DIMS];
+  int ndim = uop_shape(ctx, x, shape);
+  if (ndim < 2) return -1;
+  int64_t m = shape[ndim - 2], n = shape[ndim - 1];
+  if (n < 2) return poly_uop_qr(ctx, x, out_q, out_r);
+  if (m < n || m > INT64_MAX - n - 1) return -1;
+  int64_t width = m + n;
+  shape[ndim - 1] = 1;
+  PolyUOp *ones = poly_uop_full_float_dtype(ctx, shape, ndim, 1, x->dtype);
+  shape[ndim - 1] = m;
+  PolyUOp *eye = poly_uop_expand(ctx, poly_uop_eye_dtype(ctx, m, m, x->dtype), shape, ndim);
+  if (!ones || !eye) return -1;
+  PolyUOp *state = poly_uop_cat(ctx, (PolyUOp *[]){ones, x, eye}, 3, -1);
+  PolyUOp *p = state ? poly_uop_param(ctx, 0, state) : NULL;
+  if (!p) return -1;
+  PolyUOp *mask = poly_qr_column(ctx, p, 0, false);
+  int64_t pad[POLY_MAX_DIMS][2] = {{0}};
+  pad[ndim - 2][0] = 1;
+  PolyUOp *next = poly_uop_pad(ctx, poly_linalg_slice_last2(ctx, p, 0, m - 1, 0, 1), pad, ndim);
+  if (!next || !mask) return -1;
+  PolyUOp *pivot = poly_uop_ne(ctx, mask, poly_qr_column(ctx, next, 0, false));
+  PolyUOp *active = poly_uop_ne(ctx, mask, poly_uop_const_int(ctx, 0));
+  PolyUOp *v, *w;
+  if (qr_householder(ctx, poly_qr_column(ctx, p, 1, false), active, pivot, ndim, &v, &w) != 0)
+    return -1;
+  PolyUOp *a = poly_linalg_slice_last2(ctx, p, 0, m, 1, width + 1);
+  PolyUOp *coeff = poly_uop_dot(ctx, poly_transpose_last2(ctx, v), a);
+  PolyUOp *updated = poly_uop_sub(ctx, a, poly_uop_dot(ctx, w, coeff));
+  if (!updated) return -1;
+  PolyUOp *rest = poly_linalg_slice_last2(ctx, updated, 0, m, 1, width);
+  PolyUOp *first = poly_linalg_slice_last2(ctx, updated, 0, m, 0, 1);
+  if (!first || !rest) return -1;
+  PolyUOp *step = poly_uop_cat(ctx, (PolyUOp *[]){next, rest, first}, 3, -1);
+  if (!step) return -1;
+  state = linalg_iterate(ctx, "svd_qr", state, poly_uop_contiguous(ctx, step), n);
+  if (!state) return -1;
+  *out_q = poly_transpose_last2(ctx, poly_linalg_slice_last2(ctx, state, 0, m, 1, m + 1));
+  *out_r = poly_linalg_slice_last2(ctx, state, 0, n, m + 1, width + 1);
+  return *out_q && *out_r ? 0 : -1;
+}
+
+static int svd_build(PolyCtx *ctx, PolyUOp *x, bool full_matrices, PolyUOp *out[3]) {
+  int64_t shape[POLY_MAX_DIMS];
+  int ndim = uop_shape(ctx, x, shape);
+  if (ndim < 2 || ndim >= POLY_MAX_DIMS) return -1;
+  int64_t m = shape[ndim - 2], n = shape[ndim - 1];
+  bool wide = m < n;
+  int64_t k = wide ? m : n, rows = wide ? n : m;
+  if (k < 0 || k > INT32_MAX) return -1;
+  PolyDType dtype;
+  PolyUOp *magnitude;
+  x = linalg_scaled_input(ctx, x, false, &dtype, &magnitude);
+  if (!x) return -1;
+  PolyUOp *q, *r;
+  if (svd_qr(ctx, wide ? poly_transpose_last2(ctx, x) : x, &q, &r) != 0) return -1;
+
+  shape[ndim - 2] = shape[ndim - 1] = k;
+  PolyUOp *u = poly_linalg_slice_last2(ctx, r, 0, k, 0, k);
+  PolyUOp *v = poly_uop_expand(ctx, poly_uop_eye_dtype(ctx, k, k, x->dtype), shape, ndim);
+  if (!u || !v) return -1;
+
+  if (linalg_jacobi(ctx, k, k, ndim, JACOBI_SVD, &u, &v) != 0) return -1;
+
+  PolyUOp *sigma =
+      poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_sum_reduce(ctx, poly_uop_square(ctx, u), -2, 0));
+  PolyUOp *s, *indices;
+  if (poly_uop_sort(ctx, sigma, -1, 1, &s, &indices) != 0) return -1;
+  indices = poly_uop_expand(ctx, poly_unsqueeze_axis(ctx, indices, -2), shape, ndim);
+  PolyUOp *nonzero = poly_uop_ne(ctx, s, poly_uop_const_int(ctx, 0));
+  PolyUOp *scale = poly_uop_where(ctx, nonzero, s, poly_uop_const_int(ctx, 1));
+  u = poly_uop_div(
+      ctx, poly_uop_gather_dim(ctx, u, -1, indices), poly_unsqueeze_axis(ctx, scale, -2)
+  );
+  v = poly_uop_gather_dim(ctx, v, -1, indices);
+  if (!u || !v) return -1;
+
+  if (k) {
+    /* Even nonzero roundoff residuals can be nearly parallel after
+     * normalization. Reorthogonalize in descending order so the dominant
+     * directions come first and QR completes any null space. Align the
+     * signs with the sorted Jacobi columns to preserve their pairing with V. */
+    PolyUOp *basis, *unused;
+    if (svd_qr(ctx, u, &basis, &unused) != 0) return -1;
+    PolyUOp *alignment = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, basis, u), -2, 1);
+    PolyUOp *flip = poly_uop_gt(ctx, poly_uop_const_int(ctx, 0), alignment);
+    u = poly_uop_where(ctx, flip, poly_uop_elementwise_neg(ctx, basis), basis);
+    shape[ndim - 2] = 1;
+    s = poly_uop_mul(ctx, s, poly_uop_reshape(ctx, magnitude, shape, ndim - 1));
+    if (!u || !s) return -1;
+  }
+  /* Q @ block_diag(U, I) only rotates the leading k columns. Avoid a
+   * rows-by-rows product and cancellation from adding/subtracting identity. */
+  PolyUOp *head = poly_linalg_slice_last2(ctx, q, 0, rows, 0, k);
+  u = poly_uop_dot(ctx, head, u);
+  if (!u) return -1;
+  if (full_matrices && rows > k) {
+    PolyUOp *tail = poly_linalg_slice_last2(ctx, q, 0, rows, k, rows);
+    u = poly_uop_cat(ctx, (PolyUOp *[]){u, tail}, 2, -1);
+    if (!u) return -1;
+  }
+  out[0] = poly_uop_cast(ctx, wide ? v : u, dtype);
+  out[1] = poly_uop_cast(ctx, s, dtype);
+  out[2] = poly_uop_cast(ctx, poly_transpose_last2(ctx, wide ? u : v), dtype);
+  return out[0] && out[1] && out[2] ? 0 : -1;
+}
+
+/* Diagonalize a real symmetric matrix by two-sided Jacobi rotations.
+ * See Dongarra et al., The Singular Value Decomposition, section 12. */
+static int eigh_build(PolyCtx *ctx, PolyUOp *x, bool upper, PolyUOp *out[2]) {
+  int64_t shape[POLY_MAX_DIMS];
+  int ndim = tensor_static_shape(ctx, x, shape);
+  if (ndim < 2 || ndim >= POLY_MAX_DIMS) return -1;
+  int64_t n = shape[ndim - 1];
+  if (n != shape[ndim - 2] || n < 0 || n > INT32_MAX) return -1;
+  PolyDType dtype = poly_linalg_compute_dtype(x, NULL);
+  x = poly_linalg_cast_compute(ctx, x, dtype);
+  if (!x) return -1;
+  if (!n) {
+    out[0] = poly_uop_reshape(ctx, x, shape, ndim - 1);
+    out[1] = x;
+    return out[0] ? 0 : -1;
+  }
+  /* Reflect the selected triangle before scaling. NaNs or arbitrary
+   * values in the unused triangle must never enter a reduction. */
+  PolyUOp *mask = poly_tri_mask(ctx, n, n, poly_uop_const_int(ctx, 0), false);
+  PolyUOp *xt = poly_transpose_last2(ctx, x);
+  if (!mask || !xt) return -1;
+  x = poly_uop_where(ctx, mask, upper ? x : xt, upper ? xt : x);
+  if (!x) return -1;
+  PolyUOp *scale;
+  x = linalg_scaled_input(ctx, x, false, &dtype, &scale);
+  PolyUOp *v = poly_uop_expand(ctx, poly_uop_eye_dtype(ctx, n, n, dtype), shape, ndim);
+  if (!scale || linalg_jacobi(ctx, n, n, ndim, JACOBI_EIGH, &x, &v) != 0) return -1;
+  PolyUOp *diag = diagonal_root(ctx, x, 0, -2, -1), *w, *indices;
+  if (!diag || poly_uop_sort(ctx, diag, -1, 0, &w, &indices) != 0) return -1;
+  indices = poly_uop_expand(ctx, poly_unsqueeze_axis(ctx, indices, -2), shape, ndim);
+  out[1] = poly_uop_gather_dim(ctx, v, -1, indices);
+  shape[ndim - 2] = 1;
+  out[0] = poly_uop_mul(ctx, w, poly_uop_reshape(ctx, scale, shape, ndim - 1));
+  return out[0] && out[1] ? 0 : -1;
+}
+
+/* Publish all handles together, with the same logical policy on each. */
+static int tensor_decomposition(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    bool option,
+    int (*build)(PolyCtx *, PolyUOp *, bool, PolyUOp **),
+    PolyTensor **out0,
+    PolyTensor **out1,
+    PolyTensor **out2
+) {
+  if (!out0 || !out1) return -1;
+  *out0 = *out1 = NULL;
+  if (out2) *out2 = NULL;
+  if (!src || out0 == out1 || out1 == out2 || out0 == out2) return -1;
+  int build_logical = tensor_unary_builds_logical(ctx, src);
+  if (build_logical < 0) return -1;
+  PolyUOp *physical[3], *logical[3] = {0};
+  if (build(ctx, src->uop_physical, option, physical) != 0 ||
+      (build_logical && build(ctx, src->uop_logical, option, logical) != 0))
+    return -1;
+
+  PolyTensor *result[3];
+  for (int i = 0; i < (out2 ? 3 : 2); i++) {
+    result[i] = tensor_unary_result(ctx, src, logical[i], physical[i]);
+    if (!result[i]) {
+      for (int j = 0; j < i; j++)
+        poly_tensor_release(result[j]);
+      return -1;
+    }
+  }
+  *out0 = result[0];
+  *out1 = result[1];
+  if (out2) *out2 = result[2];
+  return 0;
+}
+
+int poly_tensor_eigh(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    bool upper,
+    PolyTensor **out_w,
+    PolyTensor **out_v
+) {
+  return tensor_decomposition(ctx, src, upper, eigh_build, out_w, out_v, NULL);
+}
+
+int poly_tensor_svd(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    bool full_matrices,
+    PolyTensor **out_u,
+    PolyTensor **out_s,
+    PolyTensor **out_vh
+) {
+  if (!out_vh) return -1;
+  return tensor_decomposition(ctx, src, full_matrices, svd_build, out_u, out_s, out_vh);
 }
 
 static PolyUOp *poly_lu_solve_prepared(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
@@ -7803,78 +8133,166 @@ PolyUOp *poly_uop_solve(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }
 
-PolyUOp *poly_uop_lstsq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  if (!ctx || !a || !b) return NULL;
+/* Differentiate the truncated inverse in the converged Jacobi coordinates.
+ * B = A V. W contains normalized retained columns and raw discarded ones.
+ * Inside the retained space, U^T U = I + E gives dual U (I - E) to first
+ * order. Between discarded i and retained j, differentiating the invariant
+ * subspace of B^T B gives the change of right basis
+ *
+ *   T_ij = (B_i^T B_j) / (s_j^2 - s_i^2)
+ *        = (W_i^T W_j) / (s_j - s_i) / (1 + s_i / s_j).
+ *
+ * Correct V by V T and W by W T / s_j. This uses only gaps across the
+ * cutoff, never between retained singular values. Both corrections vanish
+ * at exact convergence and retain the first derivative for fixed rank. */
+static int linalg_dual_basis(
+    PolyCtx *ctx,
+    int64_t k,
+    PolyUOp *keep,
+    PolyUOp *sigma,
+    PolyUOp *s,
+    PolyUOp **left,
+    PolyUOp **right
+) {
+  PolyUOp *w = *left, *v = *right;
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *one = poly_uop_const_int(ctx, 1);
+  PolyUOp *gram = poly_uop_dot(ctx, poly_transpose_last2(ctx, w), w);
+  PolyUOp *rows = poly_transpose_last2(ctx, keep);
+  PolyUOp *cross = poly_uop_alu2(ctx, POLY_OP_AND, poly_uop_logical_not(ctx, rows), keep);
+  if (!gram || !cross) return -1;
+  PolyUOp *si = poly_uop_where(ctx, cross, poly_transpose_last2(ctx, sigma), zero);
+  PolyUOp *sj = poly_uop_where(ctx, cross, sigma, one);
+  PolyUOp *gap = poly_uop_sub(ctx, sj, si);
+  PolyUOp *ratio = poly_uop_div(ctx, si, sj);
+  PolyUOp *t = poly_uop_div(
+      ctx, poly_uop_div(ctx, poly_uop_where(ctx, cross, gram, zero), gap),
+      poly_uop_add(ctx, one, ratio)
+  );
+  if (!t) return -1;
+  PolyUOp *offdiag = poly_uop_where(ctx, poly_uop_eye_dtype(ctx, k, k, POLY_BOOL), zero, gram);
+  PolyUOp *within = poly_uop_where(ctx, poly_uop_alu2(ctx, POLY_OP_AND, rows, keep), offdiag, zero);
+  PolyUOp *update = poly_uop_sub(ctx, poly_uop_div(ctx, t, s), within);
+  if (!update) return -1;
+  *left = poly_uop_add(ctx, w, poly_uop_dot(ctx, w, update));
+  *right = poly_uop_add(ctx, v, poly_uop_dot(ctx, v, t));
+  return *left && *right ? 0 : -1;
+}
 
-  int64_t a_shape[POLY_MAX_DIMS];
-  int a_ndim = uop_shape(ctx, a, a_shape);
-  if (a_ndim < 2 || a_ndim > POLY_MAX_DIMS) return NULL;
-  int64_t m = a_shape[a_ndim - 2];
-  int64_t n = a_shape[a_ndim - 1];
-  if (m <= 0 || n <= 0) return NULL;
+/* Compute A^+ b or, with no right-hand side, A^+ itself. In the latter
+ * case skip the product with an identity of order m. */
+static PolyUOp *linalg_min_norm(PolyCtx *ctx, PolyUOp *a, PolyUOp *b, const double *rcond) {
+  if (!ctx || !a || (rcond && (!isfinite(*rcond) || *rcond < 0))) return NULL;
+  int64_t m, n;
+  int a_ndim = poly_uop_ndim(ctx, a);
+  if (a_ndim < 2 || a_ndim >= POLY_MAX_DIMS ||
+      !uop_extent_concrete(poly_uop_shape_dim(ctx, a, a_ndim - 2), &m) ||
+      !uop_extent_concrete(poly_uop_shape_dim(ctx, a, a_ndim - 1), &n) || m < 0 || n < 0)
+    return NULL;
 
   bool vector_rhs = false;
   PolyUOp *vector_out_shape[POLY_MAX_DIMS];
   int vector_out_ndim = 0;
-  if (!poly_linalg_prepare_system_inputs(
-          ctx, &a, &b, m, n, &vector_rhs, vector_out_shape, &vector_out_ndim
-      ))
+  if (b && !poly_linalg_prepare_system_inputs(
+               ctx, &a, &b, m, n, &vector_rhs, vector_out_shape, &vector_out_ndim
+           ))
     return NULL;
 
   PolyDType compute_dt = poly_linalg_compute_dtype(a, b);
   a = poly_linalg_cast_compute(ctx, a, compute_dt);
-  b = poly_linalg_cast_compute(ctx, b, compute_dt);
-  if (!a || !b) return NULL;
+  if (!a) return NULL;
+  if (b) {
+    b = poly_linalg_cast_compute(ctx, b, compute_dt);
+    if (!b || !m || !n) return NULL;
+  } else if (!m || !n)
+    return poly_transpose_last2(ctx, a);
 
-  PolyUOp *at = poly_transpose_last2(ctx, a);
-  if (!at) return NULL;
+  /* Work on the columns of the scaled taller orientation A or A^T.
+   * Applying a cutoff to eigenvalues of the Gram matrix would square
+   * the singular values and lose recoverable directions. */
+  int ndim = poly_uop_ndim(ctx, a);
+  if (ndim < 2 || ndim >= POLY_MAX_DIMS) return NULL;
+  int64_t k = m < n ? m : n;
+  if (k > INT32_MAX || m > INT64_MAX - n) return NULL;
+  PolyUOp *magnitude;
+  PolyUOp *u = linalg_scaled_input(ctx, a, false, &compute_dt, &magnitude);
+  if (!u || !magnitude) return NULL;
+  if (m < n) u = poly_transpose_last2(ctx, u);
+  PolyUOp *batch[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim - 2; i++)
+    batch[i] = poly_uop_shape_dim(ctx, a, i);
+  PolyUOp *v = poly_uop_eye_dtype(ctx, k, k, compute_dt);
+  if (!v) return NULL;
+  v = poly_linalg_broadcast_last(ctx, v, batch, ndim - 2, 2);
+  if (linalg_jacobi(ctx, m < n ? n : m, k, ndim, JACOBI_MIN_NORM, &u, &v) != 0) return NULL;
 
-  PolyUOp *x = NULL;
-  if (m <= n) {
-    PolyUOp *gram = poly_uop_dot(ctx, a, at);
-    PolyUOp *u = NULL, *diag_inv = NULL;
-    if (!gram || poly_linalg_eigh_jacobi(ctx, gram, compute_dt, &u, &diag_inv) != 0) return NULL;
-    PolyUOp *ut = poly_transpose_last2(ctx, u);
-    PolyUOp *y = ut ? poly_uop_dot(ctx, ut, b) : NULL;
-    PolyUOp *z = y ? poly_uop_dot(ctx, diag_inv, y) : NULL;
-    PolyUOp *uz = z ? poly_uop_dot(ctx, u, z) : NULL;
-    x = uz ? poly_uop_dot(ctx, at, uz) : NULL;
-  } else {
-    PolyUOp *gram = poly_uop_dot(ctx, at, a);
-    PolyUOp *v = NULL, *diag_inv = NULL;
-    if (!gram || poly_linalg_eigh_jacobi(ctx, gram, compute_dt, &v, &diag_inv) != 0) return NULL;
-    PolyUOp *vt = poly_transpose_last2(ctx, v);
-    PolyUOp *c = poly_uop_dot(ctx, at, b);
-    PolyUOp *y = (vt && c) ? poly_uop_dot(ctx, vt, c) : NULL;
-    PolyUOp *z = y ? poly_uop_dot(ctx, diag_inv, y) : NULL;
-    x = z ? poly_uop_dot(ctx, v, z) : NULL;
+  /* A relative threshold at or above one rejects every direction. Clamp
+   * before narrowing to the compute dtype. Compare in singular-value
+   * units and give discarded columns a finite norm derivative. */
+  double tol = rcond ? fmin(*rcond, 1.0) : (compute_dt.bitsize == 64 ? 1e-12 : 1e-5);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *one = poly_uop_const_int(ctx, 1);
+  PolyUOp *column_scale = NULL;
+  if (tol < sqrt(compute_dt.bitsize == 64 ? DBL_MIN : FLT_MIN)) {
+    /* With very small cutoffs a retained column's square may underflow. */
+    u = linalg_scaled_input(ctx, u, true, &compute_dt, &column_scale);
+    if (!u || !column_scale) return NULL;
   }
+  PolyUOp *s2 = poly_uop_sum_reduce(ctx, poly_uop_square(ctx, u), -2, 1);
+  if (!s2) return NULL;
+  PolyUOp *sigma = poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_detach(ctx, s2));
+  if (column_scale) sigma = poly_uop_mul(ctx, sigma, column_scale);
+  if (!sigma) return NULL;
+  PolyUOp *peak = max_axes_root(ctx, sigma, (int64_t[]){ndim - 1}, 1, true);
+  if (!peak) return NULL;
+  PolyUOp *cutoff = poly_uop_mul(ctx, peak, poly_uop_const_typed(ctx, compute_dt, tol));
+  PolyUOp *keep = poly_uop_gt(ctx, sigma, cutoff);
+  PolyUOp *norm = poly_uop_alu1(ctx, POLY_OP_SQRT, poly_uop_where(ctx, keep, s2, one));
+  if (!norm) return NULL;
+  u = poly_uop_div(ctx, u, norm);
+  PolyUOp *s = norm;
+  if (column_scale) {
+    u = poly_uop_mul(ctx, u, poly_uop_where(ctx, keep, one, column_scale));
+    s = poly_uop_mul(ctx, norm, poly_uop_where(ctx, keep, column_scale, one));
+  }
+  if (!u || !s) return NULL;
+  if (k > 1 && linalg_dual_basis(ctx, k, keep, sigma, s, &u, &v) != 0) return NULL;
+
+  /* Apply V diag(1/s) U^T to b without sorting or completing a null
+   * space. Swap the bases back for underdetermined systems. */
+  PolyUOp *projected = poly_transpose_last2(ctx, m < n ? v : u);
+  if (b) projected = poly_uop_dot(ctx, projected, b);
+  PolyUOp *weights = poly_uop_div(ctx, projected, poly_transpose_last2(ctx, s));
+  weights = poly_uop_where(ctx, poly_transpose_last2(ctx, keep), weights, zero);
+  PolyUOp *x = poly_uop_div(ctx, poly_uop_dot(ctx, m < n ? u : v, weights), magnitude);
   if (!x) return NULL;
   return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }
 
-int poly_tensor_qr_ex(
+PolyUOp *poly_uop_lstsq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
+  return b ? linalg_min_norm(ctx, a, b, NULL) : NULL;
+}
+
+static int tensor_qr(
     PolyCtx *ctx,
     PolyTensor *src,
     int mode,
+    bool stable,
     PolyTensor **out_q,
     PolyTensor **out_r
 ) {
   if (!out_r || (mode != POLY_QR_R_ONLY && !out_q)) return -1;
   if (out_q) *out_q = NULL;
   *out_r = NULL;
-  if (!tensor_roots_owned_by_ctx(ctx, src)) return -1;
+  if (out_q == out_r || !tensor_roots_owned_by_ctx(ctx, src)) return -1;
   int build_logical = tensor_unary_builds_logical(ctx, src);
   if (build_logical < 0) return -1;
 
-  /* Pinned Tensor.qr delegates to the exact current Tensor.uop program
-   * (mixin/__init__.py:1703-1719; test/null/test_tensor_uop_mixin.py:414-424).
-   * The Tensor boundary applies the unchanged raw program independently to the retained
-   * logical root and mandatory physical occurrence. */
+  /* The default preserves the pinned Householder graph on both roots. */
+  int (*build)(PolyCtx *, PolyUOp *, int, PolyUOp **, PolyUOp **) =
+      stable ? qr_scaled : poly_uop_qr_ex;
   PolyUOp *logical_q = NULL, *logical_r = NULL;
   PolyUOp *physical_q = NULL, *physical_r = NULL;
-  if (poly_uop_qr_ex(ctx, src->uop_physical, mode, &physical_q, &physical_r) != 0 ||
-      (build_logical && poly_uop_qr_ex(ctx, src->uop_logical, mode, &logical_q, &logical_r) != 0))
+  if (build(ctx, src->uop_physical, mode, &physical_q, &physical_r) != 0 ||
+      (build_logical && build(ctx, src->uop_logical, mode, &logical_q, &logical_r) != 0))
     return -1;
 
   PolyTensor *r = tensor_unary_result(ctx, src, logical_r, physical_r);
@@ -7891,6 +8309,26 @@ int poly_tensor_qr_ex(
   *out_q = q;
   *out_r = r;
   return 0;
+}
+
+int poly_tensor_qr_ex(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int mode,
+    PolyTensor **out_q,
+    PolyTensor **out_r
+) {
+  return tensor_qr(ctx, src, mode, false, out_q, out_r);
+}
+
+int poly_tensor_qr_stable(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    int mode,
+    PolyTensor **out_q,
+    PolyTensor **out_r
+) {
+  return tensor_qr(ctx, src, mode, true, out_q, out_r);
 }
 
 PolyTensor *poly_tensor_triangular_solve(
@@ -7946,14 +8384,37 @@ PolyTensor *poly_tensor_solve(PolyCtx *ctx, PolyTensor *a, PolyTensor *b) {
   return tensor_composite_result(ctx, logical, physical, inputs, 2);
 }
 
-PolyTensor *poly_tensor_lstsq(PolyCtx *ctx, PolyTensor *a, PolyTensor *b) {
-  if (!tensor_roots_owned_by_ctx(ctx, a) || !tensor_roots_owned_by_ctx(ctx, b)) return NULL;
+static PolyTensor *tensor_min_norm(
+    PolyCtx *ctx,
+    PolyTensor *a,
+    PolyTensor *b,
+    const double *rcond
+) {
+  if (!tensor_roots_owned_by_ctx(ctx, a) || (b && !tensor_roots_owned_by_ctx(ctx, b))) return NULL;
   PolyTensor *inputs[2] = {a, b};
-  int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 2);
+  int count = b ? 2 : 1;
+  int build_logical = poly_tensor_result_builds_logical(ctx, inputs, count);
   if (build_logical < 0) return NULL;
-  PolyUOp *physical = poly_uop_lstsq(ctx, a->uop_physical, b->uop_physical);
-  PolyUOp *logical = build_logical ? poly_uop_lstsq(ctx, a->uop_logical, b->uop_logical) : NULL;
-  return tensor_composite_result(ctx, logical, physical, inputs, 2);
+  PolyUOp *physical = linalg_min_norm(ctx, a->uop_physical, b ? b->uop_physical : NULL, rcond);
+  PolyUOp *logical =
+      build_logical ? linalg_min_norm(ctx, a->uop_logical, b ? b->uop_logical : NULL, rcond) : NULL;
+  return tensor_composite_result(ctx, logical, physical, inputs, count);
+}
+
+PolyTensor *poly_tensor_lstsq(PolyCtx *ctx, PolyTensor *a, PolyTensor *b) {
+  return b ? tensor_min_norm(ctx, a, b, NULL) : NULL;
+}
+
+PolyTensor *poly_tensor_lstsq_rcond(PolyCtx *ctx, PolyTensor *a, PolyTensor *b, double rcond) {
+  return b ? tensor_min_norm(ctx, a, b, &rcond) : NULL;
+}
+
+PolyTensor *poly_tensor_pinv(PolyCtx *ctx, PolyTensor *a) {
+  return tensor_min_norm(ctx, a, NULL, NULL);
+}
+
+PolyTensor *poly_tensor_pinv_rcond(PolyCtx *ctx, PolyTensor *a, double rcond) {
+  return tensor_min_norm(ctx, a, NULL, &rcond);
 }
 
 /* Softmax */
@@ -9701,8 +10162,6 @@ static bool einsum_expand_ellipsis(char *formula, size_t capacity, const int *ra
   memcpy(formula, expanded, pos + 1);
   return true;
 }
-
-static PolyUOp *diagonal_root(PolyCtx *ctx, PolyUOp *x, int64_t offset, int dim1, int dim2);
 
 PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, int n_tensors) {
   if (!ctx || !formula || !tensors || n_tensors <= 0 || n_tensors > MAX_EINSUM_TENSORS) return NULL;
