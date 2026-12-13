@@ -473,6 +473,7 @@
   "poly_pm_remove_invalid": {"exclude":"C-only"},
   "poly_pm_reset_rule_stats": {"exclude":"C-only"},
   "poly_pm_rewrite": {"exclude":"C-only"},
+  "poly_pm_without_first": {"exclude":"C-only"},
   "poly_pm_rule_count": {"exclude":"C-only"},
   "poly_pm_simplify_valid": {"exclude":"C-only"},
   "poly_pm_split_ends": {"exclude":"C-only"},
