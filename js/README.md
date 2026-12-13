@@ -266,6 +266,12 @@ differentiating. Higher derivatives of these two methods are unverified.
 For consistent rank diagnostics use `x.matrixRank({rtol: t, atol: 0})`
 and pass the same relative cutoff to both solvers. Their defaults differ.
 
+On WebGPU, [WGSL floating-point rules](https://www.w3.org/TR/WGSL/#floating-point-evaluation)
+allow arithmetic to treat subnormal inputs as zero. For example, a system
+scaled by 2^-149 can lose a nonzero float32 direction before the solver
+can rescale it. If those values matter, rescale the matrix and right-hand
+side together before uploading them or use the CPU backend.
+
 `const [w, v] = x.eigh()` returns ascending eigenvalues and eigenvector
 columns of a real symmetric matrix or batch with fixed shapes. The lower
 triangle is used by default. Choose `x.eigh('U')` for the upper triangle.

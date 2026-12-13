@@ -985,6 +985,12 @@ diagnostics, set `matrix_rank(rtol=t, atol=0)` and use the same `t` as
 `rcond` in both solvers. Their defaults differ. A zero cutoff cannot
 recover directions lost to rounding or underflow.
 
+On WebGPU, [WGSL floating-point rules](https://www.w3.org/TR/WGSL/#floating-point-evaluation)
+allow arithmetic to treat subnormal inputs as zero. For example, a system
+scaled by 2^-149 can lose a nonzero float32 direction before the solver
+can rescale it. If those values matter, rescale the matrix and right-hand
+side together before uploading them or use the CPU backend.
+
 Saved SVD and least-squares models can contain precompiled functions.
 The loading runtime must support placing these functions in a Model.
 For C extensions, check the runtime's exported Tensor methods as well as

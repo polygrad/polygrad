@@ -5761,12 +5761,29 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await x.svdvals().toArray(), [1, 1], 1e-6)
   })
 
-  await test('linalg least squares retains subnormal projections', async () => {
-    const t = 2 ** -149
+  async function checkSmallProjection(t) {
     const a = new Tensor([[t], [0]], {dtype: 'float32'})
     const b = new Tensor([[t, -t], [1e38, 0]], {dtype: 'float32'})
     assertClose(await a.lstsq(b).toArray(), [1, -1], 2e-6)
-  })
+  }
+
+  await test('linalg least squares retains the smallest normal projection', () =>
+    checkSmallProjection(2 ** -126))
+
+  const subnormalTest = 'linalg least squares retains subnormal projections'
+  let flushesSubnormals = false
+  if (pg.device === 'webgpu') {
+    // WGSL 15.7 permits arithmetic to flush subnormal inputs. Check the
+    // stored bits and an independent multiply before requiring this case.
+    await test(subnormalTest + ' (WebGPU input arithmetic)', async () => {
+      const t = new Tensor([2 ** -149, 2 ** -126], {dtype: 'float32'})
+      assertClose(await t.bitcast('uint32').toArray(), [1, 2 ** 23], 0)
+      const raised = await t.mul(2 ** 23).toArray()
+      flushesSubnormals = raised[0] === 0
+      assertClose(raised, [flushesSubnormals ? 0 : 2 ** -126, 2 ** -103], 0)
+    })
+  }
+  await testIf(!flushesSubnormals, subnormalTest, () => checkSmallProjection(2 ** -149))
 
   await test('qr stable rescales each column independently', async () => {
     const x = new Tensor([[3e-22, 4e20], [4e-22, -3e20], [0, 0]])
