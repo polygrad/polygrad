@@ -25,6 +25,7 @@
         "csrc/src/engine/schedule.c",
         "csrc/src/frontend.c",
         "csrc/src/tensor.c",
+        "csrc/src/linalg.c",
         "csrc/src/hashmap.c",
         "csrc/src/schedule/indexing.c",
         "csrc/src/model.c",

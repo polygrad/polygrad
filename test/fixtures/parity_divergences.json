@@ -52,7 +52,7 @@
       "rationale": "Protect the column norm from extreme input magnitudes without changing default graph parity. The output dtype and the backend's emulated float storage still constrain representable results.",
       "evidence": [
         "references/tinygrad_latest/tinygrad/mixin/op.py:qr",
-        "src/tensor.c:qr_scaled",
+        "src/linalg.c:qr_scaled",
         "py/tests/test_linalg.py:test_qr_stable_mixed_columns",
         "py/tests/test_qr_dynamic.py:test_qr_dynamic_rows_full_rank_gradient"
       ],
@@ -68,7 +68,7 @@
       "rationale": "Limit overflow without unnecessarily erasing small directions. Complete orthonormal factors for rank-deficient inputs. A tied subspace has no unique basis, but the polar product of a nonsingular matrix has a unique derivative.",
       "evidence": [
         "references/tinygrad_latest/tinygrad/mixin/op.py:svd",
-        "src/tensor.c:svd_build",
+        "src/linalg.c:svd_build",
         "src/engine/realize.c:poly_linear_effect_sink",
         "test/test_placement.c:model_preserves_precompiled_function_boundaries",
         "py/tests/test_linalg.py:test_linalg_model_roundtrip",
@@ -1158,8 +1158,8 @@
       "approval": "User said \"proceed\" on 2026-10-29 after the research recommendation explicitly identified this narrow R-only symbolic-row extension and the required divergence approval.",
       "evidence": [
         "references/tinygrad_latest/tinygrad/mixin/op.py:qr",
-        "src/tensor.c:poly_qr_build",
-        "src/tensor.c:poly_uop_qr_ex",
+        "src/linalg.c:poly_qr_build",
+        "src/linalg.c:poly_uop_qr_ex",
         "test/test_tensor.c:qr_dynamic_rows_preserves_both_roots_and_binding",
         "py/tests/test_qr_dynamic.py",
         "js/test/check_extension.js",
