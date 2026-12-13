@@ -44,7 +44,7 @@
     },
     {
       "id": "PG-DIV-077",
-      "status": "pending_evidence",
+      "status": "resolved",
       "stages": ["tensor"],
       "area": "Opt-in column scaling for QR",
       "tinygrad": "The pinned QR uses the column sum of squares directly. It exposes no scaling option.",
@@ -56,7 +56,10 @@
         "py/tests/test_linalg.py:test_qr_stable_mixed_columns",
         "py/tests/test_qr_dynamic.py:test_qr_dynamic_rows_full_rank_gradient"
       ],
-      "close_when": "Review this extension against future upstream scaling support. No parity mismatch is permitted by this entry."
+      "resolution": {
+        "evidence": "Scaling requires an explicit option absent from the pin. All 12 default QR graphs in test/tensor_graph_cases.py matched without findings across the two default dtypes, three input dtypes and both outputs. No shared graph or value difference is allowed.",
+        "closed_on": "2026-12-13"
+      }
     },
     {
       "id": "PG-DIV-076",
