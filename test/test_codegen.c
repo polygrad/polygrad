@@ -4509,6 +4509,67 @@ TEST(codegen, render_half_single_consumer_chain_matches_pinned_c_expression) {
   PASS();
 }
 
+TEST(codegen, c_scalar_lane_memory) {
+  /* Model the mixed float/integer exponent construction in the exp2 polynomial.
+   * Reverse the four lanes in-place on a scalar-aligned buffer to check that
+   * the whole input is read before the first write. */
+  enum { EXPONENT, SIMPLE, VECTOR_USER, MASKED, DYNAMIC };
+  for (int kind = EXPONENT; kind <= DYNAMIC; kind++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 4, 0);
+    PolyUOp *slice = poly_uop3(
+        ctx, POLY_OP_SHRINK, POLY_FLOAT32, buf, poly_uop_const_int(ctx, 0),
+        poly_uop_const_int(ctx, 4), poly_arg_none()
+    );
+    PolyUOp *load = poly_uop_load(ctx, slice), *lanes[4];
+    if (kind == MASKED) {
+      PolyUOp *zero = poly_uop_const_float(ctx, 0);
+      PolyUOp *zeros[] = {zero, zero, zero, zero};
+      load = poly_uop3(
+          ctx, POLY_OP_LOAD, POLY_FLOAT32, slice, poly_uop_stack(ctx, zeros, 4),
+          poly_uop_const(ctx, poly_arg_bool(false), POLY_BOOL), poly_arg_none()
+      );
+    }
+    for (int i = 0; i < 4; i++) {
+      PolyUOp *idx = poly_uop_cast(ctx, poly_uop_const_int(ctx, 3 - i), POLY_INT32);
+      if (kind == DYNAMIC && i == 0) {
+        PolyUOp *indices = program_param(ctx, POLY_INT32, 1, 1);
+        PolyUOp *zero = poly_uop_const_int(ctx, 0);
+        idx = poly_uop_load(ctx, poly_uop_index(ctx, indices, &zero, 1));
+      }
+      PolyUOp *src = kind == VECTOR_USER && i == 0 ? poly_uop_add(ctx, load, load) : load;
+      PolyUOp *x = poly_uop_index(ctx, src, &idx, 1);
+      PolyUOp *e = poly_uop_cast(ctx, x, POLY_INT32);
+      PolyUOp *biased = poly_uop_add(ctx, e, poly_uop_const_like_int(ctx, e, 127));
+      PolyUOp *bits = poly_uop_mul(ctx, biased, poly_uop_const_like_int(ctx, e, 1 << 23));
+      lanes[i] =
+          kind == SIMPLE ? poly_uop_add(ctx, x, x) : poly_uop_bitcast(ctx, bits, POLY_FLOAT32);
+    }
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, slice, poly_uop_stack(ctx, lanes, 4)));
+    int n = 0;
+    PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+    char *source = poly_render_c(ctx, linear, n, "scalar_lanes");
+    ASSERT_NOT_NULL(source);
+    bool scalar = strstr(source, "float val0[4];") && strstr(source, ")[3] = ");
+    bool fallback = strstr(source, "aligned(4)") != NULL;
+    _Alignas(64) float data[] = {99, 1, 2, 3, 4, -99};
+    if (kind == EXPONENT) {
+      PolyProgram *prog = poly_compile_c(source, "scalar_lanes");
+      ASSERT_NOT_NULL(prog);
+      void *args[] = {data + 1};
+      poly_program_call(prog, args, 1);
+      poly_program_destroy(prog);
+    }
+    free(source);
+    poly_ctx_destroy(ctx);
+    const float expected[] = {99, 16, 8, 4, 2, -99};
+    if (kind == EXPONENT) ASSERT_TRUE(memcmp(data, expected, sizeof(data)) == 0);
+    ASSERT_TRUE(fallback);
+    ASSERT_TRUE(scalar == (kind == EXPONENT));
+  }
+  PASS();
+}
+
 TEST(codegen, vector_memory_scalar_alignment) {
   /* fbdf00b6c: a precompiled vector kernel may receive a scalar-aligned view.
    * Test each pointer independently and keep sentinels around the write. */

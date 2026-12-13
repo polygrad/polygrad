@@ -25,6 +25,23 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-080",
+      "status": "approved",
+      "approval": "User 2026-12-13 approved CPU C source changes for unmasked, constant-indexed four-lane FP32 memory in mixed float/integer kernels on Clang with AVX2. Other compilers retain vector accesses.",
+      "stages": ["renderer-source"],
+      "area": "CPU C memory accesses around scalar FP32 computations",
+      "tinygrad": "The pinned Clang renderer loads and stores vectors even when the arithmetic uses individual lanes.",
+      "polygrad": "For a single four-scalar STACK store and four-float global loads used only by constant lane indices, Clang with AVX2 may read and write individual lanes. Require both 32-bit bit reinterpretation and numeric float/integer conversion. Capture every input at its original LOAD. Keep vector accesses for masks, dynamic lanes, vector consumers and wider arithmetic.",
+      "rationale": "Explicit vector accesses can prevent loop vectorization of scalar exponent and logarithm polynomials. This permits no change to shared graphs, LINEAR, reduction order, alignment, aliasing or numerical results.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/renderer/cstyle.py:CStyleLanguage.render_access",
+        "src/renderer/cstyle.c:c_scalar_lane_memory",
+        "test/test_codegen.c:c_scalar_lane_memory",
+        "test/test_codegen.c:vector_memory_scalar_alignment"
+      ],
+      "close_when": "Retire when the pin or supported compilers vectorize these loops with the ordinary memory spelling and the workload and alignment checks pass."
+    },
+    {
       "id": "PG-DIV-079",
       "kind": "upstream_backport",
       "upstream_commits": [

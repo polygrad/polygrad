@@ -788,6 +788,65 @@ static int render_uop_lanes(PolyCtx *ctx, const PolyUOp *u) {
   return 1;
 }
 
+static bool c_lane_const(PolyUOp *u, int64_t *value) {
+  /* Late codegen represents typed lane indices as CAST(int, CONST(weakint)). */
+  if (u->op == POLY_OP_CAST && u->n_src == 1 && poly_dtype_eq(u->dtype, POLY_INT32)) u = u->src[0];
+  return poly_uop_const_i64(u, value) == 0;
+}
+
+static bool c_lane_slice(PolyUOp *addr) {
+  if (!addr || addr->op != POLY_OP_SHRINK || addr->n_src != 3) return false;
+  PolyUOp *buf = addr->src[0];
+  int64_t width;
+  return buf->op == POLY_OP_PARAM && buf->arg.kind == POLY_ARG_PARAM && buf->arg.param &&
+         buf->arg.param->addrspace == POLY_ADDR_GLOBAL && !buf->arg.param->volatile_ &&
+         poly_dtype_eq(buf->dtype, POLY_FLOAT32) && poly_dtype_eq(addr->dtype, buf->dtype) &&
+         c_lane_const(addr->src[2], &width) && width == 4;
+}
+
+/* Explicit vector memory operations block Clang's loop vectorizer. Scalar
+ * accesses help mixed FP32/integer polynomials, but hurt simple arithmetic,
+ * wider range reduction and GCC. Select the compiler at kernel compile time. */
+static const char lane_guard[] = "#if defined(__clang__) && defined(__AVX2__)\n";
+
+static bool c_scalar_lane_memory(PolyCtx *ctx, PolyUOp **uops, int n) {
+  bool load = false, store = false, convert = false;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = uops[i];
+    if (u->op == POLY_OP_IF || u->op == POLY_OP_CUSTOM || u->op == POLY_OP_CUSTOMI ||
+        (u->op != POLY_OP_CONST && u->dtype.bitsize > 32))
+      return false;
+    if (u->op == POLY_OP_CAST && u->n_src == 1 && u->dtype.bitsize == 32 &&
+        u->src[0]->dtype.bitsize == 32 &&
+        (poly_dtype_is_float(u->src[0]->dtype) != poly_dtype_is_float(u->dtype)))
+      convert = true;
+    if (u->op == POLY_OP_STORE) {
+      if (store || u->n_src != 2 || !c_lane_slice(u->src[0])) return false;
+      PolyUOp *value = u->src[1];
+      if (value->op != POLY_OP_STACK || value->n_src != 4) return false;
+      for (int j = 0; j < 4; j++)
+        if (render_uop_lanes(ctx, value->src[j]) != 1) return false;
+      store = true;
+    }
+    if (u->op == POLY_OP_LOAD) {
+      if (u->n_src != 1) return false;
+      if (u->src[0]->op == POLY_OP_SHRINK) {
+        if (!c_lane_slice(u->src[0]) || !poly_dtype_eq(u->dtype, POLY_FLOAT32)) return false;
+        load = true;
+      } else if (render_uop_lanes(ctx, u) != 1)
+        return false;
+    }
+    for (int j = 0; j < u->n_src; j++) {
+      PolyUOp *src = u->src[j];
+      if (src->op != POLY_OP_LOAD || src->n_src != 1 || src->src[0]->op != POLY_OP_SHRINK) continue;
+      if (u->op != POLY_OP_INDEX || u->n_src != 2 || j != 0) return false;
+      int64_t lane;
+      if (!c_lane_const(u->src[1], &lane) || lane < 0 || lane >= 4) return false;
+    }
+  }
+  return store && load && convert;
+}
+
 /* Render an ALU expression.
  * For vec4 types, GCC vector extensions handle +, -, *, /, <<, >>, &, |, ^,
  * <, !=, == natively. WHERE/MAX need special handling. */
@@ -1078,13 +1137,16 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   RenderParam *params = NULL;
   int param_capacity = 0;
   if (!child_count) goto fail;
+  bool bitcast = false;
   for (int i = 0; i < n; i++) {
     if (uops[i]->op == POLY_OP_PARAM) param_capacity++;
+    if (uops[i]->op == POLY_OP_BITCAST && uops[i]->dtype.bitsize == 32) bitcast = true;
   }
   /* Match CStyleLanguage's parameter dict without allocating by kernel size. */
   params = calloc((size_t)param_capacity, sizeof(*params));
   if (param_capacity && !params) goto fail;
   bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
+  bool lane_memory = bitcast && c_scalar_lane_memory(ctx, uops, n);
 
   /* function parameter entries: (type_str, name_str, sort_key) */
   int n_params = 0;
@@ -1361,6 +1423,20 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       smap_set(&names, u, strdup(name));
 
       char *bidx = smap_get(&names, u->src[0]);
+      bool scalar = lane_memory && u->src[0]->op == POLY_OP_SHRINK;
+      if (scalar) {
+        sb_puts(&decls, lane_guard);
+        sb_puts(&body, lane_guard);
+        /* Snapshot the full input at LOAD, including for in-place shuffles. */
+        sb_printf(&decls, "  float %s[4];\n", name);
+        for (int j = 0; j < 4; j++) {
+          for (int d = 0; d < depth; d++)
+            sb_puts(&body, "  ");
+          sb_printf(&body, "%s[%d] = %s[%d];\n", name, j, bidx, j);
+        }
+        sb_puts(&decls, "#else\n");
+        sb_puts(&body, "#else\n");
+      }
       int lanes = render_uop_lanes(ctx, u);
       char dtype_s[128];
       render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
@@ -1414,6 +1490,10 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
           sb_printf(&body, "%s = (*%s);\n", name, bidx);
         }
       }
+      if (scalar) {
+        sb_puts(&decls, "#endif\n");
+        sb_puts(&body, "#endif\n");
+      }
       continue;
     }
 
@@ -1435,6 +1515,15 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         );
         goto fail;
       }
+      if (lane_memory) {
+        sb_puts(&body, lane_guard);
+        for (int j = 0; j < 4; j++) {
+          for (int d = 0; d < depth; d++)
+            sb_puts(&body, "  ");
+          sb_printf(&body, "%s[%d] = %s;\n", target, j, smap_get(&names, u->src[1]->src[j]));
+        }
+        sb_puts(&body, "#else\n");
+      }
       for (int d = 0; d < depth; d++)
         sb_puts(&body, "  ");
       /* Guard: STORE src[0] is always set by construction, but null-check
@@ -1449,6 +1538,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         sb_printf(&body, "*((%s*)(%s)) = %s;\n", dtype_s, target, val);
       } else
         sb_printf(&body, "*%s = %s;\n", target, val);
+      if (lane_memory) sb_puts(&body, "#endif\n");
       continue;
     }
 
