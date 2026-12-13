@@ -973,6 +973,15 @@ void poly_pm_reset_rule_stats(PolyPatternMatcher *pm) {
   }
 }
 
+PolyPatternMatcher *poly_pm_without_first(const PolyPatternMatcher *pm, PolyRewriteFn expected) {
+  if (!pm || !pm->n_rules || pm->rules[0].fn != expected) return NULL;
+  PolyPatternMatcher *tail = poly_pm_new(pm->rules + 1, pm->n_rules - 1);
+  if (tail)
+    for (int i = 0; i < tail->n_rules; i++)
+      tail->stats[i].name = pm->stats[i + 1].name;
+  return tail;
+}
+
 PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b) {
   if (!a || !b) return NULL;
   if (a->n_rules > INT_MAX - b->n_rules) return NULL;

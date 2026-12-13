@@ -124,6 +124,8 @@ void poly_pm_query_cleanup(void);
 void poly_pm_destroy(PolyPatternMatcher *pm);
 PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop);
 PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b);
+/* Clone the remaining rules only if the expected callback is first. */
+PolyPatternMatcher *poly_pm_without_first(const PolyPatternMatcher *pm, PolyRewriteFn expected);
 int poly_pm_rule_count(const PolyPatternMatcher *pm);
 int poly_pm_get_rule_stats(const PolyPatternMatcher *pm, int idx, PolyRuleStats *out);
 void poly_pm_reset_rule_stats(PolyPatternMatcher *pm);

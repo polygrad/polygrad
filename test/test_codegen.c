@@ -9722,6 +9722,26 @@ TEST(codegen, devectorizer2_composes_complete_pm_mops_like_current_tinygrad) {
   PASS();
 }
 
+TEST(codegen, devectorizer2_omits_only_invalid_broadcast) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyPatternMatcher *ordinary = poly_symbolic_simple();
+  PolyPatternMatcher *shaped = poly_symbolic_simple_shaped();
+  ASSERT_NOT_NULL(ordinary);
+  ASSERT_NOT_NULL(shaped);
+  ASSERT_INT_EQ(poly_pm_rule_count(ordinary), poly_pm_rule_count(shaped) + 1);
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *valid = poly_uop_const(ctx, poly_arg_bool(true), POLY_BOOL);
+  PolyUOp *all = poly_uop_stack(ctx, (PolyUOp *[]){invalid, invalid}, 2);
+  PolyUOp *mixed = poly_uop_stack(ctx, (PolyUOp *[]){invalid, valid}, 2);
+  ASSERT_PTR_EQ(poly_pm_rewrite(ordinary, ctx, all), invalid);
+  ASSERT_TRUE(!poly_pm_rewrite(shaped, ctx, all));
+  ASSERT_TRUE(!poly_pm_rewrite(ordinary, ctx, mixed));
+  ASSERT_TRUE(!poly_pm_rewrite(shaped, ctx, mixed));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, devectorizer2_preserves_all_invalid_reshaped_lanes) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buf = poly_test_uop_param(ctx, POLY_FLOAT32, 6, 0, POLY_ADDR_GLOBAL);
