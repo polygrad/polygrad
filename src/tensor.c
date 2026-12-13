@@ -1583,6 +1583,34 @@ PolyTensor *poly_tensor_empty_uop(
   );
 }
 
+PolyTensor *poly_tensor_from_blob(
+    PolyCtx *ctx,
+    void *ptr,
+    PolyDType dtype,
+    const int64_t *dims,
+    int ndim
+) {
+  if (!ctx || !ptr || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim && !dims)) return NULL;
+  int width = poly_dtype_itemsize(dtype);
+  if (width <= 0 || (uintptr_t)ptr % width != 0) return NULL;
+  size_t bytes = (size_t)width;
+  for (int i = 0; i < ndim; i++) {
+    if (dims[i] < 0 || (bytes && (uint64_t)dims[i] > PTRDIFF_MAX / bytes)) return NULL;
+    bytes *= (size_t)dims[i];
+  }
+  if (bytes > UINTPTR_MAX - (uintptr_t)ptr) return NULL;
+
+  PolyTensor *out = poly_tensor_empty(ctx, dtype, dims, ndim, POLY_DEVICE_CPU);
+  if (!out) return NULL;
+  PolyUOp *base = poly_uop_base(out->uop_physical);
+  PolyBuffer view = {.ptr = ptr, .nbytes = bytes, .device = POLY_DEVICE_CPU};
+  if (!base || base->op != POLY_OP_BUFFER || poly_buffer_attach(ctx, base, &view) != 0) {
+    poly_tensor_release(out);
+    return NULL;
+  }
+  return out;
+}
+
 PolyTensor *poly_tensor_empty(
     PolyCtx *ctx,
     PolyDType scalar_dtype,

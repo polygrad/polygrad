@@ -153,10 +153,10 @@ typedef struct {
 } PolyDeviceNameEntry;
 
 static const PolyDeviceNameEntry POLY_DEVICE_NAMES[] = {
-    {"auto", POLY_DEVICE_AUTO},     {"host", POLY_DEVICE_HOST}, {"cpu", POLY_DEVICE_CPU},
-    {"interp", POLY_DEVICE_INTERP}, {"wasm", POLY_DEVICE_WASM}, {"webgpu", POLY_DEVICE_WEBGPU},
-    {"cuda", POLY_DEVICE_CUDA},     {"hip", POLY_DEVICE_HIP},   {"x86", POLY_DEVICE_X86},
-    {"disk", POLY_DEVICE_DISK},
+    {"auto", POLY_DEVICE_AUTO},     {"host", POLY_DEVICE_HOST},   {"cpu", POLY_DEVICE_CPU},
+    {"interp", POLY_DEVICE_INTERP}, {"wasm", POLY_DEVICE_WASM},   {"webgpu", POLY_DEVICE_WEBGPU},
+    {"cuda", POLY_DEVICE_CUDA},     {"hip", POLY_DEVICE_HIP},     {"x86", POLY_DEVICE_X86},
+    {"disk", POLY_DEVICE_DISK},     {"python", POLY_DEVICE_HOST},
 };
 
 PolyDevice poly_device_by_name(const char *name) {
@@ -203,6 +203,7 @@ static char *poly_device_canonical_name(const char *name, char *scratch, size_t 
     canonical[i] = (char)toupper((unsigned char)name[i]);
   memcpy(canonical + prefix_n, name + prefix_n, n - prefix_n + 1);
   if (n >= 2 && canonical[n - 2] == ':' && canonical[n - 1] == '0') canonical[n - 2] = '\0';
+  if (strcmp(canonical, "PYTHON") == 0) memcpy(canonical, "HOST", 5);
   return canonical;
 }
 

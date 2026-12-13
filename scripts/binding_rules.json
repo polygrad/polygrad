@@ -672,6 +672,8 @@
   "poly_tensor_finish_realize_map": {"exclude":"C-only"},
   "poly_tensor_flip": {"arrays":{"axes":{"direction":"in","length":"n_axes","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_floor": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
+  "poly_tensor_from_blob": {"exclude":"C-only"},
+  "poly_tensor_from_blob_by_id": {"manual":["python"]},
   "poly_tensor_from_host": {"exclude":"C-only"},
   "poly_tensor_from_host_by_id": {"manual":["python","native","wasm"],"extension":{"failure":0,"ownership":"owned","cleanup":false,"native":true}},
   "poly_tensor_full_float_by_id": {"manual":["python","native","wasm"]},

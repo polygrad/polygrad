@@ -3991,6 +3991,21 @@ class Tensor:
         return Tensor(node, _ctx=_ctx)
 
     @staticmethod
+    def from_blob(ptr: int, shape: tuple[int, ...], **kwargs):
+        """Borrow CPU storage. Keep it alive through all views and deferred uses."""
+        ctx, dev = _creation_meta(kwargs)
+        if dev != 'CPU':
+            raise ValueError('from_blob only supports CPU storage')
+        if not isinstance(ptr, int) or not 0 < ptr < 1 << (8 * ctypes.sizeof(ctypes.c_void_p)):
+            raise ValueError('from_blob needs a valid address')
+        dtype = _dtype_name(kwargs.get('dtype', dtypes.default_float), default='float32')
+        dims, ndim, shape = _shape_arg(tuple(_require_i64(x, 'shape') for x in shape))
+        tensor = _ffi._lib.poly_tensor_from_blob_by_id(ctx, ptr, _dtype_id(dtype), dims, ndim)
+        if not tensor:
+            raise ValueError('invalid shape, dtype or unaligned CPU storage for from_blob')
+        return Tensor(_ctx=ctx, _tensor=tensor, _shape=shape, _dtype=dtype, _device=dev)
+
+    @staticmethod
     def empty(*shape, **kwargs):
         if 'name' in kwargs:
             raise TypeError('Tensor.empty does not accept name; pass names to Model.from_tensors')

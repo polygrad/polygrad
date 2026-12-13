@@ -32,6 +32,25 @@
 #include "../src/codegen/codegen.h"
 #include "../src/utils.h"
 
+TEST(tensor, from_blob_borrows_cpu_buffer) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_device_by_name("python:0"), POLY_DEVICE_HOST);
+  ASSERT_TRUE(poly_device_uop_from_name(ctx, "PYTHON") == poly_device_uop(ctx, POLY_DEVICE_HOST));
+  float a[] = {1, 2, 3, 4};
+  int64_t dims[] = {2, 2};
+  PolyTensor *x = poly_tensor_from_blob(ctx, a, POLY_FLOAT32, dims, 2);
+  ASSERT_NOT_NULL(x);
+  PolyBuffer *buf = poly_buffer_get(ctx, poly_uop_base(x->uop_physical));
+  ASSERT_NOT_NULL(buf);
+  ASSERT_TRUE(!buf->owned && buf->ptr == a && buf->nbytes == sizeof(a));
+  ASSERT_TRUE(!poly_tensor_from_blob(ctx, NULL, POLY_FLOAT32, dims, 2));
+  ASSERT_TRUE(!poly_tensor_from_blob(ctx, (char *)a + 1, POLY_FLOAT32, dims, 2));
+  dims[0] = INT64_MAX;
+  ASSERT_TRUE(!poly_tensor_from_blob(ctx, a, POLY_FLOAT32, dims, 2));
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+}
+
 TEST(tensor, custom_kernel_scalar_remapping_is_simultaneous) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *variable =

@@ -175,6 +175,18 @@ int64_t poly_tensor_static_dim(PolyCtx *ctx, PolyTensor *tensor, int axis) {
   return lo >= 0 && lo == hi ? lo : -1;
 }
 
+PolyTensor *poly_tensor_from_blob_by_id(
+    PolyCtx *ctx,
+    void *ptr,
+    int dtype_id,
+    const int64_t *dims,
+    int ndim
+) {
+  PolyDType dt;
+  if (!poly_dtype_by_id(dtype_id, &dt)) return NULL;
+  return poly_tensor_from_blob(ctx, ptr, dt, dims, ndim);
+}
+
 PolyTensor *poly_tensor_empty_by_id(
     PolyCtx *ctx,
     int dtype_id,

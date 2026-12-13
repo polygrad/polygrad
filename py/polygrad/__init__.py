@@ -278,6 +278,11 @@ def _bound_tensor_class(ctx, runtime):
             return Tensor.eye(n, m, dtype, **kwargs)
 
         @staticmethod
+        def from_blob(ptr, shape, **kwargs):
+            bind_defaults(kwargs)
+            return Tensor.from_blob(ptr, shape, **kwargs)
+
+        @staticmethod
         def empty(*shape, **kwargs):
             bind_defaults(kwargs)
             return Tensor.empty(*shape, **kwargs)

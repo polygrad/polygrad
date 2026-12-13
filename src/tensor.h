@@ -92,6 +92,16 @@ PolyTensor *poly_tensor_arange_float(
 PolyTensor *poly_tensor_triu(PolyCtx *ctx, PolyTensor *src, int diagonal);
 PolyTensor *poly_tensor_tril(PolyCtx *ctx, PolyTensor *src, int diagonal);
 
+/* Borrow CPU storage. The caller must keep the bytes alive through the last
+ * use of all views, lazy computations and captured programs. */
+PolyTensor *poly_tensor_from_blob(
+    PolyCtx *ctx,
+    void *ptr,
+    PolyDType dtype,
+    const int64_t *dims,
+    int ndim
+);
+
 PolyTensor *poly_tensor_empty(
     PolyCtx *ctx,
     PolyDType scalar_dtype,
