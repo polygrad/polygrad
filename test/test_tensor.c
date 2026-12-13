@@ -6744,6 +6744,30 @@ TEST(pe, linalg_newton_schulz_and_svd_roots) {
   PASS();
 }
 
+TEST(pe, linalg_lstsq_preserves_subnormal_projections) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  float t = 0x1p-149f;
+  float matrix[] = {t, 0}, rhs[] = {t, -t, 1e38f, 0};
+  PolyTensor *a =
+      poly_tensor_from_host(ctx, matrix, sizeof(matrix), POLY_FLOAT32, (int64_t[]){2, 1}, 2);
+  PolyTensor *b = poly_tensor_from_host(ctx, rhs, sizeof(rhs), POLY_FLOAT32, (int64_t[]){2, 2}, 2);
+  ASSERT_NOT_NULL(a);
+  ASSERT_NOT_NULL(b);
+  PolyTensor *x = poly_tensor_lstsq(ctx, a, b), *realized = NULL;
+  ASSERT_NOT_NULL(x);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, &realized), 0);
+  float out[2];
+  ASSERT_INT_EQ(poly_tensor_read(ctx, x, out, sizeof(out)), 0);
+  ASSERT_FLOAT_EQ(out[0], 1, 2e-6f);
+  ASSERT_FLOAT_EQ(out[1], -1, 2e-6f);
+  poly_tensor_release(x);
+  poly_tensor_release(b);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(pe, linalg_spectral_outputs_and_cutoffs) {
   PolyCtx *foreign = poly_ctx_new();
   for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {

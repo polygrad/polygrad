@@ -349,6 +349,24 @@ def test_lstsq_full_rank_gradients(m, n):
         np.testing.assert_allclose(grad.numpy(), ref, atol=2e-8, rtol=1e-7)
 
 
+def test_lstsq_model_replay_preserves_subnormal_projections():
+    with Runtime(logical='always') as rt:
+        model = rt.Model(lambda a, b: {'x': a.lstsq(b)}, inputs={
+            'a': rt.Tensor.empty(2, 1), 'b': rt.Tensor.empty(2, 2)})
+        try:
+            saved = model.save()
+        finally:
+            model.dispose()
+        loaded = rt.Model.load(saved)
+        try:
+            for t in (np.nextafter(np.float32(0), np.float32(1)), 1., 1e37):
+                a = np.array([[t], [0]], dtype=np.float32)
+                b = np.array([[t, -t], [1e38, 0]], dtype=np.float32)
+                np.testing.assert_allclose(loaded.forward(a=a, b=b)['x'], [[1., -1.]], rtol=2e-6)
+        finally:
+            loaded.dispose()
+
+
 def test_lstsq_model_bounded_batch_and_rhs_columns():
     with Runtime(logical='always') as rt:
         batch = rt.Variable('ls_batch', 1, 4).bind(1)
@@ -652,6 +670,25 @@ def test_lstsq_extreme_rhs_scales(dtype, peak, small, large):
     a = np.array([[small], [0]], dtype=dtype)
     b = np.array([small, large], dtype=dtype)
     np.testing.assert_allclose(Tensor(a).lstsq(Tensor(b)).numpy(), [1.], rtol=2e-6)
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_lstsq_preserves_subnormal_projections(dtype):
+    # The system is well conditioned. Shrinking before the projection can
+    # still round t/4 to zero, or change the ratio for odd multiples of t.
+    tiny = np.nextafter(dtype(0), dtype(1))
+    scales = np.array([tiny, 2 * tiny, 3 * tiny, 7 * tiny, np.finfo(dtype).tiny, 1], dtype)
+    a = scales[:, None, None] * np.eye(2, dtype=dtype)
+    b = np.broadcast_to(scales[:, None], (len(scales), 2)).copy()
+    np.testing.assert_allclose(Tensor(a).lstsq(Tensor(b)).numpy(), np.ones_like(b), rtol=2e-6)
+
+    # A zero row projects out the second component. Its magnitude must
+    # have no influence on the first, even within the same RHS column.
+    a = a[:, :, :1].copy()
+    b = np.zeros((len(scales), 2, 4), dtype)
+    b[:, 0, :] = scales[:, None]
+    b[:, 1, :] = [0, 1.e-5, 1, .75 * np.finfo(dtype).max]
+    np.testing.assert_allclose(Tensor(a).lstsq(Tensor(b)).numpy(), np.ones_like(b[:, :1]), rtol=2e-6)
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])

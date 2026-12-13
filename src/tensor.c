@@ -8760,37 +8760,73 @@ static PolyUOp *linalg_min_norm(PolyCtx *ctx, PolyUOp *a, PolyUOp *b, const doub
     s = poly_uop_mul(ctx, norm, poly_uop_where(ctx, keep, column_scale, one));
   }
   if (!u || !s) return NULL;
+  /* With a single direction the optimizer can pull the normalization
+   * out of the projection, yielding dot(A, b) / (norm * norm * scale).
+   * Both parts can overflow even when the answer is one. */
+  if (k == 1 && b) u = poly_uop_contiguous(ctx, u);
+  if (!u) return NULL;
   if (k > 1 && linalg_dual_basis(ctx, k, keep, sigma, s, &u, &v) != 0) return NULL;
 
   /* Apply V diag(1/s) U^T to b without sorting or completing a null
    * space. Swap the bases back for underdetermined systems. */
+  PolyUOp *unpacked[POLY_MAX_DIMS];
   PolyUOp *projected = poly_transpose_last2(ctx, m < n ? v : u);
   if (b) {
-    /* The projection can grow a column by sqrt(m), and a singular
-     * value can reach sqrt(m*n) times the largest entry. Scale both
-     * by the same power of two, just enough to bound both products.
-     * Scaling by max(abs(b)) can erase a small projection when an
-     * orthogonal component of b is large. */
+    /* Leave room for sqrt(m) growth of the projection and sqrt(m*n)
+     * growth of a singular value. A column can have a huge orthogonal
+     * component and a subnormal projection. Separate the entries that
+     * would become subnormal after shrinking. Multiplying them by
+     * 2^(precision-1) lifts even the smallest one into the normal range. */
     int exponent;
     frexp(sqrt((double)m * (double)n), &exponent);
+    bool fp64 = compute_dt.bitsize == 64;
     PolyUOp *shrink = poly_uop_const_typed(ctx, compute_dt, ldexp(1.0, -exponent));
-    if (!shrink) return NULL;
-    projected =
-        poly_uop_dot(ctx, projected, poly_uop_contiguous(ctx, poly_uop_mul(ctx, b, shrink)));
+    double cutoff_b = ldexp(fp64 ? DBL_MIN : FLT_MIN, exponent);
+    PolyUOp *small =
+        poly_uop_gt(ctx, poly_uop_const_typed(ctx, compute_dt, cutoff_b), poly_uop_abs(ctx, b));
+    int shift = (fp64 ? DBL_MANT_DIG : FLT_MANT_DIG) - 1;
+    PolyUOp *boost = poly_uop_const_typed(ctx, compute_dt, ldexp(1.0, shift));
+    PolyUOp *lift = poly_uop_const_typed(ctx, compute_dt, ldexp(1.0, shift + exponent));
+    if (!small || !boost || !shrink || !lift) return NULL;
+    /* Interleave the ordinary and lifted values in pairs. Keeping the same
+     * rank leaves room for the reduction axis of both matrix products. */
+    PolyUOp *lo = poly_uop_cast(ctx, arange_default_int(ctx, 0, 2, 1), POLY_BOOL);
+    PolyUOp *pick = poly_uop_eq(ctx, lo, poly_unsqueeze_axis(ctx, small, -1));
+    PolyUOp *value = poly_uop_where(ctx, pick, poly_unsqueeze_axis(ctx, b, -1), zero);
+    PolyUOp *rhs = poly_uop_mul(ctx, value, poly_uop_where(ctx, lo, boost, shrink));
+    PolyUOp *packed[POLY_MAX_DIMS];
+    for (int i = 0; i < ndim - 2; i++)
+      packed[i] = unpacked[i] = batch[i];
+    packed[ndim - 2] = broadcast_shape_const(ctx, m);
+    unpacked[ndim - 2] = broadcast_shape_const(ctx, n);
+    unpacked[ndim - 1] = poly_uop_shape_dim(ctx, b, ndim - 1);
+    unpacked[ndim] = broadcast_shape_const(ctx, 2);
+    packed[ndim - 1] = poly_uop_mul(ctx, unpacked[ndim - 1], unpacked[ndim]);
+    rhs = poly_uop_reshape_symbolic(ctx, rhs, packed, ndim);
+    projected = poly_uop_dot(ctx, projected, poly_uop_contiguous(ctx, rhs));
+    if (!projected) return NULL;
     /* The maximum must enclose the scaled magnitude. Pulling shrink
      * outside it lets reciprocal folding form s*magnitude first, which
      * can overflow even when the solution is finite. */
     PolyUOp *denom_scale = poly_uop_maximum(ctx, poly_uop_mul(ctx, magnitude, shrink), shrink);
     s = poly_uop_mul(ctx, s, denom_scale);
-    magnitude = poly_uop_minimum(ctx, magnitude, one);
+    /* Both columns share the shrunken denominator. Undo boost/shrink
+     * before combining them, after the second projection. */
+    magnitude = poly_uop_mul(
+        ctx, poly_unsqueeze_axis(ctx, poly_uop_minimum(ctx, magnitude, one), -1),
+        poly_uop_where(ctx, lo, lift, one)
+    );
   }
   PolyUOp *weights = poly_uop_div(ctx, projected, poly_transpose_last2(ctx, s));
   weights = poly_uop_where(ctx, poly_transpose_last2(ctx, keep), weights, zero);
   PolyUOp *x = poly_uop_dot(ctx, m < n ? u : v, weights);
+  if (b) x = poly_uop_reshape_symbolic(ctx, x, unpacked, ndim + 1);
+  x = poly_uop_div(ctx, x, magnitude);
+  if (b) x = poly_uop_sum_reduce(ctx, x, -1, 0);
   /* Finish both scales before a consumer can factor them out of a
    * reduction. Squaring either scale separately can turn a finite
    * squared norm into inf or NaN. */
-  x = poly_uop_contiguous(ctx, poly_uop_div(ctx, x, magnitude));
+  x = poly_uop_contiguous(ctx, x);
   if (!x) return NULL;
   return vector_rhs ? poly_uop_reshape_symbolic(ctx, x, vector_out_shape, vector_out_ndim) : x;
 }

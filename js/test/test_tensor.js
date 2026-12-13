@@ -5755,6 +5755,13 @@ async function runTensorTests(pg, createRuntime) {
     assertClose([await tiny.lstsq(mixed).square().sum().item()], [5], 1e-5)
   })
 
+  await test('linalg least squares retains subnormal projections', async () => {
+    const t = 2 ** -149
+    const a = new Tensor([[t], [0]], {dtype: 'float32'})
+    const b = new Tensor([[t, -t], [1e38, 0]], {dtype: 'float32'})
+    assertClose(await a.lstsq(b).toArray(), [1, -1], 2e-6)
+  })
+
   await test('qr stable rescales each column independently', async () => {
     const x = new Tensor([[3e-22, 4e20], [4e-22, -3e20], [0, 0]])
     const [q, r] = x.qr({mode: 'reduced', stable: true})
