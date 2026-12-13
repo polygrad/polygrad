@@ -2269,6 +2269,7 @@ static napi_value napi_poly_optim_build_step(napi_env env, napi_callback_info in
   }
   uint32_t n_params_u32 = 0;
   napi_get_array_length(env, argv[3], &n_params_u32);
+  bool fused = napi_read_bool_prop(env, argv[1], "fused", false);
   int n_params = (int)n_params_u32;
 
   PolyTensor **params = NULL;
@@ -2277,8 +2278,8 @@ static napi_value napi_poly_optim_build_step(napi_env env, napi_callback_info in
   PolyTensor **v_tensors = NULL;
   if (!napi_read_tensor_ptr_array(env, argv[3], n_params, false, &params) ||
       !napi_read_tensor_ptr_array(env, argv[4], n_params, false, &grads) ||
-      !napi_read_tensor_ptr_array(env, argv[5], n_params, true, &m_tensors) ||
-      !napi_read_tensor_ptr_array(env, argv[6], n_params, true, &v_tensors)) {
+      !napi_read_tensor_ptr_array(env, argv[5], fused ? 1 : n_params, true, &m_tensors) ||
+      !napi_read_tensor_ptr_array(env, argv[6], fused ? 1 : n_params, true, &v_tensors)) {
     free(params);
     free(grads);
     free(m_tensors);
@@ -2319,8 +2320,8 @@ static napi_value napi_poly_optim_build_step(napi_env env, napi_callback_info in
   cfg.ns_coefficients = coefficients;
   cfg.n_ns_coefficients = (int)n_coefficients;
 
-  int needed = poly_optim_build_step(
-      ctx, &cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1, bc2, NULL, 0
+  int needed = poly_optim_build_step_ex(
+      ctx, fused, &cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1, bc2, NULL, 0
   );
   if (needed < 0) {
     free(coefficients);
@@ -2343,8 +2344,8 @@ static napi_value napi_poly_optim_build_step(napi_env env, napi_callback_info in
     napi_throw_error(env, NULL, "malloc failed");
     return NULL;
   }
-  int rc = poly_optim_build_step(
-      ctx, &cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1, bc2, outputs, needed
+  int rc = poly_optim_build_step_ex(
+      ctx, fused, &cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1, bc2, outputs, needed
   );
   free(coefficients);
   free(params);

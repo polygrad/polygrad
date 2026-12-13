@@ -121,6 +121,7 @@ interface WeightedLayer extends Layer {
   bias: Tensor | null
 }
 interface Optimizer {
+  readonly fused: boolean
   step(): void
   zeroGrad(): void
   dispose(): void

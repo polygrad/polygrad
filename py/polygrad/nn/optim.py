@@ -72,9 +72,7 @@ class Optimizer:
     """
 
     def __init__(self, params, lr=0.001, device=None, fused=False):
-        if fused:
-            raise NotImplementedError("fused optimizers are not implemented in Polygrad yet")
-        self.fused = False
+        self.fused = bool(fused)
         lr_tensor = lr if isinstance(lr, Tensor) else None
         self._disposed = False
         lr_value = None if lr_tensor is not None else float(lr)
@@ -84,6 +82,10 @@ class Optimizer:
         self.params = _dedup([p for p in params if p.is_param])
         if not self.params:
             raise AssertionError("optimizer must have at least one param")
+        if self.fused:
+            self.pos_params = [0]
+            for p in self.params:
+                self.pos_params.append(self.pos_params[-1] + p.numel())
         self.buffers = _dedup([p for p in params if not p.is_param])
         self.device = device or self.params[0].device
         self._ctx = self.params[0]._ctx
@@ -107,6 +109,11 @@ class Optimizer:
             )
         # lr is replaceable; ownership stays with the Tensor we allocated.
         self._owned_lr = self.lr if lr_tensor is None else None
+
+    def _new_optim_param(self):
+        shapes = [(self.pos_params[-1],)] if self.fused else [p.shape for p in self.params]
+        return [Tensor.zeros(shape, dtype="float32", device=self.device, _ctx=self._ctx)
+                for shape in shapes]
 
     def zero_grad(self):
         for p in self.params:
@@ -145,11 +152,14 @@ class Optimizer:
             raise TypeError("learning rate Tensor must have at least float32 precision")
         params_arr = _ptr_array(self.params)
         grads_arr = _ptr_array(grads)
+        count = 1 if self.fused else len(self.params)
+        if any(state and len(state) != count for state in (m_state, v_state)):
+            raise ValueError('optimizer state count does not match parameters')
         m_arr = _ptr_array(m_state)
         v_arr = _ptr_array(v_state)
 
-        needed = _ffi._lib.poly_optim_build_step(
-            self._ctx, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
+        needed = _ffi._lib.poly_optim_build_step_ex(
+            self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
             m_arr, v_arr, bc1._tensor if bc1 is not None else None,
             bc2._tensor if bc2 is not None else None, None, 0,
         )
@@ -157,8 +167,8 @@ class Optimizer:
             raise _ffi.context_exception(self._ctx, "optimizer step graph build failed")
 
         out_arr = (_ffi._ptr * needed)()
-        rc = _ffi._lib.poly_optim_build_step(
-            self._ctx, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
+        rc = _ffi._lib.poly_optim_build_step_ex(
+            self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
             m_arr, v_arr, bc1._tensor if bc1 is not None else None,
             bc2._tensor if bc2 is not None else None, out_arr, needed,
         )
@@ -249,10 +259,7 @@ class SGD(Optimizer):
         self.weight_decay = float(weight_decay)
         self.nesterov = bool(nesterov)
         self.classic = bool(classic)
-        self.b = [
-            Tensor.zeros(p.shape, dtype="float32", device=self.device, _ctx=self._ctx)
-            for p in self.params
-        ] if self.momentum else []
+        self.b = self._new_optim_param() if self.momentum else []
         self.velocities = self.b
 
     def _config(self):
@@ -318,14 +325,8 @@ class Adam(Optimizer):
         self.b1, self.b2 = float(b1), float(b2)
         self.eps = float(eps)
         self.weight_decay = 0.0
-        self.m = [
-            Tensor.zeros(p.shape, dtype="float32", device=self.device, _ctx=self._ctx)
-            for p in self.params
-        ]
-        self.v = [
-            Tensor.zeros(p.shape, dtype="float32", device=self.device, _ctx=self._ctx)
-            for p in self.params
-        ]
+        self.m = self._new_optim_param()
+        self.v = self._new_optim_param()
         self.b1_t = Tensor.ones(
             1, dtype="float32", device=self.device, _ctx=self._ctx,
         ).is_param_(False)

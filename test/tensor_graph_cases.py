@@ -1918,6 +1918,19 @@ def optimizer_step_graph(construct):
     return {"physical": out.uop if ENGINE == "tinygrad" else out.uop_physical}
 
 
+def fused_optimizer_graph(optimizer):
+    a = Tensor([1., 2.], device="CPU").is_param_().realize()
+    b = Tensor([[3., 4., 5.]], device="CPU").is_param_().realize()
+    opt = optimizer([a, b], lr=0.01, fused=True)
+    with training_context():
+        (a.square().sum() + b.square().sum()).backward()
+        scheduled = opt.schedule_step()
+    out = scheduled[0].sum()
+    for x in scheduled[1:]:
+        out = out + x.sum()
+    return {"physical": out.uop}
+
+
 def case_sgd_step():
     return optimizer_step_graph(lambda param: SGD([param], lr=0.1, fused=False))
 
@@ -1939,6 +1952,8 @@ def case_adamw_step():
 
 
 CASES = {
+    "fused_sgd": ("optimizer", lambda: fused_optimizer_graph(SGD)),
+    "fused_adam": ("optimizer", lambda: fused_optimizer_graph(Adam)),
     "adam_step": ("optimizer", case_adam_step),
     "adamw_step": ("optimizer", case_adamw_step),
     "argmax_occurrence": ("tensor", case_argmax_occurrence),

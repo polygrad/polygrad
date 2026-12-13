@@ -139,7 +139,7 @@ int poly_optim_build_update(
   );
 }
 
-int poly_optim_build_update_ex(
+static int optim_update(
     PolyCtx *ctx,
     const PolyOptimConfig *cfg,
     PolyUOp *lr,
@@ -151,6 +151,7 @@ int poly_optim_build_update_ex(
     PolyUOp *bc1_buf,
     PolyUOp *bc2_buf,
     int64_t numel,
+    bool split,
     PolyOptimUpdate *out
 ) {
   if (!ctx || !cfg || !param || !grad || !out || numel <= 0) return -1;
@@ -246,7 +247,8 @@ int poly_optim_build_update_ex(
     }
     if (!pre_wd && (weight_decay || cfg->weight_decay > 0))
       g = poly_uop_add(ctx, g, poly_uop_mul(ctx, poly_uop_mul(ctx, decay, lr_value), base));
-    out->param_new = optim_sub(ctx, base, g ? poly_uop_cast(ctx, g, param->dtype) : NULL);
+    PolyUOp *delta = g ? poly_uop_cast(ctx, g, param->dtype) : NULL;
+    out->param_new = split ? delta : optim_sub(ctx, base, delta);
     return (out->param_new && (cfg->momentum <= 0.0f || out->m_new)) ? 0 : -1;
   }
   case POLY_OPTIM_ADAM:
@@ -306,7 +308,8 @@ int poly_optim_build_update_ex(
     }
     PolyUOp *lr_scaled = r ? poly_uop_mul(ctx, lr_value, r) : NULL;
     PolyUOp *step = lr_scaled ? poly_uop_mul(ctx, lr_scaled, up) : NULL;
-    out->param_new = optim_sub(ctx, base, step ? poly_uop_cast(ctx, step, param->dtype) : NULL);
+    PolyUOp *delta = step ? poly_uop_cast(ctx, step, param->dtype) : NULL;
+    out->param_new = split ? delta : optim_sub(ctx, base, delta);
     return (out->param_new && out->m_new && out->v_new && out->bc1_new && out->bc2_new) ? 0 : -1;
   }
   default:
@@ -314,7 +317,64 @@ int poly_optim_build_update_ex(
   }
 }
 
+int poly_optim_build_update_ex(
+    PolyCtx *ctx,
+    const PolyOptimConfig *cfg,
+    PolyUOp *lr,
+    PolyUOp *weight_decay,
+    PolyUOp *param,
+    PolyUOp *grad,
+    PolyUOp *m_buf,
+    PolyUOp *v_buf,
+    PolyUOp *bc1_buf,
+    PolyUOp *bc2_buf,
+    int64_t numel,
+    PolyOptimUpdate *out
+) {
+  return optim_update(
+      ctx, cfg, lr, weight_decay, param, grad, m_buf, v_buf, bc1_buf, bc2_buf, numel, false, out
+  );
+}
+
+/* Optimizer.schedule_step concatenates values and contiguous gradients.
+ * Each device-free root is packed separately from the executable graph. */
+static PolyUOp *optim_pack(PolyCtx *ctx, PolyTensor **tensors, int n, bool logical, bool gradient) {
+  PolyUOp **parts = calloc((size_t)n, sizeof(*parts));
+  if (!parts) return NULL;
+  PolyUOp *out = NULL;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u =
+        logical ? poly_tensor_uop_logical(tensors[i]) : poly_tensor_uop_physical(tensors[i]);
+    if (!u || !poly_ctx_owns_ptr(ctx, u)) goto done;
+    if (gradient) u = poly_uop_contiguous(ctx, u);
+    if (!(parts[i] = poly_uop_flatten(ctx, u))) goto done;
+  }
+  out = poly_uop_cat(ctx, parts, n, 0);
+done:
+  free(parts);
+  return out;
+}
+
+/* Split the update before subtracting so each original parameter retains its
+ * own detach, shape and assignment target. */
+static PolyUOp *optim_apply_slice(
+    PolyCtx *ctx,
+    PolyUOp *target,
+    PolyUOp *step,
+    int64_t lo,
+    int64_t hi
+) {
+  int ndim = poly_uop_ndim(ctx, target);
+  const int64_t *dims = poly_uop_max_shape_dims(ctx, target);
+  if (ndim < 0 || (ndim && !dims) || !step) return NULL;
+  int64_t bounds[1][2] = {{lo, hi}};
+  PolyUOp *part = poly_uop_shrink(ctx, step, bounds, 1);
+  if (part) part = poly_uop_reshape(ctx, part, dims, ndim);
+  return part ? optim_sub(ctx, poly_uop_detach(ctx, target), part) : NULL;
+}
+
 static int optim_build_step(
+    bool fused,
     PolyCtx *ctx,
     const PolyOptimConfig *cfg,
     PolyTensor *lr,
@@ -340,7 +400,10 @@ static int optim_build_step(
   PolyUOp *lr_physical = optim_lr_uop(ctx, poly_tensor_uop_physical(lr));
   PolyUOp *lr_logical = optim_lr_uop(ctx, poly_tensor_uop_logical(lr));
   if (!lr_physical) return -1;
-  int needed = n_params * (1 + (int)has_m + (int)has_v) + (adam ? 2 : 0);
+  if (fused && rmsprop) return -1;
+  int groups = fused ? 1 : n_params;
+  if (n_params > (INT32_MAX - 2) / 3) return -1;
+  int needed = n_params + groups * ((int)has_m + (int)has_v) + (adam ? 2 : 0);
   if (!out_tensors || out_cap < needed) return needed;
 
   if (has_m && !m_tensors) return -1;
@@ -358,6 +421,8 @@ static int optim_build_step(
                poly_tensor_device(bc2_tensor) != poly_tensor_device(lr)))
     return -1;
 
+  int64_t total = 0;
+  bool any_logical = false;
   /* Validate the complete batch before constructing any assignment effects. */
   for (int i = 0; i < n_params; i++) {
     if (!params[i] || !grads[i] || poly_tensor_device(lr) != poly_tensor_device(params[i]))
@@ -369,19 +434,31 @@ static int optim_build_step(
       return -1;
     int64_t numel = optim_uop_numel(ctx, param_physical);
     if (numel <= 0 || optim_uop_numel(ctx, grad_physical) != numel) return -1;
+    if (fused) {
+      if (numel > INT64_MAX - total ||
+          poly_tensor_device(params[i]) != poly_tensor_device(grads[i]))
+        return -1;
+      total += numel;
+      any_logical |= optim_tensor_has_logical(params[i]);
+      if (i + 1 < n_params) continue;
+      numel = total;
+    }
+    int group = fused ? 0 : i;
 
     if (has_m) {
-      if (!m_tensors[i] || poly_tensor_device(m_tensors[i]) != poly_tensor_device(params[i]))
+      if (!m_tensors[group] ||
+          poly_tensor_device(m_tensors[group]) != poly_tensor_device(params[i]))
         return -1;
-      PolyUOp *m_physical = poly_tensor_uop_physical(m_tensors[i]);
+      PolyUOp *m_physical = poly_tensor_uop_physical(m_tensors[group]);
       if (!m_physical || !poly_ctx_owns_ptr(ctx, m_physical) ||
           optim_uop_numel(ctx, m_physical) != numel)
         return -1;
     }
     if (has_v) {
-      if (!v_tensors[i] || poly_tensor_device(v_tensors[i]) != poly_tensor_device(params[i]))
+      if (!v_tensors[group] ||
+          poly_tensor_device(v_tensors[group]) != poly_tensor_device(params[i]))
         return -1;
-      PolyUOp *v_physical = poly_tensor_uop_physical(v_tensors[i]);
+      PolyUOp *v_physical = poly_tensor_uop_physical(v_tensors[group]);
       if (!v_physical || !poly_ctx_owns_ptr(ctx, v_physical) ||
           optim_uop_numel(ctx, v_physical) != numel)
         return -1;
@@ -400,19 +477,25 @@ static int optim_build_step(
 
   int rc = -1;
   int m_base = adam ? 2 : 0;
-  int v_base = m_base + (has_m ? n_params : 0);
-  int param_base = v_base + (has_v ? n_params : 0);
+  int v_base = m_base + (has_m ? groups : 0);
+  int param_base = v_base + (has_v ? groups : 0);
 
-  for (int i = 0; i < n_params; i++) {
-    PolyUOp *param_logical = poly_tensor_uop_logical(params[i]);
-    PolyUOp *grad_logical = poly_tensor_uop_logical(grads[i]);
-    PolyUOp *param_physical = poly_tensor_uop_physical(params[i]);
-    PolyUOp *grad_physical = poly_tensor_uop_physical(grads[i]);
-    bool param_has_logical = optim_tensor_has_logical(params[i]);
+  for (int i = 0; i < groups; i++) {
+    bool param_has_logical = fused ? any_logical : optim_tensor_has_logical(params[i]);
     bool m_has_logical = has_m && optim_tensor_has_logical(m_tensors[i]);
     bool v_has_logical = has_v && optim_tensor_has_logical(v_tensors[i]);
     bool build_logical = param_has_logical || m_has_logical || v_has_logical;
-
+    PolyUOp *param_physical = fused ? optim_pack(ctx, params, n_params, false, false)
+                                    : poly_tensor_uop_physical(params[i]);
+    PolyUOp *grad_physical =
+        fused ? optim_pack(ctx, grads, n_params, false, true) : poly_tensor_uop_physical(grads[i]);
+    PolyUOp *param_logical = build_logical && fused ? optim_pack(ctx, params, n_params, true, false)
+                                                    : poly_tensor_uop_logical(params[i]);
+    PolyUOp *grad_logical = build_logical && fused ? optim_pack(ctx, grads, n_params, true, true)
+                                                   : poly_tensor_uop_logical(grads[i]);
+    if (fused && (optim_uop_numel(ctx, param_physical) != total ||
+                  optim_uop_numel(ctx, grad_physical) != total))
+      goto done;
     int64_t numel = optim_uop_numel(ctx, param_physical);
     PolyOptimUpdate logical_update = {0}, physical_update = {0};
     if (build_logical &&
@@ -429,32 +512,41 @@ static int optim_build_step(
          (adam && (!bc1_logical || !bc2_logical || !poly_ctx_owns_ptr(ctx, bc1_logical) ||
                    !poly_ctx_owns_ptr(ctx, bc2_logical)))))
       goto done;
-    if (poly_optim_build_update(
-            ctx, cfg, lr_physical, param_physical, grad_physical,
+    if (optim_update(
+            ctx, cfg, lr_physical, NULL, param_physical, grad_physical,
             has_m ? poly_tensor_uop_physical(m_tensors[i]) : NULL,
             has_v ? poly_tensor_uop_physical(v_tensors[i]) : NULL, bc1_physical, bc2_physical,
-            numel, &physical_update
+            numel, fused, &physical_update
         ) != 0 ||
-        (build_logical && poly_optim_build_update(
-                              ctx, cfg, lr_logical, param_logical, grad_logical,
+        (build_logical && optim_update(
+                              ctx, cfg, lr_logical, NULL, param_logical, grad_logical,
                               has_m ? poly_tensor_uop_logical(m_tensors[i]) : NULL,
                               has_v ? poly_tensor_uop_logical(v_tensors[i]) : NULL, bc1_logical,
-                              bc2_logical, numel, &logical_update
+                              bc2_logical, numel, fused, &logical_update
                           ) != 0))
       goto done;
 
-    PolyUOp *param_new_physical = physical_update.param_new;
-    PolyUOp *param_effect_physical =
-        optim_assign_uop_target(ctx, param_physical, param_new_physical);
-    PolyUOp *param_new_logical = build_logical ? logical_update.param_new : NULL;
-    PolyUOp *param_effect_logical =
-        build_logical ? optim_assign_uop_target(ctx, param_logical, param_new_logical) : NULL;
-    if (!param_new_physical || !param_effect_physical ||
-        (build_logical && (!param_new_logical || !param_effect_logical)))
-      goto done;
-    targets[param_base + i] = params[i];
-    if (param_has_logical) logical_effects[param_base + i] = param_effect_logical;
-    physical_effects[param_base + i] = param_effect_physical;
+    int64_t offset = 0;
+    for (int j = i; j < (fused ? n_params : i + 1); j++) {
+      PolyUOp *param = poly_tensor_uop_physical(params[j]);
+      int64_t end = fused ? offset + optim_uop_numel(ctx, param) : numel;
+      PolyUOp *value = fused ? optim_apply_slice(ctx, param, physical_update.param_new, offset, end)
+                             : physical_update.param_new;
+      if (!value ||
+          !(physical_effects[param_base + j] = optim_assign_uop_target(ctx, param, value)))
+        goto done;
+      if (optim_tensor_has_logical(params[j])) {
+        PolyUOp *target = poly_tensor_uop_logical(params[j]);
+        PolyUOp *next = fused
+                            ? optim_apply_slice(ctx, target, logical_update.param_new, offset, end)
+                            : logical_update.param_new;
+        if (!next ||
+            !(logical_effects[param_base + j] = optim_assign_uop_target(ctx, target, next)))
+          goto done;
+      }
+      targets[param_base + j] = params[j];
+      offset = end;
+    }
 
     if (has_m) {
       if (!physical_update.m_new || (build_logical && !logical_update.m_new)) goto done;
@@ -514,8 +606,9 @@ done:
   return rc;
 }
 
-int poly_optim_build_step(
+int poly_optim_build_step_ex(
     PolyCtx *ctx,
+    bool fused,
     const PolyOptimConfig *cfg,
     PolyTensor *lr,
     PolyTensor **params,
@@ -532,7 +625,7 @@ int poly_optim_build_step(
   PolyErrorScope scope;
   poly_error_begin(ctx, &scope, "poly_optim_build_step");
   int result = optim_build_step(
-      ctx, cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1_tensor, bc2_tensor,
+      fused, ctx, cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1_tensor, bc2_tensor,
       out_tensors, out_cap
   );
   if (result < 0)
@@ -542,4 +635,24 @@ int poly_optim_build_step(
     );
   poly_error_end(ctx, &scope, result < 0 ? -1 : 0);
   return result;
+}
+
+int poly_optim_build_step(
+    PolyCtx *ctx,
+    const PolyOptimConfig *cfg,
+    PolyTensor *lr,
+    PolyTensor **params,
+    PolyTensor **grads,
+    int n_params,
+    PolyTensor **m_tensors,
+    PolyTensor **v_tensors,
+    PolyTensor *bc1_tensor,
+    PolyTensor *bc2_tensor,
+    PolyTensor **out_tensors,
+    int out_cap
+) {
+  return poly_optim_build_step_ex(
+      ctx, false, cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1_tensor, bc2_tensor,
+      out_tensors, out_cap
+  );
 }

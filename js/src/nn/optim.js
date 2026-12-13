@@ -37,6 +37,7 @@ function createBoundOptim(runtime) {
       this.params = dedup(allParams.filter(p => p && p.isParam))
       if (!this.params.length) throw new Error('optimizer must have at least one param')
       this.buffers = dedup(allParams.filter(p => p && !p.isParam))
+      this.fused = Boolean(opts.fused)
       this.device = opts.device || this.params[0].device
       this._ctx = this.params[0]._ctx
       this._rt = this.params[0]._rt
@@ -49,6 +50,13 @@ function createBoundOptim(runtime) {
       // lr is replaceable; ownership stays with the Tensor we allocated.
       this._ownedLR = lrTensor ? null : this.lr
       this._validateLearningRate()
+    }
+
+    _newOptimParam() {
+      const shapes = this.fused ? [[this.params.reduce((n, p) => n + p.numel(), 0)]] : this.params.map(p => p.shape)
+      return shapes.map(shape => Tensor.zeros(shape, {
+        dtype: 'float32', device: this.device, _ctx: this._ctx
+      }).is_param_(false))
     }
 
     zeroGrad() {
@@ -97,7 +105,7 @@ function createBoundOptim(runtime) {
       const state = this._stateArgs()
       const result = ffi.poly_optim_build_step(
         this._ctx,
-        this._config(),
+        {...this._config(), fused: this.fused},
         this.lr._tensor,
         this.params.map(t => t._tensor),
         grads.map(t => t._tensor),
@@ -197,7 +205,6 @@ function createBoundOptim(runtime) {
         fused: false,
         device: null
       })
-      if (opts.fused) throw new Error('fused optimizers are not implemented in Polygrad yet')
       if (opts.momentum < 0) throw new Error(`Invalid momentum value: ${opts.momentum}`)
       super(params, opts.lr, opts)
       this.momentum = Number(opts.momentum || 0)
@@ -205,9 +212,7 @@ function createBoundOptim(runtime) {
       this.nesterov = Boolean(opts.nesterov)
       this.classic = Boolean(opts.classic)
       this.b = this.momentum
-        ? this.params.map(p => Tensor.zeros(
-          p.shape, { dtype: 'float32', device: this.device, _ctx: this._ctx }
-        ).is_param_(false))
+        ? this._newOptimParam()
         : []
       this.velocities = this.b
     }
@@ -275,7 +280,6 @@ function createBoundOptim(runtime) {
         fused: false,
         device: null
       })
-      if (opts.fused) throw new Error('fused optimizers are not implemented in Polygrad yet')
       const weightDecay = opts.weight_decay != null ? opts.weight_decay : opts.weightDecay
       if (weightDecay) throw new Error('Adam weightDecay is not tinygrad-compatible; use AdamW')
       if (opts.betas) {
@@ -287,12 +291,8 @@ function createBoundOptim(runtime) {
       this.b2 = Number(opts.b2)
       this.eps = Number(opts.eps)
       this.weightDecay = 0
-      this.m = this.params.map(p => Tensor.zeros(
-        p.shape, { dtype: 'float32', device: this.device, _ctx: this._ctx }
-      ).is_param_(false))
-      this.v = this.params.map(p => Tensor.zeros(
-        p.shape, { dtype: 'float32', device: this.device, _ctx: this._ctx }
-      ).is_param_(false))
+      this.m = this._newOptimParam()
+      this.v = this._newOptimParam()
       this.b1_t = Tensor.ones(
         1, { dtype: 'float32', device: this.device, _ctx: this._ctx }
       ).is_param_(false)

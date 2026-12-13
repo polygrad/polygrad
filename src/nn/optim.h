@@ -117,6 +117,24 @@ int poly_optim_build_step(
     int out_cap
 );
 
+/* Fused steps take one flat m and/or v tensor of combined parameter length.
+ * Parameter targets remain separate. The original entry point is unfused. */
+int poly_optim_build_step_ex(
+    PolyCtx *ctx,
+    bool fused,
+    const PolyOptimConfig *cfg,
+    PolyTensor *lr,
+    PolyTensor **params,
+    PolyTensor **grads,
+    int n_params,
+    PolyTensor **m_tensors,
+    PolyTensor **v_tensors,
+    PolyTensor *bc1_tensor,
+    PolyTensor *bc2_tensor,
+    PolyTensor **out_tensors,
+    int out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

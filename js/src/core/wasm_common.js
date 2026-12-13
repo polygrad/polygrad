@@ -1456,6 +1456,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
 
     poly_optim_build_step: (ctx, cfg, lr, params, grads, mTensors, vTensors, bc1, bc2) => {
       const n = params.length
+      const count = cfg && cfg.fused ? 1 : n
+      if (grads.length !== n || (mTensors && mTensors.length !== count) ||
+          (vTensors && vTensors.length !== count)) throw new Error('invalid optimizer array length')
       const cfgPtr = writeOptimConfig(cfg || {})
       const paramsPtr = writePtrArray(params)
       const gradsPtr = writePtrArray(grads)
@@ -1466,13 +1469,13 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         /* src/nn/optim.c owns the optimizer math. JS only marshals PolyTensor*
          * arrays and receives the tensors whose AFTER/STORE effects must be
          * realized together. */
-        const needed = Module._poly_optim_build_step(
-          ctx, cfgPtr, lr, paramsPtr, gradsPtr, n, mPtr, vPtr, bc1 || 0, bc2 || 0, 0, 0
+        const needed = Module._poly_optim_build_step_ex(
+          ctx, +!!(cfg && cfg.fused), cfgPtr, lr, paramsPtr, gradsPtr, n, mPtr, vPtr, bc1 || 0, bc2 || 0, 0, 0
         )
         if (needed < 0) return null
         outPtr = malloc(Math.max(1, needed) * 4)
-        const rc = Module._poly_optim_build_step(
-          ctx, cfgPtr, lr, paramsPtr, gradsPtr, n, mPtr, vPtr,
+        const rc = Module._poly_optim_build_step_ex(
+          ctx, +!!(cfg && cfg.fused), cfgPtr, lr, paramsPtr, gradsPtr, n, mPtr, vPtr,
           bc1 || 0, bc2 || 0, outPtr, needed
         )
         if (rc < 0) return null

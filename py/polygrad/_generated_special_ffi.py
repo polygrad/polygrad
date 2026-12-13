@@ -564,6 +564,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_optim_build_step
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(types['PolyOptimConfig']), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_optim_build_step_ex':
+        fn = lib.poly_optim_build_step_ex
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(types['PolyOptimConfig']), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     if only is None or only == 'poly_realize_tensors':
         fn = lib.poly_realize_tensors
         fn.restype = ctypes.c_int

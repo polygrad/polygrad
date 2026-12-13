@@ -75,8 +75,7 @@ def test_nn_keywords():
     assert nn.state.TensorIO(t=Tensor(b'abc')).read() == b'abc'
     assert nn.state.TensorIO(tensor=Tensor(b'abc')).read() == b'abc'
     assert not nn.optim.Optimizer([w], lr=0.1, fused=False).fused
-    with pytest.raises(NotImplementedError):
-        nn.optim.Optimizer([w], lr=0.1, fused=True)
+    assert nn.optim.Optimizer([w], lr=0.1, fused=True).pos_params == [0, 6]
 
 
 def test_device_discovery():

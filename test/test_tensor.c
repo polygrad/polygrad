@@ -2917,6 +2917,48 @@ TEST(tensor, logical_never_optimizer_keeps_physical_graph_and_values_exact) {
   PASS();
 }
 
+TEST(tensor, optimizer_fused_checks_flat_state_before_assignment) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS), 0);
+  float values[] = {1, 2, 3}, rate = 0.1f;
+  int64_t shape[] = {1}, pair[] = {2}, flat[] = {3};
+  PolyTensor *lr = logical_policy_tensor_from_f32(ctx, &rate, 1, shape, 1);
+  PolyTensor *params[] = {
+      logical_policy_tensor_from_f32(ctx, values, 1, shape, 1),
+      logical_policy_tensor_from_f32(ctx, values + 1, 2, pair, 1)};
+  PolyTensor *grads[] = {
+      logical_policy_tensor_from_f32(ctx, values, 1, shape, 1),
+      logical_policy_tensor_from_f32(ctx, values + 1, 2, pair, 1)};
+  PolyTensor *momentum = logical_policy_tensor_from_f32(ctx, values, 3, flat, 1);
+  PolyTensor *out[3];
+  PolyOptimConfig cfg = {.kind = POLY_OPTIM_SGD, .momentum = .9};
+  PolyUOp *before = params[0]->uop_physical;
+  ASSERT_INT_EQ(
+      poly_optim_build_step_ex(
+          ctx, true, &cfg, lr, params, grads, 2, &lr, NULL, NULL, NULL, out, 3
+      ),
+      -1
+  );
+  ASSERT_PTR_EQ(params[0]->uop_physical, before);
+  ASSERT_INT_EQ(
+      poly_optim_build_step_ex(
+          ctx, true, &cfg, lr, params, grads, 2, &momentum, NULL, NULL, NULL, out, 3
+      ),
+      3
+  );
+  ASSERT_PTR_EQ(out[0], momentum);
+  for (int i = 0; i < 2; i++) {
+    ASSERT_PTR_EQ(out[i + 1], params[i]);
+    ASSERT_INT_EQ(params[i]->uop_logical->op, POLY_OP_AFTER);
+    ASSERT_INT_EQ(params[i]->uop_physical->op, POLY_OP_AFTER);
+    poly_tensor_release(params[i]);
+    poly_tensor_release(grads[i]);
+  }
+  poly_tensor_release(momentum);
+  poly_tensor_release(lr);
+  poly_ctx_destroy(ctx);
+}
+
 TEST(tensor, optimizer_mixed_logical_policies_update_each_physical_target) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
