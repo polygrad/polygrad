@@ -926,6 +926,22 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     })
   }
 
+  function tensorEinsum(ctx, formula, operands, dtypeId) {
+    const n = operands.length
+    const tensorPtrs = malloc(Math.max(1, n) * 4)
+    let formulaPtr
+    try {
+      for (let i = 0; i < n; i++) heap32()[(tensorPtrs >>> 2) + i] = operands[i]
+      formulaPtr = allocString(formula)
+      return dtypeId === undefined
+        ? Module._poly_tensor_einsum(ctx, formulaPtr, tensorPtrs, n)
+        : Module._poly_tensor_einsum_dtype_by_id(ctx, formulaPtr, tensorPtrs, n, dtypeId)
+    } finally {
+      if (formulaPtr) Module._free(formulaPtr)
+      Module._free(tensorPtrs)
+    }
+  }
+
   const ffi = {
     ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs),
     // Simple ops (no int64 arrays)
@@ -1308,18 +1324,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       Module._free(reducePtr)
       return result
     },
-    poly_tensor_einsum: (ctx, formula, operands) => {
-      const n = operands.length
-      const tensorPtrs = malloc(Math.max(1, n) * 4)
-      for (let i = 0; i < n; i++) {
-        heap32()[(tensorPtrs >>> 2) + i] = operands[i]
-      }
-      const formulaPtr = allocString(formula)
-      const result = Module._poly_tensor_einsum(ctx, formulaPtr, tensorPtrs, n)
-      Module._free(formulaPtr)
-      Module._free(tensorPtrs)
-      return result
-    },
+    poly_tensor_einsum: tensorEinsum,
+    poly_tensor_einsum_dtype_by_id: tensorEinsum,
     poly_tensor_interpolate: (ctx, tensor, size, nSize, mode, align) => {
       const sp = writeInt64Array(size), mp = allocString(mode)
       try { return Module._poly_tensor_interpolate(ctx, tensor, sp, nSize, mp, align ? 1 : 0) }

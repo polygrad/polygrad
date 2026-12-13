@@ -625,6 +625,13 @@ PolyTensor *poly_tensor_rope(
     PolyTensor *freqs_sin
 );
 
+PolyTensor *poly_tensor_const_like_dtype(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    PolyArg value,
+    const PolyDType *dtype
+);
+
 PolyTensor *poly_tensor_const_like_int(PolyCtx *ctx, PolyTensor *ref, int64_t value);
 
 PolyTensor *poly_tensor_const_like_float(PolyCtx *ctx, PolyTensor *ref, double value);
@@ -874,6 +881,15 @@ PolyTensor *poly_tensor_einsum(
     const char *formula,
     PolyTensor **tensors,
     int n_tensors
+);
+
+/* Like Tensor.sum, dtype applies after the product, even with no reduced axes. */
+PolyTensor *poly_tensor_einsum_dtype(
+    PolyCtx *ctx,
+    const char *formula,
+    PolyTensor **tensors,
+    int n_tensors,
+    const PolyDType *dtype
 );
 
 PolyTensor *poly_tensor_rearrange(

@@ -565,6 +565,40 @@ int poly_can_run_op(
   return poly_can_compile_op(ctx, (PolyDevice)device_id, op, dtype, shape, n_shape);
 }
 
+PolyTensor *poly_tensor_const_like_int_by_id(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    int64_t value,
+    int dtype_id
+) {
+  PolyDType dtype;
+  if (!poly_dtype_by_id(dtype_id, &dtype)) return NULL;
+  return poly_tensor_const_like_dtype(ctx, ref, poly_arg_int(value), &dtype);
+}
+
+PolyTensor *poly_tensor_const_like_float_by_id(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    double value,
+    int dtype_id
+) {
+  PolyDType dtype;
+  if (!poly_dtype_by_id(dtype_id, &dtype)) return NULL;
+  return poly_tensor_const_like_dtype(ctx, ref, poly_arg_float(value), &dtype);
+}
+
+PolyTensor *poly_tensor_einsum_dtype_by_id(
+    PolyCtx *ctx,
+    const char *formula,
+    PolyTensor **tensors,
+    int n_tensors,
+    int dtype_id
+) {
+  PolyDType dtype;
+  if (!poly_dtype_by_id(dtype_id, &dtype)) return NULL;
+  return poly_tensor_einsum_dtype(ctx, formula, tensors, n_tensors, &dtype);
+}
+
 PolyTensor *poly_tensor_sum_dtype_by_id(
     PolyCtx *ctx,
     PolyTensor *src,

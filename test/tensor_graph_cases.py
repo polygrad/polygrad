@@ -1331,6 +1331,16 @@ def case_expand_middle_axis():
     return {"physical": out.uop, "logical": logical(out)}
 
 
+def case_const_like_dtype():
+    out = realized_empty(2, 3).const_like(b=3, dtype=dtypes.int32)
+    return {"physical": out.uop, "logical": logical(out)}
+
+
+def case_transpose_default():
+    out = realized_empty(2, 3, 4).T
+    return {"physical": out.uop, "logical": logical(out)}
+
+
 def case_const_like_float_shape():
     out = realized_empty(2, 2).const_like(True)
     return {"physical": out.uop, "logical": logical(out)}
@@ -1941,6 +1951,8 @@ CASES = {
     "contiguous": ("tensor", case_contiguous),
     "contiguous_deviceless": ("tensor", case_contiguous_deviceless),
     "conv2d_float32": ("tensor", case_conv2d_float32),
+    "const_like_dtype": ("tensor", case_const_like_dtype),
+    "transpose_default": ("tensor", case_transpose_default),
     "const_like_float_shape": ("tensor", case_const_like_float_shape),
     "conv2d_occurrence": ("tensor", case_conv2d_occurrence),
     "cos_bfloat16": ("tensor", case_cos_bfloat16),
@@ -2516,9 +2528,9 @@ for _method in ('sum', 'softmax', 'log_softmax'):
     CASES[f'execution_scalar_{_method}'] = ('tensor', lambda m=_method: execution_scalar_graph(m))
 
 
-def execution_einsum_graph(formula, shapes, dtype='float32'):
+def execution_einsum_graph(formula, shapes, dtype='float32', acc=None):
     xs = [Tensor.empty(shape, dtype=dtype, device='CPU').realize() for shape in shapes]
-    out = Tensor.einsum(formula, *xs)
+    out = Tensor.einsum(formula, *xs, dtype=acc)
     return {'physical': out.uop, 'logical': logical(out)}
 
 
@@ -2530,6 +2542,7 @@ for _name, _formula, _shapes in (
     ('uppercase', 'IJ,JK->IK', [(2,3), (3,4)]),
 ):
     CASES[f'execution_einsum_{_name}'] = ('tensor', lambda f=_formula, s=_shapes: execution_einsum_graph(f, s))
+CASES['execution_einsum_dtype'] = ('tensor', lambda: execution_einsum_graph('ij,jk->ik', [(2,3), (3,4)], acc=dtypes.float64))
 CASES['execution_einsum_accumulation'] = ('tensor', lambda: execution_einsum_graph('ij->i', [(2,3)], 'int8'))
 
 

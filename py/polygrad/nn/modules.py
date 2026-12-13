@@ -4,7 +4,7 @@ import math
 import ctypes
 from .. import _ffi
 from ..dtype import dtypes
-from ..helpers import TRAINING
+from ..helpers import TRAINING, _required_arg
 from ..tensor import Tensor
 
 
@@ -112,7 +112,8 @@ class Embedding:
     """
     _Tensor = Tensor
 
-    def __init__(self, vocab_size, embed_dim):
+    def __init__(self, vocab_size, embed_size=..., *, embed_dim=...):
+        embed_dim = _required_arg(embed_size, embed_dim, 'embed_size', 'embed_dim')
         # Pinned nn.Embedding uses this exact initializer
         # (tinygrad/nn/__init__.py:384-385; mixin/rand.py:191-204).
         self.weight = self._Tensor.glorot_uniform(vocab_size, embed_dim)

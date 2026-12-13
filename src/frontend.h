@@ -273,6 +273,28 @@ PolyTensor *poly_tensor_randn_by_id(
     PolyDevice device
 );
 
+PolyTensor *poly_tensor_const_like_int_by_id(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    int64_t value,
+    int dtype_id
+);
+
+PolyTensor *poly_tensor_const_like_float_by_id(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    double value,
+    int dtype_id
+);
+
+PolyTensor *poly_tensor_einsum_dtype_by_id(
+    PolyCtx *ctx,
+    const char *formula,
+    PolyTensor **tensors,
+    int n_tensors,
+    int dtype_id
+);
+
 PolyTensor *poly_tensor_sum_dtype_by_id(
     PolyCtx *ctx,
     PolyTensor *src,

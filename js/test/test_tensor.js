@@ -1712,6 +1712,42 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('pinned transpose defaults and bounds', async () => {
+    const x = Tensor.arange(24).reshape(2, 3, 4)
+    for (const y of [x.T, x.transpose()]) {
+      assertShape(y.shape, [3, 2, 4])
+      assertClose(await y.toArray(), await x.permute(1, 0, 2).toArray())
+    }
+    assertShape(x.transpose(2).shape, [4, 3, 2])
+    assertShape(x.transpose(-2, -1).shape, [2, 4, 3])
+    const v = new Tensor([1, 2]), s = new Tensor(1)
+    assertShape(v.transpose(0, 0).shape, [2])
+    for (const fn of [() => v.T, () => s.transpose(), () => s.transpose(0, 0),
+                      () => x.transpose(3), () => x.transpose(-4), () => x.transpose(1.5)]) {
+      let error
+      try { fn() } catch (e) { error = e }
+      assert(error instanceof RangeError, 'invalid transpose axis should raise RangeError')
+    }
+  })
+
+  await test('pinned dtype for constLike and einsum', async () => {
+    const x = new Tensor([1.25, 2.25])
+    const c = x.constLike(3, 'int32')
+    assert(c.dtype === 'int32')
+    assertClose(await c.toArray(), [3, 3])
+    assertClose(await x.const_like(3n, 'int32').toArray(), [3, 3])
+    assertClose(await x.constLike(0.25, 'float32').toArray(), [0.25, 0.25])
+    const sum = Tensor.einsum('i->', x, {dtype:'int32'})
+    assert(sum.dtype === 'int32')
+    assertClose(await sum.toArray(), [3])
+    if (supportsF64) {
+      const v = new Tensor([4097], {dtype:'float32'})
+      const y = Tensor.einsum('i,i->', [v, v], {dtype:'float64'})
+      assert(y.dtype === 'float64')
+      assertClose(await y.toArray(), [16785408], 0)
+    }
+  })
+
   await test('execution einsum scalar ellipsis trace and accumulation', async () => {
     const scalar = new Tensor(2, { dtype: 'float32' })
     assertClose(await Tensor.einsum('->', scalar).toArray(), [2])

@@ -99,6 +99,8 @@ export interface TensorConstructor {
   stack(...inputs: JoinArgs): Tensor
   meshgrid(...inputs: TensorArgs): Tensor[]
   einsum(formula: string, ...inputs: Tensor[]): Tensor
+  einsum(formula: string, ...inputs: [...Tensor[], {dtype: DType}]): Tensor
+  einsum(formula: string, inputs: readonly Tensor[], options?: {dtype: DType}): Tensor
   toTypedArrays(...inputs: TensorArgs): NumericArray[]
   toTypedArraysAsync(...inputs: TensorArgs): Promise<NumericArray[]>
 }
@@ -158,7 +160,7 @@ export interface Tensor extends UnaryMethods<Tensor> {
   threefry(seed: Operand): Tensor
   cpu(): Tensor
   cuda(): Tensor
-  constLike(value: Scalar): Tensor
+  constLike(value: Scalar, dtype?: DType): Tensor
   const_like: Tensor['constLike']
   add(other: Operand, reverse?: boolean): Tensor
   sub: Tensor['add']

@@ -72,7 +72,7 @@ def public_signatures():
             atanh avg_pool2d backward batchnorm bfloat16 binary_crossentropy_logits bitcast
             bitwise_not bool cast ceil celu chunk clamp clip clone contiguous_backward conv2d
             conv_transpose2d copysign cos cosh cummax cummin cumprod cumsum custom_kernel
-            data detach diag diagonal dot double dropout element_size elu empty_like erf exp exp2 flatten
+            data detach diag diagonal dot double dropout einsum element_size elu empty_like erf exp exp2 expand flatten
             flip float floor from_url full_like gather gelu glorot_uniform gradient half
             hardsigmoid hardswish hardtanh int interpolate is_floating_point is_param_ isclose
             isfinite isinf isnan item kaiming_normal kaiming_uniform layernorm leaky_relu lerp
@@ -80,11 +80,11 @@ def public_signatures():
             manual_seed masked_fill max max_numel max_pool2d max_unpool2d mean meshgrid min
             mish nbytes neg nll_loss normal normalize numel numpy one_hot ones ones_like pad pad_to
             permute prod quick_gelu rand_like randint randn_like randperm realize reciprocal relu relu6
-            repeat_interleave replace reshape roll round rsqrt scaled_dot_product_attention
+            repeat repeat_interleave replace reshape roll round rsqrt scaled_dot_product_attention
             scaled_uniform scatter scatter_reduce sequential shard_ short shrink shrink_to
             sigmoid sign silu sin sinh size softmax softmin softplus softsign sort split sqrt square
-            squeeze std std_mean sum swish tan tanh threefry to to_ tolist topk tril triu trunc
-            unflatten unfold unsqueeze var var_mean where zeros zeros_like
+            squeeze std std_mean sum swish tan tanh threefry to to_ tolist topk transpose tril triu trunc
+            unflatten unfold unsqueeze var var_mean view where zeros zeros_like
         """),
     )
     result = {}

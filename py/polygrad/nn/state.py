@@ -7,12 +7,13 @@ import pickle
 import pathlib
 import struct
 import tarfile
+import tempfile
 import zipfile
 import zlib
 from collections import OrderedDict
 
 from ..dtype import dtypes
-from ..helpers import DEBUG, Timing, prod, strides_for_shape, tqdm
+from ..helpers import DEBUG, Timing, _required_arg, prod, round_up, strides_for_shape, tqdm
 
 
 # Literal pinned tinygrad/nn/state.py:35-40 safetensors dtype vocabulary.
@@ -26,17 +27,21 @@ safe_dtypes = {
     "U32": dtypes.uint32,
     "I64": dtypes.int64,
     "U64": dtypes.uint64,
+    "F8_E4M3": dtypes.fp8e4m3,
+    "F8_E5M2": dtypes.fp8e5m2,
     "F16": dtypes.float16,
     "BF16": dtypes.bfloat16,
     "F32": dtypes.float32,
     "F64": dtypes.float64,
 }
+inverse_safe_dtypes = {dtype: code for code, dtype in safe_dtypes.items()}
 
 
 class TensorIO(io.RawIOBase):
-    def __init__(self, tensor):
+    def __init__(self, t=..., *, tensor=...):
         from ..dtype import dtypes, to_dtype
 
+        tensor = _required_arg(t, tensor, 't', 'tensor')
         if tensor.ndim != 1 or to_dtype(tensor.dtype) != dtypes.uint8:
             raise ValueError("Tensor must be 1d and of dtype uint8!")
         self._position, self._tensor = 0, tensor
@@ -93,6 +98,13 @@ def _bind_runtime(runtime):
             return function(filename)
         return load
 
+    @functools.wraps(safe_save)
+    def save(tensors, fn, metadata=None):
+        runtime._check_live()
+        if any(t._ctx != runtime._ctx for t in tensors.values()):
+            raise ValueError('state source belongs to another Runtime')
+        return safe_save(tensors, fn, metadata)
+
     @functools.wraps(load_state_dict)
     def load_into(model, state_dict, *args, **kwargs):
         runtime._check_live()
@@ -102,7 +114,7 @@ def _bind_runtime(runtime):
         return load_state_dict(model, state_dict, *args, **kwargs)
 
     return SimpleNamespace(get_state_dict=get_state_dict, get_parameters=get_parameters,
-        load_state_dict=load_into, TensorIO=TensorIO, safe_load=bind_loader(safe_load),
+        load_state_dict=load_into, TensorIO=TensorIO, safe_save=save, safe_load=bind_loader(safe_load),
         safe_load_metadata=bind_loader(safe_load_metadata), torch_load=bind_loader(torch_load),
         zip_extract=bind_loader(zip_extract), tar_extract=bind_loader(tar_extract))
 
@@ -139,6 +151,38 @@ def safe_load(filename):
         for key, value in metadata.items()
         if key != "__metadata__"
     }
+
+
+def safe_save(tensors, fn, metadata=None):
+    """Write a safetensors state dict without widening BF16 or FP8 storage."""
+    header = {'__metadata__': metadata} if metadata else {}
+    offset = 0
+    for name, tensor in tensors.items():
+        if not isinstance(name, str) or name == '__metadata__':
+            raise ValueError(f'invalid safetensors name: {name!r}')
+        if tensor.dtype not in inverse_safe_dtypes:
+            raise ValueError('safe_save requires concrete dtypes')
+        end = offset + tensor.nbytes()
+        header[name] = {'dtype': inverse_safe_dtypes[tensor.dtype], 'shape': list(tensor.shape),
+                        'data_offsets': [offset, end]}
+        offset = end
+    raw = json.dumps(header, separators=(',', ':')).encode('utf-8')
+    raw = raw.ljust(round_up(len(raw), 8), b' ')
+
+    # A lazy source can still map fn. Replace only after every read succeeds.
+    out = tempfile.NamedTemporaryFile(dir=pathlib.Path(fn).parent, delete=False)
+    tmp = pathlib.Path(out.name)
+    try:
+        with out:
+            out.write(struct.pack('<Q', len(raw)))
+            out.write(raw)
+            for tensor in tensors.values():
+                size = tensor.nbytes()
+                if size:
+                    out.write(tensor._read_array((size,), 'uint8'))
+        tmp.replace(fn)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @accept_filename

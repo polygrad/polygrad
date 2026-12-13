@@ -106,6 +106,20 @@ class _Device:
         # on another backend. The core still validates the complete target.
         return self.canonicalize(target) if target and target.upper() != 'AUTO' else self._default
 
+    @property
+    def default(self):
+        return self[self.DEFAULT]
+
+    def get_available_devices(self):
+        """Yield executable devices that the current build can open."""
+        lib = _ffi.get_lib()
+        # PolyDevice IDs are contiguous. Unknown IDs map back to AUTO.
+        device_id = 1
+        while (name := lib.poly_device_name(device_id)) != b'auto':
+            if lib.poly_device_can_execute(device_id) and lib.poly_backend_ensure_open(device_id) == 0:
+                yield name.decode().upper()
+            device_id += 1
+
     @functools.cache
     def __getitem__(self, key):
         return Compiled(self.canonicalize(key))

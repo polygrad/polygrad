@@ -58,7 +58,12 @@ DECLARE_NAPI_METHOD("poly_debug_level", napi_poly_debug_level),
     DECLARE_NAPI_METHOD("poly_tensor_const_float_by_id", napi_poly_tensor_const_float_by_id),
     DECLARE_NAPI_METHOD("poly_tensor_const_int_by_id", napi_poly_tensor_const_int_by_id),
     DECLARE_NAPI_METHOD("poly_tensor_const_like_float", napi_poly_tensor_const_like_float),
+    DECLARE_NAPI_METHOD(
+        "poly_tensor_const_like_float_by_id",
+        napi_poly_tensor_const_like_float_by_id
+    ),
     DECLARE_NAPI_METHOD("poly_tensor_const_like_int", napi_poly_tensor_const_like_int),
+    DECLARE_NAPI_METHOD("poly_tensor_const_like_int_by_id", napi_poly_tensor_const_like_int_by_id),
     DECLARE_NAPI_METHOD("poly_tensor_const_uint_by_id", napi_poly_tensor_const_uint_by_id),
     DECLARE_NAPI_METHOD("poly_tensor_contiguous", napi_poly_tensor_contiguous),
     DECLARE_NAPI_METHOD("poly_tensor_contiguous_backward", napi_poly_tensor_contiguous_backward),

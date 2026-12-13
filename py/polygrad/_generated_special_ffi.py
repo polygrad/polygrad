@@ -6,6 +6,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_abi_version
         fn.restype = ctypes.c_int
         fn.argtypes = []
+    if only is None or only == 'poly_backend_ensure_open':
+        fn = lib.poly_backend_ensure_open
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int]
     if only is None or only == 'poly_buffer_ensure_allocated':
         fn = lib.poly_buffer_ensure_allocated
         fn.restype = ctypes.c_int
@@ -660,6 +664,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_einsum
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_tensor_einsum_dtype_by_id':
+        fn = lib.poly_tensor_einsum_dtype_by_id
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_int]
     if only is None or only == 'poly_tensor_empty_uop_by_id':
         fn = lib.poly_tensor_empty_uop_by_id
         fn.restype = ctypes.c_void_p

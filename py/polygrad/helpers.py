@@ -33,6 +33,13 @@ OSX = platform.system() == "Darwin"
 ARCH_X86 = any(value in platform.processor() for value in ("Intel", "i386", "x86_64"))
 
 
+def _required_arg(primary, alias, name, old_name):
+    """Accept the pinned spelling or its pre-0.8 Polygrad keyword, exactly once."""
+    if (primary is ...) == (alias is ...):
+        raise TypeError(f"expected exactly one of {name} or {old_name}")
+    return alias if primary is ... else primary
+
+
 def prod(x: Iterable[T]):
     """Multiply an iterable, returning integer one for an empty input."""
     return functools.reduce(operator.mul, x, 1)

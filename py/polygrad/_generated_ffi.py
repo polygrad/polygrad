@@ -114,8 +114,12 @@ def bind(lib):
     lib.poly_tensor_const_int_by_id.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_int]
     lib.poly_tensor_const_like_float.restype = ctypes.c_void_p
     lib.poly_tensor_const_like_float.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
+    lib.poly_tensor_const_like_float_by_id.restype = ctypes.c_void_p
+    lib.poly_tensor_const_like_float_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_int]
     lib.poly_tensor_const_like_int.restype = ctypes.c_void_p
     lib.poly_tensor_const_like_int.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
+    lib.poly_tensor_const_like_int_by_id.restype = ctypes.c_void_p
+    lib.poly_tensor_const_like_int_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int]
     lib.poly_tensor_const_uint_by_id.restype = ctypes.c_void_p
     lib.poly_tensor_const_uint_by_id.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int, ctypes.c_int]
     lib.poly_tensor_contiguous.restype = ctypes.c_void_p

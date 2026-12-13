@@ -1660,23 +1660,26 @@ function createBoundTensorClass(runtime) {
       } finally { releaseTensorTemporaries(owned) }
     }
 
-    constLike(value) {
+    constLike(value, dtype = null) {
       // Pinned uop/ops.py:581-583: one typed scalar CONST broadcast to this
       // Tensor's exact shape. C owns the shared Python/JS graph construction.
-      if (typeof value !== 'number' && typeof value !== 'boolean') {
+      if (typeof value !== 'number' && typeof value !== 'boolean' && typeof value !== 'bigint') {
         throw new TypeError(`constLike value must be numeric, got ${typeof value}`)
       }
-      const core = typeof value === 'boolean' || Number.isInteger(value)
-        ? this._rt._core.ffi.poly_tensor_const_like_int(
-            this._ctx, this._tensor, value === true ? 1 : value === false ? 0 : value
-          )
-        : this._rt._core.ffi.poly_tensor_const_like_float(
-            this._ctx, this._tensor, Number(value)
-          )
-      return this._makeResultFromCore(core)
+      const { ffi } = this._rt._core
+      const integer = typeof value !== 'number' || Number.isInteger(value)
+      const scalar = typeof value === 'boolean' ? Number(value) : value
+      if (dtype == null) {
+        const fn = integer ? ffi.poly_tensor_const_like_int : ffi.poly_tensor_const_like_float
+        return this._makeResultFromCore(fn(this._ctx, this._tensor, scalar))
+      }
+      const dtypeId = DTYPE_ID[dtype]
+      if (dtypeId === undefined) throw new Error(`unsupported dtype: ${dtype}`)
+      const fn = integer ? ffi.poly_tensor_const_like_int_by_id : ffi.poly_tensor_const_like_float_by_id
+      return this._makeResultFromCore(fn(this._ctx, this._tensor, scalar, dtypeId))
     }
 
-    const_like(value) { return this.constLike(value) }
+    const_like(value, dtype) { return this.constLike(value, dtype) }
 
     _broadcastShape(otherShape) {
       const a = this.shape
@@ -2446,14 +2449,11 @@ function createBoundTensorClass(runtime) {
       return this._makeResultFromCore(core)
     }
 
-    transpose(dim0, dim1) {
-      if (dim0 === undefined) dim0 = -2
-      if (dim1 === undefined) dim1 = -1
-      const nd = this.shape.length
-      if (nd < 2) return this
-      if (dim0 < 0) dim0 += nd
-      if (dim1 < 0) dim1 += nd
-      const order = [...Array(nd).keys()]
+    transpose(dim0 = 1, dim1 = 0) {
+      if (!this.ndim) throw new RangeError('cannot transpose a scalar')
+      dim0 = this._resolveDim(dim0)
+      dim1 = this._resolveDim(dim1)
+      const order = [...Array(this.ndim).keys()]
       const tmp = order[dim0]
       order[dim0] = order[dim1]
       order[dim1] = tmp
@@ -3495,6 +3495,8 @@ function createBoundTensorClass(runtime) {
     // --- Einsum (C core) ---
 
     static einsum(formula, ...operands) {
+      const last = operands[operands.length - 1]
+      const dtype = last && !last._tensor && Object.hasOwn(last, 'dtype') ? operands.pop().dtype : null
       if (operands.length === 1 && Array.isArray(operands[0])) operands = operands[0]
       if (!operands.length) throw new Error('einsum requires at least one operand')
       if (operands.some(t => !t || !t._tensor || !t._ctx)) {
@@ -3506,9 +3508,12 @@ function createBoundTensorClass(runtime) {
         throw new Error('einsum operands must belong to the same Polygrad context')
       }
       const t0 = operands[0]
-      const core = ffi.poly_tensor_einsum(
-        ctx, formula, operands.map(t => t._tensor)
-      )
+      const inputs = operands.map(t => t._tensor)
+      const dtypeId = dtype == null ? null : DTYPE_ID[dtype]
+      if (dtypeId === undefined) throw new Error(`unsupported dtype: ${dtype}`)
+      const core = dtypeId === null
+        ? ffi.poly_tensor_einsum(ctx, formula, inputs)
+        : ffi.poly_tensor_einsum_dtype_by_id(ctx, formula, inputs, dtypeId)
       if (!core) throw new Error(`poly_uop_einsum failed for formula: ${formula}`)
       return t0._makeResultFromCore(core)
     }

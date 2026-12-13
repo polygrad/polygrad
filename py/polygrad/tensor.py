@@ -19,7 +19,7 @@ from . import _ffi
 from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
 from polygrad.uop.ops import UOp
 from polygrad.device import Buffer
-from polygrad.helpers import TRAINING, _logical_policy_name, _logical_state_name, _normalize_logical_policy
+from polygrad.helpers import TRAINING, _required_arg, _logical_policy_name, _logical_state_name, _normalize_logical_policy
 
 
 def _checked_rcond(rcond):
@@ -1449,6 +1449,9 @@ class Tensor:
         if 0 in shape:
             return np.empty(shape, dtype=np_dt)
         assert _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
+        return self._read_array(shape, np_dt)
+
+    def _read_array(self, shape, np_dt):
         _check_buffer_access()
         # C owns preparation and its temporary lifetimes. The array remains
         # an independent copy, including after Tensor or Runtime disposal.
@@ -1745,8 +1748,9 @@ class Tensor:
             )
         raise TypeError(f'Cannot convert {type(other)} to Tensor')
 
-    def const_like(self, value):
+    def const_like(self, b=..., dtype=None, *, value=...):
         """Pinned CreationMixin.const_like: typed CONST broadcast to this shape."""
+        value = _required_arg(b, value, 'b', 'value')
         if isinstance(value, np.generic):
             value = value.item()
         if not isinstance(value, (bool, int, float)):
@@ -1755,13 +1759,13 @@ class Tensor:
             normalized = int(bool(value)) if isinstance(value, bool) else int(value)
             if normalized < I64_MIN or normalized > I64_MAX:
                 raise ValueError(f'scalar {normalized} is out of int64 range')
-            core = _ffi._lib.poly_tensor_const_like_int(
-                self._ctx, self._tensor, normalized
-            )
+            args = self._ctx, self._tensor, normalized
+            core = (_ffi._lib.poly_tensor_const_like_int(*args) if dtype is None else
+                    _ffi._lib.poly_tensor_const_like_int_by_id(*args, _dtype_id(dtype)))
         else:
-            core = _ffi._lib.poly_tensor_const_like_float(
-                self._ctx, self._tensor, float(value)
-            )
+            args = self._ctx, self._tensor, float(value)
+            core = (_ffi._lib.poly_tensor_const_like_float(*args) if dtype is None else
+                    _ffi._lib.poly_tensor_const_like_float_by_id(*args, _dtype_id(dtype)))
         return self._make_result_from_core(core, self.shape)
 
     def _broadcast_shape(self, other_shape):
@@ -1784,17 +1788,20 @@ class Tensor:
         )
         return self._make_result_from_core(core, None)
 
-    def bitwise_and(self, other, reverse=False):
+    def bitwise_and(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         if not (dtypes.is_int(to_dtype(self.dtype)) or dtypes.is_bool(to_dtype(self.dtype))):
             raise RuntimeError(f'bitwise ops require integer or bool dtype, got {self.dtype}')
         return self._binop(other, 'AND', reverse)
 
-    def bitwise_or(self, other, reverse=False):
+    def bitwise_or(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         if not (dtypes.is_int(to_dtype(self.dtype)) or dtypes.is_bool(to_dtype(self.dtype))):
             raise RuntimeError(f'bitwise ops require integer or bool dtype, got {self.dtype}')
         return self._binop(other, 'OR', reverse)
 
-    def bitwise_xor(self, other, reverse=False):
+    def bitwise_xor(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         if not (dtypes.is_int(to_dtype(self.dtype)) or dtypes.is_bool(to_dtype(self.dtype))):
             raise RuntimeError(f'bitwise ops require integer or bool dtype, got {self.dtype}')
         return self._binop(other, 'XOR', reverse)
@@ -1817,10 +1824,12 @@ class Tensor:
     def __rxor__(self, other):
         return self.bitwise_xor(other, True)
 
-    def lshift(self, other, reverse=False):
+    def lshift(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'SHL', reverse)
 
-    def rshift(self, other, reverse=False):
+    def rshift(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'SHR', reverse)
 
     def __lshift__(self, other):
@@ -1882,7 +1891,8 @@ class Tensor:
         # add(..., reverse=True) (mixin/elementwise.py:72-88,267-268).
         return self.add(other, True)
 
-    def add(self, other, reverse=False):
+    def add(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'ADD', reverse)
 
     def __sub__(self, other):
@@ -1891,9 +1901,10 @@ class Tensor:
     def __rsub__(self, other):
         return self.sub(other, reverse=True)
 
-    def sub(self, other, reverse=False):
+    def sub(self, x=..., reverse=False, *, other=...):
         # C owns tinygrad's `a + (-b)` topology so every frontend receives
         # the same ordered physical graph (mixin/elementwise.py:90-109).
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'SUB', reverse)
 
     def __mul__(self, other):
@@ -1904,7 +1915,8 @@ class Tensor:
         # mul(..., reverse=True) (mixin/elementwise.py:110-126,273-274).
         return self.mul(other, True)
 
-    def mul(self, other, reverse=False):
+    def mul(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'MUL', reverse)
 
     def __truediv__(self, other):
@@ -1923,7 +1935,8 @@ class Tensor:
     def __invert__(self):
         return self.bitwise_not()
 
-    def mod(self, other, reverse=False):
+    def mod(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         a, b, shape = self._broadcasted(other, reverse)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
             core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['FLOORMOD'], a._tensor, b._tensor)
@@ -1936,7 +1949,8 @@ class Tensor:
     def __rmod__(self, other):
         return self.mod(other, reverse=True)
 
-    def fmod(self, other):
+    def fmod(self, x=..., *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         a, b, shape = self._broadcasted(other)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
             core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['CMOD'], a._tensor, b._tensor)
@@ -1949,10 +1963,11 @@ class Tensor:
     def __rtruediv__(self, other):
         return self.div(other, reverse=True)
 
-    def div(self, other, reverse=False, rounding_mode=None):
+    def div(self, x=..., reverse=False, rounding_mode=None, *, other=...):
         # Pinned ElementwiseMixin.div selects integer CDIV/FLOORDIV after
         # broadcasting and promotion, otherwise rounds true division
         # (mixin/elementwise.py:219-247).
+        other = _required_arg(x, other, 'x', 'other')
         dividend, divisor, out_shape = self._broadcasted(other, reverse)
         if rounding_mode not in (None, 'trunc', 'floor'):
             raise RuntimeError(f"rounding_mode={rounding_mode!r} is not supported")
@@ -1970,7 +1985,8 @@ class Tensor:
     def neg(self):
         return self.__neg__()
 
-    def pow(self, other, reverse=False):
+    def pow(self, x=..., reverse=False, *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         if isinstance(other, np.generic):
             other = other.item()
         base, exponent, out_shape = self._broadcasted(other, reverse)
@@ -2016,10 +2032,12 @@ class Tensor:
         other = self._ensure_tensor(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_le(self._ctx, self._tensor, other._tensor), None)
 
-    def ne(self, other):
+    def ne(self, x=..., *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self.__ne__(other)
 
-    def eq(self, other):
+    def eq(self, x=..., *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self.__eq__(other)
 
     def where(self, x, y):
@@ -2035,13 +2053,15 @@ class Tensor:
         )
         return self._make_result_from_core(core, None)
 
-    def maximum(self, other):
+    def maximum(self, x=..., *, other=...):
+        other = _required_arg(x, other, 'x', 'other')
         return self._binop(other, 'MAX')
 
-    def minimum(self, other):
+    def minimum(self, x=..., *, other=...):
         # Pinned _broadcasted constructs ordered movement/cast Tensor
         # occurrences before minimum's inverse/maximum/inverse program
         # (mixin/__init__.py:439-449; mixin/elementwise.py:381-393).
+        other = _required_arg(x, other, 'x', 'other')
         x, y, out_shape = self._broadcasted(other)
         core = _ffi._lib.poly_tensor_minimum(self._ctx, x._tensor, y._tensor)
         return self._make_result_from_core(core, out_shape)
@@ -2483,10 +2503,8 @@ class Tensor:
         core = _ffi._lib.poly_tensor_permute(self._ctx, self._tensor, arr, n)
         return self._make_result_from_core(core, new_shape)
 
-    def expand(self, *shape):
-        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
-            shape = tuple(shape[0])
-        shape = _normalize_expand_shape(self.shape, shape)
+    def expand(self, shape, *args):
+        shape = _normalize_expand_shape(self.shape, _argfix(shape, *args))
         if self.shape == shape:
             return self
         if _shape_has_symbolic(shape):
@@ -2614,15 +2632,8 @@ class Tensor:
             core, _shape_from_uop(self._ctx, current)
         )
 
-    def transpose(self, dim0=-2, dim1=-1):
-        nd = len(self.shape)
-        if nd < 2:
-            return self
-        if dim0 < 0:
-            dim0 += nd
-        if dim1 < 0:
-            dim1 += nd
-        order = list(range(nd))
+    def transpose(self, dim0=1, dim1=0):
+        order = list(range(self.ndim))
         order[dim0], order[dim1] = order[dim1], order[dim0]
         return self.permute(*order)
 
@@ -2680,12 +2691,11 @@ class Tensor:
         new_shape = list(self.shape[:dim]) + list(sizes) + list(self.shape[dim + 1:])
         return self.reshape(tuple(new_shape))
 
-    def view(self, *shape):
-        return self.reshape(*shape)
+    def view(self, shape, *args):
+        return self.reshape(shape, *args)
 
-    def repeat(self, *repeats):
-        if len(repeats) == 1 and isinstance(repeats[0], (tuple, list)):
-            repeats = tuple(repeats[0])
+    def repeat(self, repeats, *args):
+        repeats = _argfix(repeats, *args)
         core = _ffi._lib.poly_tensor_repeat(
             self._ctx, self._tensor, (ctypes.c_int64 * len(repeats))(*repeats), len(repeats))
         if not core: raise ValueError('invalid repeat shape')
@@ -2717,7 +2727,7 @@ class Tensor:
             delta = size - int(s) % size
             shrink_arg[d] = (delta, delta + size)
         repeats = tuple(2 if i in dims else 1 for i in range(self.ndim))
-        return self.repeat(*repeats).shrink(tuple(shrink_arg))
+        return self.repeat(repeats).shrink(tuple(shrink_arg))
 
     # --- Reduction ops (C core) ---
 
@@ -3076,11 +3086,7 @@ class Tensor:
         )
 
     def matmul(self, x=..., reverse=False, dtype=None, *, other=...):
-        # v0.7.2 exposed other= for the operand named x in tinygrad.
-        if (x is ...) == (other is ...):
-            raise TypeError("matmul requires exactly one operand (x or other)")
-        if x is ...:
-            x = other
+        x = _required_arg(x, other, 'x', 'other')
         return x.dot(self, dtype=dtype) if reverse else self.dot(x, dtype=dtype)
 
     def newton_schulz(self, steps: int, params: tuple[int, ...], eps: float = 1.0e-7):
@@ -3476,9 +3482,10 @@ class Tensor:
     # --- Loss functions ---
 
     def cross_entropy(
-        self, target, reduction="mean", label_smoothing=0.0, *, axis=None
+        self, Y=..., reduction="mean", label_smoothing=0.0, *, target=..., axis=None
     ):
         """Cross-entropy loss with tinygrad's API and graph spelling."""
+        target = _required_arg(Y, target, 'Y', 'target')
         assert 0.0 <= label_smoothing <= 1.0, (
             "label_smoothing must be in [0.0, 1.0]"
         )
@@ -3502,8 +3509,9 @@ class Tensor:
         )
         return self._make_result_from_core(core, None)
 
-    def sparse_categorical_crossentropy(self, target, ignore_index=-1, label_smoothing=0.0, reduction='mean'):
+    def sparse_categorical_crossentropy(self, Y=..., ignore_index=-1, label_smoothing=0.0, reduction='mean', *, target=...):
         """Pinned sparse loss uses the last class axis, unlike cross_entropy."""
+        target = _required_arg(Y, target, 'Y', 'target')
         assert 0 <= label_smoothing <= 1, 'label_smoothing must be in [0, 1]'
         target = self._ensure_tensor(target)
         if _device_mismatch(target.device, self.device):
@@ -3513,7 +3521,8 @@ class Tensor:
             float(label_smoothing), self._loss_reduction_id(reduction))
         return self._make_result_from_core(core, None)
 
-    def binary_crossentropy(self, target, reduction='mean'):
+    def binary_crossentropy(self, Y=..., reduction='mean', *, target=...):
+        target = _required_arg(Y, target, 'Y', 'target')
         reduction_id = self._loss_reduction_id(reduction)
         target = self._ensure_tensor(target)
         core = _ffi._lib.poly_tensor_binary_crossentropy(self._ctx, self._tensor, target._tensor, reduction_id)
@@ -3646,7 +3655,7 @@ class Tensor:
     # --- Einsum (C core) ---
 
     @staticmethod
-    def einsum(formula, *operands):
+    def einsum(formula, *operands, dtype=None):
         """Einstein summation convention. E.g. Tensor.einsum('ij,jk->ik', a, b)."""
         if len(operands) == 1 and isinstance(operands[0], (list, tuple)):
             operands = tuple(operands[0])
@@ -3660,9 +3669,9 @@ class Tensor:
         n = len(operands)
 
         tensor_arr = (_ffi._ptr * n)(*[t._tensor for t in operands])
-        core = _ffi._lib.poly_tensor_einsum(
-            ctx, formula.encode('utf-8'),
-            tensor_arr, n)
+        args = ctx, formula.encode('utf-8'), tensor_arr, n
+        core = (_ffi._lib.poly_tensor_einsum(*args) if dtype is None else
+                _ffi._lib.poly_tensor_einsum_dtype_by_id(*args, _dtype_id(dtype)))
         if not core:
             raise RuntimeError(f'poly_uop_einsum failed for formula: {formula}')
         current = operands[0]._core_uop_raw(core)
@@ -3971,8 +3980,9 @@ class Tensor:
         return Tensor.full(_shape_tuple(*shape), Invalid, **kwargs)
 
     @staticmethod
-    def const(value, dtype=None, *, _ctx=None):
+    def const(b=..., dtype=None, *, value=..., _ctx=None):
         """Wrap a scalar/UOp, casting the graph when dtype is explicit."""
+        value = _required_arg(b, value, 'b', 'value')
         if isinstance(value, (Variable, BoundVariable)):
             value = value.uop
         node = UOp.const(value, dtype, ctx=_ctx)

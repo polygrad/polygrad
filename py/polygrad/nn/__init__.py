@@ -18,7 +18,7 @@ from .modules import (
     gated_delta_rule,
     BatchNorm,
 )
-from .state import get_state_dict, load_state_dict, get_parameters, safe_load, safe_load_metadata
+from .state import get_state_dict, load_state_dict, get_parameters, safe_load, safe_load_metadata, safe_save
 
 # Pinned tinygrad/nn/__init__.py:60: dimensional BatchNorm spellings are exact
 # aliases because the implementation derives its reduction axes from x.ndim.
@@ -49,6 +49,7 @@ __all__ = [
     "get_parameters",
     "safe_load",
     "safe_load_metadata",
+    "safe_save",
 ]
 
 
@@ -92,7 +93,7 @@ def _bind_runtime(runtime):
         return modules.gated_delta_rule(q, *args, **kwargs)
     entries['gated_delta_rule'] = bound_delta
     entries['state'] = state._bind_runtime(runtime)
-    for name in ('get_state_dict', 'get_parameters', 'load_state_dict', 'safe_load', 'safe_load_metadata'):
+    for name in ('get_state_dict', 'get_parameters', 'load_state_dict', 'safe_load', 'safe_load_metadata', 'safe_save'):
         entries[name] = getattr(entries['state'], name)
     entries['optim'] = optim._bind_runtime(runtime)
     entries['datasets'] = datasets._bind_runtime(runtime)

@@ -1907,7 +1907,13 @@ PolyTensor *poly_tensor_unary_result(
   return out;
 }
 
-static PolyTensor *tensor_const_like(PolyCtx *ctx, PolyTensor *ref, PolyArg value) {
+PolyTensor *poly_tensor_const_like_dtype(
+    PolyCtx *ctx,
+    PolyTensor *ref,
+    PolyArg value,
+    const PolyDType *dtype
+) {
+  if (!ref) return NULL;
   PolyTensor *inputs[1] = {ref};
   int logical_state = tensor_result_logical_state(ctx, inputs, 1);
   if (logical_state < 0) return NULL;
@@ -1916,8 +1922,10 @@ static PolyTensor *tensor_const_like(PolyCtx *ctx, PolyTensor *ref, PolyArg valu
    * reference shape (uop/ops.py:581-583). Build it independently from the
    * retained logical and mandatory physical occurrences; unlike a unary
    * value op this constant does not inherit gradient metadata. */
-  PolyUOp *physical = poly_uop_const_like(ctx, ref->uop_physical, value);
-  PolyUOp *logical = build_logical ? poly_uop_const_like(ctx, ref->uop_logical, value) : NULL;
+  PolyDType dt = dtype ? *dtype : ref->uop_physical->dtype;
+  PolyUOp *physical = poly_uop_const_like_dtype(ctx, ref->uop_physical, value, dt);
+  PolyUOp *logical =
+      build_logical ? poly_uop_const_like_dtype(ctx, ref->uop_logical, value, dt) : NULL;
   if (!physical || (build_logical && !logical)) return NULL;
   PolyTensor *out =
       poly_tensor_create_result(ctx, inputs, 1, logical, physical, POLY_TENSOR_VALUE, ref->device);
@@ -1926,11 +1934,11 @@ static PolyTensor *tensor_const_like(PolyCtx *ctx, PolyTensor *ref, PolyArg valu
 }
 
 PolyTensor *poly_tensor_const_like_int(PolyCtx *ctx, PolyTensor *ref, int64_t value) {
-  return tensor_const_like(ctx, ref, poly_arg_int(value));
+  return poly_tensor_const_like_dtype(ctx, ref, poly_arg_int(value), NULL);
 }
 
 PolyTensor *poly_tensor_const_like_float(PolyCtx *ctx, PolyTensor *ref, double value) {
-  return tensor_const_like(ctx, ref, poly_arg_float(value));
+  return poly_tensor_const_like_dtype(ctx, ref, poly_arg_float(value), NULL);
 }
 
 PolyTensor *poly_tensor_contiguous(PolyCtx *ctx, PolyTensor *src) {
@@ -8705,7 +8713,13 @@ static bool einsum_expand_ellipsis(char *formula, size_t capacity, const int *ra
   return true;
 }
 
-PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, int n_tensors) {
+static PolyUOp *einsum_root(
+    PolyCtx *ctx,
+    const char *formula,
+    PolyUOp **tensors,
+    int n_tensors,
+    const PolyDType *dtype
+) {
   if (!ctx || !formula || !tensors || n_tensors <= 0 || n_tensors > MAX_EINSUM_TENSORS) return NULL;
 
   /* Read shapes from UOps */
@@ -8986,7 +9000,7 @@ PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, i
   }
   /* OpMixin.einsum always calls Tensor.sum, including a scalar or no axes:
    * accumulation dtype and weak commitment still apply in those cases. */
-  result = poly_sum_axes_root(ctx, result, sum_axes, n_sum, false);
+  result = poly_sum_axes_root_dtype(ctx, result, sum_axes, n_sum, false, dtype);
 
   char remaining[52];
   int n_remaining = 0;
@@ -9022,11 +9036,25 @@ PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, i
   return result;
 }
 
+PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, int n_tensors) {
+  return einsum_root(ctx, formula, tensors, n_tensors, NULL);
+}
+
 PolyTensor *poly_tensor_einsum(
     PolyCtx *ctx,
     const char *formula,
     PolyTensor **tensors,
     int n_tensors
+) {
+  return poly_tensor_einsum_dtype(ctx, formula, tensors, n_tensors, NULL);
+}
+
+PolyTensor *poly_tensor_einsum_dtype(
+    PolyCtx *ctx,
+    const char *formula,
+    PolyTensor **tensors,
+    int n_tensors,
+    const PolyDType *dtype
 ) {
   if (!ctx || !formula || !tensors || n_tensors <= 0 || n_tensors > MAX_EINSUM_TENSORS) return NULL;
 
@@ -9041,12 +9069,12 @@ PolyTensor *poly_tensor_einsum(
   }
 
   /* Pinned Tensor.einsum applies one formula to its ordered Tensor.uop
-   * operands (mixin/__init__.py:496-535). The Tensor boundary applies the unchanged raw
+   * operands (mixin/op.py:413-452). The Tensor boundary applies the unchanged raw
    * program independently to retained logical roots and mandatory physical
    * occurrences; it never recovers physical output by logical substitution. */
-  PolyUOp *physical_result = poly_uop_einsum(ctx, formula, physical, n_tensors);
+  PolyUOp *physical_result = einsum_root(ctx, formula, physical, n_tensors, dtype);
   PolyUOp *logical_result =
-      build_logical ? poly_uop_einsum(ctx, formula, logical, n_tensors) : NULL;
+      build_logical ? einsum_root(ctx, formula, logical, n_tensors, dtype) : NULL;
   return poly_tensor_composite_result(ctx, logical_result, physical_result, tensors, n_tensors);
 }
 

@@ -1063,6 +1063,24 @@ static napi_value napi_poly_tensor_const_like_float(napi_env env, napi_callback_
   NAPI_CALL(env, napi_get_value_double(env, argv[2], &a2));
   return make_external(env, poly_tensor_const_like_float(a0, a1, a2));
 }
+static napi_value napi_poly_tensor_const_like_float_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_tensor_const_like_float_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  double a2;
+  NAPI_CALL(env, napi_get_value_double(env, argv[2], &a2));
+  int32_t a3;
+  napi_value v3;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
+  NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
+  return make_external(env, poly_tensor_const_like_float_by_id(a0, a1, a2, a3));
+}
 static napi_value napi_poly_tensor_const_like_int(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;
@@ -1076,6 +1094,24 @@ static napi_value napi_poly_tensor_const_like_int(napi_env env, napi_callback_in
   int64_t a2;
   if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
   return make_external(env, poly_tensor_const_like_int(a0, a1, a2));
+}
+static napi_value napi_poly_tensor_const_like_int_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_tensor_const_like_int_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2;
+  if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
+  int32_t a3;
+  napi_value v3;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
+  NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
+  return make_external(env, poly_tensor_const_like_int_by_id(a0, a1, a2, a3));
 }
 static napi_value napi_poly_tensor_const_uint_by_id(napi_env env, napi_callback_info info) {
   napi_value argv[4];

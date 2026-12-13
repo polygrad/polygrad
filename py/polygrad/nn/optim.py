@@ -71,7 +71,10 @@ class Optimizer:
     one optimizer implementation.
     """
 
-    def __init__(self, params, lr=0.001, device=None):
+    def __init__(self, params, lr=0.001, device=None, fused=False):
+        if fused:
+            raise NotImplementedError("fused optimizers are not implemented in Polygrad yet")
+        self.fused = False
         lr_tensor = lr if isinstance(lr, Tensor) else None
         self._disposed = False
         lr_value = None if lr_tensor is not None else float(lr)
@@ -239,11 +242,9 @@ class SGD(Optimizer):
         device=None,
         fused=False,
     ):
-        if fused:
-            raise NotImplementedError("fused optimizers are not implemented in Polygrad yet")
         if momentum < 0:
             raise ValueError(f"Invalid momentum value: {momentum}")
-        super().__init__(params, lr, device=device)
+        super().__init__(params, lr, device=device, fused=fused)
         self.momentum = float(momentum)
         self.weight_decay = float(weight_decay)
         self.nesterov = bool(nesterov)
@@ -309,13 +310,11 @@ class Adam(Optimizer):
         device=None,
         fused=False,
     ):
-        if fused:
-            raise NotImplementedError("fused optimizers are not implemented in Polygrad yet")
         if weight_decay:
             raise ValueError("Adam weight_decay is not tinygrad-compatible; use AdamW")
         if betas is not None:
             b1, b2 = betas
-        super().__init__(params, lr, device=device)
+        super().__init__(params, lr, device=device, fused=fused)
         self.b1, self.b2 = float(b1), float(b2)
         self.eps = float(eps)
         self.weight_decay = 0.0

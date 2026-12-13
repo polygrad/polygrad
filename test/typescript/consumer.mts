@@ -7,6 +7,11 @@ import { Tensor as browserTensor } from "polygrad/dist/polygrad.sync.mjs"
 
 const sync: Runtime = pg.create({device: "cpu"})
 const tensor: Tensor = Tensor.arange(4).reshape(2, 2).add(1)
+const fill: Tensor = tensor.constLike(3n, "int32")
+Tensor.einsum("ij,jk->ik", tensor, tensor, {dtype: "float64"})
+Tensor.einsum("ij->i", [fill], {dtype: "int32"})
+// @ts-expect-error invalid accumulation dtype
+Tensor.einsum("ij->i", tensor, {dtype: "double64"})
 const rt = await createAsync({core: "wasm", device: "webgpu", webgpuSubmissionPolicy: "batched-reuse"})
 await rt.Tensor.ones(2, 2).sum().itemAsync()
 declare const addon: NativeExtension

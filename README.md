@@ -882,6 +882,20 @@ still loads Polygrad. Use `polygrad.nn.Linear` for code that
 switches libraries this way. Explicit runtimes and portable Model bundles
 are Polygrad extensions.
 
+In Python and JavaScript, `x.T` and `x.transpose()` swap axes 0 and 1.
+For example, shape `(2, 3, 4)` becomes `(3, 2, 4)`. Earlier Polygrad
+versions swapped the last two axes. Use `x.transpose(-2, -1)` to keep that
+behavior for batched matrices. The default call now raises an error on
+scalars and vectors.
+
+In Python, `polygrad.nn.state.safe_save(weights, path)` writes a dictionary
+of tensors with concrete dtypes. The tensors can be lazy. Pass
+`metadata={"epoch": "3"}` to include file metadata. Load the weights with
+`polygrad.nn.state.safe_load(path)`.
+Use `polygrad.Device.default` for the selected device and
+`list(polygrad.Device.get_available_devices())` to enumerate backends
+that this build can open.
+
 ### Linear algebra
 
 Use the Tensor methods or pass the input first to `polygrad.linalg`. Both
@@ -950,6 +964,15 @@ divided by its Frobenius norm plus `eps` (default `1e-7`).
 
 The Tensor constructor accepts positional `device` and `dtype`. Both
 `matmul(x=...)` and the earlier Polygrad spelling `matmul(other=...)` work.
+The optimizer base accepts `fused=False`. Fused optimizer updates remain
+unsupported and raise `NotImplementedError`.
+
+`Tensor.einsum("ij,jk->ik", a, b, dtype=polygrad.dtypes.float64)`
+multiplies in the operands' promoted dtype and sums in float64. In
+JavaScript, pass `{dtype: "float64"}` after the operands. For a typed
+constant with the same shape as `x`, use `x.const_like(3, dtype=polygrad.dtypes.int32)`
+or `x.constLike(3, "int32")` in JavaScript.
+
 For `softmax`, `log_softmax` and `softmin`, the optional `dtype` casts the
 shifted logits before exponentiation. The original maximum and subtraction
 use the input dtype.

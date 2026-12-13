@@ -270,7 +270,11 @@ TEST(tensor, typed_core_and_ffi_share_graphs) {
     PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, shape, 2);
     int f64 = poly_dtype_id_by_name("float64"), u32 = poly_dtype_id_by_name("uint32");
     PolyDType dtype = POLY_FLOAT64;
+    PolyTensor *operands[] = {x, x};
     PolyTensor *typed[] = {
+        poly_tensor_einsum_dtype(ctx, "ij,jk->ik", operands, 2, &dtype),
+        poly_tensor_const_like_dtype(ctx, x, poly_arg_int(3), &dtype),
+        poly_tensor_const_like_dtype(ctx, x, poly_arg_float(0.5), &dtype),
         poly_tensor_cast(ctx, x, dtype),
         poly_tensor_bitcast(ctx, x, POLY_UINT32),
         poly_tensor_sum_dtype(ctx, x, axes, 1, false, &dtype),
@@ -279,6 +283,9 @@ TEST(tensor, typed_core_and_ffi_share_graphs) {
         poly_tensor_softmax_dtype(ctx, x, 1, &dtype, true),
     };
     PolyTensor *adapted[] = {
+        poly_tensor_einsum_dtype_by_id(ctx, "ij,jk->ik", operands, 2, f64),
+        poly_tensor_const_like_int_by_id(ctx, x, 3, f64),
+        poly_tensor_const_like_float_by_id(ctx, x, 0.5, f64),
         poly_tensor_cast_by_id(ctx, x, f64),
         poly_tensor_bitcast_by_id(ctx, x, u32),
         poly_tensor_sum_dtype_by_id(ctx, x, axes, 1, false, f64),
@@ -296,6 +303,10 @@ TEST(tensor, typed_core_and_ffi_share_graphs) {
       poly_tensor_release(typed[i]);
       poly_tensor_release(adapted[i]);
     }
+    ASSERT_TRUE(poly_tensor_einsum_dtype_by_id(ctx, "ij,jk->ik", operands, 2, -1) == NULL);
+    ASSERT_TRUE(poly_tensor_const_like_float_by_id(ctx, x, 1.0, -1) == NULL);
+    ASSERT_TRUE(poly_tensor_const_like_int_by_id(ctx, x, 1, -1) == NULL);
+    ASSERT_TRUE(poly_tensor_const_like_int_by_id(ctx, NULL, 1, f64) == NULL);
     ASSERT_TRUE(poly_tensor_softmax_dtype_by_id(ctx, x, 1, -1, false) == NULL);
     ASSERT_TRUE(poly_tensor_cast_by_id(ctx, x, -1) == NULL);
     ASSERT_TRUE(poly_tensor_bitcast_by_id(ctx, x, -1) == NULL);

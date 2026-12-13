@@ -4856,10 +4856,16 @@ static napi_value napi_poly_uop_einsum(napi_env env, napi_callback_info info) {
   return make_shape_result(env, result, out_shape, out_ndim);
 }
 
-static napi_value napi_poly_tensor_einsum(napi_env env, napi_callback_info info) {
-  napi_value argv[3];
-  size_t argc = 3;
+static napi_value napi_tensor_einsum_impl(napi_env env, napi_callback_info info, bool typed) {
+  napi_value argv[4];
+  size_t argc = 4;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  int32_t dtype_id = -1;
+  if (argc != (typed ? 4u : 3u) ||
+      (typed && napi_get_value_int32(env, argv[3], &dtype_id) != napi_ok)) {
+    napi_throw_type_error(env, NULL, "invalid Tensor.einsum arguments");
+    return NULL;
+  }
   PolyCtx *ctx = get_external(env, argv[0]);
   char *formula = read_utf8_arg(env, argv[1], NULL);
   if (!formula) return NULL;
@@ -4889,10 +4895,20 @@ static napi_value napi_poly_tensor_einsum(napi_env env, napi_callback_info info)
     operands[i] = get_external(env, operand);
   }
 
-  PolyTensor *result = poly_tensor_einsum(ctx, formula, operands, (int)n);
+  PolyTensor *result =
+      typed ? poly_tensor_einsum_dtype_by_id(ctx, formula, operands, (int)n, dtype_id)
+            : poly_tensor_einsum(ctx, formula, operands, (int)n);
   free(operands);
   free(formula);
   return make_external(env, result);
+}
+
+static napi_value napi_poly_tensor_einsum(napi_env env, napi_callback_info info) {
+  return napi_tensor_einsum_impl(env, info, false);
+}
+
+static napi_value napi_poly_tensor_einsum_dtype_by_id(napi_env env, napi_callback_info info) {
+  return napi_tensor_einsum_impl(env, info, true);
 }
 
 static napi_value napi_rearrange_impl(napi_env env, napi_callback_info info, bool tensor_result) {

@@ -208,8 +208,8 @@ def _bound_tensor_class(ctx, runtime):
             super().__init__(data, runtime._device if device is None else device, dtype, **kwargs)
 
         @staticmethod
-        def const(value, dtype=None):
-            return Tensor.const(value, dtype, _ctx=live_ctx())
+        def const(b=..., dtype=None, *, value=...):
+            return Tensor.const(b, dtype, value=value, _ctx=live_ctx())
 
         @staticmethod
         def from_url(url, gunzip=False, **kwargs):
