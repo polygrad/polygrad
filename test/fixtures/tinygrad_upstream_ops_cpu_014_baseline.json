@@ -1285,30 +1285,18 @@
       "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_masked_select": {
-      "category": "frontend-api",
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<adapted>/test/backend/test_ops.py:LINE: AttributeError: 'Tensor' object has no attribute 'masked_select'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Missing Tensor API; numerical/gradient body remains unexecuted beyond this first failure."
+      "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_masked_select_size": {
-      "category": "frontend-api",
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<adapted>/test/backend/test_ops.py:LINE: AttributeError: 'Tensor' object has no attribute 'masked_select'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Missing Tensor API; numerical/gradient body remains unexecuted beyond this first failure."
+      "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_matmul": {
       "expected": {
@@ -1681,30 +1669,18 @@
       "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_nonzero": {
-      "category": "frontend-api",
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<adapted>/test/backend/test_ops.py:LINE: AttributeError: 'Tensor' object has no attribute 'nonzero'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Missing Tensor API; numerical/gradient body remains unexecuted beyond this first failure."
+      "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_nonzero_size": {
-      "category": "frontend-api",
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<adapted>/test/backend/test_ops.py:LINE: AttributeError: 'Tensor' object has no attribute 'nonzero'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Missing Tensor API; numerical/gradient body remains unexecuted beyond this first failure."
+      "reason": ""
     },
     "polygrad:test/backend/test_ops.py::TestOps::test_normalize": {
       "expected": {

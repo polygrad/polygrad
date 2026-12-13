@@ -489,16 +489,10 @@
     },
     "polygrad:test/backend/test_tensor.py::TestTinygrad::test_tensor_from_blob": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<reference>/test/backend/test_tensor.py:LINE: AttributeError: type object 'Tensor' has no attribute 'from_blob'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "The unchanged test encounters a missing Tensor constructor or movement convenience API; subsequent computation remains unexercised.",
-      "category": "frontend-api"
+      "reason": ""
     },
     "polygrad:test/backend/test_tensor.py::TestTinygrad::test_tensor_list_dtype": {
       "expected": {
@@ -1573,29 +1567,17 @@
     },
     "polygrad:test/null/test_dtype.py::TestDtypeTolist::test_bfloat16": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<polygrad>/py/polygrad/device.py:LINE: ValueError: Unsupported device: 'PYTHON'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Polygrad does not expose Tinygrad's PYTHON backend spelling; this is not remapped to INTERP.",
-      "category": "backend-surface"
+      "reason": ""
     },
     "polygrad:test/null/test_dtype.py::TestDtypeTolist::test_fp8": {
       "expected": {
-        "nonpassing_phases": {
-          "call": {
-            "detail": "<polygrad>/py/polygrad/device.py:LINE: ValueError: Unsupported device: 'PYTHON'",
-            "outcome": "failed"
-          }
-        },
-        "status": "failed"
+        "nonpassing_phases": {},
+        "status": "passed"
       },
-      "reason": "Polygrad does not expose Tinygrad's PYTHON backend spelling; this is not remapped to INTERP.",
-      "category": "backend-surface"
+      "reason": ""
     },
     "polygrad:test/null/test_dtype.py::TestEqStrDType::test_strs": {
       "expected": {
