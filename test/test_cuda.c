@@ -589,10 +589,11 @@ TEST_BACKEND(cuda, devectorizer_keeps_aligned_float4_store_like_tinygrad) {
   char *source = poly_render_cuda(ctx, lin, n_lin, "float4_store", 32);
   free(lin);
   ASSERT_NOT_NULL(source);
-  /* tinygrad cstyle.py:179-184 casts the indexed scalar PARAM address to the
-   * vector access dtype before dereference. */
-  ASSERT_TRUE(strstr(source, "*((float4*)") != NULL);
-  ASSERT_TRUE(strstr(source, " = make_float4(") != NULL);
+  /* PG-DIV-081 keeps the coalesced vector STORE for aligned pointers. */
+  ASSERT_NOT_NULL(strstr(source, "pg_store<float4>("));
+  ASSERT_NOT_NULL(strstr(source, "alignof(V) == 0) *(V*)p = v;"));
+  ASSERT_NOT_NULL(strstr(source, "memcpy(p, &v, sizeof(V))"));
+  ASSERT_NOT_NULL(strstr(source, "make_float4("));
   free(source);
 
   poly_ctx_destroy(ctx);
@@ -646,6 +647,68 @@ TEST_BACKEND(cuda, raw_cross_dtype_store_does_not_invent_late_cast) {
   ASSERT_TRUE(strstr(source, "(float4)(make_int4(") == NULL);
   free(source);
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST_BACKEND(cuda, offset_vector_memory) {
+  /* Replay the same program with independently aligned and offset pointers.
+   * Raw bytes include signed zero and NaN payloads, with store sentinels. */
+  SKIP_IF_NO_CUDA();
+  PolyDType types[] = {POLY_FLOAT32, POLY_INT32, POLY_FLOAT16, POLY_FLOAT64};
+  for (int d = 0; d < 4; d++) {
+    PolyDType dt = types[d];
+    int bytes = poly_dtype_itemsize(dt), lanes = d == 0 ? 4 : 2;
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *out = poly_test_program_param(ctx, dt, lanes, 0);
+    PolyUOp *in = poly_test_program_param(ctx, dt, lanes, 1);
+    PolyUOp *zero = poly_uop_const_int(ctx, 0), *end = poly_uop_const_int(ctx, lanes);
+    PolyUOp *dst = poly_uop3(ctx, POLY_OP_SHRINK, dt, out, zero, end, poly_arg_none());
+    PolyUOp *src = poly_uop3(ctx, POLY_OP_SHRINK, dt, in, zero, end, poly_arg_none());
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, dst, poly_uop_load(ctx, src)));
+    int n = 0;
+    PolyUOp **lin = poly_uop_toposort_alloc(ctx, sink, &n);
+    char *code = poly_render_cuda(ctx, lin, n, "offset_copy", 1);
+    ASSERT_NOT_NULL(code);
+    PolyCudaProgram *program = poly_compile_cuda(code, "offset_copy");
+    ASSERT_NOT_NULL(program);
+    PolyUOp *linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lin, n, poly_arg_none());
+    PolyUOp *kernel = poly_uop2(ctx, POLY_OP_PROGRAM, POLY_VOID, sink, linear, poly_arg_none());
+    const PolyBackendDesc *backend = poly_backend_get(POLY_DEVICE_CUDA);
+    PolyRunner runner = {.n_params = 2};
+    ASSERT_INT_EQ(backend->lower_item(ctx, kernel, "offset_copy", &runner), 0);
+    uint32_t input[8] = {321, 0x80000000u, 0x7fc01234u, 123, 444, 555, 666, 777};
+    unsigned char output[sizeof(input)], expected[sizeof(input)];
+    unsigned long long a = poly_cuda_alloc(sizeof(input)), b = poly_cuda_alloc(sizeof(output));
+    ASSERT_TRUE(a && b);
+    ASSERT_INT_EQ(poly_cuda_copy_htod(a, input, sizeof(input)), 0);
+    for (int si = 0; si <= 1; si++) {
+      for (int di = 0; di <= 1; di++) {
+        memset(expected, 0x55, sizeof(expected));
+        ASSERT_INT_EQ(poly_cuda_copy_htod(b, expected, sizeof(expected)), 0);
+        memcpy(expected + di * bytes, (unsigned char *)input + si * bytes, lanes * bytes);
+        unsigned long long source = a + si * bytes, target = b + di * bytes;
+        void *args[] = {&target, &source};
+        ASSERT_INT_EQ(poly_cuda_launch(program, args, 2, 1, 1, 1, 1, 1, 1), 0);
+        ASSERT_INT_EQ(poly_cuda_copy_dtoh(output, b, sizeof(output)), 0);
+        ASSERT_TRUE(memcmp(output, expected, sizeof(output)) == 0);
+
+        /* The scheduled path must recheck both pointers on each launch. */
+        memset(output, 0x55, sizeof(output));
+        ASSERT_INT_EQ(poly_cuda_copy_htod(b, output, sizeof(output)), 0);
+        void *buffers[] = {(void *)(uintptr_t)target, (void *)(uintptr_t)source};
+        ASSERT_INT_EQ(backend->execute(&runner, buffers, 2), 0);
+        ASSERT_INT_EQ(poly_cuda_copy_dtoh(output, b, sizeof(output)), 0);
+        ASSERT_TRUE(memcmp(output, expected, sizeof(output)) == 0);
+      }
+    }
+    backend->free_runner(&runner);
+    poly_cuda_free(a);
+    poly_cuda_free(b);
+    poly_cuda_program_destroy(program);
+    free(code);
+    poly_uop_toposort_free(lin);
+    poly_ctx_destroy(ctx);
+  }
   PASS();
 }
 

@@ -245,19 +245,62 @@ static char *cuda_render_const_literal(PolyUOp *c, PolyDType dtype) {
   return strdup(val);
 }
 
-/* Pinned tinygrad CStyleLanguage.render_access
- * (tinygrad/renderer/cstyle.py:179-184) dereferences vector memory through a
- * pointer to the accessed vector dtype.  The devectorizer proves alignment
- * before producing this vector LOAD/STORE; the PARAM itself remains scalar. */
-static char *cuda_render_access_expr(PolyCtx *ctx, const char *address, const PolyUOp *index) {
+/* The final integer lowering has converted powers of two to shifts and
+ * wrapped literals in CAST. Check only low bits, which integer casts and
+ * modular overflow preserve. Unknown or deep indices use checked accesses. */
+static bool cuda_index_aligned(const PolyUOp *u, int lanes, int depth) {
+  if (depth <= 0 || !poly_dtype_is_int(u->dtype)) return false;
+  int64_t value;
+  if (poly_uop_const_i64(u, &value) == 0) return value % lanes == 0;
+  if (u->op == POLY_OP_CAST && u->n_src == 1)
+    return cuda_index_aligned(u->src[0], lanes, depth - 1);
+  if (u->n_src != 2) return false;
+  if (u->op == POLY_OP_ADD)
+    return cuda_index_aligned(u->src[0], lanes, depth - 1) &&
+           cuda_index_aligned(u->src[1], lanes, depth - 1);
+  if (u->op == POLY_OP_MUL)
+    return cuda_index_aligned(u->src[0], lanes, depth - 1) ||
+           cuda_index_aligned(u->src[1], lanes, depth - 1);
+  if (u->op != POLY_OP_SHL) return false;
+  const PolyUOp *shift = u->src[1];
+  if (shift->op == POLY_OP_CAST && shift->n_src == 1 && poly_dtype_is_int(shift->dtype))
+    shift = shift->src[0];
+  return poly_uop_const_i64(shift, &value) == 0 && value >= 0 && value < 32 &&
+         (1u << value) >= (unsigned)lanes;
+}
+
+/* PG-DIV-081. Coalescing proves alignment relative to the parameter.
+ * A contiguous view can still shift its base by one scalar, including
+ * between JIT replays. Only global vectors need a runtime check. */
+static char *cuda_render_access_expr(
+    PolyCtx *ctx,
+    const char *address,
+    const PolyUOp *index,
+    const char *store,
+    bool *guard_vectors,
+    int *alignment
+) {
   int lanes = cuda_uop_lanes(ctx, index);
   if (lanes > 1) {
     char value_type[128];
     cuda_render_ctype_nonptr(index->dtype, lanes, value_type, sizeof(value_type));
-    return poly_strfmt("*((%s*)(%s))", value_type, address);
-  } else {
-    return poly_strfmt("*%s", address);
+    if (index->n_src && poly_program_memory_is(index->src[0], POLY_ADDR_GLOBAL)) {
+      int bytes = lanes <= 16 ? poly_dtype_itemsize(index->dtype) * lanes : 0;
+      if (alignment && bytes > 0 && !(bytes & (bytes - 1)) && index->n_src >= 2 &&
+          index->src[0]->op == POLY_OP_PARAM && poly_dtype_eq(index->src[0]->dtype, index->dtype) &&
+          cuda_index_aligned(index->src[1], lanes, 12)) {
+        if (bytes > *alignment) *alignment = bytes;
+      } else {
+        *guard_vectors = true;
+        return store ? poly_strfmt("pg_store<%s>(%s, %s)", value_type, address, store)
+                     : poly_strfmt("pg_load<%s>(%s)", value_type, address);
+      }
+    }
+    return poly_strfmt(
+        "*((%s*)(%s))%s%s", value_type, address, store ? " = " : "", store ? store : ""
+    );
   }
+  return poly_strfmt("*%s%s%s", address, store ? " = " : "", store ? store : "");
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d CUDARenderer.render_kernel FP8 vectors. */
@@ -660,6 +703,18 @@ char *poly_render_cuda(
     const char *fn_name,
     int launch_bounds
 ) {
+  return poly_render_cuda_for_runner(ctx, uops, n, fn_name, launch_bounds, NULL);
+}
+
+char *poly_render_cuda_for_runner(
+    PolyCtx *ctx,
+    PolyUOp **uops,
+    int n,
+    const char *fn_name,
+    int launch_bounds,
+    int *alignment
+) {
+  if (alignment) *alignment = 1;
   if (!ctx || n < 0 || (n && !uops)) return NULL;
   CudaStrBuf decls, body, out = {0};
   char *result = NULL;
@@ -672,7 +727,7 @@ char *poly_render_cuda(
   char **param_types = NULL, **param_names = NULL;
   int *param_order = NULL;
   int n_params = 0, param_capacity = 0;
-  bool arithmetic_checks = false;
+  bool arithmetic_checks = false, guard_vectors = false;
 
   int c_val = 0, c_alu = 0, c_cast = 0;
   int depth = 1;
@@ -958,7 +1013,7 @@ char *poly_render_cuda(
       char *bidx = csmap_get(&names, u->src[0]);
       char ctype[128];
       cuda_render_uop_ctype(ctx, u, ctype, sizeof(ctype));
-      char *access = cuda_render_access_expr(ctx, bidx, u->src[0]);
+      char *access = cuda_render_access_expr(ctx, bidx, u->src[0], NULL, &guard_vectors, alignment);
       if (!access) goto cleanup;
       csb_printf(&decls, "  %s %s;\n", ctype, name);
       for (int d = 0; d < depth; d++)
@@ -991,9 +1046,11 @@ char *poly_render_cuda(
       /* Pinned CStyleLanguage.render_access is shared by GLOBAL and LOCAL
        * stores (renderer/cstyle.py:58,179-184).  In particular a vector
        * SHRINK over scalar shared memory is a typed vector-pointer lvalue. */
-      char *access = cuda_render_access_expr(ctx, target, u->src[0]);
+      char *access = cuda_render_access_expr(
+          ctx, target, u->src[0], val ? val : "null", &guard_vectors, alignment
+      );
       if (!access) goto cleanup;
-      csb_printf(&body, "%s = %s;\n", access, val ? val : "null");
+      csb_printf(&body, "%s;\n", access);
       free(access);
 
       continue;
@@ -1225,6 +1282,20 @@ char *poly_render_cuda(
   csb_puts(&out, "template <class T, class F> __device__ __forceinline__ T tg_bitcast(F v) {\n");
   csb_puts(&out, "  union U { F f; T t; }; U u; u.f = v; return u.t;\n");
   csb_puts(&out, "}\n");
+  if (guard_vectors) {
+    /* NVRTC supports fixed-size memcpy. Copy the representation so NaNs
+     * and signed zero survive the fallback unchanged. */
+    csb_puts(
+        &out, "template<class V, class T> __device__ __forceinline__ V pg_load(const T *p) {\n"
+              "  if ((unsigned long long)p % alignof(V) == 0) return *(const V*)p;\n"
+              "  V v; memcpy(&v, p, sizeof(V)); return v;\n"
+              "}\n"
+              "template<class V, class T> __device__ __forceinline__ void pg_store(T *p, V v) {\n"
+              "  if ((unsigned long long)p % alignof(V) == 0) *(V*)p = v;\n"
+              "  else memcpy(p, &v, sizeof(V));\n"
+              "}\n"
+    );
+  }
   if (arithmetic_checks) {
     csb_puts(
         &out,

@@ -1847,9 +1847,15 @@ typedef struct {
 #ifdef POLY_HAS_CUDA
 typedef struct {
   PolyCudaProgram *prog;
+  /* Own one lazily compiled fallback per runner. Launch arguments, including
+   * CUDA Graph rebindings, can alternate between allocations and views. */
+  PolyCudaProgram *views;
+  char *view_source;
+  int alignment;
   /* Private execution status, not graph/model storage. Checked kernels alone
    * allocate and synchronize this word; ordinary launches remain asynchronous. */
   unsigned long long arithmetic_status;
+  char name[];
 } CudaRunnerHandle;
 #endif
 
@@ -2914,6 +2920,27 @@ static char *cuda_render_source(PolyCtx *ctx, PolyUOp *program, const char *fn_n
   return src;
 }
 
+static PolyCudaProgram *cuda_program_for_args(
+    CudaRunnerHandle *ch,
+    void **args,
+    int count,
+    PolyDiagnostic *diagnostic
+) {
+  if (!ch->view_source) return ch->prog;
+  uintptr_t bits = 0;
+  for (int i = 0; i < count; i++)
+    bits |= (uintptr_t)args[i];
+  if (!(bits & (uintptr_t)(ch->alignment - 1))) return ch->prog;
+  if (!ch->views) {
+    if (poly_dump_kernels_enabled())
+      fprintf(stderr, "=== CUDA VIEW KERNEL %s ===\n%s\n=== END ===\n", ch->name, ch->view_source);
+    ch->views = poly_compile_cuda_with_binary_checked(
+        ch->view_source, ch->name, NULL, NULL, NULL, diagnostic
+    );
+  }
+  return ch->views;
+}
+
 static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
   out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
   PolyUOp *scheduled_root = poly_program_kernel_body(program);
@@ -2931,17 +2958,36 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
   PolyUOp *grid_exprs[3], *block_exprs[3];
   cuda_extract_dims(ctx, lin, n_lin, grid, local, grid_exprs, block_exprs, &launch_bounds);
 
-  /* Older saved PROGRAM source may predate checked arithmetic. Its retained
-   * UOps, rather than the cached source, define the current private call ABI. */
+  /* A saved PROGRAM may predate arithmetic checks or offset-view guards.
+   * Keep supplied sources for other programs, including raw BEAM probes. */
   const char *src = out->arithmetic_checks ? NULL : poly_program_source_text(program);
-  char *src_owned = NULL;
-  if (!src) {
-    src_owned = poly_render_cuda(ctx, lin, n_lin, fn_name, launch_bounds);
-    src = src_owned;
+  for (int i = 0; src && i < n_lin; i++) {
+    PolyUOp *u = lin[i];
+    if ((u->op == POLY_OP_LOAD || u->op == POLY_OP_STORE) && u->n_src && u->src[0]->n_src &&
+        poly_program_memory_is(u->src[0]->src[0], POLY_ADDR_GLOBAL) &&
+        poly_uop_max_numel(ctx, u->src[0]) > 1)
+      src = NULL;
   }
+  int alignment = 1;
+  char *src_owned = NULL;
+  if (!src)
+    src = src_owned =
+        poly_render_cuda_for_runner(ctx, lin, n_lin, fn_name, launch_bounds, &alignment);
+  char *views =
+      src && alignment > 1 ? poly_render_cuda(ctx, lin, n_lin, fn_name, launch_bounds) : NULL;
   if (lin_owned) free(lin);
-  if (!src) return -1;
-
+  if (!src || (alignment > 1 && !views)) {
+    free(src_owned);
+    return -1;
+  }
+  size_t source_bytes = views ? strlen(views) + 1 : 0;
+  size_t name_bytes = views ? strlen(fn_name) + 1 : 0;
+  if (source_bytes > INT_MAX - sizeof(CudaRunnerHandle) ||
+      name_bytes > INT_MAX - sizeof(CudaRunnerHandle) - source_bytes) {
+    free(views);
+    free(src_owned);
+    return -1;
+  }
   if (poly_dump_kernels_enabled())
     fprintf(stderr, "=== CUDA KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
 
@@ -2958,6 +3004,7 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
     poly_error_import(ctx, &diagnostic);
     fprintf(stderr, "=== FAILED CUDA KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
     free(src_owned);
+    free(views);
     return status;
   }
   free(src_owned);
@@ -2967,21 +3014,25 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
         poly_uop0(ctx, POLY_OP_BINARY, POLY_UINT8, poly_arg_bytes(binary, binary_size));
     free(binary);
     if (!out->compiled_binary) {
+      free(views);
       poly_cuda_program_destroy(prog);
       return -1;
     }
   }
-  CudaRunnerHandle *ch = malloc(sizeof(CudaRunnerHandle));
+  CudaRunnerHandle *ch = calloc(1, sizeof(CudaRunnerHandle) + name_bytes);
   if (!ch) {
+    free(views);
     poly_cuda_program_destroy(prog);
     return -1;
   }
   ch->prog = prog;
-  ch->arithmetic_status = 0;
+  ch->view_source = views;
+  ch->alignment = alignment;
+  if (views) memcpy(ch->name, fn_name, name_bytes);
 
   out->kind = POLY_RUNNER_COMPILED;
   out->handle = ch;
-  out->handle_size = (int)sizeof(*ch);
+  out->handle_size = (int)(sizeof(*ch) + source_bytes + name_bytes);
   out->grid[0] = grid[0];
   out->grid[1] = grid[1];
   out->grid[2] = grid[2];
@@ -3002,7 +3053,10 @@ static int cuda_execute_checked(
     PolyDiagnostic *diagnostic
 ) {
   CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
-  if (n_args < 0 || n_args == INT_MAX) return POLY_RUNNER_NOT_STARTED;
+  if (runner->n_params < 0 || n_args < runner->n_params || n_args == INT_MAX || (n_args && !args))
+    return POLY_RUNNER_NOT_STARTED;
+  PolyCudaProgram *program = cuda_program_for_args(ch, args, runner->n_params, diagnostic);
+  if (!program) return POLY_RUNNER_NOT_STARTED;
   uint32_t arithmetic_status = 0;
   int abi_args = n_args + (runner->arithmetic_checks ? 1 : 0);
   if (runner->arithmetic_checks) {
@@ -3045,12 +3099,12 @@ static int cuda_execute_checked(
   }
 
   int ret = runner->wait ? poly_cuda_launch_timed_checked(
-                               ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
+                               program, cuda_args, abi_args, runner->grid[0], runner->grid[1],
                                runner->grid[2], runner->block[0], runner->block[1],
                                runner->block[2], &runner->elapsed_us, diagnostic
                            )
                          : poly_cuda_launch_checked(
-                               ch->prog, cuda_args, abi_args, runner->grid[0], runner->grid[1],
+                               program, cuda_args, abi_args, runner->grid[0], runner->grid[1],
                                runner->grid[2], runner->block[0], runner->block[1],
                                runner->block[2], diagnostic
                            );
@@ -3079,6 +3133,8 @@ static void cuda_free_runner(PolyRunner *runner) {
   if (runner->handle) {
     CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
     if (ch->arithmetic_status) poly_cuda_free(ch->arithmetic_status);
+    if (ch->views) poly_cuda_program_destroy(ch->views);
+    free(ch->view_source);
     poly_cuda_program_destroy(ch->prog);
     free(ch);
   }
@@ -4970,7 +5026,9 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
     }
     if (poly_resolve_runner_launch_dims(runner, bindings, n_bindings) != 0) goto fail_prepared;
     specs[node].kind = POLY_CUDA_GRAPH_PROGRAM;
-    specs[node].value.program.program = handle->prog;
+    specs[node].value.program.program =
+        cuda_program_for_args(handle, item->runtime_args, runner->n_params, &diagnostic);
+    if (!specs[node].value.program.program) goto fail_prepared;
     specs[node].value.program.args = item->runtime_args;
     specs[node].value.program.n_buffer_args = runner->n_params;
     specs[node].value.program.n_args = n_runtime_args;

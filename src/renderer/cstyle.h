@@ -20,6 +20,18 @@ char *poly_render_strip_parens(const char *expression);
 int *poly_render_child_counts(PolyUOp **uops, int n);
 /* Positional CUSTOM formatting; caller owns the returned expression. */
 char *poly_render_custom(const PolyUOp *uop, const char *const *sources);
+#ifdef POLY_HAS_CUDA
+/* Direct global vectors require the returned byte alignment at every binding.
+ * Pass NULL for a standalone kernel accepting arbitrary scalar-aligned views. */
+char *poly_render_cuda_for_runner(
+    PolyCtx *ctx,
+    PolyUOp **uops,
+    int n,
+    const char *name,
+    int bounds,
+    int *alignment
+);
+#endif
 char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name);
 
 #endif

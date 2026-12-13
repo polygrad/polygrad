@@ -25,6 +25,24 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-081",
+      "status": "approved",
+      "approval": "User 2026-12-13 approved alignment-safe CUDA global vector accesses for offset views, preserving aligned vector accesses, graph structure, arithmetic and mutation identity.",
+      "stages": ["renderer-source"],
+      "area": "CUDA global vector memory alignment",
+      "tinygrad": "The v0.14 CUDA renderer directly dereferences vector pointers. A contiguous float32 view starting one element into the allocation can cause CUDA error 716 on a float4 access.",
+      "polygrad": "For CUDA global vector LOAD and STORE, use the direct vector access on aligned addresses and copy the same bytes on misaligned addresses. Keep scalar, register and shared memory behavior unchanged.",
+      "rationale": "A vector-aligned index relative to a parameter does not prove that the argument is aligned at launch or replay. No graph, numerical, or aliasing difference is permitted.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/renderer/cstyle.py:CStyleLanguage.render_access",
+        "src/engine/schedule.c:cuda_program_for_args",
+        "src/renderer/cuda.c:cuda_render_access_expr",
+        "test/test_cuda.c:offset_vector_memory",
+        "py/tests/test_fused_optim.py:test_fused_adam_jit_reads_current_parameters"
+      ],
+      "close_when": "Retire when the pin supports offset CUDA views safely and aligned, offset and replay cases retain the same values and mutation targets."
+    },
+    {
       "id": "PG-DIV-080",
       "status": "approved",
       "approval": "User 2026-12-13 approved CPU C source changes for unmasked, constant-indexed four-lane FP32 memory in mixed float/integer kernels on Clang with AVX2. Other compilers retain vector accesses.",
