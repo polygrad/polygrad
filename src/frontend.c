@@ -8,6 +8,7 @@
 
 #define _GNU_SOURCE
 #include "frontend.h"
+#include "uop/upat.h"
 #include "bigint.h"
 #include "ctx.h"
 #include "engine/realize.h"
@@ -423,6 +424,98 @@ PolyTensor *poly_tensor_eye_by_id(PolyCtx *ctx, int64_t n, int64_t m, int dtype_
   return poly_tensor_create_with_roots(
       ctx, value_uop, value_uop, POLY_TENSOR_VALUE, (PolyDevice)device_id
   );
+}
+
+/* Type-erased inspection of one immutable UOp. All pointer results are
+ * borrowed from the node and must be copied before releasing its owner.
+ * Fields 1 and 2 expose a variable's exact bounds through the same scalar
+ * conversion as CONST. Field 3 carries the parameter storage metadata.
+ * No PolyArg union layout crosses the FFI. */
+const char *poly_uop_read_arg(
+    PolyUOp *u,
+    int field,
+    int64_t *a,
+    int64_t *b,
+    double *f,
+    const void **data
+) {
+  if (!u || !a || !b || !f || !data) return NULL;
+  const PolyArg *arg = &u->arg;
+  *a = *b = 0;
+  *f = 0;
+  *data = NULL;
+  if (field) {
+    if (arg->kind != POLY_ARG_PARAM || !arg->param || field < 1 || field > 3) return NULL;
+    if (field == 3) {
+      *a = arg->param->addrspace;
+      *b = arg->param->has_axis ? arg->param->axis : -1;
+      *data = arg->param->device;
+      return arg->param->volatile_ ? "volatile" : "storage";
+    }
+    if (!arg->param->has_minmax) return "none";
+    arg = field == 1 ? &arg->param->min_val : &arg->param->max_val;
+  }
+  switch (arg->kind) {
+  case POLY_ARG_NONE:
+    return "none";
+  case POLY_ARG_INVALID:
+    return "invalid";
+  case POLY_ARG_INT:
+    *a = arg->i;
+    return "int";
+  case POLY_ARG_BOOL:
+    *a = arg->b;
+    return "bool";
+  case POLY_ARG_FLOAT:
+    *f = arg->f;
+    return "float";
+  case POLY_ARG_BIGINT:
+    *a = arg->bigint.n_limbs;
+    *b = arg->bigint.sign;
+    *data = arg->bigint.limbs;
+    return "bigint";
+  case POLY_ARG_STRING:
+    *data = arg->str;
+    return "str";
+  case POLY_ARG_INT_TUPLE:
+    *a = arg->int_tuple.n;
+    *data = arg->int_tuple.vals;
+    return "ints";
+  case POLY_ARG_DTYPE:
+    return "dtype";
+  case POLY_ARG_OPS:
+    *a = arg->ops;
+    return "op";
+  case POLY_ARG_REDUCE:
+    *a = arg->reduce.op;
+    *b = arg->reduce.num_axes;
+    return "reduce";
+  case POLY_ARG_RANGE:
+    if (arg->range.n_extra) return NULL;
+    *a = arg->range.axis_id;
+    *b = arg->range.axis_type;
+    return "range";
+  case POLY_ARG_PARAM:
+    if (!arg->param || arg->param->device_is_tuple) return NULL;
+    *a = arg->param->slot;
+    *b = arg->param->has_multiple_of ? arg->param->multiple_of : 0;
+    *data = arg->param->name;
+    return "param";
+  default:
+    return NULL;
+  }
+}
+
+PolyUOp *poly_uop_simplify(PolyCtx *ctx, PolyUOp *u) {
+  return ctx && u && poly_ctx_owns_ptr(ctx, u) ? poly_graph_rewrite(ctx, u, poly_symbolic()) : NULL;
+}
+
+int poly_uop_alu_arity(int op) {
+  if (op < 0 || op >= POLY_OP_COUNT) return 0;
+  if (poly_opset_has(POLY_GROUP_UNARY, op)) return 1;
+  if (poly_opset_has(POLY_GROUP_BINARY, op)) return 2;
+  if (poly_opset_has(POLY_GROUP_TERNARY, op)) return 3;
+  return 0;
 }
 
 int poly_uop_op(PolyUOp *u) {

@@ -41,15 +41,15 @@ def call_signature(obj):
     return str(inspect.Signature(params))
 
 
-def tensor_api():
+def public_api(cls, *, tensor=False):
     """Inventory the public class surface without invoking descriptors or allocating Tensors."""
     result = {}
-    for name in sorted(dir(Tensor)):
-        if name.startswith("_") and name not in ("__init__", "__getitem__", "__setitem__", "__matmul__"):
+    for name in sorted(dir(cls)):
+        if name.startswith("_") and (not tensor or name not in ("__init__", "__getitem__", "__setitem__", "__matmul__")):
             continue
-        member = inspect.getattr_static(Tensor, name)
+        member = inspect.getattr_static(cls, name)
         if isinstance(member, (classmethod, staticmethod)):
-            member = getattr(Tensor, name)
+            member = getattr(cls, name)
         if not callable(member):
             result[name] = "attribute"
             continue
@@ -426,6 +426,33 @@ def case_convnext():
     }
 
 
+def uop_contracts():
+    """Compare graph keys directly for deterministic programs without storage IDs."""
+    UOp, Ops = tinygrad.uop.ops.UOp, tinygrad.uop.Ops
+    x, y = UOp.const(3), UOp.const(2)
+    a = x.alu(Ops.ADD, y)
+    v = UOp.const(3.0, tinygrad.dtypes.float32).reshape(1).expand(4)
+    program = {
+        "integer": a, "bigint": UOp.const(2**81), "range": UOp.range(4, 0),
+        "variable": UOp.variable("n", 1, 4), "replace": a.replace(src=(x, x)),
+        "substitute": a.substitute({x: UOp.const(7)}), "fold": a.simplify(),
+        "reshape": v.reshape(2, 2).permute(1, 0), "flip": v.flip(-1),
+        "shrink": v.shrink(((1, 3),)), "pad": v.pad(((1, 1),)),
+        "bitcast": v.bitcast(tinygrad.dtypes.uint32), "broadcast": v.const_like(2),
+        "typed_bigint": UOp.const(2**81, dtype=tinygrad.dtypes.weakint),
+        "replace_bigint": UOp.const(2**81).replace(arg=-(2**81)),
+        "uint64": UOp.const(2**64-1, dtype=tinygrad.dtypes.uint64),
+        "cast_const": UOp.cconst(3, tinygrad.dtypes.int32),
+        "index": UOp.range(4, 0).get_idx(), "valid": UOp.range(4, 0).get_valid(),
+        "arithmetic": v.mul(2).add(1).sub(3).div(2),
+    }
+    for op in ("detach", "square", "relu", "exp", "log", "log10", "abs", "sign", "sigmoid", "silu",
+               "cos", "cosh", "sinh", "atanh", "floor", "ceil", "round", "isnan", "isinf", "rsqrt"):
+        program[op] = getattr(v, op)()
+    return {name: {"key": node.key.hex(), "shape": node.shape, "order": [u.op.name for u in node.toposort()]}
+            for name, node in program.items()}
+
+
 case_builders = {
     "beautiful_mnist": case_beautiful_mnist,
     "mlp_mnist": case_mlp_mnist,
@@ -444,6 +471,8 @@ print(json.dumps({
     "engine": ENGINE,
     "reference_commit": REFERENCE_COMMIT,
     "signatures": public_signatures(),
-    "tensor_api": tensor_api(),
+    "tensor_api": public_api(Tensor, tensor=True),
+    "uop_contracts": uop_contracts(),
+    "uop_api": public_api(tinygrad.uop.ops.UOp),
     "cases": {name: case_builders[name]() for name in selected_cases},
 }, sort_keys=True))

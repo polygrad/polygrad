@@ -219,13 +219,17 @@ def context_exception(ctx, fallback, kind=RuntimeError):
     return kind(fallback)
 
 
+class _ContextHandle(int):
+    """Distinguish a legacy positional context from an integer range bound."""
+
+
 def new_context():
     lib = get_lib()
     record = PolyDiagnostic()
     ctx = lib.poly_ctx_new_checked(ctypes.byref(record), ctypes.sizeof(record))
     if not ctx:
         raise diagnostic_exception(record, 'poly_ctx_new failed')
-    return ctx
+    return _ContextHandle(ctx)
 
 # --- Public API ---
 

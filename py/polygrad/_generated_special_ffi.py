@@ -880,6 +880,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_transformer_vocab
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p]
+    if only is None or only == 'poly_uop_alu_arity':
+        fn = lib.poly_uop_alu_arity
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int]
     if only is None or only == 'poly_uop_batchnorm':
         fn = lib.poly_uop_batchnorm
         fn.restype = ctypes.c_void_p
@@ -1056,6 +1060,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_reachable
         fn.restype = ctypes.c_bool
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    if only is None or only == 'poly_uop_read_arg':
+        fn = lib.poly_uop_read_arg
+        fn.restype = ctypes.c_char_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_void_p)]
     if only is None or only == 'poly_uop_rearrange':
         fn = lib.poly_uop_rearrange
         fn.restype = ctypes.c_void_p
@@ -1072,6 +1080,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_release
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    if only is None or only == 'poly_uop_replace_src':
+        fn = lib.poly_uop_replace_src
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     if only is None or only == 'poly_uop_reshape':
         fn = lib.poly_uop_reshape
         fn.restype = ctypes.c_void_p
@@ -1104,6 +1116,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_shrink_symbolic
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_uop_simplify':
+        fn = lib.poly_uop_simplify
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     if only is None or only == 'poly_uop_sink':
         fn = lib.poly_uop_sink
         fn.restype = ctypes.c_void_p
@@ -1124,10 +1140,26 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_substitute
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_uop_substitute_many':
+        fn = lib.poly_uop_substitute_many
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    if only is None or only == 'poly_uop_substitute_many_walk':
+        fn = lib.poly_uop_substitute_many_walk
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
     if only is None or only == 'poly_uop_topk':
         fn = lib.poly_uop_topk
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    if only is None or only == 'poly_uop_toposort_alloc':
+        fn = lib.poly_uop_toposort_alloc
+        fn.restype = ctypes.POINTER(ctypes.c_void_p)
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+    if only is None or only == 'poly_uop_toposort_free':
+        fn = lib.poly_uop_toposort_free
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     if only is None or only == 'poly_uop_variable_by_id':
         fn = lib.poly_uop_variable_by_id
         fn.restype = ctypes.c_void_p

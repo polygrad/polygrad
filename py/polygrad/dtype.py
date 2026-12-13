@@ -95,6 +95,7 @@ class AddrSpace(Enum):
     GLOBAL = auto()
     LOCAL = auto()
     REG = auto()
+    ALU = auto()
 
 
 @dataclass(frozen=True, eq=False)

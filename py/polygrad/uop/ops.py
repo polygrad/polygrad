@@ -1,21 +1,60 @@
 """Thin Python wrapper around polygrad's C UOp nodes.
 
-Mirrors tinygrad's uop/ops.py UOp class at a minimal surface: hash-consed
-identity in C means pointer equality is semantic equality. `_as_parameter_`
-makes UOp instances transparently usable wherever a raw `PolyUOp*` is
-expected by ctypes (argtype `c_void_p`), so existing FFI call sites need no
-change when `Tensor.uop` is migrated to hold a `UOp` instance.
+Each wrapper retains its C node. Hash-consing makes pointer equality
+semantic equality within one live context. The ctypes hook below borrows
+the pointer for calls that accept a PolyUOp* argument.
 """
 
 import ctypes
+import hashlib
+import math
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import IntEnum
 import weakref
 
 from .. import _ffi
-from ..dtype import DTYPES_DICT, INVERSE_DTYPES_DICT, dtypes, to_dtype
-from enum import IntEnum
+from ..helpers import _required_arg
+from ..dtype import AddrSpace, ConstFloat, Invalid, DTYPES_DICT, INVERSE_DTYPES_DICT, dtypes, to_dtype
 
 
-class AxisType(IntEnum):
+class _OpName(IntEnum):
+    def __repr__(self):
+        return f'{type(self).__name__}.{self.name}'
+
+
+Ops = _OpName('Ops', _ffi.OPS)
+_kernel_context = ContextVar('polygrad_kernel_context', default=None)
+
+
+def _factory_context(ctx):
+    if ctx is not None:
+        return ctx
+    from .. import _default_ctx
+    return _kernel_context.get() or _default_ctx
+
+
+@dataclass(frozen=True)
+class ParamArg:
+    slot: int
+    dtype: object
+    vmin_vmax: tuple | None = None
+    multiple_of: int | None = None
+    name: str | None = None
+    addrspace: AddrSpace = AddrSpace.GLOBAL
+    axis: int | None = None
+    device: str | None = None
+    volatile: bool = False
+
+    def __repr__(self):
+        args = [repr(self.slot), repr(self.dtype)]
+        for field in ('vmin_vmax', 'multiple_of', 'name', 'addrspace', 'axis', 'device', 'volatile'):
+            if (value := getattr(self, field)) != getattr(type(self), field):
+                args.append(f'{field}={value!r}')
+        return f"ParamArg({', '.join(args)})"
+
+
+class AxisType(_OpName):
     DEVICE = 0
     GLOBAL = 1
     WARP = 2
@@ -81,6 +120,64 @@ all_uops: dict[int, weakref.ReferenceType] = {}
 def _remove_uop_ref(identity, ref):
     if all_uops.get(identity) is ref:
         all_uops.pop(identity, None)
+
+
+def _int64_array(vals):
+    """Convert a Python sequence to a ctypes int64 array."""
+    n = len(vals)
+    arr = (ctypes.c_int64 * n)(*vals)
+    return arr, n
+
+
+def _argfix(*args):
+    # Pinned helpers.argfix: a sequence and positional dimensions cannot mix.
+    if args and args[0].__class__ in (tuple, list):
+        if len(args) != 1:
+            raise ValueError(f'bad arg {args}')
+        return tuple(args[0])
+    return args
+
+
+def _pair_array(pairs):
+    """Convert a sequence of (a, b) pairs to a contiguous int64 array."""
+    n = len(pairs)
+    flat = (ctypes.c_int64 * (n * 2))()
+    for i, (a, b) in enumerate(pairs):
+        flat[i * 2] = a
+        flat[i * 2 + 1] = b
+    return flat, n
+
+
+def _shape_from_uop(ctx, uop):
+    """Read tinygrad-style shape tuple from a UOp.
+
+    Static dimensions are returned as ints. Symbolic dimensions are returned as
+    UOp wrappers around ALU BUFFER variables and AFTER/STORE bindings, matching
+    tinygrad's `uop.shape`. `poly_uop_max_shape_dims` exposes max_shape storage.
+    """
+    ndim = _ffi._lib.poly_uop_ndim(ctx, uop)
+    if ndim <= 0:
+        return ()
+    dims = _ffi._lib.poly_uop_max_shape_dims(ctx, uop)
+    out = []
+    for i in range(ndim):
+        dim_raw = _ffi._lib.poly_uop_shape_dim(ctx, uop, i)
+        if dim_raw:
+            value = ctypes.c_int64()
+            if _ffi._lib.poly_uop_const_i64(dim_raw, ctypes.byref(value)) == 0:
+                out.append(int(value.value))
+            else:
+                out.append(UOp(ctx, dim_raw))
+        else:
+            out.append(dims[i])
+    return tuple(out)
+
+
+def _normalize_expand_shape(current_shape, requested_shape):
+    ndim = max(len(current_shape), len(requested_shape))
+    cur = (1,) * (ndim - len(current_shape)) + tuple(current_shape)
+    req = (1,) * (ndim - len(requested_shape)) + tuple(requested_shape)
+    return tuple(c if r == -1 or r is None else r for c, r in zip(cur, req))
 
 
 def _ptr_value(ptr):
@@ -164,7 +261,7 @@ class UOp:
         """Integer Ops value, mirroring tinygrad's UOp.op."""
         if self.ctx is None:
             raise RuntimeError('polygrad runtime has been disposed')
-        return _ffi._lib.poly_uop_op(self.raw) if self.raw is not None else 0
+        return Ops(_ffi._lib.poly_uop_op(self.raw)) if self.raw is not None else 0
 
     @property
     def op_name(self):
@@ -195,6 +292,181 @@ class UOp:
             return ()
         n = _ffi._lib.poly_uop_n_src(self.raw)
         return tuple(UOp(self.ctx, _ffi._lib.poly_uop_src(self.raw, i)) for i in range(n))
+
+    def _checked(self, *nodes):
+        if not self.ctx or not self.raw:
+            raise RuntimeError('polygrad runtime has been disposed')
+        for node in nodes:
+            if not isinstance(node, UOp):
+                raise TypeError('expected a UOp')
+            if not node.raw or _ptr_value(node.ctx) != _ptr_value(self.ctx):
+                raise ValueError('UOps must share a live context')
+
+    def _input_array(self, nodes):
+        self._checked(*nodes)
+        return (_ffi._ptr * len(nodes))(*(u.raw for u in nodes)) if nodes else None
+
+    def _wrap(self, raw):
+        if not raw:
+            raise ValueError('invalid UOp construction')
+        return self if raw == self.raw else UOp(self.ctx, raw)
+
+    @property
+    def shape(self):
+        self._checked()
+        return _shape_from_uop(self.ctx, self.raw)
+
+    @property
+    def ndim(self):
+        return len(self.shape)
+
+    def size(self, dim=None):
+        return self.shape if dim is None else self.shape[dim]
+
+    @property
+    def max_shape(self):
+        self._checked()
+        dims = _ffi._lib.poly_uop_max_shape_dims(self.ctx, self.raw)
+        return tuple(dims[i] for i in range(self.ndim))
+
+    def _read_arg(self, field=0):
+        self._checked()
+        a, b = ctypes.c_int64(), ctypes.c_int64()
+        f, data = ctypes.c_double(), ctypes.c_void_p()
+        kind = _ffi._lib.poly_uop_read_arg(self.raw, field, ctypes.byref(a), ctypes.byref(b),
+                                           ctypes.byref(f), ctypes.byref(data))
+        a, b = a.value, b.value
+        if kind == b'none': return None
+        if kind == b'int': return a
+        if kind == b'float': return ConstFloat(f.value)
+        if kind == b'bool': return bool(a)
+        if kind == b'bigint':
+            limbs = ctypes.cast(data, ctypes.POINTER(ctypes.c_uint32))
+            return b * sum(int(limbs[i]) << (32*i) for i in range(a))
+        if kind == b'invalid': return Invalid
+        if kind == b'str': return ctypes.string_at(data).decode() if data.value else ''
+        if kind == b'ints':
+            values = ctypes.cast(data, ctypes.POINTER(ctypes.c_int64))
+            return tuple(bool(values[i]) if self.op == Ops.FLIP else values[i] for i in range(a))
+        if kind == b'dtype': return self.dtype
+        if kind == b'op': return Ops(a)
+        if kind == b'reduce': return Ops(a), b
+        if kind == b'range': return a, AxisType(b)
+        if kind in (b'storage', b'volatile'):
+            return AddrSpace(a + 1), None if b == -1 else b, ctypes.string_at(data).decode() if data.value else None, kind == b'volatile'
+        if kind == b'param':
+            minimum, maximum = self._read_arg(1), self._read_arg(2)
+            bounds = None if minimum is None else (minimum, maximum)
+            name = ctypes.string_at(data).decode() if data.value else None
+            return ParamArg(a, self.dtype, bounds, b or None, name, *self._read_arg(3))
+        raise NotImplementedError(f'argument inspection for {self.op_name} metadata')
+
+    @property
+    def arg(self):
+        return self._read_arg()
+
+    @property
+    def val(self):
+        assert self.op == Ops.CONST, 'val is only for CONST'
+        return self.arg
+
+    @property
+    def is_invalid(self):
+        return self.op == Ops.CONST and self.val is Invalid
+
+    def toposort(self, gate=None, enter_calls=True):
+        self._checked()
+        if gate is None and enter_calls:
+            n = ctypes.c_int()
+            raw = _ffi._lib.poly_uop_toposort_alloc(self.ctx, self.raw, ctypes.byref(n))
+            if not raw:
+                raise MemoryError('UOp traversal failed')
+            try:
+                return {self._wrap(raw[i]): None for i in range(n.value)}
+            finally:
+                _ffi._lib.poly_uop_toposort_free(raw)
+        # A Python predicate must run before descent, including at a call boundary.
+        order, stack = {}, [(self, False)]
+        while stack:
+            node, visited = stack.pop()
+            if node in order:
+                continue
+            if visited:
+                order[node] = None
+            elif gate is None or gate(node):
+                stack.append((node, True))
+                start = int(not enter_calls and node.op in (Ops.CALL, Ops.FUNCTION))
+                stack.extend((child, False) for child in reversed(node.src[start:]))
+        return order
+
+    @property
+    def key(self):
+        # The public Tinygrad digest uses Python's tuple representation. It
+        # is independent of the C schedule cache's binary field encoding.
+        keys = {}
+        for u in self.toposort():
+            fields = str((u.op, u.dtype, u.arg)).encode()
+            keys[u] = hashlib.sha256(fields + b''.join(keys[v] for v in u.src)).digest()
+        return keys[self]
+
+    def alu(self, op, *src, **kwargs):
+        self._checked(*src)
+        op = Ops[op] if isinstance(op, str) else Ops(op)
+        if kwargs or _ffi._lib.poly_uop_alu_arity(op) != 1 + len(src):
+            raise ValueError(f'unsupported arguments for {op!r}')
+        fn = (_ffi._lib.poly_uop_alu1, _ffi._lib.poly_uop_alu2, _ffi._lib.poly_uop_alu3)[len(src)]
+        return self._wrap(fn(self.ctx, op, self.raw, *(u.raw for u in src)))
+
+    def replace(self, **kwargs):
+        self._checked()
+        if not kwargs:
+            return self
+        if self.op == Ops.CONST and kwargs.keys() <= {'arg', 'dtype'}:
+            return UOp.const(kwargs.get('arg', self.arg), kwargs.get('dtype', self.dtype), ctx=self.ctx)
+        nodes = tuple(kwargs.pop('src', self.src))
+        self._checked(*nodes)
+        op = kwargs.pop('op', self.op)
+        if kwargs:
+            raise NotImplementedError(f'unsupported replacement fields {list(kwargs)}')
+        if op != self.op and nodes:
+            return nodes[0].alu(op, *nodes[1:])
+        if op != self.op or len(nodes) != len(self.src):
+            raise ValueError('replacement must preserve source count')
+        arr = (_ffi._ptr * len(nodes))(*(u.raw for u in nodes))
+        return self._wrap(_ffi._lib.poly_uop_replace_src(self.ctx, self.raw, arr))
+
+    def substitute(self, dvars, name=None, extra_pm=None, walk=False, enter_calls=False):
+        if extra_pm is not None or enter_calls:
+            raise NotImplementedError('custom matchers and call-body substitution are unsupported')
+        self._checked(*dvars, *dvars.values())
+        items = [(k.raw, v.raw) for k, v in dvars.items() if k != v]
+        if not items:
+            return self
+        n = len(items)
+        src, dst = ((_ffi._ptr * n)(*column) for column in zip(*items))
+        roots, out = (_ffi._ptr * 1)(self.raw), (_ffi._ptr * 1)()
+        fn = _ffi._lib.poly_uop_substitute_many_walk if walk else _ffi._lib.poly_uop_substitute_many
+        if fn(self.ctx, roots, 1, src, dst, n, out):
+            raise RuntimeError('UOp substitution failed')
+        return self._wrap(out[0])
+
+    def simplify(self, tracked=False):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_simplify(self.ctx, self.raw))
+
+    def ssimplify(self):
+        result = self.simplify()
+        if result.op == Ops.CAST and result.src[0].op == Ops.CONST:
+            return result.dtype.const(result.src[0].val)
+        return result.val if result.op == Ops.CONST else result
+
+    def unbind(self):
+        if not self.is_bound_var:
+            raise ValueError('expected a bound variable')
+        value = ctypes.c_int64()
+        if _ffi._lib.poly_uop_bind_value(self.raw, ctypes.byref(value)):
+            raise ValueError('bound value does not fit int64')
+        return self.src[0], value.value
 
     @property
     def is_variable(self):
@@ -230,9 +502,7 @@ class UOp:
     @staticmethod
     def variable(name, min_val, max_val, dtype=dtypes.weakint, multiple_of=1, param=False, *, ctx=None):
         """Create Tinygrad's ALU-address-space BUFFER/PARAM variable."""
-        if ctx is None:
-            from .. import _default_ctx
-            ctx = _default_ctx
+        ctx = _factory_context(ctx)
         dtype = to_dtype(dtype)
         dtype_name = INVERSE_DTYPES_DICT.get(dtype.name, dtype.name)
         dtype_id = _ffi._lib.poly_dtype_id_by_name(dtype_name.encode('utf-8'))
@@ -271,7 +541,21 @@ class UOp:
         return UOp(uop.ctx, raw) if raw else None
 
     @staticmethod
-    def range(ctx, bound, axis_id=0, axis_type=AxisType.WEAK):
+    def range(*args, ctx=None, **kwargs):
+        # Peel off a pre-0.8 positional context before Python binds axis_id
+        # and axis_type, including when either is supplied by keyword.
+        if args and isinstance(args[0], _ffi._ContextHandle):
+            if ctx is not None:
+                raise TypeError('multiple contexts supplied')
+            ctx, args = args[0], args[1:]
+        return UOp._range(*args, ctx=ctx, **kwargs)
+
+    @staticmethod
+    def _range(end=..., axis_id=0, axis_type=AxisType.WEAK, *arg, dtype=dtypes.weakint, src=(), ctx=None, bound=...):
+        if arg or src or dtype != dtypes.weakint:
+            raise NotImplementedError('extended range arguments require a typed RANGE builder')
+        bound = _required_arg(end, bound, "end", "bound")
+        ctx = _factory_context(bound.ctx if ctx is None and isinstance(bound, UOp) else ctx)
         if isinstance(bound, UOp):
             if _ptr_value(bound.ctx) != _ptr_value(ctx):
                 raise ValueError('UOp.range context mismatch')
@@ -286,9 +570,100 @@ class UOp:
             raise RuntimeError('poly_uop_numel failed')
         return int(n)
 
+    def _movement(self, fn, dims):
+        self._checked()
+        return self._wrap(fn(self.ctx, self.raw, *_int64_array(dims)))
+
+    def reshape(self, shape, *args):
+        dims = tuple(self.shape[i] if d is None else d for i, d in enumerate(_argfix(shape, *args)))
+        if dims.count(-1) > 1:
+            raise RuntimeError('only one dimension can be inferred')
+        if -1 in dims:
+            dims = tuple(-self.numel() // math.prod(dims) if d == -1 else d for d in dims)
+        if any(d < 0 for d in dims) or math.prod(dims) != self.numel():
+            raise ValueError(f'cannot reshape {self.shape} to {dims}')
+        return self._movement(_ffi._lib.poly_uop_reshape, dims)
+
+    def expand(self, shape, *args):
+        dims = _normalize_expand_shape(self.shape, _argfix(shape, *args))
+        return self._movement(_ffi._lib.poly_uop_expand, dims)
+
+    def permute(self, order, *args):
+        return self._movement(_ffi._lib.poly_uop_permute, _argfix(order, *args))
+
+    def flip(self, axis, *args):
+        axes = _argfix(axis, *args)
+        if any(i < -self.ndim or i >= self.ndim for i in axes):
+            raise IndexError('flip dimension out of range')
+        return self._movement(_ffi._lib.poly_uop_flip, [i % self.ndim for i in axes])
+
+    def shrink(self, arg):
+        self._checked()
+        dims = tuple((0, self.shape[i]) if pair is None else pair for i, pair in enumerate(arg))
+        return self._wrap(_ffi._lib.poly_uop_shrink(self.ctx, self.raw, *_pair_array(dims)))
+
+    def pad(self, arg):
+        self._checked()
+        dims = tuple((0, 0) if pair is None else pair for pair in arg)
+        return self._wrap(_ffi._lib.poly_uop_pad(self.ctx, self.raw, *_pair_array(dims)))
+
+    def bitcast(self, dtype):
+        self._checked()
+        dt = to_dtype(dtype)
+        name = INVERSE_DTYPES_DICT.get(dt.name, dt.name)
+        return self._wrap(_ffi._lib.poly_uop_bitcast_by_id(
+            self.ctx, self.raw, _ffi._lib.poly_dtype_id_by_name(name.encode())))
+
+    def const_like(self, b, dtype=None):
+        value = UOp.const(b, self.dtype if dtype is None else dtype, ctx=self.ctx)
+        return value.expand(self.shape) if self.ndim else value
+
+    def add(self, x, reverse=False):
+        return self.__radd__(x) if reverse else self + x
+
+    def sub(self, x, reverse=False):
+        return self.__rsub__(x) if reverse else self - x
+
+    def mul(self, x, reverse=False):
+        return self.__rmul__(x) if reverse else self * x
+
+    def div(self, x, reverse=False, rounding_mode=None):
+        a, b = (self._coerce(x), self) if reverse else (self, self._coerce(x))
+        if rounding_mode == 'trunc': return a.cdiv(b)
+        if rounding_mode == 'floor': return a.floordiv(b)
+        if rounding_mode is not None: raise ValueError(f'invalid rounding mode {rounding_mode}')
+        return a / b
+
+    def minimum(self, x):
+        other = self._coerce(x)
+        return self._wrap(_ffi._lib.poly_uop_minimum(self.ctx, self.raw, other.raw))
+
+    def neg(self):
+        return -self
+
+    def __lt__(self, x):
+        return self.lt(x)
+
+    def __gt__(self, x):
+        return self._coerce(x).lt(self)
+
+    def __le__(self, x):
+        return (self > x).logical_not()
+
+    def __ge__(self, x):
+        return self.lt(x).logical_not()
+
     def flatten(self):
         raw = _ffi._lib.poly_uop_flatten(self.ctx, self.raw)
         return UOp(self.ctx, raw) if raw else None
+
+    def get_idx(self):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_get_idx(self.ctx, self.raw))
+
+    def get_valid(self):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_get_valid(self.ctx, self.raw))
 
     def index(self, *idx):
         if len(idx) == 1 and isinstance(idx[0], (tuple, list)):
@@ -296,6 +671,7 @@ class UOp:
         indices = []
         for x in idx:
             if isinstance(x, UOp):
+                self._checked(x)
                 indices.append(x.raw)
             elif isinstance(x, int):
                 indices.append(_ffi._lib.poly_uop_const_int(self.ctx, int(x)))
@@ -328,24 +704,24 @@ class UOp:
             ranges = ()
         else:
             ranges = tuple(end)
-        arr = (_ffi._ptr * len(ranges))(*[r.raw if isinstance(r, UOp) else r for r in ranges]) if ranges else None
+        arr = self._input_array(ranges)
         raw = _ffi._lib.poly_uop_set(self.ctx, self.raw, value.raw, arr, len(ranges))
         return UOp(self.ctx, raw) if raw else None
 
     def group(self, *srcs):
         all_srcs = (self,) + tuple(s for s in srcs if s is not None)
-        arr = (_ffi._ptr * len(all_srcs))(*[s.raw if isinstance(s, UOp) else s for s in all_srcs])
+        arr = self._input_array(all_srcs)
         raw = _ffi._lib.poly_uop_group(self.ctx, arr, len(all_srcs))
         return UOp(self.ctx, raw) if raw else None
 
     def end(self, *ranges):
-        arr = (_ffi._ptr * len(ranges))(*[r.raw if isinstance(r, UOp) else r for r in ranges]) if ranges else None
+        arr = self._input_array(ranges)
         raw = _ffi._lib.poly_uop_end(self.ctx, self.raw, arr, len(ranges))
         return UOp(self.ctx, raw) if raw else None
 
     def sink(self, *srcs, arg=None):
         all_srcs = (self,) + tuple(s for s in srcs if s is not None)
-        arr = (_ffi._ptr * len(all_srcs))(*[s.raw if isinstance(s, UOp) else s for s in all_srcs])
+        arr = self._input_array(all_srcs)
         if isinstance(arg, KernelInfo):
             name = arg.name.encode('utf-8') if arg.name else None
             raw = _ffi._lib.poly_uop_sink_ex(self.ctx, arr, len(all_srcs), name, 1)
@@ -366,15 +742,15 @@ class UOp:
         return UOp(self.ctx, raw) if raw else None
 
     def call(self, *srcs):
-        arr = (_ffi._ptr * len(srcs))(*[s.raw if isinstance(s, UOp) else s for s in srcs]) if srcs else None
+        arr = self._input_array(srcs)
         raw = _ffi._lib.poly_uop_call(self.ctx, self.raw, arr, len(srcs))
         return UOp(self.ctx, raw) if raw else None
 
     def after(self, *effects):
+        self._checked(*effects)
         out = self
         for effect in effects:
-            effect_raw = effect.raw if isinstance(effect, UOp) else effect
-            raw = _ffi._lib.poly_uop_after(self.ctx, out.raw, effect_raw)
+            raw = _ffi._lib.poly_uop_after(self.ctx, out.raw, effect.raw)
             out = UOp(self.ctx, raw) if raw else None
             if out is None:
                 return None
@@ -382,18 +758,14 @@ class UOp:
 
     def _coerce(self, value):
         if isinstance(value, UOp):
+            self._checked(value)
             return value
-        if isinstance(value, bool):
-            dtype_id = _ffi._lib.poly_dtype_id_by_name(b'bool')
-            return UOp(self.ctx, _ffi._lib.poly_uop_const_int_by_id(self.ctx, int(value), dtype_id))
-        if isinstance(value, int):
-            return UOp(self.ctx, _ffi._lib.poly_uop_const_int(self.ctx, value))
-        if isinstance(value, float):
-            return UOp(self.ctx, _ffi._lib.poly_uop_const_float(self.ctx, value))
-        raise TypeError(f'cannot convert {type(value).__name__} to UOp')
+        self._checked()
+        return UOp.const(value, ctx=self.ctx)
 
     def _coerce_like(self, value, ref):
         if isinstance(value, UOp):
+            self._checked(value)
             return value
         if not isinstance(value, (int, float)):
             raise TypeError(f'cannot convert {type(value).__name__} to UOp')
@@ -409,19 +781,32 @@ class UOp:
         return self._coerce(value)
 
     @staticmethod
-    def const(value, dtype=None, *, ctx=None):
+    def cconst(b, dtype):
+        return UOp.const(b).cast(dtype)
+
+    @staticmethod
+    def const(b=..., dtype=None, *, value=..., ctx=None):
         """Create a scalar in Tensor's default context, or the explicit owner."""
+        value = _required_arg(b, value, 'b', 'value')
         if isinstance(value, UOp):
             if ctx is not None and _ptr_value(ctx) != _ptr_value(value.ctx):
                 raise ValueError('UOp.const context mismatch')
             return value if dtype is None else value.cast(dtype)
-        if ctx is None:
-            from .. import _default_ctx
-            ctx = _default_ctx
+        ctx = _factory_context(ctx)
         if dtype is not None:
             dtype = to_dtype(dtype)
             dtype_name = INVERSE_DTYPES_DICT.get(dtype.name, dtype.name)
             dtype_id = _ffi._lib.poly_dtype_id_by_name(dtype_name.encode('utf-8'))
+            # ctypes silently narrows Python integers before entering C.
+            if isinstance(value, int) and not -(1 << 63) <= value < (1 << 63):
+                if dtype == dtypes.weakint:
+                    return UOp.const(value, ctx=ctx)
+                if dtypes.is_float(dtype) or dtype == dtypes.bool:
+                    value = dtype.const(value)
+                elif 0 <= value < 1 << 64:
+                    return UOp(ctx, _ffi._lib.poly_uop_const_uint_by_id(ctx, value, dtype_id))
+                else:
+                    raise OverflowError('typed UOp integer exceeds the native integer domain')
             raw = (_ffi._lib.poly_uop_const_int_by_id(ctx, value, dtype_id)
                    if isinstance(value, int)
                    else _ffi._lib.poly_uop_const_float_by_id(ctx, float(value), dtype_id))
@@ -582,6 +967,66 @@ class UOp:
         # compares against True. poly_uop_cast returns self for an exact dtype.
         return self.cast(dtypes.bool).ne(True)
 
+    def detach(self):
+        return self._wrap(_ffi._lib.poly_uop_detach(self.ctx, self.raw))
+
+    def square(self):
+        return self._wrap(_ffi._lib.poly_uop_square(self.ctx, self.raw))
+
+    def relu(self):
+        return self._wrap(_ffi._lib.poly_uop_relu(self.ctx, self.raw))
+
+    def exp(self):
+        return self._wrap(_ffi._lib.poly_uop_exp(self.ctx, self.raw))
+
+    def log(self):
+        return self._wrap(_ffi._lib.poly_uop_log(self.ctx, self.raw))
+
+    def log10(self):
+        return self._wrap(_ffi._lib.poly_uop_log10(self.ctx, self.raw))
+
+    def abs(self):
+        return self._wrap(_ffi._lib.poly_uop_abs(self.ctx, self.raw))
+
+    def sign(self):
+        return self._wrap(_ffi._lib.poly_uop_sign(self.ctx, self.raw))
+
+    def sigmoid(self):
+        return self._wrap(_ffi._lib.poly_uop_sigmoid(self.ctx, self.raw))
+
+    def silu(self):
+        return self._wrap(_ffi._lib.poly_uop_silu(self.ctx, self.raw))
+
+    def cos(self):
+        return self._wrap(_ffi._lib.poly_uop_cos(self.ctx, self.raw))
+
+    def cosh(self):
+        return self._wrap(_ffi._lib.poly_uop_cosh(self.ctx, self.raw))
+
+    def sinh(self):
+        return self._wrap(_ffi._lib.poly_uop_sinh(self.ctx, self.raw))
+
+    def atanh(self):
+        return self._wrap(_ffi._lib.poly_uop_atanh(self.ctx, self.raw))
+
+    def floor(self):
+        return self._wrap(_ffi._lib.poly_uop_floor(self.ctx, self.raw))
+
+    def ceil(self):
+        return self._wrap(_ffi._lib.poly_uop_ceil(self.ctx, self.raw))
+
+    def round(self):
+        return self._wrap(_ffi._lib.poly_uop_round(self.ctx, self.raw))
+
+    def isnan(self):
+        return self._wrap(_ffi._lib.poly_uop_isnan(self.ctx, self.raw))
+
+    def isinf(self):
+        return self._wrap(_ffi._lib.poly_uop_isinf(self.ctx, self.raw))
+
+    def rsqrt(self):
+        return self._wrap(_ffi._lib.poly_uop_rsqrt(self.ctx, self.raw))
+
     def sqrt(self):
         return self._alu1('SQRT')
 
@@ -611,7 +1056,7 @@ class UOp:
     def reduce(self, *ranges, op='ADD'):
         if not isinstance(op, str):
             raise TypeError('UOp.reduce expects op as a string name')
-        arr = (_ffi._ptr * len(ranges))(*[r.raw if isinstance(r, UOp) else r for r in ranges]) if ranges else None
+        arr = self._input_array(ranges)
         raw = _ffi._lib.poly_uop_reduce(self.ctx, _ffi.OPS[op], self.raw, arr, len(ranges))
         return UOp(self.ctx, raw) if raw else None
 

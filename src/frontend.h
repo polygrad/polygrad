@@ -268,6 +268,18 @@ PolyUOp *poly_uop_randn_by_id(
 );
 
 /* UOp field inspection for opaque-handle language bindings. */
+/* Borrowed metadata for Python UOp inspection. Unsupported payloads return NULL. */
+const char *poly_uop_read_arg(
+    PolyUOp *u,
+    int field,
+    int64_t *a,
+    int64_t *b,
+    double *f,
+    const void **data
+);
+PolyUOp *poly_uop_simplify(PolyCtx *ctx, PolyUOp *u);
+int poly_uop_alu_arity(int op);
+
 int poly_uop_op(PolyUOp *u);
 int poly_uop_dtype_id(PolyCtx *ctx, PolyUOp *u);
 int poly_uop_n_src(PolyUOp *u);

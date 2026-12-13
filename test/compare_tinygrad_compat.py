@@ -64,7 +64,7 @@ def compare_case(name, tc, pc, entries):
     return result
 
 
-def tensor_inventory(reference, candidate):
+def public_inventory(reference, candidate):
     # A wider signature may accept all reference calls. Keep the inventory
     # separate from both the explicit signature checks and runtime comparisons.
     common = reference.keys() & candidate.keys()
@@ -106,6 +106,10 @@ def main():
             mismatches.append(f"{name}: tinygrad {expected}, polygrad {actual}")
     if mismatches:
         raise RuntimeError("public API signatures differ\n" + "\n".join(mismatches))
+    if not tg.get("uop_contracts") or tg["uop_contracts"] != pg.get("uop_contracts"):
+        names = tg.get("uop_contracts", {}).keys() | pg.get("uop_contracts", {}).keys()
+        failures = [k for k in sorted(names) if tg["uop_contracts"].get(k) != pg["uop_contracts"].get(k)]
+        raise RuntimeError(f"UOp contracts differ: {failures}")
     entries = graph_compare.validate_register(
         graph_compare.load(ROOT / "test/fixtures/parity_divergences.json"),
         ROOT / "references/tinygrad_latest",
@@ -113,7 +117,9 @@ def main():
 
     report = {"schema_version": 1, "reference_commit": commit, "cases": {},
               "matching_signatures": len(tg["signatures"]),
-              "tensor_api": tensor_inventory(tg["tensor_api"], pg["tensor_api"]),
+              "tensor_api": public_inventory(tg["tensor_api"], pg["tensor_api"]),
+              "matching_uop_contracts": len(tg["uop_contracts"]),
+              "uop_api": public_inventory(tg["uop_api"], pg["uop_api"]),
               "summary": {"pass": 0, "fail": 0}}
     for name in sorted(tg["cases"]):
         result = compare_case(name, tg["cases"][name], pg["cases"][name], entries)

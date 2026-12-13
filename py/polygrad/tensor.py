@@ -17,7 +17,8 @@ import numpy as np
 
 from . import _ffi
 from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
-from polygrad.uop.ops import UOp
+from polygrad.uop.ops import (UOp, _argfix, _int64_array, _kernel_context, _normalize_expand_shape,
+                              _pair_array, _shape_from_uop)
 from polygrad.device import Buffer
 from polygrad.helpers import TRAINING, _required_arg, _logical_policy_name, _logical_state_name, _normalize_logical_policy
 
@@ -170,57 +171,6 @@ def _device_mismatch(left, right):
     return left is not None and right is not None and left != right
 
 
-def _int64_array(vals):
-    """Convert a Python sequence to a ctypes int64 array."""
-    n = len(vals)
-    arr = (ctypes.c_int64 * n)(*vals)
-    return arr, n
-
-
-def _argfix(*args):
-    # Pinned helpers.argfix: a sequence and positional dimensions cannot mix.
-    if args and args[0].__class__ in (tuple, list):
-        if len(args) != 1:
-            raise ValueError(f'bad arg {args}')
-        return tuple(args[0])
-    return args
-
-
-def _pair_array(pairs):
-    """Convert a sequence of (a, b) pairs to a contiguous int64 array."""
-    n = len(pairs)
-    flat = (ctypes.c_int64 * (n * 2))()
-    for i, (a, b) in enumerate(pairs):
-        flat[i * 2] = a
-        flat[i * 2 + 1] = b
-    return flat, n
-
-
-def _shape_from_uop(ctx, uop):
-    """Read tinygrad-style shape tuple from a UOp.
-
-    Static dimensions are returned as ints. Symbolic dimensions are returned as
-    UOp wrappers around ALU BUFFER variables and AFTER/STORE bindings, matching
-    tinygrad's `uop.shape`. `poly_uop_max_shape_dims` exposes max_shape storage.
-    """
-    ndim = _ffi._lib.poly_uop_ndim(ctx, uop)
-    if ndim <= 0:
-        return ()
-    dims = _ffi._lib.poly_uop_max_shape_dims(ctx, uop)
-    out = []
-    for i in range(ndim):
-        dim_raw = _ffi._lib.poly_uop_shape_dim(ctx, uop, i)
-        if dim_raw:
-            value = ctypes.c_int64()
-            if _ffi._lib.poly_uop_const_i64(dim_raw, ctypes.byref(value)) == 0:
-                out.append(int(value.value))
-            else:
-                out.append(UOp(ctx, dim_raw))
-        else:
-            out.append(dims[i])
-    return tuple(out)
-
-
 def _slice_indices_size(ctx, uop, dim, size):
     if isinstance(size, UOp):
         dims = _ffi._lib.poly_uop_max_shape_dims(ctx, uop)
@@ -335,13 +285,6 @@ def _broadcast_shape_pair(ctx, a, b):
         else:
             raise IndexError(f'shape mismatch: objects cannot be broadcast to a single shape {(a, b)}')
     return tuple(result)
-
-
-def _normalize_expand_shape(current_shape, requested_shape):
-    ndim = max(len(current_shape), len(requested_shape))
-    cur = (1,) * (ndim - len(current_shape)) + tuple(current_shape)
-    req = (1,) * (ndim - len(requested_shape)) + tuple(requested_shape)
-    return tuple(c if r == -1 or r is None else r for c, r in zip(cur, req))
 
 
 def _make_tuple(value, count):
@@ -1167,7 +1110,11 @@ class Tensor:
             for t in srcs
         )
         placeholders = [UOp.placeholder_like(t.uop, slot=i) for i, t in enumerate(contig)]
-        body = fxn(*placeholders)
+        token = _kernel_context.set(self._ctx)
+        try:
+            body = fxn(*placeholders)
+        finally:
+            _kernel_context.reset(token)
         if not isinstance(body, UOp):
             raise TypeError('custom_kernel fxn must return a UOp SINK body')
         input_arr = (_ffi._ptr * len(contig))(*[t._tensor for t in contig])
