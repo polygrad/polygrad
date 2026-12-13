@@ -169,6 +169,14 @@ without exponentiating them. `x.logErfcx()` computes the log scaled complementar
 error function without forming its exponential factor. Snake-case aliases
 `log_ndtr`, `ndtri_exp` and `log_erfcx` are also available.
 
+`x.maskedSelect(mask, size, fillValue)` selects values in row-major order.
+`x.nonzero(size, fillValue)` returns int32 coordinates. Specify a size for
+JIT capture. Excess rows are truncated and missing rows are filled with
+zero by default. Without a size, the length requires a host read. Use
+`await x.maskedSelectAsync(mask)` and `await x.nonzeroAsync()` on WebGPU.
+`weights.multinomial(3)` draws three indices per row without replacement.
+The second argument enables replacement.
+
 ### Reading And Updating Data
 
 Polygrad tensors are lazy. Build expressions freely, then call `realize()` or
@@ -315,6 +323,11 @@ without accumulating them. The seed and targets must belong to the same runtime.
 `pg.nn.optim.RMSprop(params, {lr, alpha, eps, momentum, weightDecay})` provides
 uncentered RMSprop with zero square averages and epsilon outside the square
 root. State uses at least float32. It shares the C optimizer builder with Python.
+
+For SGD, Adam, AdamW, LARS and LAMB, pass `{fused: true}` to update all
+parameters as one flat vector. LARS and LAMB then share one trust ratio
+across parameters, which changes training. Separate updates remain the default.
+
 `await optimizer.dispose()` releases optimizer-owned state and rejects later
 steps. It preserves parameters, their gradients, buffers and supplied learning-rate
 Tensors. Replacing `optimizer.lr` does not transfer ownership to the

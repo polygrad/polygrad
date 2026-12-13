@@ -142,6 +142,13 @@ z = y.relu().sum(axis=1)
 picked = x.gather(1, Tensor([[0, 2], [1, 3], [0, 1]], dtype="int32"))
 ```
 
+`x.masked_select(mask)` returns values in row-major order. `x.nonzero()`
+returns an int32 row of coordinates for each nonzero value. Both read the
+output length back to the host. Pass `size=N` to avoid that read during JIT
+capture. This truncates excess rows and pads short results with `fill_value`
+(default zero). For weighted sampling, `weights.multinomial(3)` draws three
+indices per row without replacement. Pass `replacement=True` to allow repeats.
+
 Probability math uses shared C implementations: `x.erf()`, `x.erfc()`,
 `x.erfinv()`, `x.ndtri()` (standard Normal quantile), `x.digamma()` and
 `x.lgamma()` (log absolute Gamma). These support autograd and Model capture;
@@ -152,7 +159,31 @@ for its log survival probability; taking `log()` of a CDF can lose the tails.
 without exponentiating them. `x.log_erfcx()` computes the log scaled complementary
 error function without forming its exponential factor.
 
+### Inspecting UOps
+
+`tensor.uop` exposes the current physical graph. Inspect `shape`, `dtype`,
+`op`, `arg`, `src` and `key`. Iterate over `node.toposort()` to visit inputs
+before consumers. `replace(src=...)`, `substitute({old: new})` and `simplify()`
+return immutable graphs. Use nodes from the same runtime. Only a subset of
+Tinygrad's low-level API is available. In particular, inspection of opaque
+compiler metadata and custom rewrite matchers is unsupported.
+
 ### NumPy And Data Updates
+
+`Tensor.from_blob` borrows aligned, writable, C-contiguous CPU storage.
+
+```python
+from polygrad import Tensor, dtypes
+import numpy as np
+
+array = np.arange(6, dtype=np.float32).reshape(2, 3)
+view = Tensor.from_blob(array.ctypes.data, array.shape, dtype=dtypes.float32, device="CPU")
+```
+
+Match the dtype and shape to the allocation. Writes through either view are
+visible to the other. The caller must keep the allocation alive through
+the last use by views, lazy computations and JIT captures. Polygrad cannot
+check the size or lifetime of an arbitrary address.
 
 ```python
 import numpy as np
@@ -283,6 +314,13 @@ Layers include `Linear`, `LayerNorm`, `LayerNorm2d`, `RMSNorm`, `Embedding`,
 `zero_grad()`. Standalone `RMSprop` implements the uncentered update with zero
 square averages and epsilon outside the square root. Options are `lr`, `alpha`,
 `eps`, `momentum` and coupled `weight_decay`. State uses at least float32.
+
+For `SGD`, `Adam`, `AdamW`, `LARS` and `LAMB`, `fused=True` concatenates the
+parameters and gradients for one update, then applies each slice back to
+its parameter. Each moment uses one flat buffer. LARS and LAMB compute a
+single trust ratio across parameters, which changes training. The default
+keeps separate updates. For JIT steps without Tensor arguments, use
+`runtime.jit` when state belongs to an isolated runtime.
 
 `optimizer.dispose()` releases owned state and rejects later steps. It preserves
 parameters, their gradients, nonparameter buffers and supplied learning-rate

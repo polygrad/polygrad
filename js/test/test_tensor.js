@@ -8185,6 +8185,25 @@ async function runTensorTests(pg, createRuntime) {
     assert(pg.nn.loadStateDict(model, {}, {strict: false}).length === 0, 'nonstrict missing keys must skip')
   })
 
+  await test('fused LARS and LAMB use a single trust ratio', async () => {
+    const previous = Tensor.training
+    try {
+      Tensor.training = true
+      for (const name of ['LARS', 'LAMB']) {
+        const a = new Tensor([1], {dtype:'float32'}), b = new Tensor([[10]], {dtype:'float32'})
+        const opt = new pg.nn.optim[name]([a, b], {lr: 0.1, momentum: 0, weightDecay: 0, tcoef: 1, fused: true})
+        a.grad = Tensor.ones(1)
+        b.grad = Tensor.ones(1, 1)
+        const scheduled = opt.scheduleStep()
+        await scheduled[0].realizeAsync(...scheduled.slice(1))
+        assertClose(await a.toArrayAsync(), [0.2893664])
+        assertClose(await b.toArrayAsync(), [9.289367])
+        if (name === 'LAMB') assert(opt.m.length === 1 && opt.m[0].numel() === 2)
+        await opt.dispose()
+      }
+    } finally { Tensor.training = previous }
+  })
+
   await test('nn LARS LAMB and Muon use shared optimizer graphs', async () => {
     const previous = Tensor.training
     try {
