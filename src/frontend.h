@@ -69,6 +69,37 @@ PolyUOp *poly_uop_variable_by_id(
  * varying symbolic extent. Scalar return values cross independent Wasm heaps;
  * no borrowed shape-storage pointer escapes. This does not realize the Tensor. */
 int64_t poly_tensor_static_dim(PolyCtx *ctx, PolyTensor *tensor, int axis);
+PolyTensor *poly_tensor_masked_select_int(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    PolyTensor *mask,
+    int64_t size,
+    bool fixed,
+    int64_t fill
+);
+PolyTensor *poly_tensor_masked_select_float(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    PolyTensor *mask,
+    int64_t size,
+    bool fixed,
+    double fill
+);
+PolyTensor *poly_tensor_nonzero_int(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t size,
+    bool fixed,
+    int64_t fill
+);
+PolyTensor *poly_tensor_nonzero_float(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t size,
+    bool fixed,
+    double fill
+);
+
 PolyTensor *poly_tensor_from_blob_by_id(
     PolyCtx *ctx,
     void *ptr,

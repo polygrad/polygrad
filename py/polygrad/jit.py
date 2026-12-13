@@ -3,16 +3,11 @@
 import functools
 import ctypes
 import time
-import threading
 
 from . import _ffi
 from .runtime.owners import ContextOwners
-from .tensor import BoundVariable, Tensor, Variable, all_tensors
+from .tensor import BoundVariable, Tensor, Variable, all_tensors, _jit_author as _author
 from polygrad.uop.ops import UOp
-
-
-# Host reads on the synchronous author stack can bake values from any Runtime.
-_author = threading.local()
 
 
 def _active_capture():
@@ -80,7 +75,7 @@ def _input_tensors(args, kwargs):
     return names, inputs
 
 
-def _bound_var_items(args, kwargs):
+def _bound_var_items(args, kwargs, ctx):
     values = list(args) + [kwargs[k] for k in sorted(kwargs)]
     for value in list(values):
         if isinstance(value, dict):
@@ -95,6 +90,8 @@ def _bound_var_items(args, kwargs):
             raise JitError('JIT variables must be bound')
         if not isinstance(value, BoundVariable):
             continue
+        if value._ctx != ctx:
+            raise JitError('JIT variables must share the bound Runtime')
         raw = int(value.variable.uop.raw)
         val = int(value.value)
         if raw in seen:
@@ -298,7 +295,16 @@ class TinyJit:
         names, inputs = _input_tensors(args, kwargs)
         if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
             raise JitError('JIT inputs must share the bound Runtime')
-        explicit_var_bindings = _bound_var_items(args, kwargs)
+        # Zero-input programs use the ordinary Tensor factory's context.
+        # An isolated context must own the JIT explicitly via Runtime.jit.
+        if self._runtime is not None:
+            ctx = self._runtime._ctx
+        elif inputs:
+            ctx = inputs[0]._ctx
+        else:
+            from . import _default_ctx
+            ctx = _default_ctx
+        explicit_var_bindings = _bound_var_items(args, kwargs, ctx)
         arr, n = _tensor_array(inputs)
         if self.cnt < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
@@ -308,23 +314,15 @@ class TinyJit:
             # first user callback, before a C capture owns its input signature.
             _input_info(names, inputs, explicit_var_bindings)
             ret = self.fxn(*args, **kwargs)
-            _realize_return(ret, self._runtime._ctx if self._runtime is not None else None)
+            _realize_return(ret, ctx)
         elif self.cnt == 1:
             sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
             if _active_capture() is not None:
                 raise RuntimeError('having TinyJit inside another TinyJit is not supported')
-            if self._runtime is not None:
-                # State-only programs have no input Tensor from which to infer
-                # a PolyCtx. Runtime.jit supplies its explicit context owner.
-                ctx = self._runtime._ctx
-            elif inputs:
-                ctx = inputs[0]._ctx
-                if any(t._ctx != ctx for t in inputs):
-                    raise JitError('JIT inputs must share one PolyCtx')
-            else:
-                raise JitError('JIT requires at least one Tensor input')
+            if any(t._ctx != ctx for t in inputs):
+                raise JitError('JIT inputs must share one PolyCtx')
 
             try:
                 self._jit = _ffi._lib.poly_jit_new(ctx)
@@ -340,7 +338,7 @@ class TinyJit:
                     raise _ffi.context_exception(ctx, 'poly_jit_begin_capture failed', JitError)
                 _author.jit = self
                 ret = self.fxn(*args, **kwargs)
-                _realize_return(ret, ctx if self._runtime is not None else None)
+                _realize_return(ret, ctx)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
                     raise _ffi.context_exception(ctx, "didn't JIT anything", JitError)

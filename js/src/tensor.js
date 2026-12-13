@@ -2814,6 +2814,60 @@ function createBoundTensorClass(runtime) {
       return this.var(axis, keepdim, correction).sqrt()
     }
 
+    _select(mask, size, fill, asyncRead) {
+      if (mask !== null && (!(mask instanceof Tensor) || mask._rt !== this._rt || mask.dtype !== 'bool')) {
+        throw new TypeError('maskedSelect requires a boolean mask from this runtime')
+      }
+      const fixed = size != null
+      const select = n => {
+        if (!Number.isSafeInteger(n) || n < 0) throw new RangeError('size must be a nonnegative integer')
+        const integral = typeof fill === 'bigint' || Number.isSafeInteger(fill)
+        const fn = mask
+          ? (integral ? ffi.poly_tensor_masked_select_int : ffi.poly_tensor_masked_select_float)
+          : (integral ? ffi.poly_tensor_nonzero_int : ffi.poly_tensor_nonzero_float)
+        const args = mask ? [mask._tensor] : []
+        return this._makeResultFromCore(fn(this._ctx, this._tensor, ...args, n, fixed, fill))
+      }
+      if (fixed) return select(size)
+      if (!asyncRead) requireSyncHostBridge('dynamic selection', mask ? 'maskedSelectAsync()' : 'nonzeroAsync()')
+      const count = () => {
+        const values = mask ? mask.expand(this.shape) : this.ne(0)
+        try { return values.sum() }
+        finally { if (values !== mask) values.dispose() }
+      }
+      if (asyncRead) return withTensorReadback(mask ? [this, mask] : [this], async () => {
+        const total = count()
+        try { return select(Number((await total._toArrayAsyncUnleased())[0])) }
+        finally { total.dispose() }
+      })
+      const total = count()
+      try { return select(Number(total.item())) }
+      finally { total.dispose() }
+    }
+
+    maskedSelect(mask, size = null, fillValue = 0) {
+      if (mask == null) throw new TypeError('maskedSelect requires a mask')
+      return this._select(mask, size, fillValue, false)
+    }
+
+    masked_select(mask, size, fillValue) { return this.maskedSelect(mask, size, fillValue) }
+
+    async maskedSelectAsync(mask, size = null, fillValue = 0) {
+      if (mask == null) throw new TypeError('maskedSelect requires a mask')
+      return this._select(mask, size, fillValue, true)
+    }
+
+    nonzero(size = null, fillValue = 0) { return this._select(null, size, fillValue, false) }
+    async nonzeroAsync(size = null, fillValue = 0) { return this._select(null, size, fillValue, true) }
+
+    multinomial(numSamples = 1, replacement = false) {
+      if (![1, 2].includes(this.ndim) || !Number.isSafeInteger(numSamples) || numSamples <= 0 ||
+          (!replacement && numSamples > this.shape[this.ndim - 1])) {
+        throw new RangeError('invalid population or sample count')
+      }
+      return this._makeResultFromCore(ffi.poly_tensor_multinomial(this._ctx, this._tensor, numSamples, replacement))
+    }
+
     gather(dim, index) {
       if (!(index instanceof Tensor)) index = new Tensor(index, { dtype: 'int32', device: this._device })
       if (deviceMismatch(index.device, this.device)) {

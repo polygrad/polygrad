@@ -343,6 +343,7 @@
         "tensor",
         "value"
       ],
+      "scope_note": "User approved the exact multinomial_topk graph pair on 2026-12-13. Random draws and the log2(uniform) / weight score graph match the pin. Only existing stable topk lowering differs.",
       "area": "Floating order statistics with NaNs and stable ties",
       "tinygrad": "Pinned v0.14.0 and CPU snapshot 7bb6492b9 can duplicate a numeric value during floating sort and can return the axis length from argmax when no value matches the reduced maximum.",
       "polygrad": "Order floating inputs using monotone signed keys. All zeros compare equal and NaNs compare above infinity. Sort preserves original positions in ties, and argmax/argmin select the first NaN. Short rows compare ranks directly. Longer rows sort stable integer records with the existing bitonic network. The crossover permutation feeds the next comparison directly, and the final two comparison levels can share a kernel.",
@@ -380,6 +381,10 @@
         "surface_owner_argmin": {
           "tinygrad": "b62e06794addd039e67cef9bf87cd7dfcc0a92d8d86718795329a4d3d9670acf",
           "polygrad": "1555b406c4f9cd0fca90f8a73ce60fdfd3d860c706bd3878f9987fcd61e48f5f"
+        },
+        "multinomial_topk": {
+          "tinygrad": "3014aace2f15ff4de439ebf477a2c4684fe8594ac2a855ff0cd56a99cb0a5b25",
+          "polygrad": "5c6084faa1dd47f8ed8033919c277fbf031933dc2ce0fb0ac6bac5789e0b48d6"
         },
         "topk_occurrence": {
           "tinygrad": "6e4d64787c434f829b70000b5e7a99552653989dba6ffe5881c93b1bd5bb2fa7",
@@ -3566,14 +3571,15 @@
     },
     {
       "id": "PG-PARITY-033",
-      "status": "open_debt",
+      "status": "resolved",
       "stages": ["tensor", "python-api"],
       "area": "nonzero and masked_select API coverage",
       "tinygrad": "Both APIs support data-dependent output lengths and explicit size/fill_value variants usable during JIT capture.",
-      "polygrad": "The Tensor methods are absent, including fixed-size variants. Three upstream JIT cases stop at AttributeError before testing capture or numerical behavior.",
-      "rationale": "This is not solely a dynamic-shape scheduler limitation. test_item_bakes_in_values also stops at the missing method before exercising the host-read guard. Registration grants no allowance or passing result.",
+      "polygrad": "Both methods support fixed-size JIT replay with padding or truncation and a dynamic count read outside capture.",
+      "rationale": "Dynamic output sizes use the existing item guard. The fixed-size graph has no readback.",
       "approval": null,
       "evidence": [
+        "py/tests/test_tensor_selection.py",
         "references/tinygrad_latest/tinygrad/tensor.py:Tensor.nonzero",
         "references/tinygrad_latest/tinygrad/tensor.py:Tensor.masked_select",
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_masked_select_static_size_jittable",
@@ -3581,25 +3587,26 @@
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_item_bakes_in_values",
         "temp/readiness-safety-scope-20260913.lRth9A/upstream/report.json"
       ],
-      "close_when": "Implement the shared Tensor semantics and frontend bindings with fixed-size/JIT and dynamic-size controls, without weakening the capture host-read guard."
+      "close_when": "Keep the upstream JIT cases and local regressions passing."
     },
     {
       "id": "PG-PARITY-034",
-      "status": "open_debt",
+      "status": "resolved",
       "stages": ["python-api", "jit"],
       "area": "Python JIT without Tensor arguments",
       "tinygrad": "TinyJit captures functions using realized closure tensors, including calls with only scalar variable arguments.",
-      "polygrad": "Python raises JitError: JIT requires at least one Tensor input on capture because the wrapper selects its PolyCtx from Tensor arguments. The C begin-capture API admits zero inputs; the observed restriction is in the frontend.",
-      "rationale": "The two upstream cases fail explicitly before replay. This is a context-selection capability gap, not evidence of incorrect replay values. Registration does not approve a divergence.",
+      "polygrad": "Unbound zero-input TinyJit uses the default Tensor context. Use Runtime.jit for isolated contexts.",
+      "rationale": "The same C capture supports closure state and scalar variables. Mixed-context outputs, variables and captured realizations are rejected.",
       "approval": null,
       "evidence": [
+        "py/tests/test_jit_lifetime.py",
         "py/polygrad/jit.py:TinyJit",
         "src/engine/jit.c:poly_jit_begin_capture",
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_implicit_inputs_need_realize",
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_slice_assign_works_without_realize",
         "temp/readiness-safety-scope-20260913.lRth9A/upstream/report.json"
       ],
-      "close_when": "Define and test context ownership for closure-only/scalar-only Python capture, including mixed-context rejection and replay after closure-state writes."
+      "close_when": "Keep the upstream JIT cases and local regressions passing."
     },
     {
       "id": "PG-PARITY-035",

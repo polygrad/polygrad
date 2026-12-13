@@ -32,6 +32,26 @@
 #include "../src/codegen/codegen.h"
 #include "../src/utils.h"
 
+TEST(tensor, selection_rejects_bad_inputs) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  int64_t dims[] = {2, 3};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, dims, 2, POLY_DEVICE_CPU);
+  PolyTensor *mask = poly_tensor_empty(other, POLY_BOOL, dims, 2, POLY_DEVICE_CPU);
+  ASSERT_TRUE(!poly_tensor_masked_select(ctx, x, mask, 2, true, poly_arg_int(0)));
+  ASSERT_TRUE(!poly_tensor_masked_select(ctx, x, x, 2, true, poly_arg_int(0)));
+  ASSERT_TRUE(!poly_tensor_nonzero(ctx, x, INT64_MAX, true, poly_arg_int(0)));
+  ASSERT_TRUE(!poly_tensor_multinomial(ctx, x, 0, true));
+  ASSERT_TRUE(!poly_tensor_multinomial(ctx, x, 4, false));
+  PolyTensor *z = poly_tensor_nonzero(ctx, x, 2, true, poly_arg_int(-1));
+  ASSERT_NOT_NULL(z);
+  ASSERT_NOT_NULL(z->uop_physical);
+  poly_tensor_release(z);
+  poly_tensor_release(mask);
+  poly_tensor_release(x);
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+}
+
 TEST(tensor, from_blob_borrows_cpu_buffer) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_INT_EQ(poly_device_by_name("python:0"), POLY_DEVICE_HOST);

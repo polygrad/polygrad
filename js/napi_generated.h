@@ -2393,6 +2393,48 @@ static napi_value napi_poly_tensor_lu(napi_env env, napi_callback_info info) {
   int rc = poly_tensor_lu(a0, a1, &out[0], &out[1], &out[2]);
   return generated_tensor_outputs(env, rc, out, 3, "poly_tensor_lu");
 }
+static napi_value napi_poly_tensor_masked_select_float(napi_env env, napi_callback_info info) {
+  napi_value argv[6];
+  size_t argc = 6;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 6) {
+    napi_throw_type_error(env, NULL, "poly_tensor_masked_select_float: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  int64_t a3;
+  if (!generated_read_int64_t(env, argv[3], &a3)) return NULL;
+  bool a4;
+  napi_value b4;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[4], &b4));
+  NAPI_CALL(env, napi_get_value_bool(env, b4, &a4));
+  double a5;
+  NAPI_CALL(env, napi_get_value_double(env, argv[5], &a5));
+  return make_external(env, poly_tensor_masked_select_float(a0, a1, a2, a3, a4, a5));
+}
+static napi_value napi_poly_tensor_masked_select_int(napi_env env, napi_callback_info info) {
+  napi_value argv[6];
+  size_t argc = 6;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 6) {
+    napi_throw_type_error(env, NULL, "poly_tensor_masked_select_int: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  int64_t a3;
+  if (!generated_read_int64_t(env, argv[3], &a3)) return NULL;
+  bool a4;
+  napi_value b4;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[4], &b4));
+  NAPI_CALL(env, napi_get_value_bool(env, b4, &a4));
+  int64_t a5;
+  if (!generated_read_int64_t(env, argv[5], &a5)) return NULL;
+  return make_external(env, poly_tensor_masked_select_int(a0, a1, a2, a3, a4, a5));
+}
 static napi_value napi_poly_tensor_matrix_norm(napi_env env, napi_callback_info info) {
   napi_value argv[6];
   size_t argc = 6;
@@ -2680,6 +2722,24 @@ static napi_value napi_poly_tensor_mse_loss(napi_env env, napi_callback_info inf
   PolyTensor *a2 = get_external_nullable(env, argv[2]);
   return make_external(env, poly_tensor_mse_loss(a0, a1, a2));
 }
+static napi_value napi_poly_tensor_multinomial(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_tensor_multinomial: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2;
+  if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
+  bool a3;
+  napi_value b3;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[3], &b3));
+  NAPI_CALL(env, napi_get_value_bool(env, b3, &a3));
+  return make_external(env, poly_tensor_multinomial(a0, a1, a2, a3));
+}
 static napi_value napi_poly_tensor_ndtri(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;
@@ -2766,6 +2826,46 @@ static napi_value napi_poly_tensor_nll_loss(napi_env env, napi_callback_info inf
   NAPI_CALL(env, napi_coerce_to_number(env, argv[5], &v5));
   NAPI_CALL(env, napi_get_value_int32(env, v5, &a5));
   return make_external(env, poly_tensor_nll_loss(a0, a1, a2, a3, a4, a5));
+}
+static napi_value napi_poly_tensor_nonzero_float(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 5) {
+    napi_throw_type_error(env, NULL, "poly_tensor_nonzero_float: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2;
+  if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
+  bool a3;
+  napi_value b3;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[3], &b3));
+  NAPI_CALL(env, napi_get_value_bool(env, b3, &a3));
+  double a4;
+  NAPI_CALL(env, napi_get_value_double(env, argv[4], &a4));
+  return make_external(env, poly_tensor_nonzero_float(a0, a1, a2, a3, a4));
+}
+static napi_value napi_poly_tensor_nonzero_int(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 5) {
+    napi_throw_type_error(env, NULL, "poly_tensor_nonzero_int: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2;
+  if (!generated_read_int64_t(env, argv[2], &a2)) return NULL;
+  bool a3;
+  napi_value b3;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[3], &b3));
+  NAPI_CALL(env, napi_get_value_bool(env, b3, &a3));
+  int64_t a4;
+  if (!generated_read_int64_t(env, argv[4], &a4)) return NULL;
+  return make_external(env, poly_tensor_nonzero_int(a0, a1, a2, a3, a4));
 }
 static napi_value napi_poly_tensor_normalize(napi_env env, napi_callback_info info) {
   napi_value argv[5];

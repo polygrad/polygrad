@@ -214,3 +214,29 @@ def test_foreign_scalar_read_in_capture_author_rejects():
             fn(x)
         assert not fn.captured
         assert (other + 10).item() == 20
+
+
+def test_unbound_closure_uses_default_context_and_rejects_mixed_capture():
+    from polygrad import JitError, Tensor, TinyJit
+    x = Tensor([2.]).realize()
+    fn = TinyJit(lambda: (x * 3).realize())
+    for i in range(5):
+        x.assign(Tensor([float(i)])).realize()
+        assert fn().item() == i * 3
+    assert fn.replay_count == 3
+    with Runtime(device='CPU') as rt:
+        y = rt.Tensor([4.]).realize()
+        with pytest.raises(JitError, match='Runtime'):
+            TinyJit(lambda: y + 1)()
+        with pytest.raises(JitError, match='Runtime'):
+            TinyJit(lambda n: x + 1)(rt.Variable('n', 1, 3).bind(2))
+
+        def mixed():
+            (y + 1).realize()
+            return (x + 1).realize()
+
+        f = TinyJit(mixed)
+        f()
+        with pytest.raises(JitError, match='Runtime'):
+            f()
+        assert not f.captured

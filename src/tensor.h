@@ -813,6 +813,25 @@ PolyTensor *poly_tensor_one_hot(PolyCtx *ctx, PolyTensor *x, int64_t num_classes
 
 PolyTensor *poly_tensor_gather_dim(PolyCtx *ctx, PolyTensor *x, int dim, PolyTensor *index);
 
+/* For data-dependent selections the caller reads the length first, outside
+ * JIT capture. With fixed=true no host read is required. */
+PolyTensor *poly_tensor_masked_select(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    PolyTensor *mask,
+    int64_t size,
+    bool fixed,
+    PolyArg fill
+);
+PolyTensor *poly_tensor_nonzero(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t size,
+    bool fixed,
+    PolyArg fill
+);
+PolyTensor *poly_tensor_multinomial(PolyCtx *ctx, PolyTensor *x, int64_t samples, bool replacement);
+
 PolyTensor *poly_tensor_index_select(PolyCtx *ctx, PolyTensor *x, int dim, PolyTensor *index);
 
 /* OpMixin._getitem's normalized syntax: one row per index, including new

@@ -402,6 +402,10 @@ def _uop_dtype_name(ctx, uop, default='float32'):
     return _dtype_name_from_id(dtype_id, default)
 
 
+# Execution in another context would escape the synchronous JIT capture.
+_jit_author = threading.local()
+
+
 def _creation_meta(kwargs):
     # Static constructors do not have input tensors to inherit ctx/device from,
     # so centralize the frontend defaults instead of re-encoding them per op.
@@ -985,6 +989,10 @@ class Tensor:
 
     @staticmethod
     def _core_realize_batch(ctx, targets, *, update_stats=True):
+        author = getattr(_jit_author, 'jit', None)
+        if author is not None and ctx != author._ctx:
+            from .jit import JitError
+            raise JitError('captured computations must share one Runtime')
         n = len(targets)
         in_arr = (_ffi._ptr * n)(*[t._tensor for t in targets])
         out_arr = (_ffi._ptr * n)()
@@ -2934,6 +2942,42 @@ class Tensor:
 
     def std(self, axis=None, keepdim=False, correction=1):
         return self.var(axis=axis, keepdim=keepdim, correction=correction).sqrt()
+
+    def _select(self, mask, size, fill_value):
+        fixed = size is not None
+        if not fixed:
+            # item() is the sole host read and enforces the JIT capture guard.
+            values = self.ne(0) if mask is None else mask.expand(self.shape)
+            size = int(values.sum().item()) if values.numel() else 0
+        size = _require_i64(size, 'size')
+        if size < 0:
+            raise ValueError('size must be nonnegative')
+        fill = _py_scalar(fill_value)
+        lib = _ffi._lib
+        if isinstance(fill, int):
+            fill = _require_i64(fill, 'fill_value')
+            fn = lib.poly_tensor_nonzero_int if mask is None else lib.poly_tensor_masked_select_int
+        else:
+            fn = lib.poly_tensor_nonzero_float if mask is None else lib.poly_tensor_masked_select_float
+        args = () if mask is None else (mask._tensor,)
+        core = fn(self._ctx, self._tensor, *args, size, fixed, fill)
+        return self._make_result_from_core(core, None)
+
+    def masked_select(self, mask, size=None, fill_value=0):
+        self._check_runtime(mask)
+        if mask.dtype != dtypes.bool:
+            raise RuntimeError(f'masked_select expects bool mask tensor, got {mask.dtype}')
+        return self._select(mask, size, fill_value)
+
+    def nonzero(self, size=None, fill_value=0):
+        return self._select(None, size, fill_value)
+
+    def multinomial(self, num_samples=1, replacement=False):
+        assert self.ndim in (1, 2) and num_samples > 0, 'expected a vector or matrix and positive sample count'
+        assert replacement or num_samples <= self.shape[-1], 'no replacement samples must not exceed population size'
+        core = _ffi._lib.poly_tensor_multinomial(
+            self._ctx, self._tensor, _require_i64(num_samples, 'num_samples'), replacement)
+        return self._make_result_from_core(core, None)
 
     def gather(self, dim, index):
         if not isinstance(index, Tensor):

@@ -1175,6 +1175,24 @@ def case_batchnorm_float32():
     return {"physical": out.uop, "logical": logical(out)}
 
 
+def case_masked_select():
+    x = realized_empty(2, 3)
+    mask = Tensor.empty(3, dtype="bool", device="CPU").realize()
+    out = x.masked_select(mask, size=4, fill_value=-1)
+    return {"physical": out.uop, "logical": logical(out)}
+
+
+def case_nonzero():
+    out = realized_empty(2, 3).nonzero(size=4, fill_value=-1)
+    return {"physical": out.uop, "logical": logical(out)}
+
+
+def case_multinomial(replacement):
+    Tensor.manual_seed(42)
+    out = realized_empty(2, 3).multinomial(2, replacement=replacement)
+    return {"physical": out.uop, "logical": logical(out)}
+
+
 def case_gather_float32():
     x = realized_empty(2, 3)
     index = Tensor.empty(2, 2, dtype="int32", device="CPU").realize()
@@ -1989,6 +2007,10 @@ CASES = {
     "full_const_pair": ("tensor", case_full_const_pair),
     "full_singleton": ("tensor", case_full_singleton),
     "gather_float16": ("tensor", case_gather_float16),
+    "masked_select": ("tensor", case_masked_select),
+    "nonzero": ("tensor", case_nonzero),
+    "multinomial_cdf": ("tensor", lambda: case_multinomial(True)),
+    "multinomial_topk": ("tensor", lambda: case_multinomial(False)),
     "gather_float32": ("tensor", case_gather_float32),
     "gather_moved_index": ("tensor", case_gather_moved_index),
     "gather_occurrence": ("tensor", case_gather_occurrence),

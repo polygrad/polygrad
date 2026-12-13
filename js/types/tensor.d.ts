@@ -262,6 +262,12 @@ export interface Tensor extends UnaryMethods<Tensor> {
   sort(dim?: number, descending?: boolean): Pair
   argsort(dim?: number, descending?: boolean): Tensor
   topk(k: number, dim?: number, largest?: boolean, sorted?: boolean): Pair
+  maskedSelect(mask: Tensor, size?: number | null, fillValue?: number | bigint): Tensor
+  masked_select(mask: Tensor, size?: number | null, fillValue?: number | bigint): Tensor
+  maskedSelectAsync(mask: Tensor, size?: number | null, fillValue?: number | bigint): Promise<Tensor>
+  nonzero(size?: number | null, fillValue?: number | bigint): Tensor
+  nonzeroAsync(size?: number | null, fillValue?: number | bigint): Promise<Tensor>
+  multinomial(numSamples?: number, replacement?: boolean): Tensor
   gather(dim: number, index: Tensor): Tensor
   takeAlongAxis(index: Tensor, axis: number): Tensor
   oneHot(numClasses: number): Tensor

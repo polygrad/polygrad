@@ -175,6 +175,48 @@ int64_t poly_tensor_static_dim(PolyCtx *ctx, PolyTensor *tensor, int axis) {
   return lo >= 0 && lo == hi ? lo : -1;
 }
 
+PolyTensor *poly_tensor_masked_select_int(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    PolyTensor *mask,
+    int64_t size,
+    bool fixed,
+    int64_t fill
+) {
+  return poly_tensor_masked_select(ctx, x, mask, size, fixed, poly_arg_int(fill));
+}
+
+PolyTensor *poly_tensor_masked_select_float(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    PolyTensor *mask,
+    int64_t size,
+    bool fixed,
+    double fill
+) {
+  return poly_tensor_masked_select(ctx, x, mask, size, fixed, poly_arg_float(fill));
+}
+
+PolyTensor *poly_tensor_nonzero_int(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t size,
+    bool fixed,
+    int64_t fill
+) {
+  return poly_tensor_nonzero(ctx, x, size, fixed, poly_arg_int(fill));
+}
+
+PolyTensor *poly_tensor_nonzero_float(
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t size,
+    bool fixed,
+    double fill
+) {
+  return poly_tensor_nonzero(ctx, x, size, fixed, poly_arg_float(fill));
+}
+
 PolyTensor *poly_tensor_from_blob_by_id(
     PolyCtx *ctx,
     void *ptr,

@@ -183,6 +183,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_lstsq: (a0, a1, a2) => Module._poly_tensor_lstsq((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_lstsq_rcond: (a0, a1, a2, a3) => Module._poly_tensor_lstsq_rcond((a0 || 0), (a1 || 0), (a2 || 0), a3),
   poly_tensor_lu: (a0, a1) => callTensorOutputs(Module._poly_tensor_lu, [(a0 || 0), (a1 || 0)], 'poly_tensor_lu', 3),
+  poly_tensor_masked_select_float: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_masked_select_float((a0 || 0), (a1 || 0), (a2 || 0), integer64(a3, false), +!!a4, a5),
+  poly_tensor_masked_select_int: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_masked_select_int((a0 || 0), (a1 || 0), (a2 || 0), integer64(a3, false), +!!a4, integer64(a5, false)),
   poly_tensor_matrix_norm: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_matrix_norm((a0 || 0), (a1 || 0), Number(a2), Number(a3), Number(a4), +!!a5),
   poly_tensor_matrix_rank: (a0, a1, a2, a3, a4) => Module._poly_tensor_matrix_rank((a0 || 0), (a1 || 0), a2, a3, +!!a4),
   poly_tensor_max: (a0, a1, a2, a3, a4) => {
@@ -214,6 +216,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_minimum: (a0, a1, a2) => Module._poly_tensor_minimum((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_mish: (a0, a1) => Module._poly_tensor_mish((a0 || 0), (a1 || 0)),
   poly_tensor_mse_loss: (a0, a1, a2) => Module._poly_tensor_mse_loss((a0 || 0), (a1 || 0), (a2 || 0)),
+  poly_tensor_multinomial: (a0, a1, a2, a3) => Module._poly_tensor_multinomial((a0 || 0), (a1 || 0), integer64(a2, false), +!!a3),
   poly_tensor_ndtri: (a0, a1) => Module._poly_tensor_ndtri((a0 || 0), (a1 || 0)),
   poly_tensor_ndtri_exp: (a0, a1) => Module._poly_tensor_ndtri_exp((a0 || 0), (a1 || 0)),
   poly_tensor_neg: (a0, a1) => Module._poly_tensor_neg((a0 || 0), (a1 || 0)),
@@ -222,6 +225,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     return callWithArrays(Module._poly_tensor_newton_schulz, [(a0 || 0), (a1 || 0), Number(a2), a3, Number(a4), a5], [3])
   },
   poly_tensor_nll_loss: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_nll_loss((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), Number(a5)),
+  poly_tensor_nonzero_float: (a0, a1, a2, a3, a4) => Module._poly_tensor_nonzero_float((a0 || 0), (a1 || 0), integer64(a2, false), +!!a3, a4),
+  poly_tensor_nonzero_int: (a0, a1, a2, a3, a4) => Module._poly_tensor_nonzero_int((a0 || 0), (a1 || 0), integer64(a2, false), +!!a3, integer64(a4, false)),
   poly_tensor_normalize: (a0, a1, a2, a3, a4) => Module._poly_tensor_normalize((a0 || 0), (a1 || 0), a2, Number(a3), a4),
   poly_tensor_one_hot: (a0, a1, a2) => Module._poly_tensor_one_hot((a0 || 0), (a1 || 0), integer64(a2, false)),
   poly_tensor_pad_mode: (a0, a1, a2, a3, a4) => {

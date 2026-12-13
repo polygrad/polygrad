@@ -4531,6 +4531,25 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(arr, [0, 1, 0, 1, 0])
   })
 
+  await test('pinned selection fixed and dynamic masks', async () => {
+    const x = new Tensor([[1, 0, 3], [4, 5, 0]], {dtype:'float32'})
+    const mask = new Tensor([true, false, true], {dtype:'bool'})
+    assertClose(await x.maskedSelect(mask, 5, -0.5).toArray(), [1, 3, 4, 0, -0.5])
+    assertClose(await x.masked_select(mask, 2).toArray(), [1, 3])
+    assertClose(await x.nonzero(5, -1).toArray(), [0, 0, 0, 2, 1, 0, 1, 1, -1, -1])
+    assertClose(await (await x.maskedSelectAsync(mask)).toArray(), [1, 3, 4, 0])
+    assertClose(await (await x.nonzeroAsync()).toArray(), [0, 0, 0, 2, 1, 0, 1, 1])
+    if (pg.device !== 'webgpu') assertClose(await x.maskedSelect(mask).toArray(), [1, 3, 4, 0])
+  })
+
+  await test('pinned selection multinomial draws', isolatedRuntime(async rt => {
+    const x = new rt.Tensor([[1, 0, 3], [0, 5, 1]], {dtype:'float32'})
+    rt.Tensor.manualSeed(42)
+    assertClose(await x.multinomial(2, true).toArrayAsync(), [2, 2, 1, 1])
+    rt.Tensor.manualSeed(42)
+    assertClose(await x.multinomial(2).toArrayAsync(), [2, 0, 1, 2])
+  }))
+
   await test('gather matches tinygrad probe', async () => {
     const t = new Tensor([[1, 2], [3, 4]])
     const idx = new Tensor(new Int32Array([0, 0, 1, 0]), { dtype: 'int32' }).reshape(2, 2)
