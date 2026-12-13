@@ -3587,7 +3587,10 @@
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_item_bakes_in_values",
         "temp/readiness-safety-scope-20260913.lRth9A/upstream/report.json"
       ],
-      "close_when": "Keep the upstream JIT cases and local regressions passing."
+      "resolution": {
+        "evidence": "The upstream fixed-size mask and nonzero cases and dynamic capture guard passed. Both maintained fixed-size graphs match the pin.",
+        "closed_on": "2026-12-13"
+      }
     },
     {
       "id": "PG-PARITY-034",
@@ -3606,7 +3609,10 @@
         "references/tinygrad_latest/test/unit/test_jit_footguns.py:test_slice_assign_works_without_realize",
         "temp/readiness-safety-scope-20260913.lRth9A/upstream/report.json"
       ],
-      "close_when": "Keep the upstream JIT cases and local regressions passing."
+      "resolution": {
+        "evidence": "The upstream implicit-input and scalar slice-assignment cases passed, as did zero-input multinomial replay and the mixed-runtime rejection tests.",
+        "closed_on": "2026-12-13"
+      }
     },
     {
       "id": "PG-PARITY-035",
