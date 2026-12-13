@@ -8,6 +8,11 @@ signed minimum and -1 as operands, tightens Model
 checkpoint replacement to require complete persistent state, adds JavaScript
 WebGPU submission controls, and fixes compiler, math, and residency defects.
 
+- Fix a crash in native CPU kernels built with GCC 11 when a tensor view
+  starts at an offset that lacks vector alignment.
+- Speed up repeated calls to some float32 softmax and activation kernels
+  on AVX2 CPUs by letting Clang vectorize independent outputs. Compiling
+  a new kernel can take longer. The reduction order stays unchanged.
 - Fix native DISK transfers of transposed, padded and strided views.
   Failed transfers could append zeros to the source file. Unsupported
   operations now fail before allocating temporary storage on that file.
