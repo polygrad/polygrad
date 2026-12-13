@@ -8,6 +8,22 @@ checkpoint replacement to require complete persistent
 state, adds `webgpuSubmissionPolicy`, resolves browser CommonJS imports without
 custom aliases, and fixes WebGPU, compiler, and residency defects.
 
+- Add Tensor methods and `linalg` functions for SVD, symmetric
+  eigendecomposition, pivoted LU, determinants, pseudoinverses, norms,
+  rank, condition numbers and Newton–Schulz iteration. Gradients of
+  individual singular vectors and eigenvectors require separated values.
+- Change `lstsq` to apply the relative cutoff to singular values directly.
+  Earlier versions applied it to their squares. A float32 diagonal system
+  with entries 1 and 0.001 now retains both directions by default.
+  `lstsq` and `pinv` default to `1e-5` for float32 and `1e-12` for
+  float64. For consistent rank estimates, set the same tolerance on
+  `matrixRank({rtol: t, atol: 0})` and both solvers.
+- Use `x.qr({stable: true})` to scale columns before QR on extreme
+  inputs. The default QR algorithm is unchanged.
+- Models containing precompiled function calls need a runtime that can
+  place those calls. Older readers can fail at placement. Extensions
+  importing the new functions require a runtime exporting them, even
+  though the native ABI remains 109.
 - Replace the legacy Model and import error records with shared diagnostics.
   Native callers can copy the error and check whether a failed operation may
   have written output before deciding to retry.
