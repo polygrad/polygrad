@@ -964,8 +964,10 @@ divided by its Frobenius norm plus `eps` (default `1e-7`).
 
 The Tensor constructor accepts positional `device` and `dtype`. Both
 `matmul(x=...)` and the earlier Polygrad spelling `matmul(other=...)` work.
-The optimizer base accepts `fused=False`. Fused optimizer updates remain
-unsupported and raise `NotImplementedError`.
+SGD, Adam, AdamW, LARS and LAMB support `fused=True` in Python and
+`{fused: true}` in JavaScript. This packs parameters for one update. LARS
+and LAMB then compute a single trust ratio across all parameters. Separate
+updates remain the default.
 
 `Tensor.einsum("ij,jk->ik", a, b, dtype=polygrad.dtypes.float64)`
 multiplies in the operands' promoted dtype and sums in float64. In
@@ -1057,11 +1059,15 @@ separately on resident inputs. This Polygrad diagnostic includes least
 squares and records per-sample kernel launches, numerical errors and a
 digest of each case’s output arrays. Readback is outside the timer.
 
-The public Tensor APIs do not yet provide
-`nonzero`/`masked_select` (including fixed-size variants), or borrowed-pointer `from_blob`
-construction. Tinygrad's `PYTHON` backend name is not an alias for Polygrad's
-`INTERP` backend. These are compatibility limits, not passing upstream tests;
-the reviewed [Tensor](test/fixtures/tinygrad_upstream_014_baseline.json),
+Use `x.nonzero(size=n)` or `x.masked_select(mask, size=n)` inside a Python
+JIT. Omitting `size` requires reading the result length on the host. See
+the [JavaScript guide](js/README.md) for the corresponding WebGPU calls.
+Python's `Tensor.from_blob` borrows a writable, aligned CPU allocation.
+The caller must keep it alive through all views, deferred uses and JIT
+replays. The device name `PYTHON` resolves to `HOST`.
+
+The [Python guide](py/README.md) covers graph inspection and rewrites
+with the supported subset of Tinygrad's UOp API. The reviewed [Tensor](test/fixtures/tinygrad_upstream_014_baseline.json),
 [operation](test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json) and
 [NN/optimizer](test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json) baselines
 keep nonpassing cases explicit, including unsupported Python compiler-private
