@@ -580,8 +580,17 @@ Native file-backed tensors use C-owned `DISK:<path>` storage. Python
 `Tensor.empty(..., device='DISK:<path>')` constructs lazy storage with that
 identity; it does not open or initialize the file. JS uses
 `Tensor.empty(shape, {device: 'disk:<path>'})`.
-DISK is not a compute backend. Wasm does not implement native file mapping:
-load bytes in JavaScript and pass typed arrays through the host-buffer API.
+
+For a transposed or strided view, use an explicit transfer such as
+`Tensor(path).reshape(4, 6).T.to("CPU")` in Python. Polygrad copies a
+contiguous range and applies the remaining view operations on the receiving
+device. A small strided result can require copying the entire backing
+buffer. Slice a contiguous range first when possible.
+
+DISK supports storage only. Move the tensor to a compute device before
+arithmetic or numeric casts. A direct file-to-file copy must be contiguous.
+Wasm callers can load bytes in JavaScript and pass typed arrays through
+the host-buffer API.
 JS does not currently provide Python's Tensor path constructor.
 
 </details>

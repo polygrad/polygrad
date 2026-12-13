@@ -9195,6 +9195,48 @@ TEST(realize, disk_reshaped_views_batch_copy_preserves_offsets_and_counts) {
   PASS();
 }
 
+TEST(realize, disk_permute_copies_selected_range_before_compute) {
+  char path[PATH_MAX], name[64];
+  snprintf(name, sizeof(name), "disk_permute_%ld.bin", (long)getpid());
+  ASSERT_TRUE(disk_test_path(path, sizeof(path), name));
+  FILE *file = fopen(path, "wb");
+  ASSERT_NOT_NULL(file);
+  uint8_t bytes[32];
+  for (int i = 0; i < 32; i++)
+    bytes[i] = (uint8_t)i;
+  ASSERT_TRUE(fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes));
+  ASSERT_INT_EQ(fclose(file), 0);
+
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *disk = poly_buffer_from_file(ctx, path, poly_dtype_id_by_name("uint8"));
+  ASSERT_NOT_NULL(disk);
+  PolyUOp *slice = poly_uop_shrink(ctx, disk, (int64_t[][2]){{4, 10}}, 1);
+  PolyUOp *matrix = poly_uop_reshape(ctx, slice, (int64_t[]){2, 3}, 2);
+  PolyUOp *view = poly_uop_permute(ctx, matrix, (int64_t[]){1, 0}, 2);
+  PolyUOp *copy = poly_uop_copy_to_device(ctx, view, poly_device_uop(ctx, POLY_DEVICE_CPU));
+  ASSERT_NOT_NULL(copy);
+  ASSERT_PTR_EQ(copy->src[0], view);
+  PolyUOp *root = poly_uop_contiguous(ctx, copy);
+  PolyUOp *out = NULL;
+  PolyUOp *linear = poly_test_linear_values(ctx, &root, 1, &out);
+  ASSERT_NOT_NULL(linear);
+  /* DISK supplies the contiguous six-byte range. The CPU kernel owns the
+   * permutation, including when a larger file backs the input. */
+  ASSERT_INT_EQ(linear->n_src, 2);
+  ASSERT_TRUE(poly_test_linear_call_is_copy(linear, 0));
+  ASSERT_FALSE(poly_test_linear_call_is_copy(linear, 1));
+  PolyUOp *source = poly_test_linear_call_buffer(linear, 0, 1);
+  ASSERT_NOT_NULL(source);
+  ASSERT_INT_EQ(poly_uop_device(source), POLY_DEVICE_DISK);
+  ASSERT_INT_EQ(poly_uop_numel(ctx, source), 6);
+  ASSERT_INT_EQ(poly_uop_device(poly_test_linear_call_buffer(linear, 1, 0)), POLY_DEVICE_CPU);
+  ASSERT_PTR_EQ(copy->src[0], view);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(unlink(path), 0);
+  PASS();
+}
+
 TEST(realize, direct_movement_disk_copy_matches_pinned_creation_pipeline) {
   char path[PATH_MAX], name[64];
   snprintf(name, sizeof(name), "disk_direct_%ld.bin", (long)getpid());

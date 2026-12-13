@@ -8,6 +8,9 @@ checkpoint replacement to require complete persistent
 state, speeds up NumPy readback and JIT input validation, and fixes compiler,
 math, and residency defects.
 
+- Fix native DISK transfers of transposed, padded and strided views.
+  Failed transfers could append zeros to the source file. Unsupported
+  operations now fail before allocating temporary storage on that file.
 - Add Tensor methods and `polygrad.linalg` functions for SVD, symmetric
   eigendecomposition, pivoted LU, determinants, pseudoinverses, norms,
   rank, condition numbers and Newton–Schulz iteration. Gradients of

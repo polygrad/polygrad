@@ -1555,6 +1555,37 @@ static PolyUOp *contiguous_mops_to_view(PolyCtx *ctx, PolyUOp *c) {
   return ret;
 }
 
+/* PG-DIV-079, tinygrad pm_disk_copy. Try a contiguous storage view first
+ * so slicing a mapped file can still transfer just the requested range.
+ * A DISK temporary would allocate against the input filename and could
+ * extend it before a kernel fails. Only the receiving device can compute. */
+static PolyUOp *copy_disk_view(PolyCtx *ctx, PolyUOp *copy, PolyDevice target) {
+  PolyUOp *view = copy->src[0];
+  while (view->op == POLY_OP_CONTIGUOUS && view->n_src == 1)
+    view = view->src[0];
+  if (poly_uop_has_buffer_identity(view) || view->op == POLY_OP_AFTER || view->op == POLY_OP_COPY)
+    return copy;
+
+  if (!poly_device_can_execute(target) || !poly_transform_to_call_after_result_view_op(view->op)) {
+    poly_error_set(
+        ctx, "TRANSFER_UNSUPPORTED", "buffer.copy",
+        "DISK cannot execute this operation. Copy the source to a compute device first."
+    );
+    return NULL;
+  }
+
+  /* Replace only the data operand. PAD and SHRINK have two additional
+   * shape operands. A BITCAST can change item size, so copy its input dtype.
+   * The original COPY tag must not publish the untransformed storage. */
+  PolyUOp *src[3];
+  if (copy->n_src != 1 || view->n_src < 1 || view->n_src > 3) return NULL;
+  src[0] = poly_uop1(ctx, POLY_OP_COPY, view->src[0]->dtype, view->src[0], copy->arg);
+  if (!src[0]) return NULL;
+  for (int i = 1; i < view->n_src; i++)
+    src[i] = view->src[i];
+  return poly_uop_replace_src(ctx, view, src);
+}
+
 /* tinygrad callify tags every CONTIGUOUS, not only the requested outer root.
  * Materialize nested boundaries into the same batched STORE sink and retain a
  * becomes-map entry so already-built live consumers read the realized value.
@@ -1705,6 +1736,22 @@ static PolyUOp *poly_transform_to_call_rewrite_nested_contiguous(
   if (ret->op == POLY_OP_COPY && ret->n_src >= 1) {
     PolyDevice source_device = poly_uop_device(ret->src[0]);
     PolyDevice copy_device = poly_uop_device(ret);
+    if (source_device == POLY_DEVICE_DISK) {
+      PolyUOp *moved = copy_disk_view(ctx, ret, copy_device);
+      if (moved != ret) {
+        /* Re-enter through the shared memo so nested movements reuse the
+         * same transfer and a newly exposed file slice can become a view. */
+        PolyUOp *out =
+            moved ? poly_transform_to_call_rewrite_nested_contiguous(ctx, moved, outer, tctx, memo)
+                  : NULL;
+        if (!out) {
+          tctx->failed = true;
+          return NULL;
+        }
+        poly_map_set(memo, poly_ptr_hash(u), u, out, poly_ptr_eq);
+        return out;
+      }
+    }
     bool from_creation = source_device == POLY_DEVICE_HOST || source_device == POLY_DEVICE_DISK;
     if (from_creation && copy_device != POLY_DEVICE_AUTO && copy_device != POLY_DEVICE_HOST &&
         copy_device != POLY_DEVICE_DISK) {

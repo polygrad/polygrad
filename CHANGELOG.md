@@ -8,6 +8,9 @@ signed minimum and -1 as operands, tightens Model
 checkpoint replacement to require complete persistent state, adds JavaScript
 WebGPU submission controls, and fixes compiler, math, and residency defects.
 
+- Fix native DISK transfers of transposed, padded and strided views.
+  Failed transfers could append zeros to the source file. Unsupported
+  operations now fail before allocating temporary storage on that file.
 - Add C, Python and JavaScript APIs for SVD, symmetric
   eigendecomposition, pivoted LU, determinants, pseudoinverses, norms,
   rank, condition numbers and Newton–Schulz iteration. Gradients of

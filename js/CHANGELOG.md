@@ -8,6 +8,9 @@ checkpoint replacement to require complete persistent
 state, adds `webgpuSubmissionPolicy`, resolves browser CommonJS imports without
 custom aliases, and fixes WebGPU, compiler, and residency defects.
 
+- Fix native DISK transfers of transposed, padded and strided views.
+  Failed transfers could append zeros to the source file. Unsupported
+  operations now fail before allocating temporary storage on that file.
 - Add Tensor methods and `linalg` functions for SVD, symmetric
   eigendecomposition, pivoted LU, determinants, pseudoinverses, norms,
   rank, condition numbers and Newton–Schulz iteration. Gradients of

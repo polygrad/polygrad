@@ -25,6 +25,34 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-079",
+      "kind": "upstream_backport",
+      "upstream_commits": [
+        "c2d5144b54016e570a0b9e937f56f9860d422e53",
+        "a54b973a2d04ce068cc0c860d22c8d57d0870e51"
+      ],
+      "status": "approved",
+      "stages": [
+        "callify",
+        "linear",
+        "execution"
+      ],
+      "area": "Explicit copies of native DISK views to compute devices",
+      "tinygrad": "v0.14.0 moves selected movements through COPY but excludes SHRINK, RESHAPE and BITCAST. Composing a transpose with these operations can require a renderer on DISK. A bare realized COPY of a transpose can still alias the input file.",
+      "polygrad": "After trying a contiguous storage view, transfer the backing range and apply the remaining movements or bitcasts on the receiving compute device. Preserve the storage dtype on transfer, the view dtype on output and independent storage after realization. Reject unsupported computation on DISK before allocating file-backed temporaries.",
+      "rationale": "An intermediate on a DISK source can grow the input file during a failed read. Preserve direct offset transfers, file identities and bytes. Implicit cross-device assignment and tensor construction are unchanged.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/tensor.py:pm_early_transform_tensor_graph",
+        "src/engine/realize.c:copy_disk_view",
+        "test/test_realize.c:disk_permute_copies_selected_range_before_compute",
+        "py/tests/test_readback.py:test_disk_copy_moves_views_to_compute_device",
+        "py/tests/test_readback.py:test_disk_copy_bitcast_preserves_storage_dtype",
+        "py/tests/test_readback.py:test_disk_copy_rejects_compute_without_mutating_files",
+        "js/test/test_native.js:runDiskCopy"
+      ],
+      "close_when": "Verify the replacement pin stages these DISK views without changing either file on failure and passes the copy, alias and range tests."
+    },
+    {
       "id": "PG-DIV-078",
       "status": "approved",
       "stages": ["codegen"],

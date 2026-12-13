@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-13",
-  "basis": "Clang 14 text-path review of 104 units including the extracted linear algebra builders. The extraction, matcher helper and precompiled output allocation move four Tensor, two matcher and two realization findings. Their statements, checkers, messages, columns and dispositions are unchanged.",
+  "basis": "Clang 14 text-path review of 104 units including the extracted linear algebra builders. The extraction, matcher helper and precompiled output allocation move four Tensor, two matcher and two realization findings. Their statements, checkers, messages, columns and dispositions are unchanged. The DISK transfer rewrite follows both reviewed realization sites and does not change either path.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -161,7 +161,7 @@
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
       "src/engine/jit.c": "b2ec4fdfda6ee8a4de8fac629103b910fa882b2d3fb89ea2f5543f8179388154",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
-      "src/engine/realize.c": "2c7444f124243d469eb0db2a9a880c0df1ce508f5e9450ac096f570c5015e4ee",
+      "src/engine/realize.c": "7af0f96db1403cd9aaf21a26041c8638ed7e17b3de2b260d366de591042ad9dc",
       "src/engine/realize.h": "0efb03179b956db6da7005b5ef2094237cacd641837d2bf4b86a36d5e06366c1",
       "src/engine/schedule.c": "827eec1575d1e1f33b3e9abdf67251af7c9872975e426e80584d3109f2e38ab1",
       "src/engine/schedule.h": "f63a347c434a7727ffe1c29dc2ae5e9d223bb0605b74359e49c5d1419a7ef1be",

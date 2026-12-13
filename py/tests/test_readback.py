@@ -79,3 +79,91 @@ def test_numpy_readback_disk(tmp_path):
         np.testing.assert_array_equal(x.numpy(), values)
         np.testing.assert_array_equal(x[2:6].numpy(), values[2:6])
         assert path.read_bytes() == values.tobytes()
+
+
+@pytest.mark.parametrize('dtype', ['uint8', 'float32'])
+@pytest.mark.parametrize('layout', ['transpose', 'expand', 'pad', 'strided', 'reshape', 'slice'])
+def test_disk_copy_moves_views_to_compute_device(tmp_path, dtype, layout):
+    data = np.arange(24, dtype=dtype).reshape(4, 6)
+    path = tmp_path / 'matrix.bin'
+    path.write_bytes(data.tobytes())
+    x = pg.Tensor(path, dtype=getattr(pg.dtypes, dtype)).reshape(4, 6)
+    if layout == 'transpose':
+        view, expected = x.T.contiguous(), data.T
+    elif layout == 'expand':
+        view, expected = x[:1].expand(5, 6), np.broadcast_to(data[:1], (5, 6))
+    elif layout == 'pad':
+        view, expected = x.pad(((1, 1), (0, 0))), np.pad(data, ((1, 1), (0, 0)))
+    elif layout == 'strided':
+        view, expected = x[:, ::2], data[:, ::2]
+    elif layout == 'reshape':
+        view, expected = x.T.reshape(2, 12), data.T.reshape(2, 12)
+    else:
+        view, expected = x.T[1:3], data.T[1:3]
+
+    device = os.environ.get('POLY_DEV') or 'CPU'
+    moved = view.to(device)
+    dst = pg.Tensor.zeros(*expected.shape, dtype=view.dtype, device=device).contiguous().realize()
+    dst.assign(moved).realize()
+    np.testing.assert_array_equal(dst.numpy(), expected)
+    a, b = moved + 1, moved + 2
+    a.realize(b)
+    np.testing.assert_array_equal(a.numpy(), expected + 1)
+    np.testing.assert_array_equal(b.numpy(), expected + 2)
+    np.testing.assert_array_equal(moved.numpy(), expected)
+    assert path.read_bytes() == data.tobytes()
+
+
+def test_disk_copy_bitcast_preserves_storage_dtype(tmp_path):
+    data = np.arange(24, dtype='uint8').reshape(4, 6)
+    path = tmp_path / 'matrix.bin'
+    path.write_bytes(data.tobytes())
+    x = pg.Tensor(path).reshape(4, 6)
+    # BITCAST before vs after the transpose groups different adjacent bytes.
+    a = x[1:3].bitcast(pg.dtypes.uint16).T
+    b = x[1:3].T.bitcast(pg.dtypes.uint16)
+    np.testing.assert_array_equal(a.to('CPU').numpy(), data[1:3].view('uint16').T)
+    np.testing.assert_array_equal(b.to('CPU').numpy(), data[1:3].T.copy().view('uint16'))
+    assert path.read_bytes() == data.tobytes()
+
+
+@pytest.mark.parametrize('layout', ['pad', 'expand', 'transpose', 'cast', 'add'])
+def test_disk_copy_rejects_compute_without_mutating_files(tmp_path, layout):
+    src, dst = tmp_path / 'source.bin', tmp_path / 'destination.bin'
+    src.write_bytes(bytes(range(24)))
+    dst.write_bytes(b'unchanged')
+    x = pg.Tensor(src).reshape(4, 6)
+    padded = x.pad(((1, 1), (0, 0)))
+    if layout == 'cast':
+        bad = padded.float().to('CPU')
+    elif layout == 'add':
+        bad = (padded + 1).to('CPU')
+    else:
+        view = {'pad': padded, 'expand': x[:1].expand(6, 6), 'transpose': x.T}[layout]
+        bad = view.to(f'DISK:{dst}')
+    with pytest.raises(RuntimeError) as error:
+        bad.realize()
+    assert src.read_bytes() == bytes(range(24))
+    assert dst.read_bytes() == b'unchanged'
+    assert error.value.code == 'TRANSFER_UNSUPPORTED'
+
+
+def test_disk_copy_contiguous_reshape_preserves_files(tmp_path):
+    src, dst = tmp_path / 'source.bin', tmp_path / 'destination.bin'
+    src.write_bytes(bytes(range(24)))
+    dst.write_bytes(b'x' * 32)
+    pg.Tensor(src).reshape(4, 6).to(f'DISK:{dst}').realize()
+    assert src.read_bytes() == bytes(range(24))
+    assert dst.read_bytes() == bytes(range(24)) + b'x' * 8
+
+
+def test_disk_copy_realize_owns_storage(tmp_path):
+    path = tmp_path / 'matrix.bin'
+    data = np.arange(24, dtype=np.uint8).reshape(4, 6)
+    path.write_bytes(data.tobytes())
+    moved = pg.Tensor(path).reshape(4, 6).T.to('CPU').realize()
+    # Overwrite in place so any remaining mapping sees the change.
+    with path.open('r+b') as f:
+        f.write(b'x' * data.size)
+    np.testing.assert_array_equal(moved.numpy(), data.T)
+    assert path.read_bytes() == b'x' * data.size
