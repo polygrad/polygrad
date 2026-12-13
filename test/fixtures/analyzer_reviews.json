@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-12",
-  "basis": "Clang 14 text-path review of all 103 units after the linear algebra, scheduling and graph changes. The final Tensor changes shift four existing einsum, rearrange and scatter findings by 119 lines. Retain the reviewed statements, messages, columns, checkers and dispositions. No new warnings are allowed.",
+  "reviewed_on": "2026-12-13",
+  "basis": "Clang 14 text-path review of 104 units including the extracted linear algebra builders. The extraction, matcher helper and precompiled output allocation move four Tensor, two matcher and two realization findings. Their statements, checkers, messages, columns and dispositions are unchanged.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -35,6 +35,7 @@
       "src/kernels/segment.c",
       "src/kernels/select.c",
       "src/kernels/webgpu.c",
+      "src/linalg.c",
       "src/loaders/bind.c",
       "src/loaders/decoded.c",
       "src/loaders/gguf_decode.c",
@@ -160,7 +161,7 @@
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
       "src/engine/jit.c": "b2ec4fdfda6ee8a4de8fac629103b910fa882b2d3fb89ea2f5543f8179388154",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
-      "src/engine/realize.c": "ca63f0550206eaac98c75876a8af5276ffa47bde0882cb9c620ab58d0741309c",
+      "src/engine/realize.c": "2c7444f124243d469eb0db2a9a880c0df1ce508f5e9450ac096f570c5015e4ee",
       "src/engine/realize.h": "0efb03179b956db6da7005b5ef2094237cacd641837d2bf4b86a36d5e06366c1",
       "src/engine/schedule.c": "827eec1575d1e1f33b3e9abdf67251af7c9872975e426e80584d3109f2e38ab1",
       "src/engine/schedule.h": "f63a347c434a7727ffe1c29dc2ae5e9d223bb0605b74359e49c5d1419a7ef1be",
@@ -182,6 +183,7 @@
       "src/kernels/segment.c": "cf97a206187ecc7137791d5439d576d31f091af6338c948c8596e12719d9eb0d",
       "src/kernels/select.c": "daf0b87f90641a68b117fe0eb4a08f55449eef5df7fb7c71019da70ac43a51b7",
       "src/kernels/webgpu.c": "38a3b450cfbb1c73d03e9c4bb272f8c36359437a96030a105fdf5b58de2ff5ec",
+      "src/linalg.c": "7d306f100aa11d97cfb9a34caea5a00f291eed2a0f93e035f38189a75c14dd38",
       "src/loaders/bind.c": "2cbace51c371d24efb34c1ee8205ecc0c83a46635b6bcb99bd27879f07180804",
       "src/loaders/bind.h": "c9182cfb8850a69985caa7ac794dbb6b7ce531da3cb75bd78f0275db73fcfeab",
       "src/loaders/decoded.c": "21ae838638f472abc599d89a014aa6ff1343773415b5907fdf60ad42b4a0b91e",
@@ -286,8 +288,9 @@
       "src/schedule/schedule.h": "6ceae7ada76713f3c9344e8b8a95b16d23aa703b8fc3a8439d1f886aa6033c91",
       "src/selftest.c": "960a68364b81f58911325c2321368b428c5d71daa472f3815f7cfdd1958d0121",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "9ed442a6894d7d74188ac3ebfe7d43c58c7fc3cf52d7b955e893214ff07b48bc",
+      "src/tensor.c": "b304d8e78e9949dac078fe78122b59eaaa5fe06ab7f288782b2cb4210d67832b",
       "src/tensor.h": "85e5eef856cca74ecafbf2713a342db66f7b2f37e07a0cff28bffd756cb341b9",
+      "src/tensor_internal.h": "66e06bbb1e9b6e961d242ce06ceb49ad6a045d1a7cde49b574066de2cab41b76",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
       "src/tokenizer_unicode.h": "85de7153a678ba06b70a1848a1a220269fae21e4b20360d0f732474fb37f10c5",
@@ -298,10 +301,10 @@
       "src/uop/ops.h": "c69aa938df438c86828a993206c68c3e9fa192bbcb4bf3d07cefb6744225e30c",
       "src/uop/spec.c": "88c2125c5fd8e4342c0eaa15d0de5033b50e6a7e58edde5d5441a650220dcb3d",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "65b58902c032a93a05aa73c605cbba180be68742c26ded94884e2eee90db3eac",
+      "src/uop/symbolic.c": "d2bf046bb4f7a095930e3979c594d31170ec77a57ac998dceea407a6ae00af29",
       "src/uop/symbolic.h": "8d090de546afcbc9df90ca7f64a4691884487959d464fcf9d5583cfb30f27f21",
-      "src/uop/upat.c": "9e3ccd737f641864aebabdc8a7b0cec9358fb1578c172442036e3bd8badb2df5",
-      "src/uop/upat.h": "5e1e5efaac6d12bab5abaf28cd8844028e4fa134ae746f8775a886e527b1044d",
+      "src/uop/upat.c": "434cee06e2b2d1ef14c027f066d425e1a71ce421cfd6e077ae559632c5cf45ba",
+      "src/uop/upat.h": "610d861b6c39a908e41a9af45ef9441841c67f3e2a258d61845a8e72a824c8c4",
       "src/uop/weak.c": "3928baf865cc17bd7657bc850cde83c8265e0d43350b920778ace7e9dbb55a47",
       "src/uop/weak.h": "d0f3f949f8edf4e2e3ceb2dfba421d7a1c8114db26dea9ce2771ab0c4616695c",
       "src/utils.c": "b920a2e457b363c2cd11b1b6174bd9d557ebe6c4f8cdbc210957214bf770204f",
@@ -415,7 +418,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 1299,
+      "line": 1316,
       "column": 23,
       "message": "Array access (from variable 'deps') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -424,7 +427,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 1349,
+      "line": 1366,
       "column": 46,
       "message": "Access to field 'dtype' results in a dereference of a null pointer (loaded from variable 'source')",
       "checker": "core.NullDereference",
@@ -964,16 +967,16 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 10809,
+      "line": 8820,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "poly_uop_einsum first obtains each complete shape through uop_shape and rejects negative rank. It requires the input specification length to equal that rank, copies all dimensions into trace_shapes, and keeps trace specification length and x_ndim synchronized whenever a repeated axis is removed. Thus ci2<slen indexes the initialized x_shape prefix."
+      "rationale": "poly_uop_einsum first obtains each complete shape through poly_uop_shape and rejects negative rank. It requires the input specification length to equal that rank, copies all dimensions into trace_shapes, and keeps trace specification length and x_ndim synchronized whenever a repeated axis is removed. Thus ci2<slen indexes the initialized x_shape prefix."
     },
     {
       "path": "src/tensor.c",
-      "line": 10901,
+      "line": 8912,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -982,21 +985,21 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 11279,
+      "line": 9290,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
       "disposition": "false_positive",
-      "rationale": "Rearrange starts with all ndim entries copied by successful uop_shape, then each unflatten step fills every new_shape entry before copying and updating cur_ndim. The token bijection and cur_ndim==n_lt check bound permutation indices. Each flatten group validates gs/ge against cur_ndim, reads only its initialized prefix, fills all nn result slots, then updates the stored prefix/count together."
+      "rationale": "Rearrange starts with all ndim entries copied by successful poly_uop_shape, then each unflatten step fills every new_shape entry before copying and updating cur_ndim. The token bijection and cur_ndim==n_lt check bound permutation indices. Each flatten group validates gs/ge against cur_ndim, reads only its initialized prefix, fills all nn result slots, then updates the stored prefix/count together."
     },
     {
       "path": "src/tensor.c",
-      "line": 11531,
+      "line": 9542,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
       "disposition": "false_positive",
-      "rationale": "poly_pad_to_scatter_self requires uop_shape to return ndim+1. For every positive rank, uop_shape validates cached dims/out_shape and copies all shape.ndim dimensions before returning. Therefore i<ndim accesses initialized cur_shape and the caller-provided self_shape."
+      "rationale": "poly_pad_to_scatter_self requires poly_uop_shape to return ndim+1. For every positive rank, poly_uop_shape validates cached dims/out_shape and copies all shape.ndim dimensions before returning. Therefore i<ndim accesses initialized cur_shape and the caller-provided self_shape."
     },
     {
       "path": "src/uop/symbolic.c",
@@ -1045,7 +1048,7 @@
     },
     {
       "path": "src/uop/upat.c",
-      "line": 991,
+      "line": 1000,
       "column": 23,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",
@@ -1054,7 +1057,7 @@
     },
     {
       "path": "src/uop/upat.c",
-      "line": 993,
+      "line": 1002,
       "column": 5,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",
