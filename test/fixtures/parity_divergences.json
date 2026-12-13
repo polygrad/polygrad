@@ -32,6 +32,7 @@
         "a54b973a2d04ce068cc0c860d22c8d57d0870e51"
       ],
       "status": "approved",
+      "approval": "User 2026-12-13 requested the DISK repair and merge into main. The backport covers explicit native DISK transfers of views and bitcasts to compute devices and rejection of unsupported transfers before file mutation.",
       "stages": [
         "callify",
         "linear",
@@ -55,6 +56,7 @@
     {
       "id": "PG-DIV-078",
       "status": "approved",
+      "approval": "User 2026-12-13 approved PG-DIV-078 as scoped to preserving all-Invalid STACK lane shapes through masked scalarization in devectorizer2. Ordinary symbolic folding stays unchanged.",
       "stages": ["codegen"],
       "area": "Preserve all-Invalid STACK lanes in devectorizer2",
       "tinygrad": "The leading invalid_pat.broadcast() rule in symbolic_simple folds STACK(Invalid, ...) to a scalar. Reshaping six such lanes to (2, 3) then raises ValueError during devectorize2.",

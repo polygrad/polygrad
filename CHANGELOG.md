@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (Unreleased)
+## 0.8.0
 
 This release adds the native `polygrad` CLI and Linux C SDK, introduces runtime
 errors for integer division or remainder with a zero divisor or the dtype's

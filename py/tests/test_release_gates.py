@@ -59,12 +59,16 @@ def test_upstream_backports_have_explicit_provenance():
     for number in range(27, 33):
         assert entries[f'PG-DIV-{number:03}']['kind'] == 'upstream_backport'
     for entry in entries.values():
-        if entry.get('kind') != 'upstream_backport':
+        backport = entry.get('kind') == 'upstream_backport'
+        if backport or entry['status'] == 'approved':
+            approval = entry.get('approval')
+            assert isinstance(approval, str) and approval.strip(), entry['id']
+        if not backport:
             continue
         commits = entry['upstream_commits']
         assert commits and len(commits) == len(set(commits))
         assert all(re.fullmatch('[0-9a-f]{40}', commit) for commit in commits)
-        assert entry['stages'] and entry['approval'] and entry['evidence'] and entry['close_when']
+        assert entry['stages'] and entry['evidence'] and entry['close_when']
 
 
 @pytest.mark.parametrize('backend', ['cuda', 'hip'])
