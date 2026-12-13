@@ -770,9 +770,12 @@ static void render_memory_ctype(
   if (lanes <= 1) return;
   /* fbdf00b6c: CPU views promise scalar alignment, not vector alignment.
    * Clang ignores aligned on an inline cast type; it must qualify a typedef.
-   * Register values keep their existing vector type and arithmetic. */
+   * GCC 11 ignores the reduced alignment if vector_size is on the same
+   * declaration. Complete the vector type before qualifying the typedef. */
   int alignment = poly_dtype_itemsize(dt);
-  sb_printf(decls, "  typedef %s mem%d __attribute__((aligned(%d)));\n", buf, id, alignment);
+  sb_printf(
+      decls, "  typedef __typeof__(%s) mem%d __attribute__((aligned(%d)));\n", buf, id, alignment
+  );
   snprintf(buf, cap, "mem%d", id);
 }
 
