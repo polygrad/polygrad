@@ -5755,6 +5755,12 @@ async function runTensorTests(pg, createRuntime) {
     assertClose([await tiny.lstsq(mixed).square().sum().item()], [5], 1e-5)
   })
 
+  await test('linalg materializes a generated identity for precompiled steps', async () => {
+    const x = Tensor.eye(2)
+    assertClose(await x.pinv().toArray(), [1, 0, 0, 1], 1e-6)
+    assertClose(await x.svdvals().toArray(), [1, 1], 1e-6)
+  })
+
   await test('linalg least squares retains subnormal projections', async () => {
     const t = 2 ** -149
     const a = new Tensor([[t], [0]], {dtype: 'float32'})

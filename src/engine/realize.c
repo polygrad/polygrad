@@ -70,6 +70,7 @@ typedef struct {
   PolyMap *device_memo;
   PolyMap *axis_memo;
   PolyMap *precompiled_sinks;
+  PolyUOp *requested_sink; /* Borrowed during callify. */
   bool effect_sink; /* Existing STORE targets. Only lower precompiled functions. */
   bool publication_phase;
   bool failed;
@@ -294,6 +295,21 @@ static PolyUOp *poly_transform_to_call_after_result_buffer(PolyCtx *ctx, PolyUOp
   return ret;
 }
 
+/* A generated function input can have no device. Its temporary outputs
+ * still share kernels with the caller's stores. Use a scalar destination
+ * only when all requested roots agree, independent of their order. */
+static PolyUOp *precompiled_destination(PolyCtx *ctx, PolyTransformToCallCtx *tctx) {
+  PolyUOp *sink = tctx ? tctx->requested_sink : NULL;
+  if (!sink) return NULL;
+  PolyUOp *device = NULL;
+  for (int i = 0; i < sink->n_src; i++) {
+    PolyUOp *next = poly_uop_device_uop_cached(ctx, sink->src[i], tctx->device_memo);
+    if (!next || next->arg.kind != POLY_ARG_STRING || (device && device != next)) return NULL;
+    device = next;
+  }
+  return device;
+}
+
 /* Pinned callify's UOp.empty_like creates only a BUFFER identity. Physical
  * allocation belongs to exec_copy/exec_kernel, where CALL output slots are
  * prepared. Keeping construction lazy also lets a LINEAR be inspected or
@@ -313,6 +329,7 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
    * immutable subgraphs are evaluated once. Keep the equivalent cache scoped
    * to this callify pass so exact-device discovery stays linear in UOp count. */
   PolyUOp *device = poly_uop_device_uop_cached(ctx, like, tctx ? tctx->device_memo : NULL);
+  if (!device && like->op == POLY_OP_GETTUPLE) device = precompiled_destination(ctx, tctx);
   if (!device) device = poly_device_uop(ctx, poly_device_default());
   if (!device || shape.ndim < 0 || shape.ndim > POLY_MAX_DIMS) return NULL;
 
@@ -1958,6 +1975,7 @@ PolyUOp *poly_transform_to_call_with_map(
     poly_map_destroy(shared_rewrite_memo);
     return poly_transform_to_call_fail(&tctx, out_uops, n);
   }
+  tctx.requested_sink = big_sink;
   big_sink = poly_transform_to_call_rewrite_nested_contiguous(
       ctx, big_sink, NULL, &tctx, shared_rewrite_memo
   );
@@ -2285,7 +2303,7 @@ PolyUOp *poly_linear_effect_sink(
    * calls before wrapping the SINK, retaining the original STORE targets.
    * Reuse the same bottom-up pass as Tensor.realize for shared selectors. */
   if (sink->has_precompiled_function) {
-    PolyTransformToCallCtx tctx = {.effect_sink = true};
+    PolyTransformToCallCtx tctx = {.requested_sink = sink, .effect_sink = true};
     PolyMap *memo = poly_map_new(256);
     if (!memo) return NULL;
     sink = poly_transform_to_call_rewrite_nested_contiguous(ctx, sink, NULL, &tctx, memo);

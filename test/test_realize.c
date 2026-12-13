@@ -4692,6 +4692,45 @@ TEST(realize, precompiled_copied_output_keeps_dependency_on_store_value) {
   PASS();
 }
 
+TEST(realize, precompiled_generated_result_uses_consumer_device) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  /* The same generated input can feed separate requests on different
+   * devices. Its PARAM has no device to propagate through the call. */
+  PolyUOp *one = poly_uop_reshape(ctx, poly_uop_const_float(ctx, 1), (int64_t[]){1}, 1);
+  PolyUOp *input = poly_uop1(ctx, POLY_OP_CONTIGUOUS, POLY_FLOAT32, one, poly_arg_none());
+  PolyUOp *p = poly_uop_param(ctx, 0, input);
+  PolyUOp *body =
+      poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_add(ctx, p, p), poly_arg_none());
+  PolyCallInfo info = {.precompile = true};
+  PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, input, poly_arg_call_info(&info));
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_GETTUPLE, POLY_FLOAT32, fn, poly_arg_int(0));
+  ASSERT_NOT_NULL(value);
+  ASSERT_INT_EQ(poly_uop_device(value), POLY_DEVICE_AUTO);
+  PolyDevice devices[] = {POLY_DEVICE_CPU, POLY_DEVICE_INTERP};
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *other = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, devices[i]);
+    PolyUOp *request = poly_uop_add(ctx, other, value), *result = NULL;
+    PolyUOp *outer = poly_transform_to_call(ctx, &request, 1, &result);
+    ASSERT_NOT_NULL(outer);
+    int n = 0, calls = 0;
+    PolyUOp **topo = poly_uop_toposort_alloc(ctx, outer, &n);
+    ASSERT_NOT_NULL(topo);
+    for (int j = 0; j < n; j++) {
+      PolyUOp *call = topo[j];
+      if (call->op != POLY_OP_CALL || call->arg.kind != POLY_ARG_CALL_INFO ||
+          !call->arg.call_info->precompile)
+        continue;
+      ASSERT_INT_EQ(call->n_src, 3);
+      ASSERT_INT_EQ(poly_uop_device(call->src[2]), devices[i]);
+      calls++;
+    }
+    poly_uop_toposort_free(topo);
+    ASSERT_INT_EQ(calls, 1);
+  }
+  poly_ctx_destroy(ctx);
+}
+
 TEST(realize, precompiled_shared_body_rebinds_ordered_output_slots) {
   /* The same TUPLE can be called with an extra unused input. Its output
    * PARAM slots must move, and even identical signatures need fresh storage. */

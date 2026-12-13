@@ -143,19 +143,60 @@ def test_svd_and_qr_rank_deficient_batches(m, n, full):
     _check_svd(a, *(t.numpy() for t in factors), full, 1e-5)
 
 
-def _step_uses(factors):
+def _spectral_steps(factors):
     pending = [t.uop for t in factors]
-    seen, uses = set(), {}
+    seen = set()
     while pending:
         node = pending.pop()
         if node.raw in seen:
             continue
         seen.add(node.raw)
         if node.op_name == 'FUNCTION':
-            body = node.src[0].raw
-            uses[body] = uses.get(body, 0) + 1
+            yield node
         pending.extend(node.src)
+
+
+def _step_uses(factors):
+    uses = {}
+    for step in _spectral_steps(factors):
+        body = step.src[0].raw
+        uses[body] = uses.get(body, 0) + 1
     return sorted(uses.values())
+
+
+@pytest.mark.parametrize('op', ['lstsq', 'pinv', 'eigh', 'svd', 'svdvals'])
+def test_spectral_steps_materialize_storage_free_inputs(op):
+    # eye builds its diagonal from ranges. No input buffer supplies the
+    # address needed by the first invocation of the precompiled step.
+    x = Tensor.eye(2)
+    if op == 'lstsq':
+        out, expected = x.lstsq(Tensor.ones(2, 1)), np.ones((2, 1))
+    elif op == 'pinv':
+        out, expected = x.pinv(), np.eye(2)
+    elif op == 'svdvals':
+        out, expected = x.svdvals(), np.ones(2)
+    elif op == 'eigh':
+        w, v = x.eigh()
+        out, expected = (v * w) @ v.T, np.eye(2)
+    else:
+        u, s, vh = x.svd(False)
+        out, expected = (u * s) @ vh, np.eye(2)
+
+    inputs = {step.src[1].op_name for step in _spectral_steps([out])}
+    assert inputs - {'GETTUPLE'} == {'CONTIGUOUS'}
+    np.testing.assert_allclose(out.numpy(), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+def test_generated_factors_follow_the_consumer_device(device):
+    # A generated matrix has no input device. Its first temporary must
+    # agree with the requested stores even if POLY_DEV selects another one.
+    x = Tensor.eye(2).pinv()
+    a, b = x.clone(device), (x + 2).clone(device)
+    Tensor.realize(a, b)
+    assert a.device == b.device == device
+    np.testing.assert_array_equal(a.numpy(), np.eye(2))
+    np.testing.assert_array_equal(b.numpy(), np.eye(2) + 2)
 
 
 def test_spectral_step_reuse_and_single_pair_refinement():

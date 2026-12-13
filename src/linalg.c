@@ -777,6 +777,13 @@ static PolyUOp *linalg_iterate(
     int64_t count
 ) {
   if (!state || !step) return NULL;
+  /* A packed state like cat(eye, eye) has no backing storage. The usual
+   * contiguous() call then returns its input unchanged, but the first
+   * precompiled step needs a buffer even for generated data. */
+  if (state->op != POLY_OP_CONTIGUOUS && poly_uop_device(state) == POLY_DEVICE_AUTO) {
+    state = poly_uop1(ctx, POLY_OP_CONTIGUOUS, state->dtype, state, poly_arg_none());
+    if (!state) return NULL;
+  }
   PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, step, poly_arg_none());
   if (!body) return NULL;
   PolyCallInfo info = {.name = name, .precompile = true, .precompile_backward = true};
