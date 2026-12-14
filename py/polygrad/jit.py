@@ -361,12 +361,18 @@ class TinyJit:
             # validates the current Tensor views (including their variables)
             # and extracts current shape bindings. The captured keys here only
             # preserve the language-level explicit/implicit binding signature.
-            keys = tuple(dict.fromkeys(
-                tuple(_raw_int(raw) for raw, _ in explicit_var_bindings) + self._shape_binding_keys))
+            # Capture already deduplicated shape bindings. Only explicit
+            # arguments can add keys or require a binding array at replay.
+            keys = self._shape_binding_keys
+            if explicit_var_bindings:
+                keys = tuple(dict.fromkeys(tuple(_raw_int(raw) for raw, _ in explicit_var_bindings) + keys))
             if tuple(names) != self.signature[0] or keys != self.signature[2]:
                 self._raise_args_mismatch(names, inputs, explicit_var_bindings)
-            var_arr, n_vars = _var_binding_array(explicit_var_bindings)
-            status = _ffi._lib.poly_jit_run_with_vars(self._jit, arr, n, var_arr, n_vars)
+            if explicit_var_bindings:
+                var_arr, n_vars = _var_binding_array(explicit_var_bindings)
+                status = _ffi._lib.poly_jit_run_with_vars(self._jit, arr, n, var_arr, n_vars)
+            else:
+                status = _ffi._lib.poly_jit_run(self._jit, arr, n)
             if status != 0:
                 if status == -3:
                     self._raise_args_mismatch(names, inputs, explicit_var_bindings)

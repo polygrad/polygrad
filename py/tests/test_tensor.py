@@ -3032,6 +3032,8 @@ class TestJit:
                     calls.append(args)
                     return original(*args)
                 monkeypatch.setattr(jit_module, '_input_info', observed)
+                monkeypatch.setattr(jit_module, '_var_binding_array',
+                                    lambda _: pytest.fail('tensor-only replay built a binding array'))
                 f(x)
                 assert not calls
                 for args, kwargs in [((wrong,), {}), ((), {'x': x})]:
