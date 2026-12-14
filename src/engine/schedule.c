@@ -4779,15 +4779,17 @@ fail:
   return -1;
 }
 
+static bool graph_resource_valid(const PolyBuffer *buffer) {
+  return buffer && buffer->nbytes && buffer->offset <= SIZE_MAX - buffer->nbytes;
+}
+
 static int graph_resource_bounds(
     PolyBuffer *buffer,
     PolyBuffer **base,
     size_t *start,
     size_t *end
 ) {
-  if (!buffer || !base || !start || !end || buffer->nbytes == 0 ||
-      buffer->offset > SIZE_MAX - buffer->nbytes)
-    return -1;
+  if (!base || !start || !end || !graph_resource_valid(buffer)) return -1;
   *base = buffer->base ? buffer->base : buffer;
   *start = buffer->base ? buffer->offset : 0;
   *end = *start + buffer->nbytes;
@@ -4824,12 +4826,23 @@ static int graph_collect_dependencies(
   return 0;
 }
 
+#ifdef POLY_TESTING
+static _Thread_local unsigned graph_dependency_builds;
+
+unsigned poly_test_cuda_graph_dependency_builds(void) {
+  return graph_dependency_builds;
+}
+#endif
+
 static int graph_build_dependencies(
     PreparedGraphCall *prepared,
     int n_calls,
     PolyCudaGraphCallSpec *specs,
     int ***owned_out
 ) {
+#ifdef POLY_TESTING
+  graph_dependency_builds++;
+#endif
   GraphResourceMap reads = {0}, writes = {0};
   int **owned = calloc((size_t)n_calls, sizeof(*owned));
   if (!owned) return -1;
@@ -4961,7 +4974,6 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
 
   PreparedGraphCall *prepared = calloc((size_t)linear->n_src, sizeof(*prepared));
   PolyCudaGraphCallSpec *specs = calloc((size_t)linear->n_src, sizeof(*specs));
-  int **owned_dependencies = NULL;
   if (!prepared || !specs) goto fail_prepared;
 
   uint64_t total_ops = 0, total_mem = 0;
@@ -4984,6 +4996,9 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
           poly_resolve_linear_arg(ctx, resolved, item->ins[arg], &item->resolved[arg]) != 0 ||
           item->resolved[arg].n_items != 1 ||
           item->resolved[arg].items[0]->device != POLY_DEVICE_CUDA)
+        goto fail_prepared;
+      if (!new_entry && (item->ins[arg] || item->outs[arg]) &&
+          !graph_resource_valid(item->resolved[arg].items[0]))
         goto fail_prepared;
     }
 
@@ -5078,10 +5093,16 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
     total_mem = poly_counter_add_sat(total_mem, mem);
   }
 
-  if (graph_build_dependencies(prepared, linear->n_src, specs, &owned_dependencies) != 0)
-    goto fail_prepared;
+  /* As in CUDAGraph.new_node, only graph creation consumes edges. Replay
+   * validates the current ranges above and updates node parameters only. */
   if (new_entry) {
+    int **owned_dependencies = NULL;
+    if (graph_build_dependencies(prepared, linear->n_src, specs, &owned_dependencies) != 0)
+      goto fail_prepared;
     entry->graph = poly_cuda_graph_create_checked(specs, linear->n_src, &diagnostic);
+    for (int i = 0; i < linear->n_src; i++)
+      free(owned_dependencies[i]);
+    free(owned_dependencies);
     if (!entry->graph) goto fail_prepared;
     poly_map_set(ctx->graph_cache, poly_ptr_hash(function), function, entry, poly_ptr_eq);
   } else if (poly_cuda_graph_update_checked(entry->graph, specs, linear->n_src, &diagnostic) != 0) {
@@ -5108,20 +5129,12 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
     if (elapsed >= 0.0) ctx->time_sum_s += elapsed / 1000.0;
   }
 
-  for (int i = 0; i < linear->n_src; i++)
-    free(owned_dependencies[i]);
-  free(owned_dependencies);
   free(specs);
   prepared_graph_calls_free(prepared, linear->n_src);
   return 0;
 
 fail_prepared:
   poly_error_import(ctx, &diagnostic);
-  if (owned_dependencies) {
-    for (int i = 0; i < linear->n_src; i++)
-      free(owned_dependencies[i]);
-    free(owned_dependencies);
-  }
   free(specs);
   prepared_graph_calls_free(prepared, linear->n_src);
 fail:

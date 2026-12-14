@@ -2330,6 +2330,7 @@ TEST_BACKEND(cuda, jit_graph_batches_programs_and_replays_inputs) {
   ASSERT_NOT_NULL(out);
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &out, 1, &realized), 0);
 
+  unsigned builds = poly_test_cuda_graph_dependency_builds();
   poly_ctx_reset_counters(ctx);
   ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
   PolyUOp *linear = poly_jit_captured_linear(jit);
@@ -2354,6 +2355,7 @@ TEST_BACKEND(cuda, jit_graph_batches_programs_and_replays_inputs) {
   ASSERT_EQ(nested->src[0]->src[0]->op, POLY_OP_PROGRAM);
   ASSERT_EQ(nested->src[1]->src[0]->op, POLY_OP_PROGRAM);
 
+  ASSERT_INT_EQ(poly_test_cuda_graph_dependency_builds(), builds + 1);
   PolyCtxStats capture_stats = {0};
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &capture_stats), 0);
   ASSERT_INT_EQ(capture_stats.kernel_count, 1);
@@ -2402,6 +2404,7 @@ TEST_BACKEND(cuda, jit_graph_batches_programs_and_replays_inputs) {
   ASSERT_INT_EQ(poly_buffer_read(ctx, out_buffer, got, sizeof(got)), 0);
   for (int i = 0; i < 4; i++)
     ASSERT_FLOAT_EQ(got[i], replay_data[i] + 1.0f, 1e-5f);
+  ASSERT_INT_EQ(poly_test_cuda_graph_dependency_builds(), builds + 1);
   poly_jit_free(second);
   PolyTensor *owned[] = {capture_host, ones_host, capture, ones, out, replay_host, replay};
   for (unsigned i = 0; i < sizeof(owned) / sizeof(owned[0]); i++)

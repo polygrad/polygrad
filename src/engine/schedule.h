@@ -126,6 +126,9 @@ bool poly_test_optimize_local_size(
     int best[3]
 );
 int poly_test_runtime_cache_policy(PolyCtx *ctx, PolyUOp *call, PolyDevice device, bool cache);
+#ifdef POLY_HAS_CUDA
+unsigned poly_test_cuda_graph_dependency_builds(void);
+#endif
 int poly_test_estimates_walk_count(bool reset);
 #endif
 
