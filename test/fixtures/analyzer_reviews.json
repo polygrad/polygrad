@@ -164,8 +164,8 @@
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "7af0f96db1403cd9aaf21a26041c8638ed7e17b3de2b260d366de591042ad9dc",
       "src/engine/realize.h": "0efb03179b956db6da7005b5ef2094237cacd641837d2bf4b86a36d5e06366c1",
-      "src/engine/schedule.c": "4ba74b9a9bed2800fe561a334dbd8e9e2330cd70d1c9fa4bad767abb055eed86",
-      "src/engine/schedule.h": "f63a347c434a7727ffe1c29dc2ae5e9d223bb0605b74359e49c5d1419a7ef1be",
+      "src/engine/schedule.c": "403675d31cb1281b0229bcd81c5017b26cb8bb02f79f6cd3e76db893df0d70c1",
+      "src/engine/schedule.h": "f2cf6561b036d8628b08c1ef662aabf0ae09233d7e25bd783a5eeba1d324a860",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "0bcce9d103ed7632ac6fd123b1f2fbfd2a3c78b5ffaceb0fcf7660ef6acd575a",
       "src/frontend.h": "998dad250590210bd9ba44d2a42bc6d4c892b05b85bef0ec0488d05582d13699",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4598,
+      "line": 4622,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5009,
+      "line": 5033,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",

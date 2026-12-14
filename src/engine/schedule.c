@@ -1846,11 +1846,10 @@ typedef struct {
 /* CUDA: compiled program handle */
 #ifdef POLY_HAS_CUDA
 typedef struct {
-  PolyCudaProgram *prog;
-  /* Own one lazily compiled fallback per runner. Launch arguments, including
-   * CUDA Graph rebindings, can alternate between allocations and views. */
-  PolyCudaProgram *views;
-  char *view_source;
+  /* Own the two alignment variants. Compile only the first expected one
+   * up front. CUDA Graph rebindings may need the other later. */
+  PolyCudaProgram *programs[2]; /* aligned, then guarded */
+  char *pending_source;
   int alignment;
   /* Private execution status, not graph/model storage. Checked kernels alone
    * allocate and synchronize this word; ordinary launches remain asynchronous. */
@@ -2225,6 +2224,16 @@ static int poly_lower_compute_call_cached(
     stable_kernel_fn_name(ctx, fn_name, sizeof(fn_name), device, program);
 
     PolyRunner lowered = {.arithmetic_checks = poly_program_checks_arithmetic(ctx, program)};
+#ifdef POLY_HAS_CUDA
+    /* Only on a cache miss. The low bits of known view displacements
+     * predict alignment without retaining CALL bindings in the cache. */
+    if (device == POLY_DEVICE_CUDA) {
+      for (int i = 1; i < call->n_src; i++) {
+        PolyBuffer *b = poly_buffer_get(ctx, call->src[i]);
+        if (b) lowered.cuda_offset_bits |= (uint8_t)b->offset;
+      }
+    }
+#endif
     if (backend->lower_item(ctx, program, fn_name, &lowered) != 0) return -1;
     poly_runner_apply_program_launch_info(ctx, program, &lowered);
 
@@ -2926,19 +2935,22 @@ static PolyCudaProgram *cuda_program_for_args(
     int count,
     PolyDiagnostic *diagnostic
 ) {
-  if (!ch->view_source) return ch->prog;
+  if (!ch->pending_source) return ch->programs[0];
   uintptr_t bits = 0;
   for (int i = 0; i < count; i++)
     bits |= (uintptr_t)args[i];
-  if (!(bits & (uintptr_t)(ch->alignment - 1))) return ch->prog;
-  if (!ch->views) {
+  bool guarded = (bits & (uintptr_t)(ch->alignment - 1)) != 0;
+  if (!ch->programs[guarded]) {
     if (poly_dump_kernels_enabled())
-      fprintf(stderr, "=== CUDA VIEW KERNEL %s ===\n%s\n=== END ===\n", ch->name, ch->view_source);
-    ch->views = poly_compile_cuda_with_binary_checked(
-        ch->view_source, ch->name, NULL, NULL, NULL, diagnostic
+      fprintf(
+          stderr, "=== CUDA %sKERNEL %s ===\n%s\n=== END ===\n", guarded ? "VIEW " : "", ch->name,
+          ch->pending_source
+      );
+    ch->programs[guarded] = poly_compile_cuda_with_binary_checked(
+        ch->pending_source, ch->name, NULL, NULL, NULL, diagnostic
     );
   }
-  return ch->views;
+  return ch->programs[guarded];
 }
 
 static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, PolyRunner *out) {
@@ -2980,16 +2992,28 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
     free(src_owned);
     return -1;
   }
-  size_t source_bytes = views ? strlen(views) + 1 : 0;
-  size_t name_bytes = views ? strlen(fn_name) + 1 : 0;
+  /* A known offset predicts the first binding without changing the graph
+   * or arithmetic. Unknown and rebound addresses are checked at launch.
+   * Only a freshly rendered program (src_owned) can request alignment. */
+  bool guarded = views && (out->cuda_offset_bits & (alignment - 1));
+  char *pending = views;
+  if (guarded) {
+    pending = src_owned;
+    src_owned = views;
+    src = src_owned;
+  }
+  size_t source_bytes = pending ? strlen(pending) + 1 : 0;
+  size_t name_bytes = pending ? strlen(fn_name) + 1 : 0;
   if (source_bytes > INT_MAX - sizeof(CudaRunnerHandle) ||
       name_bytes > INT_MAX - sizeof(CudaRunnerHandle) - source_bytes) {
-    free(views);
+    free(pending);
     free(src_owned);
     return -1;
   }
   if (poly_dump_kernels_enabled())
-    fprintf(stderr, "=== CUDA KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
+    fprintf(
+        stderr, "=== CUDA %sKERNEL %s ===\n%s\n=== END ===\n", guarded ? "VIEW " : "", fn_name, src
+    );
 
   uint8_t *binary = NULL;
   int binary_size = 0;
@@ -3004,7 +3028,7 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
     poly_error_import(ctx, &diagnostic);
     fprintf(stderr, "=== FAILED CUDA KERNEL %s ===\n%s\n=== END ===\n", fn_name, src);
     free(src_owned);
-    free(views);
+    free(pending);
     return status;
   }
   free(src_owned);
@@ -3014,21 +3038,21 @@ static int cuda_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, 
         poly_uop0(ctx, POLY_OP_BINARY, POLY_UINT8, poly_arg_bytes(binary, binary_size));
     free(binary);
     if (!out->compiled_binary) {
-      free(views);
+      free(pending);
       poly_cuda_program_destroy(prog);
       return -1;
     }
   }
   CudaRunnerHandle *ch = calloc(1, sizeof(CudaRunnerHandle) + name_bytes);
   if (!ch) {
-    free(views);
+    free(pending);
     poly_cuda_program_destroy(prog);
     return -1;
   }
-  ch->prog = prog;
-  ch->view_source = views;
+  ch->programs[guarded] = prog;
+  ch->pending_source = pending;
   ch->alignment = alignment;
-  if (views) memcpy(ch->name, fn_name, name_bytes);
+  if (pending) memcpy(ch->name, fn_name, name_bytes);
 
   out->kind = POLY_RUNNER_COMPILED;
   out->handle = ch;
@@ -3133,9 +3157,9 @@ static void cuda_free_runner(PolyRunner *runner) {
   if (runner->handle) {
     CudaRunnerHandle *ch = (CudaRunnerHandle *)runner->handle;
     if (ch->arithmetic_status) poly_cuda_free(ch->arithmetic_status);
-    if (ch->views) poly_cuda_program_destroy(ch->views);
-    free(ch->view_source);
-    poly_cuda_program_destroy(ch->prog);
+    poly_cuda_program_destroy(ch->programs[0]);
+    poly_cuda_program_destroy(ch->programs[1]);
+    free(ch->pending_source);
     free(ch);
   }
 }
@@ -4996,7 +5020,7 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
       if (poly_bind_runner_vars(ctx, runner) != 0) goto fail_prepared;
     }
     CudaRunnerHandle *handle = (CudaRunnerHandle *)runner->handle;
-    if (!handle || !handle->prog || runner->n_params != info->n_globals) goto fail_prepared;
+    if (!handle || runner->n_params != info->n_globals) goto fail_prepared;
 
     int n_runtime_args = runner->n_params + runner->n_vars;
     item->runtime_args =

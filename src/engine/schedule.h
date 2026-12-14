@@ -38,6 +38,8 @@ typedef struct {
   /* Derived from the executable PROGRAM. Checked backends append a private
    * status argument after public buffers/scalars; it is not a CALL argument. */
   bool arithmetic_checks;
+  /* CUDA lowering hint only. Actual launch addresses select the program. */
+  uint8_t cuda_offset_bits;
   PolyUOp *cpu_ops; /* Borrowed from the retained runtime-cache estimate owner. */
   double elapsed_us; /* Device timestamps when wait is requested; otherwise unused. */
   int timing_repeats; /* Scratch timing: 0=once, positive=burst, -1=adaptive with rotated storage.
