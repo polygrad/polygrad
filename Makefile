@@ -1245,7 +1245,7 @@ test-js-native-gc: verify-source-mirrors js/build/Release/polygrad_napi.node
 	$(NODE) --expose-gc js/test/test_gc.js native
 	$(NODE) js/test/test_workers.js native
 
-test-js-package: verify-source-mirrors wasm-pkg
+test-js-package: verify-source-mirrors wasm-pkg js/build/Release/polygrad_napi.node
 	cd js && bash scripts/build-browser.sh && $(NODE) test/test_package_exports.js
 
 .PHONY: test-js-init test-js-wasm-env test-browser-env
