@@ -62,7 +62,14 @@ function countGraphNodes(root) {
   return seen.size
 }
 
+// The Wasm core accepts "cpu" as an alias for its JIT. INTERP and WebGPU
+// also use that core, with their own arithmetic and diagnostic contracts.
+function executionDevice(runtime) {
+  return runtime.core === 'wasm' && runtime.device === 'cpu' ? 'wasm' : runtime.device
+}
+
 async function runTensorTests(pg, createRuntime) {
+  const backend = executionDevice(pg)
   const Tensor = pg.Tensor
   const caps = pg.caps || {}
   const testFilter = (() => {
@@ -174,7 +181,7 @@ async function runTensorTests(pg, createRuntime) {
       await fn(x, divisor)
       let failure
       try { await fn(x, zero) } catch (error) { failure = error }
-      const code = rt.device === 'wasm' ? 'WASM_EXECUTION_TRAP' : 'ARITHMETIC_DOMAIN'
+      const code = executionDevice(rt) === 'wasm' ? 'WASM_EXECUTION_TRAP' : 'ARITHMETIC_DOMAIN'
       assert(failure && failure.code === code, 'lost JIT cause: ' + failure)
       assert(failure.diagnostic.operation === 'poly_jit_run_with_vars')
       const snapshot = JSON.stringify(failure.diagnostic)
@@ -849,9 +856,7 @@ async function runTensorTests(pg, createRuntime) {
     const rounded = Array.from(await new Tensor([70000, 1.0001, -70000]).cast('float16').cast('float32').toArray())
     // WASM and INTERP emulate half (like pinned Python 3.11). Mantissa rounding
     // happens at storage; the approved upstream cast backport preserves overflow.
-    const device = runtime.device.toLowerCase()
-    // Node's Wasm CPU fallback reports device="cpu", not "wasm".
-    const emulated = ['wasm', 'interp'].includes(device) || (runtime.core === 'wasm' && device === 'cpu')
+    const emulated = ['wasm', 'interp'].includes(executionDevice(runtime))
     const middle = emulated ? Math.fround(1.0001) : 1
     assert(rounded[0] === Infinity && rounded[1] === middle && rounded[2] === -Infinity, `half roundtrip: ${rounded}`)
     const stored = await new Tensor([1.0001]).cast('float16').contiguous().cast('float32').toArray()
@@ -1185,7 +1190,7 @@ async function runTensorTests(pg, createRuntime) {
 
   // Saturation is the Wasm JIT's conversion contract, not the INTERP/WebGPU
   // backends that can also execute inside the Wasm-hosted core.
-  await testIf(pg.device === 'wasm', 'Wasm JIT saturating scalar float casts', async () => {
+  await testIf(backend === 'wasm', 'Wasm JIT saturating scalar float casts', async () => {
     for (const dtype of ['float32', 'float64']) {
       for (const [target, value, expected] of [
         ['int32', 1e30, 2147483647], ['int32', -1e30, -2147483648],
@@ -2490,7 +2495,7 @@ async function runTensorTests(pg, createRuntime) {
         'native CPU direct float16 lost minimum subnormal storage')
       assert((await controlSubnormal.item()) === 2 ** -24,
         'native CPU float16 control lost minimum subnormal')
-    } else if (pg.device === 'wasm' || pg.device === 'interp') {
+    } else if (backend === 'wasm' || backend === 'interp') {
       // Pinned PythonRenderer on Python 3.11 decomposes unsupported half LOAD
       // through f2f: a direct half subnormal flushes, while the unmaterialized
       // f32->half->f32 control remains exact (codegen/__init__.py:116-140).
@@ -5477,7 +5482,7 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
-  await testIf(['interp', 'wasm', 'webgpu'].includes(pg.device), 'nested narrow arithmetic preserves intermediate truncation', async () => {
+  await testIf(['interp', 'wasm', 'webgpu'].includes(backend), 'nested narrow arithmetic preserves intermediate truncation', async () => {
     // PG-DIV-008 preserves narrow register values; native C integer promotion is separate.
     for (const [dtype, input, expected] of [
       ['int8', [126, -128, -2], [-128, -126, 0]],
@@ -7373,7 +7378,7 @@ async function runTensorTests(pg, createRuntime) {
         assert(error instanceof Error, 'expected arithmetic failure')
         const d = error.diagnostic
         assert(d && d.outcome === 2, 'execution may have written')
-        if (rt.device === 'wasm') {
+        if (executionDevice(rt) === 'wasm') {
           assert(d.code === 'WASM_EXECUTION_TRAP' && d.native_domain === 'wasm.trap', 'preserve Wasm trap')
           assert(d.message.length > 0, 'trap message survives C')
         } else {
@@ -7389,7 +7394,7 @@ async function runTensorTests(pg, createRuntime) {
       }
     }))
 
-  await testIf(pg.device === 'wasm', 'diagnostics: Wasm memory trap is not mislabeled arithmetic', isolatedRuntime(async rt => {
+  await testIf(backend === 'wasm', 'diagnostics: Wasm memory trap is not mislabeled arithmetic', isolatedRuntime(async rt => {
     const x = await new rt.Tensor(new Float32Array([1, 2])).realize()
     const warm = x.add(9)
     await warm.realize()
@@ -7412,7 +7417,7 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
-  await testIf(pg.device === 'cpu', 'diagnostics: compiler launch errno reaches Node', isolatedRuntime(async rt => {
+  await testIf(backend === 'cpu', 'diagnostics: compiler launch errno reaches Node', isolatedRuntime(async rt => {
     const x = await new rt.Tensor(new Float32Array([1, 2])).realize()
     const cc = process.env.CC, cache = process.env.POLY_CACHE
     let value, error
@@ -7434,7 +7439,7 @@ async function runTensorTests(pg, createRuntime) {
     finally { valid.dispose(); x.dispose() }
   }))
 
-  await testIf(pg.device === 'cpu', 'diagnostics: Model preserves compiler cause and owner', isolatedRuntime(async rt => {
+  await testIf(backend === 'cpu', 'diagnostics: Model preserves compiler cause and owner', isolatedRuntime(async rt => {
     const model = rt.models.MLP({layers:[2, 1]})
     const peer = rt.models.MLP({layers:[2, 1]})
     const cc = process.env.CC, cache = process.env.POLY_CACHE
@@ -8403,7 +8408,7 @@ async function runTensorTests(pg, createRuntime) {
       ['int16', [128, -240, -1, -1]], ['uint16', [128, 65296, 65535, 65535]],
     ]) {
       assertClose(await input.cast(dtype).cast('int32').toArray(), expected)
-      if (['interp', 'wasm', 'webgpu'].includes(pg.device)) {
+      if (['interp', 'wasm', 'webgpu'].includes(backend)) {
         // PythonProgram's wrap contract, also used by these register backends.
         // Native out-of-range float casts instead follow their C compiler:
         // pinned CPU clamps signed narrow casts and wraps unsigned ones.
