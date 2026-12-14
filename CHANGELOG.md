@@ -8,6 +8,26 @@ signed minimum and -1 as operands, tightens Model
 checkpoint replacement to require complete persistent state, adds JavaScript
 WebGPU submission controls, and fixes compiler, math, and residency defects.
 
+- **Migration for batched matrices.** In Python and JavaScript, `x.T` and
+  `x.transpose()` now swap axes 0 and 1, matching Tinygrad. Shape
+  `(2, 3, 4)` becomes `(3, 2, 4)`. Use `x.transpose(-2, -1)` to swap
+  the last two axes. The default call now raises on scalars and vectors.
+- Add masked selection, nonzero coordinates and multinomial sampling,
+  plus explicit dtypes for einsum and constant creation from a tensor.
+- Expand Python UOp inspection and rewriting, support JIT closures with
+  no Tensor arguments, and add safetensors export and borrowed CPU storage.
+- Enable fused updates for SGD, Adam, AdamW, LARS and LAMB with
+  `fused=True` in Python or `{fused: true}` in JavaScript.
+  LARS and LAMB then share one trust ratio across parameters, which can
+  change training results. Separate updates remain the default.
+- Fix CUDA misaligned-address errors on offset tensor views, including
+  sliced gradients in fused Adam. CUDA checks addresses on each launch.
+  A program that sees both aligned and offset data may compile a second
+  variant the first time the alignment changes. Warm up both alignments
+  before a latency-sensitive workload that uses both.
+- Build CUDA Graph dependencies once when creating the graph. Replay
+  updates buffer addresses and scalar arguments without rebuilding the
+  dependency list.
 - Fix a crash in native CPU kernels built with GCC 11 when a tensor view
   starts at an offset that lacks vector alignment.
 - Speed up repeated calls to some float32 softmax and activation kernels

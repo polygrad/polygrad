@@ -8,6 +8,32 @@ checkpoint replacement to require complete persistent
 state, speeds up NumPy readback and JIT input validation, and fixes compiler,
 math, and residency defects.
 
+- **Migration for batched matrices.** In Python, `x.T` and
+  `x.transpose()` now swap axes 0 and 1, matching Tinygrad. Shape
+  `(2, 3, 4)` becomes `(3, 2, 4)`. Use `x.transpose(-2, -1)` to swap
+  the last two axes. The default call now raises on scalars and vectors.
+- Add `Tensor.nonzero`, `masked_select` and `multinomial`. Pass `size=` to
+  the first two methods during JIT capture to avoid a host read.
+- Accept `dtype=` in `einsum` and `const_like`, and Tinygrad keyword names
+  on binary operations, losses, `nn.Embedding` and `nn.state.TensorIO`.
+- Add `nn.state.safe_save`, `Device.default`, `Device.get_available_devices`
+  and the `PYTHON` device alias for `HOST`.
+- Add `Tensor.from_blob` for writable, aligned CPU storage. Keep the
+  allocation alive through all views, deferred operations and JIT replays.
+- Expand UOp traversal, inspection, substitution and kernel construction.
+  Support JIT closures without Tensor arguments and reduce replay overhead
+  when no explicit variables are passed.
+- Enable fused updates for SGD, Adam, AdamW, LARS and LAMB with `fused=True`.
+  LARS and LAMB then share one trust ratio across parameters, which can
+  change training results. Separate updates remain the default.
+- Fix CUDA misaligned-address errors on offset tensor views, including
+  sliced gradients in fused Adam. CUDA checks addresses on each launch.
+  A program that sees both aligned and offset data may compile a second
+  variant the first time the alignment changes. Warm up both alignments
+  before a latency-sensitive workload that uses both.
+- Build CUDA Graph dependencies once when creating the graph. Replay
+  updates buffer addresses and scalar arguments without rebuilding the
+  dependency list.
 - Fix a crash in native CPU kernels built with GCC 11 when a tensor view
   starts at an offset that lacks vector alignment.
 - Speed up repeated calls to some float32 softmax and activation kernels
