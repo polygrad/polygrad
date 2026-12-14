@@ -5,6 +5,8 @@ semantic equality within one live context. The ctypes hook below borrows
 the pointer for calls that accept a PolyUOp* argument.
 """
 
+from __future__ import annotations
+
 import ctypes
 import hashlib
 import math
