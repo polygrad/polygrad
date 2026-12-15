@@ -366,8 +366,10 @@ def prepare_initial_state(
     initial_state: Path,
     timeout: int,
     config: dict[str, str],
+    *,
+    whitening_only: bool = False,
 ) -> None:
-    prepare_root = run_root / "prepare"
+    prepare_root = run_root / ("prepare_whitening" if whitening_only else "prepare")
     prepare_root.mkdir(parents=True, exist_ok=True)
     env = engine_environment(
         "tinygrad", prepare_root, library, None, config,
@@ -381,10 +383,14 @@ def prepare_initial_state(
     })
     env.pop("HLB_FINAL_STATE_OUT", None)
     env.pop("HLB_FORWARD_OUT", None)
+    if whitening_only:
+        # PG-DIV-084. Naming the two reciprocals' product preserves the
+        # covariance grouping before eigh. Never expand SSA in a training run.
+        env["EXPAND_SSA"] = "1"
     command = [
         str(python), str(WORKER), "--engine", "tinygrad",
         "--hlb-source", str(TINYGRAD / "examples" / "hlb_cifar10.py"),
-        "--prepare-state",
+        "--prepare-whitening" if whitening_only else "--prepare-state",
     ]
     result = subprocess.run(
         command,
@@ -585,6 +591,14 @@ def exact_npz(reference: Path, subject: Path, label: str) -> tuple[list[str], di
     return findings, detail
 
 
+def pinned_divergences() -> list[dict[str, Any]]:
+    registry = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
+    # Requalify the filter and counter tuples before moving the reference.
+    if registry["reference"]["commit"] != "6f87158d77f66a36d5f8bbe915170b24e2acabe8":
+        return []
+    return registry["entries"]
+
+
 def shared_initial_state_findings(
     manifest: dict[str, Any], run_root: Path
 ) -> tuple[list[str], dict[str, Any]]:
@@ -608,6 +622,29 @@ def shared_initial_state_findings(
         )
         findings.extend(engine_findings)
         detail["engines"][engine] = engine_detail
+    grouped = record["grouped_whitening"]
+    reference = Path(grouped["path"])
+    computed = run_root / "polygrad" / "computed_whitening.npz"
+    if not reference.is_file() or not computed.is_file():
+        return findings + ["grouped_whitening: missing reference or computed filter"], detail
+    if sha256(reference) != grouped["sha256"]:
+        findings.append("grouped_whitening.digest: reference changed")
+    grouped_findings, grouped_detail = exact_npz(reference, computed, "grouped_whitening")
+    findings.extend(grouped_findings)
+    detail["grouped_whitening"] = grouped_detail
+    raw = grouped_detail["arrays"].get("whitening")
+    default = detail["engines"]["tinygrad"]["arrays"].get("whitening")
+    if not raw or not default or len(grouped_detail["arrays"]) != 1:
+        findings.append("grouped_whitening: missing or unexpected filter keys")
+    elif raw["shape"] != default["shape"] or raw["dtype"] != default["dtype"]:
+        findings.append("grouped_whitening: shared filter shape or dtype differs")
+    elif not findings and raw["subject_sha256"] != default["reference_sha256"]:
+        rows = [r for r in pinned_divergences() if r["id"] == "PG-DIV-084"]
+        if (len(rows) == 1 and rows[0]["status"] == "approved" and
+                {"renderer-source", "execution"}.issubset(rows[0].get("stages", []))):
+            grouped_detail["approved_difference"] = "PG-DIV-084"
+        else:
+            findings.append("grouped_whitening: PG-DIV-084 is not approved for this pin")
     return findings, detail
 
 
@@ -883,19 +920,17 @@ def approved_schedule_difference(
     if tuple(tinygrad.get(name) for name in names) != expected or \
        tuple(polygrad.get(name) for name in names) != corrected:
         return None
-    registry = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
-    if registry["reference"]["commit"] != "6f87158d77f66a36d5f8bbe915170b24e2acabe8":
-        return None
+    entries = pinned_divergences()
     for divergence, stage, commit in (
         ("PG-DIV-043", "rangeify", "f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2"),
         ("PG-DIV-061", "codegen", "9972be777071b1a306143e1ca79eb393ba554b26"),
     ):
-        rows = [row for row in registry["entries"] if row["id"] == divergence]
+        rows = [row for row in entries if row["id"] == divergence]
         if len(rows) != 1 or rows[0]["status"] != "approved" or \
            rows[0].get("kind") != "upstream_backport" or stage not in rows[0].get("stages", []) or \
            commit not in rows[0].get("upstream_commits", []):
             return None
-    sort = [row for row in registry["entries"] if row["id"] == "PG-DIV-070"]
+    sort = [row for row in entries if row["id"] == "PG-DIV-070"]
     if len(sort) != 1 or sort[0]["status"] != "approved" or "tensor" not in sort[0]["stages"]:
         return None
     return "PG-DIV-043, PG-DIV-061, PG-DIV-070"
@@ -1687,13 +1722,19 @@ def main(argv: list[str] | None = None) -> int:
 
     shared_initial_state = run_root / "shared" / "initial_state.npz"
     shared_initial_state.parent.mkdir(parents=True, exist_ok=True)
+    prepare_config = SEMANTIC_CONFIG if args.mode == "timing" else config
     prepare_initial_state(
-        python, library, run_root, shared_initial_state, args.timeout,
-        SEMANTIC_CONFIG if args.mode == "timing" else config,
+        python, library, run_root, shared_initial_state, args.timeout, prepare_config,
+    )
+    grouped = shared_initial_state.with_name("grouped_whitening.npz")
+    prepare_initial_state(
+        python, library, run_root, grouped, args.timeout, prepare_config,
+        whitening_only=True,
     )
     manifest["shared_initial_state"] = {
         "path": str(shared_initial_state),
         "sha256": sha256(shared_initial_state),
+        "grouped_whitening": {"path": str(grouped), "sha256": sha256(grouped)},
     }
     (run_root / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

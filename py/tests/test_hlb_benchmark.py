@@ -136,7 +136,7 @@ def test_failed_semantic_canary_prevents_timing_workers(tmp_path, monkeypatch):
     def manifest(*_):
         return {name: dict(value) for name, value in baseline.items()}
 
-    def prepare(_, __, ___, path, ____, _____):
+    def prepare(_, __, ___, path, ____, _____, *, whitening_only=False):
         np.savez(path, weight=np.asarray([1.0], dtype=np.float32))
 
     calls = []
@@ -224,20 +224,95 @@ def test_locked_runtime_arguments_cannot_be_duplicated(capsys):
 
 def test_shared_archive_is_authoritative_for_both_engines(tmp_path):
     shared = tmp_path / "shared.npz"
-    np.savez(shared, weight=np.asarray([1.0], dtype=np.float32))
+    whitening = np.ones((12, 3, 2, 2), dtype=np.float32)
+    np.savez(shared, weight=np.asarray([1.0], dtype=np.float32), whitening=whitening)
     for engine in ("tinygrad", "polygrad"):
         root = tmp_path / engine
         root.mkdir()
-        np.savez(root / "initial_state.npz", weight=np.asarray([2.0], dtype=np.float32))
-    manifest = {
-        "shared_initial_state": {"path": str(shared), "sha256": hlb.sha256(shared)}
-    }
+        np.savez(root / "initial_state.npz", weight=np.asarray([2.0], dtype=np.float32), whitening=whitening)
+    manifest = whitening_fixture(tmp_path, shared)
 
     findings, _ = hlb.shared_initial_state_findings(manifest, tmp_path)
 
     assert findings == [
         "shared_initial_state.tinygrad.weight: bytes differ",
         "shared_initial_state.polygrad.weight: bytes differ",
+    ]
+
+
+def test_only_whitening_reference_uses_expanded_ssa(tmp_path, monkeypatch):
+    preparations = {}
+
+    def prepare(command, *, env, **kwargs):
+        preparations[command[-1]] = env
+        np.savez(env["HLB_INITIAL_STATE_OUT"], whitening=np.ones(1, dtype=np.float32))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setenv("EXPAND_SSA", "1")
+    monkeypatch.setattr(hlb.subprocess, "run", prepare)
+    for grouped in (False, True):
+        hlb.prepare_initial_state(
+            hlb.DEFAULT_PYTHON, hlb.DEFAULT_LIB, tmp_path, tmp_path / f"{grouped}.npz",
+            10, hlb.SEMANTIC_CONFIG, whitening_only=grouped,
+        )
+    default = preparations["--prepare-state"]
+    grouped = preparations["--prepare-whitening"]
+    assert grouped["EXPAND_SSA"] == "1"
+    assert "EXPAND_SSA" not in default
+    assert default["XDG_CACHE_HOME"] != grouped["XDG_CACHE_HOME"]
+    for engine in ("tinygrad", "polygrad"):
+        env = hlb.engine_environment(
+            engine, tmp_path / engine, hlb.DEFAULT_LIB, tmp_path / "False.npz",
+            hlb.TIMING_CONFIG, False, True,
+        )
+        assert "EXPAND_SSA" not in env
+
+
+def whitening_fixture(root, shared):
+    grouped = root / "grouped.npz"
+    for path in (grouped, root / "polygrad" / "computed_whitening.npz"):
+        np.savez(path, whitening=np.ones((12, 3, 2, 2), dtype=np.float32))
+    return {"shared_initial_state": {
+        "path": str(shared), "sha256": hlb.sha256(shared),
+        "grouped_whitening": {"path": str(grouped), "sha256": hlb.sha256(grouped)},
+    }}
+
+
+def test_whitening_must_match_grouped_pin_before_loading_shared_state(tmp_path, monkeypatch):
+    for engine in ("shared", "tinygrad", "polygrad"):
+        root = tmp_path / engine
+        root.mkdir()
+        np.savez(root / "initial_state.npz", whitening=np.zeros((12, 3, 2, 2), dtype=np.float32))
+    manifest = whitening_fixture(tmp_path, tmp_path / "shared" / "initial_state.npz")
+    findings, detail = hlb.shared_initial_state_findings(manifest, tmp_path)
+    assert not findings
+    assert detail["grouped_whitening"]["approved_difference"] == "PG-DIV-084"
+
+    registry = json.loads((hlb.ROOT / "test/fixtures/parity_divergences.json").read_text())
+    policy_path = tmp_path / "test/fixtures/parity_divergences.json"
+    policy_path.parent.mkdir(parents=True)
+    row = next(r for r in registry["entries"] if r["id"] == "PG-DIV-084")
+    with monkeypatch.context() as patch:
+        patch.setattr(hlb, "ROOT", tmp_path)
+        for field, value in (("status", "open_debt"), ("stages", ["renderer-source"])):
+            previous, row[field] = row[field], value
+            policy_path.write_text(json.dumps(registry))
+            assert hlb.shared_initial_state_findings(manifest, tmp_path)[0]
+            row[field] = previous
+
+    raw = tmp_path / "polygrad" / "computed_whitening.npz"
+    changed = np.ones((12, 3, 2, 2), dtype=np.float32)
+    changed.flat[0] = np.nextafter(np.float32(1), np.float32(2))
+    np.savez(raw, whitening=changed)
+    findings, _ = hlb.shared_initial_state_findings(manifest, tmp_path)
+    assert findings == ["grouped_whitening.whitening: bytes differ"]
+
+    np.savez(tmp_path / "grouped.npz", whitening=changed)
+    findings, _ = hlb.shared_initial_state_findings(manifest, tmp_path)
+    assert findings == ["grouped_whitening.digest: reference changed"]
+    raw.unlink()
+    assert hlb.shared_initial_state_findings(manifest, tmp_path)[0] == [
+        "grouped_whitening: missing reference or computed filter"
     ]
 
 

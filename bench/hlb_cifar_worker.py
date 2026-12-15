@@ -26,12 +26,16 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument("--engine", choices=("tinygrad", "polygrad"), required=True)
 parser.add_argument("--hlb-source", type=Path, required=True)
-parser.add_argument("--prepare-state", action="store_true")
+prepare = parser.add_mutually_exclusive_group()
+prepare.add_argument("--prepare-state", action="store_true")
+prepare.add_argument("--prepare-whitening", action="store_true")
 args = parser.parse_args()
 HLB = args.hlb_source.resolve()
 is_tinygrad = args.engine == "tinygrad"
-if args.prepare_state and not is_tinygrad:
-    parser.error("--prepare-state requires --engine tinygrad")
+if (args.prepare_state or args.prepare_whitening) and not is_tinygrad:
+    parser.error("state preparation requires --engine tinygrad")
+if args.prepare_whitening and os.environ.get("EXPAND_SSA") != "1":
+    parser.error("--prepare-whitening requires EXPAND_SSA=1")
 
 for name, value in {
     "BS": "1",
@@ -272,6 +276,9 @@ if capture_forward or initial_state_out or capture_final_state or model_state_pa
     original_model_init = namespace["SpeedyResNet"].__init__
 
     def model_init_with_state(self, *model_args, **kwargs):
+        if args.prepare_whitening:
+            np.savez(initial_state_out, whitening=model_args[0].numpy())
+            raise InitialStatePrepared
         original_model_init(self, *model_args, **kwargs)
         if "model" not in captured_model:
             captured_model["model"] = self
@@ -298,8 +305,14 @@ if capture_forward or initial_state_out or capture_final_state or model_state_pa
                         f"state dtype mismatch for {name}: "
                         f"model={model_dtype} archive={data.dtype.name}"
                     )
-                if name != "whitening":
-                    value.assign(data).realize()
+                if name == "whitening":
+                    if is_tinygrad:
+                        continue  # The default pin must reproduce the shared bytes itself.
+                    # Check the independently computed filter before training on
+                    # the same initial state as the default pin (PG-DIV-084).
+                    np.savez(Path(initial_state_out).with_name("computed_whitening.npz"),
+                             whitening=value.numpy())
+                value.assign(data).realize()
         if initial_state_out and "initial_state" not in captured_model:
             _, arrays, summary = state_arrays_and_summary(self)
             np.savez(initial_state_out, **arrays)
