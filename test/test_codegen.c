@@ -1145,6 +1145,84 @@ TEST(codegen, scheduler_policy_masked_upcast_history) {
   PASS();
 }
 
+static PolyUOp *policy_math_chain(
+    PolyCtx *ctx,
+    int n,
+    PolyDType dtype,
+    PolyOps op,
+    int steps,
+    bool broadcast,
+    int gate
+) {
+  PolyUOp *r = policy_range(ctx, n, 0, POLY_AXIS_WEAK);
+  PolyUOp *idx = broadcast ? policy_const(ctx, 0) : r;
+  PolyUOp *x = poly_uop_index(ctx, poly_test_program_param(ctx, dtype, n, 1), &idx, 1);
+  PolyUOp *scale = poly_uop_const_typed(ctx, dtype, .25);
+  for (int i = 0; i < steps; i++)
+    x = poly_uop_alu1(ctx, op, poly_uop_alu2(ctx, POLY_OP_MUL, x, scale));
+  if (gate) {
+    PolyUOp *cond = gate < 0 ? poly_uop_alu2(ctx, POLY_OP_CMPLT, x, scale)
+                             : poly_uop_alu2(ctx, POLY_OP_CMPLT, r, policy_const(ctx, gate));
+    x = poly_uop_alu3(ctx, POLY_OP_WHERE, cond, x, scale);
+  }
+  PolyUOp *dst = poly_uop_index(ctx, poly_test_program_param(ctx, dtype, n, 0), &r, 1);
+  PolyUOp *end = poly_uop_end(ctx, poly_uop_store(ctx, dst, x), &r, 1);
+  return poly_test_kernel_sink(ctx, &end, 1, "test");
+}
+
+TEST(codegen, scheduler_cpu_math_expansion) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = poly_c_renderer_caps();
+  PolyOpt four = {
+      .op = POLY_OPT_UPCAST, .has_axis = true, .axis = 0, .arg_kind = POLY_OPT_ARG_INT, .arg = 4};
+  PolyOpt masked = four;
+  masked.arg = 0;
+  PolyUOp *large = policy_math_chain(ctx, 16, POLY_FLOAT32, POLY_OP_EXP2, 350, false, 0);
+  bool ok = policy_matches(ctx, large, caps, NULL, 0);
+  /* The 310-step FP32 chain fits in 64,547 CPU instructions. Keep its four lanes. */
+  PolyUOp *fits = policy_math_chain(ctx, 16, POLY_FLOAT32, POLY_OP_EXP2, 310, false, 0);
+  ok &= policy_matches(ctx, fits, caps, &four, 1);
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 4096, POLY_FLOAT32, POLY_OP_EXP2, 350, false, 0), caps, NULL, 0
+  );
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 16, POLY_FLOAT64, POLY_OP_LOG2, 300, false, 4), caps, NULL, 0
+  );
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 16, POLY_FLOAT64, POLY_OP_SIN, 38, false, 0), caps, NULL, 0
+  );
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 4, POLY_FLOAT32, POLY_OP_EXP2, 350, false, -1), caps, NULL, 0
+  );
+  /* Full expansion folds the last three lanes of r < 1. A uniform chain is shared. */
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 4, POLY_FLOAT32, POLY_OP_EXP2, 350, false, 1), caps, &masked, 1
+  );
+  ok &= policy_matches(
+      ctx, policy_math_chain(ctx, 16, POLY_FLOAT32, POLY_OP_EXP2, 350, true, 0), caps, &four, 1
+  );
+  PolyKernelInfo info = {.name = "test", .beam = 1};
+  PolyUOp *beam =
+      poly_uop(ctx, POLY_OP_SINK, POLY_VOID, large->src, large->n_src, poly_arg_kernel_info(&info));
+  ok &= policy_matches(ctx, beam, caps, &four, 1);
+  PolyRendererCaps packed = caps;
+  packed.has_simd_float = packed.has_simd_int = true;
+  ok &= policy_matches(ctx, large, packed, &four, 1);
+  caps.device = "CUDA";
+  ok &= policy_matches(ctx, large, caps, &four, 1);
+  caps.device = "CPU";
+  caps.has_exp2 = true;
+  int saved = poly_get_transcendental();
+  poly_set_transcendental(1);
+  ok &= policy_matches(ctx, large, caps, &four, 1);
+  poly_set_transcendental(2);
+  ok &= policy_matches(ctx, large, caps, NULL, 0);
+  poly_set_transcendental(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 static PolyUOp *policy_batch_matmul(PolyCtx *ctx, int maximum, bool symbolic) {
   PolyUOp *size =
       symbolic ? poly_uop_variable(

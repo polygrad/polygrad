@@ -25,6 +25,22 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-083",
+      "status": "approved",
+      "approval": "User 2026-12-15 approved skipping an automatic UPCAST for single-axis CPU C pointwise kernels when estimated lane-dependent FP32/64 EXP2, LOG2 and SIN expansion alone exceeds 65,535 instructions.",
+      "stages": ["codegen", "linear"],
+      "area": "CPU C four-lane pointwise expansion",
+      "tinygrad": "The pinned heuristic chooses masked, stride-scored and fallback UPCAST without a LINEAR source limit.",
+      "polygrad": "For one fixed pointwise axis only, decline an automatic four-lane choice when the distinct range-dependent software math calls alone project above UINT16_MAX. Charge FP32/FP64 EXP2 and LOG2 at 50/56 instructions per lane and SIN at 160/448. Keep the ordinary choice for uncertain index specialization. The estimate can affect a fitting schedule.",
+      "rationale": "Avoid building a large expanded kernel only to discard it during PG-DIV-082 recovery. Explicit options, BEAM, reductions, other renderers and numerical checks are unchanged.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/codegen/opt/heuristic.py:hand_coded_optimizations",
+        "src/codegen/codegen.c:sched_avoid_four_lanes",
+        "test/test_codegen.c:scheduler_cpu_math_expansion"
+      ],
+      "close_when": "Revisit with changes to CPU math decomposition, upstream lane costing or the LINEAR source limit. Retire when measured peak memory and compilation costs permit the pinned schedules."
+    },
+    {
       "id": "PG-DIV-082",
       "status": "approved",
       "approval": "User 2026-12-15 approved one retry with empty optional optimizations for a fresh kernel whose automatic schedule exceeds 65,535 final instructions.",

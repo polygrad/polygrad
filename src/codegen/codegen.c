@@ -1658,8 +1658,68 @@ static bool sched_hand_coded_tensor_cores(OptScheduler *s, PolyRendererCaps caps
   return false;
 }
 
+/* PG-DIV-083. Cost per scalar lane, rounded down from emitted CPU C
+ * instruction counts for chains of EXP2, LOG2 and SIN calls.
+ * Ignore ordinary arithmetic. Shared constants and late folds make this
+ * an estimate. The actual LINEAR count remains authoritative. */
+static int sched_math_cost(const PolyUOp *u) {
+  if (u->op == POLY_OP_SIN) return u->dtype.bitsize == 64 ? 448 : 160;
+  if (u->op == POLY_OP_EXP2 || u->op == POLY_OP_LOG2) return u->dtype.bitsize == 64 ? 56 : 50;
+  return 0;
+}
+
+static bool sched_avoid_four_lanes(
+    const OptScheduler *s,
+    PolyRendererCaps caps,
+    PolyUOp **topo,
+    int n
+) {
+  enum { budget = UINT16_MAX / 4 };
+  /* X86 also identifies as CPU, but retains packed float and integer ALU. */
+  if (n <= budget / 448 || s->n_rngs != 1 || s->has_reduce || s->shape[0] % 4 || !caps.device ||
+      strcmp(caps.device, "CPU") || caps.has_simd_float || caps.has_simd_int)
+    return false;
+
+  /* Bound by opcode and width first. Only inspect exact dtypes, renderer
+   * support and range dependence when that estimate exceeds the budget. */
+  int total = 0;
+  for (int i = 0; i < n && total <= budget; i++)
+    total += sched_math_cost(topo[i]);
+  if (total <= budget) return false;
+
+  int varying = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    PolyUOp *u = topo[i];
+    /* Keep specialization when lane indices can collapse. For example,
+     * (r < 1).where(expensive, 0) on four outputs keeps just one copy.
+     * A boundary at a multiple of four is uniform across a lane group. */
+    if (u->n_src && poly_dtype_is_index(u->src[0]->dtype) && u->op != POLY_OP_RANGE &&
+        u->op != POLY_OP_ADD && u->op != POLY_OP_INDEX && u->op != POLY_OP_END &&
+        poly_uop_in_ranges(s->ctx, u, s->rngs[0])) {
+      int64_t bound;
+      if (u->op != POLY_OP_CMPLT || u->n_src != 2 || u->src[0] != s->rngs[0] ||
+          poly_uop_const_i64(u->src[1], &bound) || bound % 4)
+        return false;
+    }
+    int cost = sched_math_cost(u);
+    if (!cost || varying > budget) continue;
+    if (!poly_dtype_eq(u->dtype, POLY_FLOAT32) && !poly_dtype_eq(u->dtype, POLY_FLOAT64)) continue;
+    bool native = u->op == POLY_OP_EXP2   ? caps.has_exp2
+                  : u->op == POLY_OP_LOG2 ? caps.has_log2
+                                          : caps.has_sin;
+    if (native && poly_get_transcendental() < 2) continue;
+    if (poly_uop_in_ranges(s->ctx, u, s->rngs[0])) varying += cost;
+  }
+  return varying > budget;
+}
+
 /* hand_coded_optimizations (heuristic.py:8-190) */
-static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps) {
+static PolyUOp *poly_apply_opts_heuristic(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRendererCaps caps,
+    bool limit_expansion
+) {
   /* tinygrad apply_opts guard (postrange.py:352): skip heuristic for multi-block kernels. */
   {
     int n_topo = 0;
@@ -1871,6 +1931,7 @@ static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRende
 
   if (sched_has_axis_type(&s, POLY_AXIS_GROUP_REDUCE)) goto done;
 
+  bool avoid_four = false;
   /* == Masked upcast (heuristic.py:96-105) ==
    * Upcast small dims (<=7) that appear in WHERE gates */
   {
@@ -1886,9 +1947,11 @@ static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRende
     int n_topo = 0;
     PolyUOp **topo = poly_uop_toposort_alloc(ctx, s.ast, &n_topo);
 
+    avoid_four = limit_expansion && n_up == 1 && s.ast == sink &&
+                 sched_avoid_four_lanes(&s, caps, topo, n_topo);
     for (int ui = 0; ui < n_up; ui++) {
       int axis = up_dims[ui];
-      if (s.shape[axis] > 7) continue;
+      if (s.shape[axis] > 7 || avoid_four) continue;
       bool is_masked = false;
       for (int ti = 0; ti < n_topo && !is_masked; ti++) {
         if (topo[ti]->op != POLY_OP_WHERE) continue;
@@ -1983,7 +2046,7 @@ static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRende
 
         for (int ai = 0; ai < n_amounts; ai++) {
           int amount = amounts[ai];
-          if (s.shape[axis] % amount != 0) continue;
+          if ((avoid_four && amount == 4) || s.shape[axis] % amount != 0) continue;
 
           /* Expanded axis check (heuristic.py:117-118):
            * Must have a buffer where rng is NOT in index but all UPCAST/UNROLL rngs ARE */
@@ -2084,7 +2147,7 @@ static PolyUOp *poly_apply_opts_heuristic(PolyCtx *ctx, PolyUOp *sink, PolyRende
   }
 
   /* heuristic.py's fallback is four lanes, independent of renderer width. */
-  if (!sched_upcasted(&s)) {
+  if (!avoid_four && !sched_upcasted(&s)) {
     int *up_dims = calloc((size_t)s.n_rngs, sizeof(*up_dims));
     if (!up_dims) goto done;
     int n_up = sched_upcastable_dims(&s, up_dims, s.n_rngs);
@@ -3230,8 +3293,9 @@ static PolyUOp *beam_default_schedule(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
     staged |= topo[i]->op == POLY_OP_STAGE;
   poly_uop_toposort_free(topo);
   if (staged) return sink;
-  return opts.opt_policy == POLY_OPT_TC_ONLY ? poly_apply_tc_opt(ctx, sink, opts.caps)
-                                             : poly_apply_opts_heuristic(ctx, sink, opts.caps);
+  return opts.opt_policy == POLY_OPT_TC_ONLY
+             ? poly_apply_tc_opt(ctx, sink, opts.caps)
+             : poly_apply_opts_heuristic(ctx, sink, opts.caps, opts.beam_width == 0);
 }
 
 #ifdef POLY_TESTING
@@ -6591,7 +6655,7 @@ done:
 
 /* Public wrapper for heuristic (used by tests) */
 PolyUOp *poly_apply_opts_heuristic_ex(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps) {
-  return poly_apply_opts_heuristic(ctx, sink, caps);
+  return poly_apply_opts_heuristic(ctx, sink, caps, poly_kernel_beam(sink) == 0);
 }
 
 /* Public accessors for individual passes (used by CUDA linearizer) */
