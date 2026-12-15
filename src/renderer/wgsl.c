@@ -956,13 +956,10 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
       char *stripped[3] = {0};
       for (int j = 0; j < u->n_src && j < 3; j++) {
         sources[j] = wsm_get(&names, u->src[j]);
-        /* PG-DIV-008 wraps narrow ALU in truncation, so its outer operator
-         * is no longer the original associative ALU. Preserve those parentheses. */
+        /* PG-DIV-008 wraps narrow ALU in a truncation expression. */
         if (u->src[j]->op == u->op &&
-            !(poly_dtype_is_int(u->src[j]->dtype) && u->src[j]->dtype.bitsize < 32) &&
-            (u->op == POLY_OP_ADD || u->op == POLY_OP_MUL || u->op == POLY_OP_XOR ||
-             u->op == POLY_OP_OR || u->op == POLY_OP_AND)) {
-          stripped[j] = poly_render_strip_parens(sources[j]);
+            !(poly_dtype_is_int(u->src[j]->dtype) && u->src[j]->dtype.bitsize < 32)) {
+          stripped[j] = poly_render_flatten_operand(u, j, sources[j]);
           if (stripped[j]) sources[j] = stripped[j];
         }
       }

@@ -25,6 +25,27 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-084",
+      "status": "approved",
+      "approval": "User 2026-12-15 requested the renderer fix after review of the finite-to-infinity and cancellation failures, independently of gradient sharing.",
+      "stages": ["renderer-source", "execution"],
+      "area": "Floating ADD and MUL operand grouping",
+      "tinygrad": "The pinned CStyleLanguage removes parentheses from both same-op children. Inlining a * (b * c) as a * b * c can overflow even when the requested intermediate and result are finite.",
+      "polygrad": "Retain the right-hand grouping of floating ADD and MUL in CPU C, CUDA, HIP and WGSL. In native C-style source, name a deeply nested floating sum or product at its LINEAR position at 224 parenthesis levels to leave room below the Clang parser limit. WGSL keeps PG-DIV-039.",
+      "rationale": "Only results attributable to evaluating the specified grouping, including intermediate rounding and overflow, may differ. No graph, scheduling, reduction-tree or contraction-policy change and no general tolerance adjustment.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/renderer/cstyle.py:CStyleLanguage",
+        "src/renderer/cstyle.c:poly_render_flatten_operand",
+        "src/renderer/cstyle.c:poly_render_alu_needs_temp",
+        "test/test_codegen.c:floating_operand_grouping",
+        "test/test_codegen.c:deep_floating_operand_grouping",
+        "test/test_codegen.c:render_half_single_consumer_chain_preserves_grouping",
+        "py/tests/test_float_order.py:test_floating_operand_grouping",
+        "js/test/test_tensor.js"
+      ],
+      "close_when": "The pin preserves floating operand grouping through inlining and compiles deep right-associated chains. Recheck scalar, vector and half expressions and both association orders."
+    },
+    {
       "id": "PG-DIV-081",
       "status": "approved",
       "approval": "User 2026-12-13 approved alignment-safe CUDA global vector accesses for offset views, preserving aligned vector accesses, graph structure, arithmetic and mutation identity.",

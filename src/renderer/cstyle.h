@@ -14,8 +14,10 @@ PolyPatternMatcher *poly_pm_manual_bf16_cast(void);
 PolyPatternMatcher *poly_pm_narrow_uint(void);
 bool poly_wmma_name(const PolyUOp *uop, char *out, size_t out_size);
 bool poly_render_param_name(PolyCtx *ctx, PolyUOp *uop, char *out, size_t out_size);
-/* Remove one balanced outer pair; caller owns the returned expression. */
-char *poly_render_strip_parens(const char *expression);
+/* Owned replacement if the outer pair can be omitted, NULL to keep the operand. */
+char *poly_render_flatten_operand(const PolyUOp *alu, int index, const char *expr);
+/* Keep deeply nested floating arithmetic within the native parser budget. */
+bool poly_render_alu_needs_temp(const PolyUOp *alu, const char *expr);
 /* Direct source-use counts; caller owns the returned array. */
 int *poly_render_child_counts(PolyUOp **uops, int n);
 /* Positional CUSTOM formatting; caller owns the returned expression. */

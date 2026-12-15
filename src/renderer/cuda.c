@@ -475,29 +475,6 @@ static bool cuda_is_half(PolyDType dt) {
   return s.priority == POLY_FLOAT16.priority || s.priority == POLY_BFLOAT16.priority;
 }
 
-/* Exact C equivalent of helpers.strip_parens for the same-op associative
- * rendering rule in pinned CStyleLanguage.base_rewrite. */
-static char *cuda_strip_parens(const char *expr) {
-  if (!expr) return strdup("");
-  size_t n = strlen(expr);
-  if (n < 2 || expr[0] != '(' || expr[n - 1] != ')') return strdup(expr);
-  int depth = 0;
-  for (size_t i = 0; i < n; i++) {
-    if (expr[i] == '(')
-      depth++;
-    else if (expr[i] == ')')
-      depth--;
-    if (depth == 0 && i != n - 1) return strdup(expr);
-    if (depth < 0) return strdup(expr);
-  }
-  if (depth != 0) return strdup(expr);
-  char *ret = malloc(n - 1);
-  if (!ret) return NULL;
-  memcpy(ret, expr + 1, n - 2);
-  ret[n - 2] = '\0';
-  return ret;
-}
-
 static char *cuda_render_alu(
     PolyOps op,
     PolyDType dtype,
@@ -1146,17 +1123,11 @@ char *poly_render_cuda_for_runner(
     if (poly_opset_has(POLY_GROUP_ALU, u->op)) {
       const char *rendered[3] = {"", "", ""};
       char *stripped[3] = {NULL, NULL, NULL};
-      bool associative = u->op == POLY_OP_ADD || u->op == POLY_OP_MUL || u->op == POLY_OP_XOR ||
-                         u->op == POLY_OP_OR || u->op == POLY_OP_AND;
       for (int j = 0; j < u->n_src && j < 3; j++) {
         const char *source = csmap_get(&names, u->src[j]);
         if (!source) source = "";
-        if (associative && u->src[j]->op == u->op) {
-          stripped[j] = cuda_strip_parens(source);
-          rendered[j] = stripped[j] ? stripped[j] : source;
-        } else {
-          rendered[j] = source;
-        }
+        stripped[j] = poly_render_flatten_operand(u, j, source);
+        rendered[j] = stripped[j] ? stripped[j] : source;
       }
       bool checked_division = poly_uop_integer_division_may_fault(ctx, u);
       char *expr = NULL;
@@ -1197,7 +1168,7 @@ char *poly_render_cuda_for_runner(
        * expression unless EXPAND_SSA requests explicit statements. */
       bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
       if (!checked_division && u->op != POLY_OP_WHERE && cuda_child_count(uops, n, u) == 1 &&
-          !expand_ssa) {
+          !expand_ssa && !poly_render_alu_needs_temp(u, expr)) {
         csmap_set(&names, u, expr);
         continue;
       }

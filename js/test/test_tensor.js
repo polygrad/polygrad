@@ -399,6 +399,15 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('correctness regressions: floating operand grouping', isolatedRuntime(async rt => {
+    const input = value => new rt.Tensor(new Float32Array(4).fill(value)).realizeAsync()
+    const a = await input(2 ** 80), b = await input(2 ** 80), c = await input(2 ** -100)
+    const neg = await input(-(2 ** 80)), one = await input(1)
+    assertClose(await a.mul(b.mul(c)).toArrayAsync(), Array(4).fill(2 ** 60), 0)
+    assertClose(await a.add(neg.add(one)).toArrayAsync(), Array(4).fill(0), 0)
+    assertClose(await a.add(neg).add(one).toArrayAsync(), Array(4).fill(1), 0)
+  }))
+
   await testIf(pg.device !== 'webgpu', 'correctness regressions: floating identities retain nonfinite inputs', isolatedRuntime(async rt => {
     const x = new rt.Tensor(new Float32Array([0, 1, -2, Infinity, -Infinity, NaN]))
     assertClose(await x.div(x).toArrayAsync(), [NaN, 1, 1, NaN, NaN, NaN])
