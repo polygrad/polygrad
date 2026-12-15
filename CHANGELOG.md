@@ -20,6 +20,15 @@ WebGPU submission controls, and fixes compiler, math, and residency defects.
   `fused=True` in Python or `{fused: true}` in JavaScript.
   LARS and LAMB then share one trust ratio across parameters, which can
   change training results. Separate updates remain the default.
+- Preserve the grouping of floating-point sums and products in generated
+  CPU C, CUDA, HIP and WebGPU code. This avoids overflow caused by rewriting
+  `a * (b * c)` as `(a * b) * c`. Rounding and performance can change.
+- Retry a kernel once without optional optimizations if automatic scheduling
+  exceeds the 65,535-instruction limit. Explicit schedules stay unchanged.
+  If the kernel still exceeds the limit, `LINEAR_CAPACITY_EXCEEDED` reports
+  the instruction count and device.
+  CPU C can also skip a four-lane expansion of large pointwise kernels
+  containing `exp2`, `log2` or `sin` before allocating the expanded graph.
 - Fix CUDA misaligned-address errors on offset tensor views, including
   sliced gradients in fused Adam. CUDA checks addresses on each launch.
   A program that sees both aligned and offset data may compile a second
@@ -225,8 +234,8 @@ WebGPU submission controls, and fixes compiler, math, and residency defects.
 
 - Known CUDA issue: NVRTC 12.0, 12.2 and 12.5 can miscompile signed integer
   add-then-compare expressions. Use NVRTC 12.8 or newer (12.6/12.7 untested).
-  Release preflight now checks this minimum; `POLY_DEBUG=1` reports the loaded
-  NVRTC version and library path. CUDA arithmetic rendering is unchanged.
+  Release preflight now checks this minimum. Set `POLY_DEBUG=1` to see the
+  loaded NVRTC version and library path.
 
 - Fix wrong signed-integer comparisons caused by overflowing compiler rewrites,
   and include zero in the bounds of masked reads.
