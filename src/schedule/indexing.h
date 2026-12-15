@@ -56,6 +56,7 @@ bool poly_is_realized(PolyIndexingCtx *ictx, PolyUOp *u);
 bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink);
 PolyRangeEntry *poly_range_map_get(PolyIndexingCtx *ictx, PolyUOp *u);
 PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink);
+PolyUOp *poly_run_rangeify_counted(PolyCtx *ctx, PolyUOp *sink, bool debug, int *range_count);
 PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug);
 
 /* C encoding of indexing.py:BufferizeOpts(device=s.device, ...). */

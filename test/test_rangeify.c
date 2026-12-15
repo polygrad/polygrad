@@ -6508,6 +6508,99 @@ TEST(rangeify, limit_bufs_count_failure_is_not_below_limit) {
   PASS();
 }
 
+static PolyUOp *pointwise_chain(PolyCtx *ctx, PolyUOp *x, int depth) {
+  for (int i = 0; i < depth; i++) {
+    PolyUOp *r = poly_uop_range(ctx, 4, i, POLY_AXIS_WEAK);
+    PolyUOp *input = poly_uop_index(ctx, x, &r, 1);
+    x = poly_uop2(
+        ctx, POLY_OP_STAGE, POLY_FLOAT32, poly_uop_alu1(ctx, POLY_OP_SQRT, input), r,
+        poly_arg_bufferize_opts("CPU", POLY_ADDR_GLOBAL, true)
+    );
+  }
+  return x;
+}
+
+TEST(rangeify, pointwise_chain_storage) {
+  PolyCtx *ctx = poly_ctx_new();
+  const int depth = 256;
+  PolyUOp *param =
+      poly_uop_param(ctx, 0, poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU));
+  PolyUOp *stage = pointwise_chain(ctx, param, depth);
+  PolyUOp *r = poly_uop_range(ctx, 4, depth, POLY_AXIS_WEAK);
+  PolyUOp *root = poly_uop_index(ctx, stage, &r, 1);
+  size_t before = ctx->uop_storage_bytes;
+  PolyUOp *out = poly_test_rangeify_cleanup(ctx, root, depth + 1);
+  size_t growth = ctx->uop_storage_bytes - before;
+  PolyUOp *expected = poly_uop_index(ctx, param, &r, 1);
+  for (int i = 0; i < depth; i++)
+    expected = poly_uop_alu1(ctx, POLY_OP_SQRT, expected);
+  bool ok = out && out == expected;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  /* A fresh copy of the preceding expression per stage grows quadratically. */
+  ASSERT_TRUE(growth < 6 * before);
+  PASS();
+}
+
+TEST(rangeify, pointwise_chain_scopes) {
+  RangeifyEnvSave pcontig = rangeify_save_env("PCONTIG");
+  bool ok = true;
+  for (int pass = 0; pass < 2; pass++) {
+    setenv("PCONTIG", pass ? "3" : "0", 1);
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *param =
+        poly_uop_param(ctx, 0, poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU));
+    PolyUOp *stage = pointwise_chain(ctx, param, 128);
+    PolyArg opts = poly_arg_bufferize_opts("CPU", POLY_ADDR_GLOBAL, true);
+    PolyUOp *axis = poly_uop_range(ctx, 4, 128, POLY_AXIS_WEAK);
+    PolyUOp *addend =
+        poly_uop2(ctx, POLY_OP_STAGE, POLY_FLOAT32, poly_uop_const_float(ctx, 1.0), axis, opts);
+    PolyUOp *value = poly_uop_add(
+        ctx, poly_uop_index(ctx, stage, &axis, 1), poly_uop_index(ctx, addend, &axis, 1)
+    );
+    PolyUOp *sum = poly_uop2(ctx, POLY_OP_STAGE, POLY_FLOAT32, value, axis, opts);
+    PolyUOp *outputs[36];
+    for (int i = 0; i < 32; i++) {
+      PolyUOp *r = poly_uop_range(ctx, 5 + i, 200 + i, POLY_AXIS_WEAK);
+      PolyUOp *valid = poly_uop_alu2(ctx, POLY_OP_CMPLT, r, poly_uop_const_int(ctx, 4));
+      PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+      PolyUOp *idx =
+          poly_uop3(ctx, POLY_OP_WHERE, POLY_WEAKINT, valid, r, invalid, poly_arg_none());
+      outputs[i] = poly_uop_index(ctx, sum, &idx, 1);
+    }
+    /* These identities occur both inside the chain and in a different scope.
+     * Sharing either would change the resulting STORE or REDUCE. */
+    PolyUOp *write_axis = poly_uop_range(ctx, 4, 17, POLY_AXIS_WEAK);
+    PolyUOp *target = poly_uop_index(ctx, param, &write_axis, 1);
+    PolyUOp *write = poly_uop_store(ctx, target, poly_uop_index(ctx, sum, &write_axis, 1));
+    outputs[32] = poly_uop_end(ctx, write, &write_axis, 1);
+    PolyUOp *red_axis = poly_uop_range(ctx, 4, 47, POLY_AXIS_WEAK);
+    outputs[33] =
+        poly_uop_reduce(ctx, POLY_OP_ADD, poly_uop_index(ctx, sum, &red_axis, 1), &red_axis, 1);
+    PolyUOp *marked = poly_uop_range(ctx, 4, 63, POLY_AXIS_WEAK);
+    outputs[34] = poly_uop_tagged(
+        ctx, POLY_OP_SQRT, POLY_FLOAT32, (PolyUOp *[]){poly_uop_index(ctx, sum, &marked, 1)}, 1,
+        poly_arg_none(), 23
+    );
+    PolyUOp *div_axis = poly_uop_range(ctx, 4, 93, POLY_AXIS_WEAK);
+    outputs[35] = poly_uop_alu2(ctx, POLY_OP_IDIV, poly_uop_const_int(ctx, 6), div_axis);
+    PolyUOp *root = poly_uop_sink(ctx, outputs, 36);
+    PolyUOp *ref = poly_test_rangeify_cleanup(ctx, root, 0);
+    ok &= ref && count_ops(ctx, ref, POLY_OP_STORE) == 1 &&
+          count_ops(ctx, ref, POLY_OP_REDUCE) == 1 && count_ops(ctx, ref, POLY_OP_IDIV) == 1 &&
+          poly_test_rangeify_cleanup(ctx, root, 161) == ref;
+    poly_uop_test_substitute_fail_after(0);
+    ok &= poly_test_rangeify_cleanup(ctx, root, 161) == ref;
+    poly_uop_test_substitute_fail_after(-1);
+    PolyUOp *call = poly_uop_call(ctx, root, &param, 1);
+    ok &= poly_test_rangeify_cleanup(ctx, call, 161) == call;
+    poly_ctx_destroy(ctx);
+  }
+  rangeify_restore_env(&pcontig);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(rangeify, limit_bufs_shared_subexpressions) {
   PolyCtx *ctx = poly_ctx_new();
   RangeifyEnvSave limit = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");

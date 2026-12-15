@@ -60,6 +60,7 @@
   "poly_realize_map_build": {"exclude":"C-only"},
   "poly_reshape_indices": {"exclude":"C-only"},
   "poly_run_rangeify": {"exclude":"C-only"},
+  "poly_run_rangeify_counted": {"exclude":"C-only"},
   "poly_sha256": {"exclude":"C-only"},
   "poly_stack_select": {"exclude":"C-only"},
   "poly_strfmt": {"exclude":"C-only"},

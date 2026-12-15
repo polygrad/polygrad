@@ -7,6 +7,7 @@
 #include "schedule/indexing.h"
 #include "schedule/multi.h"
 #include "ctx.h"
+#include "hashmap.h"
 #include "device.h"
 #include "codegen/simplify.h"
 #include "uop/movement.h"
@@ -2399,7 +2400,9 @@ static PolyUOp *remove_bufferize(PolyCtx *ctx, PolyUOp *index, const PolyBinding
   }
 
   PolyUOp *ret = value;
-  if (n_sub && !substitute_active_ranges(ctx, value, from, to, n_sub, &ret)) goto keep_bufferize;
+  if (n_sub && !(n_sub == 1 && from[0] == to[0]) &&
+      !substitute_active_ranges(ctx, value, from, to, n_sub, &ret))
+    goto keep_bufferize;
   if (n_pcontig > 0) {
     PolyUOp **stage_src = poly_compiler_malloc((size_t)(n_pcontig + 1) * sizeof(*stage_src));
     PolyUOp **index_src = poly_compiler_malloc((size_t)(n_pcontig + 1) * sizeof(*index_src));
@@ -2475,6 +2478,164 @@ static PolyPatternMatcher *poly_pm_rangeify_cleanup(void) {
   poly_pm_destroy(with_const);
   return g_pm_rangeify_cleanup;
 }
+
+/* remove_bufferize copies the entire inlined prefix when it changes the
+ * coordinate of a pointwise chain. A private STAGE axis is a bound name.
+ * Share that name across closed, removable producers with the same domain.
+ * The ordinary cleanup still decides every fold, mask and stage removal. */
+typedef struct {
+  PolyUOp *axis, *inputs[REMOVE_BUFFERIZE_MAX_ACCESSED];
+  int n_inputs;
+  bool exposed;
+  PolyUOp *representative;
+} PointwiseScope;
+
+static PointwiseScope *pointwise_scope(PolyMap *map, PolyUOp *u) {
+  return poly_map_get(map, poly_ptr_hash(u), u, poly_ptr_eq);
+}
+
+static bool pointwise_producer(PolyUOp *u, PolyMap *map, PointwiseScope *scope) {
+  if (u->tag || u->tag_arg.kind != POLY_ARG_NONE) return false;
+  switch (u->op) {
+  case POLY_OP_CONST:
+    return u->n_src == 0;
+  case POLY_OP_PARAM:
+    scope->inputs[scope->n_inputs++] = u;
+    return u->n_src == 1 && u->src[0]->op == POLY_OP_CONST;
+  case POLY_OP_RANGE:
+    scope->axis = u;
+    return u->n_src == 1 && u->src[0]->op == POLY_OP_CONST && pointwise_scope(map, u->src[0]) &&
+           poly_dtype_eq(u->dtype, POLY_WEAKINT) &&
+           poly_range_axis_type(u->arg) == POLY_AXIS_WEAK && !poly_range_n_extra(u->arg);
+  case POLY_OP_STAGE: {
+    if (u->n_src != 2 || u->src[1]->op != POLY_OP_RANGE || !poly_bufferize_arg_removable(u->arg) ||
+        poly_bufferize_arg_addrspace(u->arg) != POLY_ADDR_GLOBAL)
+      return false;
+    PointwiseScope *value = pointwise_scope(map, u->src[0]);
+    /* Constant stages fold independently of the read coordinate. */
+    if (!value || !pointwise_scope(map, u->src[1]) ||
+        (value->axis != u->src[1] && u->src[0]->op != POLY_OP_CONST))
+      return false;
+    *scope = *value;
+    scope->axis = NULL;
+    return true;
+  }
+  case POLY_OP_INDEX:
+    if (u->n_src != 2) return false;
+    if (u->src[0]->op == POLY_OP_STAGE) {
+      if (!pointwise_scope(map, u->src[0]) || u->src[1]->op != POLY_OP_RANGE ||
+          !pointwise_scope(map, u->src[1]) || u->src[0]->src[1]->src[0] != u->src[1]->src[0])
+        return false;
+    } else if (u->src[0]->op != POLY_OP_PARAM)
+      return false;
+    break;
+  default:
+    if (!poly_opset_has(POLY_GROUP_ELEMENTWISE, u->op) || u->op == POLY_OP_IDIV ||
+        u->op == POLY_OP_MOD || u->op == POLY_OP_FLOORDIV || u->op == POLY_OP_FLOORMOD)
+      return false;
+  }
+  for (int j = 0; j < u->n_src; j++) {
+    PointwiseScope *src = pointwise_scope(map, u->src[j]);
+    if (!src) return false;
+    if (src->axis) {
+      if (scope->axis && scope->axis != src->axis) return false;
+      scope->axis = src->axis;
+    }
+    for (int k = 0; k < src->n_inputs; k++) {
+      int l = 0;
+      while (l < scope->n_inputs && scope->inputs[l] != src->inputs[k])
+        l++;
+      if (l == scope->n_inputs) {
+        if (l == REMOVE_BUFFERIZE_MAX_ACCESSED) return false;
+        scope->inputs[scope->n_inputs++] = src->inputs[k];
+      }
+    }
+  }
+  return true;
+}
+
+static bool pointwise_budget(PolyUOp *u, void *data) {
+  int *left = data;
+  if (*left <= u->n_src || u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION) {
+    *left = 0;
+    return false;
+  }
+  *left -= 1 + u->n_src;
+  return true;
+}
+
+static PolyUOp *share_stage_axes(PolyCtx *ctx, PolyUOp *root) {
+  /* Bound the extra walk by nodes plus edges. An incomplete walk cannot
+   * prove that a bound name has no other users. */
+  int n = 0, left = 1 << 20;
+  PolyUOp **topo = poly_uop_toposort_ex_user_alloc(ctx, root, &n, pointwise_budget, &left, false);
+  if (!topo || !left) {
+    poly_uop_toposort_free(topo);
+    return root;
+  }
+  PointwiseScope *rows = calloc(n, sizeof(*rows));
+  PolyMap *map = poly_map_try_new(n);
+  PolyUOp **axes = calloc((size_t)n * 2, sizeof(*axes));
+  if (!rows || !map || !axes) goto done;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    bool ok = u != root && pointwise_producer(u, map, rows + i);
+    if (ok && !poly_map_try_set(map, poly_ptr_hash(u), u, rows + i, poly_ptr_eq)) goto done;
+    /* A free use outside the proof forbids renaming that axis everywhere.
+     * A closed stage can escape only as the base of a scalar read. */
+    for (int j = 0; j < u->n_src; j++) {
+      PolyUOp *v = u->src[j];
+      PointwiseScope *src = pointwise_scope(map, v);
+      if (!src) continue;
+      if (!ok && src->axis) pointwise_scope(map, src->axis)->exposed = true;
+      if (v->op == POLY_OP_STAGE &&
+          (u->op != POLY_OP_INDEX || u->n_src != 2 || j || u->tag ||
+           u->tag_arg.kind != POLY_ARG_NONE || !pointwise_scope(map, u->src[1])))
+        pointwise_scope(map, v->src[1])->exposed = true;
+    }
+  }
+
+  int count = 0;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op != POLY_OP_STAGE || !pointwise_scope(map, u) || u->src[0]->op == POLY_OP_CONST)
+      continue;
+    PolyUOp *axis = u->src[1];
+    PointwiseScope *s = pointwise_scope(map, axis);
+    if (s->exposed) continue;
+    s->exposed = true;
+    PointwiseScope *bound = pointwise_scope(map, axis->src[0]);
+    if (!bound->representative)
+      bound->representative = axis;
+    else {
+      axes[count] = axis;
+      axes[n + count++] = bound->representative;
+    }
+  }
+  if (count) {
+    PolyUOp *out = NULL;
+    if (!poly_uop_substitute_many(ctx, &root, 1, axes, axes + n, count, &out) && out) root = out;
+  }
+done:
+  poly_map_destroy(map);
+  free(axes);
+  free(rows);
+  poly_uop_toposort_free(topo);
+  return root;
+}
+
+static PolyUOp *rangeify_cleanup(PolyCtx *ctx, PolyUOp *root, int ranges) {
+  /* Skip the extra traversal on small graphs. The count is available
+   * from indexing and is only an upper bound on shareable axes. */
+  if (ranges >= 128) root = share_stage_axes(ctx, root);
+  return poly_graph_rewrite_ctx_ex2(ctx, root, poly_pm_rangeify_cleanup(), NULL, false, false);
+}
+
+#ifdef POLY_TESTING
+PolyUOp *poly_test_rangeify_cleanup(PolyCtx *ctx, PolyUOp *root, int ranges) {
+  return rangeify_cleanup(ctx, root, ranges);
+}
+#endif
 
 /* An optional proof, never a graph rewrite in the caller's context. The input
  * walk is deliberately bounded before allocating a context. Buffer/AFTER
@@ -3391,7 +3552,9 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fprintf(stderr, "[polygrad:get_kernel_graph] stage run_rangeify begin\n");
     fflush(stderr);
   }
-  PolyUOp *rangeified = poly_run_rangeify(ctx, tensor_sink, poly_debug_at_least(5));
+  int range_count = 0;
+  PolyUOp *rangeified =
+      poly_run_rangeify_counted(ctx, tensor_sink, poly_debug_at_least(5), &range_count);
   if (!rangeified) return NULL;
   double t_rangeify = timing ? poly_now_ms() : 0.0;
   if (timing) {
@@ -3405,8 +3568,7 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fprintf(stderr, "[polygrad:get_kernel_graph] stage symbolic+reduce_collapse+debuf begin\n");
     fflush(stderr);
   }
-  PolyUOp *cleaned =
-      poly_graph_rewrite_ctx_ex2(ctx, rangeified, poly_pm_rangeify_cleanup(), NULL, false, false);
+  PolyUOp *cleaned = rangeify_cleanup(ctx, rangeified, range_count);
   if (!cleaned) return NULL;
   double t_cleanup = timing ? poly_now_ms() : 0.0;
   if (timing) {

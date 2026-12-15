@@ -34,6 +34,7 @@ bool poly_find_bufs(PolyCtx *ctx, PolyUOp *store);
 PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *sink);
 
 #ifdef POLY_TESTING
+PolyUOp *poly_test_rangeify_cleanup(PolyCtx *ctx, PolyUOp *root, int ranges);
 /* Apply the production kernel-body rewrite without scheduling/execution. */
 PolyUOp *poly_test_kernel_split(PolyCtx *ctx, PolyUOp *root);
 PolyUOp *poly_test_kernel_split_fail_after(PolyCtx *ctx, PolyUOp *root, int count);

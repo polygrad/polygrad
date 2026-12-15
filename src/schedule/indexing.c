@@ -1997,6 +1997,10 @@ static void poly_render_ranges(
  * discovery, consumer/range propagation, pm_apply_rangeify, and the final
  * pm_fix_deviceless rewrite. */
 PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug) {
+  return poly_run_rangeify_counted(ctx, sink, debug, NULL);
+}
+
+PolyUOp *poly_run_rangeify_counted(PolyCtx *ctx, PolyUOp *sink, bool debug, int *range_count) {
   (void)debug;
   if (!ctx || !sink) return NULL;
   PolyIndexingCtx *ictx = poly_indexing_ctx_new(ctx);
@@ -2010,6 +2014,7 @@ PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug) {
     PolyRangeEntry *entry = poly_range_map_get(ictx, query->target);
     if (entry && entry->n_in > 0) query->range = entry->in_rngs[0];
   }
+  if (range_count) *range_count = ictx->next_range_id;
   PolyUOp *rangeified = poly_apply_rangeify(ictx, sink);
   if (debug) {
     int n_topo = 0;
