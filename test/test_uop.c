@@ -2828,6 +2828,25 @@ TEST(uop, range_arg_keeps_current_typed_identity) {
 
 /* CSE (Common Subexpression Elimination) */
 
+TEST(uop, cse_uses_resident_identity) {
+  PolyCtx *ctx = poly_ctx_new();
+  size_t before = ctx->uop_storage_bytes;
+  PolyUOp *x = poly_uop_const_int(ctx, 9417);
+  size_t bytes = ctx->uop_storage_bytes - before;
+  /* Scalar records need only the UOp and ownership metadata. A second
+   * copy of even one PolyArg would exceed this bound. */
+  bool ok = x && bytes >= sizeof(*x) && bytes < sizeof(*x) + sizeof(PolyArg) &&
+            poly_uop_retain(ctx, x) == 0;
+  if (ok) {
+    poly_uop_digest(ctx, x);
+    ok = poly_ctx_collect(ctx) == 0 && poly_uop_const_int(ctx, 9417) == x;
+    poly_uop_release(ctx, x);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(uop, cse_same_const) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(1.0));

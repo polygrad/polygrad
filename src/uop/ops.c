@@ -778,18 +778,6 @@ uint32_t poly_arg_hash(PolyArg a) {
   return h;
 }
 
-/* CSE key: (op, dtype, src[], arg, tag) */
-
-typedef struct {
-  PolyOps op;
-  PolyDType dtype;
-  PolyUOp **src;
-  uint16_t n_src;
-  PolyArg arg;
-  int32_t tag;
-  PolyArg tag_arg;
-} CseKey;
-
 typedef struct PolyUOpOwnedAllocation {
   struct PolyUOpOwnedAllocation *next;
   size_t bytes;
@@ -799,7 +787,6 @@ typedef struct PolyUOpOwnedAllocation {
 
 typedef struct {
   PolyUOp uop;
-  CseKey key;
   PolyUOpOwnedAllocation *allocations;
   size_t owned_bytes;
   uint8_t *digest;
@@ -930,7 +917,7 @@ void poly_uop_storage_destroy_all(PolyCtx *ctx) {
   ctx->uop_storage_bytes = 0;
 }
 
-static uint32_t cse_hash(const CseKey *k) {
+static uint32_t cse_hash(const PolyUOp *k) {
   uint32_t h = (uint32_t)k->op;
   h = hash_mix(h, (uint32_t)k->dtype.priority);
   h = hash_mix(h, (uint32_t)k->dtype.bitsize);
@@ -951,7 +938,7 @@ static uint32_t cse_hash(const CseKey *k) {
 }
 
 static bool cse_eq(const void *a, const void *b) {
-  const CseKey *ka = a, *kb = b;
+  const PolyUOp *ka = a, *kb = b;
   if (ka->op != kb->op) return false;
   if (!poly_dtype_eq(ka->dtype, kb->dtype)) return false;
   if (ka->n_src != kb->n_src) return false;
@@ -1438,8 +1425,16 @@ static PolyUOp *poly_uop_internal(
 
   if (!uop_rank_arg_valid(op, src, n_src, arg)) return NULL;
 
-  /* Build a CSE key on the stack */
-  CseKey key = {op, dtype, src, (uint16_t)n_src, arg, tag, tag_arg};
+  /* Only the immutable fields participate in CSE. Use the resident node
+   * itself as the map key so each record owns just one copy of both args. */
+  PolyUOp key = {
+      .op = op,
+      .dtype = dtype,
+      .src = src,
+      .n_src = (uint16_t)n_src,
+      .arg = arg,
+      .tag = tag,
+      .tag_arg = tag_arg};
   uint32_t h = cse_hash(&key);
 
   /* tinygrad@2026-08-22/a9069c177a9d uop/ops.py:186-202 interns every
@@ -1455,7 +1450,7 @@ static PolyUOp *poly_uop_internal(
   }
 
   /* C ownership mechanics for Tinygrad's weak UOp objects: one non-moving
-   * record owns the node, ordered sources, and CSE key. */
+   * record owns the node and ordered sources. */
   PolyUOpStorage *storage = uop_storage_new(ctx, n_src);
   if (!storage) return NULL;
   PolyUOp *u = &storage->uop;
@@ -1474,7 +1469,7 @@ static PolyUOp *poly_uop_internal(
   u->ranges_cache = NULL;
   u->ended_ranges_cache = NULL;
 
-  /* Copy src pointers into arena */
+  /* The record owns its trailing source array. */
   if (n_src > 0) {
     u->src = storage->src;
     memcpy(u->src, src, n_src * sizeof(PolyUOp *));
@@ -1491,15 +1486,11 @@ static PolyUOp *poly_uop_internal(
   }
   cache_uop_addrspace(u);
 
-  /* The key has exactly the UOp's weak lifetime. */
-  CseKey *stored_key = &storage->key;
-  *stored_key = (CseKey){op, dtype, u->src, (uint16_t)n_src, u->arg, tag, u->tag_arg};
-
   if (!uop_storage_register(ctx, storage)) {
     uop_storage_dispose(storage);
     return NULL;
   }
-  if (!poly_map_try_set(ctx->cse, h, stored_key, u, cse_eq)) {
+  if (!poly_map_try_set(ctx->cse, h, u, u, cse_eq)) {
     uop_storage_free(ctx, u);
     return NULL;
   }
