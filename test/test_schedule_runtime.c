@@ -5,6 +5,7 @@
 #include <limits.h>
 
 #include "../src/ctx.h"
+#include "../src/error.h"
 #include "../src/arena.h"
 #include "../src/interp.h"
 #include "../src/ir.h"
@@ -14,6 +15,7 @@
 #include "../src/engine/schedule.h"
 #include "../src/frontend.h"
 #include "../src/codegen/codegen.h"
+#include "../src/codegen/late/linearizer.h"
 #include "../src/schedule/memory.h"
 #include "../src/runtime/support/memory.h"
 #include "../src/schedule/rangeify.h"
@@ -1927,6 +1929,153 @@ TEST(schedule_runtime, runtime_copy_accepts_empty_storage) {
 #ifdef POLY_HAS_CUDA
 TEST_BACKEND(cuda, runtime_graph_copy_accepts_empty_storage) {
   ASSERT_TRUE(runtime_copy_accepts_empty_storage(POLY_DEVICE_CUDA, true));
+  PASS();
+}
+#endif
+
+#ifdef POLY_TESTING
+static PolyUOp *capacity_program(PolyCtx *ctx, PolyUOp *linear, PolyUOp *body, int limit) {
+  PolyUOp *call = linear->src[0];
+  PolyUOp **args = malloc(call->n_src * sizeof(*args));
+  if (!args) return NULL;
+  memcpy(args, call->src, call->n_src * sizeof(*args));
+  args[0] = body;
+  PolyUOp *changed = poly_uop_replace_src(ctx, call, args);
+  free(args);
+  PolyUOp *input = poly_uop_replace_src(ctx, linear, &changed);
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "capacity_test");
+  ctx->test_linear_limit = limit;
+  PolyUOp *compiled = poly_compile_linear(ctx, input, 0);
+  poly_error_end(ctx, &scope, compiled ? 0 : -1);
+  return poly_test_linear_call_body(compiled, 0);
+}
+
+static bool capacity_failure(PolyCtx *ctx, int actual, int limit, bool retried) {
+  PolyDiagnostic d;
+  char count[64];
+  snprintf(count, sizeof(count), "%d instructions (limit %d)", actual, limit);
+  return poly_ctx_error_copy(ctx, &d, sizeof(d)) == 1 && d.source_count == actual &&
+         !strcmp(d.node_op, "LINEAR") && !strcmp(d.code, "LINEAR_CAPACITY_EXCEEDED") &&
+         !strcmp(d.phase, "compile.linearize") &&
+         !strcmp(d.device, poly_device_name(POLY_DEVICE_CPU)) && strstr(d.message, count) &&
+         strstr(d.message, retried ? "retry=yes" : "retry=no");
+}
+
+static bool check_linear_capacity(PolyCtx *ctx, int delta) {
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 16, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 16, POLY_DEVICE_CPU);
+  PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 16, POLY_DEVICE_CPU);
+  PolyUOp *v = poly_uop_alu1(ctx, POLY_OP_EXP2, poly_uop_alu2(ctx, POLY_OP_ADD, a, b));
+  PolyUOp *linear =
+      poly_test_create_linear(ctx, poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, v)));
+  if (!linear || linear->n_src != 1 || poly_uop_retain(ctx, linear)) return false;
+  PolyUOp *ast = poly_test_linear_call_body(linear, 0);
+  float x[16] = {0, 1, 2}, y[16] = {1, 1, 1}, got[16];
+  if (poly_buffer_write(ctx, a, x, sizeof(x)) || poly_buffer_write(ctx, b, y, sizeof(y)))
+    return false;
+
+  /* Measure both schedules without filling the PROGRAM cache being tested. */
+  poly_set_noopt(0);
+  PolyUOp *automatic = poly_full_rewrite_to_sink(ctx, ast);
+  int big = 0, small = 0;
+  free(poly_do_linearize(ctx, automatic, &big));
+  poly_set_noopt(1);
+  PolyUOp *scalar = poly_full_rewrite_to_sink(ctx, ast);
+  free(poly_do_linearize(ctx, scalar, &small));
+  if (big <= small || small <= 1 || capacity_program(ctx, linear, ast, small - 1) ||
+      !capacity_failure(ctx, small, small - 1, false))
+    return false;
+  poly_set_noopt(0);
+  if (capacity_program(ctx, linear, ast, small - 1) ||
+      !capacity_failure(ctx, small, small - 1, true))
+    return false;
+
+  /* A failed linearization is not a capacity rejection, even when the
+   * selected schedule would have exceeded the limit. */
+  poly_test_linearizer_alloc_fail_after(0);
+  PolyUOp *failed = capacity_program(ctx, linear, ast, 1);
+  poly_test_linearizer_alloc_fail_after(-1);
+  PolyDiagnostic error;
+  if (failed || poly_ctx_error_copy(ctx, &error, sizeof(error)) != 1 ||
+      !strcmp(error.code, "LINEAR_CAPACITY_EXCEEDED"))
+    return false;
+
+  PolyUOp *partial = poly_uop1(ctx, POLY_OP_PROGRAM, POLY_VOID, automatic, poly_arg_none());
+  if (capacity_program(ctx, linear, partial, small) || !capacity_failure(ctx, big, small, false))
+    return false;
+  PolyUOp *tagged = poly_uop_tagged(ctx, ast->op, ast->dtype, ast->src, ast->n_src, ast->arg, 1);
+  if (capacity_program(ctx, linear, tagged, 1) || !capacity_failure(ctx, small, 1, false))
+    return false;
+
+  const PolyKernelInfo *chosen = automatic->arg.kernel_info;
+  for (int i = 0; i < 2; i++) {
+    PolyKernelInfo info = *ast->arg.kernel_info;
+    info.has_opts_to_apply = true;
+    info.n_opts_to_apply = i ? chosen->n_applied_opts : 0;
+    info.opts_to_apply = i ? chosen->applied_opts : NULL;
+    PolyUOp *explicit =
+        poly_uop(ctx, POLY_OP_SINK, ast->dtype, ast->src, ast->n_src, poly_arg_kernel_info(&info));
+    if (capacity_program(ctx, linear, explicit, 1) ||
+        !capacity_failure(ctx, i ? big : small, 1, false))
+      return false;
+  }
+  int limit = delta < -1 ? small : big + delta;
+  PolyUOp *program = capacity_program(ctx, linear, ast, limit);
+  PolyDiagnostic d;
+  if (!program || poly_ctx_error_copy(ctx, &d, sizeof(d)) || poly_get_noopt() ||
+      poly_program_linear(program)->n_src != (limit < big ? small : big) ||
+      program->src[0]->arg.kernel_info->n_applied_opts !=
+          (limit < big ? 0 : chosen->n_applied_opts) ||
+      !program->src[0]->arg.kernel_info->estimates || poly_uop_retain(ctx, program) ||
+      poly_ctx_collect(ctx))
+    return false;
+  /* Neither a resumed PROGRAM nor a cache hit should reapply the options. */
+  bool ok = capacity_program(ctx, linear, program, 1) == program &&
+            capacity_program(ctx, linear, ast, limit) == program &&
+            !poly_run_linear(ctx, linear, NULL, 0, NULL, 0, true, false, false) &&
+            !poly_buffer_read(ctx, out, got, sizeof(got)) && got[0] == 2 && got[1] == 4 &&
+            got[2] == 8;
+  poly_uop_release(ctx, program);
+  poly_uop_release(ctx, linear);
+  return ok;
+}
+
+TEST(schedule_runtime, gated_store_linear_capacity) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+  PolyUOp *param = poly_test_program_param(ctx, POLY_FLOAT32, 2, 0);
+  PolyUOp *gate = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
+  PolyUOp *stores[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *index = poly_uop_const_int(ctx, i);
+    PolyUOp *address = poly_uop_index(ctx, param, &index, 1);
+    PolyUOp *value = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(i + .5));
+    stores[i] = poly_uop3(ctx, POLY_OP_STORE, POLY_VOID, address, value, gate, poly_arg_none());
+  }
+  PolyUOp *sink = poly_test_kernel_sink(ctx, stores, 2, "capacity_gates");
+  PolyUOp *partial = poly_uop1(ctx, POLY_OP_PROGRAM, POLY_VOID, sink, poly_arg_none());
+  PolyUOp *call = poly_uop2(ctx, POLY_OP_CALL, POLY_VOID, partial, out, poly_arg_none());
+  PolyUOp *linear = poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, call, poly_arg_none());
+  int n = 0;
+  free(poly_uop_toposort_alloc(ctx, sink, &n));
+  /* Each gated STORE adds an IF and ENDIF after topological ordering. */
+  bool ok = !capacity_program(ctx, linear, partial, n) && capacity_failure(ctx, n + 4, n, false);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(schedule_runtime, automatic_linear_capacity) {
+  int previous = poly_get_noopt();
+  bool ok = true;
+  for (int i = -2; i <= 1 && ok; i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ok = check_linear_capacity(ctx, i);
+    poly_ctx_destroy(ctx);
+  }
+  poly_set_noopt(previous);
+  ASSERT_TRUE(ok);
   PASS();
 }
 #endif

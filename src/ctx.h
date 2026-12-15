@@ -85,6 +85,7 @@ struct PolyCtx {
   size_t residency_sweep_count;
   size_t realize_scope_walk_count;
   bool residency_fail_stack_growth;
+  int test_linear_limit; /* Zero uses the actual UOp source limit. */
 #endif
   bool collection_requested;
   bool collection_dirty; /* runtime residency may have lost an owner */

@@ -933,23 +933,54 @@ static PolyUOp *poly_program_with_linear(PolyCtx *ctx, PolyUOp *program, PolyUOp
   return poly_uop(ctx, POLY_OP_PROGRAM, POLY_VOID, src, 2, program->arg);
 }
 
-static PolyUOp *poly_program_attach_linear(PolyCtx *ctx, PolyUOp *program) {
-  if (!ctx || !program || program->op != POLY_OP_PROGRAM) return NULL;
-  if (poly_program_linear(program)) return program;
-  if (program->n_src < 1) return NULL;
+static int program_linear_limit(PolyCtx *ctx) {
+#ifdef POLY_TESTING
+  if (ctx->test_linear_limit > 0) return ctx->test_linear_limit;
+#endif
+  return UINT16_MAX;
+}
 
-  PolyUOp *body = poly_program_kernel_body(program);
-  if (!body) return NULL;
-
-  int n_lin = 0;
-  PolyUOp **lin = poly_do_linearize(ctx, body, &n_lin);
-  if (!lin) return NULL;
-
-  PolyUOp *linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lin, n_lin, poly_arg_none());
-  free(lin);
-  if (!linear) return NULL;
-
-  return poly_program_with_linear(ctx, program, linear);
+/* A partial PROGRAM already owns its SINK. Only an untagged raw SINK with
+ * newly selected options may be rescheduled. In particular, BEAM timing
+ * candidates are tagged and must either fit as selected or fail. */
+static PolyUOp *program_capacity_retry(
+    PolyCtx *ctx,
+    PolyUOp *raw,
+    PolyUOp *lowered,
+    PolyDevice device,
+    int count,
+    bool retried
+) {
+  const PolyKernelInfo *requested =
+      raw->arg.kind == POLY_ARG_KERNEL_INFO ? raw->arg.kernel_info : NULL;
+  const PolyKernelInfo *selected =
+      lowered->arg.kind == POLY_ARG_KERNEL_INFO ? lowered->arg.kernel_info : NULL;
+  if (!retried && raw->op == POLY_OP_SINK && !raw->tag && raw->tag_arg.kind == POLY_ARG_NONE &&
+      (!requested || (!requested->has_opts_to_apply && !requested->n_applied_opts)) && selected &&
+      selected->n_applied_opts && !poly_get_noopt()) {
+    /* postrange.apply_opts gives an explicit empty list precedence over
+     * search and heuristics. Never change NOOPT for other kernels. */
+    PolyKernelInfo info = requested ? *requested : (PolyKernelInfo){.name = "test"};
+    info.has_opts_to_apply = true;
+    info.n_opts_to_apply = 0;
+    info.opts_to_apply = NULL;
+    return poly_uop(
+        ctx, POLY_OP_SINK, raw->dtype, raw->src, raw->n_src, poly_arg_kernel_info(&info)
+    );
+  }
+  char message[160];
+  snprintf(
+      message, sizeof(message), "%s LINEAR requires %d instructions (limit %d), retry=%s",
+      poly_device_name(device), count, program_linear_limit(ctx), retried ? "yes" : "no"
+  );
+  PolyDiagnostic *d = poly_error_set(ctx, "LINEAR_CAPACITY_EXCEEDED", "compile.linearize", message);
+  if (d) {
+    d->source_count = count;
+    poly_diagnostic_text(d, d->node_op, sizeof(d->node_op), "LINEAR");
+    poly_diagnostic_text(d, d->device, sizeof(d->device), poly_device_name(device));
+  }
+  if (!ctx->error_scope) fprintf(stderr, "polygrad: %s\n", message);
+  return NULL;
 }
 
 static PolyUOp *poly_program_attach_source(
@@ -1951,15 +1982,7 @@ static bool poly_program_is_complete_for_backend(
 }
 
 #ifdef POLY_HAS_X86
-static PolyUOp *poly_prepare_x86_program_for_backend(
-    PolyCtx *ctx,
-    PolyUOp *call,
-    PolyUOp *base,
-    PolyUOp *device_uop,
-    PolyDevice device,
-    uint32_t env_stamp,
-    bool cache
-);
+static PolyUOp *poly_program_render_x86(PolyCtx *ctx, PolyUOp *prepared);
 #endif
 
 static bool program_call_indices_valid(const PolyProgramInfo *info, int n_args) {
@@ -2119,33 +2142,55 @@ static PolyUOp *poly_prepare_program_for_backend(
   PolyUOp *prepared = prepared_input;
   if (poly_program_is_complete_for_backend(prepared_input, backend, device))
     return program_call_params_valid(ctx, call, prepared_input) ? prepared_input : NULL;
-#ifdef POLY_HAS_X86
-  if (device == POLY_DEVICE_X86) {
-    prepared = poly_prepare_x86_program_for_backend(
-        ctx, call, prepared_input, device_uop, device, env_stamp, cache
-    );
-    /* X86 preparation publishes its own cache row; do not replace it below. */
-    return prepared && program_call_params_valid(ctx, call, prepared) ? prepared : NULL;
-  }
-#endif
 
+  PolyUOp *(*rewrite)(PolyCtx *, PolyUOp *) = backend->rewrite_program;
+#ifdef POLY_HAS_X86
+  if (device == POLY_DEVICE_X86) rewrite = poly_rewrite_x86;
+#endif
   PolyUOp *body = poly_program_body(ast);
   if (!body) return NULL;
+  /* Keep the original CALL and its cache key. Rebuild all metadata from
+   * the winning SINK and publish only a completely prepared PROGRAM. */
+  for (bool retried = false;; retried = true) {
+    if (ast->op != POLY_OP_PROGRAM) {
+      PolyUOp *rewritten = rewrite ? rewrite(ctx, body) : body;
+      if (!rewritten) return NULL;
+      prepared =
+          poly_program_from_call_body(ctx, call, rewritten, poly_program_arg_name(ast), device);
+      if (!prepared) return NULL;
+    }
+    if (!rewrite || poly_program_linear(prepared)) break;
 
-  /* do_to_program resumes PROGRAM stages; only a raw SINK needs full lowering. */
-  if (ast->op != POLY_OP_PROGRAM) {
-    PolyUOp *rewritten = backend->rewrite_program ? backend->rewrite_program(ctx, body) : body;
-    if (!rewritten) return NULL;
-    prepared =
-        poly_program_from_call_body(ctx, call, rewritten, poly_program_arg_name(ast), device);
-  }
-  if (!prepared) return NULL;
-  if (backend->rewrite_program) {
-    prepared = poly_program_attach_linear(ctx, prepared);
+    /* Count after gated STORE expansion and any ISA register allocation. */
+    PolyUOp *kernel = poly_program_kernel_body(prepared);
+    if (!kernel) return NULL;
+    int count = 0;
+    PolyUOp **lines;
+#ifdef POLY_HAS_X86
+    if (device == POLY_DEVICE_X86)
+      lines = poly_linearize_x86_rewritten(ctx, kernel, &count);
+    else
+#endif
+      lines = poly_do_linearize(ctx, kernel, &count);
+    if (!lines) return NULL;
+    if (count > program_linear_limit(ctx)) {
+      free(lines);
+      body = program_capacity_retry(ctx, ast, kernel, device, count, retried);
+      if (!body) return NULL;
+      continue;
+    }
+    PolyUOp *linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lines, count, poly_arg_none());
+    free(lines);
+    if (!linear) return NULL;
+    prepared = poly_program_with_linear(ctx, prepared, linear);
     if (!prepared) return NULL;
+    break;
+  }
+#ifdef POLY_HAS_X86
+  if (device == POLY_DEVICE_X86) prepared = poly_program_render_x86(ctx, prepared);
+#endif
+  if (backend->render_source && rewrite)
     prepared = poly_program_ensure_source(ctx, backend, prepared, device, cache ? NULL : "test");
-    if (!prepared) return NULL;
-  }
 
   if (!prepared || !program_call_params_valid(ctx, call, prepared)) return NULL;
   if (cache && poly_engine_cache_enabled() && ctx->to_program_cache) {
@@ -3438,55 +3483,9 @@ static char *poly_hex_from_bytes(const uint8_t *bytes, int n_bytes) {
   return hex;
 }
 
-static PolyUOp *poly_prepare_x86_program_for_backend(
-    PolyCtx *ctx,
-    PolyUOp *call,
-    PolyUOp *base,
-    PolyUOp *device_uop,
-    PolyDevice device,
-    uint32_t env_stamp,
-    bool cache
-) {
-  if (!ctx || !call || call->op != POLY_OP_CALL) return NULL;
-  PolyUOp *raw = poly_call_raw_body(call);
-  if (!raw) return NULL;
-
-  PolyToProgramCacheEntry key = {
-      .program = raw,
-      .device_uop = device_uop,
-      .device = device,
-      .env_stamp = env_stamp,
-      .prepared_program = NULL,
-  };
-  uint32_t hash = poly_program_device_cache_hash(raw, device_uop, device, env_stamp);
-  PolyToProgramCacheEntry *entry =
-      (cache && poly_engine_cache_enabled() && ctx->to_program_cache)
-          ? poly_map_get(ctx->to_program_cache, hash, &key, poly_to_program_cache_eq)
-          : NULL;
-  if (entry) return entry->prepared_program;
-
-  PolyUOp *body = poly_program_body(base);
-  if (!body) return NULL;
-  if (raw->op != POLY_OP_PROGRAM) {
-    body = poly_rewrite_x86(ctx, body);
-    if (!body) return NULL;
-    base = poly_program_from_call_body(ctx, call, body, poly_program_arg_name(raw), device);
-  }
-  if (!base) return NULL;
-
-  /* Existing LINEAR already owns instruction selection and register allocation. */
-  PolyUOp *linear = poly_program_linear(base);
-  if (!linear) {
-    int n_lin = 0;
-    PolyUOp **lin = poly_linearize_x86_rewritten(ctx, body, &n_lin);
-    if (!lin) return NULL;
-    linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lin, n_lin, poly_arg_none());
-    free(lin);
-    if (!linear) return NULL;
-  }
-  PolyUOp *prepared = poly_program_with_linear(ctx, base, linear);
-  if (!prepared) return NULL;
-
+static PolyUOp *poly_program_render_x86(PolyCtx *ctx, PolyUOp *prepared) {
+  PolyUOp *linear = poly_program_linear(prepared);
+  if (!linear) return NULL;
   int n_code = 0;
   uint8_t *code = poly_render_x86(linear->src, linear->n_src, &n_code);
   if (!code || n_code <= 0) {
@@ -3508,20 +3507,6 @@ static PolyUOp *poly_prepare_x86_program_for_backend(
   }
   prepared = poly_program_attach_binary(ctx, prepared, code, n_code);
   free(code);
-  if (!prepared) return NULL;
-
-  if (cache && poly_engine_cache_enabled() && ctx->to_program_cache) {
-    entry = malloc(sizeof(*entry));
-    if (entry) {
-      entry->program = raw;
-      entry->device_uop = device_uop;
-      entry->device = device;
-      entry->env_stamp = env_stamp;
-      entry->prepared_program = prepared;
-      if (!to_program_cache_store(ctx, hash, entry)) free(entry);
-    }
-  }
-
   return prepared;
 }
 

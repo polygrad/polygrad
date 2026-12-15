@@ -25,6 +25,24 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-082",
+      "status": "approved",
+      "approval": "User 2026-12-15 approved one retry with empty optional optimizations for a fresh kernel whose automatic schedule exceeds 65,535 final instructions.",
+      "stages": ["codegen", "linear"],
+      "area": "Automatic schedule exceeds the LINEAR source limit",
+      "tinygrad": "The pinned linearizer returns a Python list with no uint16 instruction limit.",
+      "polygrad": "Only after the final instruction count exceeds 65,535, a fresh untagged SINK with automatically selected options may be lowered once more with an empty option list. Keep the original CALL and publish only the successful PROGRAM. If the second list also exceeds the limit, report LINEAR_CAPACITY_EXCEEDED.",
+      "rationale": "An optional expansion can make a representable kernel too large. No change to fitting schedules, explicit options, prebuilt programs, other failures or numerical tolerances is allowed. PG-PARITY-023 remains open.",
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/codegen/opt/postrange.py:apply_opts",
+        "references/tinygrad_latest/tinygrad/codegen/late/linearizer.py:linearize",
+        "src/engine/schedule.c:program_capacity_retry",
+        "test/test_schedule_runtime.c:automatic_linear_capacity",
+        "test/test_schedule_runtime.c:gated_store_linear_capacity"
+      ],
+      "close_when": "Retire when LINEAR no longer has the 16-bit ceiling and large automatic schedules compile within measured memory and execution budgets."
+    },
+    {
       "id": "PG-DIV-081",
       "status": "approved",
       "approval": "User 2026-12-13 approved alignment-safe CUDA global vector accesses for offset views, preserving aligned vector accesses, graph structure, arithmetic and mutation identity.",
