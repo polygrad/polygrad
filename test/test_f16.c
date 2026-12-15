@@ -770,7 +770,9 @@ TEST(f16, saturated_gelu_family_backward) {
    * stabilization is symbolic.py:478-480; renderer-supported ops and dtype
    * legalization then intentionally produce backend-specific stored bits.
    * PG-DIV-018: GELU references use the approved tanh composition on the
-   * pinned backends; quick-GELU remains unmodified pinned behavior. */
+   * pinned backends. PG-DIV-084 preserves the CUDA quick-GELU product
+   * 1.702 * (x * sigmoid * (1 - sigmoid)). At -5, flattening this product
+   * as in the pin rounds the final half to 0x9636 instead of 0x9637. */
   uint16_t input_data[5] = {
       f32_to_f16_bits(-10.0f), f32_to_f16_bits(-8.0f), f32_to_f16_bits(-7.0f),
       f32_to_f16_bits(-6.0f),  f32_to_f16_bits(-5.0f),
@@ -785,6 +787,10 @@ TEST(f16, saturated_gelu_family_backward) {
   };
   uint16_t expected_cuda[2][5] = {
       {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801bu},
+      {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9637u},
+  };
+  uint16_t expected_hip[2][5] = {
+      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801bu},
       {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9636u},
   };
   uint16_t expected_interp[2][5] = {
@@ -797,8 +803,10 @@ TEST(f16, saturated_gelu_family_backward) {
     expected = expected_interp;
   else if (device == POLY_DEVICE_X86)
     expected = expected_x86;
-  else if (device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP)
+  else if (device == POLY_DEVICE_CUDA)
     expected = expected_cuda;
+  else if (device == POLY_DEVICE_HIP)
+    expected = expected_hip;
 
   for (int quick = 0; quick < 2; quick++) {
     PolyCtx *ctx = poly_ctx_new();
