@@ -697,26 +697,48 @@ static char *render_const_literal(PolyUOp *c, PolyDType dtype, bool vector_bool)
   return strdup(val);
 }
 
-/* Exact C equivalent of helpers.strip_parens used by pinned
- * cstyle.py:62-63: remove one balanced outer pair, not merely the first and
- * last characters. */
-char *poly_render_strip_parens(const char *expr) {
-  if (!expr) return strdup("");
+char *poly_render_flatten_operand(const PolyUOp *alu, int index, const char *expr) {
+  if (!expr || expr[0] != '(' || alu->src[index]->op != alu->op) return NULL;
+  /* PG-DIV-084: a*(b*c) can be finite when (a*b)*c overflows. Left
+   * children already group correctly by the target languages' associativity. */
+  if (alu->op == POLY_OP_ADD || alu->op == POLY_OP_MUL) {
+    if (index == 1 && poly_dtype_is_float(alu->dtype)) return NULL;
+  } else if (alu->op != POLY_OP_XOR && alu->op != POLY_OP_OR && alu->op != POLY_OP_AND) {
+    return NULL;
+  }
+
+  /* As in tinygrad.helpers.strip_parens, the pair must enclose the entire operand. */
   size_t len = strlen(expr);
-  if (len < 2 || expr[0] != '(' || expr[len - 1] != ')') return strdup(expr);
+  if (len < 2 || expr[len - 1] != ')') return NULL;
   int depth = 0;
   for (size_t i = 1; i + 1 < len; i++) {
     if (expr[i] == '(')
       depth++;
     else if (expr[i] == ')' && --depth < 0)
-      return strdup(expr);
+      return NULL;
   }
-  if (depth != 0) return strdup(expr);
+  if (depth != 0) return NULL;
   char *stripped = malloc(len - 1);
-  if (!stripped) return strdup(expr);
+  if (!stripped) return NULL;
   memcpy(stripped, expr + 1, len - 2);
   stripped[len - 2] = '\0';
   return stripped;
+}
+
+bool poly_render_alu_needs_temp(const PolyUOp *alu, const char *expr) {
+  /* Right-associated chains now retain their parentheses. Clang defaults
+   * to 256 levels. Reserve space for the enclosing store, casts and loops.
+   * Check actual nesting so wide, shallow expressions stay inline. */
+  enum { MAX_DEPTH = 224 };
+  if ((alu->op != POLY_OP_ADD && alu->op != POLY_OP_MUL) || strlen(expr) < 2 * MAX_DEPTH ||
+      !poly_dtype_is_float(alu->dtype))
+    return false;
+  int depth = 0;
+  for (const char *c = expr; *c; c++) {
+    if (*c == '(' && ++depth == MAX_DEPTH) return true;
+    if (*c == ')') depth--;
+  }
+  return false;
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d CStyleLanguage._render_dtype receives
@@ -1646,18 +1668,12 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
 
     /* --- ALU ops: arithmetic expressions ---------------------------- */
     if (poly_opset_has(POLY_GROUP_ALU, u->op)) {
-      const bool associative = u->op == POLY_OP_ADD || u->op == POLY_OP_MUL ||
-                               u->op == POLY_OP_XOR || u->op == POLY_OP_OR || u->op == POLY_OP_AND;
       char *stripped[3] = {NULL, NULL, NULL};
       const char *sources[3] = {"", "", ""};
       for (int j = 0; j < u->n_src && j < 3; j++) {
         const char *source = smap_get(&names, u->src[j]);
-        if (associative && u->src[j]->op == u->op) {
-          stripped[j] = poly_render_strip_parens(source);
-          sources[j] = stripped[j];
-        } else {
-          sources[j] = source ? source : "";
-        }
+        stripped[j] = poly_render_flatten_operand(u, j, source);
+        sources[j] = stripped[j] ? stripped[j] : source;
       }
       const char *s0 = sources[0], *s1 = sources[1], *s2 = sources[2];
       bool checked_division = poly_uop_integer_division_may_fault(ctx, u);
@@ -1695,7 +1711,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
 
       /* Pinned cstyle.py:232-237 keeps WHERE materialized but directly embeds
        * a one-use ALU expression in its consumer by default. */
-      if (!checked_division && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa) {
+      if (!checked_division && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
+          !poly_render_alu_needs_temp(u, expr)) {
         smap_set(&names, u, expr);
         continue;
       }

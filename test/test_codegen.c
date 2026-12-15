@@ -4535,7 +4535,92 @@ TEST(codegen, render_vecadd) {
   PASS();
 }
 
-TEST(codegen, render_half_single_consumer_chain_matches_pinned_c_expression) {
+TEST(codegen, floating_operand_grouping) {
+  /* Use raw LINEAR inputs to isolate rendering from symbolic rewrites. */
+  for (int mul = 0; mul <= 1; mul++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *in = program_param(ctx, POLY_FLOAT32, 3, 1);
+    PolyUOp *out = program_param(ctx, POLY_FLOAT32, 2, 0);
+    PolyUOp *idx[3], *v[3];
+    for (int i = 0; i < 3; i++) {
+      idx[i] = poly_uop_const_typed(ctx, POLY_INT32, i);
+      v[i] = poly_uop_load(ctx, poly_uop_index(ctx, in, &idx[i], 1));
+    }
+    PolyOps op = mul ? POLY_OP_MUL : POLY_OP_ADD;
+    PolyUOp *right = poly_uop_alu2(ctx, op, v[0], poly_uop_alu2(ctx, op, v[1], v[2]));
+    PolyUOp *left = poly_uop_alu2(ctx, op, poly_uop_alu2(ctx, op, v[0], v[1]), v[2]);
+    PolyUOp *stores[] = {
+        poly_uop_store(ctx, poly_uop_index(ctx, out, &idx[0], 1), right),
+        poly_uop_store(ctx, poly_uop_index(ctx, out, &idx[1], 1), left)};
+    PolyUOp *sink = poly_test_kernel_sink(ctx, stores, 2, "grouping");
+    int n = 0;
+    PolyUOp **lin = poly_uop_toposort_alloc(ctx, sink, &n);
+    char *sources[] = {
+        poly_render_c(ctx, lin, n, "grouping"),
+        poly_render_wgsl(ctx, lin, n, "grouping"),
+#ifdef POLY_HAS_CUDA
+        poly_render_cuda(ctx, lin, n, "grouping", 1),
+#endif
+#ifdef POLY_HAS_HIP
+        poly_render_hip(ctx, lin, n, "grouping", 1, "gfx1100"),
+#endif
+    };
+    float x[] = {mul ? 0x1p80f : 1e20f, mul ? 0x1p80f : -1e20f, mul ? 0x1p-100f : 1};
+    float y[2] = {NAN, NAN};
+    void *args[] = {y, x};
+    PolyProgram *prog = sources[0] ? poly_compile_c(sources[0], "grouping") : NULL;
+    if (prog) {
+      poly_program_call(prog, args, 2);
+      poly_program_destroy(prog);
+    }
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+      ok &= sources[i] && strstr(sources[i], mul ? "(val0*(val1*val2))" : "(val0+(val1+val2))") &&
+            strstr(sources[i], mul ? "(val0*val1*val2)" : "(val0+val1+val2)");
+      free(sources[i]);
+    }
+    poly_uop_toposort_free(lin);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(y[0] == (mul ? 0x1p60f : 0));
+    ASSERT_TRUE(y[1] == (mul ? INFINITY : 1));
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
+TEST(codegen, deep_floating_operand_grouping) {
+  /* Right-associated additions need all inner parentheses. Clang rejects
+   * more than 256 nested brackets in one expression by default. */
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *in = program_param(ctx, POLY_FLOAT32, 3, 1);
+  PolyUOp *out = program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *idx[3], *v[3];
+  for (int i = 0; i < 3; i++) {
+    idx[i] = poly_uop_const_typed(ctx, POLY_INT32, i);
+    v[i] = poly_uop_load(ctx, poly_uop_index(ctx, in, &idx[i], 1));
+  }
+  PolyUOp *value = poly_uop_add(ctx, v[1], v[2]);
+  for (int i = 0; i < 512; i++)
+    value = poly_uop_add(ctx, v[0], value);
+  PolyUOp *store = poly_uop_store(ctx, poly_uop_index(ctx, out, &idx[0], 1), value);
+  int n = 0;
+  PolyUOp **lin = poly_uop_toposort_alloc(ctx, store, &n);
+  char *source = poly_render_c(ctx, lin, n, "deep_grouping");
+  PolyProgram *prog = source ? poly_compile_c(source, "deep_grouping") : NULL;
+  float x[] = {1, 1e20f, -1e20f}, y = NAN;
+  if (prog) {
+    void *args[] = {&y, x};
+    poly_program_call(prog, args, 2);
+    poly_program_destroy(prog);
+  }
+  free(source);
+  poly_uop_toposort_free(lin);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(y == 512);
+  PASS();
+}
+
+TEST(codegen, render_half_single_consumer_chain_preserves_grouping) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   const char *old_expand_ssa = getenv("EXPAND_SSA");
@@ -4561,18 +4646,18 @@ TEST(codegen, render_half_single_consumer_chain_matches_pinned_c_expression) {
 
   char *src = poly_render_c(ctx, linear, (int)(sizeof(linear) / sizeof(linear[0])), "half_chain");
   ASSERT_NOT_NULL(src);
-  /* Pinned cstyle.py:40-43 casts a larger literal to half, :62-63 removes
-   * same-MUL child parentheses, and :232-237 inlines both one-use MULs. */
+  /* Keep the pin's half literal and single-use inlining, with the
+   * right-hand product grouped as specified by LINEAR. */
   ASSERT_TRUE(strstr(src, "__fp16 alu") == NULL);
   ASSERT_NOT_NULL(strstr(src, "((__fp16)(1.702"));
-  ASSERT_NOT_NULL(strstr(src, "(val0*val1*"));
+  ASSERT_NOT_NULL(strstr(src, "(val0*(val1*"));
 
   bool hip_matches = true;
 #ifdef POLY_HAS_HIP
   char *hip = poly_render_hip(
       ctx, linear, (int)(sizeof(linear) / sizeof(linear[0])), "half_chain", 1, NULL
   );
-  hip_matches = hip && !strstr(hip, "half alu") && strstr(hip, "(val0*val1*");
+  hip_matches = hip && !strstr(hip, "half alu") && strstr(hip, "(val0*(val1*");
   free(hip);
 #endif
 

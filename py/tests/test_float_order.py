@@ -1,8 +1,21 @@
-"""Public numerical contracts for floating sorting, selection and acosh."""
+"""Public numerical contracts for floating-point evaluation and ordering."""
 import numpy as np
 import pytest
 
 from polygrad import Tensor, TinyJit
+
+
+@pytest.mark.parametrize('dtype,large,small', [('float32', 80, -100), ('float64', 600, -800)])
+def test_floating_operand_grouping(dtype, large, small):
+    # Each input is a separate buffer. Only the left-associated product overflows.
+    hi, lo = 2.**large, 2.**small
+    a, b, c = (Tensor(np.full(4, value, dtype=dtype)).realize() for value in (hi, hi, lo))
+    np.testing.assert_array_equal((a * (b * c)).numpy(), 2.**(2*large + small))
+    np.testing.assert_array_equal(((a * b) * c).numpy(), np.inf)
+
+    neg, one = (Tensor(np.full(4, value, dtype=dtype)).realize() for value in (-hi, 1.))
+    np.testing.assert_array_equal((a + (neg + one)).numpy(), 0.)
+    np.testing.assert_array_equal(((a + neg) + one).numpy(), 1.)
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])

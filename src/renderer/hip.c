@@ -1122,20 +1122,12 @@ char *poly_render_hip(
 
     /* --- ALU ---------------------------------------------------------- */
     if (poly_opset_has(POLY_GROUP_ALU, u->op)) {
-      /* CStyleLanguage flattens same-op chains before inlining. Keeping a
-       * nested half expression instead changes its rounding boundaries. */
-      bool associative = u->op == POLY_OP_ADD || u->op == POLY_OP_MUL || u->op == POLY_OP_XOR ||
-                         u->op == POLY_OP_OR || u->op == POLY_OP_AND;
       char *stripped[3] = {NULL, NULL, NULL};
       const char *sources[3] = {"", "", ""};
       for (int j = 0; j < u->n_src && j < 3; j++) {
         const char *source = hsmap_get(&names, u->src[j]);
-        if (associative && u->src[j]->op == u->op) {
-          stripped[j] = poly_render_strip_parens(source);
-          sources[j] = stripped[j];
-        } else {
-          sources[j] = source;
-        }
+        stripped[j] = poly_render_flatten_operand(u, j, source);
+        sources[j] = stripped[j] ? stripped[j] : source;
       }
       char *expr = hip_render_alu(u->op, u->dtype, sources[0], sources[1], sources[2]);
       for (int j = 0; j < 3; j++)
@@ -1143,7 +1135,8 @@ char *poly_render_hip(
       if (!expr) goto fail;
       /* Materializing every half-valued intermediate changes rounding.
        * Match CStyleLanguage's default one-consumer expression boundary. */
-      if (u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa) {
+      if (u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
+          !poly_render_alu_needs_temp(u, expr)) {
         hsmap_set(&names, u, expr);
         continue;
       }
