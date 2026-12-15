@@ -2840,9 +2840,13 @@ static void *limit_bufs_realloc(void *ptr, size_t size) {
 
 /* Current Tinygrad schedule/rangeify.py:_limit_bufs visitor.  STAGE, AFTER,
  * PARAM, MSELECT, and MSTACK are distinct kernel arguments; their sources are
- * intentionally not traversed.  When check_webgpu_arith is true, also record
- * whether the current kernel body contains a checked integer division/mod that
- * requires WebGPU's private poly_arithmetic_status storage binding. */
+ * intentionally not traversed. */
+static bool limit_bufs_boundary(const PolyUOp *u) {
+  return u->op == POLY_OP_STAGE || u->op == POLY_OP_AFTER || u->op == POLY_OP_PARAM ||
+         u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK;
+}
+
+/* On WebGPU also reserve the private status binding for checked arithmetic. */
 static int poly_limit_bufs_count(
     PolyCtx *ctx,
     PolyUOp *root,
@@ -2867,8 +2871,7 @@ static int poly_limit_bufs_count(
     if (rmap_get(visited, u)) continue;
     rmap_set(visited, u, u);
 
-    if (u->op == POLY_OP_STAGE || u->op == POLY_OP_AFTER || u->op == POLY_OP_PARAM ||
-        u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK) {
+    if (limit_bufs_boundary(u)) {
       count++;
       continue;
     }
@@ -3031,9 +3034,16 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
     poly_uop_toposort_free(topo);
     return NULL;
   }
+  /* The complete graph bounds every subtree until we insert a new STAGE.
+   * The topological walk skips CALL bodies, so use the exact count there.
+   * Keep small graphs on the existing path. On large shared graphs a full
+   * traversal at each binary or ternary node can take quadratic time. */
+  int64_t boundaries = 0;
   int64_t next_range = 0;
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *u = topo[i];
+    if (u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION) boundaries = INT_MAX;
+    boundaries += limit_bufs_boundary(u);
     if (u->op == POLY_OP_RANGE && u->arg.kind == POLY_ARG_RANGE &&
         poly_range_axis_id(u->arg) >= next_range) {
       if (poly_range_axis_id(u->arg) == INT64_MAX) {
@@ -3071,7 +3081,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       PolyUOp *root_device = poly_bufferize_device_hint(ctx, check_node, device_memo);
       bool is_webgpu = limit_bufs_is_webgpu(root_device);
       int max_bufs = poly_limit_bufs_max_for_device(root_device);
-      if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu)) {
+      if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu) ||
+          (n_topo >= 128 && boundaries + (is_webgpu ? 1 : 0) < max_bufs)) {
         if (src_changed) rmap_set(rmap, u, check_node);
         if (ns != ns_buf) free(ns);
         continue;
@@ -3169,7 +3180,10 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       result = poly_uop_replace_src(ctx, u, ns);
       if (!result) goto fail_node;
     }
-    if (result && result != u) rmap_set(rmap, u, result);
+    if (result && result != u) {
+      boundaries = INT_MAX;
+      rmap_set(rmap, u, result);
+    }
     if (ns != ns_buf) free(ns);
     continue;
 

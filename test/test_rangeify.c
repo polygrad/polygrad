@@ -6508,6 +6508,29 @@ TEST(rangeify, limit_bufs_count_failure_is_not_below_limit) {
   PASS();
 }
 
+TEST(rangeify, limit_bufs_shared_subexpressions) {
+  PolyCtx *ctx = poly_ctx_new();
+  RangeifyEnvSave limit = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
+  PolyUOp *inputs[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *buffer = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+    inputs[i] = poly_uop_param(ctx, i, buffer);
+  }
+  PolyUOp *chain = inputs[0];
+  for (int i = 0; i < 256; i++)
+    chain = poly_uop_add(ctx, chain, inputs[i % 2]);
+  /* Two inputs and one output fit. No per-expression count scratch is
+   * needed. With only two slots the exact traversal must still run. */
+  setenv("POLY_MAX_KERNEL_BUFFERS", "3", 1);
+  bool ok = chain && poly_test_limit_bufs(ctx, chain, 0) == chain;
+  setenv("POLY_MAX_KERNEL_BUFFERS", "2", 1);
+  ok &= !poly_test_limit_bufs(ctx, chain, 0);
+  rangeify_restore_env(&limit);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(rangeify, max_kernel_buffers_environment_precedence_and_validation) {
   RangeifyEnvSave canonical = rangeify_save_env("MAX_KERNEL_BUFFERS");
   RangeifyEnvSave prefixed = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
