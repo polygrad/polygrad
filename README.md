@@ -482,6 +482,19 @@ explicit BEAM search. The setting participates in program-cache keys and does
 not change already compiled JIT captures. It is shared by native contexts;
 each Wasm module has its own setting. Restore it after a scoped experiment.
 
+Each compiled kernel can contain up to 65,535 instructions in its
+`LINEAR` node. If automatic scheduling exceeds that limit, Polygrad retries
+the kernel once with optional optimizations disabled. The retry leaves
+other kernels and global settings alone. Explicit schedules and partially
+compiled programs keep their chosen options. A terminal overflow reports
+`LINEAR_CAPACITY_EXCEEDED` in `compile.linearize` with the instruction count
+and device. A kernel that fits can still exceed a backend compiler's limits.
+
+The CPU C scheduler also estimates the cost of expanding lane-dependent
+FP32 and FP64 `exp2`, `log2` and `sin` calls in single-axis pointwise
+kernels. It can skip an automatic four-lane upcast before building the
+expanded graph. Explicit options and BEAM search bypass this estimate.
+
 Native CPU execution can opt into LLVM's ordered reduction vectorization with
 `POLY_CPU_ORDERED_REDUCTIONS=1`. It requires Clang accepting
 `-mllvm -force-ordered-reductions`; unsupported compilers fail compilation.
