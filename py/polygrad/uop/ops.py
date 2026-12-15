@@ -438,8 +438,8 @@ class UOp:
         return self._wrap(_ffi._lib.poly_uop_replace_src(self.ctx, self.raw, arr))
 
     def substitute(self, dvars, name=None, extra_pm=None, walk=False, enter_calls=False):
-        if extra_pm is not None or enter_calls:
-            raise NotImplementedError('custom matchers and call-body substitution are unsupported')
+        if extra_pm is not None:
+            raise NotImplementedError('custom substitution matchers are unsupported')
         self._checked(*dvars, *dvars.values())
         items = [(k.raw, v.raw) for k, v in dvars.items() if k != v]
         if not items:
@@ -447,8 +447,7 @@ class UOp:
         n = len(items)
         src, dst = ((_ffi._ptr * n)(*column) for column in zip(*items))
         roots, out = (_ffi._ptr * 1)(self.raw), (_ffi._ptr * 1)()
-        fn = _ffi._lib.poly_uop_substitute_many_walk if walk else _ffi._lib.poly_uop_substitute_many
-        if fn(self.ctx, roots, 1, src, dst, n, out):
+        if _ffi._lib.poly_uop_substitute_many_ex(self.ctx, roots, 1, src, dst, n, walk, enter_calls, out):
             raise RuntimeError('UOp substitution failed')
         return self._wrap(out[0])
 
@@ -996,11 +995,20 @@ class UOp:
     def sigmoid(self):
         return self._wrap(_ffi._lib.poly_uop_sigmoid(self.ctx, self.raw))
 
+    def quick_gelu(self):
+        return self._wrap(_ffi._lib.poly_uop_quick_gelu(self.ctx, self.raw))
+
     def silu(self):
         return self._wrap(_ffi._lib.poly_uop_silu(self.ctx, self.raw))
 
+    def swish(self):
+        return self.silu()
+
     def cos(self):
         return self._wrap(_ffi._lib.poly_uop_cos(self.ctx, self.raw))
+
+    def tan(self):
+        return self._wrap(_ffi._lib.poly_uop_tan(self.ctx, self.raw))
 
     def cosh(self):
         return self._wrap(_ffi._lib.poly_uop_cosh(self.ctx, self.raw))
@@ -1025,6 +1033,9 @@ class UOp:
 
     def isinf(self):
         return self._wrap(_ffi._lib.poly_uop_isinf(self.ctx, self.raw))
+
+    def isfinite(self):
+        return self._wrap(_ffi._lib.poly_uop_isfinite(self.ctx, self.raw))
 
     def rsqrt(self):
         return self._wrap(_ffi._lib.poly_uop_rsqrt(self.ctx, self.raw))

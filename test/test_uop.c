@@ -3303,6 +3303,15 @@ TEST(uop, substitute_keeps_call_and_function_bodies_opaque) {
     ASSERT_PTR_EQ(rewritten_opaque->src[0]->src[0], old);
     ASSERT_FALSE(poly_uop_reachable(ctx, rewritten_opaque->src[0], new_value));
     ASSERT_PTR_EQ(rewritten_opaque->src[1], new_value);
+    for (int walk = 0; walk <= 1; walk++) {
+      PolyUOp *entered = NULL;
+      ASSERT_INT_EQ(
+          poly_uop_substitute_many_ex(ctx, &root, 1, from, to, 1, walk, true, &entered), 0
+      );
+      ASSERT_PTR_EQ(entered->src[0]->src[0]->src[0], new_value);
+      ASSERT_PTR_EQ(entered->src[0]->src[1], new_value);
+      ASSERT_PTR_EQ(opaque->src[0], body);
+    }
   }
 
   poly_ctx_destroy(ctx);

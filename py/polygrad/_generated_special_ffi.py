@@ -1144,6 +1144,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_substitute_many
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    if only is None or only == 'poly_uop_substitute_many_ex':
+        fn = lib.poly_uop_substitute_many_ex
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_bool, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p)]
     if only is None or only == 'poly_uop_substitute_many_walk':
         fn = lib.poly_uop_substitute_many_walk
         fn.restype = ctypes.c_int

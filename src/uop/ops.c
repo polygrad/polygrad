@@ -3959,6 +3959,7 @@ static bool substitute_iter(
     PolyMap *sub_map,
     PolyMap *memo,
     bool walk,
+    bool enter_calls,
     PolyUOp **out
 ) {
   if (!ctx || !root || !sub_map || !memo || !out) return false;
@@ -4005,7 +4006,7 @@ static bool substitute_iter(
 
       ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, NULL, 1});
       int first_src = 0;
-      if (substitute_has_opaque_body(u)) {
+      if (!enter_calls && substitute_has_opaque_body(u)) {
         /* Pinned graph_rewrite installs replace[body] = body only when visiting
          * the CALL/FUNCTION node itself (not in a pre-pass), so an earlier
          * direct consumer of body still rewrites its own view while the body
@@ -4097,7 +4098,7 @@ void poly_uop_test_substitute_fail_after(int count) {
 }
 #endif
 
-static int uop_substitute_many_impl(
+int poly_uop_substitute_many_ex(
     PolyCtx *ctx,
     PolyUOp **roots,
     int n_roots,
@@ -4105,6 +4106,7 @@ static int uop_substitute_many_impl(
     PolyUOp **to,
     int n,
     bool walk,
+    bool enter_calls,
     PolyUOp **out
 ) {
   if (!ctx || n_roots < 0 || n < 0 || (n_roots > 0 && (!roots || !out)) ||
@@ -4154,14 +4156,15 @@ static int uop_substitute_many_impl(
       }
       PolyUOp *rewritten = poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq);
       if (!rewritten &&
-          (!substitute_iter(ctx, root, sub_map, memo, walk, &rewritten) || !rewritten)) {
+          (!substitute_iter(ctx, root, sub_map, memo, walk, enter_calls, &rewritten) || !rewritten
+          )) {
         rc = -1;
         break;
       }
     }
     /* Pinned UOp.sink(*roots).substitute(...) owns one shared RewriteContext
      * and reads every SINK source only after the complete ordered traversal.
-     * A later CALL/FUNCTION overwrites memo[body] = body in-place, while any
+     * By default a later CALL/FUNCTION overwrites memo[body] = body in-place, while any
      * earlier parent wrapping body already materialized its rewritten copy. */
     for (int i = 0; rc == 0 && i < n_roots; i++) {
       out[i] = poly_map_get(memo, poly_ptr_hash(roots[i]), roots[i], poly_ptr_eq);
@@ -4183,7 +4186,7 @@ int poly_uop_substitute_many(
     int n,
     PolyUOp **out
 ) {
-  return uop_substitute_many_impl(ctx, roots, n_roots, from, to, n, false, out);
+  return poly_uop_substitute_many_ex(ctx, roots, n_roots, from, to, n, false, false, out);
 }
 
 int poly_uop_substitute_many_walk(
@@ -4195,7 +4198,7 @@ int poly_uop_substitute_many_walk(
     int n,
     PolyUOp **out
 ) {
-  return uop_substitute_many_impl(ctx, roots, n_roots, from, to, n, true, out);
+  return poly_uop_substitute_many_ex(ctx, roots, n_roots, from, to, n, true, false, out);
 }
 
 PolyUOp *poly_uop_substitute(PolyCtx *ctx, PolyUOp *root, PolyUOp **from, PolyUOp **to, int n) {

@@ -1191,6 +1191,7 @@
   "poly_uop_sub": {"frontend":"direct"},
   "poly_uop_substitute": {"manual":["python","native","wasm"]},
   "poly_uop_substitute_many": {"manual":["python"]},
+  "poly_uop_substitute_many_ex": {"manual":["python"]},
   "poly_uop_substitute_many_walk": {"manual":["python"]},
   "poly_uop_sum_reduce": {"frontend":"direct"},
   "poly_uop_tagged": {"exclude":"C-only"},

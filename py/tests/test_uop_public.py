@@ -53,6 +53,35 @@ def test_replace_substitute_and_simplify():
         expr.replace(src=(a,))
 
 
+@pytest.mark.parametrize("walk", [False, True])
+def test_substitute_enter_calls(walk):
+    a, b, c = map(UOp.const, (1, 2, 3))
+    call = a.sink().call(a)
+    for enter in (False, True):
+        result = call.substitute({a: b, b: c}, walk=walk, enter_calls=enter)
+        replacement = b if walk else c
+        assert result.src[1] == replacement
+        assert result.src[0].src == (replacement if enter else a,)
+        assert call.src == (a.sink(), a)
+
+
+# Tinygrad v0.14 UOp.const(0.25, dtype=...), including scalar promotion and operand order.
+@pytest.mark.parametrize("name,key,weak_key", [
+    ("isfinite", "530af915bc5a75396221cb5200039b2afc770d2b25d5f394d2d8ac22c1ac475b",
+     "3b2992bee40d6ef61fe96fce30ae8efb1f8697bb384fd24b4339dc9e5d01a3d5"),
+    ("tan", "daf528f095d3ffa07f80ffe81193ab55111e793519160f0fd5590b2c82a7dee7",
+     "ba27f3a11f4b06643108f69b5245a194314cab63108ac9448c341e3e76aa6d6c"),
+    ("quick_gelu", "04f86e8e20fcc02bd15cdb1e39b4b98927a374496e9e67a975de71ba9db725ff",
+     "e6217f719e9d3775c71ef7c1b4ea1f43b6ee26af0401b9c5884f40493324f568"),
+    ("swish", "535b6b5d814e6927a571c42af3b97c67b8aede42b2b8639e1b80fdf6a06565a3",
+     "14b3308f2d8545f195252fd863372b28cf13a9e58d893a226a3d6b4b8169818a"),
+])
+def test_unary_graph_keys(name, key, weak_key):
+    x = UOp.const(0.25, dtype=dtypes.float32)
+    assert getattr(x, name)().key.hex() == key
+    assert getattr(UOp.const(0.25), name)().key.hex() == weak_key
+
+
 def test_variable_and_retained_graph():
     n = UOp.variable('n', 1, 5)
     assert n.arg.vmin_vmax == (1, 5) and n.arg.name == 'n'

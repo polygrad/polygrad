@@ -420,6 +420,19 @@ int poly_uop_substitute_many(
     PolyUOp **out
 );
 
+/* enter_calls also rewrites FUNCTION and opaque CALL bodies in the same memo. */
+int poly_uop_substitute_many_ex(
+    PolyCtx *ctx,
+    PolyUOp **roots,
+    int n_roots,
+    PolyUOp **from,
+    PolyUOp **to,
+    int n,
+    bool walk,
+    bool enter_calls,
+    PolyUOp **out
+);
+
 /* Single-pass substitution matching pinned UOp.substitute(..., walk=True):
  * matched nodes map directly to their replacement without traversing into
  * replacements or re-matching rebuilt parents against the substitution map. */
