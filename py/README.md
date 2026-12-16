@@ -444,12 +444,16 @@ for graph, program and weight exports and version compatibility.
 
 ### Application metadata
 
-`model.set_metadata('owner', value)` and `model.get_metadata('owner')` store and
-read detached application JSON. `None` removes the key. `transformer`, `polygrad`
-and `polygrad.*` are reserved. Embedded NULs are rejected. Finite binary64 numbers
-round-trip exactly. Encode integers outside its exact range as strings. Metadata
-travels in bundles. Raw graph export omits it. Editing metadata keeps the
-execution cache valid.
+Use `model.set_metadata('owner', value)` to store a copy of a JSON value
+and `model.get_metadata('owner')` to read it back. Pass `None` to remove
+the key. Model bundles include metadata, while raw graph exports omit it.
+Editing metadata leaves the execution cache intact.
+
+- Use a nonempty key. Polygrad reserves `transformer`, `polygrad` and
+  keys starting with `polygrad.`.
+- Keys and values containing NUL characters raise an error.
+- Finite binary64 numbers round-trip exactly. Store larger integer IDs
+  as strings if converting them to `float` would lose precision.
 
 ### Learning rates and parameter groups
 
@@ -485,17 +489,22 @@ controls or input checks cannot be embedded.
 
 ### Stateful calls and controls
 
-`controls` declares named integer Variables. Pass values through
-`model.call(..., controls={...})`. An entrypoint's `controls` mapping overrides
-shared declarations. `{}` declares none. Controls must occur in that entrypoint's
-graph. They are currently inference-only. Combining them with a loss is rejected
-during construction. Pass training data through Tensor inputs instead.
+An inference step can take a named integer control, such as the current
+iteration, alongside its Tensor inputs. Declare each control as a `Variable`
+in the Model's `controls` mapping and supply its value when you call the step.
 
-For stateful loops, `model.call('step', {}, controls={'iteration': i}, readback=False)`
-executes without collecting outputs and returns `{}`. Read a named state/output
-with `model.read_buffer(name)` when needed. The shared `models.Graph` description
-supports fixed-shape state and explicit entrypoint writes. See the
-[Graph schema](https://github.com/polygrad/polygrad#configuration-driven-models).
+- An entrypoint inherits the shared controls unless you give it its own
+  mapping. Use `controls={}` to inherit none.
+- Each entrypoint must use every control it declares or inherits in its graph.
+- Pass training data as Tensor inputs. Model construction rejects an
+  entrypoint that combines controls with a loss.
+
+For a `step` that updates state without Tensor inputs, use
+`model.call('step', {}, controls={'iteration': i}, readback=False)`.
+The call returns `{}` so the loop can advance without copying outputs back
+on every iteration. Use `model.read_buffer(name)` when you need a snapshot.
+See the [Graph schema](https://github.com/polygrad/polygrad#connect-nodes-and-state)
+for declaring fixed-shape state and writes in `models.Graph`.
 
 More [Python examples](https://github.com/polygrad/polygrad/tree/main/py/examples) cover training and deployment.
 
@@ -525,12 +534,14 @@ POLY_DUMP_KERNELS=1 python app.py
 BEAM=4 python app.py
 ```
 
-For CUDA, use NVRTC 12.8 or newer. NVRTC 12.0, 12.2 and 12.5 can miscompile
-signed integer add-then-compare expressions near the int32/int64 limits.
-Set `LD_LIBRARY_PATH` before starting Python to select the intended NVRTC and
-matching `libnvrtc-builtins`. `CUDA_PATH` selects headers only. `POLY_DEBUG=1`
-prints the loaded compiler version and path when CUDA initializes. Versions
-12.6 and 12.7 are untested. Release preflight requires 12.8 or newer.
+For CUDA, use **NVRTC 12.8 or newer**. Versions 12.0, 12.2 and 12.5 can
+produce incorrect results when comparing a sum near the signed int32 or
+int64 limits. Versions 12.6 and 12.7 are untested.
+
+To check the loaded compiler version and path, set `POLY_DEBUG=1` before
+starting Python and look at the CUDA startup messages. To select a different
+version, put the directory containing NVRTC and its matching `libnvrtc-builtins`
+first in `LD_LIBRARY_PATH` before restarting Python. `CUDA_PATH` selects headers only.
 
 ### Isolate a program
 

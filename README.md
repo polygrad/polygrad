@@ -16,7 +16,7 @@ and WebGPU. Both walk through the same training example.
 - **Deploy a model** · [Export options](#export-products) · [Placement](#logical-graphs-and-placement) · [Runtime ownership](#runtime-ownership) · [C](#embedding-the-c-core) · [CLI](#native-command-line)
 - **Find an API** · [Reference](#reference) · [Supported models](#supported-models) · [JSON configuration](#configuration-driven-models) · [ONNX](#onnx-import) · [Linear algebra](#linear-algebra)
 - **Configure and debug** · [Settings](#settings) · [Diagnostics](#diagnostics) · [Tinygrad compatibility](#tinygrad-relationship) · [Versioning](#versioning)
-- **Develop Polygrad** · [Build](#building-from-source) · [Tests](#tests) · [Release checks](#release-acceptance) · [Benchmarks](#performance) · [Copy all three guides](#copy-all-three-guides)
+- **Develop Polygrad** · [Build](#building-from-source) · [Tests](#tests) · [Release checks](#release-acceptance) · [Benchmarks](#performance)
 
 ## Install
 
@@ -1015,12 +1015,13 @@ even when the supplied inputs do not overflow. This was reproduced with NVRTC
 12.0, 12.2 and 12.5. 12.8 and 12.9 compile the reproducer correctly. Versions 12.6
 and 12.7 have not been checked.
 
-On Linux, `LD_LIBRARY_PATH` selects the loaded `libnvrtc.so.12` (falling back to
-`libnvrtc.so`). Put the intended NVRTC directory, including its matching
-`libnvrtc-builtins`, first **before starting the process**. `CUDA_PATH` selects
-the include directory and does not select NVRTC. `POLY_DEBUG=1` prints the loaded
-NVRTC version and library path when CUDA initializes. Release preflight requires
-NVRTC 12.8 or newer. Ordinary runtime initialization does not enforce this minimum.
+Polygrad can start with an older compiler. To check which one it loaded,
+set `POLY_DEBUG=1` and look for the NVRTC version and path when CUDA initializes.
+
+On Linux, put the directory containing the desired `libnvrtc.so.12` and
+matching `libnvrtc-builtins` first in `LD_LIBRARY_PATH` before starting the
+process. The loader falls back to `libnvrtc.so` if it cannot find
+`libnvrtc.so.12`. `CUDA_PATH` selects the header directory only.
 
 ### Default dtypes
 
@@ -1132,31 +1133,31 @@ finite even if `(a * b) * c` overflows. CPU C, CUDA, HIP and WGSL keep
 the requested grouping in generated source. Reduction order and fused
 multiply-add can still differ across devices.
 
-Native CPU execution can opt into LLVM's ordered reduction vectorization with
-`POLY_CPU_ORDERED_REDUCTIONS=1`. It requires Clang accepting
-`-mllvm -force-ordered-reductions`. Unsupported compilers fail compilation.
+On native CPU, `POLY_CPU_ORDERED_REDUCTIONS=1` lets LLVM vectorize a
+reduction while preserving the order of additions in the chosen schedule.
+The option is off by default. Enabling it leaves fast-math off and has no
+effect on Wasm or WebGPU.
 
-The default is off. This preserves each compiled reduction's addition order
-and does not enable fast-math. It can help `BEAM=2` find faster CPU schedules.
-Measure both tuning cost and repeated execution on your models. BEAM can still
-select a different reduction schedule with different rounding. Set the option
-before compiling or tuning targets. Changing it does not rerun BEAM on an
-already scheduled graph. Runtime, binary and BEAM caches distinguish the option.
-It does not change the Wasm or WebGPU compiler.
+- Use a version of Clang that accepts
+  `-mllvm -force-ordered-reductions`. Compilation fails if the flag is unsupported.
+- Set the option **before compiling or tuning**. The runtime, binary
+  and BEAM caches distinguish the two settings, but changing it won't rerun
+  BEAM on a graph that already has a schedule.
+- With `BEAM=2`, the search may find a faster schedule that
+  sums terms in a different order. Check the results and measure both
+  search time and repeated execution on your workload.
 
 #### Optional kernels
 
-`Runtime(kernels=True)` in Python or `create({ kernels: true })` in JavaScript
-additionally enables experimental AVX2/FMA CPU and tiled FP32 WebGPU kernels.
-These are opt-in. Measure their effect on your workload. `POLY_KERNELS=1` enables
-all providers. Policy is fixed at first compilation. Portable bundles keep
-the original operations.
+To try the experimental AVX2/FMA CPU kernels or tiled FP32 WebGPU kernels,
+use `Runtime(kernels=True)` in Python or `create({ kernels: true })` in
+JavaScript. The CPU kernels can also store bounded softmax tables to reuse
+exponentials. Check rounding and execution time on your workload.
 
-`POLY_KERNELS=1` sets the default for newly created runtimes. An explicit
-`kernels` option overrides it. Changing the environment does not change an
-existing runtime. The CPU path also materializes bounded softmax tables to
-avoid repeated exponentials. Custom kernels can change rounding. Benchmark
-your workload before enabling them.
+`POLY_KERNELS=1` enables all providers by default for new runtimes. An
+explicit `kernels` option takes precedence. Existing runtimes keep their
+settings when the environment changes. Kernel selection takes effect at first
+compilation, so portable bundles still contain the original operations.
 
 Wasm uses a no-pack SIMD128 UOp matmul kernel for supported fixed FP32 shapes.
 Contiguous K rows use four partial sums per output,
@@ -1510,6 +1511,8 @@ MSan/TSan/Fil-C and additional browser executables have separate targets.
   ONNX Runtime. Use a SciPy environment for `SPECIAL_PYTHON`.
 - Set `EMCC` and `NODE` for Wasm and extension SDK tests.
 - Use an AVX2/FMA CPU for the native custom-kernel tests.
+- Release preflight requires [NVRTC 12.8 or newer](#cuda-compiler-selection)
+  for the CUDA checks.
 - Release runs default to Clang for `CC`. The CPU renderer needs `__fp16` support.
   Use `CLANG_FORMAT=clang-format-14` and the reviewed `ANALYZER_CC=clang-14` version.
 - Install `build` in `PYTHON` and `z3` in `PARITY_PY`. Provide writable caches,
@@ -1796,16 +1799,6 @@ in one JIT while jax-js stays staged as a control. Check saved shader/grid ident
 before attributing differences to batching. `--no-profile-timestamps` records
 host events without adding GPU queries. Neither profile mode instruments the
 ordinary latency samples.
-
-## Copy all three guides
-
-From the repository root, print the overview, Python guide and JavaScript
-guide as a single stream of Markdown. The headings and code blocks stay
-intact when you copy the text.
-
-```bash
-cat README.md py/README.md js/README.md
-```
 
 ## Repository
 

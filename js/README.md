@@ -481,12 +481,16 @@ mismatched tensor before any writes. Use `writeBuffer` for partial updates.
 
 ### Application metadata
 
-`model.setMetadata('owner', value)` and `model.getMetadata('owner')` write/read
-detached application JSON. `null` removes the key. `transformer`, `polygrad` and
-`polygrad.*` are reserved. Embedded NULs are rejected. Finite binary64 numbers
-round-trip exactly. Encode integers outside its exact range as strings. Metadata
-travels in bundles. Raw graph export omits it. Editing metadata keeps the
-execution cache valid.
+Use `model.setMetadata('owner', value)` to store a copy of a JSON value
+and `model.getMetadata('owner')` to read it back. Pass `null` to remove
+the key. Model bundles include metadata, while raw graph exports omit it.
+Editing metadata leaves the execution cache intact.
+
+- Use a nonempty key. Polygrad reserves `transformer`, `polygrad` and
+  keys starting with `polygrad.`.
+- Keys and values containing NUL characters throw an error.
+- Finite JavaScript numbers round-trip exactly. Store integer IDs outside
+  the safe integer range as strings to preserve every digit.
 
 ### Learning rates and parameter groups
 
@@ -549,17 +553,23 @@ controls or input checks cannot be embedded.
 
 ### Stateful calls and controls
 
-`controls` declares named integer variables. Pass values through
-`model.call(name, inputs, {controls: {...}})`. An entrypoint's `controls` mapping
-overrides shared declarations. `{}` declares none. Controls must occur in that
-entrypoint's graph. They are currently inference-only. Combining them with a loss
-is rejected during construction. Pass training data through Tensor inputs instead.
+An inference step can take a named integer control, such as the current
+iteration, alongside its Tensor inputs. Declare the integer variables in
+the Model's `controls` object and pass their values in the call options,
+as in `model.call(name, inputs, {controls: {iteration: i}})`.
 
-For stateful loops, `await model.callAsync('step', {}, {controls: {iteration: i}, readback: false})`
-executes without collecting outputs and returns `{}`. Use `await model.readBufferAsync(name)`
-for occasional snapshots. `models.GraphAsync` accepts fixed-shape state and explicit
-entrypoint writes through the shared
-[Graph schema](https://github.com/polygrad/polygrad#configuration-driven-models).
+- An entrypoint inherits the shared controls unless you give it its own
+  `controls` object. Use `controls: {}` to inherit none.
+- Each entrypoint must use every control it declares or inherits in its graph.
+- Pass training data as Tensor inputs. Model construction rejects an
+  entrypoint that combines controls with a loss.
+
+For a `step` that updates state without Tensor inputs, use
+`await model.callAsync('step', {}, {controls: {iteration: i}, readback: false})`.
+The call returns `{}` so the loop can advance without copying outputs back
+on every iteration. Use `await model.readBufferAsync(name)` when you need a snapshot.
+See the [Graph schema](https://github.com/polygrad/polygrad#connect-nodes-and-state)
+for declaring fixed-shape state and writes in `models.GraphAsync`.
 
 More runnable scripts are in [JavaScript examples](https://github.com/polygrad/polygrad/tree/main/js/examples).
 
@@ -738,12 +748,14 @@ include `cpu`, `cuda`, `hip`, `x86`, and `interp`. Wasm choices include `wasm`,
 specifications reject rather than selecting another device. `POLY_DEVICE` is
 no longer read. Browsers select devices through runtime options.
 
-For native CUDA, use NVRTC 12.8 or newer. NVRTC 12.0, 12.2 and 12.5 can miscompile
-signed integer add-then-compare expressions near the int32/int64 limits.
-Set `LD_LIBRARY_PATH` before starting Node to select the intended NVRTC and
-matching `libnvrtc-builtins`. `CUDA_PATH` selects headers only. `POLY_DEBUG=1`
-prints the loaded compiler version and path when CUDA initializes. Versions
-12.6 and 12.7 are untested. Release preflight requires 12.8 or newer.
+For native CUDA, use **NVRTC 12.8 or newer**. Versions 12.0, 12.2 and 12.5
+can produce incorrect results when comparing a sum near the signed int32
+or int64 limits. Versions 12.6 and 12.7 are untested.
+
+To check the loaded compiler version and path, set `POLY_DEBUG=1` before
+starting Node and look at the CUDA startup messages. To select a different
+version, put the directory containing NVRTC and its matching `libnvrtc-builtins`
+first in `LD_LIBRARY_PATH` before restarting Node. `CUDA_PATH` selects headers only.
 
 Wasm copies Node's `process.env` before C initialization. In browsers, provide
 compiler settings explicitly. Node Wasm accepts the same map as overrides.
