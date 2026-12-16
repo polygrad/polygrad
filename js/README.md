@@ -675,6 +675,11 @@ The default JavaScript API is sync-first. `polygrad.create(...)` returns a
 `PolyRuntime` immediately or throws. Tensor construction and graph construction
 are synchronous too.
 
+In Node, importing `polygrad` as an ES module initializes the default runtime
+for named exports such as `Tensor`. This can load the native addon before you
+choose a core. To run Wasm without loading the addon, import `createAsync`
+from `polygrad/async` and pass `{ core: 'wasm' }`.
+
 Choose the async entry when your browser limits synchronous Wasm
 initialization or you load the module over the network. Await startup
 before using the runtime's Tensor constructor.

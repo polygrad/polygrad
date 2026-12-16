@@ -510,7 +510,7 @@ be rebuilt. Compiled kernels and other caches can still occupy memory.
 
 ## Embedding the C core
 
-See the [C examples](examples/) for Model construction, training and export.
+See the [C examples](https://github.com/polygrad/polygrad/tree/main/examples) for Model construction, training and export.
 The [disk inference example](examples/c/run_model.c) loads a bundle, binds a
 float32 input named `x`, calls `forward`, and reads an owned output snapshot.
 Its example input is `[1, 2]`. The saved Model validates the expected shape.
@@ -820,7 +820,7 @@ in Python or `await model.callAsync('step', {}, {controls: {...}, readback: fals
 in JS. This returns an empty mapping without collecting outputs. Use
 `read_buffer` / `readBufferAsync` for occasional snapshots. It does not make an
 in-flight GPU operation cancellable or relax runtime serialization.
-See [the state/control example](test/fixtures/model_state.json).
+See [the state/control example](https://github.com/polygrad/polygrad/blob/main/test/fixtures/model_state.json).
 
 #### Modules and parameters
 
@@ -1371,9 +1371,9 @@ deferred uses and JIT replays.
 
 The [Python example](py/README.md#inspect-the-computation) shows how to
 trace a Tensor's inputs with the supported subset of tinygrad's UOp API.
-The [Tensor](test/fixtures/tinygrad_upstream_014_baseline.json),
-[operation](test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json) and
-[NN/optimizer](test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json) baselines
+The [Tensor](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_014_baseline.json),
+[operation](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json) and
+[NN/optimizer](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json) baselines
 keep nonpassing cases explicit, including unsupported Python compiler-private
 helpers.
 
@@ -1396,11 +1396,11 @@ come last in ascending order and first in descending order. On a nonempty axis,
 
 WebGPU does not guarantee NaN truthiness or preservation through clipping under
 WGSL finite-math rules. Unsupported features and reviewed divergences are listed
-in the [register](test/fixtures/parity_divergences.json).
+in the [register](https://github.com/polygrad/polygrad/blob/main/test/fixtures/parity_divergences.json).
 
 Signed addition, subtraction, multiplication, negation and left shifts
 wrap in their dtype before comparison or widening. See the
-[release scope](test/fixtures/release_scope.json) for the limits of
+[release scope](https://github.com/polygrad/polygrad/blob/main/test/fixtures/release_scope.json) for the limits of
 symbolic verification, including unsigned constant negation and division.
 
 ### Differences from tinygrad
@@ -1555,7 +1555,7 @@ frontend suites, browser/Qwen, Qwen3.5/gated-delta references, independent
 special-function references, installed extension SDK, isolated package installs, interchange,
 parity, reviewed analysis, fuzzing and performance checks. CUDA and browser
 WebGPU are required. HIP, HCQ2/GETADDR, genuine multi-GPU and PYLITERAL are
-[outside the release scope](test/fixtures/release_scope.json). Optional
+[outside the release scope](https://github.com/polygrad/polygrad/blob/main/test/fixtures/release_scope.json). Optional
 MSan/TSan/Fil-C and additional browser executables have separate targets.
 
 #### Prepare the test environment
@@ -1599,21 +1599,21 @@ running `make test-js-package-install` or `make test-release`. The directory
 must be visible there. Packing verifies the addon and native source hashes.
 Omitting that variable produces a source and Wasm package for development.
 
-For npm publication, use the `.tgz` retained by the successful
-`test-js-package-install` gate with the prebuild enabled. Its log identifies the artifact and its
-`SHA256SUMS` file. Verify that checksum in the artifact directory, then run
-`npm publish /absolute/path/to/polygrad-0.8.0.tgz`. `make publish-js` rebuilds
-from `js/`, so it does not upload the exact tarball exercised by that gate.
+For npm publication, use the tarball from the successful
+`test-js-package-install` run with the prebuild enabled. In the artifact
+directory printed by the gate, run `sha256sum --check SHA256SUMS`. Pass
+the verified tarball path to `npm publish`. Running `make publish-js`
+would rebuild the package from `js/`.
 
 `make test-release-runner` tests orchestration without running acceptance.
 `make analyze` is the raw zero-warning check. Release acceptance uses
-`test-analyze-reviewed` with [source-bound reviews](test/fixtures/analyzer_reviews.json).
+`test-analyze-reviewed` with [source-bound reviews](https://github.com/polygrad/polygrad/blob/main/test/fixtures/analyzer_reviews.json).
 New warnings, stale reviews, compiler errors and incomplete scans fail.
 
 `test-symbolic-z3-supported` checks general integers and division.
 `test-symbolic-z3-fixed` additionally checks strict fixed-width overflow semantics.
 It remains a diagnostic outside release acceptance. See
-[release scope](test/fixtures/release_scope.json) for the outstanding case.
+[release scope](https://github.com/polygrad/polygrad/blob/main/test/fixtures/release_scope.json) for the outstanding case.
 `test-symbolic-z3` runs all modes.
 
 ### Model and package checks
@@ -1646,7 +1646,7 @@ host RAM/swap and device memory.
 ### Tinygrad compatibility
 
 `make test-compat-tinygrad-tier1` compares the names, order, parameter kinds
-and defaults of the [tested Python calls](test/tinygrad_compat_cases.py).
+and defaults of the [tested Python calls](https://github.com/polygrad/polygrad/blob/main/test/tinygrad_compat_cases.py).
 It runs shared model programs to compare graphs, outputs, gradients,
 optimizer updates and JIT replay. The report lists missing, differing and
 Polygrad-only public Tensor members under `tensor_api`.
@@ -1808,7 +1808,7 @@ result. Measure large models and Model API workloads separately.
 
 #### Linear algebra benchmarks
 
-[Compare CPU QR, SVD, eigh and pinv](bench/bench_linalg.py) on fresh NumPy
+[Compare CPU QR, SVD, eigh and pinv](https://github.com/polygrad/polygrad/blob/main/bench/bench_linalg.py) on fresh NumPy
 inputs with synchronous readback. Use `--section spectral` for the two
 extensions with a common rank threshold across frameworks. Use
 `--section gradients` for polar-factor and pseudoinverse derivatives,
