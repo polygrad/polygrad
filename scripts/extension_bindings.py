@@ -77,6 +77,12 @@ def sdk(output):
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists() or target.read_bytes() != source.read_bytes():
             shutil.copyfile(source, target)
+    # Package globs also pick up headers retired since an earlier build.
+    # Only the two generated package trees belong to us, never a custom --sdk path.
+    if output.resolve() in (ROOT / 'js/sdk', ROOT / 'py/polygrad/_sdk'):
+        for header in output.rglob('*.h'):
+            if header.is_file() and header.relative_to(output) not in files:
+                header.unlink()
     print(f'prepared author SDK: {output}')
 
 

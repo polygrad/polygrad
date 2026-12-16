@@ -12,8 +12,11 @@ const EXCLUDE = new Set([
   'wasm_builder.c'
 ])
 
-if (!fs.existsSync(path.join(repoRoot, 'src'))) {
-  console.log('sync-csrc: src/ not found (published package), skipping')
+// After installation repoRoot is node_modules, where src can be another package.
+// Check the same checkout markers as py/setup.py before replacing bundled sources.
+if (!fs.existsSync(path.join(repoRoot, 'src/core.h')) ||
+    !fs.existsSync(path.join(repoRoot, 'scripts/extension_bindings.py'))) {
+  console.log('sync-csrc: using packaged sources')
   process.exit(0)
 }
 

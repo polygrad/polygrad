@@ -439,18 +439,23 @@ def test_native_special_registration_comes_from_rules(generator):
     assert 'poly_hidden' not in output
 
 
-@pytest.mark.parametrize('generation_exit', [0, 17])
-def test_npm_prepack_generates_before_mirroring_and_building(generation_exit):
+@pytest.mark.parametrize('generation_exit,prebuilt', [(0, False), (0, True), (17, True)])
+def test_npm_prepack_generates_before_mirroring_and_building(generation_exit, prebuilt):
     subprocess.run(['node', '-e', '''
       const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path')
       const assert = require('node:assert/strict'), calls = []
       const generationExit = Number(process.argv[1])
+      const prebuilt = process.argv[2] === '1'
+      const env = prebuilt ? {POLYGRAD_PREBUILD_DIR: '/build'} : {}
       const prepare = () => vm.runInNewContext(fs.readFileSync('js/scripts/prepack.js', 'utf8'), {
         __dirname: path.resolve('js/scripts'), console,
-        process: {env: {}, execPath: process.execPath, exit: c => {throw Error('exit '+c)}},
+        process: {env, execPath: process.execPath, exit: c => {throw Error('exit '+c)}},
         require: n => n === 'child_process' ? {spawnSync: (cmd,args) => {
           calls.push([cmd,...args]); return {status:calls.length === 1 ? generationExit : 0}
-        }} : n === 'fs' ? {existsSync: () => true} : require(n)
+        }} : n === 'fs' ? {
+          existsSync: () => true,
+          rmSync: (file, opts) => {assert.equal(opts.force, true); calls.push(['remove', file])}
+        } : require(n)
       })
       if (generationExit) {
         assert.throws(prepare, /exit 17/)
@@ -462,8 +467,11 @@ def test_npm_prepack_generates_before_mirroring_and_building(generation_exit):
       assert.equal(calls[0].at(-1), 'extension-bindings')
       assert.equal(calls[1].at(-1), 'extension-sdk')
       assert.match(calls[2].at(-1), /sync-csrc.js$/)
-      assert.equal(calls[3].at(-1), 'wasm-pkg')
-    ''', str(generation_exit)], cwd=ROOT, check=True)
+      const addon = path.resolve('js/prebuilds/linux-x64/polygrad_napi.node')
+      assert.deepEqual(calls[3], ['remove', addon])
+      if (prebuilt) assert.deepEqual(calls[4], ['bash', path.resolve('scripts/build_js_prebuild.sh'), '--stage', addon])
+      assert.equal(calls[prebuilt ? 5 : 4].at(-1), 'wasm-pkg')
+    ''', str(generation_exit), str(int(prebuilt))], cwd=ROOT, check=True)
 
 
 def test_python_package_preparation_generates_only_in_checkout(tmp_path, monkeypatch):
@@ -577,6 +585,26 @@ def test_import_discovery_follows_macro_and_helper_calls(tmp_path):
     assert 'poly_abi_version' not in manifest['imports']
     assert 'poly_tensor_exp' in manifest['imports']
     assert 'poly_tensor_log' not in manifest['imports']
+
+
+def test_sdk_refresh_drops_retired_package_headers(generator, tmp_path, monkeypatch):
+    # Simulate a header removed between two builds from the same checkout.
+    monkeypatch.setattr(generator, 'ROOT', tmp_path)
+    for path in ('src/loaders/old.h', 'src/core.h', 'vendor/cjson/old.h', 'js/src/extension_api.json',
+                 'js/extension_native.h', 'js/extension_method_native.h',
+                 'test/extension_methods_fixture.c', 'test/extension_methods_fixture.json'):
+        source = tmp_path / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(path)
+    for sdk in (tmp_path / 'js/sdk', tmp_path / 'py/polygrad/_sdk', tmp_path / 'custom'):
+        generator.sdk(sdk)
+    (tmp_path / 'src/loaders/old.h').unlink()
+    (tmp_path / 'vendor/cjson/old.h').unlink()
+    for sdk in (tmp_path / 'js/sdk', tmp_path / 'py/polygrad/_sdk', tmp_path / 'custom'):
+        generator.sdk(sdk)
+        assert (sdk / 'include/core.h').read_text() == 'src/core.h'
+        for header in ('include/loaders/old.h', 'vendor/cjson/old.h'):
+            assert (sdk / header).exists() == (sdk.name == 'custom')
 
 
 def test_sdk_author_uses_only_installed_files(generator, tmp_path):

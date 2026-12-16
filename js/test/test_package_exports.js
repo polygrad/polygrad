@@ -54,6 +54,24 @@ function testNativeBuildJobs() {
   }
 }
 
+function testInstalledSourceSync() {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'polygrad-sync-'))
+  try {
+    const installed = path.join(root, 'node_modules/polygrad')
+    const script = path.join(installed, 'scripts/sync-csrc.js')
+    const header = path.join(installed, 'csrc/src/core.h')
+    const sibling = path.join(root, 'node_modules/src')
+    for (const dir of [path.dirname(script), path.dirname(header), sibling]) {
+      fs.mkdirSync(dir, { recursive: true })
+    }
+    fs.copyFileSync(path.join(pkgDir, 'scripts/sync-csrc.js'), script)
+    fs.writeFileSync(header, 'packaged')
+    fs.writeFileSync(path.join(sibling, 'core.h'), 'unrelated')
+    run(node, [script], { cwd: installed })
+    assert.strictEqual(fs.readFileSync(header, 'utf8'), 'packaged')
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}
+
 function testPrebuildSelection() {
   const { installMode } = require('../scripts/install-native')
   const host = { platform: 'linux', arch: 'x64', versions: { napi: '8' } }
@@ -403,6 +421,7 @@ function testModelFileIO() {
 function main() {
   const tests = [
     ['native install parallelism', testNativeBuildJobs],
+    ['source build preserves packaged sources beside a src dependency', testInstalledSourceSync],
     ['Linux prebuild selection', testPrebuildSelection],
     ['verify addon before installation', testPrebuildProbe],
     ['automatic CPU without compiler', testCompilerlessNode],
