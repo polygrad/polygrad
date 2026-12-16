@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.1
+
+- Install a bundled Node addon on Linux x64 with glibc 2.28 or newer.
+  The installer verifies the addon in a child process. The npm download
+  grows by about 1.6 MB. Browser bundles are unchanged.
+- If the addon is missing or incompatible, the installer tries a source
+  build with up to eight jobs based on available CPUs and memory. If the
+  build fails, the package uses Wasm. Set `npm_config_build_from_source=true`
+  to request a build or `POLYGRAD_SKIP_NATIVE=1` for a Wasm-only install.
+- On Linux, automatic CPU selection uses Wasm when Node cannot find a C
+  compiler. Native CPU kernels still need Clang or GCC at runtime.
+- Preserve the bundled C sources when another dependency is named `src`.
+- Remove the obsolete `loaders/import_error.h` header from the extension SDK.
+
 ## 0.8.0
 
 This release introduces runtime errors for integer division or remainder with a

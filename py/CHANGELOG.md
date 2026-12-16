@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Remove the obsolete `loaders/import_error.h` header from the packaged
+  extension SDK. It declared functions removed in 0.8.0. Use the diagnostic
+  API in `core.h` for model import errors. The C ABI stays at 109.
+
 ## 0.8.0
 
 This release introduces runtime errors for integer division or remainder with a

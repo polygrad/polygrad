@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1
+
+- The npm package includes a prebuilt Node addon for Linux x64 with glibc
+  2.28 or newer. The installer checks the addon before use. If it cannot
+  load the addon, it tries a parallel source build, then falls back to Wasm.
+  The npm download grows by about 1.6 MB. Browser bundles are unchanged.
+- On Linux, Node selects Wasm for automatic CPU execution when it cannot
+  find a C compiler. Native CPU execution still needs Clang or GCC to
+  compile kernels at runtime.
+- Fix native npm builds when another installed package is named `src`.
+- Remove a stale header for the retired model import error API from the
+  Python and JavaScript extension SDKs. The C ABI stays at 109.
+
 ## 0.8.0
 
 This release adds the native `polygrad` CLI and Linux C SDK, introduces runtime
