@@ -28,12 +28,29 @@ Clang's `__fp16` support. The Wasm core needs no local compiler.
 
 ### Native installation
 
-Node tries to build the native addon during install, using a C/C++ compiler,
-Python and the platform's `node-gyp` build tools. If that fails, runtime
-creation can still use the WASM core. Use this command to skip native compilation.
+Node builds the native addon from source using Python, a C/C++ compiler
+and the platform's `node-gyp` tools. npm hides the compiler output by
+default, so the terminal may look idle while the build runs. To see the
+files as they compile, run
+
+```bash
+npm install --foreground-scripts polygrad
+```
+
+The installer chooses up to eight parallel jobs based on available CPUs
+and memory. To set the job count yourself, use `JOBS=4 npm install polygrad`.
+
+If compilation fails, Node can still use the bundled Wasm core. For a
+browser project or a Wasm-only Node installation, skip the build entirely.
 
 ```bash
 POLYGRAD_SKIP_NATIVE=1 npm install polygrad
+```
+
+To check which core Node selected, run
+
+```bash
+node -p "require('polygrad').create().core"
 ```
 
 For a source checkout, see [building from source](https://github.com/polygrad/polygrad#building-from-source).

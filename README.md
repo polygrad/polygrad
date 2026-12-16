@@ -31,6 +31,10 @@ pip install polygrad
 npm install polygrad
 ```
 
+Node builds a native addon during installation. npm hides the build
+output by default. Use `npm install --foreground-scripts polygrad` to
+see progress, or `POLYGRAD_SKIP_NATIVE=1 npm install polygrad` for Wasm only.
+
 The native CPU backend compiles kernels at runtime. Install Clang or
 GCC for that backend. JavaScript can also use WebAssembly (Wasm)
 without a local compiler. See the [Python](py/README.md#install) and

@@ -1,31 +1,42 @@
 'use strict'
 
-// Best-effort native addon build. Always exits 0.
-// Set POLYGRAD_SKIP_NATIVE=1 to skip entirely.
+const { execSync } = require('child_process')
+const os = require('os')
 
-if (process.env.POLYGRAD_SKIP_NATIVE === '1') {
-  console.log('polygrad: skipping native build (POLYGRAD_SKIP_NATIVE=1)')
-  process.exit(0)
+function buildJobs(env, cpus, availableBytes) {
+  // Leave explicit node-gyp settings and a parent make's jobserver in control.
+  if (env.JOBS || env.npm_config_jobs || env.npm_package_config_node_gyp_jobs ||
+      /(?:^|\s)(?:-j|--jobs|--jobserver-)/.test(env.MAKEFLAGS)) return undefined
+
+  // Large translation units can each need hundreds of MiB during optimization.
+  return Math.max(1, Math.min(8, cpus, Math.floor(availableBytes / (512 * 1024 ** 2))))
 }
 
-const { execSync } = require('child_process')
-
-try {
-  // Sync C sources if building from source (not published tarball)
-  try {
-    execSync('node scripts/sync-csrc.js', { stdio: 'inherit', cwd: __dirname + '/..' })
-  } catch (e) {
-    // csrc/ may already exist in published package
+function install() {
+  if (process.env.POLYGRAD_SKIP_NATIVE === '1') {
+    console.log('polygrad: skipping native build (POLYGRAD_SKIP_NATIVE=1)')
+    return
   }
 
-  execSync('node-gyp rebuild', {
-    stdio: 'inherit',
-    cwd: __dirname + '/..',
-    timeout: 120000
-  })
-  console.log('polygrad: native addon built successfully')
-} catch (e) {
-  console.log('polygrad: native addon build failed (will use WASM fallback)')
+  const cwd = __dirname + '/..'
+  try {
+    execSync('node scripts/sync-csrc.js', { stdio: 'inherit', cwd })
+  } catch {
+    // csrc/ may already exist in published packages.
+  }
+
+  try {
+    const env = { ...process.env }
+    const available = process.availableMemory?.() ?? Math.min(os.freemem(), process.constrainedMemory?.() || Infinity)
+    const jobs = buildJobs(env, os.availableParallelism?.() ?? 1, available)
+    if (jobs) env.JOBS = String(jobs)
+    console.log('polygrad: building native addon' + (jobs > 1 ? ` (up to ${jobs} jobs)` : ''))
+    execSync('node-gyp rebuild', { stdio: 'inherit', cwd, env, timeout: 120000 })
+    console.log('polygrad: native addon built successfully')
+  } catch {
+    console.log('polygrad: native addon build failed (will use WASM fallback)')
+  }
 }
 
-process.exit(0)
+if (require.main === module) install()
+module.exports = { buildJobs }

@@ -40,6 +40,20 @@ function nodeModuleEval(code, extraArgs = [], env = {}) {
   return run(node, [...extraArgs, '--input-type=module', '-e', code], { env: { POLY_CORE: 'wasm', ...env } })
 }
 
+function testNativeBuildJobs() {
+  const { buildJobs } = require('../scripts/install-native')
+  const GiB = 1024 ** 3
+  assert.strictEqual(buildJobs({}, 32, 16 * GiB), 8)
+  assert.strictEqual(buildJobs({}, 2, 16 * GiB), 2)
+  assert.strictEqual(buildJobs({}, 16, 1.25 * GiB), 2)
+  assert.strictEqual(buildJobs({}, 16, 0), 1)
+  assert.strictEqual(buildJobs({ MAKEFLAGS: 'w' }, 4, 8 * GiB), 4)
+  for (const env of [{ JOBS: '1' }, { npm_config_jobs: '3' }, { npm_package_config_node_gyp_jobs: '2' },
+    { MAKEFLAGS: '-j1' }, { MAKEFLAGS: 'w --jobs=3' }, { MAKEFLAGS: 'w --jobserver-auth=3,4' }]) {
+    assert.strictEqual(buildJobs(env, 16, 8 * GiB), undefined)
+  }
+}
+
 function testNodeCjsRoot() {
   const out = nodeEval(`
     const pg = require('polygrad')
@@ -312,6 +326,7 @@ function testModelFileIO() {
 
 function main() {
   const tests = [
+    ['native install parallelism', testNativeBuildJobs],
     ['Model filesystem roundtrip', testModelFileIO],
     ['environment precedence', testEnvironmentPrecedence],
     ['environment compiler controls', testEnvironmentCompilerControls],
