@@ -369,13 +369,21 @@ Tensors. Replacing `optimizer.lr` does not transfer ownership to the
 optimizer. `await optimizerGroup.dispose()` closes every contained optimizer,
 waits for pending cleanup, and is safe to repeat.
 
-For long eager training loops, dispose each temporary Tensor when it is no
-longer needed. Anonymous expression chains otherwise wait for JavaScript GC.
-`zeroGrad()` and `Tensor.dispose()` release gradients kept private by the
-frontend. Once you read `tensor.grad`, you own that gradient Tensor. It stays
-valid after `zeroGrad()` or disposal of its parent. Dispose it when finished. Caller-supplied gradients follow the same rule. Clear input
-gradients too if you do not want them accumulated. For repeated training of a
-fixed graph, Model training avoids constructing frontend temporaries each step.
+In a long training loop, release temporary Tensors when you finish using
+them. Otherwise, a chain such as `model.call(x).sub(target).square()`
+leaves intermediate Tensors for the JavaScript garbage collector.
+For a fixed training graph, `Model.fit` avoids creating these JavaScript
+objects on every step.
+
+Who frees a gradient depends on whether you use it directly.
+
+- If the optimizer is the only consumer, `zeroGrad()` or disposing the
+  parent Tensor releases the gradient.
+- Once you read `tensor.grad`, you own the returned Tensor. It survives
+  `zeroGrad()` and disposal of its parent. Dispose it yourself when done.
+  The same applies to gradients you supply.
+- If you also differentiate with respect to the inputs, clear their
+  gradients between steps unless you want to accumulate them.
 
 ## Models
 
@@ -414,8 +422,10 @@ To accept batches of different lengths, declare bounds during capture.
 
 ### Vary the number of inputs
 
-Here the slope and intercept are known. Allow one to eight values and
-bind the length to five while building the model.
+The file you loaded expects five values. To use the same formula with
+different batch sizes, declare a variable input length in a new Model.
+Here `bind(5)` gives the constructor a size to work with. The call below
+uses only three of the eight allowed slots.
 
 <!-- readme-test: vary-batch -->
 ```js
@@ -431,42 +441,87 @@ try {
 }
 ```
 
-- Inputs may have bounded dimensions, including `[N, N]` and independent
-  `[N, M]` axes. State shapes remain fixed.
-  Polygrad reserves space for the largest batch. Pass at least one sample.
-  Flat typed arrays can infer one variable axis. For multiple variable axes, use
-  a Tensor or provide
-  `{data: typedArray, shape: [rows, columns]}` as a Model input binding.
-- Tensor inputs must share the Model's runtime and device. Any Tensor input
-  makes outputs owned device Tensors. Array-only calls return host arrays.
-  Results retain their values and shapes across later calls and Model disposal,
-  but not runtime disposal. Dispose results when finished. This uses device
-  copies. It is not zero-copy or differentiable Model composition.
+Polygrad reserves space for the largest batch and requires at least one
+sample. State shapes stay fixed. In a shape such as `[N, N]`, both axes
+use the same size. In `[N, M]`, they can vary independently.
+
+A flat typed array lets Polygrad infer one variable axis. For multiple
+variable axes, pass a Tensor or supply the shape with the data, as in
+`{data: typedArray, shape: [rows, columns]}`.
+
+| What you pass to `forward` | What you get back |
+| --- | --- |
+| Only arrays, as above | Host arrays you can read directly in JavaScript |
+| At least one Tensor | Device Tensors you own. All Tensor inputs must share the Model's runtime and device. |
+
+Device results are copies. They keep their shape and values across later
+calls and Model disposal. Dispose them before releasing the runtime.
+To differentiate through another Model, [capture it inside the parent](#compose-models).
 
 ### Minibatches
 
-`fit` accepts `{ batchSize, epochs, optimizer, lr }`. Minibatches visit samples
-in order. There is no implicit shuffling or padding. An incomplete last batch
-is rejected unless `remainder: 'drop'` skips it or `remainder: 'keep'` processes
-a smaller extent allowed by the Model's input bounds. On WebGPU, use `fitAsync`.
+For a training Model that accepts batches of 32, pass
+`{ batchSize: 32, epochs: 2, optimizer: 'sgd', lr: 0.1 }` to `fit`.
+Each epoch visits the samples in order, without shuffling or padding.
+On WebGPU, use `await model.fitAsync(data, options)`.
+
+With 70 samples, six rows are left after two full batches. By default
+`fit` rejects that dataset before training. Set `remainder: 'drop'` to skip
+the six rows or `remainder: 'keep'` to train on them as a smaller batch.
+For the latter, every input and target must also accept six rows.
 
 ### Saving and loading
 
-`Model.load` uses the default runtime. Use `pg.Model.load(...)` for an explicit
-runtime. In browsers, fetch the file and pass its bytes to `Model.fromBundle`. Each load owns independent state. Tied aliases inside a Model remain tied.
-Disposing the Model does not dispose its runtime.
-Newer releases load older portable models. Files saved by a newer release may
-require that release or later. Check the changelog when exchanging models.
+`model.save()` returns the bundle as bytes. In Node, `model.save(path)`
+also writes those bytes to a file. On WebGPU, use `await model.saveAsync()`
+to read back the weights.
 
-`save()` returns bundle bytes. Node also supports `save(path)`. Optimizer state
-is included unless `{ includeOptimizer: false }` is supplied. To resume training,
-reapply the optimizer configuration after loading.
-On WebGPU, use `await model.saveAsync()` to read weights into a portable bundle.
-Loading via `Model.load` / `Model.fromBundle` is synchronous. Execution uses
-`forwardAsync` / `callAsync`.
+| Where the bundle comes from | How to load it |
+| --- | --- |
+| Local file in Node | `Model.load('linear.pgb')` |
+| Memory or a browser download | `Model.load(bytes)` or `Model.fromBundle(bytes)` |
+| Either source on an explicit runtime | `pg.Model.load(source)`, using bytes in the browser |
 
-See [export products](https://github.com/polygrad/polygrad#export-products)
-for portable bundles, bound programs and weights, including JavaScript methods.
+Loading is synchronous even on WebGPU, where execution uses
+`await model.forwardAsync(inputs)` or `await model.callAsync(name, inputs)`.
+Each load creates an independent copy of the state. Tied weights within
+that copy still share storage. Disposing the Model leaves the runtime open.
+
+Newer releases read older portable bundles. A newer writer may use features
+that require an updated reader. See [versioning](https://github.com/polygrad/polygrad#versioning)
+and [export formats](https://github.com/polygrad/polygrad#export-products).
+
+#### Continue training after loading
+
+The bundle includes optimizer buffers by default. To continue from those
+buffers, configure the same optimizer after loading and restore any
+[parameter groups](#learning-rates-and-parameter-groups). Without an
+optimizer, `fit` reports `no optimizer configured`.
+
+The quickstart saved `linear.pgb` with `includeOptimizer: false`. You can
+still train the fitted line with a fresh optimizer. In Node, shift all
+the targets up by one and take a single SGD step.
+
+<!-- readme-test: resume-line -->
+```js
+const { Model } = require('polygrad')
+
+const model = Model.load('linear.pgb')
+try {
+  const data = {
+    x: new Float32Array([-2, -1, 0, 1, 2]),
+    y: new Float32Array([-3, 0, 3, 6, 9])
+  }
+  model.fit(data, { epochs: 1, optimizer: 'sgd', lr: 0.1 })
+  console.log(model.readBuffer('a')[0], model.readBuffer('b')[0])
+} finally {
+  model.dispose()
+}
+```
+
+The inputs sum to zero, so shifting all targets equally leaves the slope
+near 3. The intercept moves from 2 to about 2.2. The file stays unchanged
+until you save again.
 
 ### Replace weights
 
@@ -741,12 +796,14 @@ POLY_CORE=wasm node app.js
 POLY_DEV=cuda node app.js
 ```
 
-Device selection uses the explicit `device` option, then `POLY_DEV`, then `DEV`,
-then the platform default. Target names are case-insensitive. Native choices
-include `cpu`, `cuda`, `hip`, `x86`, and `interp`. Wasm choices include `wasm`,
-`interp`, and browser `webgpu` when available. Unsupported ordinals/multi-target
-specifications reject rather than selecting another device. `POLY_DEVICE` is
-no longer read. Browsers select devices through runtime options.
+In Node, an explicit `device` option takes precedence over `POLY_DEV`,
+then `DEV`, then the platform default. `POLY_DEVICE` has no effect.
+In browsers, pass the device in the runtime options.
+
+Device names are case-insensitive. The native core supports `cpu`, `cuda`,
+`hip`, `x86` and `interp`. The Wasm core supports `wasm`, `interp` and, in
+compatible browsers, `webgpu`. Requesting multiple devices or an unsupported
+device number raises an error.
 
 For native CUDA, use **NVRTC 12.8 or newer**. Versions 12.0, 12.2 and 12.5
 can produce incorrect results when comparing a sum near the signed int32
@@ -964,6 +1021,11 @@ returns the same completion.
 
 ### Reusing input buffers
 
+The same compiled function can read new data from an existing buffer.
+Here the first sum of squares is 14. After `copyFrom` writes the next three
+values, the same call gives `16 + 25 + 36 = 77`.
+
+<!-- readme-test: reuse-buffer -->
 ```js
 const { Tensor, compile } = require('polygrad')
 
@@ -978,14 +1040,16 @@ f.dispose()
 
 ### Reuse a function inside a graph
 
-`pg.function(fn, {allowImplicit, precompile, precompileBackward})` wraps a
-synchronous Tensor computation in the same C `FUNCTION` graph as Python's
-`@function`. It accepts nested Tensor/UOp arguments and returns a Tensor or a
-nonempty Tensor array. Method calls include the receiver's Tensor state. Inputs
-are captured before the body runs. Closure buffers require `allowImplicit: true`.
-All options default to false. Custom `gradFxn` callbacks are not implemented,
-matching the Python wrapper. Build graphs in the body. Realize/read back after
-the call (use async realization on WebGPU).
+Use `pg.function(fn, options)` to make a Tensor calculation callable from
+another graph. Like Python's `@function`, it records a `FUNCTION` node.
+Keep `fn` synchronous and return a Tensor or a nonempty array of Tensors.
+Read the values after the call, using async methods on WebGPU.
+
+Polygrad captures the inputs before running `fn`. Arguments can include
+nested Tensors and UOps. For a method, capture also includes the object's
+Tensor state. If the function closes over a buffer, pass `allowImplicit: true`.
+That option, `precompile` and `precompileBackward` default to false.
+Custom `gradFxn` callbacks are unsupported.
 
 ## Linear algebra
 
@@ -1130,25 +1194,63 @@ operations compute in float64 for float64 inputs and float32 otherwise.
 
 ### Tabular models
 
-For numerical tabular data, `pg.models.MLP`, `NAM` and `TabM` accept
-`batch_size` as an upper bound. Smaller batches work with `remainder: 'keep'`.
-Use their `Async` constructors on WebGPU. TabM trains individual members and
-averages them for regression. With `loss: 'cross_entropy'`, its `output` is
-log mean member probabilities. Apply softmax to obtain probabilities.
-`await model.callAsync('members', {x})` returns raw member predictions with
-shape `[batch, members, outputs]`.
-For cross-entropy, supply class probabilities or one-hot rows. Convert
-integer class IDs before passing them as targets.
+For numerical inputs, `pg.models.MLP`, `pg.models.NAM` and `pg.models.TabM`
+accept `batch_size` in the model configuration. This sets the maximum
+number of rows. The `batchSize` option in [`fit`](#minibatches) sets how
+many rows to use for each training step.
 
-TabM's `dropout` (default `0`) applies only during training. Its seeded random
-state advances for each actual batch and is included in saved models. Inference
-uses the same parameters without dropout. Optional `num_embeddings` accepts
-`{type: 'linear_relu', d_embedding: 16}` or
-`{type: 'piecewise_linear', d_embedding: 16, bins: edges}`.
-Supply strictly increasing bin edges for each numerical feature, fitted on
-training data. Piecewise embeddings use the reference's version B with an
-optional `activation: true` (default `false`). `layers[0]` remains the number of
-raw features. Categorical encoding and fitting bins are outside this template.
+#### Inspect a TabM prediction
+
+TabM trains several predictors, called members. For regression it averages
+their predictions. In this Node example, one member returns the input and
+the other multiplies it by three.
+
+<!-- readme-test: tabm -->
+```js
+const pg = require('polygrad')
+
+const model = pg.models.TabM({ layers: [1, 1], n_ensemble: 2, batch_size: 32, loss: 'mse' })
+try {
+  model.writeBuffer('output.weight', new Float32Array([1, 3]))
+  model.writeBuffer('output.bias', new Float32Array(2))
+  const x = new Float32Array([1, 2])
+  console.log(Array.from(model.call('members', {x}).members))  // [1, 3, 2, 6]
+  console.log(Array.from(model.forward({x}).output))           // [2, 4]
+} finally {
+  model.dispose()
+}
+```
+
+The raw predictions have shape `[batch, members, outputs]`. In the flat
+array, the first pair belongs to the first row and averages to 2. The
+second pair averages to 4.
+
+On WebGPU, use the `Async` constructors and methods. For example,
+`(await model.callAsync('members', {x})).members` reads the member predictions.
+
+For `loss: 'cross_entropy'`, supply one-hot rows or class probabilities.
+Convert integer class IDs before training. TabM returns the logarithm of
+the mean class probabilities in `output`. Apply softmax to get probabilities.
+
+#### Configure TabM
+
+`dropout` defaults to zero and applies only during training. Each batch
+advances the seeded random state, which the Model saves in its bundle.
+
+For numerical embeddings, `layers[0]` counts the raw features. Set
+`num_embeddings` to one of the following objects.
+
+- `{type: 'linear_relu', d_embedding: 16}` learns 16 projections per
+  feature and applies ReLU.
+- `{type: 'piecewise_linear', d_embedding: 16, bins: edges}` adds a learned
+  projection of the bin encoding to a linear term (version B). Set
+  `activation: true` to apply ReLU to the bin term before addition.
+  The default is `false`.
+
+Fit strictly increasing bin edges for each numerical feature on the
+training data. Encode categorical features before passing them to TabM.
+
+#### Predict quantiles
 
 For quantile regression, set `loss: 'pinball'`, `quantiles: [0.1, 0.5, 0.9]`
 and three output units (the last `layers` entry, or NAM's `n_outputs`). Targets
@@ -1444,34 +1546,17 @@ Set `output_hidden_states: true` to expose per-layer text/image/audio hidden sta
 
 ## Package integration
 
-Pass the runtime into a package so that the package and its caller can
-use the same Tensors. Here the caller owns the runtime, input and prediction.
+If you're writing a library, accept the caller's runtime so your code can
+use Tensors the caller already owns. The function below builds a small
+layer that adds adjacent pairs. Each column of its weight matrix selects
+the two numbers to add.
 
 <!-- readme-test: package -->
 ```js
 const polygrad = require('polygrad')
 
-const pg = polygrad.create({ core: 'wasm' })
-const model = SomePackage.create({ polygrad: pg })
-
-const x = new pg.Tensor([[1, 2, 3, 4]], { dtype: 'float32' })
-const y = model.predict(x)
-console.log(y.toArray())
-
-model.dispose()
-y.dispose()
-x.dispose()
-pg.dispose()
-```
-
-Inside `SomePackage`, use the supplied runtime to allocate tensors, compile
-kernels, and dispose package-owned compiled callables. Do not call
-`polygrad.create()` internally unless the package explicitly needs isolation.
-
-<!-- readme-test: package -->
-```js
-function create({ polygrad: pg }) {
-  const w = pg.Tensor.randn([4, 2]).realize()
+function createPairSums(pg) {
+  const w = new pg.Tensor([[1, 0], [1, 0], [0, 1], [0, 1]], { dtype: 'float32' }).realize()
   const sample = pg.Tensor.empty([1, 4])
   const predict = pg.compile((x) => x.dot(w).realize(), [sample])
   sample.dispose()
@@ -1481,7 +1566,25 @@ function create({ polygrad: pg }) {
     dispose: () => { predict.dispose(); w.dispose() }
   }
 }
+
+const pg = polygrad.create({ core: 'wasm' })
+try {
+  const model = createPairSums(pg)
+  const x = new pg.Tensor([[1, 2, 3, 4]], { dtype: 'float32' })
+  const y = model.predict(x)
+  console.log(y.tolist())  // [[3, 7]]
+  model.dispose()
+  y.dispose()
+  x.dispose()
+} finally {
+  pg.dispose()
+}
 ```
+
+The library releases its weights and compiled function in `model.dispose()`.
+The caller releases the input, prediction and runtime. If you call
+`predict` repeatedly, [copy any result you need to keep](#jit-and-compile)
+before the next call.
 
 ## Custom kernels
 
@@ -1591,8 +1694,9 @@ runtime. The author borrows inputs, returns owned references and cleans up its
 intermediates/capture scopes on failure. Wasm handles refer to Polygrad memory. Treat them
 as opaque and let Polygrad manage that memory.
 
-Use `pg.Model.fromTensors` to turn the returned tensors into a Model for
-execution, training and saving. The SDK exposes `poly_tensor_qr_ex`.
+Use `await pg.Model.fromTensors(spec)` to turn the returned Tensors into a
+Model for execution, training and saving. This call is asynchronous on
+every backend. The SDK exposes `poly_tensor_qr_ex`.
 R-only authors may pass `NULL` for Q.
 
 ### Extension method arguments
@@ -1686,13 +1790,19 @@ error function without forming its exponential factor. Snake-case aliases
 
 ## Troubleshooting
 
-Live integer division or remainder by zero, and signed minimum divided by
-`-1`, throw at execution/readback (or reject the async operation). Failed
-output storage and its aliases cannot be reused, including affected Model/JIT
-output state. Recreate that state after failure. Untouched inputs and fresh
-expressions can still use the same runtime. Writes are not rolled back, and
-fully discarded lazy expressions need not throw. Inactive padding remains
-guarded separately.
+### Integer arithmetic fails when reading a result
+
+Check for integer division or remainder by zero, or the smallest signed
+integer divided by `-1`. The error appears when Polygrad runs the operation.
+You may see it as an exception from `toArray()` or a rejected promise from
+`toArrayAsync()`. An unused expression may never run, and inactive padding
+is guarded against these errors.
+
+Writes may already have reached the device. Recreate the failed outputs
+and any views sharing their storage, including affected Model or JIT state.
+You can keep using untouched inputs and the same runtime.
+
+### Other common problems
 
 - **`unknown type name '__fp16'`:** float16 CPU kernels require Clang.
   Install Clang and set `CC=clang`.

@@ -1,9 +1,9 @@
 # Polygrad
 
-Polygrad is a tensor library and JIT compiler built around a C11 port of
-tinygrad. It provides Python and JavaScript APIs for automatic
-differentiation, neural networks and model export. Native applications can use
-the C API directly.
+Polygrad is a tensor library with automatic differentiation and a
+just-in-time (JIT) compiler. You can train a model in Python, save it to a
+file and run it in Node.js or a browser. Both language bindings use the same
+C11 port of tinygrad's compiler. Native applications can call the C API directly.
 
 The [Python guide](py/README.md) covers NumPy, training and deployment.
 The [JavaScript guide](js/README.md) covers typed arrays, Node, browsers
@@ -187,10 +187,11 @@ with an absolute tolerance of 0.00001. Set `POLY_CORE=wasm` to test Wasm.
 
 ## From expressions to kernels
 
-Compare `x @ w` in the first example with `model.forward(...)` in the
-second. The Tensor expression describes one calculation. The Model
-gives a calculation names for its inputs, outputs and state so another
-program can use it later.
+In the first example, `x @ w` and `softmax` describe a calculation.
+In the second, the Model records how to compute `prediction` from `x`
+and keeps the fitted values of `a` and `b`. Saving those names, operations
+and values together lets JavaScript run the calculation without the
+Python class.
 
 ### When does the work run?
 
@@ -220,7 +221,10 @@ Copy values you need to keep before the next call.
 
 ## Devices and runtimes
 
-Explicit runtimes and Models are optional for ordinary Tensor programs.
+A **runtime** owns the buffers and compiled code that Tensors use.
+A **device** determines where the calculation runs. The first examples
+use a default runtime. Create one explicitly when you need to isolate
+workloads or choose how an application runs in the browser.
 
 ```text
 Python Tensor API       JavaScript Tensor API       C / native package
@@ -239,16 +243,13 @@ Python Tensor API       JavaScript Tensor API       C / native package
 | Python research or scripts | `polygrad` from PyPI |
 | Node.js product code | `polygrad` from npm with the default `Tensor` API or `polygrad.create()` |
 | Browser CPU/WASM | `polygrad` with `core: "wasm"` |
-| Browser GPU | `polygrad` with `core: "wasm", device: "webgpu"` |
+| Browser GPU | `core: "wasm", device: "webgpu"`. Use `await` when executing work or reading back results. |
 | Native embedding | C ABI and `libpolygrad` |
 | Package integration | create one runtime and pass it into the package |
 
-Browser WebGPU execution and readback require async methods. HIP is implemented
-but excluded from the release-validation matrix.
-
-Choose a device through Tensor/Runtime options or, in native applications,
-`POLY_DEV` / `DEV`. Use the default runtime for ordinary programs. Create an
-explicit runtime for isolation and construct related objects through it.
+Choose a device when creating a Tensor or runtime. Native applications can
+also set `POLY_DEV` or `DEV`. Create related Tensors, layers and Models
+through the same runtime.
 See [Python runtimes](py/README.md#devices-and-runtimes),
 [JS runtimes](js/README.md#devices-and-runtimes), and the
 [shared settings](#settings) and [ownership reference](#runtime-ownership).
@@ -258,6 +259,8 @@ See [Python runtimes](py/README.md#devices-and-runtimes),
 - Python packages target Linux. Polygrad follows tinygrad 0.14.0 for
   shared APIs. Some operations and devices differ. Multi-GPU execution
   and distributed training are unsupported.
+- HIP support is unverified for this release. If you use HIP, compare
+  results with the CPU on a small input first.
 - Use one Python runtime per thread or serialize all access, including
   cleanup. Concurrent calls on one runtime can crash the process.
 - After an execution failure, writes may already have happened. Check
@@ -271,16 +274,18 @@ troubleshooting sections for installation and runtime errors.
 
 ## Export products
 
-For the Python-to-JavaScript example, use `save()` and `load()`.
-A portable bundle can move to a different device and includes the
-weights. A model with a conversation cache starts with an empty cache
-after loading.
+Use a **bundle** when the receiver needs everything in one file. This is
+how `linear.pgb` carries the fitted line from Python to JavaScript. The
+receiver can choose a different device when loading the bundle. Transient
+state, such as a language model's conversation cache, starts empty.
 
-When you need to manage code and parameters separately, choose the
-artifact according to the machine that will read it.
+If you update the weights more often than the model architecture, you
+can ship the two separately. Choose a portable graph when the destination
+device may change, or a compiled program for a known target.
 
-| Artifact | Python / JavaScript | What the receiver needs |
+| What to send | Python / JavaScript | What the receiver needs |
 | --- | --- | --- |
+| Portable bundle with weights | `save()` in both languages | A compatible version of Polygrad to call `Model.load()` |
 | Portable model graph | `export_ir()` / `exportIR()` | A placement policy for the target and any required weights |
 | Compiled program | `export_program()` / `exportProgram()` | A compatible Polygrad binary interface, backend and device, plus any required weights |
 | Named state in safetensors format | `export_weights()` / `exportWeights()` | A matching graph or program |
@@ -366,24 +371,56 @@ graph for later export does not change how an ordinary Tensor executes.
 
 ### How long does the portable graph live?
 
-| Logical policy | What a Tensor keeps | Typical use |
-| --- | --- | --- |
-| `until_realize` (default) | The computation until materialization, then a device-independent description of the buffer and views | Repeated training or assignment |
-| `always` | The full computation, including earlier updates | Capture for later export or placement |
-| `never` | Only the physical graph | Work that requires no portable export |
+Suppose you compute `y = 3*x + 2` and inspect the result before turning
+it into a Model. By default, once `y` has a value on the device, Polygrad
+can forget the steps that produced it. The numbers are still available,
+but they no longer tell Polygrad how to compute `y` for a new `x`.
+
+| Logical policy | `POLY_LOGICAL` | What a Tensor keeps | Typical use |
+| --- | --- | --- | --- |
+| `until_realize` (default) | `2` | The computation until materialization, then a device-independent description of the buffer and views | Repeated training or assignment |
+| `always` | `1` | The full computation, including earlier updates | Capture for later export or placement |
+| `never` | `0` | Only the physical graph | Work that requires no portable export |
+
+Set `logical: 'always'` before building the expression if you need to
+capture it after `realize()`. This Node example computes the result for
+`[1, 2]`, then captures the calculation and runs it on `[3, 4]`.
+
+<!-- readme-test: capture-line -->
+```js
+const polygrad = require('polygrad')
+
+async function main() {
+  const pg = polygrad.create({ core: 'wasm', logical: 'always' })
+  try {
+    const x = new pg.Tensor(new Float32Array([1, 2]))
+    const y = x.mul(3).add(2).realize()
+    console.log(y.tolist())  // [5, 8]
+
+    const model = await pg.Model.fromTensors({ inputs: { x }, outputs: { prediction: y } })
+    const result = model.forward({ x: new Float32Array([3, 4]) })
+    console.log(Array.from(result.prediction))  // [11, 14]
+  } finally {
+    await pg.dispose()
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })
+```
+
+`Model.fromTensors` returns a promise even on CPU. Once it resolves,
+the Model owns its captured graph and you can dispose the original Tensors.
 
 Limit `always` to the part of the program you intend to capture. Keeping
 every update in a loop grows the graph and the cost of differentiation.
 If an operand lacks a logical graph, a new expression using it also lacks
 one. Changing the setting later cannot recover that expression.
 
-Set the context default with `POLY_LOGICAL=2|1|0`. Python also supports
-`Context(LOGICAL=...)`, `Runtime(logical=...)`, `runtime.logical(...)`,
-`Tensor(..., logical=...)`, and `tensor.preserve_logical()`. JavaScript supports
-`createRuntime({logical: ...})`, `runtime.withLogical(...)`,
-`new Tensor(data, {logical: ...})`, and `tensor.preserveLogical()`.
-A Model owns its captured graph. You can realize or dispose the original
-tensors after capture.
+| Scope | Python | JavaScript |
+| --- | --- | --- |
+| One runtime | `polygrad.create(logical="always")` or `Runtime(logical="always")` | `polygrad.create({ logical: 'always' })` |
+| A block of work | `with rt.logical("always"):` or `with Context(LOGICAL="always"):` | `rt.withLogical('always', fn)` with a synchronous callback |
+| One Tensor | `Tensor(data, logical="always")` | `new Tensor(data, { logical: 'always' })` |
+| An existing result before realization | `y.preserve_logical()` | `y.preserveLogical()` |
 
 ### Train with a child model
 
@@ -1273,26 +1310,21 @@ are Polygrad extensions.
 
 ### Shared APIs and differences
 
-In Python and JavaScript, `x.T` and `x.transpose()` swap axes 0 and 1.
-For example, shape `(2, 3, 4)` becomes `(3, 2, 4)`. Earlier Polygrad
-versions swapped the last two axes. Use `x.transpose(-2, -1)` to keep that
-behavior for batched matrices. The default call now raises an error on
-scalars and vectors.
+#### Matrix axes
 
-In Python, `polygrad.nn.state.safe_save(weights, path)` writes a dictionary
-of tensors with concrete dtypes. The tensors can be lazy. Pass
-`metadata={"epoch": "3"}` to include file metadata. Load the weights with
-`polygrad.nn.state.safe_load(path)`.
-Use `polygrad.Device.default` for the selected device and
-`list(polygrad.Device.get_available_devices())` to enumerate backends
-that this build can open.
+Suppose `x` holds two matrices with three rows and four columns each.
+Its shape is `(2, 3, 4)`. In both Python and JavaScript, the axes you
+choose determine whether the batch stays intact.
 
-The Tensor constructor accepts positional `device` and `dtype`. Both
-`matmul(x=...)` and the earlier Polygrad spelling `matmul(other=...)` work.
-SGD, Adam, AdamW, LARS and LAMB support `fused=True` in Python and
-`{fused: true}` in JavaScript. This packs parameters for one update. LARS
-and LAMB then compute a single trust ratio across all parameters. Separate
-updates remain the default.
+| Expression | Result shape | What changes |
+| --- | --- | --- |
+| `x.T` or `x.transpose()` | `(3, 2, 4)` | Swaps the first two axes. Scalars and vectors raise an error. |
+| `x.transpose(-2, -1)` | `(2, 4, 3)` | Transposes each matrix, keeping the batch intact. This was the default in earlier Polygrad versions. |
+
+#### Dtypes and arithmetic
+
+In Python, the Tensor constructor accepts positional `device` and `dtype`.
+Both `matmul(x=...)` and `matmul(other=...)` work.
 
 `Tensor.einsum("ij,jk->ik", a, b, dtype=polygrad.dtypes.float64)`
 multiplies in the operands' promoted dtype and sums in float64. In
@@ -1304,15 +1336,37 @@ For `softmax`, `log_softmax` and `softmin`, the optional `dtype` casts the
 shifted logits before exponentiation. The original maximum and subtraction
 use the input dtype.
 
+#### Training and checkpoints
+
+SGD, Adam, AdamW, LARS and LAMB update each parameter separately by default.
+Enable `fused=True` in Python or `{fused: true}` in JavaScript to pack
+parameters into one update. This changes training for LARS and LAMB because
+they compute one trust ratio across the packed parameters.
+
+In Python, `polygrad.nn.state.safe_save(weights, path)` writes a dictionary
+of Tensors with concrete dtypes, including lazy Tensors. To add file metadata,
+pass `metadata={"epoch": "3"}`. Load the weights with
+`polygrad.nn.state.safe_load(path)`.
+
+#### Devices and memory
+
+In Python, `polygrad.Device.default` gives the selected device and
+`list(polygrad.Device.get_available_devices())` lists the backends this build
+can open. The device name `PYTHON` resolves to `HOST`.
+
 Use `x.nonzero(size=n)` or `x.masked_select(mask, size=n)` inside a Python
 JIT. Omitting `size` requires reading the result length on the host. See
-the [JavaScript guide](js/README.md) for the corresponding WebGPU calls.
-Python's `Tensor.from_blob` borrows a writable, aligned CPU allocation.
-The caller must keep it alive through all views, deferred uses and JIT
-replays. The device name `PYTHON` resolves to `HOST`.
+the [JavaScript indexing examples](js/README.md#math-and-indexing) for WebGPU.
 
-The [Python guide](py/README.md) covers graph inspection and rewrites
-with the supported subset of Tinygrad's UOp API. The reviewed [Tensor](test/fixtures/tinygrad_upstream_014_baseline.json),
+Python's [`Tensor.from_blob`](py/README.md#borrow-a-cpu-allocation) borrows
+a writable, aligned CPU allocation. Keep it alive through all views,
+deferred uses and JIT replays.
+
+#### Graph inspection
+
+The [Python example](py/README.md#inspect-the-computation) shows how to
+trace a Tensor's inputs with the supported subset of tinygrad's UOp API.
+The [Tensor](test/fixtures/tinygrad_upstream_014_baseline.json),
 [operation](test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json) and
 [NN/optimizer](test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json) baselines
 keep nonpassing cases explicit, including unsupported Python compiler-private

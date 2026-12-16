@@ -215,8 +215,8 @@ x.update_from(np.array([5, 6, 7, 8], dtype=np.float32))
 print((x + 1).realize().numpy())
 ```
 
-Use `copy_from` or `update_from` for repeated loops that should preserve input
-buffer identity for compiled replay.
+Both updates keep the same input buffer. In a [compiled loop](#reusing-input-buffers)
+you can write the next batch into that buffer and run the same calculation again.
 
 ### Borrow a CPU allocation
 
@@ -264,11 +264,15 @@ of 0.1, the first update moves the slope to 1.2 and the intercept to 0.4.
 
 ### Write a training loop
 
-For a line with two input features, use `Linear(2, 1)`. Each row of `x`
-now holds two features and each row of `y` holds one target. Clear the
-old gradients, compute a fresh loss, differentiate it and update the
-parameters. Use `TRAINING=1` when taking optimizer steps.
+With two input features, the prediction becomes `w1*x1 + w2*x2 + b`.
+`Linear(2, 1)` creates the two weights and the bias. Each row of `x`
+holds a pair of features, and the matching row of `y` holds one target.
 
+The loop below shows the work that `fit` handles for you. Enable training
+for the optimizer step and clear the gradients each time through the loop
+because `backward()` adds to any gradients already stored.
+
+<!-- readme-test: training-loop -->
 ```python
 from polygrad import Context, Tensor
 from polygrad.nn import Linear, get_parameters
@@ -277,18 +281,22 @@ from polygrad.nn.optim import SGD
 Tensor.manual_seed(42)
 model = Linear(2, 1)
 opt = SGD(get_parameters(model), lr=0.01)
+x = Tensor([[1.0, 2.0], [3.0, 4.0]])
+y = Tensor([[5.0], [11.0]])
 
 with Context(TRAINING=1):
-    for _ in range(100):
+    for step in range(100):
         opt.zero_grad()
-        x = Tensor([[1.0, 2.0], [3.0, 4.0]])
-        y = Tensor([[5.0], [11.0]])
         loss = (model(x) - y).square().mean()
+        if step in (0, 99):
+            print(loss.item())
         loss.backward()
         opt.step()
-
-print(loss.item())
 ```
+
+Compare the two losses. The second should be smaller. With only two
+observations and three parameters, several combinations of weights and
+bias can fit the data, so a low loss doesn't identify a unique solution.
 
 ### Layers and optimizers
 
@@ -359,33 +367,45 @@ Each value occupies four bytes. Supply five values for this model or
 declare a variable dimension when building a new one.
 
 Capture copies parameters and auxiliary state. If you kept the original
-`Linear` object, its `a` and `b` would still be zero after training.
+`Linear` instance from the quickstart, its `a` and `b` would still be zero after training.
 Names that refer to the same storage share a copy within the Model.
 You can dispose the original tensors after capture.
 
-- `params` defaults to named Tensor attributes of the supplied object.
-  Functions require explicit closure state. `model.summary()` inspects metadata without executing or
-  reading weights.
-- Two independently named lazy constants, such as `a = Tensor(2.0)` and
-  `r = Tensor(2.0)`, can merge into one logical node and cause
-  `ambiguous state occurrence` during capture. Reuse one Tensor if the names
-  should share state. For independent state, construct one from host data, e.g.
-  `a = Tensor(np.array(2.0, dtype=np.float32))`. Calling `.realize()` on the
-  scalar constant alone is not sufficient.
-- With `loss`, construction captures evaluation and training forwards against
-  the same state. The callable runs twice during construction, never during
-  execution. Without a loss, capture uses the current `TRAINING` value.
-  Changing it later does not recapture the graph.
-- Set the seed before construction. BatchNorm/RNG updates affect Model-owned
-  state. The temporary train/eval setting applies only to the thread authoring
-  the Model. Authoring Tensor roots and training mode are restored even on failure.
-  Arbitrary Python side effects are not. Capture rejects parameter/input
-  assignments and effectful reads.
+By default, the Model finds parameters in the object's named Tensor
+attributes. If you pass a function that closes over Tensors, list them
+explicitly in `params`. Use `model.summary()` to inspect the resulting
+signature without running the Model or reading its weights.
+
+#### When does my Python code run?
+
+With a `loss`, the constructor calls your function twice to record evaluation
+and training on the same state. Subsequent `forward` and `fit` calls run the
+recorded operations. Without a loss, the constructor records only the current
+`TRAINING` mode. Changing that setting later leaves the recorded graph intact.
+
+Set the seed before construction. The Model keeps its own random state
+and BatchNorm updates. During capture, training mode changes only on the
+calling thread. Even if capture fails, Polygrad restores the original
+Tensor expressions and training mode.
+
+Keep file writes and other Python side effects outside the function.
+They can happen twice and Polygrad cannot undo them. Capture rejects
+assignments to parameters or inputs and reads that would trigger side effects.
+
+#### When should two parameters share a value?
+
+Reuse one Tensor for tied parameters. For independent parameters, two
+identical lazy constants such as `a = Tensor(2.0)` and `r = Tensor(2.0)` can
+merge into a single graph node. If capture reports `ambiguous state occurrence`,
+give one of them separate storage with `Tensor(np.array(2.0, dtype=np.float32))`.
+Calling `.realize()` on the scalar constant alone won't separate them.
 
 ### Vary the number of inputs
 
-Here the slope and intercept are known. Allow between one and eight
-values in each call. The dimension is bound to five during construction.
+The saved line expects five values. To use the same formula with shorter
+or longer batches, build a new Model with a variable input length. Here
+`bind(5)` supplies a size for construction and the bounds allow one to
+eight values at execution.
 
 <!-- readme-test: vary-batch -->
 ```python
@@ -399,39 +419,73 @@ finally:
     model.dispose()
 ```
 
-- Variable-size calls support bounded dimensions, including `[N, N]` and
-  independent `[N, M]` axes. State shapes remain fixed.
-  Save/load preserves the signature. Storage currently reserves
-  maximum capacity. Tensor results retain their invocation's values and shape
-  across later calls and Model disposal, but require a live runtime.
-- Flat arrays can infer one variable axis. Multiple variable axes require a
-  shaped array. Multidimensional NumPy arrays must match the
-  declared shape even if the element count matches. The equivalent JS binding is
-  `{data: typedArray, shape: [rows, columns]}`.
+Polygrad can infer one variable axis from a flat array. For several variable
+axes, pass a shaped array. In `[N, N]` the two dimensions must match, while
+`[N, M]` lets each vary independently. NumPy arrays with multiple dimensions
+must match the declared shape even when the element count matches.
+
+Saving the Model preserves the bounds. Polygrad reserves space for the
+maximum size and keeps state shapes fixed. Each Tensor result keeps its
+original values and shape, even after another call or Model disposal,
+as long as its runtime is alive.
 
 ### Minibatches
 
-- Use `model.fit(data, epochs=2, batch_size=32)` when every input/target's
-  leading-axis bounds admit 32. Epochs visit samples in input order and return
-  one loss per step. Omit `batch_size` to repeat one full batch.
-- An incomplete final batch rejects before training unless `remainder='drop'`
-  discards it or `remainder='keep'` processes the smaller extent permitted by
-  every input's bounds. No padding or shuffling is implicit.
-- Tensor datasets are sliced on-device without frontend host readback and may
-  mix with host inputs.
+`model.fit(data, epochs=2, batch_size=32)` takes 32 rows at a time in input
+order, makes two passes over the data and returns one loss per step.
+Every input and target must allow a leading dimension of 32. Omit
+`batch_size` to use the whole dataset for each step.
+
+For example, 70 samples give two batches of 32 with six rows left over.
+
+| Option | What happens to the six rows |
+| --- | --- |
+| Default | `fit` rejects the dataset before training starts. |
+| `remainder="drop"` | Each epoch stops after 64 samples. |
+| `remainder="keep"` | Each epoch includes a third step with six samples. Every input and target must allow that size. |
+
+Polygrad never pads or shuffles batches automatically. You can mix host
+arrays and Tensors in a dataset. Tensor batches are sliced on the device.
 
 ### Saving and loading
 
-`model.save()` returns bundle bytes. `model.save(path)` also writes a file.
-`Model.load(bytes_or_path)` uses the default runtime, or pass `runtime=rt`.
-Each load owns independent state, while tied weights within a Model stay tied.
-Disposing a Model does not dispose its runtime.
-Newer releases load older portable models. Files saved by a newer release may
-require that release or later. Check the changelog when exchanging models.
+`model.save()` returns the bundle as bytes. Pass a path to write those
+bytes to a file as well. Load either form with `Model.load(bytes_or_path)`
+or choose a runtime with `Model.load(bytes_or_path, runtime=rt)`.
 
-`include_optimizer=False` omits the optimizer state. Training entrypoints
-are still available. To resume training, reapply the optimizer configuration
-after loading. Bundles also preserve auxiliary buffers and random state.
+Each load creates an independent copy of the state, including auxiliary
+buffers and random state. Weights tied within one Model stay tied.
+Disposing a Model leaves its runtime available for other work.
+
+#### Continue training after loading
+
+The bundle saves optimizer buffers by default. To use them again, configure
+the same optimizer after loading. Calling `fit` without configuring one
+first raises `no optimizer configured`. If you used
+[parameter groups](#learning-rates-and-parameter-groups), restore those too.
+
+The quickstart used `include_optimizer=False`. It kept the training
+computation and fitted weights, so you can start a fresh optimizer.
+Try moving all five targets up by one and taking a single SGD step.
+
+<!-- readme-test: resume-line -->
+```python
+from polygrad import Model
+
+model = Model.load("linear.pgb")
+try:
+    data = {"x": [-2, -1, 0, 1, 2], "y": [-3, 0, 3, 6, 9]}
+    model.fit(data, epochs=1, optimizer="sgd", lr=0.1)
+    print(model.read_buffer("a"), model.read_buffer("b"))
+finally:
+    model.dispose()
+```
+
+The slope stays near 3 because the inputs sum to zero. The gradient
+for the intercept is about −2, so the step increases it from 2 to 2.2.
+The saved file still contains the original line.
+
+#### Replace weights
 
 `model.import_weights(data)` requires every persistent parameter, auxiliary buffer
 and existing optimizer buffer selected by the default export, with matching
@@ -439,8 +493,9 @@ names, shapes and dtypes. Transient state is excluded. Errors name
 the missing or mismatched tensor before any writes. Use `write_buffer`
 for partial updates.
 
-See [export products](https://github.com/polygrad/polygrad#export-products)
-for graph, program and weight exports and version compatibility.
+Newer releases read older portable bundles. A newer writer may use features
+that require an updated reader. See [versioning](https://github.com/polygrad/polygrad#versioning)
+and [export formats](https://github.com/polygrad/polygrad#export-products).
 
 ### Application metadata
 
@@ -638,8 +693,9 @@ using the function. To keep a history, copy the values before the next
 call as shown above. A Python variable holding the Tensor still refers to
 the same output on the third call.
 
-For embedding loops, `compile(...)` performs the same warmup and capture up
-front and returns a callable.
+Use `compile(...)` when you have sample inputs and want to finish warmup
+and capture before the first request. The sample values below are
+`[1, 2, 3]`. Calling `run` with `[7, 8, 9]` gives `[8, 9, 10]`.
 
 ```python
 from polygrad import Tensor, compile
@@ -662,26 +718,31 @@ capture would freeze its value into every replay. The callback cannot
 read Tensor data from any runtime. A different thread can use its own
 runtime during capture.
 
-Compiler settings such as BEAM and NOOPT are documented in the
-[shared runtime reference](https://github.com/polygrad/polygrad#settings).
+`jit`, `TinyJit` and `compile` infer the runtime from the Tensor arguments.
+With no Tensor arguments, they use the default runtime. If a function
+updates parameters on a runtime you created, bind it with `rt.jit` or
+`rt.compile`. All inputs and outputs must belong to that runtime.
 
-`runtime.jit` and `runtime.compile` bind capture to that Runtime. They also accept
-functions with no Tensor arguments, such as updates to retained parameters or
-optimizer state. Use `runtime.compile(update, [])` to warm and capture such a
-function. It may return Tensors or `None` after realizing its writes. Inputs and
-outputs must belong to the bound Runtime. The top-level `jit`, `TinyJit`
-and `compile` infer their context from Tensor arguments. With no Tensor
-arguments, they use the default runtime. Use `runtime.jit` or
-`runtime.compile` for closures over an isolated runtime's state.
+For example, `rt.compile(update, [])` captures a function that works on
+parameters it already holds. If `update` returns `None`, realize its writes
+inside the function so capture records the work.
+
+#### Check what ran
 
 `polygrad.stats()` exposes shared C runtime counters. The tinygrad-compatible
 top-level `GlobalCounters` provides `global_ops`, `global_mem`, `time_sum_s`,
 `kernel_count`, `mem_used`, `mem_used_per_device`, and `reset()`. Reset keeps
 live allocation bytes. `Jit.stats()` and `CompiledCallable.stats()` expose
-wrapper-level capture and replay counters.
+capture and replay counts. To experiment with `BEAM` and `NOOPT`, see the
+[compiler settings](https://github.com/polygrad/polygrad#compiler-tuning).
 
 ### Reusing input buffers
 
+The first call sums the squares of 1, 2 and 3 to get 14. After `copy_from`
+writes three new values into the same buffer, the next call computes
+`16 + 25 + 36 = 77`.
+
+<!-- readme-test: reuse-buffer -->
 ```python
 import numpy as np
 from polygrad import Tensor, compile
@@ -697,12 +758,28 @@ f.dispose()
 
 ### Inspect the computation
 
-`tensor.uop` exposes the current physical graph. Inspect `shape`, `dtype`,
-`op`, `arg`, `src` and `key`. Iterate over `node.toposort()` to visit inputs
-before consumers. `replace(src=...)`, `substitute({old: new})` and `simplify()`
-return immutable graphs. Use nodes from the same runtime. Only a subset of
-Tinygrad's low-level API is available. In particular, inspection of opaque
-compiler metadata and custom rewrite matchers is unsupported.
+To see how a Tensor was built, inspect `tensor.uop` before running the
+calculation. This is the last operation in the graph for the chosen
+device. Each operation, or UOp, refers to its inputs through `src`.
+
+<!-- readme-test: inspect-graph -->
+```python
+from polygrad import Tensor
+
+x = Tensor([1., 2., 3.])
+y = x * 2 + 1
+print(" ".join(node.op.name for node in y.uop.toposort()))
+```
+
+Look for `MUL` before `ADD`. The traversal visits each input before the
+operation that uses it. You may also see operations that allocate or copy
+data. The compiler can combine several operations into one kernel.
+
+Inspect `shape`, `dtype`, `op`, `arg` and `key` on individual nodes.
+`replace(src=...)`, `substitute({old: new})` and `simplify()` return
+immutable graphs. Use nodes from the same runtime. Polygrad exposes a
+subset of tinygrad's low-level API, excluding opaque compiler metadata
+and custom rewrite matchers.
 
 ## Linear algebra
 
@@ -847,24 +924,57 @@ operations compute in float64 for float64 inputs and float32 otherwise.
 
 ### Tabular models
 
-For numerical tabular data, `rt.models.MLP`, `NAM` and `TabM` accept
-`batch_size` as an upper bound. Smaller batches work with `remainder='keep'`.
-TabM trains individual members and averages them for regression. With
-`loss='cross_entropy'`, its `output` is log mean member probabilities. Apply
-softmax to obtain probabilities. `model.call('members', x=x)['members']`
-returns raw `[batch, members, outputs]` predictions.
-For cross-entropy, supply class probabilities or one-hot rows. Convert
-integer class IDs before passing them as targets.
+For rows of numerical features, `models.MLP`, `models.NAM` and `models.TabM`
+use `batch_size` as an upper bound. A model built for 32 rows can also
+process the six rows left over in the [minibatch example](#minibatches).
 
-TabM's `dropout` (default `0`) applies only during training. Its seeded random
-state advances for each actual batch and is included in saved models. Inference
-uses the same parameters without dropout. Optional `num_embeddings` accepts
-`{'type': 'linear_relu', 'd_embedding': 16}` or
-`{'type': 'piecewise_linear', 'd_embedding': 16, 'bins': edges}`.
-Supply strictly increasing bin edges for each numerical feature, fitted on
-training data. Piecewise embeddings use the reference's version B with an
-optional `activation=True` (default `False`). `layers[0]` remains the number of
-raw features. Categorical encoding and fitting bins are outside this template.
+#### Inspect a TabM prediction
+
+TabM trains several predictors, called members, on the same inputs.
+For regression it returns their mean. To see the averaging directly,
+set one member to predict `x` and the other to predict `3*x`.
+
+<!-- readme-test: tabm -->
+```python
+import numpy as np
+from polygrad import models
+
+model = models.TabM({"layers": [1, 1], "n_ensemble": 2, "batch_size": 32, "loss": "mse"})
+try:
+    model.write_buffer("output.weight", np.array([1., 3.], dtype=np.float32))
+    model.write_buffer("output.bias", np.zeros(2, dtype=np.float32))
+    x = np.array([[1.], [2.]], dtype=np.float32)
+    print(model.call("members", x=x)["members"])
+    print(model.forward(x=x)["output"])
+finally:
+    model.dispose()
+```
+
+The members predict 1 and 3 for the first row, then 2 and 6 for the
+second. The raw array has shape `[batch, members, outputs]`. Averaging
+across members gives `[[2.], [4.]]`.
+
+For `loss='cross_entropy'`, supply one-hot rows or class probabilities.
+Convert integer class IDs before training. TabM averages the members'
+probabilities and returns their logarithms in `output`. Apply softmax to
+recover the probabilities.
+
+#### Configure TabM
+
+`dropout` defaults to zero and applies only during training. Each batch
+advances the seeded random state, which the Model saves in its bundle.
+For numerical embeddings, keep `layers[0]` equal to the raw feature
+count and choose a `num_embeddings` configuration.
+
+| Configuration | How it transforms a feature |
+| --- | --- |
+| `{'type': 'linear_relu', 'd_embedding': 16}` | Learn 16 linear projections and apply ReLU. |
+| `{'type': 'piecewise_linear', 'd_embedding': 16, 'bins': edges}` | Add a learned projection of the bin encoding to a linear term (version B). Set `activation=True` to apply ReLU to the bin term before addition. The default is `False`. |
+
+Encode categorical features separately. For piecewise embeddings, fit
+strictly increasing bin edges for each numerical feature on the training data.
+
+#### Predict quantiles
 
 For quantile regression, set `loss='pinball'`, `quantiles=[0.1, 0.5, 0.9]`
 and three output units (`layers[-1]`, or NAM's `n_outputs`). Targets have shape
@@ -1380,12 +1490,18 @@ concrete shapes and chunked prefill. Accumulation and state use float32.
 
 ## Troubleshooting
 
-Live integer division or remainder by zero, and signed minimum divided by
-`-1`, raise `RuntimeError` at realization or readback. Failed output storage
-and its aliases cannot be reused, including affected Model/JIT output state.
-Recreate that state after failure. Untouched inputs and fresh expressions can
-still use the same Runtime. Writes are not rolled back, and fully discarded
-lazy expressions need not raise. Inactive padding remains guarded separately.
+### Integer arithmetic raises `RuntimeError` on readback
+
+Look for integer division or remainder by zero, or the smallest signed
+integer divided by `-1`. The error appears when Polygrad runs the operation,
+which can be as late as `numpy()`. An unused expression may never run,
+and inactive padding is guarded against these errors.
+
+Writes may already have reached the device. Recreate the failed outputs
+and any views sharing their storage, including affected Model or JIT state.
+You can keep using untouched inputs and the same runtime.
+
+### Other common problems
 
 - **`unknown type name '__fp16'`:** float16 CPU kernels require Clang.
   Install Clang and set `CC=clang`.

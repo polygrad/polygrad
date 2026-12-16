@@ -32,6 +32,8 @@ PREDICTIONS = [11, 14, 17, 20, 23]
 EXPECTED = {
     'fit-line': PREDICTIONS, 'load-line': PREDICTIONS, 'export': PREDICTIONS,
     'weights': [3, 2, *PREDICTIONS], 'vary-batch': PREDICTIONS[:3],
+    'resume-line': [3, 2.2], 'capture-line': [5, 8, 11, 14], 'reuse-buffer': [14, 77],
+    'tabm': [1, 3, 2, 6, 2, 4],
     'gradients': [22, -12, -4], 'least-squares': [3, 2, -4, -1, 2, 5, 8],
     'indexing': [27, 39, 0, 2, 5, 7, 8, 9], 'replay': [2, 3, 4, 5, 6, 7, 8, 9, 10],
 }
@@ -89,6 +91,7 @@ def model_bundle(tmp_path_factory):
 def test_readme_block(path, index, lang, code, mode, tmp_path, request):
     assert mode in EXPECTED or mode in {
         'run', 'device-map', 'browser', 'browser-model', 'browser-jit', 'network', 'config', 'package', 'extension', 'tinygrad',
+        'training-loop', 'inspect-graph',
     }, mode
     if mode in {'browser-model', 'browser-jit'}:
         pytest.skip('Executed on browser CPU/interpreter/WebGPU by make test-readme-browser')
@@ -115,17 +118,11 @@ def test_readme_block(path, index, lang, code, mode, tmp_path, request):
         target.mkdir(parents=True)
         shutil.copy2(source, target / artifact)
 
-    if mode in {'load-line', 'weights', 'export'}:
+    if mode in {'load-line', 'weights', 'export', 'resume-line'}:
         (tmp_path / 'linear.pgb').write_bytes(request.getfixturevalue('model_bundle'))
     if mode == 'config':
         config, = (c for _, _, language, c, m in BLOCKS if language == 'json' and m == 'config')
         (tmp_path / 'network.json').write_text(config, encoding='utf-8')
-    if mode == 'package':
-        parts = [c for p, _, _, c, m in BLOCKS if p == path and m == 'package']
-        assert len(parts) == 2
-        consumer = next(c for c in parts if 'SomePackage.create' in c)
-        implementation = next(c for c in parts if c.startswith('function create'))
-        code = implementation + '\nconst SomePackage = {create};\n' + consumer
 
     if lang == 'python' and 'normalize(x: Tensor)' in code:
         code += '\nassert abs(float(normalize(Tensor([1., 2., 3.])).mean().item())) < 1e-5\n'
@@ -139,6 +136,12 @@ def test_readme_block(path, index, lang, code, mode, tmp_path, request):
         assert (tmp_path / 'linear.pgb').stat().st_size > 0
     if mode == 'replay':
         assert output.strip().splitlines()[-1].lower() == 'true', output
+    if mode == 'training-loop':
+        first, last = map(float, output.split())
+        assert 0 <= last < first, output
+    if mode == 'inspect-graph':
+        ops = output.split()
+        assert ops.index('MUL') < ops.index('ADD'), output
     if mode in EXPECTED:
         values = [float(v) for v in re.findall(r'-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?', output)]
         assert values == pytest.approx(EXPECTED[mode], abs=1e-4), output

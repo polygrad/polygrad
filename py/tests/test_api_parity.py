@@ -1119,6 +1119,7 @@ def test_python_source_manifest_contains_makefile_sources():
 
 
 def test_readme_javascript_package_example():
+    import json
     import shutil
     import subprocess
     import re
@@ -1127,15 +1128,11 @@ def test_readme_javascript_package_example():
     assert node is not None, 'Node is required to execute the JavaScript README example'
     root = Path(__file__).resolve().parents[2]
     text = (root / 'js/README.md').read_text(encoding='utf-8')
-    consumer, implementation = re.findall(r'<!-- readme-test: package -->\s*```js\n(.*?)\n```', text, re.S)
-    consumer = consumer.replace("require('polygrad')", "require('./')")
-    consumer = consumer.replace('model.dispose()', '''
-if (y.shape.join(',') !== '1,2' || !Array.from(y.toArray()).every(Number.isFinite))
-  throw new Error('invalid package prediction')
-model.dispose()''')
-    script = implementation + '\nconst SomePackage = { create };\n' + consumer
+    script, = re.findall(r'<!-- readme-test: package -->\s*```js\n(.*?)\n```', text, re.S)
+    script = script.replace("require('polygrad')", "require('./')")
     result = subprocess.run([node, '-e', script], cwd=root / 'js', capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout) == [[3, 7]]
 
 
 def test_readme_device_map_example():
