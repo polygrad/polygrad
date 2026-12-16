@@ -11,8 +11,8 @@ from polygrad import Model
 
 
 root = Path(__file__).resolve().parents[1]
-section = (root / 'README.md').read_text().split('## Quickstart: Models\n', 1)[1]
-code = re.search(r'```python\n(.*?)```', section, re.S).group(1)
+readme = (root / 'README.md').read_text()
+code, = re.findall(r'<!-- readme-test: fit-line -->\s*```python\n(.*?)```', readme, re.S)
 destination = Path(sys.argv[1]).resolve()
 destination.mkdir(parents=True, exist_ok=True)
 original = Path.cwd()

@@ -27,6 +27,14 @@ def blocks():
 
 
 BLOCKS = list(blocks())
+PREDICTIONS = [11, 14, 17, 20, 23]
+# Check the printed values in both languages, including the saved copy before JIT replay.
+EXPECTED = {
+    'fit-line': PREDICTIONS, 'load-line': PREDICTIONS, 'export': PREDICTIONS,
+    'weights': [3, 2, *PREDICTIONS], 'vary-batch': PREDICTIONS[:3],
+    'gradients': [22, -12, -4], 'least-squares': [3, 2, -4, -1, 2, 5, 8],
+    'indexing': [27, 39, 0, 2, 5, 7, 8, 9], 'replay': [2, 3, 4, 5, 6, 7, 8, 9, 10],
+}
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])
@@ -71,8 +79,7 @@ def run_example(lang, code, work, *, tinygrad=False):
 @pytest.fixture(scope='module')
 def model_bundle(tmp_path_factory):
     work = tmp_path_factory.mktemp('readme-model')
-    code = next(code for path, _, lang, code, _ in BLOCKS
-                if path == 'py/README.md' and lang == 'python' and 'class Linear:' in code)
+    code, = (code for path, _, _, code, mode in BLOCKS if path == 'py/README.md' and mode == 'fit-line')
     run_example('python', code, work)
     return (work / 'linear.pgb').read_bytes()
 
@@ -80,8 +87,10 @@ def model_bundle(tmp_path_factory):
 @pytest.mark.parametrize('path,index,lang,code,mode', BLOCKS,
                          ids=[f'{p}:{i}:{lang}' for p, i, lang, _, _ in BLOCKS])
 def test_readme_block(path, index, lang, code, mode, tmp_path, request):
-    assert mode in {'run', 'browser', 'browser-model', 'network', 'config', 'export', 'package', 'extension', 'tinygrad'}, mode
-    if mode == 'browser-model':
+    assert mode in EXPECTED or mode in {
+        'run', 'device-map', 'browser', 'browser-model', 'browser-jit', 'network', 'config', 'package', 'extension', 'tinygrad',
+    }, mode
+    if mode in {'browser-model', 'browser-jit'}:
         pytest.skip('Executed on browser CPU/interpreter/WebGPU by make test-readme-browser')
     if mode == 'browser':
         pytest.skip('Browser-only example: requires bundling/HTML and a browser; not certified by Node')
@@ -106,22 +115,11 @@ def test_readme_block(path, index, lang, code, mode, tmp_path, request):
         target.mkdir(parents=True)
         shutil.copy2(source, target / artifact)
 
-    if "linear.pgb" in code or mode == 'export':
+    if mode in {'load-line', 'weights', 'export'}:
         (tmp_path / 'linear.pgb').write_bytes(request.getfixturevalue('model_bundle'))
     if mode == 'config':
-        config = next(c for _, _, language, c, _ in BLOCKS if language == 'json')
+        config, = (c for _, _, language, c, m in BLOCKS if language == 'json' and m == 'config')
         (tmp_path / 'network.json').write_text(config, encoding='utf-8')
-        if lang != 'python':
-            code = "const pg = require('polygrad');\nconst config = " + config + ';\n' + code
-    if mode == 'export':
-        if lang == 'python':
-            code = ('from polygrad import Model\nmodel = Model.load("linear.pgb")\n'
-                    'input_array = [3., 4., 5., 6., 7.]\nmodel.forward(x=input_array)\n' + code +
-                    '\nassert abs(float(result["prediction"][0]) - 11) < 0.1\n')
-        else:
-            code = ("const { Model } = require('polygrad');\nconst model = Model.load('linear.pgb');\n"
-                    'const inputArray = new Float32Array([3,4,5,6,7]);\nmodel.forward({x:inputArray});\n' + code +
-                    "\nif (Math.abs(result.prediction[0] - 11) > 0.1) throw Error('prediction mismatch');\n")
     if mode == 'package':
         parts = [c for p, _, _, c, m in BLOCKS if p == path and m == 'package']
         assert len(parts) == 2
@@ -137,6 +135,10 @@ def test_readme_block(path, index, lang, code, mode, tmp_path, request):
     output = run_example(lang, code, tmp_path)
     if mode == 'tinygrad':
         assert run_example(lang, code, tmp_path, tinygrad=True) == output
-    if "Model.load('linear.pgb')" in code and mode != 'export':
-        values = [float(v) for v in re.findall(r'-?\d+(?:\.\d+)?(?:e[+-]?\d+)?', output)]
-        assert values == pytest.approx([11, 14, 17, 20, 23], abs=0.1), output
+    if mode == 'fit-line':
+        assert (tmp_path / 'linear.pgb').stat().st_size > 0
+    if mode == 'replay':
+        assert output.strip().splitlines()[-1].lower() == 'true', output
+    if mode in EXPECTED:
+        values = [float(v) for v in re.findall(r'-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?', output)]
+        assert values == pytest.approx(EXPECTED[mode], abs=1e-4), output

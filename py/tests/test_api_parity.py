@@ -1127,8 +1127,7 @@ def test_readme_javascript_package_example():
     assert node is not None, 'Node is required to execute the JavaScript README example'
     root = Path(__file__).resolve().parents[2]
     text = (root / 'js/README.md').read_text(encoding='utf-8')
-    section = text.split('JavaScript package pattern:', 1)[1]
-    consumer, implementation = re.findall(r'```js\n(.*?)\n```', section, re.S)[:2]
+    consumer, implementation = re.findall(r'<!-- readme-test: package -->\s*```js\n(.*?)\n```', text, re.S)
     consumer = consumer.replace("require('polygrad')", "require('./')")
     consumer = consumer.replace('model.dispose()', '''
 if (y.shape.join(',') !== '1,2' || !Array.from(y.toArray()).every(Number.isFinite))
@@ -1141,8 +1140,8 @@ model.dispose()''')
 
 def test_readme_device_map_example():
     text = (Path(__file__).resolve().parents[2] / 'README.md').read_text(encoding='utf-8')
-    start = text.index('from polygrad import Model, Tensor', text.index('exact named module cuts'))
-    exec(text[start:text.index('```', start)], {})
+    code, = re.findall(r'<!-- readme-test: device-map -->\s*```python\n(.*?)\n```', text, re.S)
+    exec(code, {})
 
 
 @pytest.mark.parametrize('readme', ['README.md', 'py/README.md', 'js/README.md'])
