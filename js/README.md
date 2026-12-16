@@ -28,10 +28,13 @@ Clang's `__fp16` support. The Wasm core needs no local compiler.
 
 ### Native installation
 
-Node builds the native addon from source using Python, a C/C++ compiler
-and the platform's `node-gyp` tools. npm hides the compiler output by
-default, so the terminal may look idle while the build runs. To see the
-files as they compile, run
+The npm release includes a native addon for Linux x64 with glibc 2.28 or
+newer. The installer checks that Node can load it. The same addon supports
+CPU, X86 and CUDA. CUDA execution also needs the NVIDIA driver and NVRTC.
+Browser imports use the JavaScript and Wasm bundles.
+
+If the addon is missing or incompatible, the installer tries to build it
+with Python, a C/C++ compiler and `node-gyp`. To see compiler output, run
 
 ```bash
 npm install --foreground-scripts polygrad
@@ -40,8 +43,10 @@ npm install --foreground-scripts polygrad
 The installer chooses up to eight parallel jobs based on available CPUs
 and memory. To set the job count yourself, use `JOBS=4 npm install polygrad`.
 
-If compilation fails, Node can still use the bundled Wasm core. For a
-browser project or a Wasm-only Node installation, skip the build entirely.
+Set `npm_config_build_from_source=true` to force a source build. If the
+build fails or npm skips install scripts, a fresh install uses Wasm.
+The installer also selects Wasm when npm targets a different operating
+system, architecture or C library. For a Wasm-only install, run
 
 ```bash
 POLYGRAD_SKIP_NATIVE=1 npm install polygrad
@@ -710,9 +715,17 @@ pg.dispose()
 
 | Environment | `core: "auto"` | `core: "native"` | `core: "wasm"` |
 |---|---|---|---|
-| Node with native addon | native | native | wasm |
+| Node with native addon and CPU compiler | native | native | wasm |
+| Linux with native addon and no CPU compiler | wasm for the default CPU device | native | wasm |
 | Node without native addon | wasm | error | wasm |
 | Browser | wasm | error | wasm |
+
+On Linux, automatic CPU selection checks for the executable named by `CC`
+or searches for Clang and GCC on `PATH`. Node remembers a matching absolute
+path while the compiler settings stay the same. If compilation later fails,
+the operation reports the error.
+You can select `device: 'x86'` or `device: 'interp'` with the native addon
+without a C compiler.
 
 ### Lifetime and workers
 

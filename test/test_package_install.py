@@ -86,11 +86,15 @@ def node_install(work, env, npm, node, sdk=False, browser=False):
         ROOT / 'js', env, work / 'pack.log')
     artifact = only_artifact(work, 'polygrad-*.tgz')
     artifact_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    for lane, expected in (('native', 'native'), ('fallback', 'wasm')):
+    lanes = [('native', 'native'), ('fallback', 'wasm')]
+    prebuild = env.get('POLYGRAD_PREBUILD_DIR')
+    if prebuild:
+        lanes += [('prebuilt', 'native'), ('skip', 'wasm')]
+    for lane, expected in lanes:
         prefix = work / lane
         prefix.mkdir()
         compiler_marker = work / 'compiler-invoked'
-        if lane == 'fallback':
+        if lane in ('fallback', 'prebuilt', 'skip'):
             compiler = work / 'failing-compiler'
             compiler.write_text('#!/bin/sh\n: > ' + shlex.quote(str(compiler_marker)) + '\nexit 1\n',
                                 encoding='utf-8')
@@ -98,12 +102,19 @@ def node_install(work, env, npm, node, sdk=False, browser=False):
             install_env = dict(env, CC=str(compiler), CXX=str(compiler))
         else:
             install_env = env
+        if prebuild:
+            # Keep the existing successful and failing source builds even
+            # when the tarball also contains a usable native binary.
+            compiler_marker.unlink(missing_ok=True)
+            install_env = dict(install_env, npm_config_build_from_source='false' if lane == 'prebuilt' else 'true')
+            if lane == 'skip':
+                install_env['POLYGRAD_SKIP_NATIVE'] = '1'
         log = work / f'{lane}-install.log'
         run([npm, 'install', '--prefix', str(prefix), '--foreground-scripts',
              '--ignore-scripts=false', '--no-audit', '--no-fund', str(artifact)],
             prefix, install_env, log)
-        marker = ('native addon built successfully' if lane == 'native'
-                  else 'native addon build failed (will use WASM fallback)')
+        marker = {'native':'native addon built successfully', 'prebuilt':'installed prebuilt native addon',
+                  'skip':'skipping native build', 'fallback':'native addon build failed (will use WASM fallback)'}[lane]
         install_output = log.read_text(encoding='utf-8')
         if marker not in install_output:
             raise RuntimeError(f'{lane}: install lifecycle did not report {marker!r}; see {log}')
@@ -112,10 +123,22 @@ def node_install(work, env, npm, node, sdk=False, browser=False):
         if lane == 'fallback' and not compiler_marker.is_file():
             raise RuntimeError(f'forced compiler failure was not observed; see {log}')
         addon = prefix / 'node_modules/polygrad/build/Release/polygrad_napi.node'
-        if addon.exists() != (lane == 'native'):
+        if addon.exists() != (expected == 'native'):
             raise RuntimeError(f'{lane}: unexpected native addon presence at {addon}')
+        if lane in ('prebuilt', 'skip') and compiler_marker.exists():
+            raise RuntimeError(f'{lane}: unexpected compiler invocation')
+        if lane == 'prebuilt':
+            if addon.read_bytes() != (Path(prebuild) / addon.name).read_bytes():
+                raise RuntimeError('installed addon differs from the verified prebuild')
+            # No compiler in the deployment and no cached JIT artifacts.
+            minimal = dict(env, PATH='', POLY_CACHE='0', POLY_DEV='auto')
+            minimal.pop('CC', None)
+            run([str(Path(shutil.which(node)).resolve()), str(ROOT / 'test/package_install_node.cjs'), 'wasm'],
+                prefix, minimal, work / 'prebuilt-compilerless.log')
         run([node, str(ROOT / 'test/package_install_node.cjs'), expected],
             prefix, env, work / f'{lane}-runtime.log')
+        if lane == 'skip':
+            continue
         if lane == 'native':
             check_typescript(prefix, work, env)
         # Exercise the same state transitions against installed package code,
@@ -179,12 +202,17 @@ rt.dispose();
                 work / f'{lane}{slug}-browser-cjs.log')
         run([node, str(ROOT / 'js/test/test_installed_browser.js')], prefix, env,
             work / f'{lane}-browser-esbuild.log')
+        if lane == 'prebuilt':
+            run([npm, 'rebuild', 'polygrad', '--offline', '--foreground-scripts'], prefix,
+                dict(env, POLYGRAD_SKIP_NATIVE='1'), work / 'prebuilt-rebuild.log')
+            run([node, str(ROOT / 'test/package_install_node.cjs'), 'wasm'],
+                prefix, env, work / 'prebuilt-rebuild-runtime.log')
     # Publication must use the tarball installed above, not a rebuild of js/.
     if hashlib.sha256(artifact.read_bytes()).hexdigest() != artifact_hash:
         raise RuntimeError('npm tarball changed during package checks')
     (work / 'SHA256SUMS').write_text(f'{artifact_hash}  {artifact.name}\n', encoding='utf-8')
     # Retain logs, SHA256SUMS, and the tested tarball; discard bulky install trees on pass.
-    for lane in ('native', 'fallback'):
+    for lane, _ in lanes:
         prefix = work / lane
         if prefix.exists():
             shutil.rmtree(prefix)

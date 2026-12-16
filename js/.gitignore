@@ -1,4 +1,5 @@
 build/
+prebuilds/
 csrc/
 dist/
 node_modules/

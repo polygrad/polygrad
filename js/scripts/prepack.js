@@ -24,6 +24,13 @@ run('make', ['-C', repoDir, 'extension-bindings'])
 run('make', ['-C', repoDir, 'extension-sdk'])
 run(process.execPath, [path.join(scriptsDir, 'sync-csrc.js')])
 
+// A developer pack must never pick up an earlier release's addon.
+const prebuild = path.join(pkgDir, 'prebuilds/linux-x64/polygrad_napi.node')
+fs.rmSync(prebuild, { force: true })
+if (process.env.POLYGRAD_PREBUILD_DIR) {
+  run('bash', [path.join(repoDir, 'scripts/build_js_prebuild.sh'), '--stage', prebuild])
+}
+
 // npm tarballs publish explicit sync/async WASM and browser dist artifacts.
 // Build them here so `npm pack` from a clean checkout produces a complete tarball.
 const makeEnv = {

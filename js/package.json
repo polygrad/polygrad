@@ -138,6 +138,7 @@
     "dist/",
     "wasm/",
     "csrc/",
+    "prebuilds/linux-x64/polygrad_napi.node",
     "napi_api.c",
     "napi_generated.h",
     "napi_diagnostic.h",

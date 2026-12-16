@@ -54,6 +54,82 @@ function testNativeBuildJobs() {
   }
 }
 
+function testPrebuildSelection() {
+  const { installMode } = require('../scripts/install-native')
+  const host = { platform: 'linux', arch: 'x64', versions: { napi: '8' } }
+  const runtime = (version) => ({...host, report: {getReport: () => ({header: {glibcVersionRuntime: version}})}})
+  const linux = runtime('2.28')
+  for (const env of [{}, {npm_config_build_from_source:'false'}, {npm_config_build_from_source:'0'},
+    {npm_config_arch:'x64', npm_config_libc:'glibc', npm_config_os:'linux'}]) {
+    assert.strictEqual(installMode(env, linux), 'prebuilt')
+  }
+  for (const env of [{npm_config_build_from_source:'true'}, {npm_config_runtime:'electron'}]) {
+    assert.strictEqual(installMode(env, linux), 'source')
+  }
+  for (const env of [{POLYGRAD_SKIP_NATIVE:'1', npm_config_build_from_source:'true'}, {npm_config_target_arch:'arm64'},
+    {npm_config_arch:'arm64'}, {npm_config_cpu:'arm64'}, {npm_config_platform:'darwin'},
+    {npm_config_os:'win32'}, {npm_config_libc:'musl'}, {npm_config_target_libc:'musl'}]) {
+    assert.strictEqual(installMode(env, linux), 'wasm', JSON.stringify(env))
+  }
+  for (const other of [host, {...linux, platform:'darwin'}, {...linux, arch:'arm64'},
+    {...linux, versions:{napi:'7'}}, {...host, report:{getReport() { throw Error('unavailable') }}},
+    runtime(undefined), runtime('2.9'), runtime('2.27'), runtime('2.28oops')]) {
+    assert.strictEqual(installMode({}, other), 'source')
+  }
+}
+
+function testPrebuildProbe() {
+  const { installPrebuild } = require('../scripts/install-native')
+  const name = 'polygrad_napi.node'
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'polygrad-probe-'))
+  const src = path.join(root, 'prebuilds/linux-x64', name)
+  const dest = path.join(root, 'build/Release')
+  try {
+    assert.strictEqual(installPrebuild(root), false)
+    fs.mkdirSync(path.dirname(src), { recursive: true })
+    fs.symlinkSync(path.join(pkgDir, 'src'), path.join(root, 'src'), 'dir')
+    fs.writeFileSync(src, 'incomplete')
+    assert.strictEqual(installPrebuild(root), false)
+    assert.deepStrictEqual(fs.readdirSync(dest), [])
+    fs.copyFileSync(path.join(pkgDir, 'build/Release', name), src)
+    assert.strictEqual(installPrebuild(root), true)
+    assert.deepStrictEqual(fs.readdirSync(dest), [name])
+    assert.deepStrictEqual(fs.readFileSync(path.join(dest, name)), fs.readFileSync(src))
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+function testCompilerlessNode() {
+  if (process.platform !== 'linux') return
+  const env = {...process.env, POLY_CACHE:'0', POLY_DEV:'auto', POLY_CORE:'auto', PATH:''}
+  delete env.CC
+  const result = spawnSync(node, ['-e', `
+    const pg = require('polygrad'), assert = require('node:assert/strict')
+    async function check() {
+      for (const rt of [pg.create(), await pg.createAsync({device:'cpu'})]) {
+        assert.equal(rt.core, 'wasm')
+        assert.deepEqual(Array.from(new rt.Tensor([1,2,3]).mul(2).add(1).toArray()), [3,5,7])
+        await rt.dispose()
+      }
+      for (const opts of [{core:'native'}, {device:'interp'}]) {
+        const rt = pg.create(opts)
+        assert.equal(rt.core, 'native')
+        await rt.dispose()
+      }
+      // Changing CC invalidates a prior search, even if PATH is unchanged.
+      process.env.CC = process.execPath
+      const selected = pg.create()
+      assert.equal(selected.core, 'native')
+      await selected.dispose()
+      process.env.CC = '/nonexistent/cc'
+      const fallback = pg.create()
+      assert.equal(fallback.core, 'wasm')
+      await fallback.dispose()
+    }
+    check().catch(err => {console.error(err); process.exitCode = 1})
+  `], {env, cwd:pkgDir, encoding:'utf8'})
+  assert.strictEqual(result.status, 0, result.stderr)
+}
+
 function testNodeCjsRoot() {
   const out = nodeEval(`
     const pg = require('polygrad')
@@ -327,6 +403,9 @@ function testModelFileIO() {
 function main() {
   const tests = [
     ['native install parallelism', testNativeBuildJobs],
+    ['Linux prebuild selection', testPrebuildSelection],
+    ['verify addon before installation', testPrebuildProbe],
+    ['automatic CPU without compiler', testCompilerlessNode],
     ['Model filesystem roundtrip', testModelFileIO],
     ['environment precedence', testEnvironmentPrecedence],
     ['environment compiler controls', testEnvironmentCompilerControls],

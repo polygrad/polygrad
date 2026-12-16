@@ -31,9 +31,10 @@ pip install polygrad
 npm install polygrad
 ```
 
-Node builds a native addon during installation. npm hides the build
-output by default. Use `npm install --foreground-scripts polygrad` to
-see progress, or `POLYGRAD_SKIP_NATIVE=1 npm install polygrad` for Wasm only.
+The npm release includes a native addon for Linux x64 with glibc 2.28
+or newer. On other systems the installer tries a source build. Use
+`npm install --foreground-scripts polygrad` to see build progress or
+`POLYGRAD_SKIP_NATIVE=1 npm install polygrad` for Wasm only.
 
 The native CPU backend compiles kernels at runtime. Install Clang or
 GCC for that backend. JavaScript can also use WebAssembly (Wasm)
@@ -1590,8 +1591,16 @@ run. Non-preflight failures do not stop later gates. Any failed gate makes the
 final exit nonzero. Interruptions terminate child processes and mark remaining
 gates unrun. This target never publishes packages.
 
+For npm releases, run `make build-js-prebuild` on a Linux x64 host with
+Apptainer, Node, its matching headers (`NODE_INCLUDE`) and a standalone
+`node-gyp`. It builds the addon in the same manylinux image as the
+Python wheels. Export the printed `POLYGRAD_PREBUILD_DIR` in the environment
+running `make test-js-package-install` or `make test-release`. The directory
+must be visible there. Packing verifies the addon and native source hashes.
+Omitting that variable produces a source and Wasm package for development.
+
 For npm publication, use the `.tgz` retained by the successful
-`test-js-package-install` gate. Its log identifies the artifact and its
+`test-js-package-install` gate with the prebuild enabled. Its log identifies the artifact and its
 `SHA256SUMS` file. Verify that checksum in the artifact directory, then run
 `npm publish /absolute/path/to/polygrad-0.8.0.tgz`. `make publish-js` rebuilds
 from `js/`, so it does not upload the exact tarball exercised by that gate.

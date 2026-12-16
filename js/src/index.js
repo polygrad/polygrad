@@ -3,6 +3,40 @@
 const { createRuntime, createRuntimeAsync, normalizeOptions } = require('./runtime')
 const { PolyAsyncRequired, PolyWasmSyncUnsupported } = require('./errors')
 
+let lastCompiler
+function isExecutable(file) {
+  const fs = require('node:fs')
+  try {
+    if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false
+    fs.accessSync(file, fs.constants.X_OK)
+    return true
+  } catch { return false }
+}
+
+// Match the executable search in runtime_cpu.c. Cache absolute hits for
+// unchanged settings. Relative paths depend on the caller's working directory.
+function hasCPUCompiler() {
+  const { CC, PATH, POLY_CPU_ORDERED_REDUCTIONS: ordered } = process.env
+  if (lastCompiler && lastCompiler.CC === CC && lastCompiler.PATH === PATH &&
+      lastCompiler.ordered === ordered) return true
+  lastCompiler = undefined
+  const compilers = CC !== undefined ? [CC] : ['clang']
+  if (CC === undefined && (!ordered || ['0', 'false', 'False', 'no', 'NO'].includes(ordered))) {
+    compilers.push('gcc')
+  }
+  const dirs = (PATH ?? '/bin:/usr/bin').split(':')
+  for (const cc of compilers) {
+    for (const dir of cc.includes('/') ? [''] : dirs) {
+      const file = dir ? dir + '/' + cc : cc
+      if (isExecutable(file)) {
+        if (file.startsWith('/')) lastCompiler = { CC, PATH, ordered }
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function applyNodeEnv(options) {
   if (options.core === 'auto' && typeof process !== 'undefined' && process.env) {
     if (process.env.POLY_CORE) options.core = process.env.POLY_CORE
@@ -28,6 +62,9 @@ function applyNodeEnv(options) {
       options.device = name === 'cpu:x86' ? 'x86' : name
     }
   }
+  // Decide before creating a runtime. Retrying a failed graph can repeat effects.
+  if (options.core === 'auto' && options.env === undefined && typeof process !== 'undefined' && process.platform === 'linux' &&
+      /^(auto|cpu)$/i.test(options.device) && !hasCPUCompiler()) options.core = 'wasm'
   return options
 }
 

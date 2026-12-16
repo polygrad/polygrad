@@ -1485,7 +1485,14 @@ MANYLINUX_IMAGE ?= docker://quay.io/pypa/manylinux_2_28_x86_64@sha256:531d7aa844
 MANYLINUX_WORK_DIR ?= $(abspath build/manylinux)
 MANYLINUX_RELEASE_DIR ?=
 
-.PHONY: build-py-manylinux
+.PHONY: build-py-manylinux build-js-prebuild
+NODE_GYP ?= node-gyp
+build-js-prebuild: extension-bindings
+	$(NODE) js/scripts/sync-csrc.js
+	APPTAINER="$(APPTAINER)" MANYLINUX_IMAGE="$(MANYLINUX_IMAGE)" \
+	  MANYLINUX_WORK_DIR="$(MANYLINUX_WORK_DIR)" NODE="$(NODE)" NODE_INCLUDE="$(NODE_INCLUDE)" \
+	  NODE_GYP="$(NODE_GYP)" bash scripts/build_js_prebuild.sh
+
 build-py-manylinux:
 	APPTAINER="$(APPTAINER)" MANYLINUX_IMAGE="$(MANYLINUX_IMAGE)" \
 	  MANYLINUX_WORK_DIR="$(MANYLINUX_WORK_DIR)" \

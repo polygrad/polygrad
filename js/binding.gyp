@@ -2,6 +2,7 @@
   "targets": [
     {
       "target_name": "polygrad_napi",
+      "defines": ["NAPI_VERSION=8"],
       "sources": [
         "napi_api.c",
         "csrc/src/alu.c",
@@ -101,6 +102,11 @@
       "cflags": ["-std=c11", "-O2", "-Wall", "-D_POSIX_C_SOURCE=200809L"],
       "conditions": [
         ["OS=='linux'", {
+          # Both GPU runtimes resolve their driver and compiler APIs through
+          # dlopen. The build host need not have either SDK installed.
+          "sources": ["csrc/src/renderer/cuda.c", "csrc/src/runtime_cuda.c",
+                      "csrc/src/renderer/hip.c", "csrc/src/runtime_hip.c"],
+          "defines": ["POLY_HAS_CUDA=1", "POLY_HAS_HIP=1"],
           # Compiler TLS destructors and CPU worker entrypoints must remain
           # mapped after Node releases the last worker's addon handle.
           "ldflags": ["-Wl,-z,nodelete"],
@@ -115,14 +121,6 @@
         ["target_arch=='x64' and (OS=='linux' or OS=='mac')", {
           "sources": ["csrc/src/renderer/isa/x86.c"],
           "defines": ["POLY_HAS_X86=1"]
-        }],
-        ["'<!(test -f /usr/include/cuda.h && echo 1 || echo 0)'=='1'", {
-          "sources": ["csrc/src/renderer/cuda.c", "csrc/src/runtime_cuda.c"],
-          "defines": ["POLY_HAS_CUDA=1"]
-        }],
-        ["'<!(test -f /opt/rocm/include/hip/hip_runtime.h && echo 1 || ls -d /opt/rocm-*/include/hip/hip_runtime.h 2>/dev/null | head -1 | xargs test -f 2>/dev/null && echo 1 || echo 0)'=='1'", {
-          "sources": ["csrc/src/renderer/hip.c", "csrc/src/runtime_hip.c"],
-          "defines": ["POLY_HAS_HIP=1"]
         }]
       ]
     }

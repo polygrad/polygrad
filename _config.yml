@@ -43,6 +43,7 @@ exclude:
   - bench/
   - js/csrc/
   - js/node_modules/
+  - js/prebuilds/
   - js/wasm/
   - node_modules/
   - oracle/

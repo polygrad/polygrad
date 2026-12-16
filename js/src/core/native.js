@@ -12,12 +12,7 @@ function loadNativeBinding() {
   }
 }
 
-function createNativeCore(device) {
-  const binding = loadNativeBinding()
-  if (!binding) {
-    throw new Error('polygrad: core=\'native\' unavailable (N-API addon not built)')
-  }
-
+function checkNativeBinding(binding) {
   const EXPECTED_ABI = 109
 
   const abi = binding.poly_abi_version()
@@ -31,6 +26,14 @@ function createNativeCore(device) {
   if (typeof binding.poly_diagnostics_version !== 'function' || binding.poly_diagnostics_version() !== 1) {
     throw new Error('Polygrad diagnostic API missing or unsupported; rebuild the native addon to match this package')
   }
+}
+
+function createNativeCore(device) {
+  const binding = loadNativeBinding()
+  if (!binding) {
+    throw new Error('polygrad: core=\'native\' unavailable (N-API addon not built)')
+  }
+  checkNativeBinding(binding)
 
   const dtypeIds = {
     bool: binding.poly_dtype_id_by_name('bool'),
@@ -349,4 +352,4 @@ function makeDeviceIds(binding) {
   return ids
 }
 
-module.exports = { createNativeCore }
+module.exports = { createNativeCore, checkNativeBinding }
