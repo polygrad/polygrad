@@ -12,6 +12,39 @@ const loss = layer.call(x).square().mean()
 const [grad] = loss.gradient(layer.weight)
 const model = runtime.Model.load("model.pgb")
 const output: pg.NumericArray = model.forward({ x: new Float32Array(2) }).prediction
+const net = { forward({x}: {x: pg.Tensor}) { return {prediction: x.mul(3).add(2)} } }
+const trained: pg.Model = new pg.Model(net, {
+  inputs: {x: pg.Tensor.empty(1, 2)}, targets: {y: pg.Tensor.empty(1, 2)},
+  loss: (outputs, {y}) => outputs.prediction.sub(y).square().mean()
+})
+new runtime.Model({
+  weight,
+  forward({x}) { return x.matmul(this.weight) }
+}, {inputs: {x}})
+// @ts-expect-error the author has no bias field
+new runtime.Model({weight, forward({x}) { return x.matmul(this.weight).add(this.bias) }}, {inputs: {x}})
+const program: Uint8Array = trained.exportProgram()
+const ir: Uint8Array = trained.exportIR()
+const spec = {inputs: {x}, outputs: net.forward({x})}
+const direct: pg.Model = new runtime.Model(spec)
+const pending: Promise<pg.Model> = runtime.Model.fromTensors(spec)
+const objective: Promise<pg.Model> = runtime.Model.fromTensors({inputs: {x}, losses: x.mean()})
+declare const pos: pg.UOp
+new runtime.Model(({x, pos}) => x.add(new runtime.Tensor(pos)), {inputs: {x}, controls: {pos}})
+// @ts-expect-error integer controls are restricted to inference
+new runtime.Model(net, {inputs: {x}, controls: {pos}, loss: () => x.mean()})
+// @ts-expect-error the loss receives the author's named outputs
+new runtime.Model(net, {inputs: {x}, loss: out => out.missing.mean()})
+// @ts-expect-error fromTensors always returns a promise, including on native CPU
+runtime.Model.fromTensors(spec).forward({x})
+// @ts-expect-error the author runs synchronously during capture
+new pg.Model(async ({x}: {x: pg.Tensor}) => x, {inputs: {x}})
+// @ts-expect-error use Model.load to read bytes
+new pg.Model(program)
+// @ts-expect-error a Tensor specification needs outputs or losses
+new pg.Model({inputs: {x}})
+// @ts-expect-error Tensor capture takes Tensors, not the arrays used for inference
+pg.Model.fromTensors({inputs: {x: [1, 2]}, outputs: {x}})
 // @ts-expect-error invalid dtype
 x.cast("unknown")
 // @ts-expect-error indices must be a Tensor

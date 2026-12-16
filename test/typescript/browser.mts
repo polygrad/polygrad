@@ -5,6 +5,13 @@ const rt = await createAsync({device: "webgpu"})
 rt.beam = 0
 const r: Tensor = rt.Tensor.eye(2).qr({mode: "r"})
 const logProbabilities: Tensor = r.logSoftmax(-1, "float32")
+const captured = await rt.Model.fromTensors({inputs: {r}, outputs: {logProbabilities}})
+const program: Uint8Array = await captured.exportProgramAsync()
+const authored = await rt.Model.fromCallableAsync({forward: ({r}) => r.relu()}, {inputs: {r}})
+// @ts-expect-error a captured browser model cannot save to a filesystem path
+captured.save("model.pgb")
+// @ts-expect-error the async factory still requires a synchronous author
+rt.Model.fromCallableAsync(async () => r, {inputs: {r}})
 const out = await rt.Model.load(new Uint8Array(4)).forwardAsync({x})
 declare const bytes: ArrayBuffer
 const author = await rt.loadExtension(await WebAssembly.compile(bytes))

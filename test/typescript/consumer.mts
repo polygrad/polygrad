@@ -6,7 +6,18 @@ import { createAsync as direct } from "polygrad/dist/polygrad.async.mjs"
 import { Tensor as browserTensor } from "polygrad/dist/polygrad.sync.mjs"
 
 const sync: Runtime = pg.create({device: "cpu"})
-const tensor: Tensor = Tensor.arange(4).reshape(2, 2).add(1)
+const tensor: Tensor = sync.Tensor.arange(4).reshape(2, 2).add(1)
+const authored = new sync.Model(({x}) => x.mul(3), {
+  inputs: {x: tensor}, targets: {y: sync.Tensor.empty(2, 2)},
+  loss: (out, {y}) => out.sub(y).square().mean()
+})
+const bytes: Uint8Array = await authored.exportProgramAsync()
+const restored = sync.Model.fromProgram(bytes, authored.exportWeights())
+sync.Model.fromCallable(({x}) => ({prediction: x.relu()}), {inputs: {x: tensor}})
+new sync.Model({format: "poly.modeldef@1", type: "sequential",
+  input: {name: "x", shape: [1, 2]}, layers: [{type: "linear", out_features: 2}]})
+// @ts-expect-error callable authors receive a named input object
+sync.Model.fromCallable((x: Tensor) => x.relu(), {inputs: {x: tensor}})
 const fill: Tensor = tensor.constLike(3n, "int32")
 Tensor.einsum("ij,jk->ik", tensor, tensor, {dtype: "float64"})
 Tensor.einsum("ij->i", [fill], {dtype: "int32"})

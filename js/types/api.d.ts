@@ -19,6 +19,28 @@ type OptimizerKind = number | 'sgd' | 'adam' | 'adamw'
 type Inputs = Record<string, NumericArray | Tensor | number[]>
 type Outputs = Record<string, NumericArray>
 type Bindings = Record<string, Tensor>
+type ModelValues = Tensor | Bindings
+type Controls = Record<string, Tensor | UOp>
+type TensorSpec = Options & {inputs?: ModelValues, targets?: ModelValues, controls?: Controls, state?: never} & (
+  {outputs: ModelValues, losses?: ModelValues} | {outputs?: ModelValues, losses: ModelValues}
+)
+// Infer an inline author's own fields before checking references such as this.weight.
+type ModelAuthor<I, O, State> = ((inputs: I) => O)
+  | (Readonly<State> & {forward(inputs: I): O} & ThisType<State>)
+// Capture calls the author synchronously and passes its result directly to the loss.
+type CaptureArgs<I, O, T, State, C> = [
+  author: ModelAuthor<I & C, O, State>,
+  options?: Options & {
+    inputs?: I
+    targets?: T
+    controls?: C
+    loss?: keyof C extends never ? (outputs: O, targets: T) => ModelValues : never
+    outputs?: never
+    losses?: never
+    modules?: never
+    state?: never
+  }
+]
 type MaybeAsync = void | Promise<void>
 export interface FitOptions {
   epochs?: number
@@ -70,6 +92,9 @@ export interface Model<Path extends string = string> {
   setLearningRateAsync(lr: number): Promise<void>
   fit(io: Inputs, options?: FitOptions): number[]
   fitAsync(io: Inputs, options?: FitOptions): Promise<number[]>
+  exportIR(): Uint8Array
+  exportProgram(): Uint8Array
+  exportProgramAsync(): Promise<Uint8Array>
   exportWeights(options?: Options): Uint8Array
   exportWeightsAsync(options?: Options): Promise<Uint8Array>
   importWeights(bytes: Bytes): void
@@ -92,6 +117,11 @@ export interface Constants {
   readonly OPTIM_ADAMW: number
 }
 export interface ModelConstructor<Path extends string = string> extends Constants {
+  new <I extends Bindings, O extends ModelValues, T extends Bindings, State, C extends Controls = {}>(
+    ...args: CaptureArgs<I, O, T, State, C>
+  ): Model<Path>
+  new (spec: TensorSpec): Model<Path>
+  new (config: Options & {format: 'poly.modeldef@1', type: string}): Model<Path>
   load(source: Bytes | Path): Model<Path>
   fromBundle(bytes: Bytes): Model<Path>
   fromIR(ir: Bytes, weights: Bytes): Model<Path>
@@ -99,9 +129,13 @@ export interface ModelConstructor<Path extends string = string> extends Constant
   fromProgramAsync(program: Bytes, weights: Bytes): Promise<Model<Path>>
   fromBindings(bindings: unknown[], entries: unknown[], modules?: unknown[]): Model<Path>
   fromBindingsAsync(bindings: unknown[], entries: unknown[], modules?: unknown[]): Promise<Model<Path>>
-  fromCallable(fn: (...args: Tensor[]) => Tensor | Bindings, options: Options): Model<Path>
-  fromCallableAsync(fn: (...args: Tensor[]) => Tensor | Bindings, options: Options): Promise<Model<Path>>
-  fromTensors(spec: Options): Model<Path>
+  fromCallable<I extends Bindings, O extends ModelValues, T extends Bindings, State, C extends Controls = {}>(
+    ...args: CaptureArgs<I, O, T, State, C>
+  ): Model<Path>
+  fromCallableAsync<I extends Bindings, O extends ModelValues, T extends Bindings, State, C extends Controls = {}>(
+    ...args: CaptureArgs<I, O, T, State, C>
+  ): Promise<Model<Path>>
+  fromTensors(spec: TensorSpec): Promise<Model<Path>>
   fromGGUF(bytes: Bytes, options?: Options): Model<Path>
   fromONNX(bytes: Bytes, options?: Options): Model<Path>
 }
