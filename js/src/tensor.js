@@ -583,7 +583,75 @@ function createBoundTensorClass(runtime) {
   }
   const liveTensors = new Set()
   const useWeakRef = typeof WeakRef !== 'undefined'
+  // Only registrations on this Runtime participate. An input may be shared
+  // by other graphs, so a lifetime boundary never walks UOp dependencies.
+  let scope = null
+  function enterScope(fn, async) {
+    if (typeof fn !== 'function') throw new TypeError('tidy requires a callback')
+    if (_runtime._closing) throw new Error('Runtime has been disposed')
+    if (scope && (scope.async || async)) throw new Error('Async tensor scopes cannot overlap')
+    const frame = { parent: scope, async, recording: true, created: new Set(), retained: new Set(), borrowed: new Set() }
+    frame.keep = tensor => {
+      if (scope !== frame) throw new Error('Inactive tensor scope')
+      if (!(tensor instanceof Tensor)) throw new TypeError('keep expects a Tensor on this Runtime')
+      frame.retained.add(tensor)
+      return tensor
+    }
+    scope = frame
+    return frame
+  }
+
+  // A gradient attached to a pre-existing tensor escapes with its owner.
+  // Check the final attachment on exit: zeroGrad may have replaced it.
+  function trackGradient(owner) {
+    for (let s = scope; s && !s.created.has(owner); s = s.parent) s.borrowed.add(owner)
+  }
+
+  function retainResult(frame, result) {
+    if (!result || typeof result !== 'object') return result
+    const seen = new Set()
+    const stack = [result]
+    while (stack.length) {
+      const t = stack.pop()
+      if (!t || typeof t !== 'object' || ArrayBuffer.isView(t) || seen.has(t)) continue
+      seen.add(t)
+      if (t instanceof Tensor) continue
+      const proto = Object.getPrototypeOf(t)
+      if (!Array.isArray(t) && proto !== null && proto !== Object.prototype) {
+        throw new TypeError('tidy expects Tensors, arrays, plain objects or scalar results')
+      }
+      for (const key of Reflect.ownKeys(t)) {
+        if (Object.prototype.propertyIsEnumerable.call(t, key)) stack.push(t[key])
+      }
+    }
+    // A throwing getter or invalid result must leave the entire result local.
+    for (const t of seen) if (t instanceof Tensor) frame.retained.add(t)
+    return result
+  }
+
+  function exitScope(frame) {
+    scope = frame.parent
+    for (const t of frame.borrowed) if (t._grad) frame.retained.add(t._grad)
+    // Set iteration includes additions. Preserve higher-order gradients too.
+    for (const t of frame.retained) if (t._grad) frame.retained.add(t._grad)
+    const pending = []
+    for (const t of frame.created) {
+      if (frame.retained.has(t)) {
+        if (scope) scope.created.add(t)
+      } else {
+        const release = t.dispose()
+        if (release) pending.push(release)
+      }
+    }
+    frame.created.clear()
+    frame.retained.clear()
+    frame.borrowed.clear()
+    frame.parent = null
+    return pending
+  }
+
   const registerTensor = (tensor) => {
+    if (scope && scope.recording) scope.created.add(tensor)
     const ref = useWeakRef ? new WeakRef(tensor) : tensor
     tensor._liveTensorRef = ref
     if (tensor._tensorOwner) tensor._tensorOwner.registryRef = ref
@@ -620,6 +688,38 @@ function createBoundTensorClass(runtime) {
   class Tensor {
     static get training() { return _runtime.TRAINING.value }
     static set training(value) { _runtime.TRAINING.value = value }
+
+    static tidy(fn) {
+      requireSyncHostBridge('tidy()', 'tidyAsync()')
+      if (Object.prototype.toString.call(fn) === '[object AsyncFunction]') {
+        throw new TypeError('Use tidyAsync for async callbacks')
+      }
+      const frame = enterScope(fn, false)
+      try {
+        const out = fn(frame.keep)
+        if (out && typeof out.then === 'function') {
+          Promise.resolve(out).catch(() => {})
+          throw new TypeError('Use tidyAsync for callbacks returning a Promise')
+        }
+        return retainResult(frame, out)
+      } finally {
+        for (const release of exitScope(frame)) release.catch(() => {})
+      }
+    }
+
+    static async tidyAsync(fn) {
+      const frame = enterScope(fn, true)
+      try {
+        // Browser Promise continuations have no portable caller identity.
+        // Own only the initial synchronous graph construction, then wait for
+        // admitted execution without capturing unrelated callers' tensors.
+        const result = fn(frame.keep)
+        frame.recording = false
+        return retainResult(frame, await result)
+      } finally {
+        await Promise.all(exitScope(frame))
+      }
+    }
 
     /**
      * @param {number|number[]|Float32Array|Float64Array|null} data
@@ -1029,6 +1129,7 @@ function createBoundTensorClass(runtime) {
     }
     set grad(value) {
       if (this._ownsGrad && this._grad !== value) this._grad.dispose()
+      if (scope && value) trackGradient(this)
       this._grad = value
       this._ownsGrad = false
     }
@@ -3653,6 +3754,7 @@ function createBoundTensorClass(runtime) {
           if (placed !== grad) placed.dispose()
           grad.dispose()
         } else {
+          if (scope) trackGradient(leaf)
           leaf._grad = grad
           leaf._ownsGrad = true
         }
@@ -4257,6 +4359,11 @@ function createBoundTensorClass(runtime) {
     }
   }
 
+  // A JIT keeps its captured output wrappers for replay, even if a caller
+  // consumes just the scalar value inside nested scopes.
+  Tensor._retainCaptured = outputs => {
+    for (let s = scope; s; s = s.parent) for (const t of outputs) s.retained.add(t)
+  }
   Tensor._liveTensorSnapshot = liveTensorSnapshot
   Tensor._disposeAll = () => {
     const pending = []

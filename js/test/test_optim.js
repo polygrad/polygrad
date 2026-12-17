@@ -189,6 +189,128 @@ async function runOptimTests(pg, filter = '') {
     }
   })
 
+  await test('lifetime: tidy bounds eager training and preserves parameter gradients', async () => {
+    const model = new pg.nn.Linear(2, 1)
+    const opt = new pg.nn.SGD(pg.nn.getParameters(model), { lr: 0.01 })
+    const x = new Tensor([[1, 2], [3, 4]], {dtype: 'float32'})
+    const y = new Tensor([[5], [11]], {dtype: 'float32'})
+    let first, last, baseline, prediction
+    const gpu = pg.device === 'webgpu'
+    try {
+      for (let i = 0; i < 40; i++) {
+        const build = () => {
+          opt.zeroGrad()
+          prediction = model.call(x)
+          const loss = prediction.sub(y).square().mean()
+          loss.backward()
+          return loss
+        }
+        const value = gpu ? await Tensor.tidyAsync(async () => {
+          const loss = build()
+          const value = await loss.itemAsync()
+          await opt.stepAsync()
+          return value
+        }) : Tensor.tidy(() => {
+          const loss = build()
+          const value = loss.item()
+          opt.step()
+          return value
+        })
+        if (!i) first = value
+        last = value
+        assert(!prediction._tensor, 'temporary prediction survived')
+        for (const t of [...opt.params, x, y]) assert(t._grad?._tensor, 'lost gradient')
+        const count = pg.stats().coreStats.tensorRecords
+        if (i === 3) baseline = count
+        if (i > 3) assert(count <= baseline, 'training raised live record count')
+      }
+      assert(last < first, 'training failed')
+    } finally {
+      await opt.dispose()
+      for (const t of [...opt.params, x, y]) await t.dispose()
+    }
+  })
+
+  await test('lifetime: tidyAsync transfers returned tensors and cleans up errors', async () => {
+    const x = new Tensor([2], {dtype:'float32'})
+    let temp, failed, overlap = false
+    const out = await Tensor.tidyAsync(async () => {
+      temp = x.square()
+      await Promise.resolve()
+      try { await Tensor.tidyAsync(() => x) } catch (e) { overlap = /overlap/.test(e.message) }
+      const y = temp.mul(2)
+      y.sum().backward()
+      return [y, temp.grad]
+    })
+    assert(overlap && !temp._tensor && x._tensor)
+    assertClose(await out[0].toArrayAsync(), [8])
+    assertClose(await out[1].toArrayAsync(), [2])
+    assertClose(await x.grad.toArrayAsync(), [8])
+    let caught = false
+    try {
+      await Tensor.tidyAsync(async () => { failed = x.add(2); throw new Error('test failure') })
+    } catch (e) { caught = e.message === 'test failure' }
+    assert(caught && !failed._tensor)
+    for (const t of [...out, x.grad, x]) await t.dispose()
+  })
+
+  if (pg.device !== 'webgpu') await test('lifetime: tidy nests, handles aliases and restores after throws', () => {
+    const x = new Tensor([2], {dtype:'float32'})
+    const a = x.square()
+    a.sum().backward()
+    let alias, escaped, inner, temp, caught = false
+    const saved = Tensor.tidy(keep => {
+      alias = x.square()
+      alias.sum().backward()
+      escaped = keep(x.add(1))
+      inner = Tensor.tidy(() => alias.add(4))
+      Tensor.tidy(() => { inner.sum().backward() })
+      assert(inner._grad?._tensor)
+      return [alias.grad, inner.add(1)]
+    })
+    assert(!alias._tensor && !inner._tensor)
+    assertClose(saved[0].toArray(), [2])
+    assertClose(saved[1].toArray(), [9])
+    assertClose(a.grad.toArray(), [3])
+    assertClose(escaped.toArray(), [3])
+    try { Tensor.tidy(() => { temp = x.add(1); throw new Error('test failure') }) }
+    catch (e) { caught = e.message === 'test failure' }
+    assert(caught && !temp._tensor)
+    let invalid
+    try { Tensor.tidy(() => [invalid = x.square(), new Map()]) }
+    catch (e) { assert(e instanceof TypeError) }
+    assert(!invalid._tensor, 'partially validated return leaked a tensor')
+    let ran = false
+    try { Tensor.tidy(async () => { ran = true }) } catch (e) { assert(/tidyAsync/.test(e.message)) }
+    assert(!ran)
+    for (const t of [...saved, escaped, a.grad, a, x]) t.dispose()
+  })
+
+  await test('lifetime: tidyAsync never collects unrelated work while suspended', async () => {
+    let finish, temp
+    const barrier = new Promise(resolve => { finish = resolve })
+    const pending = Tensor.tidyAsync(async () => {
+      temp = Tensor.ones(2)
+      await barrier
+    })
+    const other = Tensor.ones(2)
+    finish()
+    await pending
+    assert(!temp._tensor && other._tensor, 'unrelated tensor released')
+    await other.dispose()
+  })
+
+  if (pg.device !== 'webgpu') await test('lifetime: tidy respects JIT ownership during capture', () => {
+    const x = new Tensor([2], {dtype:'float32'})
+    const fn = pg.jit(a => a.square())
+    try {
+      for (let i = 0; i < 3; i++) {
+        const value = Tensor.tidy(() => fn(x).item())
+        assert(value === 4)
+      }
+    } finally { fn.dispose(); x.dispose() }
+  })
+
   await test('lifetime: training releases unexposed gradients without waiting for GC', async () => {
     const p = new Tensor([0.5, 0.25], {dtype: 'float32'})
     await p.realizeAsync()

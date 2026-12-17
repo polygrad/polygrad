@@ -64,7 +64,12 @@ type ConvOptions = PoolOptions & { groups?: number, dtype?: DType, outputPadding
 type TriangularOptions = { upper?: boolean, transposeA?: boolean, unitDiagonal?: boolean }
 
 export type TrainingMode = boolean | 0 | 1
+type KeepTensor = <T extends Tensor>(tensor: T) => T
 export interface TensorConstructor {
+  /** Release temporary Tensors except returned values, kept values and gradients attached to surviving Tensors. */
+  tidy<R>(fn: (keep: KeepTensor) => R & (Extract<R, PromiseLike<unknown>> extends never ? unknown : never)): R
+  /** Build before the first await. Destruction waits for the callback and pending operations. */
+  tidyAsync<R>(fn: (keep: KeepTensor) => R): Promise<Awaited<R>>
   get training(): boolean
   set training(value: TrainingMode)
   new(data: TensorData | UOp, options?: TensorOptions & {isParam?: boolean, is_param?: boolean}): Tensor

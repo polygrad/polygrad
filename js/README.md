@@ -342,9 +342,10 @@ calculation with the updated parameters.
 
 ### Write a training step
 
-Fit a linear model to two observations with two features each. It learns
-two weights and a bias. Clear the gradients before each step because
-`backward()` adds to the gradients from the previous call.
+Fit a linear model to two observations with two features each. The model
+learns two weights and a bias. Create it once. Give each training step its
+own `Tensor.tidy` scope so that the prediction, residual, square and loss
+are released before the next step.
 
 <!-- readme-test: training-loop -->
 ```js
@@ -358,26 +359,34 @@ const y = new Tensor([[5], [11]], { dtype: 'float32' })
 
 Context({ TRAINING: 1 }, () => {
   for (let step = 0; step < 100; step++) {
-    opt.zeroGrad()
-    const loss = model.call(x).sub(y).square().mean()
-    if (step === 0 || step === 99) console.log(loss.item())
-    loss.backward()
-    opt.step()
+    Tensor.tidy(() => {
+      opt.zeroGrad()
+      x.grad = y.grad = null
+      const loss = model.call(x).sub(y).square().mean()
+      loss.backward()
+      if (step === 0 || step === 99) console.log(loss.item())
+      opt.step()
+    })
   }
 })
 ```
 
-The second loss should be smaller. Training mode enables optimizer steps,
-dropout and BatchNorm updates. You can compute gradients in either mode.
-`Context` returns the callback's result and restores the previous mode
-even if the callback throws. Synchronous scopes can nest.
+The second loss should be smaller. Each call to `backward()` adds to the
+gradients of live tensors in the graph. `opt.zeroGrad()` clears the model
+parameters’ gradients. The two inputs also survive between steps, so we
+clear their gradients separately.
 
-For WebGPU, use the same runtime for the scope, tensors and optimizer.
-Wrap the loop in `await pg.ContextAsync({ TRAINING: 1 }, async () => { … })`
-and use `await loss.itemAsync()` and `await opt.stepAsync()` inside it.
-The mode belongs to the runtime across each `await`. Wait for the scope
-to finish before starting another scope or running inference on that
-runtime. Independent runtimes can train concurrently.
+`Context` enables training for the loop, including optimizer steps,
+dropout and BatchNorm updates. It returns the callback's result and
+restores the previous mode even on error. You can compute gradients in
+either mode. Synchronous scopes can nest.
+
+For WebGPU, wrap the loop in `await pg.ContextAsync({ TRAINING: 1 }, async () => { … })`.
+Inside each iteration use `await pg.Tensor.tidyAsync(async () => { … })`.
+Build the loss and call `backward()` before the first `await`, then read
+the loss with `await loss.itemAsync()` and update with `await opt.stepAsync()`.
+Use one runtime for all of these operations. Finish the loop before using
+that runtime for other work. Independent runtimes can train concurrently.
 
 To inspect the default runtime's mode, import `TRAINING` from `polygrad`
 and read `TRAINING.value`. It starts at `false`. Assigning `true`, `false`,
@@ -407,11 +416,27 @@ Tensors. Replacing `optimizer.lr` does not transfer ownership to the
 optimizer. `await optimizerGroup.dispose()` closes every contained optimizer,
 waits for pending cleanup, and is safe to repeat.
 
-In a long training loop, release temporary Tensors when you finish using
-them. Otherwise, a chain such as `model.call(x).sub(target).square()`
-leaves intermediate Tensors for the JavaScript garbage collector.
-For a fixed training graph, `Model.fit` avoids creating these JavaScript
-objects on every step.
+### Tensor lifetimes
+
+A synchronous loop can keep every intermediate alive until JavaScript
+returns to the event loop. Each subsequent `backward()` may then compute
+gradients for earlier intermediates. Use `Tensor.tidy` around one step.
+Wrapping the entire loop delays cleanup until the last iteration.
+
+The scope releases tensors created inside it, even on error. Inputs you
+created earlier and their attached gradients survive. Return a tensor
+to keep it, or return several in arrays or plain objects. For example,
+`const scores = Tensor.tidy(() => model.call(x).softmax())` keeps the
+scores and releases the temporary model output. Call `scores.dispose()`
+when finished. To save a tensor outside the return value, use the
+callback's `keep(tensor)` argument. In nested scopes the outer scope
+takes ownership of the values that the inner scope keeps.
+
+`Tensor.tidyAsync` tracks tensors created before the callback's first
+`await`. It waits for the callback to finish before releasing them.
+Tensors created after suspension belong to the caller. Async scopes
+on one runtime cannot overlap. Create persistent layers and optimizers
+outside the scope.
 
 Who frees a gradient depends on whether you use it directly.
 

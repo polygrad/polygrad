@@ -129,6 +129,12 @@ loading.then(async author => {
 runtime.loadExtension("author.node")
 
 const { TRAINING, Context, ContextAsync } = runtime
+const kept: pg.Tensor = runtime.Tensor.tidy(keep => keep(x.square()))
+const value: Promise<number | bigint> = runtime.Tensor.tidyAsync(async () => loss.itemAsync())
+// @ts-expect-error asynchronous callbacks require tidyAsync
+runtime.Tensor.tidy(async () => loss)
+// @ts-expect-error keep accepts only tensors
+runtime.Tensor.tidy(keep => keep(1))
 const key: "TRAINING" = TRAINING.key
 TRAINING.value = 1
 const trainingMode: boolean = runtime.Tensor.training

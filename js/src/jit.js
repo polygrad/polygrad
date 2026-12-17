@@ -296,11 +296,12 @@ function createBoundJit(runtime) {
           this._clear()
           throw error
         }
+        let outputs
         runtime._jitCapture = this
         this._callbackActive = true
         try {
           ret = resolveUserReturn(callCaptureAuthor(() => this.fxn(...args)))
-          realizeReturn(ret, Tensor)
+          outputs = realizeReturn(ret, Tensor)
           const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
           if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
             const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
@@ -316,6 +317,7 @@ function createBoundJit(runtime) {
           this._callbackActive = false
           runtime._jitCapture = null
         }
+        Tensor._retainCaptured(outputs)
         this.ret = ret
         this.signature = sig
         this.inputCount = inputs.length
@@ -409,6 +411,7 @@ function createBoundJit(runtime) {
           this._clear()
           throw error
         }
+        let outputs
         runtime._jitCapture = this
         this._capturePending = []
         try {
@@ -419,14 +422,14 @@ function createBoundJit(runtime) {
           if (ret && typeof ret.then === 'function') ret = await ret
           if (this._capturePending.length) await Promise.all(this._capturePending)
           if (runtime._usesAsyncHostBridge()) {
-            await realizeReturnAsync(ret, Tensor)
+            outputs = await realizeReturnAsync(ret, Tensor)
             const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
             if (await ffi.poly_jit_end_capture_async(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
           } else {
             // No unconditional await: synchronous authors close CPU capture
             // before another Promise continuation can observe it.
             this._callbackActive = true
-            try { realizeReturn(ret, Tensor) } finally { this._callbackActive = false }
+            try { outputs = realizeReturn(ret, Tensor) } finally { this._callbackActive = false }
             const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
             if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
             const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
@@ -446,6 +449,7 @@ function createBoundJit(runtime) {
           this._capturePending = []
           runtime._jitCapture = null
         }
+        Tensor._retainCaptured(outputs)
         this.ret = ret
         this.signature = sig
         this.inputCount = inputs.length

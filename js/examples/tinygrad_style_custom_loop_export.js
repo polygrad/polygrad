@@ -24,11 +24,14 @@ async function main() {
   const losses = []
   await pg.ContextAsync({ TRAINING: 1 }, async () => {
     for (let i = 0; i < 6; i++) {
-      opt.zeroGrad()
-      const loss = model.call(x).sub(y).square().mean()
-      loss.backward()
-      losses.push(await loss.itemAsync())
-      await opt.stepAsync()
+      await Tensor.tidyAsync(async () => {
+        opt.zeroGrad()
+        x.grad = y.grad = null
+        const loss = model.call(x).sub(y).square().mean()
+        loss.backward()
+        losses.push(await loss.itemAsync())
+        await opt.stepAsync()
+      })
     }
   })
 
