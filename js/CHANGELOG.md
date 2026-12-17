@@ -7,6 +7,10 @@
   the previous mode on success or error. `TRAINING.value` and
   `Tensor.training` share one boolean per runtime and accept true, false,
   1 or 0.
+- Use `Tensor.tidy()` to release temporary tensors at the end of a
+  callback. Returned tensors and gradients on existing inputs survive.
+  `Tensor.tidyAsync()` tracks tensors created before the first `await`
+  and releases temporaries when the callback finishes.
 - Return the original tensor from `backward()` after accumulating gradients.
 - Declare async optimizer steps, neural network layers, Model parameter
   groups, buffer inspection and checkpoint loading in TypeScript. Tensor

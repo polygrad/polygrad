@@ -5,6 +5,8 @@
 - Use JavaScript `Context({ TRAINING: 1 }, fn)` or `ContextAsync` to
   restore training mode after a callback. Both Python and JavaScript
   export `TRAINING` at the package root.
+- Use JavaScript `Tensor.tidy()` or `Tensor.tidyAsync()` to release
+  intermediate tensors after each training step.
 - JavaScript `backward()` returns its tensor after accumulating gradients.
   TypeScript declarations cover training, Model inspection and checkpoint
   loading.

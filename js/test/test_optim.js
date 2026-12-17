@@ -233,16 +233,21 @@ async function runOptimTests(pg, filter = '') {
 
   await test('lifetime: tidyAsync transfers returned tensors and cleans up errors', async () => {
     const x = new Tensor([2], {dtype:'float32'})
-    let temp, failed, overlap = false
+    let temp, reduction, failed, overlap = false
     const out = await Tensor.tidyAsync(async () => {
       temp = x.square()
-      await Promise.resolve()
-      try { await Tensor.tidyAsync(() => x) } catch (e) { overlap = /overlap/.test(e.message) }
       const y = temp.mul(2)
-      y.sum().backward()
-      return [y, temp.grad]
+      reduction = y.sum()
+      reduction.backward()
+      const grad = temp.grad
+      await Promise.resolve()
+      assert(temp._tensor && reduction._tensor, 'released before callback completed')
+      try { await Tensor.tidyAsync(() => x) } catch (e) { overlap = /overlap/.test(e.message) }
+      return [y, grad]
     })
-    assert(overlap && !temp._tensor && x._tensor)
+    assert(overlap && x._tensor)
+    assert(!temp._tensor && !reduction._tensor, 'unreturned intermediates survived')
+    assert(out[0]._tensor && out[1]._tensor, 'returned tensor or gradient was released')
     assertClose(await out[0].toArrayAsync(), [8])
     assertClose(await out[1].toArrayAsync(), [2])
     assertClose(await x.grad.toArrayAsync(), [8])
@@ -287,16 +292,19 @@ async function runOptimTests(pg, filter = '') {
   })
 
   await test('lifetime: tidyAsync never collects unrelated work while suspended', async () => {
-    let finish, temp
+    let finish, temp, late
     const barrier = new Promise(resolve => { finish = resolve })
     const pending = Tensor.tidyAsync(async () => {
       temp = Tensor.ones(2)
       await barrier
+      late = temp.add(1)
     })
     const other = Tensor.ones(2)
     finish()
     await pending
     assert(!temp._tensor && other._tensor, 'unrelated tensor released')
+    assertClose(await late.toArrayAsync(), [2, 2])
+    await late.dispose()
     await other.dispose()
   })
 

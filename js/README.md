@@ -382,9 +382,10 @@ restores the previous mode even on error. You can compute gradients in
 either mode. Synchronous scopes can nest.
 
 For WebGPU, wrap the loop in `await pg.ContextAsync({ TRAINING: 1 }, async () => { … })`.
-Inside each iteration use `await pg.Tensor.tidyAsync(async () => { … })`.
-Build the loss and call `backward()` before the first `await`, then read
-the loss with `await loss.itemAsync()` and update with `await opt.stepAsync()`.
+Load each batch before entering `await pg.Tensor.tidyAsync(async () => { … })`.
+Inside the callback, build the loss and call `backward()` before the first
+`await`. Then read the loss with `await loss.itemAsync()` and update the
+parameters with `await opt.stepAsync()`.
 Use one runtime for all of these operations. Finish the loop before using
 that runtime for other work. Independent runtimes can train concurrently.
 
