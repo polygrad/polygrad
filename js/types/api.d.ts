@@ -1,4 +1,4 @@
-import type { DType, Linalg, LogicalPolicy, NumericArray, Shape, Tensor, TensorConstructor, UOp } from './tensor.js'
+import type { DType, Linalg, LogicalPolicy, NumericArray, Shape, Tensor, TensorConstructor, TrainingMode, UOp } from './tensor.js'
 export type * from './tensor.js'
 
 export interface RuntimeOptions {
@@ -52,34 +52,65 @@ export interface FitOptions {
   lr?: number
 }
 
+type Parameter = [name: string, shape: Shape, data: NumericArray]
+type ParameterGroup = {params: readonly string[], lr?: number, weight_decay?: number}
+type DeviceMap = Record<string, string> | Map<string, string>
+  | readonly (readonly [string, string] | {module: string, device: string})[]
+type ModuleInputs = Tensor | readonly Tensor[] | null
+type ModelModule = {name: string, inputs?: ModuleInputs, output: Tensor} | readonly [string, ModuleInputs, Tensor]
+type ShapeBounds = [number, number][]
+interface ModelBinding {
+  name: string
+  role: number
+  dtype: DType
+  shape: Shape
+  shapeBounds: ShapeBounds
+  trainable: boolean
+}
+interface Entrypoint {
+  name: string
+  objective: string | null
+  inputs: string[]
+  outputs: string[]
+}
 export interface Model<Path extends string = string> {
   readonly paramCount: number
   readonly bufCount: number
+  params(): Parameter[]
+  paramsAsync(): Promise<Parameter[]>
   paramName(i: number): string
   paramShape(i: number): Shape
   paramDtype(i: number): DType
   paramData(i: number): NumericArray
   paramDataAsync(i: number): Promise<NumericArray>
   paramTrainable(i: number): boolean
-  setParamTrainable(i: number, trainable: boolean): void
+  setParamTrainable(i: number, trainable: boolean): this
   bufName(i: number): string
   bufRole(i: number): number
   bufShape(i: number): Shape
+  bufCurrentShape(i: number): Shape
+  bufShapeBounds(i: number): ShapeBounds
+  bindings(): ModelBinding[]
+  entrypoints(): Entrypoint[]
+  summary(): string
   bufDtype(i: number): DType
   bufData(i: number): NumericArray
   bufDataAsync(i: number): Promise<NumericArray>
   bufTrainable(i: number): boolean
-  setBufTrainable(i: number, trainable: boolean): void
+  setBufTrainable(i: number, trainable: boolean): this
   findBuf(name: string): number
-  setTrainable(name: string, trainable: boolean): void
+  setTrainable(name: string, trainable: boolean): this
   setMetadata(key: string, value: string): void
   getMetadata(key: string): string | null
-  place(device: string): void
-  placeAsync(device: string): Promise<void>
+  defineModules(modules: readonly ModelModule[]): this
+  setDeviceMap(deviceMap: DeviceMap): this
+  setDeviceMapAsync(deviceMap: DeviceMap): Promise<this>
+  place(device: string | DeviceMap): this
+  placeAsync(device: string | DeviceMap): Promise<this>
   readBuffer(name: string): NumericArray
   readBufferAsync(name: string): Promise<NumericArray>
-  writeBuffer(name: string, data: NumericArray): void
-  writeBufferAsync(name: string, data: NumericArray): Promise<void>
+  writeBuffer(name: string, data: NumericArray): this
+  writeBufferAsync(name: string, data: NumericArray): Promise<this>
   forward(io: Inputs): Outputs
   forwardAsync(io: Inputs): Promise<Outputs>
   call(entrypoint: string, io: Inputs, options?: Options): Outputs
@@ -87,9 +118,13 @@ export interface Model<Path extends string = string> {
   trainStep(io: Inputs, entrypoint?: string): number
   trainStepAsync(io: Inputs, entrypoint?: string): Promise<number>
   setOptimizer(kind: OptimizerKind, lr?: number, beta1?: number, beta2?: number, eps?: number,
-               weightDecay?: number, momentum?: number, nesterov?: boolean, classic?: boolean): void
-  setLearningRate(lr: number): void
-  setLearningRateAsync(lr: number): Promise<void>
+               weightDecay?: number, momentum?: number, nesterov?: boolean, classic?: boolean): this
+  setOptimizerGroups(groups: readonly ParameterGroup[]): this
+  setOptimizerGroupsAsync(groups: readonly ParameterGroup[]): Promise<this>
+  setLearningRate(lr: number): this
+  setLearningRateAsync(lr: number): Promise<this>
+  resetTransient(): this
+  resetTransientAsync(): Promise<this>
   fit(io: Inputs, options?: FitOptions): number[]
   fitAsync(io: Inputs, options?: FitOptions): Promise<number[]>
   exportIR(): Uint8Array
@@ -103,6 +138,7 @@ export interface Model<Path extends string = string> {
   saveBundleAsync(options?: Options): Promise<Uint8Array>
   save(destination?: Path | Options | null, options?: Options): Uint8Array
   saveAsync(destination?: Path | Options | null, options?: Options): Promise<Uint8Array>
+  free(): MaybeAsync
   dispose(): MaybeAsync
 }
 export interface Constants {
@@ -116,7 +152,15 @@ export interface Constants {
   readonly OPTIM_ADAM: number
   readonly OPTIM_ADAMW: number
 }
+// Include platform sources only when their declarations are available.
+type HostType<K extends string> = typeof globalThis extends Record<K, {prototype: infer T}> ? T : never
+type HFSource = string | HostType<'URL'> | HostType<'Blob'> | Bytes
+  | {size: number, read(offset: number, length: number): Bytes | Promise<Bytes>}
+type HFOptions = {maxBatch?: number, maxSeqLen?: number}
 export interface ModelConstructor<Path extends string = string> extends Constants {
+  readonly EXPORT_WEIGHTS_PARAMS: 1
+  readonly EXPORT_WEIGHTS_OPTIMIZER: 2
+  readonly EXPORT_WEIGHTS_DEFAULT: 3
   new <I extends Bindings, O extends ModelValues, T extends Bindings, State, C extends Controls = {}>(
     ...args: CaptureArgs<I, O, T, State, C>
   ): Model<Path>
@@ -136,6 +180,12 @@ export interface ModelConstructor<Path extends string = string> extends Constant
     ...args: CaptureArgs<I, O, T, State, C>
   ): Promise<Model<Path>>
   fromTensors(spec: TensorSpec): Promise<Model<Path>>
+  planHF(files: readonly string[], index?: string | object | null): {
+    format: 'safetensors' | 'pytorch', index: string | null, files: string[]
+  }
+  fromHF(config: Bytes, weights: readonly Bytes[], options?: HFOptions): Model<Path>
+  fromHFAsync(config: string | Bytes, weights: readonly HFSource[],
+              options?: HFOptions & {signal?: HostType<'AbortSignal'>}): Promise<Model<Path>>
   fromGGUF(bytes: Bytes, options?: Options): Model<Path>
   fromONNX(bytes: Bytes, options?: Options): Model<Path>
 }
@@ -154,11 +204,39 @@ interface WeightedLayer extends Layer {
   weight: Tensor
   bias: Tensor | null
 }
-interface Optimizer {
-  readonly fused: boolean
+interface Conv1dFactory {
+  (inputs: number, outputs: number, kernelSize: number, options?: Options): WeightedLayer
+  new (inputs: number, outputs: number, kernelSize: number, options?: Options): WeightedLayer
+}
+interface BatchNorm extends Layer {
+  weight: Tensor | null
+  bias: Tensor | null
+  numBatchesTracked: Tensor
+  runningMean?: Tensor
+  runningVar?: Tensor
+  calcStats(x: Tensor): [Tensor, Tensor]
+}
+interface LSTMCell {
+  weightIh: Tensor
+  weightHh: Tensor
+  biasIh: Tensor | null
+  biasHh: Tensor | null
+  call(x: Tensor, state?: readonly [Tensor, Tensor] | null): [Tensor, Tensor]
+}
+export interface OptimizerGroup {
+  readonly params: Tensor[]
+  readonly buffers: Tensor[]
   step(): void
+  stepAsync(): Promise<void>
+  scheduleStep(): Tensor[]
+  schedule_step(): Tensor[]
   zeroGrad(): void
-  dispose(): void
+  zero_grad(): void
+  dispose(): Promise<void>
+}
+export interface Optimizer extends OptimizerGroup {
+  readonly fused: boolean
+  lr: Tensor
 }
 type OptimizerFactory = new (params: Tensor[], lrOrOptions?: number | Options) => Optimizer
 interface State {
@@ -174,16 +252,28 @@ export interface NN extends State {
   LayerNorm: new (shape: number | Shape, options?: Options) => Layer
   LayerNorm2d: NN['LayerNorm']
   RMSNorm: new (dim: number, options?: Options) => Layer
-  BatchNorm: NN['RMSNorm']
+  BatchNorm: new (features: number, options?: Options) => BatchNorm
+  BatchNorm2d: NN['BatchNorm']
+  BatchNorm3d: NN['BatchNorm']
+  LSTMCell: new (inputs: number, hidden: number, options?: {bias?: boolean}) => LSTMCell
+  gatedDeltaRule(q: Tensor, k: Tensor, v: Tensor, logDecay: Tensor, beta: Tensor, state?: Tensor | null,
+                 options?: {chunkSize?: number, normalizeQk?: boolean}): [Tensor, Tensor]
   InstanceNorm: NN['RMSNorm']
   GroupNorm: new (groups: number, channels: number, options?: Options) => Layer
+  Conv1d: Conv1dFactory
+  ConvTranspose1d: Conv1dFactory
   Conv2d: new (inputs: number, outputs: number, kernelSize: number | Shape, options?: Options) => WeightedLayer
   ConvTranspose2d: NN['Conv2d']
   SGD: OptimizerFactory
   Adam: OptimizerFactory
   AdamW: OptimizerFactory
   state: State
-  optim: Record<'SGD' | 'Adam' | 'AdamW' | 'LARS' | 'LAMB' | 'RMSprop', OptimizerFactory>
+  Optimizer: abstract new (params: Tensor[], lr?: number | Tensor, options?: Options) => Optimizer
+  OptimizerGroup: new (...optimizers: Optimizer[]) => OptimizerGroup
+  optim: Record<'SGD' | 'Adam' | 'AdamW' | 'LARS' | 'LAMB' | 'RMSprop' | 'Muon', OptimizerFactory> & {
+    Optimizer: NN['Optimizer']
+    OptimizerGroup: NN['OptimizerGroup']
+  }
 }
 
 export interface JitFunction<A extends unknown[], R> {
@@ -221,7 +311,15 @@ export interface Extension<Methods extends MethodTable<Methods> = ExtensionMetho
   build(tensors?: readonly Tensor[], values?: readonly number[]): Tensor[]
   dispose(): MaybeAsync
 }
+export interface TrainingFlag {
+  readonly key: 'TRAINING'
+  get value(): boolean
+  set value(value: TrainingMode)
+}
 export interface Runtime<Path extends string = string> extends Constants {
+  readonly TRAINING: TrainingFlag
+  Context<R>(options: {TRAINING: TrainingMode}, fn: () => R & (Extract<R, PromiseLike<unknown>> extends never ? unknown : never)): R
+  ContextAsync<R>(options: {TRAINING: TrainingMode}, fn: () => R): Promise<Awaited<R>>
   readonly core: 'native' | 'wasm'
   readonly device: string
   readonly caps: Options

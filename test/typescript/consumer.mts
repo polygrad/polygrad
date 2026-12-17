@@ -1,5 +1,5 @@
 import pg, { Tensor, createAsync, type Runtime } from "polygrad"
-import lazy, { create as asyncCreate, type Extension, type NativeExtension } from "polygrad/async"
+import lazy, { TRAINING as lazyMode, create as asyncCreate, type Extension, type NativeExtension } from "polygrad/async"
 import { create, Model } from "polygrad/browser"
 import { createAsync as browser } from "polygrad/browser/async"
 import { createAsync as direct } from "polygrad/dist/polygrad.async.mjs"
@@ -55,3 +55,25 @@ if (author.methods) {
   author.methods.example_static_dim = () => 1
 }
 await author.dispose()
+
+import { TRAINING, Context, ContextAsync } from "polygrad"
+const enabled: boolean = Context({ TRAINING: 1 }, () => TRAINING.value)
+const restoredTraining: boolean = await ContextAsync({ TRAINING: false }, async () => Tensor.training)
+const configured: pg.Model = authored.setOptimizer("adam").setLearningRate(0.01)
+const groups = [{params: ["weight"], lr: .02, weight_decay: .01}]
+const grouped: pg.Model = await configured.setOptimizerGroupsAsync(groups)
+grouped.setOptimizerGroups(groups).resetTransient()
+const bounds: [number, number][] = grouped.bindings()[0].shapeBounds
+const objectives: (string | null)[] = grouped.entrypoints().map(e => e.objective)
+const data: pg.NumericArray = (await grouped.paramsAsync())[0][2]
+const description: string = grouped.summary()
+grouped.setDeviceMap({encoder: "CPU"}).place("CPU")
+const plan = pg.Model.planHF(["model.safetensors"])
+const checkpoint = pg.Model.fromHF(bytes, [bytes])
+const incremental: pg.Model = await pg.Model.fromHFAsync("{}", [
+  ...plan.files, { size: 128, read: async (start, length) => bytes.slice(start, start + length) }
+])
+// @ts-expect-error synchronous checkpoint loading requires bytes
+pg.Model.fromHF("{}", ["model.safetensors"])
+// @ts-expect-error group membership uses parameter names
+configured.setOptimizerGroups([{params: [tensor]}])

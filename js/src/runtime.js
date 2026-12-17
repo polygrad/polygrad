@@ -1,5 +1,6 @@
 'use strict'
 
+const { createContext } = require('./context')
 const { createBoundModelClass } = require('./model')
 const { createBoundJit, assertJitExecution } = require('./jit')
 const { createBoundFunction } = require('./function')
@@ -56,6 +57,9 @@ class PolyRuntime {
       asyncHost: Boolean(caps && caps.core === 'wasm' && caps.device === 'webgpu')
     }
     this._closing = false
+    this._training = false
+    this._contextDepth = 0
+    this._asyncContext = false
     this._disposePromise = null
     this._activeAsync = 0
     this._jitCallbackActive = false
@@ -105,6 +109,14 @@ class PolyRuntime {
       throw error
     }
   }
+
+  get _context() {
+    return this._trainingContext || (this._trainingContext = createContext(() => this))
+  }
+
+  get TRAINING() { return this._context.TRAINING }
+  get Context() { return this._context.Context }
+  get ContextAsync() { return this._context.ContextAsync }
 
   get core() { return this._core.caps.core }
 
@@ -318,6 +330,7 @@ class PolyRuntime {
   }
 
   dispose() {
+    if (this._contextDepth) throw new Error('Runtime disposal is not allowed during a training context')
     if (this._modelCapture) throw new Error('Runtime disposal is not allowed during Model capture')
     if (this._disposePromise) return this._disposePromise
     if (!this._core) return undefined

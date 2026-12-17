@@ -7,6 +7,9 @@ export const disposeDefault = cjs.disposeDefault
 export const PolyAsyncRequired = cjs.PolyAsyncRequired
 export const PolyWasmSyncUnsupported = cjs.PolyWasmSyncUnsupported
 
+export const TRAINING = cjs.TRAINING
+export const Context = cjs.Context
+export const ContextAsync = cjs.ContextAsync
 export const Tensor = cjs.Tensor
 export const uop = cjs.uop
 export const jit = cjs.jit

@@ -2,6 +2,8 @@
 
 ## 0.8.1
 
+- Import `TRAINING` directly from `polygrad`. It refers to the same flag
+  as `polygrad.helpers.TRAINING`.
 - Remove the obsolete `loaders/import_error.h` header from the packaged
   extension SDK. It declared functions removed in 0.8.0. Use the diagnostic
   API in `core.h` for model import errors. The C ABI stays at 109.

@@ -2,9 +2,18 @@
 
 ## 0.8.1
 
+- Use `Context({ TRAINING: 1 }, fn)` for a synchronous training loop or
+  `await ContextAsync({ TRAINING: 1 }, fn)` for an async loop. Both restore
+  the previous mode on success or error. `TRAINING.value` and
+  `Tensor.training` share one boolean per runtime and accept true, false,
+  1 or 0.
+- Return the original tensor from `backward()` after accumulating gradients.
+- Declare async optimizer steps, neural network layers, Model parameter
+  groups, buffer inspection and checkpoint loading in TypeScript. Tensor
+  construction accepts `isParam` and `is_param`. Set shape with `reshape()`.
 - Install a bundled Node addon on Linux x64 with glibc 2.28 or newer.
   The installer verifies the addon in a child process. The npm download
-  grows by about 1.6 MB. Browser bundles are unchanged.
+  grows by about 1.6 MB. Browser bundles exclude the native addon.
 - If the addon is missing or incompatible, the installer tries a source
   build with up to eight jobs based on available CPUs and memory. If the
   build fails, the package uses Wasm. Set `npm_config_build_from_source=true`

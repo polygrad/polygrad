@@ -579,6 +579,8 @@ def test_tensor_module_cast_is_typing_cast_identity():
 
 
 def test_training_is_shared_context_var_and_restores_state():
+    from polygrad import TRAINING as exported_training
+    assert exported_training is TRAINING
     events = []
 
     @Context(TRAINING=1)

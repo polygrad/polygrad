@@ -8,7 +8,7 @@ import numpy as np
 import polygrad
 from polygrad import Model, Tensor, _ffi
 from polygrad.models import Sequential
-from polygrad.helpers import Context
+from polygrad.helpers import Context, TRAINING
 from polygrad.nn import LSTMCell, optim
 from polygrad.uop.ops import KernelInfo, UOp
 from polygrad.dtype import dtypes
@@ -21,6 +21,7 @@ assert Path(_ffi.get_lib()._name).resolve().is_relative_to(prefix), _ffi.get_lib
 assert Path(np.__file__).resolve().is_relative_to(prefix), np.__file__
 print({'python': sys.version, 'numpy': np.__version__}, flush=True)
 assert polygrad.optim is optim
+assert polygrad.TRAINING is TRAINING
 assert polygrad.linalg.det(Tensor([[0., 3.], [2., 1.]])).item() == -6
 np.testing.assert_allclose(polygrad.linalg.svdvals(Tensor([[3., 0.], [0., 4.]])).numpy(), [4, 3])
 # Same IQ3_XXS block and pinned-output digest as test_gguf.py. Execute it on
@@ -73,9 +74,11 @@ np.testing.assert_allclose(h.numpy(), [[.23105858, .23105858]], atol=1e-6)
 p = Tensor([[1., 2.], [3., 4.]])
 optimizer = optim.Muon([p], lr=.1, ns_steps=2)
 with Context(TRAINING=1):
+    assert polygrad.TRAINING.value == 1
     for _ in range(2):
         p.grad = Tensor([[.1, -.2], [.3, -.4]])
         optimizer.step()
+assert polygrad.TRAINING.value == 0
 np.testing.assert_allclose(p.numpy(), [[1.03743243, 2.11009645], [2.77558279, 4.05183554]],
                            atol=2e-5, rtol=2e-5)
 print({'package': polygrad.__file__, 'library': _ffi.get_lib()._name,

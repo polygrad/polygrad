@@ -23,7 +23,7 @@ from .function import function
 from .tokenizer import Tokenizer
 from .errors import PolygradWarning
 from .uop.ops import UOp, _dispose_uops_for_ctx
-from .helpers import Context, LOGICAL, _normalize_logical_policy, fetch, getenv
+from .helpers import Context, LOGICAL, TRAINING, _normalize_logical_policy, fetch, getenv
 from . import linalg, nn
 from .nn import optim
 
@@ -450,7 +450,7 @@ def create(*, device='auto', logical=None, kernels=None):
 
 __all__ = [
     'Tensor', 'Variable', 'BoundVariable', 'UOp', 'dtypes', 'Device', 'Model', 'nn', 'optim', 'linalg',
-    'GlobalCounters', 'Context', 'LOGICAL', 'fetch', 'getenv', 'function',
+    'GlobalCounters', 'Context', 'LOGICAL', 'TRAINING', 'fetch', 'getenv', 'function',
     'CompiledCallable', 'Jit', 'TinyJit', 'JitError', 'Runtime', 'create',
     'compile', 'jit', 'stats', 'collect', 'clear_schedule_cache', 'can_run', 'Tokenizer', 'PolygradWarning',
 ]

@@ -618,6 +618,9 @@ function createBoundTensorClass(runtime) {
   }
 
   class Tensor {
+    static get training() { return _runtime.TRAINING.value }
+    static set training(value) { _runtime.TRAINING.value = value }
+
     /**
      * @param {number|number[]|Float32Array|Float64Array|null} data
      * @param {object} opts
@@ -3654,6 +3657,7 @@ function createBoundTensorClass(runtime) {
           leaf._ownsGrad = true
         }
       }
+      return this
     }
 
     _gradientRoots(root, initialGrad, targetUops, callbacks) {
@@ -4253,7 +4257,6 @@ function createBoundTensorClass(runtime) {
     }
   }
 
-  Tensor.training = false
   Tensor._liveTensorSnapshot = liveTensorSnapshot
   Tensor._disposeAll = () => {
     const pending = []

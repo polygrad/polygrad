@@ -2,10 +2,17 @@
 
 ## 0.8.1
 
+- Use JavaScript `Context({ TRAINING: 1 }, fn)` or `ContextAsync` to
+  restore training mode after a callback. Both Python and JavaScript
+  export `TRAINING` at the package root.
+- JavaScript `backward()` returns its tensor after accumulating gradients.
+  TypeScript declarations cover training, Model inspection and checkpoint
+  loading.
 - The npm package includes a prebuilt Node addon for Linux x64 with glibc
   2.28 or newer. The installer checks the addon before use. If it cannot
   load the addon, it tries a parallel source build, then falls back to Wasm.
-  The npm download grows by about 1.6 MB. Browser bundles are unchanged.
+  The npm download grows by about 1.6 MB. Browser bundles exclude the
+  native addon.
 - On Linux, Node selects Wasm for automatic CPU execution when it cannot
   find a C compiler. Native CPU execution still needs Clang or GCC to
   compile kernels at runtime.

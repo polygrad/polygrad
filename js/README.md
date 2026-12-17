@@ -342,34 +342,50 @@ calculation with the updated parameters.
 
 ### Write a training step
 
-Here each of eight samples has four features and one target. Clear the
-old gradients before the next backward call. Restore the previous training
-mode when you finish.
+Fit a linear model to two observations with two features each. It learns
+two weights and a bias. Clear the gradients before each step because
+`backward()` adds to the gradients from the previous call.
 
+<!-- readme-test: training-loop -->
 ```js
-const { Tensor, nn } = require('polygrad')
+const { Context, Tensor, nn } = require('polygrad')
 
-const model = new nn.Linear(4, 1)
+Tensor.manualSeed(42)
+const model = new nn.Linear(2, 1)
 const opt = new nn.SGD(nn.getParameters(model), { lr: 0.01 })
+const x = new Tensor([[1, 2], [3, 4]], { dtype: 'float32' })
+const y = new Tensor([[5], [11]], { dtype: 'float32' })
 
-const x = Tensor.randn(8, 4)
-const target = Tensor.randn(8, 1)
-
-const wasTraining = Tensor.training
-Tensor.training = true
-try {
-  opt.zeroGrad()
-  const loss = model.call(x).sub(target).square().mean()
-  loss.backward()
-  console.log(loss.item())
-  opt.step()
-} finally {
-  Tensor.training = wasTraining
-}
+Context({ TRAINING: 1 }, () => {
+  for (let step = 0; step < 100; step++) {
+    opt.zeroGrad()
+    const loss = model.call(x).sub(y).square().mean()
+    if (step === 0 || step === 99) console.log(loss.item())
+    loss.backward()
+    opt.step()
+  }
+})
 ```
 
-`output.backward(seed)` propagates an explicit Tensor seed and accumulates into
-input gradients. Without a seed, the output must be scalar and its seed is one.
+The second loss should be smaller. Training mode enables optimizer steps,
+dropout and BatchNorm updates. You can compute gradients in either mode.
+`Context` returns the callback's result and restores the previous mode
+even if the callback throws. Synchronous scopes can nest.
+
+For WebGPU, use the same runtime for the scope, tensors and optimizer.
+Wrap the loop in `await pg.ContextAsync({ TRAINING: 1 }, async () => { … })`
+and use `await loss.itemAsync()` and `await opt.stepAsync()` inside it.
+The mode belongs to the runtime across each `await`. Wait for the scope
+to finish before starting another scope or running inference on that
+runtime. Independent runtimes can train concurrently.
+
+To inspect the default runtime's mode, import `TRAINING` from `polygrad`
+and read `TRAINING.value`. It starts at `false`. Assigning `true`, `false`,
+`1` or `0` changes the mode until you set it again. `Tensor.training` reads
+and writes the same boolean. On an explicit runtime use `pg.TRAINING.value`.
+
+`output.backward(seed)` accumulates input gradients and returns `output`.
+Omit the seed for a scalar output to use a gradient of one.
 `output.gradient(x, y, { gradient: seed })` returns gradients for selected targets
 without accumulating them. The seed and targets must belong to the same runtime.
 
@@ -597,7 +613,7 @@ Names referring to the same storage share one copy within each Model.
   and training forwards against the same state. The author runs twice during
   construction, never during `forward` or `fit`.
 - Set the seed before construction. BatchNorm/RNG updates belong to Model-owned
-  state. Authoring Tensor roots and `Tensor.training` are restored even on
+  state. Authoring Tensor roots and the training mode are restored even on
   failure, but arbitrary JavaScript side effects are not rolled back.
 - Two independently named lazy constants, such as `a = new Tensor(2)` and
   `r = new Tensor(2)`, can merge into one logical node and cause
@@ -607,7 +623,7 @@ Names referring to the same storage share one copy within each Model.
   the scalar constant alone is not sufficient.
 - Authored assignments require auxiliary state (`is_param_(false)`). The
   optimizer updates parameters. Without a loss, capture uses the current
-  `Tensor.training`. Changing it later does not recapture the graph.
+  `TRAINING.value`. Later changes leave the captured graph intact.
 - On WebGPU, construct with `await pg.Model.fromCallableAsync(author, options)`.
 
 ### Compose models
@@ -678,7 +694,10 @@ are synchronous too.
 In Node, importing `polygrad` as an ES module initializes the default runtime
 for named exports such as `Tensor`. This can load the native addon before you
 choose a core. To run Wasm without loading the addon, import `createAsync`
-from `polygrad/async` and pass `{ core: 'wasm' }`.
+from `polygrad/async` and pass `{ core: 'wasm' }`. In Node this entry
+also exports `TRAINING`, `Context` and `ContextAsync` without initializing
+the default runtime at import. Use the controls on `pg` for a runtime
+you created yourself.
 
 Choose the async entry when your browser limits synchronous Wasm
 initialization or you load the module over the network. Await startup
@@ -1796,6 +1815,7 @@ and [JIT](#jit-and-compile) for buffer lifetimes.
 | [Linear algebra](#linear-algebra) | `dot`, `qr`, `svd`, `svdvals`, `eigh`, `eigvalsh`, `pinv`, `newtonSchulz`, `triangularSolve`, `solveTriangular`, `cholesky`, `choleskySolve`, `solve`, `lstsq`, `lu`, `inv`, `det`, `slogdet`, `matrixRank`, `cond`, `norm`, `vectorNorm`, `matrixNorm` |
 | [Data/readback](#reading-and-updating-data) | `realize`, `realizeAsync`, `toArray`, `toArrayAsync`, `toTypedArray`, `toTypedArrayAsync`, `toTypedArrays`, `toTypedArraysAsync`, `copyFrom`, `updateFrom` |
 | [Compilation](#jit-and-compile) | `jit`, `jitAsync`, `compile`, `compileAsync`, `Tensor.customKernel` |
+| [Training](#training) | `Context`, `ContextAsync`, `TRAINING.value`, `backward`, `zeroGrad`, `step`, `stepAsync` |
 | [Neural nets](#training) | `nn.Linear`, `nn.SGD`, `nn.Adam`, `nn.AdamW`, `nn.getParameters`, `nn.getStateDict` |
 | Delta attention | `nn.gatedDeltaRule(q, k, v, logDecay, beta, state)` returns `[output, finalState]` for causal chunked prefill with concrete shapes. Accumulation and state use float32. Input state stays unchanged. |
 | [Tokenization](#tokenization) | `Tokenizer.fromGGUF`, `Tokenizer.fromJSON`, `encode`, `decode` |
@@ -1859,8 +1879,9 @@ You can keep using untouched inputs and the same runtime.
   `create({ core: 'native' })` reports failure instead of falling back.
 - **`PolyAsyncRequired`:** WebGPU execution/readback must use the async methods,
   such as `await tensor.toArrayAsync()` and `await model.forwardAsync(inputs)`.
-- **"TRAINING must be enabled":** enable `Tensor.training` around optimizer
-  steps and restore it in `finally`, as in [Training](#training).
+- **"TRAINING must be enabled":** wrap the training loop in
+  `Context({ TRAINING: 1 }, fn)` or `await ContextAsync({ TRAINING: 1 }, fn)`.
+  See [Training](#training).
 - **Memory grows across many different graphs:** at an idle boundary, use
   `pg.clearScheduleCache()` and `pg.collect()`. Live owners still retain their
   resources. Later execution rebuilds cleared schedules. Do not clear per step.

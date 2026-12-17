@@ -26,14 +26,11 @@ async function runOptimTests(pg, filter = '') {
   const Tensor = pg.Tensor
   let passed = 0
   let failed = 0
-  const previousTraining = Tensor.training
-  Tensor.training = true
-  try {
 
   async function test(name, fn) {
     if (filter && !name.includes(filter)) return
     try {
-      await fn()
+      await pg.ContextAsync({ TRAINING: 1 }, fn)
       console.log(`  [PASS] ${name}`)
       passed++
     } catch (e) {
@@ -401,7 +398,6 @@ async function runOptimTests(pg, filter = '') {
 
   console.log(`\nOptimizer tests: ${passed} passed, ${failed} failed`)
   return { passed, failed }
-  } finally { Tensor.training = previousTraining }
 }
 
 module.exports = { runOptimTests }

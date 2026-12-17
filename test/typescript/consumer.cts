@@ -127,3 +127,42 @@ loading.then(async author => {
 })
 // @ts-expect-error load an addon or Wasm source, not a path
 runtime.loadExtension("author.node")
+
+const { TRAINING, Context, ContextAsync } = runtime
+const key: "TRAINING" = TRAINING.key
+TRAINING.value = 1
+const trainingMode: boolean = runtime.Tensor.training
+runtime.Tensor.training = false
+const opt = new runtime.nn.SGD(runtime.nn.getParameters(layer), {lr: 0.01})
+const cost: pg.Tensor = Context({TRAINING: true}, () => {
+  opt.zeroGrad()
+  loss.backward()
+  opt.step()
+  return loss
+})
+const next: Promise<boolean> = ContextAsync({TRAINING: 1}, async () => {
+  await opt.stepAsync()
+  return TRAINING.value
+})
+// @ts-expect-error promises require ContextAsync
+Context({TRAINING: true}, async () => loss)
+// @ts-expect-error compiler settings are outside this scope
+Context({BEAM: 1}, () => false)
+// @ts-expect-error the mode is a boolean or 0/1
+TRAINING.value = "false"
+new runtime.Tensor([1, 2], {isParam: false})
+new runtime.Tensor([1, 2], {is_param: false})
+// @ts-expect-error use reshape after construction
+new runtime.Tensor([1, 2], {shape: [1, 2]})
+const cell = new runtime.nn.LSTMCell(2, 2, {bias: false})
+const [hidden, cellState] = cell.call(x)
+cell.call(x, [hidden, cellState])
+const conv = new runtime.nn.Conv1d(2, 4, 3)
+runtime.nn.ConvTranspose1d(4, 2, 3)
+new runtime.nn.BatchNorm3d(2)
+new runtime.nn.BatchNorm2d(2).calcStats(x)
+const [delta, finalState] = runtime.nn.gatedDeltaRule(x, x, x, x, x)
+const muon = new runtime.nn.optim.Muon([weight], {lr: 0.1})
+const group = new runtime.optim.OptimizerGroup(muon, opt)
+const step: Promise<void> = group.stepAsync()
+const base: typeof runtime.nn.Optimizer = runtime.optim.Optimizer

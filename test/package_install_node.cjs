@@ -56,9 +56,7 @@ assert.equal(hidden.length, 2)
 assert(hidden.every(v => Math.abs(v - .23105858) < 1e-6))
 const parameter = new Tensor([1, 2, 3, 4], {dtype: 'float32'}).reshape(2, 2)
 const optimizer = new rt.nn.optim.Muon([parameter], {lr: .1, nsSteps: 2})
-const previousTraining = Tensor.training
-try {
-  Tensor.training = true
+rt.Context({ TRAINING: 1 }, () => {
   for (let i = 0; i < 2; i++) {
     parameter._grad = new Tensor([.1, -.2, .3, -.4]).reshape(2, 2)
     optimizer.step()
@@ -67,6 +65,7 @@ try {
   const actual = Array.from(parameter.toArray())
   assert.equal(actual.length, expectedValues.length)
   assert(actual.every((v, i) => Math.abs(v - expectedValues[i]) < 2e-5))
-} finally { Tensor.training = previousTraining }
+})
+assert.equal(rt.TRAINING.value, false)
 rt.dispose()
 console.log(JSON.stringify({ package: resolved, core: expected, tensor: true, modelBundle: true, lstm: true, muon: true, cacheClear: true }))

@@ -95,7 +95,9 @@ function createBoundOptim(runtime) {
       if (this._disposed) throw new Error('optimizer has been disposed')
       // nn.optim.Optimizer.schedule_step uses the same training context as
       // dropout and BatchNorm; reject before publishing assignment effects.
-      if (!Tensor.training) throw new Error('TRAINING must be enabled to use the optimizer')
+      if (!Tensor.training) {
+        throw new Error('TRAINING must be enabled to use the optimizer. Use Context({ TRAINING: 1 }, fn) or ContextAsync.')
+      }
       const grads = []
       for (const p of this.params) {
         if (!p._grad) throw new Error('optimizer parameter has no gradient')

@@ -241,6 +241,89 @@ async function runTensorTests(pg, createRuntime) {
     }
   }
 
+  await test('training context restores nested state and validates before calling', isolatedRuntime(async rt => {
+    const { Tensor: T, Context, TRAINING } = rt
+    assert(TRAINING.key === 'TRAINING' && TRAINING.value === false)
+    TRAINING.value = 1
+    assert(T.training === true)
+    T.training = 0
+    assert(TRAINING.value === false)
+    const x = new T([2], { dtype: 'float32' })
+    assert(x.dropout(0.5) === x)
+    const result = Context({ TRAINING: 1 }, () => {
+      assert(T.training === true && TRAINING.value === true)
+      assert(x.dropout(0.5) !== x)
+      const error = new Error('test nested restoration')
+      try {
+        Context({ TRAINING: false }, () => {
+          assert(!T.training)
+          throw error
+        })
+      } catch (e) { assert(e === error) }
+      assert(T.training)
+      return 42
+    })
+    assert(result === 42 && T.training === false)
+    let invoked = false
+    const mark = () => { invoked = true }
+    for (const bad of [null, {}, { TRAINING: 2 }, { TRAINING: 'false' }, { TRAINING: 1, BEAM: 1 }]) {
+      let error
+      try { Context(bad, mark) } catch (e) { error = e }
+      assert(error instanceof TypeError && !invoked && !T.training)
+    }
+    for (const value of [2, null, 'false']) {
+      let error
+      try { TRAINING.value = value } catch (e) { error = e }
+      assert(error instanceof TypeError && !T.training)
+    }
+    const nested = Context({ TRAINING: 1 }, () => {
+      let error
+      try { rt.dispose() } catch (e) { error = e }
+      assert(error && /training context/.test(error.message))
+      return { promise: rt.ContextAsync({ TRAINING: 0 }, mark) }
+    })
+    let overlap
+    try { await nested.promise } catch (e) { overlap = e }
+    assert(overlap && /overlap/.test(overlap.message) && !invoked && !T.training)
+    for (const fn of [async () => mark(), () => Promise.resolve(1), () => Promise.reject(new Error('async'))]) {
+      let error
+      try { Context({ TRAINING: true }, fn) } catch (e) { error = e }
+      assert(error instanceof TypeError && /ContextAsync/.test(error.message) && !invoked && !T.training)
+    }
+  }))
+
+  await test('training context spans async optimizer steps and rejects overlap', isolatedRuntime(async rt => {
+    const { Tensor: T, Context, ContextAsync, TRAINING } = rt
+    const w = new T([2], { dtype: 'float32' })
+    const opt = new rt.nn.SGD([w], { lr: 0.25 })
+    let resume
+    const wait = new Promise(resolve => { resume = resolve })
+    const step = ContextAsync({ TRAINING: true }, async () => {
+      await wait
+      assert(TRAINING.value === true)
+      opt.zeroGrad()
+      const loss = w.square().sum()
+      assert(loss.backward() === loss, 'backward must return the loss Tensor')
+      await opt.stepAsync()
+      return w.itemAsync()
+    })
+    assert(T.training && !pg.Tensor.training)
+    pg.Context({ TRAINING: 1 }, () => assert(pg.Tensor.training && T.training))
+    for (const start of [Context, ContextAsync]) {
+      let error
+      try { await start({ TRAINING: 0 }, () => {}) } catch (e) { error = e }
+      assert(error && /overlap/.test(error.message) && T.training)
+    }
+    resume()
+    assert(await step === 1 && !T.training)
+    const failure = new Error('test rejection')
+    let caught
+    try { await ContextAsync({ TRAINING: 1 }, async () => { throw failure }) } catch (e) { caught = e }
+    assert(caught === failure && !T.training)
+    assert(await ContextAsync({ TRAINING: 1 }, () => T.training) === true && !T.training)
+    await opt.dispose()
+  }))
+
   await test('compiler policy setters split buffers and isolate transcendental modes', isolatedRuntime(async rt => {
     const saved = [rt.debug, rt.maxKernelBuffers, rt.transcendental]
     try {

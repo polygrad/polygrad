@@ -2,6 +2,9 @@ import type * as API from './api.js'
 export type * from './api.js'
 export * from './errors.js'
 
+export const TRAINING: API.TrainingFlag
+export const Context: API.Runtime['Context']
+export const ContextAsync: API.Runtime['ContextAsync']
 export type Tensor = API.Tensor
 export const Tensor: API.TensorConstructor
 export type Tokenizer = API.Tokenizer

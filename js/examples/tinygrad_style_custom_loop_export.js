@@ -22,19 +22,15 @@ async function main() {
   const y = new Tensor([[4]], { dtype: 'float32' })
 
   const losses = []
-  const wasTraining = Tensor.training
-  Tensor.training = true
-  try {
+  await pg.ContextAsync({ TRAINING: 1 }, async () => {
     for (let i = 0; i < 6; i++) {
       opt.zeroGrad()
       const loss = model.call(x).sub(y).square().mean()
-      await loss.backward()
-      losses.push(loss.item())
-      await opt.step()
+      loss.backward()
+      losses.push(await loss.itemAsync())
+      await opt.stepAsync()
     }
-  } finally {
-    Tensor.training = wasTraining
-  }
+  })
 
   const input = pg.Tensor.empty([1, 2])
   const output = model.call(input)

@@ -156,6 +156,7 @@ function defaultGetter(name) {
 }
 
 const api = {
+  ...require('./context').createContext(getDefaultRuntime),
   linalg: require('./linalg').createLinalg(),
   create,
   createAsync,

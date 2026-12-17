@@ -298,6 +298,11 @@ Compare the two losses. The second should be smaller. With only two
 observations and three parameters, several combinations of weights and
 bias can fit the data, so a low loss doesn't identify a unique solution.
 
+`Context` restores the previous mode on exit, including when a step raises
+an exception. To inspect the mode, use `from polygrad import TRAINING`
+and read `TRAINING.value`. For code shared with Tinygrad, import the same
+flag from `polygrad.helpers` or `tinygrad.helpers`.
+
 ### Layers and optimizers
 
 ```python

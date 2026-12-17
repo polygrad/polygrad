@@ -10,7 +10,6 @@ export type LogicalPolicy = boolean | 0 | 1 | 2 | 'never' | 'always' | 'until_re
 export type Shape = readonly number[]
 export interface TensorOptions {
   dtype?: DType
-  shape?: Shape
   device?: string
   logical?: LogicalPolicy
 }
@@ -64,8 +63,11 @@ type PoolOptions = { stride?: number | Shape, dilation?: number | Shape, padding
 type ConvOptions = PoolOptions & { groups?: number, dtype?: DType, outputPadding?: number | Shape }
 type TriangularOptions = { upper?: boolean, transposeA?: boolean, unitDiagonal?: boolean }
 
+export type TrainingMode = boolean | 0 | 1
 export interface TensorConstructor {
-  new(data: TensorData | UOp, options?: TensorOptions): Tensor
+  get training(): boolean
+  set training(value: TrainingMode)
+  new(data: TensorData | UOp, options?: TensorOptions & {isParam?: boolean, is_param?: boolean}): Tensor
   zeros: Factory
   ones: Factory
   empty: Factory
@@ -84,7 +86,9 @@ export interface TensorConstructor {
   rand: Factory<RandomOptions>
   randn: Factory<RandomOptions>
   normal: Factory<RandomOptions>
-  randint: Factory<RandomOptions>
+  randint(...shape: ShapeArgs<RandomOptions>): Tensor
+  randint(low: number, high: number, options: RandomOptions & {shape: Shape | number}): Tensor
+  randint(options: RandomOptions & {shape: Shape | number}): Tensor
   uniform: Factory<RandomOptions>
   scaledUniform: Factory<RandomOptions>
   scaled_uniform: TensorConstructor['scaledUniform']
@@ -339,7 +343,7 @@ export interface Tensor extends UnaryMethods<Tensor> {
   sparseCategoricalCrossentropy(target: Tensor, options?: {ignoreIndex?: number, labelSmoothing?: number, reduction?: Reduction}): Tensor
   nllLoss(target: Tensor, options?: {weight?: Tensor, ignoreIndex?: number, reduction?: Reduction}): Tensor
   getitem(...indices: unknown[]): Tensor
-  setitem(indices: unknown, value: Operand): void
+  setitem(indices: unknown, value: Operand): this
   rearrange(formula: string, sizes?: Record<string, number>): Tensor
   gradient(...targets: Tensor[] | [...Tensor[], {gradient: Tensor}]): Tensor[]
   backward(gradient?: Tensor | null): Tensor

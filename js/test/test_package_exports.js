@@ -148,6 +148,41 @@ function testCompilerlessNode() {
   assert.strictEqual(result.status, 0, result.stderr)
 }
 
+function testTrainingExports() {
+  const check = `
+    if (TRAINING.key !== 'TRAINING') throw Error('missing flag')
+    process.env.POLY_CORE = 'wasm'
+    if (TRAINING.value || !Context({TRAINING: 1}, () => TRAINING.value)) throw Error('sync mode')
+    TRAINING.value = 1
+    if (!pg.Tensor.training) throw Error('default mode')
+    pg.disposeDefault()
+    if (TRAINING.value) throw Error('stale default mode')
+    pg.disposeDefault()
+  `
+  // A default runtime created at import would reject this core.
+  nodeEval(`
+    const pg = require('polygrad')
+    const { TRAINING, Context } = pg
+    ${check}
+  `, [], {POLY_CORE: 'invalid'})
+  nodeModuleEval(`
+    import pg, { TRAINING, Context } from 'polygrad/async'
+    ${check}
+  `, [], {POLY_CORE: 'invalid'})
+  for (const flags of [[], ['--conditions=browser']]) {
+    nodeModuleEval(`
+      import { TRAINING, Context, ContextAsync, Tensor, disposeDefault } from 'polygrad'
+      if (!Context({TRAINING: 1}, () => Tensor.training)) throw Error('sync mode')
+      if (!await ContextAsync({TRAINING: true}, async () => {
+        await Promise.resolve()
+        return TRAINING.value && Tensor.training
+      })) throw Error('async mode')
+      if (TRAINING.value !== false) throw Error('training mode leaked')
+      disposeDefault()
+    `, flags)
+  }
+}
+
 function testNodeCjsRoot() {
   const out = nodeEval(`
     const pg = require('polygrad')
@@ -428,6 +463,7 @@ function main() {
     ['Model filesystem roundtrip', testModelFileIO],
     ['environment precedence', testEnvironmentPrecedence],
     ['environment compiler controls', testEnvironmentCompilerControls],
+    ['training imports and default runtime', testTrainingExports],
     ['node cjs root', testNodeCjsRoot],
     ['node esm root', testNodeEsmRoot],
     ['browser condition sync root', testBrowserConditionSync],
