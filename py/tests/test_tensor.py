@@ -1282,6 +1282,36 @@ def test_repeated_writes_bound_logical_lifetime(mode):
             [65, 66, 67, 68] if mode == 'pending-chain' else [33, 34, 35, 36])
 
 
+@pytest.mark.parametrize('shape', [(1, 1), (1, 5), (3, 1), (4, 5), (7, 8)])
+def test_batched_view_gradients_follow_storage_indices(shape):
+    # Apply the same views to integer indices. Scatter-add is the adjoint
+    # even when expansion repeats a source or a slice is empty.
+    values = np.arange(np.prod(shape), dtype=np.float32).reshape(shape) / 8
+    indices = np.arange(values.size).reshape(shape)
+    with Runtime(device='INTERP') as rt:
+        for i in range(4):
+            x = rt.Tensor(values)
+            if i == 0:
+                z, ids = x[:, 1::2], indices[:, 1::2]
+            elif i == 1:
+                z, ids = x.transpose(0, 1).flip((0,))[:, ::2], indices.T[::-1, ::2]
+            elif i == 2:
+                z, ids = x.transpose(0, 1).reshape((-1,))[::3], indices.T.reshape(-1)[::3]
+            else:
+                z = x[:1, :].expand((3, shape[1])).reshape((-1,))[1::3]
+                ids = np.broadcast_to(indices[:1], (3, shape[1])).reshape(-1)[1::3]
+            expected = values.ravel()[ids]
+            grad = np.zeros_like(values)
+            np.add.at(grad.ravel(), ids, 2 * expected + .125)
+            loss = (z * (z + .125)).sum()
+            loss.backward()
+            loss.realize(z, x.grad)
+            rt.collect()
+            np.testing.assert_array_equal(z.numpy(), expected)
+            np.testing.assert_array_equal(x.grad.numpy(), grad)
+            assert loss.item() == np.sum(expected * (expected + .125))
+
+
 def test_repeated_training_bounds_parameter_and_gradient_graphs():
     from polygrad.nn.optim import Adam
     with Runtime(device='cpu', logical='until_realize') as rt, Context(TRAINING=1):

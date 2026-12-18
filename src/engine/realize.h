@@ -83,7 +83,7 @@ int poly_realize_sink(PolyCtx *ctx, PolyUOp *sink);
 int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops);
 
 /* Collect ordered external buffers (output-first, then inputs).
- * Returns count of buffers found, up to max_bufs. */
+ * Write up to max_bufs and return the total number of distinct buffers. */
 int poly_collect_ordered_buffers(
     PolyCtx *ctx,
     PolyUOp *tensor_sink,

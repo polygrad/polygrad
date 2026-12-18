@@ -3697,6 +3697,78 @@ TEST(realize, placed_after_map_retargets_live_assignment_across_copy) {
   PASS();
 }
 
+TEST(realize, transform_to_call_deep_shared_graph) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *value = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  const int depth = 50000;
+  for (int i = 0; i < depth; i++)
+    value = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, value, poly_arg_none());
+  ASSERT_NOT_NULL(value);
+
+  PolyUOp *roots[] = {value, value}, *out[2], **orig = NULL, **repl = NULL;
+  int n = 0;
+  PolyUOp *call = poly_transform_to_call_with_map(ctx, roots, 2, out, &orig, &repl, &n);
+  ASSERT_NOT_NULL(call);
+  ASSERT_INT_EQ(call->op, POLY_OP_CALL);
+  ASSERT_INT_EQ(call->src[0]->op, POLY_OP_SINK);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_NEG), depth);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_STORE), 1);
+  ASSERT_INT_EQ(n, 1);
+  ASSERT_PTR_EQ(orig[0], value);
+  ASSERT_PTR_EQ(repl[0], out[0]);
+  ASSERT_PTR_EQ(out[0], out[1]);
+  free(orig);
+  free(repl);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, transform_to_call_wide_shared_outputs) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *input = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  enum { WIDTH = 257 };
+  PolyUOp *roots[2 * WIDTH], *out[2 * WIDTH], **orig = NULL, **repl = NULL;
+  for (int i = 0; i < WIDTH; i++)
+    roots[i] = roots[2 * WIDTH - i - 1] =
+        poly_uop_add(ctx, input, poly_uop_const_float(ctx, i + 0.25));
+  int n = 0;
+  PolyUOp *call = poly_transform_to_call_with_map(ctx, roots, 2 * WIDTH, out, &orig, &repl, &n);
+  ASSERT_NOT_NULL(call);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_STORE), WIDTH);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_PARAM), WIDTH + 1);
+  ASSERT_INT_EQ(n, WIDTH);
+  for (int i = 0; i < n; i++) {
+    ASSERT_PTR_EQ(orig[i], roots[i]);
+    ASSERT_PTR_EQ(repl[i], out[i]);
+    ASSERT_PTR_EQ(out[i], out[2 * WIDTH - i - 1]);
+  }
+  free(orig);
+  free(repl);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+#ifdef POLY_TESTING
+TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *input = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *root = poly_uop_add(ctx, input, input), *out = root, **orig = NULL, **repl = NULL;
+  int n = -1;
+  poly_uop_test_substitute_fail_after(0);
+  PolyUOp *call = poly_transform_to_call_with_map(ctx, &root, 1, &out, &orig, &repl, &n);
+  poly_uop_test_substitute_fail_after(-1);
+  bool failed = !call && !out && !orig && !repl && !n;
+  free(orig);
+  free(repl);
+  call = poly_transform_to_call(ctx, &root, 1, &out);
+  ASSERT_NOT_NULL(call);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_PARAM), 2);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(failed);
+  PASS();
+}
+#endif
+
 TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyCtx *ctx = poly_ctx_new();
 

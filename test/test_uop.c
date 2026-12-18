@@ -3792,6 +3792,30 @@ TEST(uop, collect_ordered_buffers_uses_transient_toposort) {
   PASS();
 }
 
+TEST(uop, ordered_buffers_count_unique_outputs_beyond_capacity) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *input = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+  PolyUOp *outputs[32], *stores[64];
+  for (int i = 0; i < 32; i++) {
+    outputs[i] = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+    stores[i] = stores[i + 32] = poly_uop_store_val(ctx, outputs[i], input);
+  }
+  PolyUOp *sink = poly_uop_sink_n(ctx, stores, 64);
+  PolyUOp *prefix[2], **all = NULL;
+  int n = 0;
+  ASSERT_INT_EQ(poly_collect_ordered_buffers(ctx, sink, prefix, 2), 33);
+  ASSERT_TRUE(poly_collect_ordered_buffers_alloc(ctx, sink, &all, &n));
+  ASSERT_INT_EQ(n, 33);
+  ASSERT_PTR_EQ(prefix[0], all[0]);
+  ASSERT_PTR_EQ(prefix[1], all[1]);
+  for (int i = 0; i < 32; i++)
+    ASSERT_PTR_EQ(all[i], outputs[i]);
+  ASSERT_PTR_EQ(all[32], input);
+  free(all);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 /* Ops helpers */
 
 TEST(uop, unshard_keeps_sorted_axes_and_explicit_ranges) {

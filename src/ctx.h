@@ -122,6 +122,10 @@ PolyScratchMark poly_ctx_scratch_mark(PolyCtx *ctx);
 void poly_ctx_scratch_rewind(PolyCtx *ctx, PolyScratchMark mark);
 void *poly_ctx_scratch_alloc(PolyCtx *ctx, size_t size, size_t align);
 
+/* Visit each node once across all roots in source order. The callback
+ * returns the first source to visit, n_src for a leaf, or -1 on failure. */
+bool poly_uop_walk(PolyUOp *const *roots, int n, int (*enter)(PolyUOp *, void *), void *data);
+
 /* Visit admitted nodes once in source order, after their dependencies.
  * The returned set borrows the graph until the next collection. NULL means
  * traversal failed. A visitor may memoize immutable facts before a failure. */
