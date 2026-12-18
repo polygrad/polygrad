@@ -53,6 +53,28 @@ def test_model_execution_preserves_cause_and_owner(monkeypatch, tmp_path):
     assert error.diagnostic == snapshot
 
 
+def test_model_last_error_after_extension_call():
+    from polygrad.models import MLP
+    with Runtime(device='CPU') as rt:
+        model = MLP(layers=[2, 1], runtime=rt)
+        assert model.last_error() is None
+        # A native extension can return just a status, bypassing Model.call.
+        assert _ffi.get_lib().poly_model_call(model._ptr, b'missing', None, 0) != 0
+        cause = model.last_error()
+        assert isinstance(cause, RuntimeError) and 'missing' in str(cause)
+        assert cause.code and cause.phase and cause.diagnostic['operation_id']
+        snapshot = dict(cause.diagnostic)
+        cause.diagnostic.clear()
+        fresh = model.last_error()
+        assert fresh.diagnostic == snapshot
+        model.forward(x=np.ones((1, 2), np.float32))
+        assert model.last_error() is None
+        model.dispose()
+        with pytest.raises(RuntimeError, match='disposed'):
+            model.last_error()
+    assert fresh.diagnostic == snapshot
+
+
 @pytest.mark.parametrize('format,exception', [('onnx', ValueError), ('gguf', RuntimeError)])
 def test_import_constructor_preserves_owned_diagnostic(format, exception):
     from polygrad import Model

@@ -1330,6 +1330,14 @@ function createBoundModelClass(runtime) {
       return diagnosticError(this._rt._core.model.lastError(this._handle), fallback)
     }
 
+    lastError() {
+      this._requireOpen()
+      // Reading the record reenters Wasm. Wait for any suspended call to finish.
+      if (this._rt._activeAsync > 0) throw new Error('Await pending Runtime operations before lastError()')
+      const record = this._rt._core.model.lastError(this._handle)
+      return record.severity === 2 ? diagnosticError(record) : null
+    }
+
     call(entrypoint, io, { controls = null, readback = true } = {}) {
       const capture = Boolean(this._rt._modelCapture)
       if (capture) this._requireOpen()

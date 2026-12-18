@@ -1,6 +1,8 @@
 import { create, Tensor } from "polygrad"
 import { createAsync } from "polygrad/async"
 const x: Tensor = create({core: "wasm"}).Tensor.ones([1, 3])
+const gpu = create({core: "wasm", device: "webgpu"})
+await gpu.dispose()
 const rt = await createAsync({device: "webgpu"})
 const enabled: boolean = await rt.ContextAsync({TRAINING: true}, async () => rt.TRAINING.value)
 rt.beam = 0
@@ -14,6 +16,7 @@ captured.save("model.pgb")
 // @ts-expect-error the async factory still requires a synchronous author
 rt.Model.fromCallableAsync(async () => r, {inputs: {r}})
 const out = await rt.Model.load(new Uint8Array(4)).forwardAsync({x})
+const prediction: (number | bigint)[] = [...out.prediction]
 declare const bytes: ArrayBuffer
 await rt.Model.fromHFAsync(bytes, [new Blob([bytes]), new URL("https://example.org/model.safetensors")],
                            {signal: new AbortController().signal})

@@ -11,6 +11,8 @@ const layer = new runtime.nn.Linear(2, 1)
 const loss = layer.call(x).square().mean()
 const [grad] = loss.gradient(layer.weight)
 const model = runtime.Model.load("model.pgb")
+const cause = model.lastError()
+if (cause) console.log(cause.message, cause.code, cause.phase, cause.diagnostic.outcome)
 const output: pg.NumericArray = model.forward({ x: new Float32Array(2) }).prediction
 const net = { forward({x}: {x: pg.Tensor}) { return {prediction: x.mul(3).add(2)} } }
 const trained: pg.Model = new pg.Model(net, {

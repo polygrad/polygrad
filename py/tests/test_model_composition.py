@@ -293,7 +293,8 @@ def test_composed_onnx_explicit_state_and_sampling(tmp_path, rt):
                         [h.make_tensor_value_info(n, T.FLOAT, [1, 4]) for n in ('x', 'past')],
                         [h.make_tensor_value_info('present', T.FLOAT, [1, 4])])
     source = tmp_path / 'step.onnx'
-    source.write_bytes(h.make_model(graph, opset_imports=[h.make_opsetid('', 18)]).SerializeToString())
+    # Opset 18 needs only IR 8. New ONNX releases can default to a newer IR than the importer.
+    source.write_bytes(h.make_model(graph, opset_imports=[h.make_opsetid('', 18)], ir_version=8).SerializeToString())
     child = Model.from_onnx(source)
     x, past = Tensor.empty(1, 4), Tensor.empty(1, 4)
 

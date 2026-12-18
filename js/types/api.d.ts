@@ -76,6 +76,7 @@ interface Entrypoint {
 export interface Model<Path extends string = string> {
   readonly paramCount: number
   readonly bufCount: number
+  lastError(): (Error & {code: string, phase: string, diagnostic: Record<string, string | number | bigint>}) | null
   params(): Parameter[]
   paramsAsync(): Promise<Parameter[]>
   paramName(i: number): string

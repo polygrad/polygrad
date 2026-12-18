@@ -150,7 +150,7 @@ const { Model } = require('polygrad')
 const model = Model.load('linear.pgb')
 try {
   const { prediction } = model.forward({x: new Float32Array([3, 4, 5, 6, 7])})
-  console.log(Array.from(prediction)) // approximately [11, 14, 17, 20, 23]
+  console.log([...prediction]) // approximately [11, 14, 17, 20, 23]
 } finally {
   model.dispose()
 }
@@ -172,7 +172,7 @@ try {
   if (!response.ok) throw new Error(`Model download failed: ${response.status}`)
   const model = pg.Model.load(new Uint8Array(await response.arrayBuffer()))
   const { prediction } = await model.forwardAsync({x: new Float32Array([3, 4, 5, 6, 7])})
-  console.log(Array.from(prediction)) // approximately [11, 14, 17, 20, 23]
+  console.log([...prediction]) // approximately [11, 14, 17, 20, 23]
 } finally {
   await pg.dispose()
 }
@@ -341,7 +341,7 @@ try {
 
 const fast = Model.fromProgram(program, weights)
 try {
-  console.log(Array.from(fast.call('forward', inputs).prediction))
+  console.log([...fast.call('forward', inputs).prediction])
 } finally {
   fast.dispose()
 }
@@ -404,7 +404,7 @@ async function main() {
 
     const model = await pg.Model.fromTensors({ inputs: { x }, outputs: { prediction: y } })
     const result = model.forward({ x: new Float32Array([3, 4]) })
-    console.log(Array.from(result.prediction))  // [11, 14]
+    console.log([...result.prediction])  // [11, 14]
   } finally {
     await pg.dispose()
   }
@@ -767,7 +767,7 @@ const config = require('./network.json')
 const model = pg.models.Sequential(config)
 try {
   const x = new Float32Array([1, 2, 3, 4])
-  console.log(Array.from(model.forward({ x }).prediction))
+  console.log([...model.forward({ x }).prediction])
 } finally {
   model.dispose()
 }
@@ -1251,6 +1251,12 @@ debug level zero. Read the rejected node, source summaries and known
 range arguments to locate the failure. A graph may first fail when you
 read its result. The record identifies the failing node, which may be
 several rewrites away from the original cause.
+
+If a native extension reports only a status, call `model.last_error()`
+in Python or `model.lastError()` in JavaScript before the next Model
+operation. Await pending runtime work first. The method returns a copy
+of the current native error that survives disposal, or `None` / `null`
+when the Model has no error.
 
 | Failure | What to check |
 | --- | --- |

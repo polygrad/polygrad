@@ -1235,6 +1235,13 @@ class Model:
         error = _ffi.model_diagnostic(self._ptr)
         return _ffi.diagnostic_exception(error, fallback, kind)
 
+    def last_error(self):
+        """Return an owned snapshot of the current native Model error, or None."""
+        if not self._ptr:
+            raise RuntimeError('Model has been disposed')
+        error = _ffi.model_diagnostic(self._ptr)
+        return _ffi.diagnostic_exception(error, 'Model operation failed') if error.severity == 2 else None
+
     def call(self, entrypoint, inputs=None, *, controls=None, **kwargs):
         """Run an entrypoint. Tensor inputs select owned, device-resident Tensor outputs.
 

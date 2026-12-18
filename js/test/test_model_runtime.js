@@ -1206,13 +1206,23 @@ async function checkBoundedComponents(pg) {
 
 async function checkModelContractErrors(pg) {
   const model = pg.models.MLP({layers:[2,1]})
+  let cause, snapshot
   try {
+    assert(model.lastError() === null, 'new Model has stale diagnostics')
     let message = ''
     try { await model.forwardAsync({x:new Int32Array([1,2])}) } catch (e) { message = e.message }
     assert(/x.*expected float32.*int32/.test(message), `dtype diagnostic: ${message}`)
+    const first = model.lastError()
+    assert(first instanceof Error && first.code && first.phase && first.diagnostic.operation_id, 'lost Model error')
+    snapshot = JSON.stringify(first.diagnostic)
+    first.diagnostic.message = ''
+    cause = model.lastError()
+    assert(cause.message === message && JSON.stringify(cause.diagnostic) === snapshot, 'shared diagnostic record')
     message = ''
     try { await model.trainStepAsync({x:new Float32Array([1,2])}) } catch (e) { message = e.message }
     assert(/objective/.test(message), `objective diagnostic: ${message}`)
+    await model.forwardAsync({x:new Float32Array([1,2])})
+    assert(model.lastError() === null, 'successful call kept a stale error')
     const bytes = await model.saveAsync({includeOptimizer:false})
     const imported = pg.Model.load(bytes)
     try {
@@ -1220,6 +1230,10 @@ async function checkModelContractErrors(pg) {
       assert(saved.length === bytes.length && saved.every((b,i)=>b===bytes[i]), 'noncanonical round trip')
     } finally { await imported.dispose() }
   } finally { await model.dispose() }
+  assert(JSON.stringify(cause.diagnostic) === snapshot, 'snapshot changed after disposal')
+  let disposed = false
+  try { model.lastError() } catch (e) { disposed = /disposed/.test(e.message) }
+  assert(disposed, 'queried a disposed Model')
 }
 
 async function checkFamilyRegistry(pg) {
