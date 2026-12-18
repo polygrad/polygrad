@@ -284,6 +284,22 @@ function createBoundModelClass(runtime) {
     return undefined
   }
 
+  function importModelAsync(load) {
+    return _runtime._withAsync(async () => {
+      const core = _runtime._core
+      const handle = await load(core)
+      if (!handle) throw new Error('polygrad: failed to import Model')
+      // Disposal waits for this lease. Free any unpublished handle before
+      // the lease ends if the runtime started closing during the import.
+      if (_runtime._closing) {
+        const free = () => core.model.free(handle)
+        await (core.enqueueAsync ? core.enqueueAsync(free) : free())
+        throw new Error('polygrad runtime has been disposed')
+      }
+      return Model._fromHandle(handle)
+    })
+  }
+
   function requireTensor(name, tensor) {
     if (!tensor || !tensor._tensor) throw new Error(`${name} is not a Tensor`)
     return tensor
@@ -319,7 +335,7 @@ function createBoundModelClass(runtime) {
   function callableSpec(source, options = {}) {
     if (!_runtime._core || _runtime._closing) throw new Error('polygrad runtime has been disposed')
     // Capture is synchronous host graph construction. Never enter suspended Wasm.
-    if (_runtime._activeAsync > 0) throw new Error('Model capture requires an idle Runtime; await pending operations first')
+    if (_runtime._asyncBusy) throw new Error('Model capture requires an idle Runtime; await pending operations first')
     const { inputs = {}, targets = {}, loss = null, entrypoints } = options
     if (loss != null && Object.keys(options.controls || {}).length) {
       throw new TypeError('Model training does not support integer controls')
@@ -645,7 +661,7 @@ function createBoundModelClass(runtime) {
 
     static fromIR(irBytes, weightsBytes) {
       if (!_runtime._core || _runtime._closing) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model IR load unavailable during active async work')
+      if (_runtime._asyncBusy) throw new Error('Model IR load unavailable during active async work')
       const api = _runtime._core.model
       if (!api) throw new Error('polygrad: model runtime unavailable for this core')
       const inst = api.fromIR(
@@ -671,20 +687,14 @@ function createBoundModelClass(runtime) {
     }
 
     static async fromProgramAsync(programBytes, weightsBytes) {
-      const api = _runtime._core.model
-      if (!api) throw new Error('polygrad: model runtime unavailable for this core')
-      const release = _runtime._beginAsync()
-      try {
+      return importModelAsync(core => {
+        const api = core.model
+        if (!api) throw new Error('polygrad: model runtime unavailable for this core')
         const program = normalizeBytes(programBytes, 'programBytes')
         const weights = normalizeBytes(weightsBytes, 'weightsBytes')
-        const inst = api.fromProgramAsync
-          ? await api.fromProgramAsync(program, weights)
-          : api.fromProgram(program, weights)
-        if (!inst) throw new Error('polygrad: failed to create PolyModel from program')
-        return Model._fromHandle(inst)
-      } finally {
-        release()
-      }
+        if (core.enqueueAsync) return core.enqueueAsync(() => api.fromProgramAsync(program, weights))
+        return api.fromProgram(program, weights)
+      })
     }
 
     static _fromBindings(bindings, entrypoints, modules, async) {
@@ -754,7 +764,7 @@ function createBoundModelClass(runtime) {
 
     static planHF(files, index = null) {
       if (_runtime._closing || !_runtime._core) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model HF planning requires an idle Runtime')
+      if (_runtime._asyncBusy) throw new Error('Model HF planning requires an idle Runtime')
       if (!Array.isArray(files) || files.some(x => typeof x !== 'string'))
         throw new TypeError('files must be an array of filenames')
       const listing = JSON.stringify(files)
@@ -771,23 +781,12 @@ function createBoundModelClass(runtime) {
       if (!Array.isArray(weightSources) || !weightSources.length) throw new TypeError('weightSources must be a nonempty array')
       for (const value of [opts.maxBatch ?? 1, opts.maxSeqLen ?? 0])
         if (!Number.isInteger(value) || value < 0 || value > 2147483647) throw new TypeError('HF dimensions must fit a nonnegative int32')
-      const core = _runtime._core
-      const run = async () => {
-        const handle = await importSources(core.model, config, weightSources, opts)
-        // Disposal drains our context lease, but no new owner may escape after
-        // closing. Release the unpublished model before that lease is dropped.
-        if (_runtime._closing) {
-          await core.model.free(handle)
-          throw new Error('polygrad runtime has been disposed')
-        }
-        return Model._fromHandle(handle)
-      }
-      return _runtime._withAsync(() => core.enqueueAsync ? core.enqueueAsync(run) : run())
+      return importModelAsync(core => importSources(core, config, weightSources, opts))
     }
 
     static fromHF(configBytes, weightFiles, opts = {}) {
       if (_runtime._closing || !_runtime._core) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model HF load requires an idle Runtime')
+      if (_runtime._asyncBusy) throw new Error('Model HF load requires an idle Runtime')
       const api = _runtime._core.model
       const cfg = normalizeBytes(configBytes, 'config')
       const wf = weightFiles.map((f, i) => normalizeBytes(f, `weight file ${i}`))
@@ -800,7 +799,7 @@ function createBoundModelClass(runtime) {
 
     static fromGGUF(ggufBytes, opts = {}) {
       if (_runtime._closing || !_runtime._core) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model GGUF load requires an idle Runtime')
+      if (_runtime._asyncBusy) throw new Error('Model GGUF load requires an idle Runtime')
       const api = _runtime._core.model
       const bytes = normalizeBytes(ggufBytes, 'gguf')
       const capacity = opts.cacheCapacity ?? 0, chunk = opts.prefillChunkSize ?? 0
@@ -817,7 +816,7 @@ function createBoundModelClass(runtime) {
 
     static fromONNX(onnxBytes, opts = {}) {
       if (_runtime._closing || !_runtime._core) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model ONNX load requires an idle Runtime')
+      if (_runtime._asyncBusy) throw new Error('Model ONNX load requires an idle Runtime')
       const bytes = normalizeBytes(onnxBytes, 'onnx')
       const dimensions = opts.dimensions || {}
       for (const [name, value] of Object.entries(dimensions)) {
@@ -840,7 +839,7 @@ function createBoundModelClass(runtime) {
       // entry to C, and no JS turn or Model execution intervened. WebGPU imports
       // are still host-staged. Do not queue a release that leaves the caller's
       // runtime busy after the factory throws without returning an owner.
-      if (this._activeAsync || this._rt._activeAsync)
+      if (this._activeAsync || this._rt._asyncBusy)
         throw new Error('unpublished Model rollback requires an idle Runtime')
       return releaseModelOwner(this._owner, this, false)
     }
@@ -1015,13 +1014,13 @@ function createBoundModelClass(runtime) {
 
     bufCurrentShape(i) {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       return this._rt._core.model.bufCurrentShape(this._handle, i)
     }
 
     bufShapeBounds(i) {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       return this._rt._core.model.bufShapeBounds(this._handle, i)
     }
 
@@ -1055,7 +1054,7 @@ function createBoundModelClass(runtime) {
 
     bindings() {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       return Array.from({ length: this.bufCount }, (_, i) => ({
         name: this.bufName(i), role: this.bufRole(i), dtype: this.bufDtype(i),
         shape: this.bufShape(i), shapeBounds: this.bufShapeBounds(i), trainable: this.bufTrainable(i)
@@ -1064,13 +1063,13 @@ function createBoundModelClass(runtime) {
 
     entrypoints() {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       return this._rt._core.model.entrypoints(this._handle)
     }
 
     setMetadata(key, value) {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       if (typeof key !== 'string' || !key || key.includes('\0')) throw new TypeError('invalid metadata key')
       const ffi = this._rt._core.ffi
       // JSON.stringify normally hides nonfinite numbers as null. Reject them.
@@ -1086,7 +1085,7 @@ function createBoundModelClass(runtime) {
 
     getMetadata(key) {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model metadata unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model metadata unavailable during active async work')
       if (typeof key !== 'string' || !key || key.includes('\0')) throw new TypeError('invalid metadata key')
       const json = this._rt._core.ffi.poly_model_get_metadata_key(this._handle, key)
       return json === null ? null : JSON.parse(json)
@@ -1227,7 +1226,7 @@ function createBoundModelClass(runtime) {
 
     static fromBundle(bytes) {
       if (!_runtime._core || _runtime._closing) throw new Error('polygrad runtime has been disposed')
-      if (_runtime._activeAsync > 0) throw new Error('Model bundle load unavailable during active async work')
+      if (_runtime._asyncBusy) throw new Error('Model bundle load unavailable during active async work')
       const api = _runtime._core.model
       if (!api) throw new Error('polygrad: model runtime unavailable for this core')
       const handle = api.fromBundle(bytes)
@@ -1333,7 +1332,7 @@ function createBoundModelClass(runtime) {
     lastError() {
       this._requireOpen()
       // Reading the record reenters Wasm. Wait for any suspended call to finish.
-      if (this._rt._activeAsync > 0) throw new Error('Await pending Runtime operations before lastError()')
+      if (this._rt._asyncBusy) throw new Error('Await pending Runtime operations before lastError()')
       const record = this._rt._core.model.lastError(this._handle)
       return record.severity === 2 ? diagnosticError(record) : null
     }
@@ -1473,7 +1472,7 @@ function createBoundModelClass(runtime) {
 
     _fitPlan(io, opts) {
       this._requireOpen()
-      if (this._rt._activeAsync) throw new Error('Model fit preparation unavailable during active async work')
+      if (this._rt._asyncBusy) throw new Error('Model fit preparation unavailable during active async work')
       const epochs = opts.epochs == null ? 1 : opts.epochs
       if (!Number.isSafeInteger(epochs) || epochs < 0) throw new TypeError('epochs must be a nonnegative integer')
       const remainder = opts.remainder == null ? 'error' : opts.remainder

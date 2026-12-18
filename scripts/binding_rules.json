@@ -26,6 +26,7 @@
   "poly_apply_rangeify": {"exclude":"C-only"},
   "poly_apply_reshape": {"exclude":"C-only"},
   "poly_bufferize_device_hint": {"exclude":"C-only"},
+  "poly_try_bufferize_device_hint": {"exclude":"C-only"},
   "poly_bufferize_opts_for_device": {"exclude":"C-only"},
   "poly_consumer_map_build": {"exclude":"C-only"},
   "poly_consumer_map_get": {"exclude":"C-only"},

@@ -4294,6 +4294,12 @@ async function runModelRuntimeTests(pg, createRuntime) {
       assert(!portable || portable.length === 0, 'program-only Model exposed portable IR')
       const program2 = await inst2.exportProgramAsync()
       assertClose(program2, program, 0)
+      const peer = await createRuntime()
+      const load = peer.Model.fromProgramAsync(program, weights).catch(error => error)
+      const closing = peer.dispose()
+      const result = await load
+      await closing
+      assert(/disposed/.test(result.message), 'closing program import published a Model')
     } finally {
       if (inst2) await inst2.dispose()
       await inst1.dispose()

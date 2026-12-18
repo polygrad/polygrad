@@ -794,7 +794,18 @@ without a C compiler.
 
 Call `await pg.dispose()` when an application or long-running script is done with
 an explicit runtime. Disposal waits for pending asynchronous work, including
-checkpoint reads on CPU. An idle CPU runtime still disposes synchronously.
+checkpoint reads on CPU. If disposal begins during a program or checkpoint
+import, the import rejects and releases any unpublished Model. An idle CPU
+runtime still disposes synchronously.
+
+Wasm runtimes made with `create()` share a module. Asyncify can suspend only
+one C stack in that module at a time. You can start WebGPU reads on two
+runtimes together with `Promise.all()`. Their device calls run in turn.
+While a peer has a pending Wasm device call, synchronous operations that
+require an idle runtime, including `stats()`, `collect()`, `clearCaches()`,
+`clearScheduleCache()` and `model.lastError()`, throw. Await the pending
+work before calling them. Disposing one runtime leaves its peers usable.
+Use `createAsync()` for independent Wasm instances and queues.
 
 `tensor.dispose()` rejects new Tensor operations immediately. Use
 `await tensor.dispose()` to wait for already-started async calls and cleanup.

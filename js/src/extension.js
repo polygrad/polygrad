@@ -32,7 +32,7 @@ async function loadExtension(rt,source) {
     if(authoring)assertJitExecution(rt)
     // The JIT owns one lifetime lease while its synchronous callback builds
     // graphs. Any additional lease may already have suspended the Wasm stack.
-    if(rt._activeAsync&&!(authoring&&rt._jitCallbackActive&&rt._activeAsync===1))
+    if(core.asyncifyPeerBusy||(rt._activeAsync&&!(authoring&&rt._jitCallbackActive&&rt._activeAsync===1)))
       throw Error('extension construction requires an idle runtime')
   }
   idle()

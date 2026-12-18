@@ -496,8 +496,9 @@ static PolyUOp **multi_pm_shard_srcs(
   *failed = false;
   PolyUOp *common_device = NULL, *sharding_range = NULL;
   for (int i = 0; i < n_src; i++) {
-    PolyUOp *device = poly_uop_device_uop_cached(ctx, src[i], NULL);
-    if (device && common_device && device != common_device) {
+    PolyUOp *device;
+    if (!poly_uop_try_device(ctx, src[i], &device) ||
+        (device && common_device && device != common_device)) {
       *failed = true;
       return NULL;
     }
@@ -1464,7 +1465,11 @@ static PolyUOp *multi_pm_function(PolyCtx *ctx, PolyUOp *call, PolyUOp **src, bo
 static PolyUOp *multi_pm_copy(PolyCtx *ctx, PolyUOp *copy, PolyUOp *source, bool *failed) {
   if (!ctx || !copy || copy->op != POLY_OP_COPY || copy->n_src != 1 || !source) return NULL;
 
-  PolyUOp *source_device = poly_uop_device_uop_cached(ctx, source, NULL);
+  PolyUOp *source_device;
+  if (!poly_uop_try_device(ctx, source, &source_device)) {
+    if (failed) *failed = true;
+    return NULL;
+  }
   if (copy->arg.kind == POLY_ARG_STRING_TUPLE) {
     if (source_device && source_device->arg.kind != POLY_ARG_STRING) return NULL;
     int n_devices = copy->arg.string_tuple.n;
@@ -1478,7 +1483,11 @@ static PolyUOp *multi_pm_copy(PolyCtx *ctx, PolyUOp *copy, PolyUOp *source, bool
       if (failed) *failed = true;
       return NULL;
     }
-    PolyUOp *simplified_device = poly_uop_device_uop_cached(ctx, simplified, NULL);
+    PolyUOp *simplified_device;
+    if (!poly_uop_try_device(ctx, simplified, &simplified_device)) {
+      if (failed) *failed = true;
+      return NULL;
+    }
     PolyUOp **copies = malloc((size_t)n_devices * sizeof(*copies));
     if (!copies) {
       if (failed) *failed = true;

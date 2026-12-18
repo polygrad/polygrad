@@ -548,20 +548,23 @@ bool poly_apply_movement_op(
  * in POLY_ARG_BUFFERIZE_OPTS. We do not infer placement
  * here or walk the value graph again during add_buffers.
  */
-PolyUOp *poly_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyMap *device_memo) {
-  if (!value) return NULL;
-  PolyUOp *result = poly_uop_device_uop_cached(ctx, value, device_memo);
-  if (result) return result;
+bool poly_try_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyUOp **device) {
+  if (!poly_uop_try_device(ctx, value, device)) return false;
+  if (*device || (value->op != POLY_OP_BUFFER && value->op != POLY_OP_PARAM)) return true;
 
-  /* Imported/raw PARAM storage can be supplied only through ctx residency.
-   * Preserve its exact identity when available; the enum fallback is strictly
-   * ordinal-zero compatibility. */
-  if (ctx && (value->op == POLY_OP_BUFFER || value->op == POLY_OP_PARAM)) {
-    PolyBuffer *buf = poly_buffer_get(ctx, value);
-    if (buf && buf->device_uop) return buf->device_uop;
-    if (buf && buf->device != POLY_DEVICE_AUTO) return poly_device_uop(ctx, buf->device);
-  }
-  return NULL;
+  /* Only proven deviceless storage may inherit imported residency. */
+  PolyBuffer *buf = poly_buffer_get(ctx, value);
+  if (!buf) return true;
+  *device = buf->device_uop;
+  if (*device || buf->device == POLY_DEVICE_AUTO) return true;
+  *device = poly_device_uop(ctx, buf->device);
+  return *device != NULL;
+}
+
+PolyUOp *poly_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyMap *device_memo) {
+  (void)device_memo; /* Existing C ABI. Exact placement is cached on the UOp. */
+  PolyUOp *device;
+  return poly_try_bufferize_device_hint(ctx, value, &device) ? device : NULL;
 }
 
 /* Exact C spelling of pinned BufferizeOpts(device=s.device): scalar and
@@ -1681,7 +1684,7 @@ static void rmap_set(PolyMap *m, PolyUOp *key, PolyUOp *val) {
 /* Tinygrad 2026-08-22/a9069c177a9d
  * schedule/indexing.py:create_bufferize_and_index_srcs. `rmap` supplies the
  * bottom-up child replacements that Python's graph_rewrite owns implicitly. */
-static void poly_create_bufferize_and_index_srcs(
+static bool poly_create_bufferize_and_index_srcs(
     PolyIndexingCtx *ictx,
     PolyUOp *u,
     PolyMap *rmap,
@@ -1748,12 +1751,13 @@ static void poly_create_bufferize_and_index_srcs(
     bool removable = !is_always_contiguous(orig->op) &&
                      !poly_map_get(ictx->non_removable, poly_ptr_hash(orig), orig, poly_ptr_eq);
     PolyAddrSpace addrspace = src_re->n_out == ri->n_axes ? POLY_ADDR_GLOBAL : POLY_ADDR_LOCAL;
-    PolyUOp *device = poly_bufferize_device_hint(ctx, orig, NULL);
+    PolyUOp *device;
+    if (!poly_try_bufferize_device_hint(ctx, orig, &device)) return false;
     PolyUOp *stage = poly_uop(
         ctx, POLY_OP_STAGE, orig->dtype, stage_src, n_closed + 1,
         poly_bufferize_opts_for_device(device, addrspace, removable)
     );
-    if (!stage) continue;
+    if (!stage) return false;
     new_src[j] = stage;
 
     if (u_re) {
@@ -1768,6 +1772,7 @@ static void poly_create_bufferize_and_index_srcs(
     }
     *src_changed = true;
   }
+  return true;
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d
@@ -1905,7 +1910,11 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
       break;
     }
 
-    poly_create_bufferize_and_index_srcs(ictx, u, rmap, new_src, &src_changed);
+    if (!poly_create_bufferize_and_index_srcs(ictx, u, rmap, new_src, &src_changed)) {
+      if (new_src != new_src_buf) free(new_src);
+      ok = false;
+      break;
+    }
 
     PolyUOp *result = NULL;
     switch (u->op) {
@@ -2027,7 +2036,8 @@ PolyUOp *poly_run_rangeify_counted(PolyCtx *ctx, PolyUOp *sink, bool debug, int 
     }
     poly_uop_toposort_free(topo);
   }
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, sink, NULL);
+  PolyUOp *device = NULL;
+  if (rangeified && !poly_uop_try_device(ctx, sink, &device)) rangeified = NULL;
   if (rangeified && device)
     rangeified =
         poly_graph_rewrite_ctx_ex2(ctx, rangeified, poly_pm_fix_deviceless(), device, false, false);

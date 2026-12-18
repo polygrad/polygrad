@@ -934,7 +934,11 @@ static bool assert_all_same_devices(PolyCtx *ctx, PolyUOp *ast, PolyMap *validat
   bool ok = true;
   for (int i = 0; i < n_topo; i++) {
     if (topo[i]->op != POLY_OP_PARAM) continue;
-    PolyUOp *current = poly_uop_device_uop_cached(ctx, topo[i], NULL);
+    PolyUOp *current;
+    if (!poly_uop_try_device(ctx, topo[i], &current)) {
+      ok = false;
+      break;
+    }
     if (!current) continue;
     if (!device)
       device = current;

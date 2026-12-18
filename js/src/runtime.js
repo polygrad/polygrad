@@ -142,7 +142,7 @@ class PolyRuntime {
     if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
       throw new TypeError(`${name} must be an int32`)
     }
-    if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
+    if (!this._lifetime.alive || this._closing || this._asyncBusy) {
       throw new Error(`${name} requires a live idle runtime`)
     }
     this._core.ffi[setter](value)
@@ -168,7 +168,7 @@ class PolyRuntime {
   }
 
   _setDefaultDtype(kind, name) {
-    if (!this._lifetime.alive || this._closing || this._activeAsync > 0) {
+    if (!this._lifetime.alive || this._closing || this._asyncBusy) {
       throw new Error('Default dtype changes require a live idle runtime')
     }
     const id = this._core.dtypeIds[name]
@@ -207,7 +207,7 @@ class PolyRuntime {
   }
 
   stats() {
-    if (this._activeAsync > 0) {
+    if (this._asyncBusy) {
       throw new Error('polygrad runtime has active async work')
     }
     const coreStats = this._core && this._core.ffi && this._core.ffi.poly_ctx_stats
@@ -223,7 +223,7 @@ class PolyRuntime {
   }
 
   collect() {
-    if (this._activeAsync > 0) {
+    if (this._asyncBusy) {
       throw new Error('polygrad runtime has active async work')
     }
     if (!this._core || !this._core.ffi || !this._core.ffi.poly_ctx_collect) {
@@ -248,7 +248,7 @@ class PolyRuntime {
 
   _clearCaches(compiled) {
     if (this._closing || !this._core) throw new Error('polygrad runtime is disposed or closing')
-    if (this._activeAsync > 0) throw new Error('polygrad runtime has active async work')
+    if (this._asyncBusy) throw new Error('polygrad runtime has active async work')
     const {ffi, ctx} = this._core
     const status = compiled ? ffi.poly_ctx_clear_caches(ctx) : ffi.poly_schedule_cache_clear(ctx)
     if (status !== 0) throw new Error('cache clear requires an idle runtime')
@@ -284,6 +284,12 @@ class PolyRuntime {
   _usesAsyncHostBridge() {
     const caps = this._core && this._core.caps
     return Boolean(caps && caps.core === 'wasm' && caps.device === 'webgpu')
+  }
+
+  // Disposal waits only for local leases. Idle-only calls also exclude a
+  // peer using the same Wasm stack, even if this runtime has no pending work.
+  get _asyncBusy() {
+    return this._activeAsync > 0 || !!this._core?.asyncifyPeerBusy
   }
 
   _beginAsync(cleanup = false) {

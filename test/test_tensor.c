@@ -1981,6 +1981,55 @@ TEST(tensor, logical_until_realize_copy_roundtrip_adopts_each_destination_resour
   PASS();
 }
 
+TEST(tensor, to_device_copies_from_mixed_backend_stack) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  PolyTensor *cpu = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  PolyUOp *other =
+      poly_uop_new_buffer(ctx, poly_device_uop(ctx, POLY_DEVICE_CUDA), 2, POLY_FLOAT32, 1);
+  float values[] = {7, 11}, actual[2];
+  ASSERT_INT_EQ(poly_buffer_write(ctx, cpu->uop_physical, values, sizeof(values)), 0);
+  PolyUOp *stack =
+      poly_uop2(ctx, POLY_OP_MSTACK, POLY_FLOAT32, cpu->uop_physical, other, poly_arg_none());
+  PolyTensor *source =
+      poly_tensor_create_with_roots(ctx, NULL, stack, POLY_TENSOR_VALUE, POLY_DEVICE_AUTO);
+  PolyTensor *copy = poly_tensor_to_device(ctx, source, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(copy);
+  ASSERT_INT_EQ(copy->uop_physical->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(copy->uop_physical->src[0], stack);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, copy, actual, sizeof(actual)), 0);
+  ASSERT_TRUE(actual[0] == values[0] && actual[1] == values[1]);
+  poly_tensor_release(copy);
+  poly_tensor_release(source);
+  poly_tensor_release(cpu);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, clone_preserves_exact_cpu_ordinal_boundary) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *dev = poly_device_uop_from_name(ctx, "CPU:1");
+  PolyUOp *buf = poly_uop_new_buffer(ctx, dev, 1, POLY_FLOAT32, poly_ctx_next_unique_id(ctx));
+  float value = 19, actual = 0;
+  ASSERT_INT_EQ(poly_buffer_write(ctx, buf, &value, sizeof(value)), 0);
+  PolyTensor *source =
+      poly_tensor_create_with_roots(ctx, NULL, buf, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  PolyTensor *clone = poly_tensor_clone(ctx, source, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(clone);
+  PolyUOp *stored = clone->uop_physical->src[1]->src[1];
+  ASSERT_INT_EQ(stored->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(stored->src[0], buf);
+  ASSERT_PTR_EQ(
+      poly_uop_device_uop_cached(ctx, stored, NULL), poly_device_uop(ctx, POLY_DEVICE_CPU)
+  );
+  ASSERT_INT_EQ(poly_tensor_read(ctx, clone, &actual, sizeof(actual)), 0);
+  ASSERT_TRUE(actual == value);
+  poly_tensor_release(clone);
+  poly_tensor_release(source);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, logical_until_realize_unsupported_multi_keeps_physical_composition) {
   /* Tinygrad 2026-08-22 can materialize a sharded Tensor as
    * UNSHARD(BUFFER(multi-device), RANGE). Polygrad cannot yet encode that

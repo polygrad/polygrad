@@ -12,7 +12,7 @@ function createBoundFunction(runtime) {
     }
     return function (...args) {
       if (!runtime._lifetime.alive || runtime._closing) throw new Error('polygrad runtime has been disposed')
-      if (runtime._activeAsync) throw new Error('polygrad runtime is busy')
+      if (runtime._asyncBusy) throw new Error('polygrad runtime is busy')
       const {ffi, ctx} = runtime._core
       const logical = [], physical = [], retained = [], active = new Set()
       const visit = value => {

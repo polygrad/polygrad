@@ -3658,7 +3658,8 @@ PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
   PolyUOp *shape = poly_shape_to_shape_arg(ctx, dim_src, ndim);
   if (!shape) return NULL;
 
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, like, NULL);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, like, &device)) return NULL;
   PolyParamArg param_arg = {
       .slot = slot,
       .name = NULL,

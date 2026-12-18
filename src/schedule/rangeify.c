@@ -445,7 +445,11 @@ static PolyUOp *debuf(
 
   PolyAddrSpace addrspace = POLY_ADDR_GLOBAL;
   (void)poly_uop_addrspace(root, &addrspace);
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, root, NULL);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, root, &device)) {
+    lctx->failed = true;
+    return NULL;
+  }
   PolyParamArg param_arg = {
       .slot = lctx->dg,
       .addrspace = addrspace,
@@ -1914,7 +1918,8 @@ static PolyUOp *index_deviceless_mstack(
   PolyUOp *value = stack->src[0];
   for (int i = 1; i < stack->n_src; i++)
     if (stack->src[i] != value) return NULL;
-  if (poly_uop_device_uop_cached(ctx, value, NULL)) return NULL;
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, value, &device) || device) return NULL;
   PolyUOp **src = poly_compiler_malloc((size_t)index->n_src * sizeof(*src));
   if (!src) return NULL;
   src[0] = value;
@@ -3188,10 +3193,7 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, sink, &n_topo, NULL, false);
   if (!topo) return NULL;
   PolyMap *rmap = poly_map_new(n_topo < 16 ? 16 : (uint32_t)n_topo);
-  PolyMap *device_memo = poly_map_new(n_topo < 16 ? 16 : (uint32_t)n_topo);
-  if (!rmap || !device_memo) {
-    if (rmap) poly_map_destroy(rmap);
-    if (device_memo) poly_map_destroy(device_memo);
+  if (!rmap) {
     poly_uop_toposort_free(topo);
     return NULL;
   }
@@ -3208,7 +3210,6 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
     if (u->op == POLY_OP_RANGE && u->arg.kind == POLY_ARG_RANGE &&
         poly_range_axis_id(u->arg) >= next_range) {
       if (poly_range_axis_id(u->arg) == INT64_MAX) {
-        poly_map_destroy(device_memo);
         poly_map_destroy(rmap);
         poly_uop_toposort_free(topo);
         return NULL;
@@ -3239,7 +3240,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
         (u->op == POLY_OP_INDEX && n_src >= 2)) {
       PolyUOp *check_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
       if (!check_node) goto fail_node;
-      PolyUOp *root_device = poly_bufferize_device_hint(ctx, check_node, device_memo);
+      PolyUOp *root_device;
+      if (!poly_try_bufferize_device_hint(ctx, check_node, &root_device)) goto fail_node;
       bool is_webgpu = limit_bufs_is_webgpu(root_device);
       int max_bufs = poly_limit_bufs_max_for_device(root_device);
       if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu) ||
@@ -3264,7 +3266,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
         for (int i = start_i; i < n_src; i++) {
           PolyUOp *s = ns[i];
           if (!poly_opset_has(POLY_GROUP_ELEMENTWISE, s->op)) continue;
-          PolyUOp *source_device = poly_bufferize_device_hint(ctx, s, device_memo);
+          PolyUOp *source_device;
+          if (!poly_try_bufferize_device_hint(ctx, s, &source_device)) goto fail_node;
           if (!source_device) continue;
 
           ns[i] = limit_bufs_stage(ctx, s, source_device, &next_range);
@@ -3288,7 +3291,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
             for (int i = start_i; i < n_src; i++) {
               PolyUOp *s = ns[i];
               if (s->op != POLY_OP_REDUCE) continue;
-              PolyUOp *source_device = poly_bufferize_device_hint(ctx, s, device_memo);
+              PolyUOp *source_device;
+              if (!poly_try_bufferize_device_hint(ctx, s, &source_device)) goto fail_node;
               if (!source_device) continue;
               ns[i] = limit_bufs_stage(ctx, s, source_device, &next_range);
               if (!ns[i]) goto fail_node;
@@ -3307,7 +3311,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       int hazard = indexed_store_hazard(ctx, ns[0], ns[1]);
       if (hazard < 0) goto fail_node;
       if (hazard) {
-        PolyUOp *device = poly_bufferize_device_hint(ctx, ns[1], device_memo);
+        PolyUOp *device;
+        if (!poly_try_bufferize_device_hint(ctx, ns[1], &device)) goto fail_node;
         if (!device) goto fail_node;
         ns[1] = limit_bufs_stage(ctx, ns[1], device, &next_range);
         if (!ns[1]) goto fail_node;
@@ -3316,7 +3321,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       } else {
         PolyUOp *store_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
         if (!store_node) goto fail_node;
-        PolyUOp *store_device = poly_bufferize_device_hint(ctx, ns[0], device_memo);
+        PolyUOp *store_device;
+        if (!poly_try_bufferize_device_hint(ctx, ns[0], &store_device)) goto fail_node;
         int max_bufs =
             limit_bufs_is_webgpu(store_device) ? poly_limit_bufs_max_for_device(store_device) : 0;
         if (max_bufs > 0 &&
@@ -3326,7 +3332,8 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           if (buf_count < 0) goto fail_node;
           /* STORE already counts its output buffer in ns[0]; reserve +1 for status. */
           if (has_checked_div && (int64_t)buf_count + 1 > max_bufs) {
-            PolyUOp *val_device = poly_bufferize_device_hint(ctx, ns[1], device_memo);
+            PolyUOp *val_device;
+            if (!poly_try_bufferize_device_hint(ctx, ns[1], &val_device)) goto fail_node;
             if (!val_device) val_device = store_device;
             ns[1] = limit_bufs_stage(ctx, ns[1], val_device, &next_range);
             if (!ns[1]) goto fail_node;
@@ -3354,13 +3361,11 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
   }
 
   PolyUOp *new_sink = rmap_get(rmap, sink);
-  if (device_memo) poly_map_destroy(device_memo);
   poly_map_destroy(rmap);
   poly_uop_toposort_free(topo);
   return new_sink ? new_sink : sink;
 
 fail:
-  poly_map_destroy(device_memo);
   poly_map_destroy(rmap);
   poly_uop_toposort_free(topo);
   return NULL;

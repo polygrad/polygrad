@@ -284,6 +284,94 @@ async function checkSharedPipeline(pg, policy) {
   } finally { await a.dispose(); await b.dispose() }
 }
 
+// Hold a real readback across a second runtime's admission. A second Asyncify
+// unwind on the same module can corrupt the first read's suspended C stack.
+async function checkPeerReadback(pg, policy, isolated, config) {
+  const assert = (ok, message) => { if (!ok) throw new Error(message) }
+  const opts = {core:'wasm', device:'webgpu', webgpuSubmissionPolicy:policy}
+  const create = () => isolated ? pg.createAsync(opts) : pg.create(opts)
+  const a = await create(), b = await create()
+  const x = new a.Tensor(Float32Array.of(1,2)), y = new b.Tensor(Float32Array.of(3,4))
+  await x.realizeAsync()
+  await y.realizeAsync()
+  const model = await b.Model.fromCallableAsync(({y}) => ({out:y.mul(2)}), {inputs:{y}})
+  const program = await model.exportProgramAsync()
+  const weights = await model.exportWeightsAsync()
+  let release, notify, timer
+  const hold = new Promise(resolve => { release = resolve })
+  const mapped = new Promise(resolve => { notify = resolve })
+  const map = GPUBuffer.prototype.mapAsync
+  const exercise = async () => {
+    // A synchronous release can wake a peer before the queue's next promise
+    // reaction. No C stack is suspended at that point.
+    let wake
+    const released = new Promise(resolve => { wake = resolve })
+    const done = a._core.enqueueAsync(() => { wake() })
+    await released
+    b.collect()
+    await done
+
+    // User I/O holds a runtime lease, but must be able to await another
+    // runtime's device call. Otherwise the shared queue waits on itself.
+    const source = {size:16, async read() {
+      assert((await y.toArrayAsync()).join() === '3,4', 'peer read during checkpoint I/O failed')
+      throw new Error('injected checkpoint failure')
+    }}
+    let failure
+    try { await a.Model.fromHFAsync(config, [source], {maxSeqLen:7}) }
+    catch (e) { failure = e }
+    assert(failure?.message === 'injected checkpoint failure', 'checkpoint error was lost')
+    GPUBuffer.prototype.mapAsync = async function(...args) {
+      GPUBuffer.prototype.mapAsync = map
+      await map.apply(this, args)
+      notify()
+      await hold
+    }
+    const first = x.toArrayAsync()
+    await mapped
+    for (const fn of [() => b.clearCaches(), () => b.clearScheduleCache(), () => b.stats(),
+                      () => b.collect(), () => model.lastError()]) {
+      let error
+      try { fn() } catch (e) { error = e }
+      assert(isolated ? !error : /active async work|pending Runtime/.test(error?.message),
+        'wrong peer admission for ' + fn + ': ' + error)
+    }
+    // A failed program import must wait its turn and leave the queue usable.
+    let imported = false
+    const load = b.Model.fromProgramAsync(Uint8Array.of(1,2,3)).catch(error => {
+      imported = true
+      return error
+    })
+    let entered = false
+    const marker = b._core.enqueueAsync(() => { entered = true })
+    const second = y.toArrayAsync()
+    if (isolated) await second
+    else await new Promise(resolve => setTimeout(resolve, 0))
+    assert(imported === isolated, 'program import bypassed Asyncify admission')
+    assert(entered === isolated, 'wrong Asyncify queue scope')
+    const closed = b.dispose()
+    release()
+    assert((await first).join() === '1,2' && (await second).join() === '3,4', 'peer read changed')
+    const error = await load
+    assert(error.code === 'MODEL_LOAD_FAILED' && error.diagnostic.phase === 'model.import.program',
+      'program import diagnostic was lost')
+    await Promise.all([marker, closed])
+    a.clearCaches()
+    assert((await x.toArrayAsync()).join() === '1,2', 'peer disposal broke readback')
+    const pending = a.Model.fromProgramAsync(program, weights).catch(error => error)
+    const closing = a.dispose()
+    const result = await pending
+    await closing
+    assert(/disposed/.test(result.message), 'closing program import published a Model')
+    return {peerReadback:true, isolated, policy, passed:true}
+  }
+  try {
+    return await Promise.race([exercise(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('peer readback did not settle')), 5000)
+    })])
+  } finally { clearTimeout(timer); GPUBuffer.prototype.mapAsync = map; release() }
+}
+
 async function checkSyncPeers(pg, policy, gpuFirst, warm, failureOnly = false) {
   const assert = (ok, message) => { if (!ok) throw new Error(message) }
   let gpu, cpu, stuck = false
@@ -380,8 +468,11 @@ async function main() {
         cases.push({fn:checkPolicy, asyncMode, args:[asyncMode, policy]})
         cases.push({fn:checkArithmetic, asyncMode, args:[asyncMode, policy]})
       }
+    const config = JSON.stringify(require('../../test/fixtures/qwen35_image.json').config)
     for (const policy of ['batched-reuse','separate-fresh']) {
       cases.push({fn:checkSharedPipeline, asyncMode:false, args:[policy]})
+      for (const isolated of [false, true])
+        cases.push({fn:checkPeerReadback, asyncMode:isolated, args:[policy, isolated, config]})
       for (const [gpuFirst,warm] of [[false,false], [true,false], [true,true]])
         cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, gpuFirst, warm]})
       cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, true, false, true]})

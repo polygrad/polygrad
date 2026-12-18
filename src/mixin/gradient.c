@@ -596,11 +596,11 @@ static PolyMap *compute_gradient(
         all_args[n_args + j] = out_grad;
         /* call_gradient leaves every deviceless expression inline, not only
          * literals. PARAM is the boundary for device-backed gradient inputs. */
-        if (out_grad->op == POLY_OP_NOOP || !poly_uop_device_uop_cached(ctx, out_grad, NULL)) {
-          root_grad_parts[j] = out_grad;
-        } else {
-          root_grad_parts[j] = poly_uop_param(ctx, n_args + j, out_grad);
-        }
+        PolyUOp *device = NULL;
+        if (out_grad->op != POLY_OP_NOOP && !poly_uop_try_device(ctx, out_grad, &device))
+          root_grad_parts[j] = NULL;
+        else
+          root_grad_parts[j] = device ? poly_uop_param(ctx, n_args + j, out_grad) : out_grad;
         if (!root_grad_parts[j]) {
           free(params_by_slot);
           free(needed_params);
@@ -810,10 +810,9 @@ static PolyMap *compute_gradient(
     case POLY_OP_COPY: {
       /* pm_gradient: COPY sends the gradient back to the input device.
        * Keep exact device identity, not just its backend implementation. */
-      PolyUOp *device = poly_uop_device_uop_cached(ctx, u->src[0], NULL);
-      PolyUOp *gx = device ? poly_uop_copy_to_device(ctx, g, device)
-                           : poly_uop1(ctx, POLY_OP_COPY, g->dtype, g, poly_arg_none());
-      GRAD_ADD(u->src[0], gx);
+      PolyUOp *device;
+      if (!poly_uop_try_device(ctx, u->src[0], &device) || !device) GRAD_REVERSE_FAIL();
+      GRAD_ADD(u->src[0], poly_uop_copy_to_device(ctx, g, device));
     } break;
 
     /* pass-through (no realize barrier on gradient) */

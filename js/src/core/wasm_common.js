@@ -115,7 +115,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       throw new Error('polygrad: WebGPU policy already initialized; use createAsync() for a separate module')
     }
   }
-  const callDevice = generatedDeviceCalls(Module)
+  const invokeDevice = generatedDeviceCalls(Module)
   Module.__polygradHostBuffers = Module.__polygradHostBuffers || new Map()
 
   // wasm32 pointers span all 4GB. JS bitwise shifts are signed unless >>> is
@@ -652,10 +652,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     if (deviceName === 'webgpu') throw new PolyAsyncRequired(method, asyncMethod)
   }
 
-  /* Emscripten Asyncify owns one suspended C stack per loaded Module.  Keep
-   * every WebGPU entrypoint, including its WASM marshalling allocations, on a
-   * core-wide queue so Tensor, JIT, and Model calls cannot reenter it. */
-  let asyncifyTail = Promise.resolve()
+  // The sync loader shares one suspended C stack across contexts. Serialize
+  // admission and marshalling per Module, but close each context independently.
+  const queue = Module.__polygradAsyncify ||= {tail:Promise.resolve(), owner:0}
   let asyncifyClosing = false
   let asyncifyDestroyed = false
   let asyncifyDestroyPromise = null
@@ -663,9 +662,16 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     if (asyncifyClosing) {
       return Promise.reject(new Error('polygrad WASM core is closing'))
     }
-    const run = asyncifyTail.then(fn, fn)
-    asyncifyTail = run.catch(() => {})
+    const run = queue.tail.then(fn)
+    queue.tail = run.catch(() => {})
     return run
+  }
+
+  // Only a pending device call can suspend C. A synchronous release may
+  // wake an idle peer before the queue's next promise reaction.
+  async function callDevice(name, args) {
+    queue.owner = ctx
+    try { return await invokeDevice(name, args) } finally { queue.owner = 0 }
   }
 
   function destroyCoreNow() {
@@ -2361,7 +2367,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       const place = () => callDevice('poly_model_set_device_name', [inst, name])
       if (deviceName === 'webgpu')
         return ensureModelDevice(inst).then(place)
-      return callDevice('poly_model_set_device_name', [inst, name], false)
+      return invokeDevice('poly_model_set_device_name', [inst, name], false)
     },
 
     setDeviceMap(inst, entries) {
@@ -2729,6 +2735,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     readShape: readOutShape,
     canRunOp,
     enqueueAsync: enqueueAsyncify,
+    get asyncifyPeerBusy() { return queue.owner !== 0 && queue.owner !== ctx },
     get caps() {
       const limits = Module.__polygradWebGpuState?.device?.limits
       return {
@@ -2763,13 +2770,13 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     destroy() {
       if (asyncifyDestroyPromise) return asyncifyDestroyPromise
       if (asyncifyDestroyed) return undefined
-      asyncifyClosing = true
       if (deviceName !== 'webgpu') {
+        asyncifyClosing = true
         destroyCoreNow()
         return undefined
       }
-      asyncifyDestroyPromise = asyncifyTail.then(destroyCoreAsync, destroyCoreAsync)
-      asyncifyTail = asyncifyDestroyPromise.catch(() => {})
+      asyncifyDestroyPromise = enqueueAsyncify(destroyCoreAsync)
+      asyncifyClosing = true
       return asyncifyDestroyPromise
     }
   }

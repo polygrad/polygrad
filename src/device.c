@@ -246,13 +246,14 @@ PolyUOp *poly_device_uop(PolyCtx *ctx, PolyDevice device) {
   return poly_device_uop_from_name(ctx, poly_device_name(device));
 }
 
-static PolyUOp *poly_buffer_device_uop(PolyCtx *ctx, PolyUOp *buf, PolyDevice backend) {
-  if (!ctx) return NULL;
-  PolyUOp *graph_device = poly_uop_device_uop_cached(ctx, buf, NULL);
-  if (graph_device &&
-      (backend == POLY_DEVICE_AUTO || poly_uop_device_from_device_uop(graph_device) == backend))
-    return graph_device;
-  return backend == POLY_DEVICE_AUTO ? NULL : poly_device_uop(ctx, backend);
+static bool buffer_try_device(PolyCtx *ctx, PolyUOp *buf, PolyDevice backend, PolyUOp **device) {
+  if (!poly_uop_try_device(ctx, buf, device)) return false;
+  /* A host mirror can intentionally use another backend. Never lose an
+   * exact ordinal just because resolving the graph identity failed. */
+  if (backend == POLY_DEVICE_AUTO || poly_uop_device_from_device_uop(*device) == backend)
+    return true;
+  *device = poly_device_uop(ctx, backend);
+  return *device != NULL;
 }
 
 static void *disk_alloc(size_t nbytes, void *dev_ctx) {
@@ -610,6 +611,12 @@ static void buffer_replacement_check(const void *key, void *value, void *arg) {
 }
 
 static int buffer_publish_replacement(PolyCtx *ctx, PolyUOp *buf, PolyBuffer *candidate) {
+  if (!buffer_try_device(ctx, buf, candidate->device, &candidate->device_uop) ||
+      (candidate->memory_accounted &&
+       !buffer_try_device(ctx, buf, candidate->memory_device, &candidate->memory_device_uop))) {
+    free(candidate);
+    return -1;
+  }
   PolyBuffer *old = poly_buffer_get(ctx, buf);
   if (old) {
     BufferReplacementCheck check = {buf, old, buffer_depends_on_retirement(candidate, old)};
@@ -647,8 +654,6 @@ int poly_buffer_set(PolyCtx *ctx, PolyUOp *buf, void *ptr, size_t nbytes, int de
           ((PolyDevice)device == POLY_DEVICE_HOST) ? frontend_buffer_release_for_ctx(ctx) : NULL,
       .memory_accounted = false,
       .memory_device = POLY_DEVICE_AUTO,
-      .device_uop = poly_buffer_device_uop(ctx, buf, (PolyDevice)device),
-      .memory_device_uop = NULL,
   };
   /* A nonempty HOST key with no C address publishes bytes already copied by
    * the frontend (cold WebGPU). Count that write only after publication; plain
@@ -676,7 +681,6 @@ int poly_buffer_attach(PolyCtx *ctx, PolyUOp *buf, const PolyBuffer *handle) {
   h->frontend_release = NULL;
   h->memory_accounted = false;
   h->memory_device = POLY_DEVICE_AUTO;
-  h->device_uop = poly_buffer_device_uop(ctx, buf, h->device);
   h->memory_device_uop = NULL;
   if (!h->allocator) {
     const PolyBackendDesc *be = poly_backend_get(h->device);
@@ -691,9 +695,7 @@ int poly_buffer_adopt(PolyCtx *ctx, PolyUOp *buf, const PolyBuffer *handle) {
   if (!h) return -1;
   *h = *handle;
   h->frontend_release = NULL;
-  h->device_uop = poly_buffer_device_uop(ctx, buf, h->device);
-  h->memory_device_uop =
-      h->memory_accounted ? poly_buffer_device_uop(ctx, buf, h->memory_device) : NULL;
+  h->memory_device_uop = NULL;
   if (!h->allocator) {
     const PolyBackendDesc *be = poly_backend_get(h->device);
     h->allocator = be ? be->get_allocator() : NULL;
@@ -1475,7 +1477,9 @@ static int poly_buffer_alloc_residency(
   const PolyAllocator *alloc = be->get_allocator();
   if (!alloc) return -1;
   if (poly_ctx_collect_before_allocation(ctx, buf) != 0) return -1;
-  void *ptr = buffer_allocate_storage(ctx, alloc, poly_buffer_device_uop(ctx, buf, device), nbytes);
+  PolyUOp *identity;
+  if (!buffer_try_device(ctx, buf, device, &identity)) return -1;
+  void *ptr = buffer_allocate_storage(ctx, alloc, identity, nbytes);
   if (!ptr) {
     fprintf(stderr, "poly_buffer_allocate: alloc(%zu) failed\n", nbytes);
     return -1;
@@ -1501,8 +1505,8 @@ static int poly_buffer_alloc_residency(
       .frontend_release = NULL,
       .memory_accounted = true,
       .memory_device = device,
-      .device_uop = poly_buffer_device_uop(ctx, buf, device),
-      .memory_device_uop = poly_buffer_device_uop(ctx, buf, device),
+      .device_uop = identity,
+      .memory_device_uop = identity,
   };
   poly_ctx_record_memory_alloc_exact(ctx, h->memory_device_uop, device, nbytes);
   *out = h;
@@ -1727,8 +1731,10 @@ int poly_buffer_ensure_device_allocated(PolyCtx *ctx, PolyUOp *buf, PolyDevice d
   if (poly_buffer_failed(existing)) return -1;
   if (existing && existing->base) return poly_buffer_refresh_view(ctx, existing);
   if (existing && poly_devices_share_storage(existing->device, device) && existing->ptr) {
+    PolyUOp *identity;
+    if (!buffer_try_device(ctx, buf, device, &identity)) return -1;
     existing->device = device;
-    existing->device_uop = poly_buffer_device_uop(ctx, buf, device);
+    existing->device_uop = identity;
     return 0;
   }
 
@@ -1775,8 +1781,10 @@ int poly_buffer_ensure_device_current(PolyCtx *ctx, PolyUOp *buf, PolyDevice dev
     return 0;
   }
   if (cur && poly_devices_share_storage(cur->device, device)) {
+    PolyUOp *identity;
+    if (!buffer_try_device(ctx, buf, device, &identity)) return -1;
     cur->device = device;
-    cur->device_uop = poly_buffer_device_uop(ctx, buf, device);
+    cur->device_uop = identity;
     if (cur->valid) return 0;
     if (!cur->src || !cur->src->valid) return -1;
     size_t copied = poly_buffer_copy_nbytes(cur, cur->src);

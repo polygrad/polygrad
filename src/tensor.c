@@ -84,8 +84,8 @@ static bool tensor_operand_device(PolyCtx *ctx, PolyTensor **inputs, int n, Poly
   bool compatible = true;
   for (int i = 0; i < n; i++) {
     if (!inputs[i]) continue;
-    PolyUOp *device = poly_uop_device_uop_cached(ctx, inputs[i]->uop_physical, NULL);
-    if (!device && inputs[i]->uop_physical && !inputs[i]->uop_physical->device_absent) return false;
+    PolyUOp *device;
+    if (!poly_uop_try_device(ctx, inputs[i]->uop_physical, &device)) return false;
     if (device && selected && device != selected) {
       compatible = false;
       break;
@@ -1490,7 +1490,9 @@ int poly_tensor_function(
     if (!physical || !poly_ctx_owns_ptr(ctx, physical) ||
         (build_logical && (!logical || !poly_ctx_owns_ptr(ctx, logical))))
       goto done;
-    if (!poly_uop_device_uop_cached(ctx, physical, NULL)) continue;
+    PolyUOp *device;
+    if (!poly_uop_try_device(ctx, physical, &device)) goto done;
+    if (!device) continue;
     if (build_logical) logical_inputs[selected] = logical;
     physical_inputs[selected] = physical;
     selected++;
@@ -2039,7 +2041,11 @@ static int tensor_read_impl(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t 
   PolyTensor *prepared = tensor->device == POLY_DEVICE_DISK ? poly_tensor_retain(tensor)
                                                             : poly_tensor_contiguous(ctx, tensor);
   if (!prepared) return -1;
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, root, NULL);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, root, &device)) {
+    poly_tensor_release(prepared);
+    return -1;
+  }
   if (!device || device->arg.kind == POLY_ARG_STRING_TUPLE) {
     PolyTensor *host = poly_tensor_clone(ctx, prepared, POLY_DEVICE_CPU);
     poly_tensor_release(prepared);
@@ -2234,16 +2240,11 @@ static PolyTensor *tensor_to_device_uop(PolyCtx *ctx, PolyTensor *tensor, PolyUO
   PolyTensor *inputs[1] = {tensor};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);
   if (build_logical < 0) return NULL;
-  if (poly_uop_device_uop_cached(ctx, tensor->uop_physical, NULL) == target_device)
-    return poly_tensor_retain(tensor);
-  /* Pinned Tensor.to returns self when Tensor.uop has no device
-   * (tensor.py:327-335). Pure CONST/arange graphs are device-free values, not
-   * storage that requires a COPY or late placement. */
-  if (poly_uop_device(tensor->uop_physical) == POLY_DEVICE_AUTO) return poly_tensor_retain(tensor);
-  /* Pinned tinygrad Tensor.to (tensor.py:327-335) stores
-   * self.uop.copy_to_device(device) immediately. Consume the exact stored
-   * physical occurrence directly; explicit re-placement is a separate API. */
-  PolyUOp *source_physical = tensor->uop_physical;
+  /* Tensor.to (tensor.py:543-551) compares exact identities. A tuple can
+   * have no single backend while still requiring a COPY to a scalar device. */
+  PolyUOp *source_physical = tensor->uop_physical, *source_device;
+  if (!poly_uop_try_device(ctx, source_physical, &source_device)) return NULL;
+  if (!source_device || source_device == target_device) return poly_tensor_retain(tensor);
   PolyUOp *physical = poly_uop_copy_to_device(ctx, source_physical, target_device);
   if (!physical) return NULL;
   PolyTensor *placed = poly_tensor_create_result(
@@ -2298,10 +2299,9 @@ PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *val
    * not wrapper backend defaults. A deviceless value needs no COPY, even when
    * its wrapper was constructed with another backend preference. */
   if (target->device != POLY_DEVICE_DISK) {
-    PolyUOp *target_device = poly_uop_device_uop_cached(ctx, target_physical, NULL);
-    PolyUOp *value_device = poly_uop_device_uop_cached(ctx, value_physical, NULL);
-    if ((!target_device && !target_physical->device_absent) ||
-        (!value_device && !value_physical->device_absent) ||
+    PolyUOp *target_device, *value_device;
+    if (!poly_uop_try_device(ctx, target_physical, &target_device) ||
+        !poly_uop_try_device(ctx, value_physical, &value_device) ||
         (target_device && value_device && target_device != value_device))
       return NULL;
   }
@@ -2351,7 +2351,8 @@ static PolyTensor *tensor_assign_clone(
   PolyUOp *dims[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++)
     dims[i] = poly_uop_shape_dim(ctx, physical, i);
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, physical, NULL);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, physical, &device)) return NULL;
   if (!device) device = poly_device_uop(ctx, owner->device);
   PolyTensor *inputs[] = {owner};
   PolyTensor *out = tensor_empty_uop_result(
@@ -2461,7 +2462,12 @@ PolyTensor *poly_tensor_assign_after(
   return target;
 }
 
-PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor *source) {
+static PolyTensor *tensor_clone_into(
+    PolyCtx *ctx,
+    PolyTensor *target,
+    PolyTensor *source,
+    PolyUOp *target_device
+) {
   if (!poly_tensor_roots_owned_by_ctx(ctx, target) ||
       !poly_tensor_roots_owned_by_ctx(ctx, source) || target == source)
     return NULL;
@@ -2483,11 +2489,11 @@ PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor 
     return NULL;
 
   PolyUOp *placed_source = source_physical;
-  PolyDevice source_device = poly_uop_device(source_physical);
-  if (source_device != POLY_DEVICE_AUTO && source_device != target->device) {
-    PolyUOp *device = poly_device_uop(ctx, target->device);
-    placed_source = poly_uop_copy_to_device(ctx, source_physical, device);
-  }
+  PolyUOp *source_device;
+  if (!target_device && !poly_uop_try_device(ctx, target_physical, &target_device)) return NULL;
+  if (!target_device || !poly_uop_try_device(ctx, source_physical, &source_device)) return NULL;
+  if (source_device && source_device != target_device)
+    placed_source = poly_uop_copy_to_device(ctx, source_physical, target_device);
 
   /* UOp.clone stores src.cast(ret.dtype), after any device copy. empty_like
    * strengthens weak values because weak dtypes cannot own storage. */
@@ -2522,6 +2528,10 @@ PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor 
   return target;
 }
 
+PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor *source) {
+  return tensor_clone_into(ctx, target, source, NULL);
+}
+
 PolyTensor *poly_tensor_clone(PolyCtx *ctx, PolyTensor *source, PolyDevice device) {
   if (!ctx || !source || !tensor_physical_owned_by_ctx(ctx, source)) return NULL;
   if (device == POLY_DEVICE_AUTO) device = source->device;
@@ -2539,12 +2549,14 @@ PolyTensor *poly_tensor_clone(PolyCtx *ctx, PolyTensor *source, PolyDevice devic
     if (!dims[i]) return NULL;
   }
   PolyTensor *inputs[1] = {source};
+  /* Reuse the exact destination instead of walking the freshly constructed
+   * RESHAPE/SHRINK graph to recover it. */
+  PolyUOp *target_device = poly_device_uop(ctx, device);
   PolyTensor *target = tensor_empty_uop_result(
-      ctx, poly_dtype_strong(source->uop_physical->dtype), dims, ndim, poly_device_uop(ctx, device),
-      inputs, 1
+      ctx, poly_dtype_strong(source->uop_physical->dtype), dims, ndim, target_device, inputs, 1
   );
   if (!target) return NULL;
-  if (!poly_tensor_clone_into(ctx, target, source)) {
+  if (!tensor_clone_into(ctx, target, source, target_device)) {
     poly_tensor_release(target);
     return NULL;
   }
@@ -2590,7 +2602,8 @@ static PolyUOp *tensor_exact_logical_resource_from_physical(PolyCtx *ctx, PolyUO
   if (!src) return NULL;
   src[0] = tensor_exact_logical_resource_from_physical(ctx, physical->src[0]);
   for (int i = 1; src[0] && i < physical->n_src; i++) {
-    if (poly_uop_device_uop_cached(ctx, physical->src[i], NULL)) src[0] = NULL;
+    PolyUOp *device;
+    if (!poly_uop_try_device(ctx, physical->src[i], &device) || device) src[0] = NULL;
     src[i] = physical->src[i];
   }
   PolyUOp *resource =

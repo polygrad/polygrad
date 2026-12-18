@@ -11,7 +11,7 @@ function normalizeSpec(spec) {
 
 function buildModel(runtime, family, spec, async = false, specialize = true) {
   if (runtime._closing || !runtime._core) throw new Error('polygrad runtime has been disposed')
-  if (runtime._activeAsync > 0) throw new Error('Model construction requires an idle Runtime')
+  if (runtime._asyncBusy) throw new Error('Model construction requires an idle Runtime')
   const api = runtime._core.model
   if (!api) throw new Error('polygrad: model runtime unavailable for this core')
   const json = normalizeSpec(spec)

@@ -60,6 +60,7 @@ PolyUOp *poly_run_rangeify_counted(PolyCtx *ctx, PolyUOp *sink, bool debug, int 
 PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug);
 
 /* C encoding of indexing.py:BufferizeOpts(device=s.device, ...). */
+bool poly_try_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyUOp **device);
 PolyUOp *poly_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyMap *device_memo);
 PolyArg poly_bufferize_opts_for_device(PolyUOp *device, PolyAddrSpace addrspace, bool removable);
 

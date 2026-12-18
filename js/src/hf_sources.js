@@ -53,7 +53,11 @@ async function sourceReader(source, signal) {
   throw new TypeError('checkpoint source must be a URL, Blob, bytes, or {size, read(offset, length)}')
 }
 
-async function importSources(api, config, sources, opts) {
+async function importSources(core, config, sources, opts) {
+  const api = core.model
+  // The runtime lease spans the import. Only the C calls own the module
+  // queue, since an external reader can itself await a device operation.
+  const admit = core.enqueueAsync || (fn => fn())
   const check = ok => {
     if (!ok) throw diagnosticError(api.importLastError(session) || {}, 'polygrad: HF import failed')
   }
@@ -66,7 +70,7 @@ async function importSources(api, config, sources, opts) {
     if (data.length !== length) throw new Error('short or oversized checkpoint range')
     return data
   }
-  const session = await api.hfImportNew(config, opts.maxBatch ?? 1, opts.maxSeqLen ?? 0)
+  const session = await admit(() => api.hfImportNew(config, opts.maxBatch ?? 1, opts.maxSeqLen ?? 0))
   check(session)
   try {
     const readers = []
@@ -79,19 +83,26 @@ async function importSources(api, config, sources, opts) {
       if (length > 100000000 || length > reader.size - 8) throw new Error('invalid safetensors header size')
       const header = new Uint8Array(8 + length)
       header.set(prefix); header.set(await read(reader, 8, length), 8)
-      check(api.hfImportAddFile(session, header, reader.size) === 0)
+      await admit(() => check(api.hfImportAddFile(session, header, reader.size) === 0))
     }
-    check(await api.hfImportBuild(session) === 0)
-    for (;;) {
-      const request = api.hfImportRequest(session)
-      if (!request) break
+    let request = await admit(async () => {
+      check(await api.hfImportBuild(session) === 0)
+      return api.hfImportRequest(session)
+    })
+    while (request) {
       const { file, offset, length } = JSON.parse(request)
-      check(await api.hfImportFeed(session, await read(readers[file], offset, length)) === 0)
+      const data = await read(readers[file], offset, length)
+      request = await admit(async () => {
+        check(await api.hfImportFeed(session, data) === 0)
+        return api.hfImportRequest(session)
+      })
     }
-    const model = api.hfImportFinish(session)
-    check(model)
-    return model
-  } finally { api.hfImportFree(session) }
+    return await admit(() => {
+      const model = api.hfImportFinish(session)
+      check(model)
+      return model
+    })
+  } finally { await admit(() => api.hfImportFree(session)) }
 }
 
 module.exports = { importSources }

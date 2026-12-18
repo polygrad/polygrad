@@ -7,13 +7,17 @@
 #include "device.h"
 #include "engine/realize.h"
 #include "mixin/movement.h"
+#include "mixin/gradient.h"
 #include "bigint.h"
 #include "error.h"
 #include "uop/ops.h"
+#include "uop/spec.h"
 #include "uop/upat.h"
 #include "codegen/simplify.h"
 #include <unistd.h>
 #include <sys/stat.h>
+#include "schedule/multi.h"
+#include "schedule/indexing.h"
 #include "schedule/rangeify.h"
 #include <assert.h>
 #include <math.h>
@@ -450,6 +454,44 @@ static void check_device_query_allocations(void) {
   fail_at = -1;
 }
 
+/* An imported BUFFER can name a device not yet interned in this context.
+ * Fail the DEVICE allocation after the candidate handle, before publication. */
+static void check_residency_device_failure(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyParamArg arg = {
+      .slot = 0, .addrspace = POLY_ADDR_GLOBAL, .dtype = POLY_FLOAT32, .device = "CPU:1"};
+  PolyUOp *buf = poly_uop1(
+      ctx, POLY_OP_BUFFER, POLY_FLOAT32, poly_uop_const_int(ctx, 1), poly_arg_param(&arg)
+  );
+  float data = 3, replacement = 5;
+  PolyBuffer candidate = {
+      .ptr = &replacement, .nbytes = sizeof(replacement), .device = POLY_DEVICE_INTERP};
+  PolyBuffer *old = NULL;
+  for (int i = 0; i < 5; i++) {
+    PolyCompilerQuery query = {0};
+    allocations = 0;
+    fail_at = i < 3 ? 1 : 0;
+    poly_active_compiler_query = &query;
+    int rc = i == 0   ? poly_buffer_set(ctx, buf, &data, sizeof(data), POLY_DEVICE_CPU)
+             : i == 1 ? poly_buffer_attach(ctx, buf, &candidate)
+             : i == 2 ? poly_buffer_adopt(ctx, buf, &candidate)
+             : i == 3 ? poly_buffer_ensure_device_allocated(ctx, buf, POLY_DEVICE_INTERP)
+                      : poly_buffer_ensure_device_current(ctx, buf, POLY_DEVICE_INTERP);
+    poly_active_compiler_query = NULL;
+    fail_at = -1;
+    assert(query.failed && rc == -1 && poly_buffer_get(ctx, buf) == old);
+    if (!old) {
+      assert(!poly_buffer_set(ctx, buf, &data, sizeof(data), POLY_DEVICE_CPU));
+      old = poly_buffer_get(ctx, buf);
+    }
+    assert(old && old->ptr == &data && old->device == POLY_DEVICE_CPU && old->device_uop);
+    assert(!strcmp(old->device_uop->arg.str, "CPU:1"));
+  }
+  assert(!poly_buffer_ensure_device_current(ctx, buf, POLY_DEVICE_INTERP));
+  assert(old->device == POLY_DEVICE_INTERP && old->device_uop == poly_device_uop(ctx, old->device));
+  poly_ctx_destroy(ctx);
+}
+
 /* NEG is checked when filtering virtual roots, AFTER when publishing storage.
  * Neither failure may leave a "realized" expression that rereads mutable x. */
 static void check_realize_device_failure(PolyOps op) {
@@ -510,6 +552,138 @@ static void check_callify_device_failure(PolyOps op) {
   poly_ctx_destroy(ctx);
 }
 
+static void check_stack_device_failure(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *value = poly_uop1(
+      ctx, POLY_OP_BITCAST, POLY_FLOAT32, poly_uop_const_typed(ctx, POLY_INT32, 1), poly_arg_none()
+  );
+  PolyUOp *stack = poly_uop2(ctx, POLY_OP_MSTACK, value->dtype, value, value, poly_arg_none());
+  fail_device_walk = POLY_OP_BITCAST;
+  assert(!poly_type_verify_kernel_graph(ctx, stack));
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(poly_type_verify_kernel_graph(ctx, stack));
+  poly_ctx_destroy(ctx);
+}
+
+static void check_index_device_failure(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop_from_name(ctx, "CPU:1");
+  PolyUOp *buf = poly_uop_new_buffer(ctx, device, 4, POLY_FLOAT32, 0);
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_NEG, buf->dtype, buf, poly_arg_none());
+  PolyUOp *stack = poly_uop2(ctx, POLY_OP_MSTACK, value->dtype, value, value, poly_arg_none());
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *index = poly_uop_index(ctx, stack, &zero, 1);
+  fail_device_walk = POLY_OP_NEG;
+  assert(!poly_pm_rewrite(poly_pm_const_buffer_folding(), ctx, index));
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(!poly_pm_rewrite(poly_pm_const_buffer_folding(), ctx, index));
+  assert(value->device_cache == device);
+  poly_ctx_destroy(ctx);
+}
+
+static void check_gradient_device_failure(PolyOps op) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop_from_name(ctx, "CPU:1");
+  PolyUOp *buf = poly_uop_new_buffer(ctx, device, 4, POLY_FLOAT32, 0);
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_NEG, buf->dtype, buf, poly_arg_none());
+  PolyUOp *other = poly_device_uop(ctx, POLY_DEVICE_INTERP);
+  PolyUOp *x = poly_uop_new_buffer(ctx, device, 4, POLY_FLOAT32, 2), *seed = value, *out = NULL;
+  if (op == POLY_OP_PARAM) {
+    fail_device_walk = POLY_OP_NEG;
+    assert(!poly_uop_param(ctx, 0, value));
+    assert(fail_device_walk == POLY_OP_COUNT);
+    assert(poly_uop_device_uop_cached(ctx, poly_uop_param(ctx, 0, value), NULL) == device);
+    poly_ctx_destroy(ctx);
+    return;
+  }
+  if (op == POLY_OP_COPY) {
+    x = value;
+    seed = poly_uop_new_buffer(ctx, other, 4, POLY_FLOAT32, 1);
+    out = poly_uop_copy_to_device(ctx, x, other);
+  } else {
+    PolyUOp *param = poly_uop_param(ctx, 0, x);
+    PolyUOp *body =
+        poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_mul(ctx, param, param), poly_arg_none());
+    PolyCallInfo info = {.name = "square"};
+    PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
+    out = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, fn, poly_arg_int(0));
+  }
+  PolyUOp *grad = seed;
+  uint8_t present = 7;
+  fail_device_walk = POLY_OP_NEG;
+  int rc = poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present);
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(rc == -1 && grad == seed && present == 7);
+  assert(!poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present) && present == 1);
+  if (op == POLY_OP_COPY) {
+    assert(grad->op == POLY_OP_COPY && grad->src[0] == seed);
+    assert(poly_uop_device_uop_cached(ctx, grad, NULL) == device);
+  } else {
+    assert(grad->op == POLY_OP_GETTUPLE && grad->src[0]->op == POLY_OP_FUNCTION);
+    assert(grad->src[0]->n_src == 3 && grad->src[0]->src[2] == seed);
+  }
+  poly_ctx_destroy(ctx);
+}
+
+static void check_rangeify_device_failure(PolyOps op) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *dev = poly_device_uop_from_name(ctx, "CPU:1");
+  PolyUOp *buf = poly_uop_new_buffer(ctx, dev, 4, POLY_FLOAT32, 0);
+  PolyUOp *shared = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, buf, poly_arg_none());
+  PolyUOp *stores[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *out = poly_uop_new_buffer(ctx, dev, 4, POLY_FLOAT32, i + 1);
+    PolyUOp *value = poly_uop_alu2(ctx, i ? POLY_OP_ADD : POLY_OP_MUL, shared, buf);
+    stores[i] = poly_uop_store_val(ctx, out, value);
+  }
+  PolyUOp *sink = poly_uop(ctx, POLY_OP_SINK, POLY_VOID, stores, 2, poly_arg_none());
+  fail_device_walk = op;
+  PolyUOp *result = poly_run_rangeify(ctx, sink, false);
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(!result);
+  assert(poly_run_rangeify(ctx, sink, false));
+  poly_ctx_destroy(ctx);
+}
+
+static void check_tensor_device_failure(PolyOps op) {
+  PolyCtx *ctx = poly_ctx_new();
+  float initial = 2, actual = 0;
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1}, 1, POLY_DEVICE_INTERP);
+  assert(x && !poly_buffer_write(ctx, poly_tensor_uop_physical(x), &initial, sizeof(initial)));
+  PolyTensor *y = poly_tensor_alu1(ctx, POLY_OP_NEG, x);
+  assert(y);
+  PolyUOp *root = poly_tensor_uop_physical(y), *logical = poly_tensor_uop_logical(y);
+  fail_device_walk = POLY_OP_NEG;
+  if (op == POLY_OP_FUNCTION) {
+    PolyTensor *out;
+    int rc = poly_tensor_function(ctx, &y, 1, &logical, &root, 1, "id", true, false, false, &out);
+    assert(rc == -1 && !out);
+    assert(!poly_tensor_function(ctx, &y, 1, &logical, &root, 1, "id", true, false, false, &out));
+    assert(poly_tensor_uop_physical(out)->src[0]->src[1] == root);
+    poly_tensor_release(out);
+  } else if (op == POLY_OP_COPY) {
+    assert(!poly_tensor_to_device(ctx, y, POLY_DEVICE_INTERP));
+    PolyTensor *same = poly_tensor_to_device(ctx, y, POLY_DEVICE_INTERP);
+    assert(same == y);
+    poly_tensor_release(same);
+  } else if (op == POLY_OP_MSTACK) {
+    const char *names[] = {"CPU", "CPU:1"};
+    PolyUOp *device = poly_device_uop_from_names(ctx, names, 2);
+    PolyUOp *copy = poly_uop_copy_to_device(ctx, root, device);
+    assert(!poly_apply_multi_pm(ctx, copy));
+    PolyUOp *stack = poly_apply_multi_pm(ctx, copy);
+    assert(stack && stack->op == POLY_OP_MSTACK && stack->n_src == 2);
+    assert(poly_uop_device_uop_cached(ctx, stack, NULL) == device);
+  } else {
+    assert(poly_tensor_read(ctx, y, &actual, sizeof(actual)) == -1 && actual == 0);
+    assert(!poly_tensor_read(ctx, y, &actual, sizeof(actual)) && actual == -2);
+  }
+  assert(fail_device_walk == POLY_OP_COUNT);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--fallback") == 0) {
     check_disabled();
@@ -533,6 +707,18 @@ int main(int argc, char **argv) {
   }
   check_traversal_allocations();
   check_device_query_allocations();
+  check_residency_device_failure();
+  check_stack_device_failure();
+  check_index_device_failure();
+  check_rangeify_device_failure(POLY_OP_NEG);
+  check_rangeify_device_failure(POLY_OP_SINK);
+  check_gradient_device_failure(POLY_OP_PARAM);
+  check_gradient_device_failure(POLY_OP_FUNCTION);
+  check_gradient_device_failure(POLY_OP_COPY);
+  check_tensor_device_failure(POLY_OP_FUNCTION);
+  check_tensor_device_failure(POLY_OP_COPY);
+  check_tensor_device_failure(POLY_OP_MSTACK);
+  check_tensor_device_failure(POLY_OP_BUFFER);
   check_realize_device_failure(POLY_OP_NEG);
   check_realize_device_failure(POLY_OP_AFTER);
   check_callify_device_failure(POLY_OP_NEG);

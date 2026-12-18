@@ -15,7 +15,7 @@ function createBoundTransformerClass(runtime) {
     static fromModel(model) {
       if (!(model instanceof runtime.Model)) throw new TypeError('Transformer.fromModel requires this Runtime\'s Model')
       model._requireOpen()
-      if (runtime._activeAsync > 0) throw new Error('Transformer adoption requires an idle Runtime')
+      if (runtime._asyncBusy) throw new Error('Transformer adoption requires an idle Runtime')
       if (model instanceof Transformer) return model
       return Transformer._adoptBuilt(model)
     }
@@ -50,13 +50,13 @@ function createBoundTransformerClass(runtime) {
 
     get decodePosition() {
       this._requireOpen()
-      if (this._rt._activeAsync > 0) throw new Error('await pending Runtime operations before reading decodePosition')
+      if (this._rt._asyncBusy) throw new Error('await pending Runtime operations before reading decodePosition')
       return this._rt._core.transformer.decodePosition(this._transformer)
     }
 
     rewind(position) {
       this._requireOpen()
-      if (this._rt._activeAsync > 0) throw new Error('await pending Runtime operations before rewinding')
+      if (this._rt._asyncBusy) throw new Error('await pending Runtime operations before rewinding')
       if (!Number.isInteger(position) || position < 0 || position > 2147483647)
         throw new RangeError('rewind position must fit a nonnegative int32')
       if (this._rt._core.transformer.rewind(this._transformer, position) !== 0) throw this._transformerError('decoder rewind failed')

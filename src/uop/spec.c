@@ -240,19 +240,23 @@ static bool stack_source_is_kernel_value(PolyUOp *u) {
 }
 
 static bool mstack_is_kernel_value(PolyCtx *ctx, PolyUOp *u) {
-  bool all_scalar_devices = true;
   for (int i = 0; i < u->n_src; i++) {
-    PolyUOp *device = poly_uop_device_uop_cached(ctx, u->src[i], NULL);
-    if (!device || device->arg.kind != POLY_ARG_STRING) {
-      all_scalar_devices = false;
-      break;
+    PolyUOp *device;
+    if (!poly_uop_try_device(ctx, u->src[i], &device)) {
+      poly_error_set(
+          ctx, "OUT_OF_MEMORY", "schedule.verify_kernel_graph", "could not resolve MSTACK device"
+      );
+      return false;
     }
+    if (!device) {
+      // Only a repeated, proven deviceless value can stand for every lane.
+      for (int j = 1; j < u->n_src; j++)
+        if (u->src[j] != u->src[0]) return false;
+      return true;
+    }
+    if (device->arg.kind != POLY_ARG_STRING) return false;
   }
-  if (all_scalar_devices) return true;
-  if (u->n_src == 0) return true;
-  for (int i = 1; i < u->n_src; i++)
-    if (u->src[i] != u->src[0]) return false;
-  return poly_uop_device_uop_cached(ctx, u->src[0], NULL) == NULL;
+  return true;
 }
 
 static bool mselect_is_kernel_value(PolyCtx *ctx, PolyUOp *u) {

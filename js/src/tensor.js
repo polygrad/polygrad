@@ -2845,7 +2845,7 @@ function createBoundTensorClass(runtime) {
     // Threshold ties stay eligible, including when selection discards tied candidates.
     sampleLogits({ temperature = 1, topK = 0, keepdim = false } = {}) {
       this._requireLive()
-      if (_runtime._activeAsync > 0 || _runtime._closing) throw new Error('polygrad runtime has active async work')
+      if (_runtime._asyncBusy || _runtime._closing) throw new Error('polygrad runtime has active async work')
       if (!Number.isInteger(topK) || !this.shape.length || topK < 0 || topK > Math.min(this.shape.at(-1), 2147483647)) {
         throw new RangeError('topK is out of range')
       }
@@ -2866,7 +2866,7 @@ function createBoundTensorClass(runtime) {
       p = Number(p)
       if (!(p >= 0 && p <= 1)) throw new RangeError(`p=${p} is out of range [0, 1]`)
       if (!Tensor.training || p === 0) return this
-      if (_runtime._activeAsync > 0 || _runtime._closing) throw new Error('polygrad runtime has active async work')
+      if (_runtime._asyncBusy || _runtime._closing) throw new Error('polygrad runtime has active async work')
       return this._makeResultFromCore(ffi.poly_tensor_dropout(this._ctx, this._tensor, p, Boolean(Tensor.training)))
     }
 
@@ -2883,7 +2883,7 @@ function createBoundTensorClass(runtime) {
       if (isCausal && attnMask !== null) throw new Error('cannot set attn_mask when is_causal=True')
       if (!(dropoutP >= 0 && dropoutP <= 1)) throw new RangeError(`p=${dropoutP} is out of range [0, 1]`)
       // This graph-building call is synchronous, never an Asyncify queue lease.
-      if (_runtime._activeAsync > 0 || _runtime._closing) throw new Error('polygrad runtime has active async work')
+      if (_runtime._asyncBusy || _runtime._closing) throw new Error('polygrad runtime has active async work')
       return this._makeResultFromCore(ffi.poly_tensor_sdpa(
         this._ctx, this._tensor, key._tensor, value._tensor, attnMask ? attnMask._tensor : null,
         dropoutP, isCausal, enableGqa, Boolean(Tensor.training)))
