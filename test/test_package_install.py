@@ -49,6 +49,7 @@ def copy_sdk_fixtures(work):
 
 def python_install(work, env, wheel=False, sdk=False):
     artifact = only_artifact(ROOT / 'py/dist', 'polygrad-*.whl' if wheel else 'polygrad-*.tar.gz')
+    artifact_hash = hashlib.sha256(artifact.read_bytes()).hexdigest()
     venv = work / 'venv'
     run([sys.executable, '-m', 'venv', str(venv)], work, env, work / 'venv.log')
     interpreter = venv / 'bin/python'
@@ -60,6 +61,9 @@ def python_install(work, env, wheel=False, sdk=False):
         copy_sdk_fixtures(work)
         run([str(interpreter), '-I', str(ROOT / 'test/test_extension_sdk.py'), 'python'],
             work, env, work / 'sdk.log')
+    if hashlib.sha256(artifact.read_bytes()).hexdigest() != artifact_hash:
+        raise RuntimeError('Python artifact changed during package checks')
+    (work / 'SHA256SUMS').write_text(f'{artifact_hash}  {artifact.name}\n', encoding='utf-8')
     # Retain logs and provenance; discard the bulky isolated virtualenv on pass.
     if venv.exists():
         shutil.rmtree(venv)

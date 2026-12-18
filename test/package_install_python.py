@@ -17,7 +17,8 @@ from polygrad.llm.gguf import ggml_data_to_tensor
 
 prefix = Path(sys.prefix).resolve()
 assert Path(polygrad.__file__).resolve().is_relative_to(prefix), polygrad.__file__
-assert Path(_ffi.get_lib()._name).resolve().is_relative_to(prefix), _ffi.get_lib()._name
+library = Path(_ffi.get_lib()._name).resolve()
+assert library.is_relative_to(prefix), library
 assert Path(np.__file__).resolve().is_relative_to(prefix), np.__file__
 print({'python': sys.version, 'numpy': np.__version__}, flush=True)
 assert polygrad.optim is optim
@@ -65,6 +66,27 @@ polygrad.clear_schedule_cache()
 polygrad.collect()
 np.testing.assert_array_equal(restored.forward(x=np.array([7], np.float32))['prediction'], [7])
 restored.free()
+
+# Correct predictions alone do not prove a composed export excluded training data.
+samples = np.arange(19, dtype=np.float32)
+x, history, scale = Tensor.empty(1), Tensor(samples), Tensor([2.])
+child = Model.from_callable(lambda x: {'fit': x + history, 'serve': x * scale},
+                            inputs={'x': x}, params={'history': history, 'scale': scale})
+parent = Model.from_callable(lambda x: child.forward(x=x)['serve'], inputs={'x': x})
+child.dispose()
+payload = parent.save()
+parent.dispose()
+assert samples.tobytes() not in payload
+predictor = Model.load(payload)
+np.testing.assert_array_equal(predictor.forward(x=np.array([3], np.float32))['output'], [6])
+assert {b['name'] for b in predictor.bindings()} == {'x', 'output', '__model.0'}
+assert _ffi.get_lib().poly_model_call(predictor._ptr, b'missing', None, 0) != 0
+cause = predictor.last_error()
+predictor.dispose()
+assert cause.code and 'missing' in str(cause)
+scale.square().sum().backward()
+assert scale.grad.item() == 4
+
 cell = LSTMCell(2, 2, bias=False)
 cell.weight_ih = Tensor.zeros(8, 2)
 cell.weight_hh = Tensor.zeros(8, 2)
@@ -81,6 +103,7 @@ with Context(TRAINING=1):
 assert polygrad.TRAINING.value == 0
 np.testing.assert_allclose(p.numpy(), [[1.03743243, 2.11009645], [2.77558279, 4.05183554]],
                            atol=2e-5, rtol=2e-5)
-print({'package': polygrad.__file__, 'library': _ffi.get_lib()._name,
+print({'package': polygrad.__file__, 'library': str(library),
+       'sha256': hashlib.sha256(library.read_bytes()).hexdigest(), 'capture': True, 'backward': True,
        'tensor': True, 'model_bundle': True, 'lstm': True, 'muon': True, 'cache_clear': True,
        'gguf_iq3_xxs': True})

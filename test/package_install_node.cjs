@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { createHash } = require('node:crypto')
+const { readFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const local = createRequire(path.join(process.cwd(), 'package.json'))
 const resolved = local.resolve('polygrad')
@@ -46,6 +48,28 @@ for (const convert of (expected === 'native' ? [false, true] : [true])) {
     result.dispose(); output.dispose(); input.dispose()
   }
 }
+
+// A correct prediction can still carry the unused training data in the bundle.
+const x = Tensor.empty([1]), scale = new Tensor(Float32Array.of(2))
+const samples = Float32Array.from({ length: 19 }, (_, i) => i)
+const history = new Tensor(samples)
+const child = rt.Model.fromCallable(({ x }) => ({ fit: x.add(history), serve: x.mul(scale) }),
+  { inputs: { x }, params: { history, scale } })
+const parent = rt.Model.fromCallable(({ x }) => child.forward({ x }).serve, { inputs: { x } })
+child.dispose()
+const payload = parent.save()
+parent.dispose()
+assert(!Buffer.from(payload).includes(Buffer.from(samples.buffer)))
+const predictor = rt.Model.load(payload)
+assert.deepEqual([...predictor.forward({ x: Float32Array.of(3) }).output], [6])
+assert.deepEqual(predictor.bindings().map(b => b.name).sort(), ['__model.0', 'output', 'x'])
+assert.throws(() => predictor.forward({ x: Int32Array.of(3) }))
+const cause = predictor.lastError()
+predictor.dispose()
+assert(cause.code && cause.message.includes('float32'))
+scale.square().sum().backward()
+assert.equal(scale.grad.item(), 4)
+
 const cell = new rt.nn.LSTMCell(2, 2, {bias: false})
 cell.weightIh = Tensor.zeros(8, 2)
 cell.weightHh = Tensor.zeros(8, 2)
@@ -68,4 +92,9 @@ rt.Context({ TRAINING: 1 }, () => {
 })
 assert.equal(rt.TRAINING.value, false)
 rt.dispose()
-console.log(JSON.stringify({ package: resolved, core: expected, tensor: true, modelBundle: true, lstm: true, muon: true, cacheClear: true }))
+const library = path.resolve('node_modules/polygrad',
+  expected === 'native' ? 'build/Release/polygrad_napi.node' : 'wasm/core.sync.js')
+assert(require.cache[library], library)
+const sha256 = createHash('sha256').update(readFileSync(library)).digest('hex')
+console.log(JSON.stringify({ package: resolved, core: expected, library, sha256, capture: true,
+  backward: true, tensor: true, modelBundle: true, lstm: true, muon: true, cacheClear: true }))
