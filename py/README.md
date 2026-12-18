@@ -542,6 +542,19 @@ The parent owns a copy of the weights. Updating or disposing the child
 leaves the parent unchanged. Both copies occupy memory until you dispose
 the child.
 
+For a prediction-only export, return only the prediction from the parent
+callable, for example `return child.forward(x=x)['serve']`. Returning both
+`fit` and `serve` keeps state for both even if the only entrypoint exposes
+just `serve`. The checkpoint also keeps explicitly named parent state and
+state used by the loss or updates.
+
+**Review existing exports before sharing them.** In versions 0.7.2, 0.8.0
+and 0.8.1, a parent could also save unused child state, including training
+observations. Inspect `model.bindings()` and check each `__model.*` buffer
+locally with `model.read_buffer(name)`. If you find unexpected data,
+rebuild the parent from its original callable with the fix and verify the
+new bundle. Resaving the old bundle preserves its named state.
+
 Use static shapes or bounded inputs with matching bounds and shared
 dimension identities. Named state has fixed shapes. Pass state explicitly
 as inputs and outputs. Child graphs with internal writes, integer

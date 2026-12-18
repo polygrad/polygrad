@@ -436,6 +436,10 @@ Explicitly named parent state still belongs to the checkpoint. During
 training, child weights stay frozen while gradients flow through the
 child's inputs to the parent's trainable parameters.
 
+For a prediction-only export, return only the prediction from the parent
+callable. If it returns both `fit` and `serve`, the checkpoint keeps state
+for both, even when the only entrypoint exposes just `serve`.
+
 **Review existing exports before sharing them.** In versions 0.7.2, 0.8.0
 and 0.8.1, a parent built by calling another Model could save unused
 child state, including training observations. Inspect `model.bindings()`

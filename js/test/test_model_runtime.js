@@ -3007,7 +3007,7 @@ async function checkCapturedStateSelection(pg) {
   const {Model, Tensor} = pg
   const x = Tensor.empty([1]), data = new Tensor(Float32Array.of(17, 18)), scale = new Tensor(Float32Array.of(2))
   const parents = new Map()
-  let child, training, checkpoint
+  let child, training, checkpoint, allOutputs
   try {
     child = await Model.fromCallableAsync(({x}) => ({fit:x.add(data), serve:x.mul(scale)}), {
       inputs:{x}, params:{data, scale}, entrypoints:[
@@ -3024,6 +3024,10 @@ async function checkCapturedStateSelection(pg) {
       }
       parents.set(route, await Model.fromCallableAsync(predict, {inputs:{x}}))
     }
+    // Narrowing the parent's call signature still saves both returned outputs.
+    allOutputs = await Model.fromCallableAsync(({x}) => child.call('both', {x}), {
+      inputs:{x}, entrypoints:[{name:'forward', inputs:['x'], outputs:['serve']}],
+    })
     // The first pass uses only scale. The loss also needs the earlier data
     // binding, so numbering the first pass prematurely would swap the weights.
     training = await Model.fromCallableAsync(({x}) => {
@@ -3043,6 +3047,15 @@ async function checkCapturedStateSelection(pg) {
         if (route !== 'neither') assertClose(await restored.readBufferAsync('__model.0'), [2], 0)
       } finally { await restored.dispose() }
     }
+    const restored = Model.load(await allOutputs.saveAsync())
+    try {
+      await restored.placeAsync(String(pg.device).toUpperCase())
+      const result = await restored.forwardAsync({x:Float32Array.of(3)})
+      assert(Object.keys(result).join() === 'serve', 'unexpected entrypoint outputs')
+      assertClose(result.serve, [6], 0)
+      assert(restored.bindings().some(b=>b.name === 'fit'), 'missing returned fit output')
+      assertClose(await restored.readBufferAsync('__model.0'), [17,18], 0)
+    } finally { await restored.dispose() }
     checkpoint = Model.load(await training.saveAsync())
     await checkpoint.placeAsync(String(pg.device).toUpperCase())
     const inputs = {x:Float32Array.of(3)}
@@ -3051,7 +3064,7 @@ async function checkCapturedStateSelection(pg) {
     assertClose(await checkpoint.readBufferAsync('__model.0'), [17,18], 0)
     assertClose(await checkpoint.readBufferAsync('__model.1'), [2], 0)
   } finally {
-    await checkpoint?.dispose(); await training?.dispose()
+    await checkpoint?.dispose(); await training?.dispose(); await allOutputs?.dispose()
     for (const parent of parents.values()) await parent.dispose()
     await child?.dispose(); x.dispose(); data.dispose(); scale.dispose()
   }

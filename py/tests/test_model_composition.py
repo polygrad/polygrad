@@ -91,6 +91,34 @@ def test_capture_only_keeps_state_used_by_selected_entrypoint(rt, saved, route):
         restored.dispose()
 
 
+@pytest.mark.parametrize('return_both', [False, True])
+def test_parent_entrypoint_limits_calls_but_capture_follows_returned_outputs(rt, return_both):
+    T, M = rt.Tensor, rt.Model
+    observations = np.arange(19, dtype=np.float32)
+    x, data, scale = T.empty(1), T(observations), T([2.])
+    child = M(lambda x: {'fit': x + data, 'serve': x * scale},
+              inputs={'x': x}, params={'data': data, 'scale': scale})
+
+    def predict(x):
+        outputs = child.forward(x=x)
+        return outputs if return_both else {'serve': outputs['serve']}
+
+    parent = M(predict, inputs={'x': x},
+               entrypoints=[dict(name='forward', inputs=['x'], outputs=['serve'])])
+    child.dispose()
+    binary = parent.save()
+    parent.dispose()
+    assert (observations.tobytes() in binary) == return_both
+    restored = M.load(binary)
+    try:
+        result = restored.forward(x=np.array([3.], np.float32))
+        assert set(result) == {'serve'}
+        np.testing.assert_array_equal(result['serve'], [6.])
+        assert ('fit' in {b['name'] for b in restored.bindings()}) == return_both
+    finally:
+        restored.dispose()
+
+
 def test_capture_keeps_child_state_used_only_by_aux_assignment(rt):
     T, M = rt.Tensor, rt.Model
     x, data, scale = T.empty(1), T([7.]), T([2.])
