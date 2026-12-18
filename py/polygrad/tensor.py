@@ -5,6 +5,7 @@ Supports float32 (default) and float64 dtypes.
 
 import ctypes
 import functools
+import itertools
 import math
 import operator
 import pathlib
@@ -1153,22 +1154,20 @@ class Tensor:
         the mandatory physical/current root; retained logical provenance is
         never an execution fallback.
         """
-        targets = []
-        stale_refs = []
+        candidates = []
         ctx_key = _ptr_value(self._ctx)
         for tref in list(all_tensors):
             t = tref()
             if t is None:
-                stale_refs.append(tref)
-                continue
-            if _ptr_value(t._ctx) != ctx_key:
-                continue
-            current_raw = _ffi._lib.poly_tensor_gradient_target(self._ctx, self._tensor, t._tensor)
-            if current_raw:
-                targets.append((t, current_raw))
-        for tref in stale_refs:
-            all_tensors.pop(tref, None)
-        return targets
+                all_tensors.pop(tref, None)
+            elif t._tensor and (t._ctx is self._ctx or _ptr_value(t._ctx) == ctx_key):
+                candidates.append(t)
+        n = len(candidates)
+        handles = (_ffi._ptr * n)(*[t._tensor for t in candidates])
+        selected = (ctypes.c_uint8 * n)()
+        if _ffi._lib.poly_tensor_gradient_targets(self._ctx, self._tensor, handles, n, selected):
+            raise RuntimeError('gradient target discovery failed')
+        return tuple(itertools.compress(candidates, selected))
 
     @staticmethod
     def _grad_many_raw(ctx, root, initial_grad, wrts, *, return_present=False):
@@ -4303,8 +4302,7 @@ class Tensor:
 
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
-        target_entries = self._live_grad_targets()
-        targets = tuple(target for target, _ in target_entries)
+        targets = self._live_grad_targets()
         for target, grad_tensor in zip(
             targets, self.gradient(*targets, gradient=gradient)
         ):

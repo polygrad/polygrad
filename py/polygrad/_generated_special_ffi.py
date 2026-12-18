@@ -716,6 +716,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_getitem
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_tensor_gradient_targets':
+        fn = lib.poly_tensor_gradient_targets
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_uint8)]
     if only is None or only == 'poly_tensor_interpolate':
         fn = lib.poly_tensor_interpolate
         fn.restype = ctypes.c_void_p

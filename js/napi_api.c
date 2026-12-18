@@ -2056,9 +2056,9 @@ static bool napi_read_tensor_ptr_array(
   }
 
   uint32_t n = 0;
-  napi_get_array_length(env, val, &n);
-  if (expected_len >= 0 && (int)n != expected_len) {
-    napi_throw_error(env, NULL, "polygrad: optimizer tensor array length mismatch");
+  if (napi_get_array_length(env, val, &n) != napi_ok || n > INT_MAX ||
+      (expected_len >= 0 && (int)n != expected_len)) {
+    napi_throw_error(env, NULL, "polygrad: tensor array length mismatch");
     return false;
   }
 
@@ -2069,7 +2069,10 @@ static bool napi_read_tensor_ptr_array(
   }
   for (uint32_t i = 0; i < n; i++) {
     napi_value el;
-    napi_get_element(env, val, i, &el);
+    if (napi_get_element(env, val, i, &el) != napi_ok) {
+      free(arr);
+      return false;
+    }
     arr[i] = get_external(env, el);
   }
   *out = arr;
@@ -2095,6 +2098,34 @@ static bool napi_read_tensor_ptr_array_len(
   if (!napi_read_tensor_ptr_array(env, val, (int)n, false, out)) return false;
   *out_n = (int)n;
   return true;
+}
+
+static napi_value napi_poly_tensor_gradient_targets(napi_env env, napi_callback_info info) {
+  napi_value argv[3], buffer, result;
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "expected context, loss and candidates");
+    return NULL;
+  }
+  PolyTensor **candidates = NULL;
+  int n = 0;
+  if (!napi_read_tensor_ptr_array_len(env, argv[2], &candidates, &n)) return NULL;
+  void *selected;
+  napi_status status = napi_create_arraybuffer(env, (size_t)n, &selected, &buffer);
+  int rc = status == napi_ok
+               ? poly_tensor_gradient_targets(
+                     get_external(env, argv[0]), get_external(env, argv[1]), candidates, n, selected
+                 )
+               : -1;
+  free(candidates);
+  NAPI_CALL(env, status);
+  if (rc) {
+    napi_throw_error(env, NULL, "gradient target discovery failed");
+    return NULL;
+  }
+  NAPI_CALL(env, napi_create_typedarray(env, napi_uint8_array, n, buffer, 0, &result));
+  return result;
 }
 
 static napi_value napi_poly_jit_new(napi_env env, napi_callback_info info) {

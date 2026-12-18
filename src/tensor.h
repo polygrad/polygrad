@@ -416,6 +416,16 @@ PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *tar
 /* Borrowed current root if this live frontend Tensor is an eligible backward
  * target. Frontends own their weak wrapper registries; C owns graph admission. */
 PolyUOp *poly_tensor_gradient_target(PolyCtx *ctx, PolyTensor *loss, PolyTensor *candidate);
+/* One loss traversal for a frontend registry snapshot. Each candidate gets a
+ * byte (0 or 1) in registry order, including repeated aliases. On failure
+ * return -1 without publishing a partial selection. All handles are borrowed. */
+int poly_tensor_gradient_targets(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor **candidates,
+    int n,
+    uint8_t *selected
+);
 
 PolyTensor *poly_tensor_contiguous_backward(PolyCtx *ctx, PolyTensor *src);
 

@@ -1548,6 +1548,20 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_schedule_cache_clear: (ctx) => Module._poly_schedule_cache_clear(ctx),
     poly_ctx_stats: readCtxStats,
     poly_ctx_reset_counters: (ctx) => Module._poly_ctx_reset_counters(ctx),
+    poly_tensor_gradient_targets: (ctx, loss, candidates) => {
+      const n = candidates.length
+      if (!n) return new Uint8Array()
+      // Borrowed wasm32 handles followed by one selection byte per wrapper.
+      const ptr = n <= 0xffffffff / 5 && malloc(n * 5)
+      if (!ptr) throw new Error('gradient target allocation failed')
+      try {
+        heap32().set(candidates, ptr >>> 2)
+        const selected = ptr + n * 4
+        if (Module._poly_tensor_gradient_targets(ctx, loss, ptr, n, selected))
+          throw new Error('gradient target discovery failed')
+        return heapU8().slice(selected, selected + n)
+      } finally { Module._free(ptr) }
+    },
     poly_uop_grad_many: (ctx, loss, initialGrad, targets) => {
       const n = targets.length
       const wrtsPtr = malloc(n * 4)

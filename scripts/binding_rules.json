@@ -692,6 +692,7 @@
   "poly_tensor_getitem": {"manual":["python","native","wasm"]},
   "poly_tensor_gradient": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_gradient_target": {"frontend":"direct"},
+  "poly_tensor_gradient_targets": {"manual":["python","native","wasm"]},
   "poly_tensor_groupnorm_apply": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_hardsigmoid": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_hardswish": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},

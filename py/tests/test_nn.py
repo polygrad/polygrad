@@ -1539,6 +1539,27 @@ class TestParameterMarkerParity:
 class TestLiveTensorBackward:
     """Tests for tinygrad-style live-UOp gradient target discovery."""
 
+    def test_backward_scans_loss_once_and_preserves_aliases(self, monkeypatch):
+        x = Tensor([2.0])
+        aliases = [x.square() for _ in range(8)]
+        idle = [Tensor([float(i)]) for i in range(64)]
+        loss = aliases[0].sum()
+        calls = 0
+        single = _ffi._lib.poly_tensor_gradient_target
+
+        def count(*args):
+            nonlocal calls
+            calls += 1
+            return single(*args)
+
+        monkeypatch.setattr(_ffi._lib, 'poly_tensor_gradient_target', count)
+        for step in (1, 2):
+            loss.backward()
+            assert x.grad.item() == 4 * step
+            assert all(t.grad.item() == step for t in aliases)
+            assert all(t.grad is None for t in idle)
+        assert calls == 0, 'backward walked the loss separately for each live Tensor'
+
     def test_two_segment_chain(self):
         """Gradient flows through a lazy matmul chain."""
         Tensor.manual_seed(42)

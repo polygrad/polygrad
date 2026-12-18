@@ -1826,9 +1826,121 @@ static PolyUOp **toposort_result_alloc(PolyCtx *ctx, int cap, PolyTopoResultStor
   }
 }
 
-/* Shared iterative DFS worker. Either `gate_simple` or `gate_user` may be
- * non-NULL (never both). The gate signature difference is bridged here so
- * callers can use closure-style gating without another whole copy. */
+/* Only pointer membership is needed here. Keep the common small graph local
+ * and use one pointer per slot, with NULL reserved for an empty slot. */
+struct PolyUOpSet {
+  PolyUOp **slots;
+  size_t cap, len;
+  PolyUOp *small[64];
+};
+
+static inline PolyUOp **uop_slot(const PolyUOpSet *set, const PolyUOp *node) {
+  size_t i = poly_ptr_hash(node) & (set->cap - 1);
+  while (set->slots[i] && set->slots[i] != node)
+    i = (i + 1) & (set->cap - 1);
+  return set->slots + i;
+}
+
+static bool uop_set_grow(PolyUOpSet *set) {
+  size_t cap = set->cap;
+  if (cap > SIZE_MAX / 2 / sizeof(*set->slots)) return false;
+  PolyUOp **slots = poly_compiler_calloc(cap * 2, sizeof(*slots));
+  if (!slots) return false;
+  PolyUOp **old = set->slots;
+  set->slots = slots;
+  set->cap = cap * 2;
+  for (size_t i = 0; i < cap; i++)
+    if (old[i]) *uop_slot(set, old[i]) = old[i];
+  if (old != set->small) free(old);
+  return true;
+}
+
+static void uop_set_clear(PolyUOpSet *set) {
+  if (set->slots != set->small) free(set->slots);
+}
+
+/* A frame holds only the next unvisited edge. Pushing all siblings can
+ * require space proportional to the edge count on a deep, wide DAG.
+ * Immutable UOps cannot cycle, so an admitted node cannot be encountered
+ * again until after emission. A rejected gate stays eligible on later edges. */
+static bool topo_walk(
+    PolyCtx *ctx,
+    PolyUOp *root,
+    bool (*gate_simple)(PolyUOp *),
+    bool (*gate_user)(PolyUOp *, void *),
+    void *user_data,
+    bool enter_calls,
+    PolyUOpSet *seen,
+    PolyTopoResultStorage storage,
+    PolyUOp ***out
+) {
+  typedef struct {
+    PolyUOp *node;
+    unsigned next;
+  } Frame;
+  Frame local[32], *stack = local;
+  size_t depth = 0, stack_cap = sizeof(local) / sizeof(*local);
+  seen->slots = seen->small;
+  seen->cap = sizeof(seen->small) / sizeof(*seen->small);
+  size_t n = 0, cap = 64;
+  PolyUOp **result = out ? toposort_result_alloc(ctx, cap, storage) : NULL;
+  if (out && !result) goto fail;
+
+  PolyUOp *node = root;
+  for (;;) {
+    PolyUOp **slot = uop_slot(seen, node);
+    if (!*slot && (!gate_simple || gate_simple(node)) &&
+        (!gate_user || gate_user(node, user_data))) {
+      if (seen->len == INT_MAX) goto fail;
+      if (seen->len >= seen->cap / 4 * 3) {
+        if (!uop_set_grow(seen)) goto fail;
+        slot = uop_slot(seen, node);
+      }
+      *slot = node;
+      seen->len++;
+      if (depth == stack_cap) {
+        if (stack_cap > SIZE_MAX / 2 / sizeof(*stack)) goto fail;
+        stack_cap *= 2;
+        Frame *grown =
+            poly_compiler_realloc(stack == local ? NULL : stack, stack_cap * sizeof(*stack));
+        if (!grown) goto fail;
+        if (stack == local) memcpy(grown, local, sizeof(local));
+        stack = grown;
+      }
+      bool opaque = !enter_calls && (node->op == POLY_OP_CALL || node->op == POLY_OP_FUNCTION);
+      stack[depth++] = (Frame){node, opaque ? 1u : 0u};
+    }
+    while (depth) {
+      Frame *frame = &stack[depth - 1];
+      if (frame->next < frame->node->n_src) break;
+      depth--;
+      if (!out) continue;
+      if (n == cap) {
+        if (cap > SIZE_MAX / 2 / sizeof(*result) || cap > INT_MAX / 2) goto fail;
+        cap *= 2;
+        PolyUOp **grown = storage == POLY_TOPO_RESULT_OWNED
+                              ? poly_compiler_realloc(result, cap * sizeof(*result))
+                              : toposort_result_alloc(ctx, cap, storage);
+        if (!grown) goto fail;
+        if (storage != POLY_TOPO_RESULT_OWNED) memcpy(grown, result, n * sizeof(*result));
+        result = grown;
+      }
+      result[n++] = frame->node;
+    }
+    if (!depth) break;
+    Frame *parent = &stack[depth - 1];
+    node = parent->node->src[parent->next++];
+  }
+  if (stack != local) free(stack);
+  if (out) *out = result;
+  return true;
+fail:
+  poly_compiler_query_fail();
+  if (stack != local) free(stack);
+  if (storage == POLY_TOPO_RESULT_OWNED) free(result);
+  return false;
+}
+
 static PolyUOp **toposort_worker(
     PolyCtx *ctx,
     PolyUOp *root,
@@ -1840,121 +1952,33 @@ static PolyUOp **toposort_worker(
     PolyTopoResultStorage storage
 ) {
   if (n_out) *n_out = 0;
-  /* Owned temporary toposorts only traverse immutable UOps and need no arena.
-   * This permits tinygrad-style topological symbolic evaluation in helpers
-   * whose complete input is already the root UOp. */
   if (!root || !n_out || (!ctx && storage != POLY_TOPO_RESULT_OWNED)) return NULL;
-  int cap = 256;
-  int n = 0;
-  PolyUOp **result = toposort_result_alloc(ctx, cap, storage);
-  if (!result) return NULL;
-
-  /* Visited set — pointer identity map */
-  PolyMap *visited = poly_map_new(256);
-  if (!visited) {
-    if (storage == POLY_TOPO_RESULT_OWNED) free(result);
-    return NULL;
-  }
-
-  /* DFS stack: pairs of (UOp*, state) where state 0=first visit, 1=children pushed */
-  int stack_cap = 256;
-  int stack_top = 0;
-  PolyUOp **stack = poly_compiler_malloc(stack_cap * sizeof(PolyUOp *));
-  int *state = poly_compiler_malloc(stack_cap * sizeof(int));
-  if (!stack || !state) {
-    free(stack);
-    free(state);
-    poly_map_destroy(visited);
-    if (storage == POLY_TOPO_RESULT_OWNED) free(result);
-    return NULL;
-  }
-
-  stack[stack_top] = root;
-  state[stack_top] = 0;
-  stack_top++;
-
-  while (stack_top > 0) {
-    PolyUOp *u = stack[stack_top - 1];
-    int s = state[stack_top - 1];
-
-    uint32_t vh = poly_ptr_hash(u);
-    if (s == 0 && poly_map_get(visited, vh, u, poly_ptr_eq) != NULL) {
-      stack_top--;
-      continue;
-    }
-
-    if (s == 0) {
-      /* Gate check: if gate returns false, skip this subtree entirely */
-      bool pass = true;
-      if (gate_simple && !gate_simple(u)) pass = false;
-      if (gate_user && !gate_user(u, user_data)) pass = false;
-      if (!pass) {
-        stack_top--;
-        continue;
-      }
-      /* First visit: push children in reverse order */
-      state[stack_top - 1] = 1;
-      /* CALL/FUNCTION src[0] is the opaque callee body. External arguments
-       * remain ordinary graph inputs when enter_calls=false. */
-      bool opaque_body = u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION;
-      int start = (!enter_calls && opaque_body && u->n_src > 0) ? 1 : 0;
-      for (int i = u->n_src - 1; i >= start; i--) {
-        uint32_t ch = poly_ptr_hash(u->src[i]);
-        if (poly_map_get(visited, ch, u->src[i], poly_ptr_eq) != NULL) continue;
-        if (stack_top >= stack_cap) {
-          stack_cap *= 2;
-          PolyUOp **new_stack = poly_compiler_realloc(stack, (size_t)stack_cap * sizeof(PolyUOp *));
-          int *new_state = poly_compiler_realloc(state, (size_t)stack_cap * sizeof(int));
-          if (!new_stack || !new_state) {
-            free(new_stack ? new_stack : stack);
-            free(new_state ? new_state : state);
-            poly_map_destroy(visited);
-            if (storage == POLY_TOPO_RESULT_OWNED) free(result);
-            *n_out = 0;
-            return NULL;
-          }
-          stack = new_stack;
-          state = new_state;
-        }
-        stack[stack_top] = u->src[i];
-        state[stack_top] = 0;
-        stack_top++;
-      }
-    } else {
-      /* Post-order: all children done, emit this node */
-      stack_top--;
-      if (poly_map_get(visited, vh, u, poly_ptr_eq) != NULL) continue;
-      /* Use a non-NULL sentinel as value */
-      poly_map_set(visited, vh, u, (void *)(uintptr_t)1, poly_ptr_eq);
-
-      if (n >= cap) {
-        int new_cap = cap * 2;
-        PolyUOp **new_result =
-            (storage == POLY_TOPO_RESULT_OWNED)
-                ? poly_compiler_realloc(result, (size_t)new_cap * sizeof(PolyUOp *))
-                : toposort_result_alloc(ctx, new_cap, storage);
-        if (!new_result) {
-          free(stack);
-          free(state);
-          poly_map_destroy(visited);
-          if (storage == POLY_TOPO_RESULT_OWNED) free(result);
-          *n_out = 0;
-          return NULL;
-        }
-        if (storage != POLY_TOPO_RESULT_OWNED)
-          memcpy(new_result, result, (size_t)n * sizeof(PolyUOp *));
-        result = new_result;
-        cap = new_cap;
-      }
-      result[n++] = u;
-    }
-  }
-
-  free(stack);
-  free(state);
-  poly_map_destroy(visited);
-  *n_out = n;
+  PolyUOpSet seen = {0};
+  PolyUOp **result = NULL;
+  if (topo_walk(ctx, root, gate_simple, gate_user, user_data, enter_calls, &seen, storage, &result))
+    *n_out = (int)seen.len;
+  uop_set_clear(&seen);
   return result;
+}
+
+PolyUOpSet *poly_uop_reachable_set(PolyUOp *root) {
+  if (!root) return NULL;
+  PolyUOpSet *seen = poly_compiler_calloc(1, sizeof(*seen));
+  if (!seen) return NULL;
+  if (topo_walk(NULL, root, NULL, NULL, NULL, true, seen, POLY_TOPO_RESULT_OWNED, NULL))
+    return seen;
+  poly_uop_set_free(seen);
+  return NULL;
+}
+
+bool poly_uop_set_contains(const PolyUOpSet *set, const PolyUOp *node) {
+  return node && *uop_slot(set, node);
+}
+
+void poly_uop_set_free(PolyUOpSet *set) {
+  if (!set) return;
+  uop_set_clear(set);
+  free(set);
 }
 
 PolyUOp **poly_uop_toposort_ex(
@@ -2461,18 +2485,10 @@ bool poly_uop_has_buffer_identity(const PolyUOp *u) {
 bool poly_uop_reachable(PolyCtx *ctx, PolyUOp *root, PolyUOp *target) {
   if (!ctx || !root || !target) return false;
   if (root == target) return true;
-  int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
-  if (!topo) return false;
-  /* Mirrors tinygrad's `t.uop in loss.uop.toposort()` frontend test. */
-  bool found = false;
-  for (int i = 0; i < n; i++) {
-    if (topo[i] == target) {
-      found = true;
-      break;
-    }
-  }
-  poly_uop_toposort_free(topo);
+  PolyUOpSet seen = {0};
+  bool found = topo_walk(ctx, root, NULL, NULL, NULL, true, &seen, POLY_TOPO_RESULT_OWNED, NULL) &&
+               poly_uop_set_contains(&seen, target);
+  uop_set_clear(&seen);
   return found;
 }
 

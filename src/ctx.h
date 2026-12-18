@@ -122,6 +122,13 @@ PolyScratchMark poly_ctx_scratch_mark(PolyCtx *ctx);
 void poly_ctx_scratch_rewind(PolyCtx *ctx, PolyScratchMark mark);
 void *poly_ctx_scratch_alloc(PolyCtx *ctx, size_t size, size_t align);
 
+/* Membership-only traversal borrows the graph until the next collection.
+ * NULL means traversal failed and must not be interpreted as an empty set. */
+typedef struct PolyUOpSet PolyUOpSet;
+PolyUOpSet *poly_uop_reachable_set(PolyUOp *root);
+bool poly_uop_set_contains(const PolyUOpSet *set, const PolyUOp *node);
+void poly_uop_set_free(PolyUOpSet *set);
+
 PolyUOp **poly_toposort_scratch(PolyCtx *ctx, PolyUOp *root, int *n_out);
 PolyUOp **poly_toposort_ex_user_scratch(
     PolyCtx *ctx,

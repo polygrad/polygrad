@@ -1150,17 +1150,9 @@ function createBoundTensorClass(runtime) {
     }
 
     _liveGradTargets() {
-      const targets = []
-      /* Pinned tensor.py:527-543 discovers targets only through the current
-       * Tensor.uop. Polygrad's corresponding root is mandatory physical. */
-      for (const t of liveTensorSnapshot()) {
-        if (!t || t._ctx !== this._ctx || !t._tensor) continue
-        const current = ffi.poly_tensor_gradient_target(this._ctx, this._tensor, t._tensor)
-        if (current) {
-          targets.push({ tensor: t, root: current })
-        }
-      }
-      return targets
+      const candidates = liveTensorSnapshot().filter(t => t._ctx === this._ctx)
+      const selected = ffi.poly_tensor_gradient_targets(this._ctx, this._tensor, candidates.map(t => t._tensor))
+      return candidates.filter((_, i) => selected[i])
     }
 
     _realizeWith(realizeBatch, ...lst) {
@@ -3741,7 +3733,7 @@ function createBoundTensorClass(runtime) {
     }
 
     backward(gradient = null) {
-      const leaves = this._liveGradTargets().map(entry => entry.tensor)
+      const leaves = this._liveGradTargets()
       if (!leaves.length) throw new Error('No leaf tensors require grad')
       const grads = this.gradient(...leaves, { gradient })
       for (let i = 0; i < leaves.length; i++) {

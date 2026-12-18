@@ -88,6 +88,13 @@ async function runNativeNapiCleanupErrors(pg) {
     () => binding.poly_detokenize(null, ['not-an-int']),
     /integer|number|expected/
   )
+  const x = new pg.Tensor([1])
+  try {
+    const candidates = [x._tensor, null]
+    Object.defineProperty(candidates, 1, {get() { throw new Error('failed to read candidate') }})
+    assert.throws(() => binding.poly_tensor_gradient_targets(pg._core.ctx, x._tensor, candidates),
+      /failed to read candidate/)
+  } finally { x.dispose() }
   console.log('  [PASS] native N-API rejects invalid array elements cleanly')
 }
 

@@ -13,7 +13,6 @@
 #include "bigint.h"
 #include "ctx.h"
 #include "device.h"
-#include "hashmap.h"
 #include "uop/ops.h"
 #include "uop/symbolic.h"
 #include "uop/upat.h"
@@ -869,15 +868,41 @@ PolyTensor *poly_tensor_create_result_like(
   return poly_tensor_create_result(ctx, inputs, 1, uop_logical, uop_physical, role, device);
 }
 
+static PolyUOp *gradient_candidate(PolyCtx *ctx, PolyTensor *t) {
+  PolyUOp *u = t && t->owner_ctx == ctx ? tensor_current_uop(t) : NULL;
+  return u && poly_dtype_is_float(u->dtype) ? u : NULL;
+}
+
 PolyUOp *poly_tensor_gradient_target(PolyCtx *ctx, PolyTensor *loss, PolyTensor *candidate) {
-  if (!ctx || !loss || !candidate || loss->owner_ctx != ctx || candidate->owner_ctx != ctx)
-    return NULL;
-  PolyUOp *root = tensor_current_uop(loss), *target = tensor_current_uop(candidate);
-  return root && target && poly_dtype_is_float(target->dtype) &&
-                 poly_uop_device(target) != POLY_DEVICE_AUTO &&
-                 poly_uop_reachable(ctx, root, target)
+  if (!ctx || !loss || loss->owner_ctx != ctx) return NULL;
+  PolyUOp *target = gradient_candidate(ctx, candidate);
+  return target && poly_uop_reachable(ctx, tensor_current_uop(loss), target) &&
+                 poly_uop_device(target) != POLY_DEVICE_AUTO
              ? target
              : NULL;
+}
+
+int poly_tensor_gradient_targets(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor **candidates,
+    int n,
+    uint8_t *selected
+) {
+  if (!ctx || !loss || loss->owner_ctx != ctx || !tensor_current_uop(loss) || n < 0 ||
+      (n && (!candidates || !selected)))
+    return -1;
+  if (!n) return 0;
+  /* tinygrad Tensor.backward builds one loss.toposort() before inspecting
+   * live wrappers. Distinct wrappers sharing a root accumulate independently. */
+  PolyUOpSet *seen = poly_uop_reachable_set(tensor_current_uop(loss));
+  if (!seen) return -1;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = gradient_candidate(ctx, candidates[i]);
+    selected[i] = poly_uop_set_contains(seen, u) && poly_uop_device(u) != POLY_DEVICE_AUTO;
+  }
+  poly_uop_set_free(seen);
+  return 0;
 }
 
 PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *target) {
@@ -6228,24 +6253,6 @@ PolyTensor *poly_tensor_capture_binding(PolyTensorCapture *capture, int index) {
   return index < capture->n_bindings ? poly_tensor_retain(capture->bindings[index].bound) : NULL;
 }
 
-/* Scan each graph once, regardless of the number of named weights. A failed
- * traversal must abort capture, since it cannot prove a binding is unused. */
-PolyMap *poly_tensor_capture_reachable(PolyCtx *ctx, PolyUOp *root) {
-  int n = 0;
-  PolyUOp **nodes = poly_uop_toposort_alloc(ctx, root, &n);
-  if (!nodes) return NULL;
-  PolyMap *seen = poly_map_try_new((size_t)n);
-  for (int i = 0; seen && i < n; i++) {
-    PolyUOp *u = nodes[i];
-    if (!poly_map_try_set(seen, poly_ptr_hash(u), u, u, poly_ptr_eq)) {
-      poly_map_destroy(seen);
-      seen = NULL;
-    }
-  }
-  poly_uop_toposort_free(nodes);
-  return seen;
-}
-
 static int capture_select_bindings(PolyTensorCapture *capture, PolyTensor **wrapped, int n) {
   if (!capture->n_bindings) {
     capture->n_selected = 0;
@@ -6260,12 +6267,12 @@ static int capture_select_bindings(PolyTensorCapture *capture, PolyTensor **wrap
     root = poly_uop_sink(capture->ctx, roots, n);
     free(roots);
   }
-  PolyMap *seen = poly_tensor_capture_reachable(capture->ctx, root);
+  PolyUOpSet *seen = poly_uop_reachable_set(root);
   if (!seen) return -1;
   PolyTensor **selected =
       realloc(capture->selected, (size_t)capture->n_bindings * sizeof(*selected));
   if (!selected) {
-    poly_map_destroy(seen);
+    poly_uop_set_free(seen);
     return -1;
   }
   capture->selected = selected;
@@ -6276,10 +6283,10 @@ static int capture_select_bindings(PolyTensorCapture *capture, PolyTensor **wrap
   for (int i = 0; i < capture->n_bindings; i++) {
     PolyTensor *bound = capture->bindings[i].bound;
     const PolyUOp *id = poly_uop_get_buffer_identity(bound->uop_logical);
-    if (poly_map_get(seen, poly_ptr_hash(id), id, poly_ptr_eq)) capture->bindings[i].used = true;
+    if (poly_uop_set_contains(seen, id)) capture->bindings[i].used = true;
     if (capture->bindings[i].used) selected[capture->n_selected++] = bound;
   }
-  poly_map_destroy(seen);
+  poly_uop_set_free(seen);
   return 0;
 }
 

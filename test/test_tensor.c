@@ -161,6 +161,14 @@ TEST(tensor, gradient_target_admission_is_context_and_graph_scoped) {
   ASSERT_TRUE(poly_tensor_gradient_target(ctx, loss, foreign) == NULL);
   ASSERT_TRUE(poly_tensor_gradient_target(ctx, i, i) == NULL);
   ASSERT_TRUE(poly_tensor_gradient_target(NULL, loss, x) == NULL);
+  PolyTensor *candidates[] = {unused, x, foreign, i, x, NULL, loss};
+  uint8_t selected[7] = {0};
+  ASSERT_INT_EQ(poly_tensor_gradient_targets(ctx, loss, candidates, 7, selected), 0);
+  for (int j = 0; j < 7; j++)
+    ASSERT_INT_EQ(selected[j], poly_tensor_gradient_target(ctx, loss, candidates[j]) != NULL);
+  ASSERT_INT_EQ(poly_tensor_gradient_targets(ctx, loss, NULL, 0, NULL), 0);
+  ASSERT_INT_EQ(poly_tensor_gradient_targets(other, loss, candidates, 7, selected), -1);
+  ASSERT_INT_EQ(poly_tensor_gradient_targets(ctx, loss, candidates, -1, selected), -1);
   poly_tensor_release(loss);
   poly_tensor_release(i);
   poly_tensor_release(foreign);

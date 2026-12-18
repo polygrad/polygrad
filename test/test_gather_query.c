@@ -346,6 +346,55 @@ static void check_execution_fallback(void) {
   }
 }
 
+/* A failed visited-set growth must not return a partial ordering as proof.
+ * The first child keeps the DFS deep while its sibling repeats shared work. */
+static void check_traversal_allocations(void) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *leaf = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(1));
+  PolyUOp *edges[4096];
+  for (int i = 0; i < 4096; i++)
+    edges[i] = leaf;
+  /* Repeating an edge changes neither the depth nor the number of nodes. */
+  int narrow = 0;
+  for (int width = 1; width <= 4096; width *= 4096) {
+    PolyUOp *sink = poly_uop_sink(ctx, edges, width);
+    int n = 0;
+    PolyCompilerQuery query = {0};
+    allocations = 0;
+    poly_active_compiler_query = &query;
+    PolyUOp **nodes = poly_uop_toposort_alloc(ctx, sink, &n);
+    poly_active_compiler_query = NULL;
+    assert(!query.failed && n == 2 && nodes[0] == leaf && nodes[1] == sink);
+    if (width == 1) narrow = allocations;
+    assert(allocations == narrow);
+    poly_uop_toposort_free(nodes);
+  }
+  PolyUOp *root = leaf;
+  for (int i = 0; i < 512; i++)
+    root = poly_uop2(ctx, POLY_OP_ADD, POLY_INT32, root, root, poly_arg_none());
+  int count = 0;
+  for (int i = -1; i <= count; i++) {
+    PolyCompilerQuery query = {0};
+    poly_active_compiler_query = &query;
+    allocations = 0;
+    fail_at = i;
+    int n = -1;
+    PolyUOp **nodes = poly_uop_toposort_alloc(ctx, root, &n);
+    poly_active_compiler_query = NULL;
+    if (i == -1) count = allocations;
+    if (i >= 0 && i < count) {
+      assert(query.failed && !nodes && n == 0);
+    } else {
+      assert(!query.failed && nodes && n == 513 && nodes[n - 1] == root);
+      for (int j = 1; j < n; j++)
+        assert(nodes[j]->src[0] == nodes[j - 1]);
+    }
+    poly_uop_toposort_free(nodes);
+  }
+  fail_at = -1;
+  poly_ctx_destroy(ctx);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--fallback") == 0) {
     check_disabled();
@@ -367,6 +416,7 @@ int main(int argc, char **argv) {
     check_borrowed_instrumentation();
     return 0;
   }
+  check_traversal_allocations();
   /* Optional proof limits do not constrain ordinary arbitrary-precision math. */
   PolyInt one = {0}, large = {0}, rejected = {0};
   assert(poly_int_from_i64(&one, 1));

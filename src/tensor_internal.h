@@ -11,7 +11,6 @@
 /* A failed inline call can only undo bindings appended by that call. */
 int poly_tensor_capture_binding_count(const PolyTensorCapture *capture);
 void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count);
-PolyMap *poly_tensor_capture_reachable(PolyCtx *ctx, PolyUOp *root);
 
 PolyUOp *poly_arange_default_int(PolyCtx *ctx, int64_t start, int64_t stop, int64_t step);
 bool poly_broadcast_dim_equal(PolyUOp *a, PolyUOp *b);

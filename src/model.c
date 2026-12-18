@@ -7596,8 +7596,8 @@ static int model_inline_entrypoint(
     return -1;
   }
 
-  PolyMap *logical_nodes = poly_tensor_capture_reachable(child->ctx, logical_sink);
-  PolyMap *physical_nodes = poly_tensor_capture_reachable(child->ctx, physical_sink);
+  PolyUOpSet *logical_nodes = poly_uop_reachable_set(logical_sink);
+  PolyUOpSet *physical_nodes = poly_uop_reachable_set(physical_sink);
   InlineAlias *aliases = calloc((size_t)child->n_bufs, sizeof(InlineAlias));
   int n_aliases = 0;
   int rc = -1;
@@ -7608,10 +7608,8 @@ static int model_inline_entrypoint(
     const NamedBuf *b = &child->bufs[i];
     PolyUOp *physical_buffer = use_capture ? b->capture_buffer : b->buffer;
     PolyUOp *logical_source = b->logical_buffer;
-    bool logical_reachable =
-        poly_map_get(logical_nodes, poly_ptr_hash(logical_source), logical_source, poly_ptr_eq);
-    bool physical_reachable =
-        poly_map_get(physical_nodes, poly_ptr_hash(physical_buffer), physical_buffer, poly_ptr_eq);
+    bool logical_reachable = poly_uop_set_contains(logical_nodes, logical_source);
+    bool physical_reachable = poly_uop_set_contains(physical_nodes, physical_buffer);
     if (!logical_reachable && !physical_reachable) continue;
     const PolyModelInlineBinding *binding = find_inline_binding(bindings, n_bindings, b->name);
     PolyTensor *replacement = binding ? binding->tensor : NULL;
@@ -7726,8 +7724,8 @@ done:
     for (int i = 0; i < n_aliases; i++)
       poly_tensor_release(aliases[i].parent_tensor);
   free(aliases);
-  poly_map_destroy(logical_nodes);
-  poly_map_destroy(physical_nodes);
+  poly_uop_set_free(logical_nodes);
+  poly_uop_set_free(physical_nodes);
   poly_map_destroy(logical_memo);
   poly_map_destroy(physical_memo);
   return rc;

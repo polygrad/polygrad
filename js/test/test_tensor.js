@@ -6440,10 +6440,13 @@ async function runTensorTests(pg, createRuntime) {
   await test('backward targets every live reachable floating Tensor', async () => {
     const x = new Tensor([2], { dtype: 'float32' })
     const y = x.square()
+    const alias = x.square(), unused = new Tensor([2], {dtype:'float32'})
     const loss = y.sum()
     await loss.backward()
     assertClose(await x.grad.toArray(), [4])
     assertClose(await y.grad.toArray(), [1])
+    assertClose(await alias.grad.toArray(), [1])
+    assert(!unused.grad, 'unrelated tensor received a gradient')
     assertClose(await loss.grad.toArray(), [1])
   })
 
