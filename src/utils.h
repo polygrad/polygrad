@@ -16,7 +16,18 @@
 /* SHA-256 content identity; output is 32 bytes in standard big-endian order. */
 void poly_sha256(const void *data, size_t size, uint8_t out[32]);
 
-/* Pointer hashing (splitmix64 finalizer) */
+/* Allow graph walks to mix one pointer per edge without an external call. */
+static inline uint32_t poly_ptr_hash_inline(const void *p) {
+  /* UOp/map caches are keyed by pointer identity. Keep the mixer width
+   * explicitly 64-bit: on wasm32 `uintptr_t` is only 32-bit, and shifting it
+   * by 33 is undefined C. That broke the pointer-hash distribution exactly in
+   * the rewrite passes that rely on pointer-keyed PolyMaps. */
+  uint64_t x = (uint64_t)(uintptr_t)p;
+  x ^= x >> 33;
+  x *= 0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  return (uint32_t)x;
+}
 bool poly_ptr_eq(const void *a, const void *b);
 uint32_t poly_ptr_hash(const void *p);
 

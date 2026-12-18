@@ -1819,7 +1819,7 @@ struct PolyUOpSet {
 };
 
 static inline PolyUOp **uop_slot(const PolyUOpSet *set, const PolyUOp *node) {
-  size_t i = poly_ptr_hash(node) & (set->cap - 1);
+  size_t i = poly_ptr_hash_inline(node) & (set->cap - 1);
   while (set->slots[i] && set->slots[i] != node)
     i = (i + 1) & (set->cap - 1);
   return set->slots + i;
@@ -1849,9 +1849,7 @@ static void uop_set_clear(PolyUOpSet *set) {
  * again until after emission. A rejected gate stays eligible on later edges. */
 static bool topo_walk(
     PolyCtx *ctx,
-    PolyUOp *const *roots,
-    int n_roots,
-    int (*enter)(PolyUOp *, void *),
+    PolyUOp *root,
     bool (*gate_simple)(PolyUOp *),
     bool (*gate_user)(PolyUOp *, void *),
     void *user_data,
@@ -1873,10 +1871,8 @@ static bool topo_walk(
   PolyUOp **result = out ? toposort_result_alloc(ctx, cap, storage) : NULL;
   if (out && !result) goto fail;
 
-  int next_root = 0;
-  PolyUOp *node = roots[next_root++];
+  PolyUOp *node = root;
   for (;;) {
-    if (!node) goto fail;
     PolyUOp **slot = uop_slot(seen, node);
     if (!*slot && (!gate_simple || gate_simple(node)) &&
         (!gate_user || gate_user(node, user_data))) {
@@ -1897,9 +1893,7 @@ static bool topo_walk(
         stack = grown;
       }
       bool opaque = !enter_calls && (node->op == POLY_OP_CALL || node->op == POLY_OP_FUNCTION);
-      int first = enter ? enter(node, user_data) : (int)opaque;
-      if (first < 0) goto fail;
-      stack[depth++] = (Frame){node, (unsigned)first};
+      stack[depth++] = (Frame){node, opaque ? 1u : 0u};
     }
     while (depth) {
       Frame *frame = &stack[depth - 1];
@@ -1921,13 +1915,9 @@ static bool topo_walk(
       }
       result[n++] = frame->node;
     }
-    if (!depth) {
-      if (next_root == n_roots) break;
-      node = roots[next_root++];
-    } else {
-      Frame *parent = &stack[depth - 1];
-      node = parent->node->src[parent->next++];
-    }
+    if (!depth) break;
+    Frame *parent = &stack[depth - 1];
+    node = parent->node->src[parent->next++];
   }
   if (stack != local) free(stack);
   if (out) *out = result;
@@ -1951,25 +1941,21 @@ static PolyUOp **toposort_worker(
 ) {
   if (n_out) *n_out = 0;
   if (!root || !n_out || (!ctx && storage != POLY_TOPO_RESULT_OWNED)) return NULL;
+  if (!root->n_src && !gate_simple && !gate_user) {
+    PolyUOp **leaf = toposort_result_alloc(ctx, 1, storage);
+    if (!leaf) return NULL;
+    leaf[0] = root;
+    *n_out = 1;
+    return leaf;
+  }
   PolyUOpSet seen = {0};
   PolyUOp **result = NULL;
   if (topo_walk(
-          ctx, &root, 1, NULL, gate_simple, gate_user, user_data, enter_calls, &seen, storage,
-          &result, NULL
+          ctx, root, gate_simple, gate_user, user_data, enter_calls, &seen, storage, &result, NULL
       ))
     *n_out = (int)seen.len;
   uop_set_clear(&seen);
   return result;
-}
-
-bool poly_uop_walk(PolyUOp *const *roots, int n, int (*enter)(PolyUOp *, void *), void *data) {
-  if (!roots || n < 1 || !enter) return false;
-  PolyUOpSet seen = {0};
-  bool ok = topo_walk(
-      NULL, roots, n, enter, NULL, NULL, data, true, &seen, POLY_TOPO_RESULT_OWNED, NULL, NULL
-  );
-  uop_set_clear(&seen);
-  return ok;
 }
 
 PolyUOpSet *poly_uop_visit(
@@ -1981,12 +1967,57 @@ PolyUOpSet *poly_uop_visit(
   if (!root) return NULL;
   PolyUOpSet *seen = poly_compiler_calloc(1, sizeof(*seen));
   if (!seen) return NULL;
-  if (topo_walk(
-          ctx, &root, 1, NULL, gate, NULL, NULL, true, seen, POLY_TOPO_RESULT_OWNED, NULL, visit
-      ))
+  if (topo_walk(ctx, root, gate, NULL, NULL, true, seen, POLY_TOPO_RESULT_OWNED, NULL, visit))
     return seen;
   poly_uop_set_free(seen);
   return NULL;
+}
+
+/* A preorder walk can tail-follow the last source. Save only sibling
+ * ranges still to visit, so a unary chain needs no stack growth. */
+bool poly_uop_walk(PolyUOp *const *roots, int n, int (*enter)(PolyUOp *, void *), void *data) {
+  if (!roots || n < 1 || !enter) return false;
+  typedef struct {
+    PolyUOp *const *next, *const *end;
+  } Range;
+  Range local[32], *stack = local;
+  size_t depth = 1, cap = sizeof(local) / sizeof(*local);
+  stack[0] = (Range){roots, roots + n};
+  PolyUOpSet seen = {0};
+  seen.slots = seen.small;
+  seen.cap = sizeof(seen.small) / sizeof(*seen.small);
+  bool ok = false;
+  while (depth) {
+    Range *range = &stack[depth - 1];
+    PolyUOp *u = *range->next++;
+    if (range->next == range->end) depth--;
+    if (!u) goto done;
+    PolyUOp **slot = uop_slot(&seen, u);
+    if (*slot) continue;
+    if (seen.len >= seen.cap / 4 * 3) {
+      if (!uop_set_grow(&seen)) goto done;
+      slot = uop_slot(&seen, u);
+    }
+    *slot = u;
+    seen.len++;
+    int first = enter(u, data);
+    if (first < 0) goto done;
+    if ((unsigned)first >= u->n_src) continue;
+    if (depth == cap) {
+      if (cap > SIZE_MAX / 2 / sizeof(*stack)) goto done;
+      cap *= 2;
+      Range *grown = poly_compiler_realloc(stack == local ? NULL : stack, cap * sizeof(*stack));
+      if (!grown) goto done;
+      if (stack == local) memcpy(grown, local, sizeof(local));
+      stack = grown;
+    }
+    stack[depth++] = (Range){u->src + first, u->src + u->n_src};
+  }
+  ok = true;
+done:
+  if (stack != local) free(stack);
+  uop_set_clear(&seen);
+  return ok;
 }
 
 bool poly_uop_set_contains(const PolyUOpSet *set, const PolyUOp *node) {
@@ -2505,9 +2536,7 @@ bool poly_uop_reachable(PolyCtx *ctx, PolyUOp *root, PolyUOp *target) {
   if (root == target) return true;
   PolyUOpSet seen = {0};
   bool found =
-      topo_walk(
-          ctx, &root, 1, NULL, NULL, NULL, NULL, true, &seen, POLY_TOPO_RESULT_OWNED, NULL, NULL
-      ) &&
+      topo_walk(ctx, root, NULL, NULL, NULL, true, &seen, POLY_TOPO_RESULT_OWNED, NULL, NULL) &&
       poly_uop_set_contains(&seen, target);
   uop_set_clear(&seen);
   return found;
