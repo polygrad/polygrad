@@ -398,22 +398,7 @@ function createBoundModelClass(runtime) {
               }
             } finally { for (const handle of state.tensors) if (handle) ffi.poly_tensor_release(handle) }
           }
-          for (let index=0; ; index++) {
-            const handle = ffi.poly_tensor_capture_binding(capture,index)
-            if (!handle) break
-            const name = `__model.${index}`
-            if (name in params || name in rng) {
-              ffi.poly_tensor_release(handle)
-              throw new Error(`${name} is reserved for composed Model state`)
-            }
-            if (!(name in children)) {
-              // Training captures child state as a frozen snapshot while
-              // retaining gradients through its inputs to outer parameters.
-              children[name] = new Tensor(null,{_ctx:_runtime._core.ctx,_tensor:handle}).is_param_(loss == null)
-              owned.push(children[name])
-            } else ffi.poly_tensor_release(handle)
-          }
-          const states = [...Object.values(params),...Object.values(rng),...Object.values(children)]
+          const states = [...Object.values(params),...Object.values(rng)]
           const tensors = Object.entries(named).map(([name,tensor]) => requireTensor(name,tensor))
           const handles = ffi.poly_tensor_capture_wrap(capture, states.map(t=>t._tensor),
             states.map(t=>Number(!t.isParam)), tensors.map(t=>t._tensor))
@@ -427,6 +412,19 @@ function createBoundModelClass(runtime) {
           } finally { for (const handle of handles) if (handle) ffi.poly_tensor_release(handle) }
           if (training && loss != null) losses = completed
           else result = completed
+        }
+        // Wrap attaches AUX writes and accumulates dependencies across both passes.
+        for (let index=0; ; index++) {
+          const handle = ffi.poly_tensor_capture_binding(capture,index)
+          if (!handle) break
+          const name = `__model.${index}`
+          if (name in params || name in rng) {
+            ffi.poly_tensor_release(handle)
+            throw new Error(`${name} is reserved for composed Model state`)
+          }
+          // Freeze child snapshots during training, preserving gradients through inputs.
+          children[name] = new Tensor(null,{_ctx:_runtime._core.ctx,_tensor:handle}).is_param_(loss == null)
+          owned.push(children[name])
         }
         return {inputs,targets,outputs:result,losses,params:{...params,...rng,...children},entrypoints,controls:options.controls,
           [captureOwners]:owned}

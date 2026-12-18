@@ -430,9 +430,20 @@ one. Changing the setting later cannot recover that expression.
 ### Train with a child model
 
 A parent can capture a child that computes outputs without mutating state.
-Capture copies the child's weights and freezes them. Gradients can flow
-through the child's inputs to the parent's trainable parameters. They do
-not update the child's weights.
+The parent copies child state used by its outputs, loss or state updates.
+Discarding a child result also drops state used only by that result.
+Explicitly named parent state still belongs to the checkpoint. During
+training, child weights stay frozen while gradients flow through the
+child's inputs to the parent's trainable parameters.
+
+**Review existing exports before sharing them.** In versions 0.7.2, 0.8.0
+and 0.8.1, a parent built by calling another Model could save unused
+child state, including training observations. Inspect `model.bindings()`
+on the saved parent and check the contents of `__model.*` buffers locally
+with Python `read_buffer` or JavaScript `readBufferAsync`. If an export
+contains unexpected data, rebuild the parent from its original callable
+with the fix and verify the new bundle. Loading or resaving an old bundle
+preserves its named state.
 
 For bounded inputs, parent and child must agree on the bounds. Dimensions
 shared by child inputs must use the same parent dimension. A fixed input

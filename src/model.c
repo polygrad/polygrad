@@ -20,7 +20,7 @@
 #include "utils.h"
 #include "ir.h"
 #include "safetensors.h"
-#include "tensor.h"
+#include "tensor_internal.h"
 #include "nn/optim.h"
 #include "engine/jit.h"
 #include "engine/realize.h"
@@ -7534,6 +7534,19 @@ static int inline_dynamic_input(
   return found ? 0 : -1;
 }
 
+/* Register only reachable state for snapshotting at seal time. Output
+ * buffers are substitution targets, never parent parameters. */
+static PolyTensor *capture_inline_tensor(PolyCtx *ctx, const NamedBuf *b) {
+  if (b->role == POLY_ROLE_INPUT || b->role == POLY_ROLE_TARGET) return NULL;
+  PolyTensor *tensor = poly_tensor_create_with_roots(
+      ctx, b->logical_buffer, b->buffer, POLY_TENSOR_VALUE, poly_uop_device(b->buffer)
+  );
+  if (!tensor || b->role == POLY_ROLE_OUTPUT) return tensor;
+  PolyTensor *bound = poly_tensor_capture_bind(ctx->tensor_capture, tensor);
+  poly_tensor_release(tensor);
+  return bound;
+}
+
 static int model_inline_entrypoint(
     PolyModel *parent,
     const PolyModel *child,
@@ -7583,25 +7596,39 @@ static int model_inline_entrypoint(
     return -1;
   }
 
+  PolyMap *logical_nodes = poly_tensor_capture_reachable(child->ctx, logical_sink);
+  PolyMap *physical_nodes = poly_tensor_capture_reachable(child->ctx, physical_sink);
   InlineAlias *aliases = calloc((size_t)child->n_bufs, sizeof(InlineAlias));
   int n_aliases = 0;
   int rc = -1;
   int n_outputs = 0;
-  if (child->n_bufs && !aliases) goto done;
+  if (!logical_nodes || !physical_nodes || (child->n_bufs && !aliases)) goto done;
 
   for (int i = 0; i < child->n_bufs; i++) {
     const NamedBuf *b = &child->bufs[i];
     PolyUOp *physical_buffer = use_capture ? b->capture_buffer : b->buffer;
     PolyUOp *logical_source = b->logical_buffer;
     bool logical_reachable =
-        logical_source && poly_uop_reachable(child->ctx, logical_sink, logical_source);
-    bool physical_reachable = poly_uop_reachable(child->ctx, physical_sink, physical_buffer);
+        poly_map_get(logical_nodes, poly_ptr_hash(logical_source), logical_source, poly_ptr_eq);
+    bool physical_reachable =
+        poly_map_get(physical_nodes, poly_ptr_hash(physical_buffer), physical_buffer, poly_ptr_eq);
     if (!logical_reachable && !physical_reachable) continue;
     const PolyModelInlineBinding *binding = find_inline_binding(bindings, n_bindings, b->name);
     PolyTensor *replacement = binding ? binding->tensor : NULL;
     if (!replacement && parent)
       replacement =
           register_inline_tensor(parent, b, prefix, trainable, aliases, &n_aliases, child->n_bufs);
+    if (!replacement && !parent) {
+      if (b->dynamic && b->role != POLY_ROLE_OUTPUT) {
+        poly_model_set_error(
+            (PolyModel *)child, POLY_STATUS_INVALID, __func__,
+            "Model composition requires static state shapes"
+        );
+        goto done;
+      }
+      replacement = capture_inline_tensor(dst_ctx, b);
+      if (replacement) aliases[n_aliases++] = (InlineAlias){b->logical_buffer, replacement};
+    }
     if (!replacement || !replacement->uop_logical || !replacement->uop_physical) goto done;
     PolyUOp *replacement_roots[] = {replacement->uop_logical, replacement->uop_physical};
     for (int r = 0; r < 2; r++) {
@@ -7693,7 +7720,14 @@ done:
       outputs[i].tensor = NULL;
     }
   }
+  /* A Model parent owns its registered aliases. Tensor capture returns a
+   * retained handle even for previously bound storage. */
+  if (!parent)
+    for (int i = 0; i < n_aliases; i++)
+      poly_tensor_release(aliases[i].parent_tensor);
   free(aliases);
+  poly_map_destroy(logical_nodes);
+  poly_map_destroy(physical_nodes);
   poly_map_destroy(logical_memo);
   poly_map_destroy(physical_memo);
   return rc;
@@ -7803,46 +7837,23 @@ static int model_capture_call(
       }
     }
   }
-  PolyModelInlineBinding *bindings = calloc((size_t)inst->n_bufs, sizeof(*bindings));
+  PolyModelInlineBinding *bindings = calloc((size_t)n_io, sizeof(*bindings));
   PolyModelInlineOutput *result = calloc((size_t)n_outputs, sizeof(*result));
-  if (!bindings || !result) {
+  if ((n_io && !bindings) || !result) {
     free(bindings);
     free(result);
     return -1;
   }
-  int rc = -1, count = 0;
-  for (int i = 0; i < inst->n_bufs; i++) {
-    NamedBuf *b = &inst->bufs[i];
-    bindings[i].name = b->name;
-    for (int j = 0; j < n_io; j++)
-      if (!strcmp(b->name, io[j].name)) bindings[i].tensor = poly_tensor_retain(io[j].tensor);
-    if (bindings[i].tensor) continue;
-    if (b->role == POLY_ROLE_INPUT || b->role == POLY_ROLE_TARGET) continue;
-    if (b->dynamic && b->role != POLY_ROLE_OUTPUT) {
-      poly_model_set_error(
-          inst, POLY_STATUS_INVALID, __func__, "Model composition requires static state shapes"
-      );
-      goto cleanup;
-    }
-    PolyTensor *tensor = poly_tensor_create_with_roots(
-        inst->ctx, b->logical_buffer, b->buffer, POLY_TENSOR_VALUE, poly_uop_device(b->buffer)
-    );
-    if (!tensor) goto cleanup;
-    /* Capture owns the storage roots, not the child Model. This permits child
-     * disposal and deduplicates tied weights across repeated calls. Output
-     * targets are substituted but never registered as parent parameters. */
-    if (b->role == POLY_ROLE_OUTPUT)
-      bindings[i].tensor = tensor;
-    else {
-      bindings[i].tensor = poly_tensor_capture_bind(inst->ctx->tensor_capture, tensor);
-      poly_tensor_release(tensor);
-    }
-    if (!bindings[i].tensor) goto cleanup;
-  }
-  rc = model_inline_entrypoint(
-      NULL, inst, entry->name, NULL, bindings, inst->n_bufs, false, result, n_outputs, &count
+  for (int i = 0; i < n_io; i++)
+    bindings[i] = (PolyModelInlineBinding){io[i].name, io[i].tensor};
+  PolyTensorCapture *capture = inst->ctx->tensor_capture;
+  int prior = poly_tensor_capture_binding_count(capture);
+  int count = 0;
+  int rc = model_inline_entrypoint(
+      NULL, inst, entry->name, NULL, bindings, n_io, false, result, n_outputs, &count
   );
   if (!rc && count != n_outputs) rc = -1;
+  if (rc) poly_tensor_capture_rollback(capture, prior);
   if (!rc)
     for (int i = 0; i < n_outputs; i++) {
       for (int j = 0; j < count; j++)
@@ -7852,9 +7863,6 @@ static int model_capture_call(
           break;
         }
     }
-cleanup:
-  for (int i = 0; i < inst->n_bufs; i++)
-    poly_tensor_release(bindings[i].tensor);
   for (int i = 0; i < n_outputs; i++)
     poly_tensor_release(result[i].tensor);
   free(bindings);

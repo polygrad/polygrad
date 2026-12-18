@@ -1071,7 +1071,10 @@ int poly_tensor_capture_rng(
 void poly_tensor_capture_end(PolyTensorCapture *capture);
 
 /* Capture-owned immutable bindings. Repeated occurrences of the same pair of
- * roots share one owner. Accessors return owned handles; no execution occurs. */
+ * roots share one owner. Before wrapping, binding enumerates registered state.
+ * After wrapping, it enumerates only state reachable from wrapped outputs and
+ * effects across all passes. Assign names after the last wrap, since indices
+ * can change. Both functions return owned handles without executing the graph. */
 PolyTensor *poly_tensor_capture_bind(PolyTensorCapture *capture, PolyTensor *tensor);
 PolyTensor *poly_tensor_capture_binding(PolyTensorCapture *capture, int index);
 

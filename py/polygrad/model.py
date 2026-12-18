@@ -613,22 +613,7 @@ class Model:
                         for handle in handles:
                             if handle: lib.poly_tensor_release(handle)
                     index += 1
-                index = 0
-                while True:
-                    handle = lib.poly_tensor_capture_binding(capture, index)
-                    if not handle: break
-                    name = f'__model.{index}'
-                    if name in params or name in rng:
-                        lib.poly_tensor_release(handle)
-                        raise ValueError(f'{name!r} is reserved for composed Model state')
-                    if name not in children:
-                        # A captured child is a frozen snapshot during training;
-                        # gradients still flow through its inputs to outer params.
-                        children[name] = Tensor(_ctx=ctx, _tensor=handle).is_param_(loss is None)
-                        owned.append(children[name])
-                    else: lib.poly_tensor_release(handle)
-                    index += 1
-                states = list(params.values()) + list(rng.values()) + list(children.values())
+                states = list(params.values()) + list(rng.values())
                 handles = (_ffi._ptr * len(states))(*(t._tensor for t in states))
                 mutable = (ctypes.c_int * len(states))(*(not t.is_param for t in states))
                 tensors = [_require_tensor(name,t) for name,t in values.items()]
@@ -647,6 +632,18 @@ class Model:
                         if handle: lib.poly_tensor_release(handle)
                 if training and loss is not None: losses = completed
                 else: result = completed
+            # Wrap attaches AUX writes and accumulates dependencies across both passes.
+            while True:
+                index = len(children)
+                handle = lib.poly_tensor_capture_binding(capture, index)
+                if not handle: break
+                name = f'__model.{index}'
+                if name in params or name in rng:
+                    lib.poly_tensor_release(handle)
+                    raise ValueError(f'{name!r} is reserved for composed Model state')
+                # Freeze child snapshots during training, preserving gradients through inputs.
+                children[name] = Tensor(_ctx=ctx, _tensor=handle).is_param_(loss is None)
+                owned.append(children[name])
         except BaseException:
             for tensor in owned: tensor.dispose()
             raise

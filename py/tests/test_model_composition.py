@@ -40,6 +40,132 @@ def rt(request):
         yield runtime
 
 
+@pytest.mark.parametrize('saved', [False, True])
+@pytest.mark.parametrize('route', ['serve', 'both', 'discard', 'neither'])
+def test_capture_only_keeps_state_used_by_selected_entrypoint(rt, saved, route):
+    T, M = rt.Tensor, rt.Model
+    x = T.empty(1)
+    observations = np.arange(19, dtype=np.float32)
+    data = T(observations).is_param_(False)
+    scale = T(np.array([2.], np.float32)).is_param_(False)
+    child = M.from_callable(
+        lambda x: {'fit': x + data, 'serve': x * scale}, inputs={'x': x},
+        params={'data': data, 'scale': scale},
+        entrypoints=[dict(name=k, inputs=['x'], outputs=[k]) for k in ('fit', 'serve')] +
+                    [dict(name='both', inputs=['x'], outputs=['fit', 'serve'])])
+    if saved:
+        # The complete child checkpoint still owns both entrypoints and their state.
+        binary = child.save()
+        assert observations.tobytes() in binary
+        child.dispose()
+        child = M.load(binary)
+        np.testing.assert_array_equal(child.read_buffer('data'), observations)
+
+    def predict(x):
+        if route in ('discard', 'neither'):
+            child.call('fit', {'x': x})
+        if route == 'neither':
+            return {'y': x * 2}
+        return {'y': child.call('both' if route == 'both' else 'serve', {'x': x})['serve']}
+
+    try:
+        parent = M.from_callable(predict, inputs={'x': x}, params={})
+    finally:
+        child.dispose()
+        x.dispose()
+        scale.dispose()
+        data.dispose()
+    try:
+        binary = parent.save()
+        assert observations.tobytes() not in binary
+        restored = M.load(binary)
+    finally:
+        parent.dispose()
+    try:
+        np.testing.assert_array_equal(restored.forward(x=np.array([3.], np.float32))['y'], [6.])
+        names = {b['name'] for b in restored.bindings()}
+        assert names == ({'x', 'y'} if route == 'neither' else {'x', 'y', '__model.0'})
+        if route != 'neither':
+            np.testing.assert_array_equal(restored.read_buffer('__model.0'), [2.])
+    finally:
+        restored.dispose()
+
+
+def test_capture_keeps_child_state_used_only_by_aux_assignment(rt):
+    T, M = rt.Tensor, rt.Model
+    x, data, scale = T.empty(1), T([7.]), T([2.])
+    running = T([1.]).realize().is_param_(False)
+    child = M(lambda x: {'fit': x + data, 'serve': x * scale},
+              inputs={'x': x}, params={'data': data, 'scale': scale})
+
+    def predict(x):
+        out = child.forward(x=x)
+        running.assign(running + out['fit'])
+        return out['serve']
+
+    parent = M(predict, inputs={'x': x}, params={'running': running})
+    child.dispose()
+    restored = M.load(parent.save())
+    parent.dispose()
+    try:
+        np.testing.assert_array_equal(restored.read_buffer('__model.0'), [7.])
+        np.testing.assert_array_equal(restored.read_buffer('__model.1'), [2.])
+        for expected in (11., 21.):
+            np.testing.assert_array_equal(restored.forward(x=np.array([3.], np.float32))['output'], [6.])
+            np.testing.assert_array_equal(restored.read_buffer('running'), [expected])
+    finally:
+        restored.dispose()
+
+
+def test_capture_keeps_flattened_tied_child_storage(rt):
+    T, M = rt.Tensor, rt.Model
+    x = T.empty(1)
+    matrix = T(np.arange(6, dtype=np.float32).reshape(2, 3))
+    child = M(lambda x: {'matrix': matrix, 'discard': x + 1}, inputs={'x': x},
+              params={'matrix_weight': matrix, 'alias': matrix})
+    parent = M(lambda x: child.forward(x=x)['matrix'].reshape(6) + x, inputs={'x': x})
+    child.dispose()
+    restored = M.load(parent.save())
+    parent.dispose()
+    try:
+        assert {b['name'] for b in restored.bindings()} == {'x', 'output', '__model.0'}
+        np.testing.assert_array_equal(restored.forward(x=np.array([3.], np.float32))['output'],
+                                      np.arange(6) + 3)
+    finally:
+        restored.dispose()
+
+
+def test_capture_unions_eval_and_loss_dependencies(rt):
+    from polygrad.helpers import TRAINING
+    T, M = rt.Tensor, rt.Model
+    x, data, train, evaluate = T.empty(1), T([17.]), T([3.]), T([2.])
+    outer, unused = T([1.]), T([41.]).is_param_(False)
+    child = M(lambda x: {'fit': x + data, 'train': x * train, 'eval': x * evaluate},
+              inputs={'x': x}, params={'data': data, 'train_scale': train, 'eval_scale': evaluate})
+
+    def forward(x):
+        return child.forward(x=x * outer)['train' if TRAINING.value else 'eval']
+
+    parent = M(forward, inputs={'x': x}, params={'outer': outer, 'unused': unused},
+               loss=lambda out: out.square().sum())
+    child.dispose()
+    restored = M.load(parent.save())
+    parent.dispose()
+    try:
+        bindings = {b['name']: b for b in restored.bindings()}
+        assert {name for name in bindings if name.startswith('__model.')} == {'__model.0', '__model.1'}
+        for name, value in [('__model.0', 3.), ('__model.1', 2.), ('unused', 41.)]:
+            assert not bindings[name]['trainable']
+            np.testing.assert_array_equal(restored.read_buffer(name), [value])
+        inputs = {'x': np.array([3.], np.float32)}
+        np.testing.assert_array_equal(restored.forward(**inputs)['output'], [6.])
+        restored.set_optimizer('sgd', lr=.001)
+        assert restored.train_step(**inputs) == 81.
+        np.testing.assert_allclose(restored.read_buffer('outer'), [.838], atol=1e-6)
+    finally:
+        restored.dispose()
+
+
 def test_training_through_frozen_child_state(rt):
     T, M = rt.Tensor, rt.Model
     x, label = T.empty(1), T.empty(1)

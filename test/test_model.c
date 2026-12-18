@@ -571,6 +571,8 @@ TEST(model, capture_restores_author_and_retains_explicit_effects) {
   PASS();
 }
 
+extern void poly_test_tensor_alloc_fail_after(int count);
+
 TEST(model, captured_calls_share_bindings_without_executing_child) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
@@ -581,12 +583,25 @@ TEST(model, captured_calls_share_bindings_without_executing_child) {
       ctx, dims, 1, 2, poly_dtype_id_by_name("float32"), POLY_DEVICE_INTERP, true, false
   );
   PolyTensor *y = poly_tensor_alu2(ctx, POLY_OP_MUL, x, w);
+  PolyTensor *training = poly_tensor_full_float_by_id(
+      ctx, dims, 1, 17, poly_dtype_id_by_name("float32"), POLY_DEVICE_INTERP, true, false
+  );
+  PolyTensor *fit = poly_tensor_alu2(ctx, POLY_OP_ADD, x, training);
   PolyBindingSpec bindings[] = {
-      {"x", POLY_ROLE_INPUT, x, 0}, {"w", POLY_ROLE_PARAM, w, 0}, {"y", POLY_ROLE_OUTPUT, y, 0}};
+      {"x", POLY_ROLE_INPUT, x, 0},
+      {"w", POLY_ROLE_PARAM, w, 0},
+      {"y", POLY_ROLE_OUTPUT, y, 0},
+      {"data", POLY_ROLE_AUX, training, 0},
+      {"fit", POLY_ROLE_OUTPUT, fit, 0}};
   const char *inputs[] = {"x"}, *names[] = {"y"};
-  PolyEntrypointSpec ep = {
-      .name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = names, .n_outputs = 1};
-  PolyModel *child = poly_model_from_bindings(ctx, bindings, 3, &ep, 1, NULL, NULL);
+  PolyEntrypointSpec ep[] = {
+      {.name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = names, .n_outputs = 1},
+      {.name = "fit",
+       .inputs = inputs,
+       .n_inputs = 1,
+       .outputs = (const char *[]){"fit"},
+       .n_outputs = 1}};
+  PolyModel *child = poly_model_from_bindings(ctx, bindings, 5, ep, 2, NULL, NULL);
   ASSERT_NOT_NULL(child);
   /* Placing another Model may change the Runtime default, not this child. */
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
@@ -608,14 +623,36 @@ TEST(model, captured_calls_share_bindings_without_executing_child) {
   ASSERT_NOT_NULL(state);
   ASSERT_EQ(poly_tensor_device(state), POLY_DEVICE_INTERP);
   ASSERT_TRUE(poly_tensor_capture_binding(capture, 1) == NULL);
+  /* Fail at the source, binding, output target and returned value. Even
+   * failures after registration must leave the prior binding intact. */
+  PolyIOBinding fit_input = {.name = "x", .tensor = x};
+  PolyTensor *discarded = NULL;
+  int live = ctx->n_tensors;
+  for (int fail = 0; fail < 4; fail++) {
+    poly_test_tensor_alloc_fail_after(fail);
+    int rc = poly_model_call_tensors(child, "fit", &fit_input, 1, &discarded, 1);
+    poly_test_tensor_alloc_fail_after(-1);
+    ASSERT_TRUE(rc != 0 && !discarded);
+    ASSERT_EQ(ctx->n_tensors, live);
+    ASSERT_TRUE(poly_tensor_capture_binding(capture, 1) == NULL);
+  }
+  ASSERT_EQ(poly_model_call_tensors(child, "fit", &fit_input, 1, &discarded, 1), 0);
+  poly_tensor_release(discarded);
+  PolyTensor *fit_state = poly_tensor_capture_binding(capture, 1);
+  ASSERT_NOT_NULL(fit_state);
+  poly_tensor_release(fit_state);
   poly_model_free(child);
   PolyTensor *wrapped = NULL;
   int immutable = 0;
   ASSERT_EQ(poly_tensor_capture_wrap(capture, &state, &immutable, 1, &value, 1, &wrapped), 0);
+  PolyTensor *first = poly_tensor_capture_binding(capture, 0);
+  ASSERT_TRUE(first == state);
+  poly_tensor_release(first);
+  ASSERT_TRUE(poly_tensor_capture_binding(capture, 1) == NULL);
   poly_tensor_capture_end(capture);
   bindings[1].tensor = state;
   bindings[2].tensor = wrapped;
-  PolyModel *parent = poly_model_from_bindings(ctx, bindings, 3, &ep, 1, NULL, NULL);
+  PolyModel *parent = poly_model_from_bindings(ctx, bindings, 3, ep, 1, NULL, NULL);
   ASSERT_NOT_NULL(parent);
   float data[] = {1, 1}, result[2];
   PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", data, POLY_FLOAT32);
@@ -627,9 +664,46 @@ TEST(model, captured_calls_share_bindings_without_executing_child) {
   poly_tensor_release(wrapped);
   poly_tensor_release(value);
   poly_tensor_release(state);
+  poly_tensor_release(fit);
+  poly_tensor_release(training);
   poly_tensor_release(y);
   poly_tensor_release(w);
   poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(model, captured_bindings_follow_storage_across_wrapped_passes) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS);
+  PolyTensor *matrix =
+      poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_INTERP);
+  PolyTensorCapture *capture = poly_tensor_capture_begin(ctx);
+  PolyTensor *bound = poly_tensor_capture_bind(capture, matrix);
+  ASSERT_NOT_NULL(bound);
+  PolyTensor *eval = NULL;
+  ASSERT_EQ(poly_tensor_capture_wrap(capture, NULL, NULL, 0, &matrix, 1, &eval), 0);
+  ASSERT_TRUE(poly_tensor_capture_binding(capture, 0) == NULL);
+  /* A folded view reaches the fresh storage without its original RESHAPE.
+   * The first pass shared physical bytes but used a different logical owner. */
+  const PolyUOp *id = poly_uop_get_buffer_identity(bound->uop_logical);
+  ASSERT_TRUE(id && id != bound->uop_logical);
+  PolyTensor *flat = poly_tensor_create_with_roots(
+      ctx, (PolyUOp *)id, (PolyUOp *)poly_uop_get_buffer_identity(bound->uop_physical),
+      POLY_TENSOR_VALUE, POLY_DEVICE_INTERP
+  );
+  PolyTensor *loss = NULL;
+  ASSERT_EQ(poly_tensor_capture_wrap(capture, NULL, NULL, 0, &flat, 1, &loss), 0);
+  PolyTensor *selected = poly_tensor_capture_binding(capture, 0);
+  ASSERT_TRUE(selected == bound);
+  poly_tensor_capture_end(capture);
+  poly_tensor_release(selected);
+  poly_tensor_release(loss);
+  poly_tensor_release(flat);
+  poly_tensor_release(eval);
+  poly_tensor_release(bound);
+  poly_tensor_release(matrix);
+  ASSERT_EQ(ctx->n_tensors, 0);
   poly_ctx_destroy(ctx);
   PASS();
 }

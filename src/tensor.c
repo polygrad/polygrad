@@ -13,6 +13,7 @@
 #include "bigint.h"
 #include "ctx.h"
 #include "device.h"
+#include "hashmap.h"
 #include "uop/ops.h"
 #include "uop/symbolic.h"
 #include "uop/upat.h"
@@ -185,8 +186,11 @@ struct PolyTensorCapture {
   PolyMap *indices, *saved_rng;
   struct {
     PolyTensor *source, *bound;
+    bool used;
   } * bindings;
   int n_bindings;
+  PolyTensor **selected; /* Borrowed, dense view of bindings used by wrapped passes. */
+  int n_selected; /* -1 until the first wrap. */
   uint64_t saved_seed;
   uint32_t saved_device_count;
   bool failed;
@@ -6139,6 +6143,7 @@ PolyTensorCapture *poly_tensor_capture_begin_seeded(PolyCtx *ctx, int64_t seed) 
     return NULL;
   }
   capture->ctx = ctx;
+  capture->n_selected = -1;
   capture->indices = poly_map_new(64);
   capture->saved_rng = ctx->rng_states;
   capture->saved_seed = ctx->rng_seed;
@@ -6171,12 +6176,12 @@ PolyTensor *poly_tensor_capture_bind(PolyTensorCapture *capture, PolyTensor *ten
     if (source->uop_logical == tensor->uop_logical && source->uop_physical == tensor->uop_physical)
       return poly_tensor_retain(capture->bindings[i].bound);
   }
+  /* Registration can be retried after allocation failure. Publish the new
+   * entry only once both owners exist, leaving prior passes untouched. */
+  if (capture->n_bindings == INT_MAX) return NULL;
   void *bindings =
       realloc(capture->bindings, ((size_t)capture->n_bindings + 1) * sizeof(*capture->bindings));
-  if (!bindings) {
-    capture->failed = true;
-    return NULL;
-  }
+  if (!bindings) return NULL;
   capture->bindings = bindings;
   /* A fresh portable identity makes sealing snapshot the child's current
    * storage once. Reusing its identity would also reuse its placed buffer,
@@ -6192,19 +6197,90 @@ PolyTensor *poly_tensor_capture_bind(PolyTensorCapture *capture, PolyTensor *ten
                     capture->ctx, logical, tensor->uop_physical, POLY_TENSOR_VALUE, tensor->device
                 )
               : NULL;
-  if (!bound) {
-    capture->failed = true;
+  if (!bound) return NULL;
+  PolyTensor *source = poly_tensor_retain(tensor);
+  if (!source) {
+    poly_tensor_release(bound);
     return NULL;
   }
-  capture->bindings[capture->n_bindings].source = poly_tensor_retain(tensor);
+  capture->bindings[capture->n_bindings].source = source;
+  capture->bindings[capture->n_bindings].used = false;
   capture->bindings[capture->n_bindings++].bound = bound;
   return poly_tensor_retain(bound);
 }
 
+int poly_tensor_capture_binding_count(const PolyTensorCapture *capture) {
+  return capture->n_bindings;
+}
+
+void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count) {
+  while (capture->n_bindings > count) {
+    int i = --capture->n_bindings;
+    poly_tensor_release(capture->bindings[i].source);
+    poly_tensor_release(capture->bindings[i].bound);
+  }
+}
+
 PolyTensor *poly_tensor_capture_binding(PolyTensorCapture *capture, int index) {
-  return capture && index >= 0 && index < capture->n_bindings
-             ? poly_tensor_retain(capture->bindings[index].bound)
-             : NULL;
+  if (!capture || index < 0) return NULL;
+  if (capture->n_selected >= 0)
+    return index < capture->n_selected ? poly_tensor_retain(capture->selected[index]) : NULL;
+  return index < capture->n_bindings ? poly_tensor_retain(capture->bindings[index].bound) : NULL;
+}
+
+/* Scan each graph once, regardless of the number of named weights. A failed
+ * traversal must abort capture, since it cannot prove a binding is unused. */
+PolyMap *poly_tensor_capture_reachable(PolyCtx *ctx, PolyUOp *root) {
+  int n = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(ctx, root, &n);
+  if (!nodes) return NULL;
+  PolyMap *seen = poly_map_try_new((size_t)n);
+  for (int i = 0; seen && i < n; i++) {
+    PolyUOp *u = nodes[i];
+    if (!poly_map_try_set(seen, poly_ptr_hash(u), u, u, poly_ptr_eq)) {
+      poly_map_destroy(seen);
+      seen = NULL;
+    }
+  }
+  poly_uop_toposort_free(nodes);
+  return seen;
+}
+
+static int capture_select_bindings(PolyTensorCapture *capture, PolyTensor **wrapped, int n) {
+  if (!capture->n_bindings) {
+    capture->n_selected = 0;
+    return 0;
+  }
+  PolyUOp *root = wrapped[0]->uop_logical;
+  if (n > 1) {
+    PolyUOp **roots = malloc((size_t)n * sizeof(*roots));
+    if (!roots) return -1;
+    for (int i = 0; i < n; i++)
+      roots[i] = wrapped[i]->uop_logical;
+    root = poly_uop_sink(capture->ctx, roots, n);
+    free(roots);
+  }
+  PolyMap *seen = poly_tensor_capture_reachable(capture->ctx, root);
+  if (!seen) return -1;
+  PolyTensor **selected =
+      realloc(capture->selected, (size_t)capture->n_bindings * sizeof(*selected));
+  if (!selected) {
+    poly_map_destroy(seen);
+    return -1;
+  }
+  capture->selected = selected;
+  capture->n_selected = 0;
+  /* Each binding has a fresh logical BUFFER. Reshapes may fold away. Keep
+   * the owners in registration order across passes, including weights used
+   * only by a later loss or by an AFTER dependency. */
+  for (int i = 0; i < capture->n_bindings; i++) {
+    PolyTensor *bound = capture->bindings[i].bound;
+    const PolyUOp *id = poly_uop_get_buffer_identity(bound->uop_logical);
+    if (poly_map_get(seen, poly_ptr_hash(id), id, poly_ptr_eq)) capture->bindings[i].used = true;
+    if (capture->bindings[i].used) selected[capture->n_selected++] = bound;
+  }
+  poly_map_destroy(seen);
+  return 0;
 }
 
 int poly_tensor_capture_rng(
@@ -6343,7 +6419,7 @@ int poly_tensor_capture_wrap(
                : NULL;
     if (!wrapped[i]) goto done;
   }
-  rc = 0;
+  rc = capture_select_bindings(capture, wrapped, n_outputs);
 done:
   if (rc) {
     capture->failed = true;
@@ -6364,10 +6440,8 @@ void poly_tensor_capture_end(PolyTensorCapture *capture) {
   tensor_capture_restore(capture);
   /* Stop journaling before releasing private RNG owners and saved roots. */
   ctx->tensor_capture = NULL;
-  for (int i = 0; i < capture->n_bindings; i++) {
-    poly_tensor_release(capture->bindings[i].source);
-    poly_tensor_release(capture->bindings[i].bound);
-  }
+  free(capture->selected);
+  poly_tensor_capture_rollback(capture, 0);
   free(capture->bindings);
   poly_tensor_manual_seed(ctx, (int64_t)capture->saved_seed);
   poly_map_destroy(ctx->rng_states);

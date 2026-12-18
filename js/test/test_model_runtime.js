@@ -2989,6 +2989,60 @@ async function checkModelDispatch(pg, Model) {
   finally { await lazy.dispose() }
 }
 
+async function checkCapturedStateSelection(pg) {
+  const {Model, Tensor} = pg
+  const x = Tensor.empty([1]), data = new Tensor(Float32Array.of(17, 18)), scale = new Tensor(Float32Array.of(2))
+  const parents = new Map()
+  let child, training, checkpoint
+  try {
+    child = await Model.fromCallableAsync(({x}) => ({fit:x.add(data), serve:x.mul(scale)}), {
+      inputs:{x}, params:{data, scale}, entrypoints:[
+        {name:'fit', inputs:['x'], outputs:['fit']},
+        {name:'serve', inputs:['x'], outputs:['serve']},
+        {name:'both', inputs:['x'], outputs:['fit','serve']},
+      ],
+    })
+    for (const route of ['serve','both','discard','neither']) {
+      const predict = ({x}) => {
+        if (route === 'discard' || route === 'neither') child.call('fit', {x})
+        if (route === 'neither') return x.mul(2)
+        return child.call(route === 'both' ? 'both' : 'serve', {x}).serve
+      }
+      parents.set(route, await Model.fromCallableAsync(predict, {inputs:{x}}))
+    }
+    // The first pass uses only scale. The loss also needs the earlier data
+    // binding, so numbering the first pass prematurely would swap the weights.
+    training = await Model.fromCallableAsync(({x}) => {
+      const out = child.call('both', {x})
+      return Tensor.training ? out.fit : out.serve
+    }, {inputs:{x}, loss:out=>out.sum()})
+    await child.dispose(); child = null
+    await pg.collect()
+    for (const [route, parent] of parents) {
+      const restored = Model.load(await parent.saveAsync())
+      try {
+        await restored.placeAsync(String(pg.device).toUpperCase())
+        assertClose((await restored.forwardAsync({x:Float32Array.of(3)})).output, [6], 0)
+        const names = restored.bindings().map(b=>b.name).sort()
+        const expected = route === 'neither' ? 'output,x' : '__model.0,output,x'
+        assert(names.join() === expected, route + ' unexpected predictor state: ' + names)
+        if (route !== 'neither') assertClose(await restored.readBufferAsync('__model.0'), [2], 0)
+      } finally { await restored.dispose() }
+    }
+    checkpoint = Model.load(await training.saveAsync())
+    await checkpoint.placeAsync(String(pg.device).toUpperCase())
+    const inputs = {x:Float32Array.of(3)}
+    assertClose((await checkpoint.forwardAsync(inputs)).output, [6], 0)
+    assertClose((await checkpoint.callAsync('loss', inputs)).loss, [41], 0)
+    assertClose(await checkpoint.readBufferAsync('__model.0'), [17,18], 0)
+    assertClose(await checkpoint.readBufferAsync('__model.1'), [2], 0)
+  } finally {
+    await checkpoint?.dispose(); await training?.dispose()
+    for (const parent of parents.values()) await parent.dispose()
+    await child?.dispose(); x.dispose(); data.dispose(); scale.dispose()
+  }
+}
+
 async function checkModelCapturedCalls(pg) {
   const {Tensor, Model} = pg
   const x = Tensor.empty([1, 4]), w = new Tensor([[2,0,0,0],[0,2,0,0],[0,0,2,0],[0,0,0,2]], {dtype:'float32'})
@@ -3640,6 +3694,7 @@ async function runModelRuntimeTests(pg, createRuntime) {
   await test('Model checkpoint replacement requires persistent state', () => checkPersistentCheckpointReplacement(pg))
   await test('Model stateful capture shares train eval state', () => checkModelStatefulCapture(pg))
   await test('Model captured calls share weights and own imported graphs', () => checkModelCapturedCalls(pg))
+  await test('Model captured state follows the selected outputs', () => checkCapturedStateSelection(pg))
   await test('Model captured matrix state preserves shapes and gradients', () => checkModelCapturedMatrixState(pg))
   await test('Model captured ONNX calls compose on-device sampling', () => checkModelCapturedOnnx(pg))
   await test('Model training through frozen child state', () => checkModelTrainingThroughChild(pg))
@@ -4459,6 +4514,7 @@ async function runModelSmokeTests(pg, createRuntime) {
   await test('Model registered family dispatch', () => checkFamilyRegistry(pg))
   await test('Model stateful capture owns resumable RNG', () => checkModelCaptureRng(pg))
   await test('Model captured calls share weights and own imported graphs', () => checkModelCapturedCalls(pg))
+  await test('Model captured state follows the selected outputs', () => checkCapturedStateSelection(pg))
   await test('Model captured matrix state preserves shapes and gradients', () => checkModelCapturedMatrixState(pg))
   await test('Model captured ONNX calls compose on-device sampling', () => checkModelCapturedOnnx(pg))
   await test('Model training through frozen child state', () => checkModelTrainingThroughChild(pg))
