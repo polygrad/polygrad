@@ -246,6 +246,44 @@ async function checkNodePolicyEnvironment(pg) {
   console.log('WebGPU policy Node environment selection: 18 passed')
 }
 
+// Each case gets a fresh page. Both sync runtimes compile the same shader
+// into the shared module, so clearing one must preserve the other's handle.
+async function checkSharedPipeline(pg, policy) {
+  const assert = (ok, message) => { if (!ok) throw new Error(message) }
+  const opts = {core:'wasm', device:'webgpu', webgpuSubmissionPolicy:policy}
+  const a = pg.create(opts), b = pg.create(opts)
+  const run = async (rt, start) => {
+    const x = new rt.Tensor(Float32Array.of(start, start + 1)), y = x.add(2)
+    try {
+      const values = await y.toArrayAsync()
+      assert(values[0] === start + 2 && values[1] === start + 3, 'peer result changed')
+    } finally { await y.dispose(); await x.dispose() }
+  }
+  try {
+    await run(a, 1)
+    const {pipelines, pipelineKeyToId} = a._core.Module.__polygradWebGpuState
+    const [id] = pipelines.keys()
+    const check = refs => {
+      assert(pipelines.size === 1 && pipelines.get(id)?.refs === refs, 'wrong shared pipeline owners')
+      assert(pipelineKeyToId.get(pipelines.get(id).key) === id, 'lost shared pipeline key')
+    }
+    check(1)
+    await run(b, 4)
+    check(2)
+    a.clearCaches()
+    check(1)
+    await run(b, 6)
+    await run(a, 8)
+    check(2)
+    await a.dispose()
+    check(1)
+    await run(b, 10)
+    await b.dispose()
+    assert(!pipelines.size && !pipelineKeyToId.size, 'shared pipeline survived last owner')
+    return {sharedPipeline:true, policy, passed:true}
+  } finally { await a.dispose(); await b.dispose() }
+}
+
 async function checkSyncPeers(pg, policy, gpuFirst, warm, failureOnly = false) {
   const assert = (ok, message) => { if (!ok) throw new Error(message) }
   let gpu, cpu, stuck = false
@@ -343,6 +381,7 @@ async function main() {
         cases.push({fn:checkArithmetic, asyncMode, args:[asyncMode, policy]})
       }
     for (const policy of ['batched-reuse','separate-fresh']) {
+      cases.push({fn:checkSharedPipeline, asyncMode:false, args:[policy]})
       for (const [gpuFirst,warm] of [[false,false], [true,false], [true,true]])
         cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, gpuFirst, warm]})
       cases.push({fn:checkSyncPeers, asyncMode:false, args:[policy, true, false, true]})
