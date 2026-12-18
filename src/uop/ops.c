@@ -801,11 +801,17 @@ bool poly_uop_storage_contains(PolyCtx *ctx, const void *ptr) {
   return uop_storage_get(ctx, ptr) != NULL;
 }
 
-static PolyUOpStorage *uop_storage_new(PolyCtx *ctx, int n_src) {
-  if (!ctx || n_src < 0 || (size_t)n_src > (SIZE_MAX - sizeof(PolyUOpStorage)) / sizeof(PolyUOp *))
-    return NULL;
-  size_t size = sizeof(PolyUOpStorage) + (size_t)n_src * sizeof(PolyUOp *);
-  PolyUOpStorage *storage = poly_compiler_calloc(1, size);
+static PolyUOpStorage *uop_storage_new(const PolyUOp *key, uint32_t hash) {
+  size_t n = key->n_src;
+  if (n > (SIZE_MAX - sizeof(PolyUOpStorage)) / sizeof(PolyUOp *)) return NULL;
+  PolyUOpStorage *storage = poly_compiler_malloc(sizeof(*storage) + n * sizeof(*storage->src));
+  if (!storage) return NULL;
+  /* The lookup key already contains the initial cache state. Initialize
+   * the header once and copy the ordered sources into the trailing array. */
+  *storage = (PolyUOpStorage){.uop = *key};
+  storage->uop.hash = hash;
+  storage->uop.src = n ? storage->src : NULL;
+  if (n) memcpy(storage->src, key->src, n * sizeof(*storage->src));
   return storage;
 }
 
@@ -1451,31 +1457,9 @@ static PolyUOp *poly_uop_internal(
 
   /* C ownership mechanics for Tinygrad's weak UOp objects: one non-moving
    * record owns the node and ordered sources. */
-  PolyUOpStorage *storage = uop_storage_new(ctx, n_src);
+  PolyUOpStorage *storage = uop_storage_new(&key, h);
   if (!storage) return NULL;
   PolyUOp *u = &storage->uop;
-  u->op = op;
-  u->dtype = dtype;
-  u->n_src = (uint16_t)n_src;
-  u->arg = arg;
-  u->tag = tag;
-  u->tag_arg = tag_arg;
-  u->hash = h;
-  u->addrspace_cached = false;
-  u->addrspace_cache = POLY_ADDR_GLOBAL;
-  u->minmax_cached = false;
-  u->minmax_vmin = 0;
-  u->minmax_vmax = 0;
-  u->ranges_cache = NULL;
-  u->ended_ranges_cache = NULL;
-
-  /* The record owns its trailing source array. */
-  if (n_src > 0) {
-    u->src = storage->src;
-    memcpy(u->src, src, n_src * sizeof(PolyUOp *));
-  } else {
-    u->src = NULL;
-  }
 
   /* Tinygrad UOps own immutable arg/tag objects. Keep their C payloads in the
    * same weak record so the mark/sweep lifetime is identical. */
