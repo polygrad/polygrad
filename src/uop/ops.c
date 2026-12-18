@@ -1872,7 +1872,8 @@ static bool topo_walk(
     bool enter_calls,
     PolyUOpSet *seen,
     PolyTopoResultStorage storage,
-    PolyUOp ***out
+    PolyUOp ***out,
+    bool (*visit)(PolyCtx *, PolyUOp *)
 ) {
   typedef struct {
     PolyUOp *node;
@@ -1914,7 +1915,10 @@ static bool topo_walk(
       Frame *frame = &stack[depth - 1];
       if (frame->next < frame->node->n_src) break;
       depth--;
-      if (!out) continue;
+      if (!out) {
+        if (visit && !visit(ctx, frame->node)) goto fail;
+        continue;
+      }
       if (n == cap) {
         if (cap > SIZE_MAX / 2 / sizeof(*result) || cap > INT_MAX / 2) goto fail;
         cap *= 2;
@@ -1955,17 +1959,24 @@ static PolyUOp **toposort_worker(
   if (!root || !n_out || (!ctx && storage != POLY_TOPO_RESULT_OWNED)) return NULL;
   PolyUOpSet seen = {0};
   PolyUOp **result = NULL;
-  if (topo_walk(ctx, root, gate_simple, gate_user, user_data, enter_calls, &seen, storage, &result))
+  if (topo_walk(
+          ctx, root, gate_simple, gate_user, user_data, enter_calls, &seen, storage, &result, NULL
+      ))
     *n_out = (int)seen.len;
   uop_set_clear(&seen);
   return result;
 }
 
-PolyUOpSet *poly_uop_reachable_set(PolyUOp *root) {
+PolyUOpSet *poly_uop_visit(
+    PolyCtx *ctx,
+    PolyUOp *root,
+    bool (*gate)(PolyUOp *),
+    bool (*visit)(PolyCtx *, PolyUOp *)
+) {
   if (!root) return NULL;
   PolyUOpSet *seen = poly_compiler_calloc(1, sizeof(*seen));
   if (!seen) return NULL;
-  if (topo_walk(NULL, root, NULL, NULL, NULL, true, seen, POLY_TOPO_RESULT_OWNED, NULL))
+  if (topo_walk(ctx, root, gate, NULL, NULL, true, seen, POLY_TOPO_RESULT_OWNED, NULL, visit))
     return seen;
   poly_uop_set_free(seen);
   return NULL;
@@ -2486,8 +2497,9 @@ bool poly_uop_reachable(PolyCtx *ctx, PolyUOp *root, PolyUOp *target) {
   if (!ctx || !root || !target) return false;
   if (root == target) return true;
   PolyUOpSet seen = {0};
-  bool found = topo_walk(ctx, root, NULL, NULL, NULL, true, &seen, POLY_TOPO_RESULT_OWNED, NULL) &&
-               poly_uop_set_contains(&seen, target);
+  bool found =
+      topo_walk(ctx, root, NULL, NULL, NULL, true, &seen, POLY_TOPO_RESULT_OWNED, NULL, NULL) &&
+      poly_uop_set_contains(&seen, target);
   uop_set_clear(&seen);
   return found;
 }

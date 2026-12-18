@@ -86,7 +86,9 @@ static bool device_uop_identity_supported(PolyUOp *device) {
   return device_identity_name_supported(device->arg.str);
 }
 
-static char no_device_uop_cache_value;
+static bool device_pending(PolyUOp *u) {
+  return !u->device_cache && !u->device_absent;
+}
 
 #ifdef POLY_TESTING
 static _Thread_local int device_query_count;
@@ -108,21 +110,15 @@ int poly_test_device_query_count(bool reset) {
  * PARAM/STAGE/BUFFER use ParamArg, COPY uses arg, AFTER follows its value,
  * and generic UOps take the first concrete source. Metadata tuples, including
  * singleton/empty tuples, must not pass through constructor canonicalization. */
-PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
-  if (!ctx || !u) return NULL;
-  if (u->device_cache || u->device_absent) return u->device_cache;
-  if (cache) {
-    void *cached = poly_map_get(cache, poly_ptr_hash(u), u, poly_ptr_eq);
-    if (cached) return cached == &no_device_uop_cache_value ? NULL : cached;
-  }
-#ifdef POLY_TESTING
-  device_query_count++;
-#endif
-
+/* Return false only if a dependency must be visited first. */
+static bool resolve_device(PolyCtx *ctx, PolyUOp *u) {
   PolyUOp *result = NULL;
   bool known = false;
   if (u->op == POLY_OP_DEVICE) {
-    if (u->arg.kind == POLY_ARG_STRING || u->arg.kind == POLY_ARG_STRING_TUPLE) result = u;
+    if (u->arg.kind == POLY_ARG_STRING || u->arg.kind == POLY_ARG_STRING_TUPLE)
+      result = u;
+    else
+      known = true;
   } else if ((u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) &&
              u->arg.kind == POLY_ARG_PARAM && u->arg.param) {
     if (u->arg.param->device_is_tuple)
@@ -156,20 +152,27 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
                    )
                  : poly_device_uop_from_name(ctx, u->arg.allreduce.device);
   } else if (u->op == POLY_OP_AFTER && u->n_src >= 1) {
-    result = poly_uop_device_uop_cached(ctx, u->src[0], cache);
+    if (device_pending(u->src[0])) return false;
+    result = u->src[0]->device_cache;
     known = u->src[0]->device_absent;
   } else if (u->op == POLY_OP_MSELECT && u->n_src >= 1 && u->arg.kind == POLY_ARG_INT) {
-    PolyUOp *source_device = poly_uop_device_uop_cached(ctx, u->src[0], cache);
+    if (device_pending(u->src[0])) return false;
+    PolyUOp *source_device = u->src[0]->device_cache;
     if (source_device && source_device->arg.kind == POLY_ARG_STRING_TUPLE && u->arg.i >= 0 &&
         u->arg.i < source_device->arg.string_tuple.n)
       result = poly_device_uop_from_name(ctx, source_device->arg.string_tuple.vals[(int)u->arg.i]);
+    else
+      known = true;
   } else if (u->op == POLY_OP_MSTACK) {
+    for (int i = 0; i < u->n_src; i++)
+      if (device_pending(u->src[i])) return false;
     const char **names = u->n_src ? malloc((size_t)u->n_src * sizeof(*names)) : NULL;
     bool complete = u->n_src == 0 || names != NULL;
     for (int i = 0; i < u->n_src && complete; i++) {
-      PolyUOp *source_device = poly_uop_device_uop_cached(ctx, u->src[i], cache);
+      PolyUOp *source_device = u->src[i]->device_cache;
       if (!source_device || source_device->arg.kind != POLY_ARG_STRING) {
         complete = false;
+        known = true;
         break;
       }
       names[i] = source_device->arg.str;
@@ -180,33 +183,39 @@ PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
   } else {
     known = true;
     for (int i = 0; u->op != POLY_OP_CONST && i < u->n_src && !result; i++) {
-      result = poly_uop_device_uop_cached(ctx, u->src[i], cache);
-      if (!result && !u->src[i]->device_absent) known = false;
+      if (device_pending(u->src[i])) return false;
+      result = u->src[i]->device_cache;
     }
   }
 
-  /* Like the pin's recursive_property, visit shared deviceless expressions
-   * once even without a pass-local map. A synthesized DEVICE can fail to
-   * allocate. Only memoize absence proved all the way down to the leaves. */
-  u->device_absent = !result && known;
+  /* A failed DEVICE allocation must stay retryable. In particular a later
+   * source must not win solely because the first one failed to resolve. */
+  if (!result && !known) return true;
+#ifdef POLY_TESTING
+  device_query_count++;
+#endif
+  u->device_absent = !result;
   u->device_cache = result;
-  if (cache)
-    poly_map_set(
-        cache, poly_ptr_hash(u), u, result ? (void *)result : (void *)&no_device_uop_cache_value,
-        poly_ptr_eq
-    );
-  return result;
+  return true;
+}
+
+PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache) {
+  (void)cache; /* Retained for the C ABI. Nodes own the result across passes. */
+  if (!ctx || !u) return NULL;
+  if (!device_pending(u) || resolve_device(ctx, u)) return u->device_cache;
+
+  /* Like Tinygrad's recursive_property, visit only the unresolved subgraph.
+   * Deep chains must not consume one C stack frame per source edge. */
+  poly_uop_set_free(poly_uop_visit(ctx, u, device_pending, resolve_device));
+  return u->device_cache;
 }
 
 int poly_uop_device_names(PolyCtx *ctx, PolyUOp *u, const char ***names, bool *is_tuple) {
   if (names) *names = NULL;
   if (is_tuple) *is_tuple = false;
   if (!ctx || !u || !names || !is_tuple) return -1;
-  PolyMap *cache = poly_map_new(64);
-  if (!cache) return -1;
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, u, cache);
-  poly_map_destroy(cache);
-  if (!device) return 0;
+  PolyUOp *device = poly_uop_device_uop_cached(ctx, u, NULL);
+  if (!device) return u->device_absent ? 0 : -1;
   if (device->arg.kind == POLY_ARG_STRING) {
     *names = &device->arg.str;
     return 1;
@@ -301,100 +310,62 @@ bool poly_uop_explicit_devices_supported(PolyCtx *ctx, PolyUOp *root) {
  * tinygrad@2026-08-22/a9069c177a9d uop/ops.py:847-861 reads COPY.arg and
  * BUFFER/ParamArg.device. Polygrad DEVICE remains C placement-policy metadata;
  * portable logical BUFFERs have no device and return AUTO.
- *
- * This public wrapper is for one-off queries. Hot passes should use the
- * cached backing helper below with a pass-local PolyMap.
  */
-PolyDevice poly_uop_device(PolyUOp *u) {
-  if (!u) return POLY_DEVICE_AUTO;
-  PolyMap *cache = poly_map_new(64);
-  if (!cache) return POLY_DEVICE_AUTO;
-  PolyDevice device = poly_uop_device_cached(u, cache);
-  poly_map_destroy(cache);
-  return device;
+static bool backend_pending(PolyUOp *u) {
+  return !u->backend_cache;
 }
 
-/* Cached backing helper for poly_uop_device().
- *
- * Rangeify and schedule construction can ask for the device of many related
- * subgraphs. Without a shared cache, each query recursively walks the same
- * large physical graph again, which caused large training graphs to become
- * quadratic. This mirrors tinygrad's recursive_property cache without adding
- * mutable cache fields to every arena-allocated PolyUOp.
- */
-PolyDevice poly_uop_device_cached(PolyUOp *u, PolyMap *cache) {
-  if (!u) return POLY_DEVICE_AUTO;
-  if (cache) {
-    void *cached = poly_map_get(cache, poly_ptr_hash(u), u, poly_ptr_eq);
-    if (cached) return (PolyDevice)((intptr_t)cached - 1);
-  }
-
+static bool resolve_backend(PolyCtx *ctx, PolyUOp *u) {
+  if (u->backend_cache) return true;
   PolyDevice result = POLY_DEVICE_AUTO;
   if (u->op == POLY_OP_DEVICE) {
     result = poly_uop_device_from_device_uop(u);
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-  if (u->op == POLY_OP_COPY && u->arg.kind == POLY_ARG_STRING) {
+  } else if (u->op == POLY_OP_COPY && u->arg.kind == POLY_ARG_STRING) {
     result = device_from_string_arg(u->arg.str);
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-  if (u->op == POLY_OP_BUFFER && u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
-      u->arg.param->device) {
+  } else if ((u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM) &&
+             u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
+             (u->arg.param->device || (u->op == POLY_OP_PARAM && u->arg.param->device_is_tuple))) {
     result = device_from_string_arg(u->arg.param->device);
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-  if (u->op == POLY_OP_PARAM && u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
-      (u->arg.param->device || u->arg.param->device_is_tuple)) {
-    result = u->arg.param->device ? device_from_string_arg(u->arg.param->device) : POLY_DEVICE_AUTO;
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-  /* BufferizeOpts.device may be a LOCAL identity, never a backend ordinal.
-   * Do not inherit the producer's physical device across that boundary. */
-  if (u->op == POLY_OP_STAGE && u->arg.kind == POLY_ARG_BUFFERIZE_OPTS &&
-      u->arg.bufferize_opts.device_is_int) {
-    if (cache)
-      poly_map_set(
-          cache, poly_ptr_hash(u), u, (void *)(intptr_t)(POLY_DEVICE_AUTO + 1), poly_ptr_eq
-      );
-    return POLY_DEVICE_AUTO;
-  }
-  if (u->op == POLY_OP_STAGE && u->arg.kind == POLY_ARG_BUFFERIZE_OPTS &&
-      !u->arg.bufferize_opts.device_is_tuple && u->arg.bufferize_opts.device) {
-    result = device_from_string_arg(u->arg.bufferize_opts.device);
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-  if (u->op == POLY_OP_AFTER && u->n_src >= 1) {
-    result = poly_uop_device_cached(u->src[0], cache);
-    if (cache)
-      poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-    return result;
-  }
-
-  if (u->op != POLY_OP_CONST) {
-    for (int i = 0; i < u->n_src; i++) {
-      PolyDevice child = poly_uop_device_cached(u->src[i], cache);
+  } else if (u->op == POLY_OP_STAGE && u->arg.kind == POLY_ARG_BUFFERIZE_OPTS &&
+             (u->arg.bufferize_opts.device_is_int ||
+              (!u->arg.bufferize_opts.device_is_tuple && u->arg.bufferize_opts.device))) {
+    /* LOCAL identity is not a backend ordinal. */
+    if (!u->arg.bufferize_opts.device_is_int)
+      result = device_from_string_arg(u->arg.bufferize_opts.device);
+  } else if (u->op != POLY_OP_CONST) {
+    int n = u->op == POLY_OP_AFTER && u->n_src ? 1 : u->n_src;
+    for (int i = 0; i < n; i++) {
+      if (backend_pending(u->src[i])) return false;
+      PolyDevice child = (PolyDevice)(u->src[i]->backend_cache - 1);
       if (child == POLY_DEVICE_AUTO) continue;
-      if (result == POLY_DEVICE_AUTO) {
+      if (result == POLY_DEVICE_AUTO)
         result = child;
-      } else if (!poly_devices_share_storage(result, child)) {
+      else if (!poly_devices_share_storage(result, child)) {
         result = POLY_DEVICE_AUTO;
         break;
       }
     }
   }
+  u->backend_cache = (uint8_t)(result + 1);
+  return true;
+}
 
-  if (cache) poly_map_set(cache, poly_ptr_hash(u), u, (void *)(intptr_t)(result + 1), poly_ptr_eq);
-  return result;
+PolyDevice poly_uop_device(PolyUOp *u) {
+  if (!u) return POLY_DEVICE_AUTO;
+  if (!u->backend_cache && !resolve_backend(NULL, u))
+    poly_uop_set_free(poly_uop_visit(NULL, u, backend_pending, resolve_backend));
+  return u->backend_cache ? (PolyDevice)(u->backend_cache - 1) : POLY_DEVICE_AUTO;
+}
+
+/* Backward needs membership even for nodes whose backend is already known.
+ * Resolve both in the same postorder walk without allocating a node list. */
+PolyUOpSet *poly_uop_reachable_devices(PolyUOp *root) {
+  return poly_uop_visit(NULL, root, NULL, resolve_backend);
+}
+
+PolyDevice poly_uop_device_cached(PolyUOp *u, PolyMap *cache) {
+  (void)cache;
+  return poly_uop_device(u);
 }
 
 PolyUOp *poly_uop_copy_to_device(PolyCtx *ctx, PolyUOp *value, PolyUOp *device) {
@@ -641,10 +612,8 @@ static bool place_same_device_uop(PolyUOp *a, PolyUOp *b) {
 
 static PolyUOp *place_exact_copy_to_device(PolyCtx *ctx, PolyUOp *value, PolyUOp *device) {
   if (!ctx || !value || !device || device->op != POLY_OP_DEVICE) return NULL;
-  PolyMap *cache = poly_map_new(32);
-  if (!cache) return NULL;
-  PolyUOp *current = poly_uop_device_uop_cached(ctx, value, cache);
-  poly_map_destroy(cache);
+  PolyUOp *current = poly_uop_device_uop_cached(ctx, value, NULL);
+  if (!current && !value->device_absent) return NULL;
   if (place_same_device_uop(current, device)) return value;
   return poly_uop_copy_to_device(ctx, value, device);
 }
@@ -691,12 +660,7 @@ static bool place_scalar_devices_valid(PolyCtx *ctx, PolyUOp *root) {
   if (!ctx || !root) return false;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, root, &n_topo, NULL, false);
-  PolyMap *device_cache = poly_map_new((size_t)(n_topo > 0 ? n_topo : 1) * 2 + 16);
-  if (!topo || !device_cache) {
-    free(topo);
-    poly_map_destroy(device_cache);
-    return false;
-  }
+  if (!topo) return false;
 
   bool valid = true;
   for (int i = 0; i < n_topo && valid; i++) {
@@ -724,8 +688,12 @@ static bool place_scalar_devices_valid(PolyCtx *ctx, PolyUOp *root) {
 
     PolyUOp *expected = NULL;
     for (int j = 0; j < u->n_src; j++) {
-      PolyUOp *source_device = poly_uop_device_uop_cached(ctx, u->src[j], device_cache);
-      if (!source_device) continue;
+      PolyUOp *source_device = poly_uop_device_uop_cached(ctx, u->src[j], NULL);
+      if (!source_device) {
+        valid = u->src[j]->device_absent;
+        if (!valid) break;
+        continue;
+      }
       if (!expected)
         expected = source_device;
       else if (!place_same_device_uop(expected, source_device)) {
@@ -735,7 +703,6 @@ static bool place_scalar_devices_valid(PolyCtx *ctx, PolyUOp *root) {
     }
   }
 
-  poly_map_destroy(device_cache);
   free(topo);
   return valid;
 }
@@ -899,10 +866,7 @@ int poly_place_module_map(
     if (poly_uop_substitute_many(ctx, &module_root, 1, from, to, n_subs, &placed_modules[i]) != 0 ||
         !placed_modules[i] || !place_scalar_devices_valid(ctx, placed_modules[i]))
       goto cleanup;
-    PolyMap *cache = poly_map_new(32);
-    PolyUOp *output_device =
-        cache ? poly_uop_device_uop_cached(ctx, placed_modules[i], cache) : NULL;
-    poly_map_destroy(cache);
+    PolyUOp *output_device = poly_uop_device_uop_cached(ctx, placed_modules[i], NULL);
     if (!place_same_device_uop(output_device, module->device)) goto cleanup;
   }
 
@@ -940,9 +904,7 @@ int poly_place_module_map(
           poly_uop_substitute_many(ctx, &value_root, 1, from, to, value_subs, &placed_value) != 0 ||
           !placed_value)
         goto cleanup;
-      PolyMap *cache = poly_map_new(32);
-      PolyUOp *device = cache ? poly_uop_device_uop_cached(ctx, placed_value, cache) : NULL;
-      poly_map_destroy(cache);
+      PolyUOp *device = poly_uop_device_uop_cached(ctx, placed_value, NULL);
       if (!device || device->op != POLY_OP_DEVICE ||
           (binding_devices[binding] && !place_same_device_uop(binding_devices[binding], device)))
         goto cleanup;

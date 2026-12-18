@@ -544,8 +544,8 @@ bool poly_apply_movement_op(
  * tinygrad stores BufferizeOpts(device=s.device, ...) when rangeify creates an
  * intermediate buffer. The later add_buffers pass then emits BUFFER(...,
  * DEVICE(device)) directly. Polygrad follows that flow: placement has already
- * made the graph physical, so we read the derived UOp device once with a shared
- * cache and store it in POLY_ARG_BUFFERIZE_OPTS. We do not infer placement
+ * made the graph physical, so we store the node's cached device identity
+ * in POLY_ARG_BUFFERIZE_OPTS. We do not infer placement
  * here or walk the value graph again during add_buffers.
  */
 PolyUOp *poly_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyMap *device_memo) {
@@ -1685,7 +1685,6 @@ static void poly_create_bufferize_and_index_srcs(
     PolyIndexingCtx *ictx,
     PolyUOp *u,
     PolyMap *rmap,
-    PolyMap *device_memo,
     PolyUOp **new_src,
     bool *src_changed
 ) {
@@ -1749,7 +1748,7 @@ static void poly_create_bufferize_and_index_srcs(
     bool removable = !is_always_contiguous(orig->op) &&
                      !poly_map_get(ictx->non_removable, poly_ptr_hash(orig), orig, poly_ptr_eq);
     PolyAddrSpace addrspace = src_re->n_out == ri->n_axes ? POLY_ADDR_GLOBAL : POLY_ADDR_LOCAL;
-    PolyUOp *device = poly_bufferize_device_hint(ctx, orig, device_memo);
+    PolyUOp *device = poly_bufferize_device_hint(ctx, orig, NULL);
     PolyUOp *stage = poly_uop(
         ctx, POLY_OP_STAGE, orig->dtype, stage_src, n_closed + 1,
         poly_bufferize_opts_for_device(device, addrspace, removable)
@@ -1890,7 +1889,6 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
   if (!topo) return NULL;
 
   PolyMap *rmap = poly_map_new(n_uops * 2);
-  PolyMap *device_memo = poly_map_new(n_uops * 2);
   bool ok = true;
 
   for (int i = 0; i < n_uops; i++) {
@@ -1907,7 +1905,7 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
       break;
     }
 
-    poly_create_bufferize_and_index_srcs(ictx, u, rmap, device_memo, new_src, &src_changed);
+    poly_create_bufferize_and_index_srcs(ictx, u, rmap, new_src, &src_changed);
 
     PolyUOp *result = NULL;
     switch (u->op) {
@@ -1935,7 +1933,6 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
   }
 
   PolyUOp *new_sink = rmap_get(rmap, sink);
-  poly_map_destroy(device_memo);
   poly_map_destroy(rmap);
   poly_uop_toposort_free(topo);
   return ok ? (new_sink ? new_sink : sink) : NULL;

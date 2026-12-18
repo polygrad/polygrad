@@ -80,13 +80,12 @@ static bool tensor_operand_device(PolyCtx *ctx, PolyTensor **inputs, int n, Poly
   }
   *out = hint;
   if (!mixed) return true;
-  PolyMap *cache = poly_map_new(64);
-  if (!cache) return false;
   PolyUOp *selected = NULL;
   bool compatible = true;
   for (int i = 0; i < n; i++) {
     if (!inputs[i]) continue;
-    PolyUOp *device = poly_uop_device_uop_cached(ctx, inputs[i]->uop_physical, cache);
+    PolyUOp *device = poly_uop_device_uop_cached(ctx, inputs[i]->uop_physical, NULL);
+    if (!device && inputs[i]->uop_physical && !inputs[i]->uop_physical->device_absent) return false;
     if (device && selected && device != selected) {
       compatible = false;
       break;
@@ -94,7 +93,6 @@ static bool tensor_operand_device(PolyCtx *ctx, PolyTensor **inputs, int n, Poly
     if (device) selected = device;
   }
   if (selected) *out = poly_uop_device_from_device_uop(selected);
-  poly_map_destroy(cache);
   return compatible;
 }
 
@@ -895,7 +893,7 @@ int poly_tensor_gradient_targets(
   if (!n) return 0;
   /* tinygrad Tensor.backward builds one loss.toposort() before inspecting
    * live wrappers. Distinct wrappers sharing a root accumulate independently. */
-  PolyUOpSet *seen = poly_uop_reachable_set(tensor_current_uop(loss));
+  PolyUOpSet *seen = poly_uop_reachable_devices(tensor_current_uop(loss));
   if (!seen) return -1;
   for (int i = 0; i < n; i++) {
     PolyUOp *u = gradient_candidate(ctx, candidates[i]);
@@ -2300,13 +2298,12 @@ PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *val
    * not wrapper backend defaults. A deviceless value needs no COPY, even when
    * its wrapper was constructed with another backend preference. */
   if (target->device != POLY_DEVICE_DISK) {
-    PolyMap *devices = poly_map_new(64);
-    if (!devices) return NULL;
-    PolyUOp *target_device = poly_uop_device_uop_cached(ctx, target_physical, devices);
-    PolyUOp *value_device = poly_uop_device_uop_cached(ctx, value_physical, devices);
-    bool mismatch = target_device && value_device && target_device != value_device;
-    poly_map_destroy(devices);
-    if (mismatch) return NULL;
+    PolyUOp *target_device = poly_uop_device_uop_cached(ctx, target_physical, NULL);
+    PolyUOp *value_device = poly_uop_device_uop_cached(ctx, value_physical, NULL);
+    if ((!target_device && !target_physical->device_absent) ||
+        (!value_device && !value_physical->device_absent) ||
+        (target_device && value_device && target_device != value_device))
+      return NULL;
   }
   if (!poly_dtype_eq(target_physical->dtype, value_physical->dtype)) return NULL;
 

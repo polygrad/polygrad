@@ -2717,6 +2717,20 @@ TEST(uop, device_admission_reuses_immutable_proof) {
   PASS();
 }
 
+TEST(uop, device_queries_handle_deep_graphs) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop_from_name(ctx, "CPU:1");
+  PolyUOp *value = poly_uop_new_buffer(ctx, device, 1, POLY_FLOAT32, 0);
+  for (int i = 0; i < 65536; i++)
+    value = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, value, poly_arg_none());
+  ASSERT_NOT_NULL(value);
+  ASSERT_INT_EQ(poly_uop_device(value), POLY_DEVICE_CPU);
+  ASSERT_STR_EQ(poly_uop_device_name(ctx, value), "CPU:1");
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, value, NULL), device);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, device_property_memoizes_shared_deviceless_graphs) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *node = poly_uop_const_float(ctx, 1.0);

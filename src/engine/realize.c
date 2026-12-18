@@ -67,7 +67,6 @@ typedef struct {
   int tag_orig_cap;
   PolyMap *requested_bases;
   PolyMap *original_uops;
-  PolyMap *device_memo;
   PolyMap *axis_memo;
   PolyMap *precompiled_sinks;
   PolyUOp *requested_sink; /* Borrowed during callify. */
@@ -121,9 +120,8 @@ static PolyUOp *poly_transform_to_call_root(PolyUOp *u, PolyTransformViewStack *
 /* 18960ec15: ALU address space describes an expression, not whether its
  * device-backed Tensor result needs storage. Virtual values still cannot
  * allocate. Reuse this predicate before C's fallback allocation too. */
-static bool poly_callify_can_store(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *u) {
-  return u && !poly_dtype_is_weak(u->dtype) &&
-         poly_uop_device_uop_cached(ctx, u, tctx->device_memo);
+static bool poly_callify_can_store(PolyCtx *ctx, PolyUOp *u) {
+  return u && !poly_dtype_is_weak(u->dtype) && poly_uop_device_uop_cached(ctx, u, NULL);
 }
 
 static PolyUOp *poly_transform_to_call_after_result_root(
@@ -303,7 +301,7 @@ static PolyUOp *precompiled_destination(PolyCtx *ctx, PolyTransformToCallCtx *tc
   if (!sink) return NULL;
   PolyUOp *device = NULL;
   for (int i = 0; i < sink->n_src; i++) {
-    PolyUOp *next = poly_uop_device_uop_cached(ctx, sink->src[i], tctx->device_memo);
+    PolyUOp *next = poly_uop_device_uop_cached(ctx, sink->src[i], NULL);
     if (!next || next->arg.kind != POLY_ARG_STRING || (device && device != next)) return NULL;
     device = next;
   }
@@ -325,10 +323,7 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
    * (uop/ops.py:733-750). Keep the canonical DEVICE UOp already present in
    * the physical graph; reducing CPU:1 to the CPU backend here aliases the
    * result before ParamArg/Bufferize can preserve it. */
-  /* Pinned UOp.device is a recursive_property (uop/ops.py:770-783): shared
-   * immutable subgraphs are evaluated once. Keep the equivalent cache scoped
-   * to this callify pass so exact-device discovery stays linear in UOp count. */
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, like, tctx ? tctx->device_memo : NULL);
+  PolyUOp *device = poly_uop_device_uop_cached(ctx, like, NULL);
   if (!device && like->op == POLY_OP_GETTUPLE) device = precompiled_destination(ctx, tctx);
   if (!device) device = poly_device_uop(ctx, poly_device_default());
   if (!device || shape.ndim < 0 || shape.ndim > POLY_MAX_DIMS) return NULL;
@@ -412,7 +407,6 @@ static void poly_transform_to_call_ctx_free(PolyTransformToCallCtx *tctx) {
   free(tctx->tag_orig);
   poly_map_destroy(tctx->requested_bases);
   poly_map_destroy(tctx->original_uops);
-  poly_map_destroy(tctx->device_memo);
   poly_map_destroy(tctx->axis_memo);
   poly_map_foreach(tctx->precompiled_sinks, free_precompiled_sink, NULL);
   poly_map_destroy(tctx->precompiled_sinks);
@@ -425,7 +419,6 @@ static void poly_transform_to_call_ctx_free(PolyTransformToCallCtx *tctx) {
   tctx->tag_orig = NULL;
   tctx->requested_bases = NULL;
   tctx->original_uops = NULL;
-  tctx->device_memo = NULL;
   tctx->axis_memo = NULL;
   tctx->n_stores = 0;
   tctx->stores_cap = 0;
@@ -1888,7 +1881,7 @@ static PolyUOp *poly_transform_to_call_rewrite_nested_contiguous(
    * so the enclosing kernel can observe an invalid input residency. */
   if (u != outer && ret->op == POLY_OP_CONTIGUOUS && ret->n_src == 1) {
     /* replace_contig_with_store_after cannot allocate virtual values. */
-    if (!poly_callify_can_store(ctx, tctx, ret)) {
+    if (!poly_callify_can_store(ctx, ret)) {
       poly_map_set(memo, poly_ptr_hash(u), u, ret, poly_ptr_eq);
       return ret;
     }
@@ -1993,14 +1986,13 @@ PolyUOp *poly_transform_to_call_with_map(
       .n_cached = 0,
       .requested_bases = poly_map_new((size_t)n * 2 + 16),
       .original_uops = poly_map_new(256),
-      .device_memo = poly_map_new(256),
       .axis_memo = poly_map_new(256),
   };
-  if (!tctx.requested_bases || !tctx.original_uops || !tctx.device_memo || !tctx.axis_memo)
+  if (!tctx.requested_bases || !tctx.original_uops || !tctx.axis_memo)
     return poly_transform_to_call_fail(&tctx, out_uops, n);
   for (int i = 0; i < n; i++) {
     PolyUOp *base = poly_uop_base(uops[i]);
-    if (!poly_callify_can_store(ctx, &tctx, base) || base->op == POLY_OP_AFTER ||
+    if (!poly_callify_can_store(ctx, base) || base->op == POLY_OP_AFTER ||
         poly_uop_has_buffer_identity(base))
       continue;
     poly_map_set(tctx.requested_bases, poly_ptr_hash(base), base, base, poly_ptr_eq);
@@ -2059,7 +2051,7 @@ PolyUOp *poly_transform_to_call_with_map(
       out_uops[i] = NULL;
       continue;
     }
-    if (!poly_callify_can_store(ctx, &tctx, u)) {
+    if (!poly_callify_can_store(ctx, u)) {
       out_uops[i] = u;
       continue;
     }

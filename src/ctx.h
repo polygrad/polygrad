@@ -122,10 +122,20 @@ PolyScratchMark poly_ctx_scratch_mark(PolyCtx *ctx);
 void poly_ctx_scratch_rewind(PolyCtx *ctx, PolyScratchMark mark);
 void *poly_ctx_scratch_alloc(PolyCtx *ctx, size_t size, size_t align);
 
-/* Membership-only traversal borrows the graph until the next collection.
- * NULL means traversal failed and must not be interpreted as an empty set. */
+/* Visit admitted nodes once in source order, after their dependencies.
+ * The returned set borrows the graph until the next collection. NULL means
+ * traversal failed. A visitor may memoize immutable facts before a failure. */
 typedef struct PolyUOpSet PolyUOpSet;
-PolyUOpSet *poly_uop_reachable_set(PolyUOp *root);
+PolyUOpSet *poly_uop_visit(
+    PolyCtx *ctx,
+    PolyUOp *root,
+    bool (*gate)(PolyUOp *),
+    bool (*visit)(PolyCtx *, PolyUOp *)
+);
+static inline PolyUOpSet *poly_uop_reachable_set(PolyUOp *root) {
+  return poly_uop_visit(NULL, root, NULL, NULL);
+}
+PolyUOpSet *poly_uop_reachable_devices(PolyUOp *root);
 bool poly_uop_set_contains(const PolyUOpSet *set, const PolyUOp *node);
 void poly_uop_set_free(PolyUOpSet *set);
 

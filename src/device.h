@@ -25,7 +25,7 @@ PolyUOp *poly_device_uop_from_name(PolyCtx *ctx, const char *name);
 PolyUOp *poly_device_uop_from_names(PolyCtx *ctx, const char **names, int n);
 PolyUOp *poly_device_uop(PolyCtx *ctx, PolyDevice device);
 
-/* Current Tinygrad UOp.device query with optional pass-local memoization. */
+/* Exact device metadata is memoized on each node. The cache parameter may be NULL. */
 PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache);
 
 typedef struct PolyAllocator {
@@ -260,8 +260,7 @@ int poly_buffer_write(PolyCtx *ctx, PolyUOp *buf, const void *src, size_t nbytes
 /* Check if a buffer has data in the side table. */
 bool poly_buffer_is_allocated(PolyCtx *ctx, PolyUOp *buf);
 
-/* Memoized backing helper for poly_uop_device(), matching tinygrad's cached
- * UOp._device property without storing pass-local cache state on every UOp. */
+/* Backend projection of immutable sources. The cache parameter may be NULL. */
 PolyDevice poly_uop_device_cached(PolyUOp *u, PolyMap *cache);
 
 #ifdef __cplusplus

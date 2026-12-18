@@ -23,6 +23,7 @@ struct PolyUOp {
   bool addrspace_cached;
   PolyAddrSpace addrspace_cache;
   bool minmax_cached;
+  uint8_t backend_cache; /* PolyDevice + 1 in alignment padding. Distinct from exact identity. */
   int64_t minmax_vmin;
   int64_t minmax_vmax;
   void *ranges_cache;

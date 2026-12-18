@@ -395,6 +395,38 @@ static void check_traversal_allocations(void) {
   poly_ctx_destroy(ctx);
 }
 
+/* The first concrete source wins. Failure to allocate its DEVICE must
+ * neither select the second source nor poison a subsequent query. */
+static void check_device_query_allocations(void) {
+  int count = 0;
+  for (int i = -1; i <= count; i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyParamArg arg = {.slot = 0, .addrspace = POLY_ADDR_GLOBAL, .device = "CPU:1"};
+    PolyUOp *first = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT32, poly_arg_param(&arg));
+    PolyUOp *second = poly_device_uop(ctx, POLY_DEVICE_CPU);
+    PolyUOp *sources[] = {first, second};
+    PolyUOp *root = poly_uop_sink(ctx, sources, 2);
+    PolyCompilerQuery query = {0};
+    const char **names = NULL;
+    bool tuple = false;
+    allocations = 0;
+    fail_at = i;
+    poly_active_compiler_query = &query;
+    int n = poly_uop_device_names(ctx, root, &names, &tuple);
+    poly_active_compiler_query = NULL;
+    if (i == -1) count = allocations;
+    if (i >= 0 && i < count) {
+      assert(query.failed && n == -1 && !names);
+    } else {
+      assert(!query.failed && n == 1 && !tuple && !strcmp(names[0], "CPU:1"));
+    }
+    const char *name = poly_uop_device_name(ctx, root);
+    assert(name && !strcmp(name, "CPU:1"));
+    poly_ctx_destroy(ctx);
+  }
+  fail_at = -1;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--fallback") == 0) {
     check_disabled();
@@ -417,6 +449,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   check_traversal_allocations();
+  check_device_query_allocations();
   /* Optional proof limits do not constrain ordinary arbitrary-precision math. */
   PolyInt one = {0}, large = {0}, rejected = {0};
   assert(poly_int_from_i64(&one, 1));
