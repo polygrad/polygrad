@@ -1623,6 +1623,14 @@ void poly_engine_ctx_cleanup(PolyCtx *ctx) {
   poly_map_clear(ctx->local_size_cache);
 }
 
+int poly_ctx_clear_caches(PolyCtx *ctx) {
+  if (!ctx || ctx->tensor_capture || poly_schedule_cache_clear(ctx) != 0) return -1;
+  /* Drop graph runners before the runtime handles they borrow. Live Models
+   * and JITs retain their own LINEAR roots across a later collection. */
+  poly_engine_ctx_cleanup(ctx);
+  return 0;
+}
+
 static void *cpu_alloc(size_t nbytes, void *dev_ctx) {
   (void)dev_ctx;
   return calloc(1, nbytes);

@@ -1523,9 +1523,10 @@ You can keep using untouched inputs and the same runtime.
   `with Context(TRAINING=1):`, as in [Training](#training).
 - **Operands belong to different runtimes:** create layers and Tensors through
   the same runtime (`rt.nn`, `rt.Tensor`), or use the default API consistently.
-- **Memory grows across many different graphs:** at an idle boundary, use
-  `rt.clear_schedule_cache()` and `rt.collect()`. Live objects keep their
-  storage. Later calls rebuild cleared schedules.
+- **Memory grows across many different graphs.** Finish pending device work.
+  Use `rt.clear_schedule_cache()` to release schedules or `rt.clear_caches()`
+  to release compiled kernels too. Then call `rt.collect()`. Live objects
+  keep their resources. Later calls may recompile kernels.
 
 For contributor checks, see [tests](https://github.com/polygrad/polygrad#tests).
 

@@ -499,25 +499,26 @@ Restore affected state from a checkpoint. A lost GPU device requires separate re
 
 ### Reclaim memory between workloads
 
-The schedule cache has no automatic eviction or size cap. Most entries store a
-content digest and a schedule. The source graph can then be released.
-Graphs with host callbacks or auxiliary objects use retained pointer keys. Long-lived runtimes
-producing many distinct graphs can accumulate schedules. `collect()` alone does
-not evict them. Per-node digest caching also adds bookkeeping memory.
-Symbolic bindings that reuse a schedule do not necessarily add cache entries.
+A runtime keeps schedules and compiled kernels for reuse. These caches have
+no automatic size cap. For example, slicing at many different literal offsets
+can create a different program for each offset. When a fixed-size window
+moves, bind a symbolic offset so calls can reuse a schedule. In Python, create
+`pos = rt.Variable("pos", 0, 48)` once and use `i = pos.bind(start)` and
+`x[i:i+16]` for windows of length 16 in a 64-element tensor.
 
-At an idle boundary, use Python `pg.clear_schedule_cache()` or
-`runtime.clear_schedule_cache()`, JavaScript `runtime.clearScheduleCache()`,
-or C `poly_schedule_cache_clear(ctx)` from `polygrad.h`. Then call
-`collect()` / `poly_ctx_collect(ctx)` to reclaim resources without other owners.
-Storage reclamation is deferred to safe points, including the next Tensor
-readback after a storage-owning root is retired. Ordinary JIT/readback does not
-scan retained graphs merely because a temporary wrapper was released.
+At a workload boundary, await outstanding operations and finish queued
+device work. Serialize access to the runtime. Choose which owners to release.
 
-Await pending browser operations before clearing caches. In C,
-serialize access and finish queued device work. Independently owned
-Models and JIT functions stay usable. Cleared schedules may need to
-be rebuilt. Compiled kernels and other caches can still occupy memory.
+| Scope | Python | JavaScript | C |
+| --- | --- | --- | --- |
+| Schedules only | `rt.clear_schedule_cache()` | `rt.clearScheduleCache()` | `poly_schedule_cache_clear(ctx)` |
+| Schedules, compiled programs, runtime and launch caches | `rt.clear_caches()` | `rt.clearCaches()` | `poly_ctx_clear_caches(ctx)` |
+
+Then call `rt.collect()` or `poly_ctx_collect(ctx)` to reclaim unowned graphs
+and buffers. Collection alone preserves cached programs. The Python module
+also exposes these methods for its default runtime. Live tensors, Models
+and JIT functions keep their own resources. Subsequent calls can trigger
+recompilation, so avoid clearing caches inside a training loop.
 
 ## Embedding the C core
 

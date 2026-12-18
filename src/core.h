@@ -921,6 +921,10 @@ size_t poly_schedule_cache_len(PolyCtx *ctx);
  * JIT capture or collection; otherwise 0, including an empty cache. Borrowed
  * UOps need an independent owner before a subsequent poly_ctx_collect(). */
 int poly_schedule_cache_clear(PolyCtx *ctx);
+/* Release schedule, compiled program, runtime and launch cache ownership
+ * at an idle boundary. Finish queued work first. Returns -1 if busy, else
+ * 0. Call poly_ctx_collect separately to reclaim otherwise unowned graphs. */
+int poly_ctx_clear_caches(PolyCtx *ctx);
 void poly_ctx_set_preferred_device(PolyCtx *ctx, PolyDevice device);
 PolyDevice poly_ctx_get_preferred_device(PolyCtx *ctx);
 int poly_ctx_set_logical_policy(PolyCtx *ctx, PolyLogicalPolicy policy);

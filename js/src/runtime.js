@@ -243,12 +243,15 @@ class PolyRuntime {
 
   // Explicit cache eviction is separate from collection; live Model/JIT owners
   // survive. Scheduling may rebuild after a clear. Never enter suspended Wasm.
-  clearScheduleCache() {
+  clearScheduleCache() { this._clearCaches(false) }
+  clearCaches() { this._clearCaches(true) }
+
+  _clearCaches(compiled) {
     if (this._closing || !this._core) throw new Error('polygrad runtime is disposed or closing')
     if (this._activeAsync > 0) throw new Error('polygrad runtime has active async work')
-    if (this._core.ffi.poly_schedule_cache_clear(this._core.ctx) !== 0) {
-      throw new Error('schedule cache clear requires an idle runtime')
-    }
+    const {ffi, ctx} = this._core
+    const status = compiled ? ffi.poly_ctx_clear_caches(ctx) : ffi.poly_schedule_cache_clear(ctx)
+    if (status !== 0) throw new Error('cache clear requires an idle runtime')
   }
 
   canRun(query) {

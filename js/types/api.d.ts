@@ -369,6 +369,8 @@ export interface Runtime<Path extends string = string> extends Constants {
   canRun(query: Options): boolean
   collect(): void
   clearScheduleCache(): void
+  /** Release schedules and compiled kernels after pending device work finishes. */
+  clearCaches(): void
   resetCounters(): void
   dispose(): MaybeAsync
 }

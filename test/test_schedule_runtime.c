@@ -24,9 +24,6 @@
 #include "../src/uop/ops.h"
 #include "../src/tensor.h"
 
-/* Exercise internal cache teardown while the test retains its LINEAR root. */
-extern void poly_engine_ctx_cleanup(PolyCtx *ctx);
-
 TEST(schedule_runtime, cpu_pool_admission_uses_actual_work) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *batch =
@@ -251,19 +248,27 @@ TEST(schedule_runtime, schedule_cache_clear_rejects_busy_without_mutation) {
   size_t count = poly_map_len(ctx->retained_uops);
   ctx->execution_depth++;
   int running = poly_schedule_cache_clear(ctx);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(ctx), -1);
   ctx->execution_depth--;
   ctx->collecting = true;
   int collecting = poly_schedule_cache_clear(ctx);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(ctx), -1);
   ctx->collecting = false;
   PolyJit *jit = poly_jit_new(ctx);
   ASSERT_NOT_NULL(jit);
   ctx->active_jit_capture = jit;
   int capturing = poly_schedule_cache_clear(ctx);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(ctx), -1);
   ctx->active_jit_capture = NULL;
   ASSERT_INT_EQ(running, -1);
   ASSERT_INT_EQ(collecting, -1);
   ASSERT_INT_EQ(capturing, -1);
   ASSERT_INT_EQ(poly_schedule_cache_clear(NULL), -1);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(NULL), -1);
+  PolyTensorCapture *capture = poly_tensor_capture_begin(ctx);
+  ASSERT_NOT_NULL(capture);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(ctx), -1);
+  poly_tensor_capture_end(capture);
   ASSERT_INT_EQ((int)poly_schedule_cache_len(ctx), 1);
   ASSERT_TRUE(poly_map_len(ctx->retained_uops) == count);
   poly_jit_free(jit);
@@ -1595,7 +1600,10 @@ static void runtime_estimates_cached(
   ASSERT_INT_EQ(ctx->global_mem, 0);
   /* Clearing graph runtimes must release the derived expression roots, then
    * permit rebuilding the same graph with a new binding. */
-  poly_engine_ctx_cleanup(ctx);
+  ASSERT_INT_EQ(poly_ctx_clear_caches(ctx), 0);
+  ASSERT_INT_EQ((int)poly_schedule_cache_len(ctx), 0);
+  ASSERT_INT_EQ((int)poly_to_program_cache_len(ctx), 0);
+  ASSERT_INT_EQ((int)poly_runtime_cache_len(ctx), 0);
   ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
   PolyVarBinding binding = {.var = n, .value = 5};
   ASSERT_INT_EQ(poly_run_linear(ctx, linear, &binding, 1, NULL, 0, true, true, false), 0);

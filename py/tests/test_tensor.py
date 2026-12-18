@@ -825,7 +825,8 @@ def test_construction_empty_disk_is_lazy_and_preserves_path(tmp_path):
 
 
 @pytest.mark.parametrize('device', ['cpu', 'interp', 'cuda'])
-def test_schedule_cache_clear_preserves_live_model_and_jit(device):
+@pytest.mark.parametrize('clear', ['clear_schedule_cache', 'clear_caches'])
+def test_schedule_cache_clear_preserves_live_model_and_jit(device, clear):
     if device == 'cuda' and not Device.cuda_available():
         pytest.skip('CUDA device unavailable')
     with Runtime(device=device) as runtime:
@@ -838,22 +839,44 @@ def test_schedule_cache_clear_preserves_live_model_and_jit(device):
         f = runtime.jit(lambda a: (a + 1).realize())
         for _ in range(3):
             np.testing.assert_array_equal(f(x).numpy(), data + 1)
-        runtime.clear_schedule_cache()
+        getattr(runtime, clear)()
         runtime.collect()
         for _ in range(3):
             np.testing.assert_array_equal(f(x).numpy(), data + 1)
             np.testing.assert_array_equal(model.forward(x=data)['prediction'], data + 2)
-            runtime.clear_schedule_cache()
+            getattr(runtime, clear)()
             runtime.collect()
         f.reset()
     with pytest.raises(RuntimeError, match='disposed'):
-        runtime.clear_schedule_cache()
+        getattr(runtime, clear)()
+
+
+def test_clear_caches_releases_distinct_programs_and_keeps_source():
+    with Runtime(device='interp') as rt:
+        x = rt.Tensor(np.arange(64, dtype=np.float32)).realize()
+        for start in range(16):
+            expected = 8 * start + 28
+            assert x[start:start + 8].sum().item() == expected
+        rt.clear_schedule_cache()
+        rt.collect()
+        before = rt.stats()
+        assert before['runtime_cache_entries'] > 1
+        assert before['to_program_cache_entries'] > 1
+        rt.clear_caches()
+        rt.clear_caches()
+        rt.collect()
+        after = rt.stats()
+        assert after['runtime_cache_entries'] == after['to_program_cache_entries'] == 0
+        assert after['compiled_artifact_bytes'] == 0
+        assert after['cse_entries'] < before['cse_entries']
+        assert x[5:13].sum().item() == 68
 
 
 def test_schedule_cache_clear_default_context():
     import polygrad as pg
     x = (pg.Tensor([1., 2.]) + 1).realize()
     pg.clear_schedule_cache()
+    pg.clear_caches()
     pg.collect()
     np.testing.assert_array_equal(x.numpy(), [2, 3])
 

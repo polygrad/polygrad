@@ -1908,9 +1908,10 @@ You can keep using untouched inputs and the same runtime.
 - **"TRAINING must be enabled":** wrap the training loop in
   `Context({ TRAINING: 1 }, fn)` or `await ContextAsync({ TRAINING: 1 }, fn)`.
   See [Training](#training).
-- **Memory grows across many different graphs:** at an idle boundary, use
-  `pg.clearScheduleCache()` and `pg.collect()`. Live owners still retain their
-  resources. Later execution rebuilds cleared schedules. Do not clear per step.
+- **Memory grows across many different graphs.** Finish pending device work.
+  Use `pg.clearScheduleCache()` to release schedules or `pg.clearCaches()`
+  to release compiled kernels too. Then call `pg.collect()`. Live objects
+  keep their resources. Later calls may recompile kernels.
 
 For contributor checks, see [tests](https://github.com/polygrad/polygrad#tests).
 

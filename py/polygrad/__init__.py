@@ -113,6 +113,16 @@ def clear_schedule_cache():
         raise RuntimeError('schedule cache clear requires an idle runtime')
 
 
+def _clear_caches(ctx):
+    if _ffi.get_lib().poly_ctx_clear_caches(ctx) != 0:
+        raise RuntimeError('cache clear requires an idle runtime')
+
+
+def clear_caches():
+    """Release cached schedules and compiled kernels on the idle default runtime."""
+    _clear_caches(_default_ctx)
+
+
 def _can_run_dtype(dtype):
     if dtype is None:
         return 'float32'
@@ -406,6 +416,14 @@ class Runtime:
       from .extension import Extension
       return Extension(self, path)
 
+    def clear_caches(self):
+      """Release cached schedules and kernels after device work finishes.
+
+      Call collect() to reclaim unowned graphs. Future calls may recompile.
+      """
+      self._check_live()
+      _clear_caches(self._ctx)
+
     def clear_schedule_cache(self):
       """Release this idle runtime's schedule-cache owners, without collecting."""
       self._check_live()
@@ -452,7 +470,7 @@ __all__ = [
     'Tensor', 'Variable', 'BoundVariable', 'UOp', 'dtypes', 'Device', 'Model', 'nn', 'optim', 'linalg',
     'GlobalCounters', 'Context', 'LOGICAL', 'TRAINING', 'fetch', 'getenv', 'function',
     'CompiledCallable', 'Jit', 'TinyJit', 'JitError', 'Runtime', 'create',
-    'compile', 'jit', 'stats', 'collect', 'clear_schedule_cache', 'can_run', 'Tokenizer', 'PolygradWarning',
+    'compile', 'jit', 'stats', 'collect', 'clear_schedule_cache', 'clear_caches', 'can_run', 'Tokenizer', 'PolygradWarning',
 ]
 
 try:
