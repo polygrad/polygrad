@@ -3723,6 +3723,52 @@ TEST(realize, transform_to_call_deep_shared_graph) {
   PASS();
 }
 
+TEST(realize, transform_to_call_deep_assignment_views) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *value = buf;
+  const int depth = 50000;
+  for (int i = 0; i < depth; i++)
+    value = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, value, poly_arg_none());
+  PolyUOp *after = poly_uop_after(ctx, buf, poly_uop_store_val(ctx, buf, value));
+  int64_t left[][2] = {{0, 2}}, right[][2] = {{2, 4}};
+  PolyUOp *roots[] = {poly_uop_shrink(ctx, after, left, 1), poly_uop_shrink(ctx, after, right, 1)};
+  PolyUOp *out[2];
+  PolyUOp *call = poly_transform_to_call(ctx, roots, 2, out);
+  ASSERT_NOT_NULL(call);
+  ASSERT_INT_EQ(call->src[0]->n_src, 1);
+  ASSERT_INT_EQ(call->src[0]->src[0]->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_NEG), depth);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_STORE), 1);
+  ASSERT_PTR_EQ(out[0], poly_uop_shrink(ctx, buf, left, 1));
+  ASSERT_PTR_EQ(out[1], poly_uop_shrink(ctx, buf, right, 1));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, transform_to_call_nested_view_effects) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  int64_t bounds[][2] = {{0, 2}};
+  PolyUOp *view = poly_uop_shrink(ctx, buf, bounds, 1);
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, view, poly_arg_none());
+  PolyUOp *root = poly_uop_after(ctx, view, poly_uop_store_val(ctx, view, value));
+  const int depth = 8192;
+  for (int i = 0; i < depth; i++)
+    root = poly_uop_after(ctx, view, root);
+  PolyUOp *out = NULL;
+  PolyUOp *call = poly_transform_to_call(ctx, &root, 1, &out);
+  ASSERT_NOT_NULL(call);
+  ASSERT_PTR_EQ(out, view);
+  PolyUOp *body = call->src[0];
+  ASSERT_INT_EQ(body->n_src, depth + 1);
+  ASSERT_INT_EQ(body->src[0]->src[1]->op, POLY_OP_STORE);
+  for (int i = 1; i <= depth; i++)
+    ASSERT_PTR_EQ(body->src[i]->src[1], body->src[i - 1]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, transform_to_call_wide_shared_outputs) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *input = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);

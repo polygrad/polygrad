@@ -1909,8 +1909,9 @@ You can keep using untouched inputs and the same runtime.
   `Context({ TRAINING: 1 }, fn)` or `await ContextAsync({ TRAINING: 1 }, fn)`.
   See [Training](#training).
 - **Memory grows across many different graphs.** Finish pending device work.
-  Use `pg.clearScheduleCache()` to release schedules or `pg.clearCaches()`
-  to release compiled kernels too. Then call `pg.collect()`. Live objects
+  On the runtime returned by `create()` or `createAsync()`, use
+  `rt.clearScheduleCache()` to release schedules or `rt.clearCaches()`
+  to release compiled kernels too. Then call `rt.collect()`. Live objects
   keep their resources. Later calls may recompile kernels.
 
 For contributor checks, see [tests](https://github.com/polygrad/polygrad#tests).

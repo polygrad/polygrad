@@ -480,187 +480,6 @@ static bool poly_transform_to_call_after_store_assign(
   return false;
 }
 
-static bool poly_transform_to_call_cache_replacement(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *orig,
-    PolyUOp *repl
-);
-
-static bool poly_transform_to_call_publish_replacement(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *orig,
-    PolyUOp *repl
-);
-
-static bool poly_transform_to_call_collect_after_stores(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *effect
-);
-
-static bool poly_transform_to_call_collect_after_stores_ex(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *effect,
-    bool *out_found
-);
-
-static int collect_arg_effects(PolyUOp *u, void *data) {
-  PolyTransformToCallCtx *tctx = data;
-  /* Only arguments belong to the outer graph. Nested calls share the same
-   * visited set, even when several argument paths reach one effect. */
-  if (u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION) return 1;
-  if (u->op == POLY_OP_AFTER && u->n_src >= 2 && poly_uop_has_buffer_identity(u->src[0])) {
-    if (!poly_transform_to_call_cache_replacement(tctx, u, u->src[0]) ||
-        !poly_transform_to_call_append_store(tctx, u))
-      return -1;
-  }
-  return 0;
-}
-
-static bool poly_transform_to_call_collect_after_stores(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *effect
-) {
-  return poly_transform_to_call_collect_after_stores_ex(tctx, effect, NULL);
-}
-
-static bool poly_transform_to_call_collect_after_stores_ex(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *effect,
-    bool *out_found
-) {
-  if (!tctx || !effect) return false;
-  if (effect->op == POLY_OP_STORE) {
-    if (out_found) *out_found = true;
-    return poly_transform_to_call_append_store(tctx, effect);
-  }
-  if (effect->op == POLY_OP_CALL) return poly_uop_walk(&effect, 1, collect_arg_effects, tctx);
-  if (effect->op != POLY_OP_AFTER) return true;
-
-  PolyUOp *target = NULL;
-  if (poly_transform_to_call_after_store_assign(effect, &target, NULL)) {
-    /* Keep the canonical AFTER+STORE effect root. This is the identity that a
-     * downstream assignment consumes and the unit tinygrad split_kernels
-     * rewrites once. Extracting only STORE loses that sharing and executes the
-     * same immutable effect twice when it is also nested in another target. */
-    PolyUOp *base = target;
-    while (base && base->op == POLY_OP_AFTER && base->n_src >= 1)
-      base = base->src[0];
-    if (!base || !poly_transform_to_call_cache_replacement(tctx, effect, base)) return false;
-    if (out_found) *out_found = true;
-    return poly_transform_to_call_append_store(tctx, effect);
-  }
-
-  /* Current finalize_after records every remaining AFTER as one assignment
-   * occurrence (tensor.py:178-192). Preserve nested CALL/END dependencies in
-   * that node; get_kernel_graph and create_schedule own their extraction. */
-  if (effect->n_src > 1 && poly_uop_has_buffer_identity(effect->src[0])) {
-    if (out_found) *out_found = true;
-    return poly_transform_to_call_append_store(tctx, effect);
-  }
-
-  /* View assign follows tinygrad's nested shape:
-   * AFTER(base_identity, AFTER(view, STORE(view, value))).
-   * The outer AFTER returns the storage identity; all nested STORE effects
-   * under src[1:] must be scheduled before that identity is considered ready. */
-  for (int i = 1; i < effect->n_src; i++) {
-    if (!poly_transform_to_call_collect_after_stores_ex(tctx, effect->src[i], out_found))
-      return false;
-  }
-  if (effect->n_src >= 1) {
-    PolyUOp *base = effect->src[0];
-    while (base && base->op == POLY_OP_AFTER && base->n_src >= 1)
-      base = base->src[0];
-    if (!base || !poly_transform_to_call_cache_replacement(tctx, effect, base)) return false;
-  }
-  return true;
-}
-
-static bool poly_transform_to_call_collect_pending_effects(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *u,
-    PolyMap *visited
-) {
-  if (!tctx || !u || !visited) return false;
-  if (poly_map_get(visited, poly_ptr_hash(u), u, poly_ptr_eq)) return true;
-  poly_map_set(visited, poly_ptr_hash(u), u, u, poly_ptr_eq);
-
-  /* CALL/FUNCTION bodies are opaque. Their internal STORE/AFTER nodes must not
-   * be re-collected into the caller's materialization sink. */
-  if (u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION) return true;
-  if (poly_uop_is_bound_var(u)) return true;
-
-  /* Pinned pm_finalize_call rewrites bottom-up: nested canonical AFTER
-   * dependencies are recorded before the current AFTER. Recurse through the
-   * target and STORE value, but not through the owned raw STORE node, then
-   * append this whole immutable effect as the canonical assignment unit. */
-  PolyUOp *canonical_target = NULL;
-  PolyUOp *canonical_store = NULL;
-  if (poly_transform_to_call_after_store_assign(u, &canonical_target, &canonical_store)) {
-    if (!poly_transform_to_call_collect_pending_effects(tctx, canonical_target, visited))
-      return false;
-    if (!poly_transform_to_call_collect_pending_effects(tctx, canonical_store->src[1], visited))
-      return false;
-    return poly_transform_to_call_collect_after_stores(tctx, u);
-  }
-
-  /* A requested view can contain the assign boundary below its root, e.g.
-   * SHRINK(AFTER(BUFFER, AFTER(SHRINK(BUFFER), STORE(...)))).
-   * Schedule those side-effect stores before materializing the requested
-   * value, otherwise view.realize() reads the old base buffer. */
-  if (u->op == POLY_OP_AFTER && u->n_src >= 2 && poly_uop_has_buffer_identity(u->src[0])) {
-    PolyUOp *base = u->src[0];
-    while (base && base->op == POLY_OP_AFTER && base->n_src >= 1)
-      base = base->src[0];
-    if (!base || !poly_transform_to_call_cache_replacement(tctx, u, base)) return false;
-    for (int i = 1; i < u->n_src; i++) {
-      if (!poly_transform_to_call_collect_after_stores(tctx, u->src[i])) return false;
-    }
-  }
-
-  for (int i = 0; i < u->n_src; i++) {
-    if (!poly_transform_to_call_collect_pending_effects(tctx, u->src[i], visited)) return false;
-  }
-  return true;
-}
-
-/* Pinned pm_finalize_call appends exact AFTER identities while visiting the
- * rewritten graph bottom-up. Polygrad discovers some materialized
- * CONTIGUOUS parents before pending assignment children, so recover the same
- * dependency-before-parent order by filtering the collected identities from
- * their own UOp postorder. Independent SINK sources retain source order. */
-static bool poly_transform_to_call_finalize_after_order(
-    PolyCtx *ctx,
-    PolyTransformToCallCtx *tctx
-) {
-  if (!ctx || !tctx) return false;
-  if (tctx->stores.n <= 1) return true;
-
-  PolyUOp *collected = poly_uop_sink_n(ctx, tctx->stores.items, tctx->stores.n);
-  if (!collected) return false;
-  /* The SINK owns a copy of the input order, so the list may be overwritten. */
-  PolyScratchMark scratch = poly_ctx_scratch_mark(ctx);
-  int n_topo = 0;
-  PolyUOp **topo = poly_toposort_scratch(ctx, collected, &n_topo);
-  int n_ordered = 0;
-  if (topo) {
-    for (int i = 0; i < n_topo; i++) {
-      PolyUOp *u = topo[i];
-      if (tctx->store_index) {
-        if (poly_map_get(tctx->store_index, poly_ptr_hash(u), u, poly_ptr_eq))
-          tctx->stores.items[n_ordered++] = u;
-      } else {
-        for (int j = 0; j < collected->n_src; j++)
-          if (collected->src[j] == u) {
-            tctx->stores.items[n_ordered++] = u;
-            break;
-          }
-      }
-    }
-  }
-  poly_ctx_scratch_rewind(ctx, scratch);
-  return topo && n_ordered == tctx->stores.n;
-}
-
 static bool collect_ordered_buffers(PolyCtx *ctx, PolyUOp *sink, CallifyUOps *ordered);
 
 static PolyUOp *poly_transform_to_call_wrap_call(PolyCtx *ctx, PolyUOp *sink) {
@@ -955,29 +774,23 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
   return ret;
 }
 
-static PolyUOp *callify_finalize(
-    PolyCtx *ctx,
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *u,
-    PolyUOp *ret
-) {
-  const int64_t *ids = NULL;
-  int n_ids = 0;
-  if (ret->op == POLY_OP_AFTER && !poly_uop_is_bound_var(ret) &&
-      poly_callify_tag_ids(ret, &ids, &n_ids)) {
-    PolyUOp *replacement = poly_transform_to_call_after_result_buffer(ctx, ret);
-    if (!replacement || !poly_callify_publish_tagged_originals(tctx, ret, replacement)) return NULL;
-    ret = poly_callify_rebuild_without_tag(ctx, ret, NULL);
-    if (!ret) return NULL;
+/* Collect only effects reachable in the rewritten SINK. The shared postorder
+ * already visits arguments before callers and skips CALL/FUNCTION bodies.
+ * Keep whole AFTERs, deduplicating identities that coincide after untagging
+ * (tinygrad tensor.py:178-207). */
+static PolyUOp *callify_finalize(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *ret) {
+  if (ret->op == POLY_OP_AFTER && !poly_uop_is_bound_var(ret)) {
+    if (poly_callify_tag_ids(ret, NULL, NULL)) {
+      PolyUOp *replacement = poly_transform_to_call_after_result_buffer(ctx, ret);
+      if (!replacement || !poly_callify_publish_tagged_originals(tctx, ret, replacement))
+        return NULL;
+      ret = poly_callify_rebuild_without_tag(ctx, ret, NULL);
+      if (!ret) return NULL;
+    }
+  } else if (ret->op != POLY_OP_COPY || poly_uop_device(ret) != POLY_DEVICE_DISK) {
+    return ret;
   }
-
-  /* pm_finalize_call retains COPY-to-DISK even without STORE/AFTER. Store
-   * the input occurrence until the shared finalize map is applied below. */
-  if (ret->op == POLY_OP_COPY && poly_uop_device(ret) == POLY_DEVICE_DISK &&
-      !poly_transform_to_call_append_store(tctx, u))
-    return NULL;
-
-  return ret;
+  return poly_transform_to_call_append_store(tctx, ret) ? ret : NULL;
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d tensor.py:_make_buffer_view. Build the
@@ -1056,7 +869,7 @@ static PolyUOp *poly_transform_to_call_materialize_view_copy(
   /* Current callify keeps COPY in AFTER(buffer, STORE(buffer, COPY));
    * create_linear_with_vars later extracts the COPY CALL
    * (tinygrad/tensor.py:54-62,178-240; schedule/rangeify.py:565-590). */
-  if (!replacement || !store || !after || !poly_transform_to_call_append_store(tctx, after) ||
+  if (!replacement || !store || !after ||
       !poly_transform_to_call_cache_replacement(tctx, copy, replacement)) {
     tctx->failed = true;
     return NULL;
@@ -1314,7 +1127,7 @@ static PolyUOp *poly_transform_to_call_materialize_contiguous(
                                ctx, u, POLY_OP_AFTER, cached->dtype, after_src, 2, poly_arg_none()
                            )
                          : NULL;
-    if (!after || !poly_transform_to_call_append_store(tctx, after)) {
+    if (!after) {
       tctx->failed = true;
       return NULL;
     }
@@ -1332,7 +1145,6 @@ static PolyUOp *poly_transform_to_call_materialize_contiguous(
                                             )
                                           : NULL;
   if (!buf || !replacement || !store || !after ||
-      !poly_transform_to_call_append_store(tctx, after) ||
       !poly_transform_to_call_cache_replacement(tctx, u, replacement)) {
     tctx->failed = true;
     return NULL;
@@ -1581,13 +1393,6 @@ static PolyUOp *callify_early(
       tctx->failed = true;
       return NULL;
     }
-    /* Current finalize_after records the whole immutable AFTER occurrence in
-     * AllocCtx.assigns (tensor.py:178-192). CALL/END/STORE dependencies stay
-     * nested until get_kernel_graph; callify never schedules them itself. */
-    if (!poly_transform_to_call_append_store(tctx, ret)) {
-      tctx->failed = true;
-      return NULL;
-    }
   }
 
   /* Pinned add_tags tags every requested base during the one shared
@@ -1770,7 +1575,7 @@ static PolyUOp *callify_rewrite(
         if (pass == CALLIFY_TAG)
           ret = callify_tag(ctx, tctx, node, ret);
         else if (pass == CALLIFY_FINALIZE)
-          ret = callify_finalize(ctx, tctx, node, ret);
+          ret = callify_finalize(ctx, tctx, ret);
         else
           ret = callify_early(ctx, tctx, node, ret, &f->action);
         if (!ret) goto fail;
@@ -1862,19 +1667,6 @@ PolyUOp *poly_transform_to_call_with_map(
     return poly_transform_to_call_fail(&tctx, out_uops, n);
   }
 
-  /* Current finalize_after collects only effects reachable from the rewritten
-   * SINK (tinygrad/tensor.py:178-240). */
-  int n_stores = tctx.stores.n;
-  tctx.stores.n = 0;
-  poly_map_clear(tctx.store_index);
-  for (int i = 0; i < n_stores; i++) {
-    PolyUOp *store = tctx.stores.items[i];
-    PolyUOp *mapped = poly_map_get(memo, poly_ptr_hash(store), store, poly_ptr_eq);
-    if (mapped && !poly_transform_to_call_append_store(&tctx, mapped)) {
-      poly_map_destroy(memo);
-      return poly_transform_to_call_fail(&tctx, out_uops, n);
-    }
-  }
   poly_map_destroy(memo);
   tctx.publication_phase = true;
 
@@ -1936,36 +1728,12 @@ PolyUOp *poly_transform_to_call_with_map(
       continue;
     }
 
-    PolyUOp *direct_after_result = poly_transform_to_call_after_result_buffer(ctx, u);
-    if (direct_after_result) {
-      bool found_effect = false;
-      if (!poly_transform_to_call_collect_after_stores_ex(&tctx, u, &found_effect))
-        return poly_transform_to_call_fail(&tctx, out_uops, n);
-      /* Shared callify can have registered this exact immutable AFTER while
-       * rewriting an earlier root. Pinned graph_rewrite still treats that as
-       * the root's executable effect; exact-identity deduplication must not be
-       * mistaken for absence and followed by a second raw STORE append. */
-      if (found_effect) {
-        out_uops[i] = direct_after_result;
-        continue;
-      }
-    }
-
-    /* Tensor.assign follows tinygrad and builds AFTER(target, STORE(target,
-     * value)). An already-realized storage target can take the direct in-place
-     * path. Leave every other target in the complete graph: pinned callify
-     * rewrites nested targets bottom-up before deciding whether AFTER+STORE
-     * needs CONTIGUOUS materialization. Dropping the STORE here would prevent
-     * a rewritten child AFTER from becoming the next assignment's target. */
-    PolyUOp *assign_target = NULL;
-    PolyUOp *assign_store = NULL;
-    if (poly_transform_to_call_after_store_assign(u, &assign_target, &assign_store)) {
-      if (poly_uop_has_buffer_identity(assign_target)) {
-        if (!poly_transform_to_call_append_store(&tctx, assign_store))
-          return poly_transform_to_call_fail(&tctx, out_uops, n);
-        out_uops[i] = assign_target;
-        continue;
-      }
+    /* Finalization already recorded the assignment and all its dependencies.
+     * Only the caller-visible view needs the stripped storage identity. */
+    PolyUOp *after_result = poly_transform_to_call_after_result_buffer(ctx, u);
+    if (after_result) {
+      out_uops[i] = after_result;
+      continue;
     }
 
     CallifyUOps target_views = {0};
@@ -1991,29 +1759,7 @@ PolyUOp *poly_transform_to_call_with_map(
         continue;
       }
     }
-    /* Pinned callify runs its early tensor-graph rewrite once on the shared
-     * big_sink. The shared pass above has already rewritten every nested
-     * CONTIGUOUS and creation-device COPY. Re-entering those replacement
-     * AFTER/STORE graphs here would callify the owned COPY a second time and
-     * duplicate each already-materialized dependency. */
-    if (poly_uop_has_buffer_identity(u)) {
-      out_uops[i] = u;
-      callify_uops_free(&target_views);
-      continue;
-    }
     callify_uops_free(&target_views);
-
-    PolyMap *pending_visited = poly_map_new(64);
-    if (!pending_visited) return poly_transform_to_call_fail(&tctx, out_uops, n);
-    bool pending_ok = poly_transform_to_call_collect_pending_effects(&tctx, u, pending_visited);
-    poly_map_destroy(pending_visited);
-    if (!pending_ok) return poly_transform_to_call_fail(&tctx, out_uops, n);
-
-    PolyUOp *after_result = poly_transform_to_call_after_result_buffer(ctx, u);
-    if (after_result) {
-      out_uops[i] = after_result;
-      continue;
-    }
 
     /* Pinned callify.py:222-241 keeps nested AFTER values in ctx.assigns;
      * rangeify.py:497-514 later rewrites them to buffers while retaining the
@@ -2104,8 +1850,6 @@ PolyUOp *poly_transform_to_call_with_map(
    * immutable effects (tensor.py:224-242). Kernel splitting, dependency
    * ordering, held-buffer selection, and memory planning belong exclusively
    * to create_linear_with_vars; callify must not construct LINEAR itself. */
-  if (tctx.stores.n > 0 && !poly_transform_to_call_finalize_after_order(ctx, &tctx))
-    return poly_transform_to_call_fail(&tctx, out_uops, n);
   int n_effects = tctx.stores.n;
   PolyUOp **effects = tctx.stores.items;
   if (poly_debug_at_least(7)) {

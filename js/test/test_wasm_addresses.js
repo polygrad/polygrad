@@ -20,6 +20,35 @@ function bridge(file, name, args, env) {
   return vm.runInNewContext(`(${name.startsWith('js_webgpu_read') ? 'async ' : ''}function(${args}) {${body}\n})`, env)
 }
 
+async function checkPipelineOwnership() {
+  let builds = 0
+  const device = {
+    limits: {}, pushErrorScope() {}, popErrorScope() { return Promise.resolve(null) },
+    createShaderModule() {}, createBindGroupLayout() {}, createPipelineLayout() {},
+    createComputePipeline() { builds++; return {} },
+  }
+  const st = {device, pipelines: new Map(), pipelineKeyToId: new Map(), nextPipelineId: 1}
+  const env = {Module: {__polygradWebGpuState: st}, performance, GPUShaderStage: {COMPUTE: 4},
+    Asyncify: {state: 0, State: {Rewinding: 2}, handleAsync: fn => fn()}, UTF8ToString: x => x}
+  const acquire = bridge('runtime_webgpu.c', 'js_webgpu_get_or_create_pipeline',
+    'wgsl_ptr,entry_ptr,n_args,n_params,arithmetic_checks,debug_level,cache,lx,ly,lz,diagnostic', env)
+  const compile = cache => acquire('shader', 'main', 1, 1, 0, 0, cache, 1, 1, 1, 0)
+  const id = await compile(true)
+  assert(id)
+  assert.equal(await compile(true), id)
+  const search = await compile(false)
+  assert.notEqual(search, id)
+  assert.equal(builds, 2)
+  const release = bridge('runtime_webgpu.c', 'js_webgpu_release_pipeline', 'id', env)
+  release(search)
+  release(id)
+  assert(st.pipelines.has(id))
+  assert.deepEqual([...st.pipelineKeyToId.values()], [id])
+  release(id)
+  assert.equal(st.pipelines.size, 0)
+  assert.equal(st.pipelineKeyToId.size, 0)
+}
+
 async function checkHostCopies(address) {
   const values = new Uint8Array([1, 2, 3, 4])
   const Module = {__polygradHostBuffers: new Map([[String(address >>> 0), values]])}
@@ -425,6 +454,7 @@ async function checkArithmeticDispatch(failure) {
 }
 
 ;(async () => {
+  await checkPipelineOwnership()
   let aliasCases=0
   for (const policy of ['batched-reuse','separate-fresh']) await checkCheckedReadback(policy)
   await checkReadbackStaging()

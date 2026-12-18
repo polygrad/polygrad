@@ -2421,28 +2421,50 @@ async function runTensorTests(pg, createRuntime) {
 
   for (const clear of ['clearScheduleCache', 'clearCaches']) {
     await test(`schedule cache clear preserves live Model and JIT (${clear})`, isolatedRuntime(async rt => {
+      const gpu = rt.device === 'webgpu' && rt._core.Module.__polygradWebGpuState
+      const countRefs = () => gpu ? [...gpu.pipelines.values()].reduce((n, r) => n + r.refs, 0) : 0
+      const basePipelines = gpu ? gpu.pipelines.size : 0
+      const baseRefs = countRefs()
       const x = rt.Tensor.empty([3], {dtype: 'float32'})
-      const model = await rt.Model.fromTensors({inputs: {x}, outputs: {prediction: x.add(2)}})
+      const model = await rt.Model.fromTensors({inputs: {x}, outputs: {prediction: x.add(2.375)}})
       const data = new Float32Array([1, 2, 3])
-      const f = rt.jit(a => a.add(1).realize())
+      const f = rt.jit(a => a.add(1.625).realize())
       try {
-        assertClose((await model.forward({x: data})).prediction, [3, 4, 5])
+        assertClose((await model.forward({x: data})).prediction, [3.375, 4.375, 5.375])
         await x.copyFromAsync(data)
-        for (let i = 0; i < 3; i++) assertClose(await (await f(x)).toArrayAsync(), [2, 3, 4])
+        for (let i = 0; i < 3; i++) assertClose(await (await f(x)).toArrayAsync(), [2.625, 3.625, 4.625])
         const schedules = f.scheduleCount
         for (let i = 0; i < 3; i++) {
+          const compiled = gpu && gpu.pipelineKeyToId.size
+          const compiledRefs = countRefs()
+          if (gpu) {
+            assert(compiled > basePipelines && gpu.pipelines.size === compiled, 'missing WebGPU pipelines')
+            assert(compiledRefs > baseRefs, 'missing WebGPU pipeline refs')
+          }
           rt[clear]()
+          if (gpu) {
+            const expected = clear === 'clearCaches' ? basePipelines : compiled
+            const expectedRefs = clear === 'clearCaches' ? baseRefs : compiledRefs
+            assert(gpu.pipelines.size === expected && gpu.pipelineKeyToId.size === expected,
+              `${clear} left ${gpu.pipelines.size} WebGPU pipelines and ${gpu.pipelineKeyToId.size} keys, expected ${expected}`)
+            assert(countRefs() === expectedRefs,
+              `${clear} left ${countRefs()} WebGPU pipeline refs, expected ${expectedRefs}`)
+          }
           rt.collect()
           if (clear === 'clearCaches') {
             const stats = rt.stats().coreStats
             assert(stats.runtimeCacheEntries === 0 && stats.toProgramCacheEntries === 0, 'compiled cache retained')
           }
-          assertClose(await (await f(x)).toArrayAsync(), [2, 3, 4])
+          assertClose(await (await f(x)).toArrayAsync(), [2.625, 3.625, 4.625])
           assert(f.scheduleCount === schedules, 'cache clear must not recapture live JIT')
-          assertClose((await model.forward({x: data})).prediction, [3, 4, 5])
+          assertClose((await model.forward({x: data})).prediction, [3.375, 4.375, 5.375])
         }
       } finally { f.dispose(); await model.dispose() }
       await rt.dispose()
+      if (gpu) {
+        assert(gpu.pipelines.size === basePipelines && gpu.pipelineKeyToId.size === basePipelines &&
+          countRefs() === baseRefs, 'disposed runtime leaked WebGPU pipelines')
+      }
       let rejected = false
       try { rt[clear]() } catch (e) { rejected = /disposed/.test(e.message) }
       assert(rejected, 'disposed runtime accepted cache clear')

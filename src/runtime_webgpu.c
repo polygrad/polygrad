@@ -499,6 +499,7 @@ EM_JS(
       const key = wgsl + '::' + entry + '::' + n_args + '::' + n_params;
       const cached = cache ? st.pipelineKeyToId.get(key) : 0;
       if (cached) {
+        st.pipelines.get(cached).refs++;
         if (debug_level >= 7) {
           console.log(`[polygrad:webgpu:pipeline] hit entry=${entry} id=${cached} wgsl=${wgsl.length}`);
         }
@@ -566,7 +567,8 @@ EM_JS(
       }
 
       const id = st.nextPipelineId++;
-      st.pipelines.set(id, {pipeline, bindGroupLayout, entry, wgsl, arithmeticChecks: !!arithmetic_checks});
+      st.pipelines.set(id, {pipeline, bindGroupLayout, entry, wgsl, arithmeticChecks: !!arithmetic_checks,
+                            refs: 1, key: cache ? key : null});
       if (cache) st.pipelineKeyToId.set(key, id);
       if (debug_level >= 7) {
         console.log(
@@ -578,9 +580,15 @@ EM_JS(
     }
 )
 
-EM_JS(void, js_webgpu_free_search_pipeline, (uintptr_t id), {
+// A runner handle owns one reference. Borrowed C runners share the handle,
+// while different handles can compile to the same WGSL and binding layout.
+EM_JS(void, js_webgpu_release_pipeline, (uintptr_t id), {
   const st = Module.__polygradWebGpuState;
-  if (st) st.pipelines.delete(id);
+  const rec = st && st.pipelines.get(id);
+  if (!rec || --rec.refs) return;
+  if (rec.key !== null && st.pipelineKeyToId.get(rec.key) === id)
+    st.pipelineKeyToId.delete(rec.key);
+  st.pipelines.delete(id);
 });
 
 EM_JS(
@@ -1174,13 +1182,15 @@ int poly_webgpu_execute_checked(
       );
       fflush(stderr);
     }
-    wh->pipeline_id = js_webgpu_get_or_create_pipeline(
+    uintptr_t pipeline_id = js_webgpu_get_or_create_pipeline(
         wh->wgsl, wh->entry, n_args, runner->n_params, runner->arithmetic_checks,
         poly_debug_level(), !runner->capture_binary, runner->block[0], runner->block[1],
         runner->block[2], diagnostic
     );
+    if (!pipeline_id) return POLY_RUNNER_NOT_STARTED;
+    if (wh->pipeline_id) js_webgpu_release_pipeline(wh->pipeline_id);
+    wh->pipeline_id = pipeline_id;
     wh->n_bindings = n_args;
-    if (!wh->pipeline_id) return POLY_RUNNER_NOT_STARTED;
     if (timing) {
       double t_pipeline = poly_now_ms();
       fprintf(
@@ -1251,7 +1261,7 @@ int poly_webgpu_allocator_copy_checked(
 void poly_webgpu_free_runner(PolyRunner *runner) {
   if (!runner || !runner->handle) return;
   PolyWebGpuRunnerHandle *wh = (PolyWebGpuRunnerHandle *)runner->handle;
-  if (runner->capture_binary && wh->pipeline_id) js_webgpu_free_search_pipeline(wh->pipeline_id);
+  if (wh->pipeline_id) js_webgpu_release_pipeline(wh->pipeline_id);
   free(wh->wgsl);
   free(wh->entry);
   free(wh->writes);
