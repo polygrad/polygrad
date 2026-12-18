@@ -1,10 +1,11 @@
 /* Optional compiler analysis must never turn allocation failure into a crash,
  * a partial proof, a caller-state change, or a leaked private context. Linker
- * wrappers inject only while that private scope is active, including allocations
- * in the shared passes, not in this harness or the caller's graph construction. */
+ * wrappers inject in that private scope or a selected device walk during
+ * realization, never in the caller's graph construction. */
 #include "polygrad.h"
 #include "ctx.h"
 #include "device.h"
+#include "engine/realize.h"
 #include "mixin/movement.h"
 #include "bigint.h"
 #include "error.h"
@@ -25,6 +26,24 @@ void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *ptr, size_t size);
 char *__real_strdup(const char *text);
 static int fail_at = -1, allocations;
+static PolyOps fail_device_walk = POLY_OP_COUNT;
+static bool fail_walk_calloc;
+
+/* Target the visited set by walk and root, independent of how many allocations
+ * the caller made before requesting exact placement. */
+typedef bool (*Gate)(PolyUOp *);
+typedef bool (*Visitor)(PolyCtx *, PolyUOp *);
+PolyUOpSet *__real_poly_uop_visit(PolyCtx *, PolyUOp *, Gate, Visitor);
+PolyUOpSet *__wrap_poly_uop_visit(PolyCtx *ctx, PolyUOp *root, Gate gate, Visitor visit) {
+  if (ctx && gate && visit && root && root->op == fail_device_walk) {
+    fail_device_walk = POLY_OP_COUNT;
+    fail_walk_calloc = true;
+  }
+  PolyUOpSet *seen = __real_poly_uop_visit(ctx, root, gate, visit);
+  assert(!fail_walk_calloc);
+  return seen;
+}
+
 static bool fail_allocation(void) {
   return poly_active_compiler_query && allocations++ == fail_at;
 }
@@ -32,6 +51,10 @@ void *__wrap_malloc(size_t size) {
   return fail_allocation() ? NULL : __real_malloc(size);
 }
 void *__wrap_calloc(size_t count, size_t size) {
+  if (fail_walk_calloc) {
+    fail_walk_calloc = false;
+    return NULL;
+  }
   return fail_allocation() ? NULL : __real_calloc(count, size);
 }
 void *__wrap_realloc(void *ptr, size_t size) {
@@ -427,6 +450,66 @@ static void check_device_query_allocations(void) {
   fail_at = -1;
 }
 
+/* NEG is checked when filtering virtual roots, AFTER when publishing storage.
+ * Neither failure may leave a "realized" expression that rereads mutable x. */
+static void check_realize_device_failure(PolyOps op) {
+  PolyCtx *ctx = poly_ctx_new();
+  float initial = 2, actual = 0;
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1}, 1, POLY_DEVICE_INTERP);
+  assert(x && !poly_buffer_write(ctx, poly_tensor_uop_physical(x), &initial, sizeof(initial)));
+  PolyTensor *y = poly_tensor_alu1(ctx, POLY_OP_NEG, x);
+  assert(y);
+  PolyUOp *root = poly_tensor_uop_physical(y);
+  PolyUOp *constant = poly_uop_const_double(ctx, 3);
+  PolyTensor *scalar =
+      poly_tensor_create_with_roots(ctx, constant, constant, POLY_TENSOR_VALUE, POLY_DEVICE_INTERP);
+  assert(scalar);
+  PolyTensor *inputs[] = {scalar, y}, *outputs[2];
+  uint64_t writes = ctx->execution_write_epoch;
+  fail_device_walk = op;
+  int rc = poly_realize_tensors(ctx, inputs, 2, outputs);
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(rc != 0);
+  assert(!outputs[0] && !outputs[1]);
+  assert(ctx->execution_write_epoch == writes && poly_tensor_uop_physical(y) == root);
+  assert(!poly_realize_tensors(ctx, inputs, 2, outputs));
+  assert(outputs[0] == scalar && outputs[1] == y);
+  assert(poly_tensor_uop_physical(scalar) == constant && constant->device_absent);
+  assert(poly_tensor_uop_physical(y)->op == POLY_OP_BUFFER);
+
+  PolyTensor *seven = poly_tensor_const_like_float(ctx, x, 7);
+  assert(seven && poly_tensor_assign(ctx, x, seven) == x);
+  assert(!poly_realize_tensors(ctx, &x, 1, outputs));
+  assert(!poly_tensor_read(ctx, x, &actual, sizeof(actual)) && actual == 7);
+  assert(!poly_tensor_read(ctx, y, &actual, sizeof(actual)) && actual == -2);
+  poly_tensor_release(seven);
+  poly_tensor_release(scalar);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+}
+
+static void check_callify_device_failure(PolyOps op) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *device = poly_device_uop_from_name(ctx, "CPU:1");
+  /* Reserve the input slot so callify creates a distinct, uncached output. */
+  PolyUOp *buf = poly_uop_new_buffer(ctx, device, 4, POLY_FLOAT32, poly_ctx_next_unique_id(ctx));
+  PolyUOp *value = poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, buf, poly_arg_none());
+  PolyUOp *roots[] = {value, value}, *out[2], **orig, **repl;
+  int n;
+  fail_device_walk = op;
+  assert(!poly_transform_to_call_with_map(ctx, roots, 2, out, &orig, &repl, &n));
+  assert(fail_device_walk == POLY_OP_COUNT);
+  assert(!out[0] && !out[1] && !orig && !repl && !n);
+  assert(poly_transform_to_call_with_map(ctx, roots, 2, out, &orig, &repl, &n));
+  assert(out[0] == out[1] && out[0]->op == POLY_OP_BUFFER);
+  assert(poly_uop_device_uop_cached(ctx, out[0], NULL) == device);
+  assert(n == 1 && orig[0] == value && repl[0] == out[0]);
+  free(orig);
+  free(repl);
+  poly_ctx_destroy(ctx);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--fallback") == 0) {
     check_disabled();
@@ -450,6 +533,10 @@ int main(int argc, char **argv) {
   }
   check_traversal_allocations();
   check_device_query_allocations();
+  check_realize_device_failure(POLY_OP_NEG);
+  check_realize_device_failure(POLY_OP_AFTER);
+  check_callify_device_failure(POLY_OP_NEG);
+  check_callify_device_failure(POLY_OP_AFTER);
   /* Optional proof limits do not constrain ordinary arbitrary-precision math. */
   PolyInt one = {0}, large = {0}, rejected = {0};
   assert(poly_int_from_i64(&one, 1));

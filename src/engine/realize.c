@@ -112,11 +112,13 @@ static PolyUOp *poly_transform_to_call_root(PolyUOp *u, CallifyUOps *views) {
   return root ? root : u;
 }
 
-/* 18960ec15: ALU address space describes an expression, not whether its
- * device-backed Tensor result needs storage. Virtual values still cannot
- * allocate. Reuse this predicate before C's fallback allocation too. */
-static bool poly_callify_can_store(PolyCtx *ctx, PolyUOp *u) {
-  return u && !poly_dtype_is_weak(u->dtype) && poly_uop_device_uop_cached(ctx, u, NULL);
+/* Pinned UOp.is_virtual. A device tuple needs storage even when it has no
+ * single backend. ALU address space does not make a Tensor result virtual. */
+static bool callify_check_virtual(PolyCtx *ctx, PolyUOp *u, bool *is_virtual) {
+  PolyUOp *device = NULL;
+  if (!u || (!poly_dtype_is_weak(u->dtype) && !poly_uop_try_device(ctx, u, &device))) return false;
+  *is_virtual = !device;
+  return true;
 }
 
 static PolyUOp *poly_transform_to_call_after_result_root(PolyUOp *u, CallifyUOps *views) {
@@ -288,16 +290,19 @@ static PolyUOp *poly_transform_to_call_after_result_buffer(PolyCtx *ctx, PolyUOp
 /* A generated function input can have no device. Its temporary outputs
  * still share kernels with the caller's stores. Use a scalar destination
  * only when all requested roots agree, independent of their order. */
-static PolyUOp *precompiled_destination(PolyCtx *ctx, PolyTransformToCallCtx *tctx) {
+static bool precompiled_destination(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp **out) {
   PolyUOp *sink = tctx ? tctx->requested_sink : NULL;
-  if (!sink) return NULL;
+  *out = NULL;
+  if (!sink) return true;
   PolyUOp *device = NULL;
   for (int i = 0; i < sink->n_src; i++) {
-    PolyUOp *next = poly_uop_device_uop_cached(ctx, sink->src[i], NULL);
-    if (!next || next->arg.kind != POLY_ARG_STRING || (device && device != next)) return NULL;
+    PolyUOp *next;
+    if (!poly_uop_try_device(ctx, sink->src[i], &next)) return false;
+    if (!next || next->arg.kind != POLY_ARG_STRING || (device && device != next)) return true;
     device = next;
   }
-  return device;
+  *out = device;
+  return true;
 }
 
 /* Pinned callify's UOp.empty_like creates only a BUFFER identity. Physical
@@ -315,8 +320,10 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
    * (uop/ops.py:733-750). Keep the canonical DEVICE UOp already present in
    * the physical graph; reducing CPU:1 to the CPU backend here aliases the
    * result before ParamArg/Bufferize can preserve it. */
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, like, NULL);
-  if (!device && like->op == POLY_OP_GETTUPLE) device = precompiled_destination(ctx, tctx);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, like, &device)) return NULL;
+  if (!device && like->op == POLY_OP_GETTUPLE && !precompiled_destination(ctx, tctx, &device))
+    return NULL;
   if (!device) device = poly_device_uop(ctx, poly_device_default());
   if (!device || shape.ndim < 0 || shape.ndim > POLY_MAX_DIMS) return NULL;
 
@@ -1432,9 +1439,9 @@ static PolyUOp *callify_early(
    * so the enclosing kernel can observe an invalid input residency. */
   if (ret->op == POLY_OP_CONTIGUOUS && ret->n_src == 1) {
     /* replace_contig_with_store_after cannot allocate virtual values. */
-    if (!poly_callify_can_store(ctx, ret)) {
-      return ret;
-    }
+    bool is_virtual;
+    if (!callify_check_virtual(ctx, ret, &is_virtual)) return NULL;
+    if (is_virtual) return ret;
     /* Same pinned DISK/TINYFS exception for an explicit CONTIGUOUS already in
      * the graph. Strip callify's pass-local tag, but keep the operation and do
      * not publish a realized replacement. */
@@ -1633,9 +1640,10 @@ PolyUOp *poly_transform_to_call_with_map(
     return poly_transform_to_call_fail(&tctx, out_uops, n);
   for (int i = 0; i < n; i++) {
     PolyUOp *base = poly_uop_base(uops[i]);
-    if (!poly_callify_can_store(ctx, base) || base->op == POLY_OP_AFTER ||
-        poly_uop_has_buffer_identity(base))
-      continue;
+    bool is_virtual;
+    if (!callify_check_virtual(ctx, base, &is_virtual))
+      return poly_transform_to_call_fail(&tctx, out_uops, n);
+    if (is_virtual || base->op == POLY_OP_AFTER || poly_uop_has_buffer_identity(base)) continue;
     if (!poly_map_try_set(tctx.requested_bases, poly_ptr_hash(base), base, base, poly_ptr_eq))
       return poly_transform_to_call_fail(&tctx, out_uops, n);
   }
@@ -1676,7 +1684,10 @@ PolyUOp *poly_transform_to_call_with_map(
       out_uops[i] = NULL;
       continue;
     }
-    if (!poly_callify_can_store(ctx, u)) {
+    bool is_virtual;
+    if (!callify_check_virtual(ctx, u, &is_virtual))
+      return poly_transform_to_call_fail(&tctx, out_uops, n);
+    if (is_virtual) {
       out_uops[i] = u;
       continue;
     }
@@ -1972,12 +1983,14 @@ PolyUOp *poly_linear_with_vars(
   for (int i = 0; i < n; i++) {
     /* Tensor.linear_with_vars rejects weak storage requests. Tensor.realize
      * filters virtual roots before reaching this scheduling boundary. */
-    if (!uops[i] ||
-        (poly_dtype_is_weak(uops[i]->dtype) && poly_uop_device_uop_cached(ctx, uops[i], NULL))) {
-      fprintf(stderr, "poly_linear_with_vars: cannot schedule a deviceful weak dtype\n");
-      for (int j = 0; j < n; j++)
-        out_uops[j] = NULL;
-      return NULL;
+    if (!uops[i]) goto fail;
+    if (poly_dtype_is_weak(uops[i]->dtype)) {
+      PolyUOp *device;
+      if (!poly_uop_try_device(ctx, uops[i], &device)) goto fail;
+      if (device) {
+        fprintf(stderr, "poly_linear_with_vars: cannot schedule a deviceful weak dtype\n");
+        goto fail;
+      }
     }
     if (poly_tensor_root_has_unplaced_buffer(ctx, uops[i])) {
       fprintf(stderr, "poly_realize: physical root %d contains device-free BUFFER\n", i);
@@ -2111,7 +2124,6 @@ static int poly_realize_tensors_impl(
   PolyTensor **pending_tensors = calloc((size_t)n, sizeof(PolyTensor *));
   PolyUOp **pending_roots = calloc((size_t)n, sizeof(PolyUOp *));
   PolyUOp **pending_out = calloc((size_t)n, sizeof(PolyUOp *));
-  int *pending_indices = calloc((size_t)n, sizeof(int));
   PolyUOp **map_orig = NULL;
   PolyUOp **map_repl = NULL;
   int map_n = 0;
@@ -2123,10 +2135,9 @@ static int poly_realize_tensors_impl(
   int rc = -1;
   int n_pending = 0;
   bool execution_succeeded = false;
-  if (!pending_tensors || !pending_roots || !pending_out || !pending_indices) goto cleanup;
+  if (!pending_tensors || !pending_roots || !pending_out) goto cleanup;
 
   for (int i = 0; i < n; i++) {
-    outputs[i] = NULL;
     if (!inputs[i]) goto cleanup;
     if (inputs[i]->owner_ctx != ctx) {
       fprintf(stderr, "poly_realize_tensors: tensor %d belongs to another Runtime\n", i);
@@ -2141,14 +2152,9 @@ static int poly_realize_tensors_impl(
 
   for (int i = 0; i < n; i++) {
     PolyUOp *physical = inputs[i]->uop_physical;
-    /* Pinned Tensor.realize skips virtual roots: no device OR weak dtype
-     * (tensor.py:419-424; UOp.is_virtual). Ask for the DEVICE UOp rather than a
-     * scalar backend enum: tuple devices are deviceful graphs even though
-     * they deliberately have no single PolyDevice execution value. */
-    if (poly_dtype_is_weak(physical->dtype) || !poly_uop_device_uop_cached(ctx, physical, NULL)) {
-      outputs[i] = inputs[i];
-      continue;
-    }
+    bool is_virtual;
+    if (!callify_check_virtual(ctx, physical, &is_virtual)) goto cleanup;
+    if (is_virtual) continue;
     /* Pinned callify.py:60-95 keeps only a provable contiguous movement view
      * over already-valid storage as a zero-CALL Buffer.view. Do not use the
      * recursive UOp.buffer accessor as the proof: it also walks through
@@ -2161,10 +2167,8 @@ static int poly_realize_tensors_impl(
       if (poly_uop_contiguous_view_info(
               ctx, physical->src[0], &view_identity, &view_shape, &view_numel, &view_byte_offset
           ) &&
-          poly_uop_buffer(ctx, physical)) {
-        outputs[i] = inputs[i];
+          poly_uop_buffer(ctx, physical))
         continue;
-      }
     }
     const PolyUOp *identity = poly_uop_get_buffer_identity(physical);
     if (identity) {
@@ -2187,12 +2191,10 @@ static int poly_realize_tensors_impl(
       if (poly_tensor_set_physical(ctx, inputs[i], physical, inputs[i]->role, inputs[i]->device) !=
           0)
         goto cleanup;
-      outputs[i] = inputs[i];
       continue;
     }
     pending_tensors[n_pending] = inputs[i];
-    pending_roots[n_pending] = physical;
-    pending_indices[n_pending++] = i;
+    pending_roots[n_pending++] = physical;
   }
 
   if (n_pending == 0) {
@@ -2244,7 +2246,6 @@ static int poly_realize_tensors_impl(
   execution_succeeded = true;
   int n_materialized = 0;
   for (int pending = 0; pending < n_pending; pending++) {
-    outputs[pending_indices[pending]] = pending_tensors[pending];
     /* Tinygrad 2026-08-22 leaves a zero-CALL movement root unchanged. The
      * approved Polygrad lifetime boundary retires only a result that callify
      * replaced with a materialized current resource. */
@@ -2264,7 +2265,6 @@ cleanup:
   free(var_bindings);
   free(map_repl);
   free(map_orig);
-  free(pending_indices);
   free(pending_out);
   free(pending_roots);
   free(pending_tensors);
@@ -2277,6 +2277,10 @@ cleanup:
   if (rc == 0 && (n_pending > 0 || ctx->collection_requested || poly_ctx_ir_collection_due(ctx)) &&
       poly_ctx_collect_at_safe_point(ctx) != 0)
     rc = -1;
+  /* Realization updates wrappers in place. Publish the entire batch together,
+   * including virtual and already-backed inputs, only after successful cleanup. */
+  for (int i = 0; i < n; i++)
+    outputs[i] = rc == 0 ? inputs[i] : NULL;
   return rc;
 }
 

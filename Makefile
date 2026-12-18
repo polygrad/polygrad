@@ -332,7 +332,7 @@ build/test_x86_alloc_failures: src/renderer/isa/x86.c
 # with one fault counter, using the same build configuration in every unit.
 build/test_gather_query: test/test_gather_query.c $(SRC) $(CODEC_SRC) $(PROJECT_HEADERS) Makefile
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS_DEBUG) -UNDEBUG -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup
+	$(CC) $(CFLAGS_DEBUG) -UNDEBUG -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=poly_uop_visit
 
 .PHONY: test-gather-query
 test-gather-query: build/test_gather_query

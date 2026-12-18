@@ -28,6 +28,13 @@ PolyUOp *poly_device_uop(PolyCtx *ctx, PolyDevice device);
 /* Exact device metadata is memoized on each node. The cache parameter may be NULL. */
 PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache);
 
+/* A successful lookup may return NULL for a proven deviceless value. A failed
+ * walk leaves the node unresolved and must not authorize a storage fallback. */
+static inline bool poly_uop_try_device(PolyCtx *ctx, PolyUOp *u, PolyUOp **device) {
+  *device = poly_uop_device_uop_cached(ctx, u, NULL);
+  return *device || (ctx && u && u->device_absent);
+}
+
 typedef struct PolyAllocator {
   void *(*alloc)(size_t nbytes, void *dev_ctx);
   void (*free)(const PolyBuffer *buffer, void *dev_ctx);

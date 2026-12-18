@@ -214,8 +214,9 @@ int poly_uop_device_names(PolyCtx *ctx, PolyUOp *u, const char ***names, bool *i
   if (names) *names = NULL;
   if (is_tuple) *is_tuple = false;
   if (!ctx || !u || !names || !is_tuple) return -1;
-  PolyUOp *device = poly_uop_device_uop_cached(ctx, u, NULL);
-  if (!device) return u->device_absent ? 0 : -1;
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, u, &device)) return -1;
+  if (!device) return 0;
   if (device->arg.kind == POLY_ARG_STRING) {
     *names = &device->arg.str;
     return 1;
