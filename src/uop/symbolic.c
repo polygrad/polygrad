@@ -5821,7 +5821,9 @@ static PolyUOp *rule_remove_invalid_stack(PolyCtx *ctx, PolyUOp *stack, const Po
   if (!src) return NULL;
   for (int i = 0; i < stack->n_src; i++) {
     if (is_invalid_const_uop(stack->src[i])) {
-      src[i] = poly_uop_const_like_int(ctx, stack, 0);
+      /* A STACK source is one lane. const_like(stack) would reintroduce
+       * a shaped EXPAND after devectorization (symbolic.py:100). */
+      src[i] = poly_uop_const(ctx, poly_arg_int(0), stack->dtype);
       changed = true;
     } else {
       src[i] = stack->src[i];

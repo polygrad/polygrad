@@ -1500,6 +1500,23 @@ TEST(sym, negative_shift_count_does_not_fold_to_invalid_const) {
   PASS();
 }
 
+TEST(sym, remove_invalid_stack_uses_scalar_zeros_of_the_stack_dtype) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyDType types[] = {POLY_FLOAT16, POLY_INT32, POLY_BOOL};
+  bool ok = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *one = poly_uop_const(ctx, poly_arg_int(1), types[i]);
+    PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), types[i]);
+    PolyUOp *stack = poly_uop2(ctx, POLY_OP_STACK, types[i], one, invalid, poly_arg_none());
+    PolyUOp *actual = poly_graph_rewrite(ctx, stack, poly_pm_remove_invalid());
+    ok &= actual && actual->op == POLY_OP_STACK && actual->n_src == 2 && actual->src[0] == one &&
+          actual->src[1] == poly_uop_const(ctx, poly_arg_int(0), types[i]);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(sym, vector_negative_shift_count_does_not_fold_to_invalid_stack) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *one = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(1));

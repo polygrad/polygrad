@@ -1588,6 +1588,18 @@ def test_cuda_tensor_core_matmul_lane_mapping(beam, tune, monkeypatch, capfd):
             assert 'TUNE_SEARCH:' in diagnostics and 'run opts=[Opt(TC,' in diagnostics, diagnostics
 
 
+def test_cuda_tensor_core_padding_with_fully_invalid_fragment_lanes(monkeypatch):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("TC", "1")
+    monkeypatch.setenv("TC_OPT", "2")
+    # Pad all three axes. An entire lane in the final fragment can be Invalid.
+    a, b = [np.indices(shape).sum(axis=0).astype(np.float16) % 7 - 3 for shape in ((17, 31), (31, 23))]
+    with Runtime(device="CUDA", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE=0):
+        x, y = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+        np.testing.assert_array_equal(x.matmul(y, dtype=dtypes.float32).numpy(), a.astype(np.float32) @ b)
+
+
 def test_uop_device_metadata_and_tensor_repr():
     t = Tensor(UOp.const(2.0).cast(dtypes.float32))
     assert t.uop.device is None
