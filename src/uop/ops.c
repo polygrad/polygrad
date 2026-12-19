@@ -4192,6 +4192,29 @@ int poly_uop_substitute_many_ex(
   /* Exercise callers' error publication without exhausting the process heap. */
   if (substitute_fail_after >= 0 && substitute_fail_after-- == 0) return -1;
 #endif
+  /* A single BUFFER replaced by a leaf cannot recur in the replacement,
+   * a literal shape or a rebuilt movement op. Rebuild short view chains
+   * directly. Longer or branching graphs use the normal shared memo. */
+  if (n_roots == 1 && n == 1 && from[0] && from[0]->op == POLY_OP_BUFFER && to[0] &&
+      !to[0]->n_src && from[0] != to[0]) {
+    PolyUOp *chain[8], *u = roots[0];
+    int depth = 0;
+    while (depth < 8 && poly_uop_literal_movement(u)) {
+      chain[depth++] = u;
+      u = u->src[0];
+    }
+    if (u == from[0]) {
+      u = to[0];
+      while (depth) {
+        PolyUOp *view = chain[--depth];
+        PolyUOp *src[] = {u, view->n_src > 1 ? view->src[1] : NULL};
+        u = poly_uop_replace_src(ctx, view, src);
+        if (!u) return -1;
+      }
+      out[0] = u;
+      return 0;
+    }
+  }
   PolyMap *sub_map = poly_map_new((size_t)n * 2 + 16);
   PolyMap *memo = poly_map_new(256);
   if (!sub_map || !memo) {

@@ -292,7 +292,10 @@ class TinyJit:
             self._runtime._check_live()
         start = time.perf_counter()
         replayed = False
-        names, inputs = _input_tensors(args, kwargs)
+        # A positional Tensor list already has the required order, including
+        # duplicate inputs. Native admission checks their current buffers.
+        positional = not kwargs and all(isinstance(t, Tensor) for t in args)
+        names, inputs = (range(len(args)), args) if positional else _input_tensors(args, kwargs)
         if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
             raise JitError('JIT inputs must share the bound Runtime')
         # Zero-input programs use the ordinary Tensor factory's context.
@@ -304,7 +307,7 @@ class TinyJit:
         else:
             from . import _default_ctx
             ctx = _default_ctx
-        explicit_var_bindings = _bound_var_items(args, kwargs, ctx)
+        explicit_var_bindings = () if positional else _bound_var_items(args, kwargs, ctx)
         arr, n = _tensor_array(inputs)
         if self.cnt < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)

@@ -3784,6 +3784,26 @@ class TestJit:
             assert _ffi._lib.poly_jit_prepare_inputs(rt._ctx, aliases, 2, True) == -2
             np.testing.assert_array_equal(source.numpy(), [3., 4.])
 
+    @pytest.mark.parametrize("count", [2, 17])
+    def test_jit_rebind_checks_all_views_and_aliases_before_replay(self, count):
+        with Runtime(device='CPU') as rt:
+            data = np.arange(16, dtype=np.float32).reshape(4, 4)
+            f = rt.jit(lambda *args: sum(args))
+            try:
+                for step in range(6):
+                    xs = [rt.Tensor(data + step + i).realize().T for i in range(count)]
+                    if step >= 2:
+                        with pytest.raises(JitError, match='args mismatch'):
+                            f(*xs[:-1], rt.Tensor(data).realize())
+                        with pytest.raises(JitError, match='duplicate inputs'):
+                            f(*xs[:-1], xs[0])
+                    result = f(*xs).numpy()
+                    np.testing.assert_array_equal(result, count * (data.T + step) + count * (count - 1) // 2)
+                    rt.collect()
+                assert f.replay_count == 4
+            finally:
+                f.reset()
+
     def test_jit_mismatch_details_are_built_only_on_failure(self, monkeypatch):
         import importlib
         jit_module = importlib.import_module('polygrad.jit')
@@ -3802,7 +3822,10 @@ class TestJit:
                 monkeypatch.setattr(jit_module, '_input_info', observed)
                 monkeypatch.setattr(jit_module, '_var_binding_array',
                                     lambda _: pytest.fail('tensor-only replay built a binding array'))
-                f(x)
+                with monkeypatch.context() as m:
+                    m.setattr(jit_module, '_bound_var_items',
+                              lambda *_: pytest.fail('positional tensor replay scanned for explicit variables'))
+                    f(x)
                 assert not calls
                 for args, kwargs in [((wrong,), {}), ((), {'x': x})]:
                     with pytest.raises(JitError, match='args mismatch.*expected.*got'):

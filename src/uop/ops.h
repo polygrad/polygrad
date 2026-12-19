@@ -407,6 +407,17 @@ static inline bool poly_uop_is_shaped_value_param(const PolyUOp *u) {
  * explicitly in the map so shared unsharded subgraphs are not revisited. */
 bool poly_uop_axis_cached(PolyCtx *ctx, const PolyUOp *u, PolyMap *cache, int *out_axis);
 
+/* Only src[0] can depend on a buffer or symbolic binding. */
+static inline bool poly_uop_literal_movement(const PolyUOp *u) {
+  if (!u || !poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || !u->n_src || u->n_src > 2) return false;
+  if (u->n_src == 1) return true;
+  const PolyUOp *shape = u->src[1];
+  if (!shape || shape->op != POLY_OP_STACK) return false;
+  for (int j = 0; j < shape->n_src; j++)
+    if (!shape->src[j] || shape->src[j]->op != POLY_OP_CONST || shape->src[j]->n_src) return false;
+  return true;
+}
+
 /* Apply one substitution map to several roots with one pass-local rewrite
  * memo. This is the allocation-free-root equivalent of tinygrad substituting
  * one temporary SINK: shared UOps are rewritten once, but no aggregate UOp is

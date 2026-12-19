@@ -113,7 +113,8 @@ static int poly_jit_prepare_inputs_impl(
     PolyCtx *ctx,
     PolyTensor **inputs,
     int n_inputs,
-    bool realize
+    bool realize,
+    PolyUOp **buffers
 ) {
   if (!ctx || n_inputs < 0 || (n_inputs && !inputs)) return -1;
   /* Check ownership before any realization can enter a foreign context. */
@@ -152,7 +153,8 @@ static int poly_jit_prepare_inputs_impl(
     PolyUOp *buf = poly_jit_tensor_buffer(inputs[i]);
     if (!buf) return -1;
     for (int j = 0; j < i; j++)
-      if (buf == poly_jit_tensor_buffer(inputs[j])) return -2;
+      if (buf == (buffers ? buffers[j] : poly_jit_tensor_buffer(inputs[j]))) return -2;
+    if (buffers) buffers[i] = buf;
   }
   return 0;
 }
@@ -407,6 +409,18 @@ static int poly_jit_prepare_input_view(
   if (!noop) return -1;
   PolyUOp *base_free = NULL;
   if (poly_uop_substitute_many(jit->ctx, &root, 1, &buf, &noop, 1, &base_free) != 0) return -1;
+
+  /* No unbinding or mop_cleanup work remains on a literal movement chain
+   * without adjacent reshapes. The ordinary view check and retain still run. */
+  PolyUOp *base = base_free;
+  while (poly_uop_literal_movement(base)) {
+    if (base->op == POLY_OP_RESHAPE && base->src[0]->op == POLY_OP_RESHAPE) break;
+    base = base->src[0];
+  }
+  if (base == noop) {
+    *view_out = base_free;
+    return 0;
+  }
 
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(NULL, base_free, &n_topo);
@@ -1113,8 +1127,6 @@ static int poly_jit_run_with_vars_impl(
   if (n_inputs != jit->n_inputs) return jit->strict_shapes ? -3 : -1;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
-  int prepared = poly_jit_prepare_inputs_impl(jit->ctx, inputs, n_inputs, true);
-  if (prepared != 0) return prepared;
   int ret = -1;
   PolyVarBinding *effective_bindings = NULL;
   int n_effective_bindings = 0, cap_effective_bindings = 0;
@@ -1125,12 +1137,16 @@ static int poly_jit_run_with_vars_impl(
     if (!current_inputs) return -1;
   }
 
+  /* Keep the buffer identities from duplicate admission. Input tensors own
+   * these roots throughout validation and execution. */
+  ret = poly_jit_prepare_inputs_impl(jit->ctx, inputs, n_inputs, true, current_inputs);
+  if (ret != 0) goto cleanup;
+  ret = -1;
   for (int i = 0; i < n_inputs; i++) {
-    current_inputs[i] = poly_jit_tensor_buffer(inputs[i]);
-    if (!current_inputs[i] || !poly_jit_input_matches_spec(
-                                  jit, i, inputs[i], current_inputs[i], &effective_bindings,
-                                  &n_effective_bindings, &cap_effective_bindings
-                              )) {
+    if (!poly_jit_input_matches_spec(
+            jit, i, inputs[i], current_inputs[i], &effective_bindings, &n_effective_bindings,
+            &cap_effective_bindings
+        )) {
       ret = jit->strict_shapes ? -3 : -1;
       goto cleanup;
     }
@@ -1188,12 +1204,12 @@ static void jit_operation_end(PolyCtx *ctx, PolyErrorScope *scope, uint64_t epoc
 
 int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize) {
   if (!ctx) return -1;
-  if (!realize) return poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize);
+  if (!realize) return poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize, NULL);
   PolyCtx *owner = ctx;
   PolyErrorScope scope;
   uint64_t epoch = owner->execution_write_epoch;
   poly_error_begin(owner, &scope, "poly_jit_prepare_inputs");
-  int result = poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize);
+  int result = poly_jit_prepare_inputs_impl(ctx, inputs, n_inputs, realize, NULL);
   jit_operation_end(owner, &scope, epoch, result);
   return result;
 }
