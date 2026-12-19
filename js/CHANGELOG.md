@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.8.2
+
+**Review saved Models before sharing them.** In 0.7.2, 0.8.0 and 0.8.1,
+calling a child Model during capture could include unused child state in
+the parent checkpoint, including training observations. Inspect the saved
+parent's bindings and the contents of its `__model.*` buffers locally.
+Rebuild affected exports from the original callable with 0.8.2 and verify
+the new bundle. Resaving an old bundle preserves its named state.
+
+- Retain child state required by the parent's returned outputs and effects.
+  For prediction-only exports, return just the prediction from the parent.
+  Restricting the public entrypoint alone still keeps other returned outputs.
+- Traverse deep realization graphs iteratively, reuse shared gradient work
+  and reject unresolved device identities before publishing outputs.
+- Use `rt.clearCaches()` on an idle runtime to release schedules and
+  compiled kernels. WebGPU pipelines stay alive while another owner needs them.
+- Queue async device calls across Wasm runtimes sharing a module. Await
+  pending calls before synchronous operations that require an idle runtime.
+  Use `createAsync()` for independent modules.
+- Try experimental `create({ partition: 'cost' })` for kernel boundaries
+  and `rt.tune = 'static'` for loop prediction. Set a budget from 1
+  to 8 to time alternatives against the heuristic. WebGPU timing requires
+  `timestamp-query`. The defaults remain `base` and `heuristic`.
+  Positive `rt.beam` takes precedence over tuning. Changing reduction
+  order can change rounding.
+- Guard padded reductions that already have fill masks and preserve valid
+  lanes in padded matrix products, including CUDA Tensor Core paths.
+
 ## 0.8.1
 
 - Use `Context({ TRAINING: 1 }, fn)` for a synchronous training loop or

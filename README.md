@@ -446,7 +446,7 @@ child state, including training observations. Inspect `model.bindings()`
 on the saved parent and check the contents of `__model.*` buffers locally
 with Python `read_buffer` or JavaScript `readBufferAsync`. If an export
 contains unexpected data, rebuild the parent from its original callable
-with the fix and verify the new bundle. Loading or resaving an old bundle
+with 0.8.2 or later and verify the new bundle. Loading or resaving an old bundle
 preserves its named state.
 
 For bounded inputs, parent and child must agree on the bounds. Dimensions

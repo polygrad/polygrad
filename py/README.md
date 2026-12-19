@@ -552,7 +552,7 @@ state used by the loss or updates.
 and 0.8.1, a parent could also save unused child state, including training
 observations. Inspect `model.bindings()` and check each `__model.*` buffer
 locally with `model.read_buffer(name)`. If you find unexpected data,
-rebuild the parent from its original callable with the fix and verify the
+rebuild the parent from its original callable with 0.8.2 or later and verify the
 new bundle. Resaving the old bundle preserves its named state.
 
 Use static shapes or bounded inputs with matching bounds and shared

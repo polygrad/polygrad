@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.2
+
+**Review saved Models before sharing them.** In 0.7.2, 0.8.0 and 0.8.1,
+calling a child Model during capture could include unused child state in
+the parent checkpoint, including training observations. Inspect the saved
+parent's bindings and the contents of its `__model.*` buffers locally.
+Rebuild affected exports from the original callable with 0.8.2 and verify
+the new bundle. Resaving an old bundle preserves its named state.
+
+- Retain child state required by the parent's returned outputs and effects.
+  For prediction-only exports, return just the prediction from the parent.
+  Restricting the public entrypoint alone still keeps other returned outputs.
+- Traverse deep realization graphs iteratively, reuse shared gradient work
+  and reject unresolved device identities before publishing outputs.
+- Release cached schedules and compiled kernels on idle runtimes with
+  Python `clear_caches()` or JavaScript `clearCaches()`. Live Models and
+  JIT captures remain usable. Later calls may recompile kernels.
+- Reduce JIT replay work for realized inputs and literal views. Check the
+  current buffers and reject duplicate inputs before executing.
+- Serialize device calls across Wasm runtimes that share a module and
+  release shared WebGPU pipelines after their last owner lets go.
+- Add experimental `POLY_PARTITION=cost` for kernel boundaries and
+  `POLY_TUNE=static` or `POLY_TUNE=1` through `8` for loop optimization.
+  The defaults remain `base` and `heuristic`. Positive `BEAM` takes
+  precedence over tuning. Measure capture and replay separately and check
+  numerical tolerances when changing reduction order.
+- Guard padded reductions that already have fill masks and preserve valid
+  lanes in padded matrix products, including CUDA Tensor Core paths.
+
 ## 0.8.1
 
 - Use JavaScript `Context({ TRAINING: 1 }, fn)` or `ContextAsync` to
