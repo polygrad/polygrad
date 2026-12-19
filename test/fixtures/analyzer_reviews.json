@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-19",
-  "basis": "Clang 14 text paths for 107 units, including partitioning and loop selection. Matched relocated diagnostics to the same statements and checked the PROGRAM argument validation path.",
+  "basis": "Clang 14 text paths for 107 units. Checked the two mergeable END dereferences and the captured LINEAR copy against their unchanged count and fill passes after the tuning and JIT edits.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -137,7 +137,7 @@
       "src/bigint.h": "1eaf520fbafdbe147cbffef1cf10153e5add242fbdf001556809fcd2ca7b10da",
       "src/bundle.c": "33f5950685df0ea12d3b21c766e2f428884218638d9c16b83969ffcf0ea5f7f9",
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
-      "src/codegen/codegen.c": "ec41571f29a53d72723994659e37cbb819f6380ce49d93cae16e409bce71e676",
+      "src/codegen/codegen.c": "08070741953d5e70031dd842956ea88dd5f1728036b89b9558604ebc8d85a19b",
       "src/codegen/codegen.h": "5405ad0571d467c80decaaef2e33609958ebfa21851c4bfaf96633f54626c869",
       "src/codegen/decomp/dtype.c": "84b07c42446b01cf3406f54c999eed876ecdba99110970a32aa035044f55d8fa",
       "src/codegen/decomp/dtype.h": "8af2dbab4872edc2864b1ba3826c7832337fabe1e1d11f39d1bf954c9de78c78",
@@ -151,8 +151,8 @@
       "src/codegen/opt/scheduler.h": "6da15f3b373a3de42268bf2483a243dfab44fb22f99d9829fcd0bc60fdb59489",
       "src/codegen/opt/tc.c": "9b706234391856ac85afe68f6c87aaff3e10bd82bbb59be2ef895cf22858657d",
       "src/codegen/opt/tc.h": "cc48c1f6661a3a99b838bb0aa89981208095f4c1e7ad6e43d574f60a78f8bc44",
-      "src/codegen/opt/tune.c": "a0c8218dad9e018fc94a61a6cc57772753703fe00cff5282a441b38e09c575a8",
-      "src/codegen/opt/tune.h": "2d91198da57b3fd432cfc428a5c5f0a539ec291d9c6ce7546ff4c8a492bc6043",
+      "src/codegen/opt/tune.c": "2801b7b9c7890e4de8149844d4df93a609a26d1a46c83748ff430729dbbfd9d6",
+      "src/codegen/opt/tune.h": "adeb8cbcf22c373183c889a0a56744a061f9b3911302a1567c87713f49ade769",
       "src/codegen/simplify.c": "3d54c896970b46797a8be727ea79e565466663307800ee8bf6814fe50048fe36",
       "src/codegen/simplify.h": "c0f1f8e598801557b7d50c66b007c8b12d614529348dd77de5f86dd8e79edaf7",
       "src/compiler_query.h": "5167412ea240f419b5d33c711e45b36451fa054f8ff1981009087efbdac478dc",
@@ -165,7 +165,7 @@
       "src/diagnostic_layout.h": "e6eb16c3a2b62b5c6549a1762156841dbb55a12ad934a7af46a779e169445bc6",
       "src/dtype.c": "605e4215137911b90f4aca27aab970b34b3ddfc989f7276c1319122c4c00a655",
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
-      "src/engine/jit.c": "b2ec4fdfda6ee8a4de8fac629103b910fa882b2d3fb89ea2f5543f8179388154",
+      "src/engine/jit.c": "01e1617a3d4ee185b334b7df4d9418821cb01cef66ed06ab3df13533e778f0ca",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "fa6a180033f95f5b4e6cd7d985d8259ebb1daad017115f958059e9b78a28a275",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
@@ -308,8 +308,8 @@
       "src/uop/key.c": "d90b33682c637cc941709aa948e0656e96087704d39678b941aa779ed6f7bf9b",
       "src/uop/movement.c": "15b5b64f47a25884867831ae66af97c69db54bf55d58abf9c2e306c98f3df67b",
       "src/uop/movement.h": "77aaeaa2f2cded76e9df85dfb91e6dc78ca9a96d0de39fa289187cae979e22bf",
-      "src/uop/ops.c": "1b3649e3d6a5e91f28cad7372252b9d5181f48c9c9a98df03a3c81e1de285d27",
-      "src/uop/ops.h": "cb8851375825f7dff9d3aeb9b8b7ce61b8be1600d5fc4aff9414eac937682d01",
+      "src/uop/ops.c": "d93ee8195e1e449c738798e315ee1c130de33d0d6ddc0b814207b626458da887",
+      "src/uop/ops.h": "076be3c6a2942244a46be3d8782124df3150e04ff715c9429e47950e59bb0b52",
       "src/uop/spec.c": "578395a8f436d0795f5213f4cf5a7f21f33e5e6586b9487b1ebf337788145a35",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
       "src/uop/symbolic.c": "3633c4d45059c30123c2eca6ad122e37a9fd5c873e6f81ef9c04ef8fcd266096",
@@ -366,7 +366,7 @@
     },
     {
       "path": "src/codegen/codegen.c",
-      "line": 4083,
+      "line": 4127,
       "column": 19,
       "message": "Access to field 'src' results in a dereference of a null pointer (loaded from variable 'first')",
       "checker": "core.NullDereference",
@@ -375,7 +375,7 @@
     },
     {
       "path": "src/codegen/codegen.c",
-      "line": 4086,
+      "line": 4130,
       "column": 35,
       "message": "Access to field 'src' results in a dereference of a null pointer (loaded from field 'end')",
       "checker": "core.NullDereference",
@@ -411,12 +411,12 @@
     },
     {
       "path": "src/engine/jit.c",
-      "line": 765,
+      "line": 779,
       "column": 7,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",
       "disposition": "false_positive",
-      "rationale": "poly_jit_build_captured_linear sums the immutable captured LINEAR arities with an INT_MAX guard, allocates calls iff the sum is positive, and rejects allocation failure. Each memcpy is guarded by that same LINEAR having positive arity. Therefore a zero total cannot reach memcpy and every positive copy has allocated capacity. The function body is unchanged from the prior review; only four preceding lines moved it."
+      "rationale": "poly_jit_build_captured_linear sums the immutable captured LINEAR arities with an INT_MAX guard, allocates calls iff the sum is positive, and rejects allocation failure. Each memcpy is guarded by that same LINEAR having positive arity. Therefore a zero total cannot reach memcpy and every positive copy has allocated capacity."
     },
     {
       "path": "src/engine/realize.c",
