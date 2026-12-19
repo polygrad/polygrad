@@ -1107,11 +1107,42 @@ static int cmp_axis_id_desc(const void *a, const void *b) {
   return (ib > ia) - (ib < ia);
 }
 
-/* Returns true on success. On success, tc_axes_out[0..2] are the replaced N,M,K ranges.
- * use_tc: 1 = full WMMA construction, 2 = shape only (no WMMA UOps).
- * tc_select: -1 = try all, >=0 = specific TC index.
- * tc_opt: 0 = one reduce axis, 1 = multiple reduce axes,
- *         2 = allow PADTO (not yet implemented). */
+/* PADTO gates indexed loads. To exclude a new lane from a reduction, its
+ * Invalid value must reach the reduction unconditionally. A pre-existing
+ * WHERE can instead select a real fill value, e.g. exp(pad(x, 0)) adds
+ * one per extra lane. Follow a sufficient path through operations covered
+ * by symbolic's unary and binary Invalid propagation rules. */
+static bool sched_pad_guarded_term(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *rng) {
+  PolyUOp *term = reduce->src[0];
+  /* At the sum itself a zero arm is already the identity. The other arm
+   * must still propagate Invalid. Never peel such a mask below another
+   * operation, which might turn that zero into a nonzero contribution. */
+  if (term->op == POLY_OP_WHERE && term->n_src == 3 && reduce->arg.kind == POLY_ARG_REDUCE &&
+      reduce->arg.reduce.op == POLY_OP_ADD && poly_dtype_is_float(reduce->dtype)) {
+    for (int i = 1; i <= 2; i++) {
+      PolyUOp *fill = term->src[i];
+      if (fill->op == POLY_OP_CONST && fill->arg.kind == POLY_ARG_FLOAT && fill->arg.f == 0) {
+        term = term->src[3 - i];
+        break;
+      }
+    }
+  }
+  while (term->op != POLY_OP_INDEX) {
+    if (term->n_src == 1 && (poly_opset_has(POLY_GROUP_UNARY, term->op) ||
+                             term->op == POLY_OP_CAST || term->op == POLY_OP_BITCAST)) {
+      term = term->src[0];
+    } else if (term->n_src == 2 && poly_opset_has(POLY_GROUP_BINARY, term->op)) {
+      term = term->src[poly_uop_in_ranges(ctx, term->src[0], rng) ? 0 : 1];
+    } else if (term->op == POLY_OP_WHERE && term->n_src == 3 &&
+               term->src[2]->op == POLY_OP_CONST && term->src[2]->arg.kind == POLY_ARG_INVALID) {
+      term = term->src[1];
+    } else {
+      return false;
+    }
+  }
+  return term->n_src == 2 && poly_uop_in_ranges(ctx, poly_uop_get_idx(ctx, term->src[1]), rng);
+}
+
 /* Scheduler.apply_opt(PADTO): pad addresses, never the underlying allocation.
  * Load pointers need a second validity guard; a store's invalid index already
  * controls its effect. Keep both gates until normal symbolic lowering. */
@@ -1146,6 +1177,10 @@ static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount) {
   to[0] = replacement;
   for (int i = n - 1; i >= 0; i--) {
     PolyUOp *b = topo[i];
+    if (padded != size && b->op == POLY_OP_REDUCE) {
+      for (int j = 1; j < b->n_src; j++)
+        if (b->src[j] == rng && !sched_pad_guarded_term(ctx, b, rng)) goto failed;
+    }
     if (b->op != POLY_OP_INDEX || b->n_src != 2) continue;
     PolyUOp *index = poly_uop_get_idx(ctx, b->src[1]);
     PolyUOp *old_valid = poly_uop_get_valid(ctx, b->src[1]);
@@ -1188,6 +1223,11 @@ failed:
   return NULL;
 }
 
+/* Returns true on success. On success, tc_axes_out[0..2] are the replaced N,M,K ranges.
+ * use_tc: 1 = full WMMA construction, 2 = shape only (no WMMA UOps).
+ * tc_select: -1 = try all, >=0 = specific TC index.
+ * tc_opt: 0 = one reduce axis, 1 = multiple reduce axes,
+ *         2 = allow PADTO. */
 static bool sched_apply_tc_opt(
     OptScheduler *s,
     int axis,

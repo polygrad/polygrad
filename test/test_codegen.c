@@ -2347,6 +2347,36 @@ TEST(codegen, beam_scheduler_excludes_void_and_device_ranges) {
   PASS();
 }
 
+TEST(codegen, padto_reduction_needs_an_unconditional_indexed_term) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = {.device = "CUDA", .has_local = true};
+  PolyOpt pad = {
+      .op = POLY_OPT_PADTO, .has_axis = true, .axis = 0, .arg_kind = POLY_OPT_ARG_INT, .arg = 64};
+  PolyUOp *r = poly_uop_range(ctx, 4106, 0, POLY_AXIS_REDUCE);
+  PolyUOp *in = poly_test_program_param(ctx, POLY_FLOAT32, 4106, 1);
+  PolyUOp *x = poly_uop_index(ctx, in, &r, 1);
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *dst = poly_uop_index(ctx, out, &zero, 1);
+  PolyUOp *mask = poly_uop_alu2(ctx, POLY_OP_CMPLT, r, poly_uop_const_int(ctx, 4099));
+  PolyUOp *fill = poly_uop_const_float(ctx, 0);
+  bool ok = true;
+  for (int masked = 0; masked < 2; masked++) {
+    PolyUOp *term = masked ? poly_uop_alu3(ctx, POLY_OP_WHERE, mask, x, fill) : x;
+    PolyUOp *exp = poly_uop1(ctx, POLY_OP_EXP2, POLY_FLOAT32, term, poly_arg_none());
+    PolyUOp *sum =
+        poly_uop2(ctx, POLY_OP_REDUCE, POLY_FLOAT32, exp, r, poly_arg_reduce(POLY_OP_ADD, 0));
+    PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, dst, sum, poly_arg_none());
+    PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "test");
+    ok &= poly_test_beam_kernel_action(ctx, sink, caps, pad) == !masked;
+  }
+  PolyUOp *indices = beam_action_sink(ctx, POLY_AXIS_REDUCE, 4106);
+  ok &= poly_test_beam_kernel_action(ctx, indices, caps, pad) == 0;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(codegen, beam_scheduler_padto_guards_loads_and_stores) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = poly_uop_range(ctx, 12, 0, POLY_AXIS_GLOBAL);
