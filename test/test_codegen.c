@@ -2820,7 +2820,7 @@ TEST(codegen, tune_cuda_contiguous_rows) {
   ASSERT_TRUE(
       poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM, false, choices) > 0
   );
-  ASSERT_EQ(choices[0].lowering, POLY_TUNE_DEFAULT_LOWERING);
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_WARP_SUM);
   ASSERT_EQ(
       poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_GENERIC, true, choices), 0
   );
@@ -2867,6 +2867,10 @@ TEST(codegen, tune_choices_use_static_axes_and_preserve_beam_keys) {
   int64_t sizes[] = {32, 128, 64};
   PolyAxisType types[] = {POLY_AXIS_WEAK, POLY_AXIS_WEAK, POLY_AXIS_REDUCE};
   PolyTuneChoice choices[POLY_TUNE_MAX];
+  ASSERT_TRUE(
+      poly_tune_choices(POLY_DEVICE_CPU, sizes, types, 3, POLY_TUNE_MATMUL, false, choices) > 0
+  );
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_COMPACT_WORKER);
   int cpu = poly_tune_choices(POLY_DEVICE_CPU, sizes, types, 3, POLY_TUNE_GENERIC, false, choices);
   ASSERT_TRUE(cpu > 1 && cpu <= POLY_TUNE_MAX);
   ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_UPCAST);

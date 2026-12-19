@@ -14,8 +14,7 @@ typedef enum {
   POLY_TUNE_MATMUL_F64
 } PolyTunePattern;
 
-/* Static predictions can specialize the final lowering of a known schedule.
- * Timed alternatives and BEAM cache only ordinary Opt sequences. */
+/* A complete tuning choice includes the lowering used to measure it. */
 typedef enum {
   POLY_TUNE_DEFAULT_LOWERING,
   POLY_TUNE_COMPACT_WORKER,

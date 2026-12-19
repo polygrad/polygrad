@@ -2781,12 +2781,22 @@ static PolyDevice beam_device(PolyRewriteOpts opts) {
   return device;
 }
 
+/* The backend re-enters full_rewrite_to_sink through its ordinary renderer.
+ * Scope the lowering to this exact already-scheduled SINK. A user-supplied
+ * tag or another context must never select a specialized lowering. */
+typedef struct {
+  PolyUOp *sink;
+  PolyTuneLowering lowering;
+} TuneCandidate;
+static _Thread_local TuneCandidate timing_candidate;
+
 /* search._try_compile: use the same PROGRAM builder as normal execution.
  * A tagged optimized SINK suppresses recursive apply_opts, not required lowering. */
 static int beam_prepare_candidate_impl(
     PolyCtx *ctx,
     PolyUOp *sink,
     PolyRewriteOpts opts,
+    PolyTuneLowering lowering,
     PolyRunner *runner
 ) {
   sink = poly_graph_rewrite(ctx, sink, poly_pm_flatten_range());
@@ -2821,7 +2831,11 @@ static int beam_prepare_candidate_impl(
   PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, params, n_params + 1, poly_arg_none());
   free(params);
   poly_uop_toposort_free(topo);
-  return poly_time_call_prepare(ctx, call, beam_device(opts), runner);
+  TuneCandidate saved = timing_candidate;
+  timing_candidate = (TuneCandidate){sink, lowering};
+  int rc = poly_time_call_prepare(ctx, call, beam_device(opts), runner);
+  timing_candidate = saved;
+  return rc;
 failed:
   free(params);
   poly_uop_toposort_free(topo);
@@ -2832,6 +2846,7 @@ static int beam_prepare_candidate(
     PolyCtx *ctx,
     PolyUOp *sink,
     PolyRewriteOpts opts,
+    PolyTuneLowering lowering,
     PolyRunner *runner,
     bool propagate_failure
 ) {
@@ -2843,7 +2858,7 @@ static int beam_prepare_candidate(
     double deadline = poly_now_ms() + (double)seconds * 1000;
     poly_compile_deadline_ms = previous > 0 && previous < deadline ? previous : deadline;
   }
-  int rc = beam_prepare_candidate_impl(ctx, sink, opts, runner);
+  int rc = beam_prepare_candidate_impl(ctx, sink, opts, lowering, runner);
   if (rc == 0 && beam_device(opts) == POLY_DEVICE_WEBGPU &&
       (poly_get_beam_compare() || (opts.beam_width == 0 && poly_get_tune() > 0)))
     runner->timing_repeats = -1;
@@ -2880,7 +2895,8 @@ static double beam_time_candidate(
 #ifdef POLY_TESTING
 static double beam_compile_and_time(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts, int reps) {
   PolyRunner runner;
-  if (beam_prepare_candidate(ctx, sink, opts, &runner, false) != 0) return INFINITY;
+  if (beam_prepare_candidate(ctx, sink, opts, POLY_TUNE_DEFAULT_LOWERING, &runner, false) != 0)
+    return INFINITY;
   PolyDevice device = beam_device(opts);
   PolyTimingBuffers raw;
   double elapsed = INFINITY;
@@ -3013,7 +3029,7 @@ static bool beam_cache_key(
         "MV_BLOCKSIZE",
         "MV_THREADS_PER_ROW",
         "MV_ROWS_PER_THREAD"};
-    if (!beam_key_string(key, "shortlist-v13") || !beam_key_append(key, &trials, sizeof(trials)))
+    if (!beam_key_string(key, "shortlist-v14") || !beam_key_append(key, &trials, sizeof(trials)))
       goto failed;
     for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++)
       if (!beam_key_string(key, getenv(settings[i]))) goto failed;
@@ -3112,8 +3128,18 @@ typedef struct {
 } BeamCachedOpt;
 
 /* Local cache format, not an artifact ABI. Endianness/version and exact key
- * bytes are checked before any Opt is applied. Replays publish all or nothing. */
-static bool beam_cache_load(const BeamCacheKey *key, OptScheduler *s, PolyRendererCaps caps) {
+ * bytes are checked before any Opt is applied. Replays publish all or nothing.
+ * BEAM stores its Opt history. Bounded tuning can rebuild its entire small
+ * shortlist deterministically, so store a slot in that list. Never interpret
+ * cached bytes as a request to enable warp instructions or change workers. */
+#define BEAM_CACHE_MAGIC UINT32_C(0x50474232)
+#define TUNE_CACHE_MAGIC UINT32_C(0x50475431)
+static bool beam_cache_load(
+    const BeamCacheKey *key,
+    OptScheduler *s,
+    PolyRendererCaps caps,
+    int *slot
+) {
   char path[600];
   if (!key->data || beam_cache_path(key, path, sizeof(path)) != 0) return false;
   FILE *f = fopen(path, "rb");
@@ -3123,21 +3149,30 @@ static bool beam_cache_load(const BeamCacheKey *key, OptScheduler *s, PolyRender
   uint8_t *stored_key = NULL;
   OptScheduler candidate = {0};
   bool ok = false;
-  if (fread(header, sizeof(header), 1, f) != 1 || header[0] != UINT32_C(0x50474232) ||
+  if (fread(header, sizeof(header), 1, f) != 1 ||
+      header[0] != (slot ? TUNE_CACHE_MAGIC : BEAM_CACHE_MAGIC) ||
       header[1] != POLYGRAD_ABI_VERSION || header[2] != UINT32_C(0x01020304) ||
       header[3] != key->size || header[4] > INT_MAX)
     goto done;
+  if (slot && header[4] > POLY_TUNE_MAX) goto done;
+  uint32_t count = slot ? 0 : header[4];
   long payload = ftell(f);
   if (payload < 0 || fseek(f, 0, SEEK_END) != 0) goto done;
   long end = ftell(f);
-  uint64_t expected = (uint64_t)payload + key->size + (uint64_t)header[4] * 8 * sizeof(int64_t);
+  uint64_t expected = (uint64_t)payload + key->size + (uint64_t)count * 8 * sizeof(int64_t);
   if (end < 0 || (uint64_t)end != expected || fseek(f, payload, SEEK_SET) != 0) goto done;
   stored_key = malloc(key->size);
-  cached = calloc(header[4] ? header[4] : 1, sizeof(*cached));
-  if (!stored_key || !cached || fread(stored_key, key->size, 1, f) != 1 ||
+  if (!stored_key || fread(stored_key, key->size, 1, f) != 1 ||
       memcmp(stored_key, key->data, key->size))
     goto done;
-  for (uint32_t i = 0; i < header[4]; i++) {
+  if (slot) {
+    *slot = (int)header[4];
+    ok = true;
+    goto done;
+  }
+  cached = calloc(count ? count : 1, sizeof(*cached));
+  if (!cached) goto done;
+  for (uint32_t i = 0; i < count; i++) {
     int64_t v[8];
     if (fread(v, sizeof(v), 1, f) != 1 || v[0] < POLY_OPT_TC || v[0] > POLY_OPT_SWAP ||
         (v[1] != 0 && v[1] != 1) || v[2] < 0 || v[2] > INT_MAX || v[3] < POLY_OPT_ARG_NONE ||
@@ -3159,8 +3194,8 @@ static bool beam_cache_load(const BeamCacheKey *key, OptScheduler *s, PolyRender
   int prefix = s->ast->arg.kind == POLY_ARG_KERNEL_INFO && s->ast->arg.kernel_info
                    ? s->ast->arg.kernel_info->n_applied_opts
                    : 0;
-  if ((uint32_t)prefix > header[4]) goto done;
-  for (uint32_t i = (uint32_t)prefix; i < header[4]; i++)
+  if ((uint32_t)prefix > count) goto done;
+  for (uint32_t i = (uint32_t)prefix; i < count; i++)
     if (!sched_apply_opt(&candidate, caps, cached[i].opt, NULL)) goto done;
   sched_destroy(s);
   sched_copy(s, &candidate);
@@ -3173,11 +3208,11 @@ done:
   return ok;
 }
 
-static void beam_cache_save(const BeamCacheKey *key, PolyUOp *sink) {
+static void beam_cache_save(const BeamCacheKey *key, PolyUOp *sink, int slot) {
   if (!key->data || key->size > UINT32_MAX) return;
   const PolyKernelInfo *info =
       sink->arg.kind == POLY_ARG_KERNEL_INFO ? sink->arg.kernel_info : NULL;
-  int count = info ? info->n_applied_opts : 0;
+  int count = slot < 0 && info ? info->n_applied_opts : 0;
   char path[600], temporary[620];
   if (beam_cache_path(key, path, sizeof(path)) != 0) return;
   int n = snprintf(temporary, sizeof(temporary), "%s.XXXXXX", path);
@@ -3191,8 +3226,8 @@ static void beam_cache_save(const BeamCacheKey *key, PolyUOp *sink) {
     return;
   }
   uint32_t header[] = {
-      UINT32_C(0x50474232), POLYGRAD_ABI_VERSION, UINT32_C(0x01020304), (uint32_t)key->size,
-      (uint32_t)count};
+      slot < 0 ? BEAM_CACHE_MAGIC : TUNE_CACHE_MAGIC, POLYGRAD_ABI_VERSION, UINT32_C(0x01020304),
+      (uint32_t)key->size, (uint32_t)(slot < 0 ? count : slot)};
   bool ok = fwrite(header, sizeof(header), 1, f) == 1 && fwrite(key->data, key->size, 1, f) == 1;
   for (int i = 0; ok && i < count; i++) {
     PolyOpt a = info->applied_opts[i];
@@ -3236,7 +3271,7 @@ int poly_test_beam_cache_write(
   BeamCacheKey key;
   PolyRewriteOpts opts = {.device = device, .caps = {.device = poly_device_name(device)}};
   if (!beam_cache_key(ctx, sink, width, opts, &key)) return -1;
-  beam_cache_save(&key, result);
+  beam_cache_save(&key, result, -1);
   int rc = beam_cache_path(&key, path, capacity);
   free(key.data);
   return rc;
@@ -3248,7 +3283,7 @@ PolyUOp *poly_test_beam_cache_read(PolyCtx *ctx, PolyUOp *sink, int width, PolyD
   if (!beam_cache_key(ctx, sink, width, opts, &key)) return NULL;
   OptScheduler s;
   sched_init(&s, ctx, sink);
-  bool ok = beam_cache_load(&key, &s, opts.caps);
+  bool ok = beam_cache_load(&key, &s, opts.caps, NULL);
   free(key.data);
   PolyUOp *out = ok ? s.ast : NULL;
   sched_destroy(&s);
@@ -3376,6 +3411,8 @@ static const double *beam_compare_test_times;
 enum { BEAM_SAMPLES = 7, TUNE_CPU_SAMPLES = 13 };
 typedef struct {
   PolyUOp *ast;
+  PolyTuneLowering lowering;
+  int slot; /* Proposal index + 1, independent of rejected trials. Zero is the heuristic. */
   PolyRunner runner;
   bool ready, prepared;
   double samples[TUNE_CPU_SAMPLES], time_us;
@@ -3393,7 +3430,8 @@ static void beam_measure_full(
   PolyDevice device = beam_device(opts);
   for (int i = 0; i < n; i++) {
     BeamTrial *t = &trials[i];
-    t->ready = t->prepared = beam_prepare_candidate(ctx, t->ast, opts, &t->runner, false) == 0;
+    t->ready = t->prepared =
+        beam_prepare_candidate(ctx, t->ast, opts, t->lowering, &t->runner, false) == 0;
     t->time_us = INFINITY;
   }
   /* Rotate dispatch order on the same buffers and discard warm-up. */
@@ -3491,12 +3529,10 @@ static PolyUOp *tune_schedule(
   if (count && device == POLY_DEVICE_WEBGPU && !poly_webgpu_supports_timing()) count = 0;
   bool cache = count > 0 && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
                beam_cache_key(ctx, sink, 0, opts, &key);
-  if (cache && !poly_get_ignore_beam_cache() && beam_cache_load(&key, &initial, opts.caps)) {
-    result = initial.ast;
-    goto done;
-  }
+  int cached = -1;
+  if (cache && !poly_get_ignore_beam_cache()) beam_cache_load(&key, &initial, opts.caps, &cached);
   result = poly_apply_opts_heuristic(ctx, sink, opts.caps, true);
-  if (!result || !count) goto done;
+  if (!result || !count || cached == 0) goto done;
   if (poly_uop_retain(ctx, result) != 0) goto done;
   trials[n++].ast = result;
   /* When the heuristic selected a Tensor Core, compare the same contraction
@@ -3513,9 +3549,15 @@ static PolyUOp *tune_schedule(
     sched_copy(&trial, &initial);
     bool valid = tune_apply_choice(&trial, opts.caps, &choices[i]);
     for (int j = 0; valid && j < n; j++)
-      if (trial.ast == trials[j].ast) valid = false;
-    if (valid && poly_uop_retain(ctx, trial.ast) == 0) trials[n++].ast = trial.ast;
+      if (trial.ast == trials[j].ast && choices[i].lowering == trials[j].lowering) valid = false;
+    if (valid && poly_uop_retain(ctx, trial.ast) == 0)
+      trials[n++] = (BeamTrial){.ast = trial.ast, .lowering = choices[i].lowering, .slot = i + 1};
     sched_destroy(&trial);
+    if (cached == trials[n - 1].slot) {
+      result = trials[n - 1].ast;
+      *prediction = trials[n - 1].lowering;
+      goto done;
+    }
   }
   if (n < 2 || !poly_timing_buffers_init(ctx, sink, device, &raw)) goto done;
 
@@ -3537,6 +3579,7 @@ static PolyUOp *tune_schedule(
   /* Prefer the existing schedule for small differences in scratch timings. */
   int winner = trials[best].time_us < 0.95 * trials[0].time_us ? best : 0;
   result = trials[winner].ast;
+  *prediction = trials[winner].lowering;
   if (debug || poly_debug_at_least(2)) {
     fprintf(
         stderr, "TUNE_COMPARE: heuristic=%.3fus best=%.3fus selected=%d opts=", trials[0].time_us,
@@ -3545,7 +3588,7 @@ static PolyUOp *tune_schedule(
     beam_debug_opts(result);
     fputc('\n', stderr);
   }
-  if (cache) beam_cache_save(&key, result);
+  if (cache) beam_cache_save(&key, result, trials[winner].slot);
 done:
   poly_timing_buffers_free(&raw);
   for (int i = 0; i < n; i++)
@@ -3677,7 +3720,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
   BeamCacheKey key;
   beam_cache_key(ctx, sink, width, opts, &key);
   if (!poly_get_ignore_beam_cache() && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
-      beam_cache_load(&key, &beam[0].sched, opts.caps)) {
+      beam_cache_load(&key, &beam[0].sched, opts.caps, NULL)) {
     if (poly_uop_retain(ctx, beam[0].sched.ast) != 0)
       beam[0].sched.ast = sink;
     else
@@ -3734,7 +3777,8 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
       PolyRunner runner;
       double compile_start = beam_debug > 1 ? poly_now_ms() : 0;
       int prepared = beam_prepare_candidate(
-          ctx, candidates[i].sched.ast, opts, &runner, poly_getenv_flag("BEAM_STRICT_MODE")
+          ctx, candidates[i].sched.ast, opts, POLY_TUNE_DEFAULT_LOWERING, &runner,
+          poly_getenv_flag("BEAM_STRICT_MODE")
       );
       double compile_ms = beam_debug > 1 ? poly_now_ms() - compile_start : 0;
       if (prepared == -2 && poly_getenv_flag("BEAM_STRICT_MODE")) {
@@ -3841,7 +3885,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
     fatal = true;
     goto done;
   }
-  if (poly_getenv_int("CACHELEVEL", 2) >= 1) beam_cache_save(&key, beam[0].sched.ast);
+  if (poly_getenv_int("CACHELEVEL", 2) >= 1) beam_cache_save(&key, beam[0].sched.ast, -1);
 done:
   if (compare_debug && search_started) {
     fprintf(stderr, "BEAM_SEARCH: final tm=%.3fus, applied_opts=", beam[0].time_us);
@@ -7252,7 +7296,8 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
   /* tinygrad@2026-08-22/a9069c177a9d codegen/__init__.py:292-296 verifies
    * spec_tensor before resolving multi-device and movement operations. */
   if (!ctx || !poly_type_verify_tensor(ctx, sink)) return NULL;
-  PolyTuneLowering prediction = POLY_TUNE_DEFAULT_LOWERING;
+  PolyTuneLowering prediction =
+      sink == timing_candidate.sink ? timing_candidate.lowering : POLY_TUNE_DEFAULT_LOWERING;
   poly_debug_stage_graph(ctx, "input", sink);
 
 #define POLY_REWRITE_CHECK(stage_name)                                                             \

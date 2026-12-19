@@ -459,6 +459,57 @@ def test_bounded_tuning_keeps_inputs_and_respects_budget(device, monkeypatch, ca
                 np.testing.assert_array_equal(y.numpy(), b)
 
 
+@pytest.mark.parametrize("device,shape,budget", [
+    ("CPU", (192, 96), 1), ("CUDA", (257, 2053), 1), ("CUDA", (512, 4096), 2),
+])
+def test_bounded_tuning_measures_and_restores_lowering(device, shape, budget, monkeypatch, capfd, tmp_path):
+    marker = "__shfl_xor_sync" if device == "CUDA" else "const unsigned char"
+    if device == "CUDA" and not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    if device == "CPU":
+        import shutil
+        clang = shutil.which("clang")
+        if not clang:
+            pytest.skip("the compact CPU tile requires Clang")
+        monkeypatch.setenv("CC", clang)
+        monkeypatch.setenv("NUM_CPU_THREADS", "4")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("CACHELEVEL", "2")
+    rng = np.random.default_rng(42)
+    a = rng.integers(-4, 5, shape).astype(np.float64)
+    b = rng.integers(-4, 5, (96, 256)).astype(np.float64)
+    expected = (a * a).sum(-1) if device == "CUDA" else a @ b
+    with Runtime(device=device, partition="base", kernels=False) as rt, Context(
+            BEAM=0, NOOPT=0, POLY_TUNE=budget, IGNORE_BEAM_CACHE=0):
+        x, y = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+
+        def run():
+            rt.clear_caches()
+            capfd.readouterr()
+            out = x.square().sum(-1) if device == "CUDA" else x @ y
+            np.testing.assert_array_equal(out.numpy(), expected)
+            return capfd.readouterr().err
+
+        # No timing assumption. The trial must use the specialization even
+        # when the heuristic wins, and both final kernels must match the winner.
+        measured, comparison, final = run().partition("TUNE_COMPARE:")
+        assert comparison and marker in measured
+        if budget == 2:
+            # Both GROUP(32) schedules must survive deduplication. Only the
+            # first uses a warp shuffle to combine partial sums.
+            assert measured.count("run opts=[Opt(GROUP,axis=0,arg=32)]") == 2
+            assert sum(marker in kernel for kernel in measured.split("=== CUDA KERNEL ")) == 1
+        chosen = "selected=1 " in final
+        assert (marker in final) == chosen
+        cached = run()
+        assert "TUNE_SEARCH:" not in cached and (marker in cached) == chosen
+        entry, = (tmp_path / "polygrad" / "beam").glob("*.bin")
+        entry.write_bytes(entry.read_bytes()[:-1])
+        assert "TUNE_SEARCH:" in run()
+
+
 @pytest.mark.parametrize("device,shape,dtype,selected", [
     ("CPU", (24, 48, 80), np.float32, "UPCAST,axis=1,arg=8), Opt(UPCAST,axis=0,arg=4"),
     ("CPU", (17, 47, 33), np.float64, None),

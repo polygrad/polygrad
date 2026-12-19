@@ -206,7 +206,7 @@ static void propose(PolyTuneChoice *choices, int *n, PolyOpt a, PolyOpt b, PolyO
   if (!next.count || *n >= POLY_TUNE_MAX) return;
   for (int i = 0; i < *n; i++) {
     PolyTuneChoice *old = &choices[i];
-    if (old->count != next.count) continue;
+    if (old->count != next.count || old->lowering != next.lowering) continue;
     int j = 0;
     for (; j < next.count; j++)
       if (old->opts[j].op != next.opts[j].op || old->opts[j].axis != next.opts[j].axis ||
@@ -275,7 +275,7 @@ int poly_tune_choices(
           choices, &count, tile(POLY_OPT_UPCAST, inner, x, 8), tile(POLY_OPT_UPCAST, outer, y, 4),
           none
       );
-      if (count && predict_only) choices[0].lowering = POLY_TUNE_COMPACT_WORKER;
+      if (count) choices[0].lowering = POLY_TUNE_COMPACT_WORKER;
     }
     if (device == POLY_DEVICE_CUDA && pattern == POLY_TUNE_MATMUL_F64 &&
         outputs > poly_group_reduce_max_outputs() && x % 16 == 0 && y % 8 == 0)
@@ -303,8 +303,7 @@ int poly_tune_choices(
     }
     PolyOpt pad = r % lanes ? action(POLY_OPT_PADTO, reduce, lanes) : none;
     propose(choices, &count, pad, action(POLY_OPT_GROUP, 0, lanes), none);
-    if (count && device == POLY_DEVICE_CUDA && predict_only)
-      choices[0].lowering = POLY_TUNE_WARP_SUM;
+    if (count && device == POLY_DEVICE_CUDA) choices[0].lowering = POLY_TUNE_WARP_SUM;
   }
   if (predict_only) return count;
   if (host) {
