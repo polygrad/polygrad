@@ -333,6 +333,9 @@ export interface Runtime<Path extends string = string> extends Constants {
   maxKernelBuffers: number
   transcendental: number
   beam: number
+  /** Shared compiler setting. Reads return -1 for static and 0 for heuristic. */
+  get tune(): number
+  set tune(value: number | 'static' | 'heuristic')
   beamCompare: number
   ignoreBeamCache: number
   noopt: number

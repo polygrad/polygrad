@@ -8,6 +8,10 @@ bool poly_webgpu_supports_float16(void) {
   return false;
 }
 
+bool poly_webgpu_supports_timing(void) {
+  return false;
+}
+
 #else
 
 #include "codegen/codegen.h"
@@ -154,10 +158,19 @@ EM_JS(int, js_webgpu_supports_float16, (), {
   const st = Module.__polygradWebGpuState;
   return st && st.hasShaderF16 ? 1 : 0;
 })
+
+EM_JS(int, js_webgpu_supports_timing, (), {
+  const st = Module.__polygradWebGpuState;
+  return st && st.device && st.device.features.has('timestamp-query') ? 1 : 0;
+})
 // clang-format on
 
 bool poly_webgpu_supports_float16(void) {
   return js_webgpu_supports_float16() != 0;
+}
+
+bool poly_webgpu_supports_timing(void) {
+  return js_webgpu_supports_timing() != 0;
 }
 
 static PolyUOp *webgpu_program_kernel_body(PolyUOp *program) {

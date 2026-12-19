@@ -13,6 +13,7 @@
         "csrc/vendor/cjson/cJSON.c",
         "csrc/src/codegen/codegen.c",
         "csrc/src/codegen/opt/tc.c",
+        "csrc/src/codegen/opt/tune.c",
         "csrc/src/codegen/decomp/dtype.c",
         "csrc/src/codegen/gpudims.c",
         "csrc/src/ctx.c",

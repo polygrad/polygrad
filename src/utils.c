@@ -21,7 +21,7 @@ static void setting_acquire(void) {
   }
 }
 
-static bool setting_value(PolyIntSetting *setting, int *value) {
+bool poly_int_setting_peek(PolyIntSetting *setting, int *value) {
   if (!__atomic_load_n(&setting->initialized, __ATOMIC_ACQUIRE)) return false;
   /* The first publication releases initialized; later scoped setters replace
    * value atomically. Readers need no writer lock and never parse the environment
@@ -32,11 +32,11 @@ static bool setting_value(PolyIntSetting *setting, int *value) {
 
 int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback, bool cache) {
   int value;
-  if (setting_value(setting, &value)) return value;
+  if (poly_int_setting_peek(setting, &value)) return value;
   setting_acquire();
   /* Recheck under the writer lock so a first cached read cannot overwrite a
    * concurrent explicit assignment. Uncached environment reads remain live. */
-  if (!setting_value(setting, &value)) {
+  if (!poly_int_setting_peek(setting, &value)) {
     value = poly_getenv_int(name, fallback);
     if (cache) {
       __atomic_store_n(&setting->value, value, __ATOMIC_RELAXED);
@@ -262,7 +262,7 @@ int poly_set_debug_level(int value) {
 
 int poly_debug_level(void) {
   int value;
-  if (setting_value(&debug_level, &value)) return value;
+  if (poly_int_setting_peek(&debug_level, &value)) return value;
   const char *poly_debug = getenv("POLY_DEBUG");
   if (poly_debug && poly_debug[0])
     return poly_int_setting_get(&debug_level, "POLY_DEBUG", 0, false);

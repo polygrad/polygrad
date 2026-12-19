@@ -18,6 +18,8 @@ def bind(lib):
     lib.poly_get_max_kernel_buffers.argtypes = []
     lib.poly_get_transcendental.restype = ctypes.c_int
     lib.poly_get_transcendental.argtypes = []
+    lib.poly_get_tune.restype = ctypes.c_int
+    lib.poly_get_tune.argtypes = []
     lib.poly_model_delete_metadata_key.restype = ctypes.c_int
     lib.poly_model_delete_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_model_get_metadata_key.restype = ctypes.c_void_p
@@ -32,6 +34,8 @@ def bind(lib):
     lib.poly_set_max_kernel_buffers.argtypes = [ctypes.c_int]
     lib.poly_set_transcendental.restype = ctypes.c_int
     lib.poly_set_transcendental.argtypes = [ctypes.c_int]
+    lib.poly_set_tune.restype = ctypes.c_int
+    lib.poly_set_tune.argtypes = [ctypes.c_int]
     lib.poly_tensor_abs.restype = ctypes.c_void_p
     lib.poly_tensor_abs.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_acos.restype = ctypes.c_void_p

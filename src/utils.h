@@ -52,6 +52,7 @@ typedef struct {
   int value;
   bool initialized;
 } PolyIntSetting;
+bool poly_int_setting_peek(PolyIntSetting *setting, int *value);
 int poly_int_setting_get(PolyIntSetting *setting, const char *name, int fallback, bool cache);
 void poly_int_setting_set(PolyIntSetting *setting, int value);
 

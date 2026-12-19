@@ -17,6 +17,7 @@
 #include "uop/symbolic.h"
 #include "placer.h"
 #include "codegen/codegen.h"
+#include "runtime/target.h"
 #include "renderer/cstyle.h"
 #include "renderer/isa/x86.h"
 #include "interp.h"
@@ -3865,6 +3866,7 @@ static uint32_t poly_runtime_cache_env_stamp(void) {
   /* to_program_config keys code-generating policy, not just the input AST.
    * Keep full integer values: TC_OPT=0 and256 must not alias by truncation.
    * THREADS/SSA and compiled target features are C renderer configuration. */
+  int tune = poly_get_tune();
   uint32_t values[] = {
       (uint32_t)poly_get_noopt(),
       (uint32_t)poly_get_transcendental(),
@@ -3884,8 +3886,13 @@ static uint32_t poly_runtime_cache_env_stamp(void) {
       (uint32_t)poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS"),
       wasm_features,
       x86_features,
+      (uint32_t)tune,
+      (uint32_t)(tune && poly_cpu_clang_loops()),
   };
-  for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+  /* Append tuning inputs only for opt-in schedules to preserve default keys. */
+  size_t count = sizeof(values) / sizeof(values[0]);
+  if (tune == 0) count -= 2;
+  for (size_t i = 0; i < count; i++)
     for (int shift = 0; shift < 32; shift += 8) {
       stamp ^= (values[i] >> shift) & 0xFF;
       stamp *= 16777619u;

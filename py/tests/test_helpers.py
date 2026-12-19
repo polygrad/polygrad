@@ -294,6 +294,46 @@ def test_context_nests_restores_decorates_and_rejects_unknown_keys():
             pass
 
 
+def test_tuning_budget_is_scoped_independently_of_beam():
+    from polygrad import _ffi
+    from polygrad.helpers import POLY_TUNE
+    old = POLY_TUNE.value
+    with Context(POLY_TUNE=3, BEAM=0):
+        assert _ffi.get_lib().poly_get_tune() == 3
+        with Context(POLY_TUNE=0, BEAM=2):
+            assert POLY_TUNE.value == 0 and BEAM.value == 2
+        assert POLY_TUNE.value == 3 and BEAM.value == 0
+    assert POLY_TUNE.value == old
+    with pytest.raises(ValueError, match='int32'):
+        POLY_TUNE.value = 0.1
+    assert POLY_TUNE.value == old
+
+
+def test_tuning_modes_and_invalid_budget():
+    from polygrad.helpers import POLY_TUNE
+    old = POLY_TUNE.value
+    with Context(POLY_TUNE="static"):
+        assert POLY_TUNE.value == -1
+        with Context(POLY_TUNE="heuristic"):
+            assert POLY_TUNE.value == 0
+        for invalid in [-2, "invalid"]:
+            with pytest.raises(ValueError, match="POLY_TUNE"):
+                with Context(BEAM=7, POLY_TUNE=invalid):
+                    pytest.fail("invalid tuning policy accepted")
+            assert POLY_TUNE.value == -1
+    assert POLY_TUNE.value == old
+
+
+@pytest.mark.parametrize("env,expected", [("static", -1), ("heuristic", 0), ("-2", 0),
+                                          ("-1", -1), ("3", 3), ("9", 8)])
+def test_tuning_environment_matches_core(env, expected):
+    code = "from polygrad.helpers import POLY_TUNE; print(POLY_TUNE.value)"
+    p = subprocess.run([sys.executable, "-c", code], env=dict(os.environ, POLY_TUNE=env),
+                       capture_output=True, text=True, check=True)
+    assert int(p.stdout) == expected
+    assert ("POLY_TUNE" in p.stderr) == (env == "-2")
+
+
 def test_beam_compare_context_reaches_core_and_restores():
     from polygrad import _ffi
     from polygrad.helpers import BEAM_COMPARE

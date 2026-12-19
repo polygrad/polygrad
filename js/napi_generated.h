@@ -113,6 +113,19 @@ static napi_value napi_poly_get_transcendental(napi_env env, napi_callback_info 
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_get_tune(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 0;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 0) {
+    napi_throw_type_error(env, NULL, "poly_get_tune: wrong argument count");
+    return NULL;
+  }
+  int rc = poly_get_tune();
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_model_delete_metadata_key(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;
@@ -275,6 +288,23 @@ static napi_value napi_poly_set_transcendental(napi_env env, napi_callback_info 
   NAPI_CALL(env, napi_coerce_to_number(env, argv[0], &v0));
   NAPI_CALL(env, napi_get_value_int32(env, v0, &a0));
   int rc = poly_set_transcendental(a0);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_set_tune(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_set_tune: wrong argument count");
+    return NULL;
+  }
+  int32_t a0;
+  napi_value v0;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[0], &v0));
+  NAPI_CALL(env, napi_get_value_int32(env, v0, &a0));
+  int rc = poly_set_tune(a0);
   napi_value result;
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;

@@ -1101,6 +1101,48 @@ char *poly_render_cuda_for_runner(
       continue;
     }
 
+    /* The scheduler selected a scalar block sum. All lanes participate
+     * before the store predicate. Only one value per warp crosses shared
+     * memory, and one warp needs neither shared memory nor a barrier. */
+    if (u->op == POLY_OP_CUSTOM && u->arg.kind == POLY_ARG_REDUCE) {
+      if (u->n_src != 2 || u->arg.reduce.op != POLY_OP_ADD || depth != 1 ||
+          !(poly_dtype_eq(u->dtype, POLY_FLOAT32) || poly_dtype_eq(u->dtype, POLY_FLOAT64)) ||
+          (launch_bounds != 32 && launch_bounds != 64 && launch_bounds != 128))
+        goto cleanup;
+      PolyUOp *lane = u->src[1];
+      if (lane->op != POLY_OP_SPECIAL || lane->n_src != 1 || lane->arg.kind != POLY_ARG_STRING ||
+          !lane->arg.str || strcmp(lane->arg.str, "lidx0") ||
+          !poly_dtype_eq(u->src[0]->dtype, u->dtype))
+        goto cleanup;
+      /* Index lowering may wrap the bound in a cast. The full shuffle mask
+       * requires a fixed block width, not just a matching maximum. */
+      int64_t lo, hi;
+      poly_uop_minmax(ctx, lane->src[0], &lo, &hi);
+      if (lo != launch_bounds || hi != launch_bounds) goto cleanup;
+      const char *x = csmap_get(&names, u->src[0]), *idx = csmap_get(&names, lane);
+      if (!x || !idx) goto cleanup;
+      char name[32], ctype[128];
+      int warps = launch_bounds / 32;
+      snprintf(name, sizeof(name), "sum%d", c_alu++);
+      cuda_render_uop_ctype(ctx, u, ctype, sizeof(ctype));
+      csmap_set(&names, u, strdup(name));
+      csb_printf(&decls, "  %s %s;\n", ctype, name);
+      csb_printf(&body, "  %s = %s;\n", name, x);
+      for (int off = 16; off >= 1; off /= 2)
+        csb_printf(&body, "  %s += __shfl_xor_sync(0xffffffffu, %s, %d);\n", name, name, off);
+      if (warps > 1) {
+        csb_printf(&decls, "  __shared__ %s %s_part[%d];\n", ctype, name, warps);
+        csb_printf(
+            &body, "  if ((%s&31)==0) %s_part[%s>>5] = %s;\n  __syncthreads();\n", idx, name, idx,
+            name
+        );
+        csb_printf(&body, "  %s = %s_part[0];\n", name, name);
+        for (int j = 1; j < warps; j++)
+          csb_printf(&body, "  %s += %s_part[%d];\n", name, name, j);
+      }
+      continue;
+    }
+
     /* --- WMMA -------------------------------------------------------- */
     if (u->op == POLY_OP_WMMA) {
       char helper[128];

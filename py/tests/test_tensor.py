@@ -230,7 +230,7 @@ def test_partition_cuda_conditional_reuse(rows, groups, cols, dtype, equality, k
     ids = np.arange(groups, dtype=np.int32).reshape(1, groups, 1)
     mask = tags == ids if equality else tags < ids
     expected = np.where(mask, np.sin(a.astype(np.float64) + bias), 0).sum(-1)
-    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE=0):
         x, y, labels, bins = (rt.Tensor(v).realize() for v in (a, bias, tags, ids))
         keep = labels == bins if equality else labels < bins
         before = rt.GlobalCounters.kernel_count
@@ -249,7 +249,7 @@ def test_partition_cuda_stage_tail_budget(spare, kernels, monkeypatch, capfd):
     monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget + spare))
     monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
     rng = np.random.default_rng(411)
-    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE=0):
         run = rt.jit(lambda x, y, labels, bins: (labels == bins).where((x + y).log(), 0.).sum(-1))
         try:
             for step in range(3):
@@ -425,6 +425,317 @@ def test_partition_configuration(monkeypatch):
     monkeypatch.setenv("POLY_PARTITION", "unknown")
     with pytest.raises(RuntimeError, match='POLY_PARTITION'):
         Runtime()
+
+
+@pytest.mark.parametrize("device", ["CPU", "CUDA"])
+def test_bounded_tuning_keeps_inputs_and_respects_budget(device, monkeypatch, capfd, tmp_path):
+    if device == "CUDA" and not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv('BEAM_DEBUG', '2')
+    monkeypatch.setenv('POLY_DUMP_KERNELS', '1')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+    monkeypatch.setenv('CACHELEVEL', '2')
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=(32, 64)).astype(np.float32)
+    b = rng.normal(size=(64, 64)).astype(np.float32)
+    with Runtime(device=device) as rt, Context(BEAM=0, NOOPT=0, IGNORE_BEAM_CACHE=0):
+        x, y = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+        for budget, noopt, search in [(0, 0, False), (2, 0, True), (2, 0, False),
+                                      (1, 0, True), (3, 1, False), (0, 0, False)]:
+            with Context(POLY_TUNE=budget, NOOPT=noopt):
+                rt.clear_caches()
+                capfd.readouterr()
+                out = (x @ y).numpy()
+                diagnostics = capfd.readouterr().err
+                assert ('TUNE_SEARCH:' in diagnostics) == search, diagnostics
+                trials = diagnostics.count('uops ') if search else 0
+                if search:
+                    assert 0 < trials <= budget, diagnostics
+                    # The heuristic and the final lowering are outside the trial budget.
+                    compiled = diagnostics.count('=== KERNEL ') + diagnostics.count('=== CUDA KERNEL ')
+                    assert 0 < compiled <= budget + 2, (budget, compiled)
+                np.testing.assert_allclose(out, a @ b, rtol=2e-5, atol=2e-5)
+                np.testing.assert_array_equal(x.numpy(), a)
+                np.testing.assert_array_equal(y.numpy(), b)
+
+
+@pytest.mark.parametrize("device,shape,dtype,selected", [
+    ("CPU", (24, 48, 80), np.float32, "UPCAST,axis=1,arg=8), Opt(UPCAST,axis=0,arg=4"),
+    ("CPU", (17, 47, 33), np.float64, None),
+    ("CUDA", (64, 80, 96), np.float64, "LOCAL,axis=1,arg=16), Opt(LOCAL,axis=0,arg=8"),
+    ("CUDA", (64, 80, 96), np.float32, None),
+    ("CUDA", (8, 4096), np.float64, "GROUP,axis=0,arg=128"),
+    ("CUDA", (512, 4096), np.float64, "GROUP,axis=0,arg=32"),
+    ("CUDA", (8, 4093), np.float64, "PADTO,axis=1,arg=64), Opt(GROUP,axis=0,arg=64"),
+    ("CUDA", (8, 509), np.float64, None),
+    ("INTERP", (24, 48, 80), np.float32, None),
+])
+def test_static_tuning_reuses_normal_lowering(device, shape, dtype, selected, monkeypatch, capfd):
+    if device == "CPU" and selected:
+        clang = shutil.which("clang")
+        if clang is None:
+            pytest.skip("the static CPU matrix tile requires Clang")
+        monkeypatch.setenv("CC", clang)
+    if device == "CUDA" and not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    rng = np.random.default_rng(23)
+    a = rng.normal(size=shape[:2]).astype(dtype)
+    b = rng.normal(size=shape[1:]).astype(dtype) if len(shape) == 3 else None
+    expected = a @ b if b is not None else a.sum(-1)
+    with Runtime(device=device) as rt, Context(BEAM=0, NOOPT=0):
+        x = rt.Tensor(a).realize()
+        y = rt.Tensor(b).realize() if b is not None else None
+        # Switch within one context without clearing the compiled program cache.
+        for policy in [0, -1, 0]:
+            with Context(POLY_TUNE=policy):
+                capfd.readouterr()
+                out = (x @ y if y is not None else x.sum(-1)).numpy()
+                diagnostics = capfd.readouterr().err
+                assert "TUNE_SEARCH:" not in diagnostics
+                if policy == -1 and selected:
+                    assert f"TUNE_STATIC: opts=[Opt({selected})" in diagnostics, diagnostics
+                    assert diagnostics.count("=== KERNEL ") + diagnostics.count("=== CUDA KERNEL ") == 1
+                else:
+                    assert "TUNE_STATIC:" not in diagnostics
+                tol = 2e-5 if dtype == np.float32 else 1e-11
+                np.testing.assert_allclose(out, expected, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("shape,transpose,dtype,selected", [
+    ((192, 96, 256), False, np.float64, True),
+    ((164, 64, 128), False, np.float64, True),
+    ((184, 96, 304), False, np.float32, False),  # 46 x 38 tiles leave just two workers
+    ((256, 24, 96), False, np.float32, False),
+    ((64, 1024, 128), True, np.float32, False),
+])
+def test_static_tuning_cpu_projection_workers(shape, transpose, dtype, selected, monkeypatch, capfd):
+    clang = shutil.which("clang")
+    if not clang:
+        pytest.skip("the static CPU matrix tile requires Clang")
+    monkeypatch.setenv("CC", clang)
+    monkeypatch.setenv("NUM_CPU_THREADS", "4")
+    monkeypatch.setenv("BEAM_DEBUG", "1")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    rng = np.random.default_rng(42)
+    m, k, n = shape
+    # Exact products make missing or overlapping worker slices visible.
+    a = rng.integers(-4, 5, (m, k)).astype(dtype)
+    b = rng.integers(-4, 5, (n, k) if transpose else (k, n)).astype(dtype)
+    with Runtime(device="CPU", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+        x, y = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+        for policy in ("heuristic", "static"):
+            with Context(POLY_TUNE=policy):
+                capfd.readouterr()
+                got = (x @ (y.T if transpose else y)).numpy()
+                trace = capfd.readouterr().err
+                tiled = selected and policy == "static"
+                assert ("TUNE_STATIC:" in trace) == tiled
+                assert ("const unsigned char" in trace) == tiled
+                if tiled:
+                    assert "Opt(THREAD," in trace and "_call_core(void **args, int core_id)" in trace
+                np.testing.assert_array_equal(got, a @ (b.T if transpose else b))
+
+
+@pytest.mark.parametrize("operation", ["bias", "affine", "scaled_add", "tanh"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_static_tuning_fused_cpu_projection(operation, dtype, monkeypatch, capfd):
+    clang = shutil.which("clang")
+    if not clang:
+        pytest.skip("the static CPU matrix tile requires Clang")
+    monkeypatch.setenv("CC", clang)
+    monkeypatch.setenv("BEAM_DEBUG", "1")
+    rng = np.random.default_rng(42)
+    shapes = [(32, 64), (64, 96), (32, 96) if operation == "scaled_add" else (96,)]
+    arrays = [rng.uniform(-0.2, 0.2, shape).astype(dtype) for shape in shapes]
+    with Runtime(device="CPU", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x, w, b = [rt.Tensor(a).realize() for a in arrays]
+        a, weight, bias = [u.astype(np.float64) for u in arrays]
+        capfd.readouterr()
+        before = rt.GlobalCounters.kernel_count
+        out, ref = x @ w, a @ weight
+        if operation == "scaled_add":
+            out, ref = out * 0.125, ref * 0.125
+        out, ref = out + b, ref + bias
+        if operation == "affine":
+            out, ref = out.relu(), np.maximum(ref, 0)
+        if operation == "tanh":
+            out, ref = out.tanh(), np.tanh(ref)
+        actual = out.numpy()
+        diagnostics = capfd.readouterr().err
+        assert rt.GlobalCounters.kernel_count - before == 1
+        tiled = "Opt(UPCAST,axis=1,arg=8), Opt(UPCAST,axis=0,arg=4)" in diagnostics
+        assert tiled == (operation != "tanh"), diagnostics
+        tol = 2e-6 if dtype == np.float32 else 2e-12
+        np.testing.assert_allclose(actual, ref, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("op", ["log", "reciprocal", "exp"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_static_tuning_cuda_guarded_row_sums(op, dtype, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    a = np.random.default_rng(42).uniform(1.05, 2.0, size=(512, 4099)).astype(dtype)
+    with Runtime(device="CUDA", partition="cost") as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x = rt.Tensor(a).realize()
+        capfd.readouterr()
+        before = rt.GlobalCounters.kernel_count
+        out = getattr(x, op)().sum(-1).numpy()
+        assert rt.GlobalCounters.kernel_count - before == 1
+        assert "Opt(PADTO,axis=1,arg=64), Opt(GROUP,axis=0,arg=64)" in capfd.readouterr().err
+        ref = getattr(np, op)(a.astype(np.float64)).sum(axis=-1)
+        assert np.isfinite(out).all()
+        np.testing.assert_allclose(out, ref, rtol=3e-6 if dtype == np.float32 else 2e-12)
+        np.testing.assert_array_equal(x.numpy(), a)
+
+
+@pytest.mark.parametrize("selector,fill", [("eq", 0.), ("ne", 0.), ("lt", 0.), ("eq", 2.375)])
+def test_static_tuning_cuda_masked_rows(selector, fill, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    monkeypatch.setenv("BEAM_DEBUG", "1")
+    # The last column belongs to one group. An exceptional value there
+    # must stay in the selected rows, and no padded lane may contribute.
+    a = np.random.default_rng(42).integers(-7, 7, (9, 1, 4099)).astype(np.float64)
+    a[:3, 0, -1] = [np.nan, np.inf, -np.inf]
+    tags = np.arange(a.shape[-1], dtype=np.int32) % 17
+    ids = np.arange(17, dtype=np.int32).reshape(1, 17, 1)
+
+    def mask(x, y):
+        if selector == "lt":
+            return x < y
+        return x == y if selector == "eq" else x != y
+
+    expected = np.where(mask(tags, ids), a, fill).sum(-1)
+    with Runtime(device="CUDA", partition="base", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x, labels, bins = (rt.Tensor(v).realize() for v in (a, tags, ids))
+        capfd.readouterr()
+        out = mask(labels, bins).where(x, fill).sum(-1).numpy()
+        diag = capfd.readouterr().err
+        np.testing.assert_array_equal(out, expected)
+        assert ("Opt(PADTO,axis=2,arg=64)" in diag) == (fill == 0.)
+        assert ("__shfl_xor_sync" in diag) == (fill == 0.)
+
+
+def test_static_tuning_cuda_broadcast_tail(monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "1")
+    rng = np.random.default_rng(43)
+    a = rng.uniform(0.1, 0.5, (8, 4099))
+    bias = rng.uniform(0.0, 0.1, a.shape[-1])
+    with Runtime(device="CUDA", partition="base", kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x, y = (rt.Tensor(v).realize() for v in (a, bias))
+        capfd.readouterr()
+        out = (x + y).sin().numpy()
+        np.testing.assert_allclose(out, np.sin(a + bias), rtol=2e-12)
+        assert "Opt(PADTO,axis=1,arg=128), Opt(LOCAL,axis=1,arg=128)" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("rows,cols,lanes", [(512, 4096, 32), (9, 4099, 64), (8, 4096, 128)])
+def test_static_tuning_cuda_warp_sum(rows, cols, lanes, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    # Exact sums expose any missing or duplicated partial. Distinct exceptional
+    # rows also check that the final warp combine stays within one output.
+    a = np.random.default_rng(42).integers(-100, 100, size=(rows, cols)).astype(np.float64)
+    a[:3, -1] = [np.nan, np.inf, -np.inf]
+    with Runtime(device="CUDA", partition="base", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+        x = rt.Tensor(a).realize()
+        for policy in ("heuristic", "static", "heuristic"):
+            with Context(POLY_TUNE=policy):
+                capfd.readouterr()
+                got = x.sum(-1).numpy()
+                source = capfd.readouterr().err
+                assert ("__shfl_xor_sync" in source) == (policy == "static")
+                if policy == "static":
+                    assert f"__launch_bounds__({lanes})" in source
+                    assert source.count("__syncthreads()") == int(lanes > 32)
+                np.testing.assert_array_equal(got, a.sum(-1))
+
+
+@pytest.mark.parametrize("n,padded", [(65537, True), (65536, False)])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_static_tuning_cuda_pointwise_tail(n, padded, dtype, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "1")
+    a = np.random.default_rng(42).uniform(0.5, 1.5, n).astype(dtype)
+    with Runtime(device="CUDA", partition="base") as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x = rt.Tensor(a).realize()
+        capfd.readouterr()
+        out = (x.log() + x.reciprocal()).numpy()
+        diag = capfd.readouterr().err
+        assert ("Opt(PADTO,axis=0,arg=128), Opt(LOCAL,axis=0,arg=128)" in diag) == padded
+        np.testing.assert_allclose(out, np.log(a) + 1 / a, rtol=2e-6 if dtype == np.float32 else 2e-12)
+        np.testing.assert_array_equal(x.numpy(), a)
+
+
+@pytest.mark.parametrize("pads,value", [((0, 7), 0), ((3, 21), -1)])
+def test_static_tuning_preserves_existing_padding(pads, value, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    a = np.random.default_rng(705).uniform(0.5, 2, (17, 4099)).astype(np.float32)
+    padding = ((0, 0), pads)
+    with Runtime(device="CUDA", partition="base") as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x = rt.Tensor(a).realize()
+        capfd.readouterr()
+        actual = x.pad(padding, value=value).exp().sum(-1).numpy()
+        expected = np.exp(np.pad(a.astype(np.float64), padding, constant_values=value)).sum(-1)
+        np.testing.assert_allclose(actual, expected, rtol=2e-5)
+        assert "Opt(PADTO" not in capfd.readouterr().err
+
+
+def test_static_tuning_does_not_group_strided_cuda_loads(monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    a = np.random.default_rng(42).uniform(0.1, 1.0, size=(4099, 32))
+    with Runtime(device="CUDA", partition="base") as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x = rt.Tensor(a).realize()
+        capfd.readouterr()
+        out = x.sum(axis=0).numpy()
+        assert "TUNE_STATIC:" not in capfd.readouterr().err
+        np.testing.assert_allclose(out, a.sum(axis=0), rtol=2e-12)
+
+
+@pytest.mark.parametrize("device", ["CPU", "CUDA"])
+def test_static_tuning_rejects_strided_float64_columns(device, monkeypatch, capfd):
+    if device == "CUDA" and not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("BEAM_DEBUG", "2")
+    rng = np.random.default_rng(829)
+    a = rng.normal(size=(96, 128))
+    b = rng.normal(size=(192, 128))
+    with Runtime(device=device) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE=-1):
+        x, y = rt.Tensor(a).realize(), rt.Tensor(b).realize()
+        capfd.readouterr()
+        out = (x @ y.T).numpy()
+        diagnostics = capfd.readouterr().err
+        assert "TUNE_STATIC:" not in diagnostics and "TUNE_SEARCH:" not in diagnostics
+        np.testing.assert_allclose(out, a @ b.T, rtol=1e-10, atol=1e-10)
+
+
+def test_tuning_rejected_candidates_do_not_poison_cache(monkeypatch, capfd, tmp_path):
+    monkeypatch.setenv('BEAM_DEBUG', '2')
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+    monkeypatch.setenv('CACHELEVEL', '2')
+    monkeypatch.setenv('BEAM_UOPS_MAX', '1')
+    a = np.arange(1024, dtype=np.float32).reshape(32, 32) % 7
+    with Runtime(device='CPU') as rt, Context(BEAM=0, NOOPT=0, IGNORE_BEAM_CACHE=0, POLY_TUNE=2):
+        x = rt.Tensor(a).realize()
+        for _ in range(2):
+            rt.clear_caches()
+            capfd.readouterr()
+            np.testing.assert_array_equal((x @ x).numpy(), a @ a)
+            diagnostics = capfd.readouterr().err
+            assert 'TUNE_SEARCH:' in diagnostics
+            assert 'TUNE_COMPARE:' not in diagnostics
 
 
 @pytest.mark.parametrize('operation', ['getitem', 'gather'])
@@ -1253,8 +1564,8 @@ def test_readback_copy_has_no_retained_host_shadow(device):
     np.testing.assert_array_equal(output, [1, 2, 3, 4])
 
 
-@pytest.mark.parametrize('beam', [0, 1])
-def test_cuda_tensor_core_matmul_lane_mapping(beam, monkeypatch):
+@pytest.mark.parametrize('beam,tune', [(0, 0), (1, 0), (0, 2)])
+def test_cuda_tensor_core_matmul_lane_mapping(beam, tune, monkeypatch, capfd):
     if not Device.cuda_available():
         pytest.skip('CUDA device unavailable')
     # Nonuniform exact integers expose lane/fragment permutations that uniform
@@ -1263,7 +1574,8 @@ def test_cuda_tensor_core_matmul_lane_mapping(beam, monkeypatch):
     b = [[float((i + j * 2) % 7 - 3) for j in range(32)] for i in range(32)]
     expected = [[sum(a[i][k] * b[k][j] for k in range(32)) for j in range(32)] for i in range(32)]
     monkeypatch.setenv('TC', '1')
-    with Context(BEAM=beam, IGNORE_BEAM_CACHE=1):
+    monkeypatch.setenv('BEAM_DEBUG', '2')
+    with Context(BEAM=beam, POLY_TUNE=tune, IGNORE_BEAM_CACHE=1):
         x = Tensor(a, dtype=dtypes.float16, device='CUDA').realize()
         y = Tensor(b, dtype=dtypes.float16, device='CUDA').realize()
         assert x.tolist() == a
@@ -1271,6 +1583,9 @@ def test_cuda_tensor_core_matmul_lane_mapping(beam, monkeypatch):
         result = x.matmul(y, dtype=dtypes.float32).realize()
         assert str(result.device).upper() == 'CUDA'
         assert result.tolist() == expected
+        if tune:
+            diagnostics = capfd.readouterr().err
+            assert 'TUNE_SEARCH:' in diagnostics and 'run opts=[Opt(TC,' in diagnostics, diagnostics
 
 
 def test_uop_device_metadata_and_tensor_repr():

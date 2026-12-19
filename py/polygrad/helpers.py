@@ -227,13 +227,17 @@ class Context(contextlib.ContextDecorator):
 class ContextVar(Generic[T]):
     _cache: ClassVar[dict[str, "ContextVar"]] = {}
 
-    def __init__(self, key: str, default_value: T):
+    def _register(self, key: str):
         if key in ContextVar._cache:
             raise RuntimeError(f"attempt to recreate ContextVar {key}")
         ContextVar._cache[key] = self
+        self.key = key
+
+    def __init__(self, key: str, default_value: T):
+        self._register(key)
         override = {'DEV': 'POLY_DEV', 'DEBUG': 'POLY_DEBUG', 'MAX_KERNEL_BUFFERS': 'POLY_MAX_KERNEL_BUFFERS'}.get(key)
         env_key = override if override and (os.getenv(override) is not None if key == 'MAX_KERNEL_BUFFERS' else os.getenv(override)) else key
-        self.value, self.key = getenv(env_key, default_value), key
+        self.value = getenv(env_key, default_value)
 
     def __bool__(self):
         return bool(self.value)
@@ -407,6 +411,27 @@ class _CoreInt(ContextVar):
         getattr(_ffi.get_lib(), self._setter)(value)
 
 
+class _TUNE(ContextVar):
+    def __init__(self):
+        # The core parses both named modes and integer budgets on first use.
+        self._register("POLY_TUNE")
+
+    @property
+    def value(self):
+        from . import _ffi
+        return _ffi.get_lib().poly_get_tune()
+
+    @value.setter
+    def value(self, value):
+        from . import _ffi
+        if isinstance(value, str):
+            value = {"static": -1, "heuristic": 0}.get(value, value)
+        if not isinstance(value, int) or not -(2**31) <= value <= 2**31 - 1:
+            raise ValueError("POLY_TUNE must be 'static', 'heuristic' or an int32 budget")
+        if _ffi.get_lib().poly_set_tune(value) != 0:
+            raise ValueError("invalid POLY_TUNE budget")
+
+
 class _BEAM(ContextVar):
     @property
     def value(self):
@@ -534,6 +559,7 @@ DEBUG = _CoreInt("DEBUG", 0, "poly_debug_level", "poly_set_debug_level")
 MAX_KERNEL_BUFFERS = _CoreInt("MAX_KERNEL_BUFFERS", 0, "poly_get_max_kernel_buffers", "poly_set_max_kernel_buffers")
 TRANSCENDENTAL = _CoreInt("TRANSCENDENTAL", 1, "poly_get_transcendental", "poly_set_transcendental")
 BEAM = _BEAM("BEAM", 0)
+POLY_TUNE = _TUNE()
 IGNORE_BEAM_CACHE = _IGNORE_BEAM_CACHE("IGNORE_BEAM_CACHE", 0)
 BEAM_COMPARE = _BEAM_COMPARE("BEAM_COMPARE", 1)
 # Pinned tinygrad/helpers.py:241. Keep the public configuration object rather
@@ -807,6 +833,7 @@ __all__ = [
     "IMAGE",
     "DEBUG",
     "BEAM",
+    "POLY_TUNE",
     "JIT",
     "WINO",
     "NO_COLOR",

@@ -1004,6 +1004,13 @@ int poly_set_emulated_dtypes(int mask);
 /* Tinygrad helpers.BEAM; the same library/module ownership as NOOPT. */
 int poly_get_beam(void);
 void poly_set_beam(int value);
+/* Library-wide POLY_TUNE accepts "heuristic", "static" or a numeric budget.
+ * Static prediction needs no timing. Positive budgets cap the number of
+ * measured alternatives. Values below -1 fail without changing the policy.
+ * Explicit options, positive BEAM and NOOPT take precedence. */
+enum { POLY_TUNE_STATIC = -1, POLY_TUNE_HEURISTIC = 0, POLY_TUNE_MAX = 8 };
+int poly_get_tune(void);
+int poly_set_tune(int value);
 int poly_get_ignore_beam_cache(void);
 void poly_set_ignore_beam_cache(int value);
 /* Compare BEAM with the default schedule; zero selects the pinned policy. */

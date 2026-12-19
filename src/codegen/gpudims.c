@@ -320,7 +320,12 @@ done:
  * In particular, a global STORE needs a local-zero gate even when none of its
  * existing inputs mention a parallel RANGE. Scratch is owned by this pass;
  * failures do not publish a partially substituted graph. */
-PolyUOp *poly_add_gpudims_ex(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps) {
+PolyUOp *poly_add_gpudims_with_workers(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRendererCaps caps,
+    bool compact
+) {
   if (!ctx || !sink || sink->arg.kind == POLY_ARG_NONE) return sink;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n_topo);
@@ -385,8 +390,14 @@ PolyUOp *poly_add_gpudims_ex(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps)
                    sink->arg.kernel_info->dont_use_locals;
   if (caps.has_threads) {
     if (n_global != 1 || n_local != 0) goto done;
+    /* Preserve the bound through C lowering so Clang can vectorize the
+     * register tile. The wrapper still accepts int and the index expression
+     * widens before address arithmetic. */
+    PolyDType worker = compact && global_dims[0].max > 0 && global_dims[0].max <= UINT8_MAX + 1
+                           ? POLY_UINT8
+                           : POLY_INT32;
     PolyUOp *core_id = poly_uop_variable(
-        ctx, "core_id", poly_arg_int(0), poly_arg_int(global_dims[0].max - 1), POLY_INT32, 1, true
+        ctx, "core_id", poly_arg_int(0), poly_arg_int(global_dims[0].max - 1), worker, 1, true
     );
     global_idxs[0] = poly_uop_cast(ctx, core_id, POLY_WEAKINT);
     if (!global_idxs[0]) goto done;
@@ -501,6 +512,10 @@ done:
   free(dims);
   poly_uop_toposort_free(topo);
   return ret;
+}
+
+PolyUOp *poly_add_gpudims_ex(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps) {
+  return poly_add_gpudims_with_workers(ctx, sink, caps, false);
 }
 
 PolyUOp *poly_add_gpudims(PolyCtx *ctx, PolyUOp *sink) {

@@ -325,9 +325,9 @@ async function runTensorTests(pg, createRuntime) {
   }))
 
   await test('compiler policy setters split buffers and isolate transcendental modes', isolatedRuntime(async rt => {
-    const saved = [rt.debug, rt.maxKernelBuffers, rt.transcendental]
+    const saved = [rt.debug, rt.maxKernelBuffers, rt.transcendental, rt.tune]
     try {
-      for (const key of ['debug', 'maxKernelBuffers', 'transcendental']) {
+      for (const key of ['debug', 'maxKernelBuffers', 'transcendental', 'tune']) {
         for (const invalid of [NaN, Infinity, 1.5, 2147483648]) {
           let error
           try { rt[key] = invalid } catch (e) { error = e }
@@ -335,6 +335,17 @@ async function runTensorTests(pg, createRuntime) {
         }
       }
       rt.debug = 0
+      rt.tune = 2
+      assert(rt.tune === 2, 'tuning budget lost')
+      rt.tune = 'static'
+      assert(rt.tune === -1, 'static tuning mode lost')
+      for (const invalid of [-2, 'unknown']) {
+        let error
+        try { rt.tune = invalid } catch (e) { error = e }
+        assert(error && rt.tune === -1, 'invalid policy changed the tuning mode')
+      }
+      rt.tune = 'heuristic'
+      assert(rt.tune === 0, 'heuristic mode lost')
       const inputs = []
       for (let i = 0; i < 6; i++) inputs.push(await new rt.Tensor([i, i + 1], {dtype:'float32'}).realizeAsync())
       for (const limit of [0, 4, 0]) {
@@ -363,7 +374,7 @@ async function runTensorTests(pg, createRuntime) {
         assertClose(await x.log2().toArrayAsync(), [-2, -1, 0, 1], 1e-5)
         assertClose(await x.sqrt().toArrayAsync(), [0.25, 0.5, 1, 2].map(Math.sqrt), 1e-5)
       }
-    } finally { [rt.debug, rt.maxKernelBuffers, rt.transcendental] = saved }
+    } finally { [rt.debug, rt.maxKernelBuffers, rt.transcendental, rt.tune] = saved }
   }))
 
   await test('split and chunk validate sizes and preserve empty views', isolatedRuntime(async rt => {
@@ -1808,6 +1819,74 @@ async function runTensorTests(pg, createRuntime) {
       x.dispose()
     }
   })
+
+  await test('bounded tuning preserves inputs and requires timestamps on WebGPU', isolatedRuntime(async rt => {
+    const saved = [rt.beam, rt.tune, rt.ignoreBeamCache]
+    // The first realized input opens the device on a cold Wasm module.
+    const values = Float32Array.from({length: 8192}, (_, i) => (i % 4) - 1)
+    const x = await new rt.Tensor(values).realizeAsync()
+    const device = rt.device === 'webgpu' && rt._core.Module.__polygradWebGpuState.device
+    const createQuerySet = device && device.createQuerySet
+    const features = device && device.features
+    const timed = device && features.has('timestamp-query')
+    let queries = 0
+    try {
+      rt.beam = 0
+      rt.tune = 2
+      rt.ignoreBeamCache = 1
+      if (device) device.createQuerySet = function (descriptor) {
+        if (descriptor.type === 'timestamp') queries++
+        return createQuerySet.call(this, descriptor)
+      }
+      const check = async n => {
+        const rows = values.length / n
+        const y = x.reshape(rows, n).square().sum(1)
+        assertClose(await y.toArrayAsync(), Array(rows).fill(1.5 * n))
+        assertClose(await x.toArrayAsync(), Array.from(values))
+        y.dispose()
+      }
+      await check(1024)
+      if (device) {
+        assert(queries === 0, 'timed a small WebGPU dispatch')
+        const data = new Float32Array(2 * 1024 * 1024).fill(0.5)
+        const big = await new rt.Tensor(data).realizeAsync()
+        const sum = async n => {
+          const rows = data.length / n
+          const y = big.reshape(rows, n).square().sum(1)
+          assertClose(await y.toArrayAsync(), Array(rows).fill(n / 4))
+          y.dispose()
+        }
+        try {
+          await sum(4096)
+          assert(queries === 0, 'timed a short WebGPU row at the dispatch threshold')
+          await sum(8192)
+          assert((queries > 0) === timed, 'tuning ignored timestamp support')
+          if (timed) {
+            Object.defineProperty(device, 'features', {configurable: true, value: new Set(
+              Array.from(features).filter(name => name !== 'timestamp-query'))})
+            queries = 0
+            try { await sum(16384) } finally { delete device.features }
+            assert(queries === 0, 'tuning attempted to time a kernel without timestamps')
+          }
+        } finally { big.dispose() }
+        // Padded lanes must not introduce a reciprocal of zero. Static
+        // prediction also works when the adapter lacks timestamp queries.
+        rt.tune = 'static'
+        queries = 0
+        const rows = 512, n = 4099
+        const tail = await new rt.Tensor(new Float32Array(rows * n).fill(0.5)).realizeAsync()
+        const y = tail.reshape(rows, n).reciprocal().sum(1)
+        try {
+          assertClose(await y.toArrayAsync(), Array(rows).fill(n * 2))
+          assert(queries === 0, 'static tuning measured WebGPU timings')
+        } finally { y.dispose(); tail.dispose() }
+      }
+    } finally {
+      if (device) device.createQuerySet = createQuerySet
+      x.dispose()
+      ;[rt.beam, rt.tune, rt.ignoreBeamCache] = saved
+    }
+  }))
 
   await test('pinned transpose defaults and bounds', async () => {
     const x = Tensor.arange(24).reshape(2, 3, 4)

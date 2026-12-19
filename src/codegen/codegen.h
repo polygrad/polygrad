@@ -77,6 +77,12 @@ int poly_c_native_dtype_mask(void);
  * Returns rewritten sink (or original if no suitable RANGE found). */
 PolyUOp *poly_add_gpudims(PolyCtx *ctx, PolyUOp *sink);
 PolyUOp *poly_add_gpudims_ex(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps);
+PolyUOp *poly_add_gpudims_with_workers(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRendererCaps caps,
+    bool compact
+);
 
 /* Port of tinygrad's pm_add_control_flow: inject predecessor edges as
  * real RANGE sources so loop nesting is structural in the DAG.

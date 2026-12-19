@@ -13,12 +13,14 @@
 #include "codegen.h"
 #include "error.h"
 #include "codegen/decomp/dtype.h"
+#include "codegen/opt/tune.h"
 #include "codegen/late/coalesce.h"
 #include "codegen/late/linearizer.h"
 #include "codegen/late/gater.h"
 #include "renderer/cstyle.h"
 #include "bigint.h"
 #include "engine/schedule.h"
+#include "runtime_webgpu.h"
 #include "schedule/indexing.h"
 #include "schedule/reduction.h"
 #include "schedule/multi.h"
@@ -403,42 +405,6 @@ static int axis_to_pos(PolyAxisType t) {
   }
 }
 
-/* Scheduler state for heuristic optimizer.
- * Matches tinygrad's Scheduler class (postrange.py:17-331). */
-typedef struct {
-  PolyCtx *ctx;
-  PolyUOp *ast; /* current kernel SINK */
-  int64_t opt_range_next; /* counter for new axis IDs */
-
-  /* Sorted RANGE list (by axis_to_pos then axis_id) */
-  PolyUOp **rngs;
-  int n_rngs;
-
-  /* Shape (bound of each range) */
-  int64_t *shape;
-
-  /* Axis types */
-  PolyAxisType *types;
-
-  /* INDEX ops (tinygrad k.bufs) - reversed toposort order */
-  PolyUOp **bufs;
-  int n_bufs;
-
-  /* Immutable metadata shared by Scheduler.copy; refresh publishes a new
-   * snapshot. This owns C scratch, not UOps or residency. */
-  size_t *references;
-  size_t reach_words;
-  uint64_t *buf_reach;
-  bool has_reach;
-
-  /* Has reduce op */
-  bool has_reduce;
-
-  /* Failed metadata construction must never expose a partial scheduler view. */
-  bool failed;
-  const PolyTensorCore *tensor_core;
-} OptScheduler;
-
 static void sched_destroy(OptScheduler *s) {
   if (s->references && --*s->references == 0) {
     free(s->rngs);
@@ -466,11 +432,6 @@ static void *sched_calloc(size_t count, size_t size) {
   if (sched_alloc_fail_after > 0) --sched_alloc_fail_after;
 #endif
   return calloc(count ? count : 1, size);
-}
-
-static bool sched_buf_reaches(const OptScheduler *s, int bi, int ri) {
-  return s->has_reach &&
-         (s->buf_reach[(size_t)bi * s->reach_words + (size_t)ri / 64] & (UINT64_C(1) << (ri % 64)));
 }
 
 static bool sched_can_optimize(const OptScheduler *s) {
@@ -1754,6 +1715,44 @@ static bool sched_avoid_four_lanes(
   return varying > budget;
 }
 
+static int sched_threads(OptScheduler *s, PolyRendererCaps caps, bool apply) {
+  PolyCtx *ctx = s->ctx;
+  /* == CPU THREAD axis (tinygrad heuristic.py:180-190) ==
+   * ClangRenderer has has_threads=true, then gpudims.py replaces the THREAD
+   * axis with the runtime ALU PARAM "core_id". Keep this after local grouping
+   * just like tinygrad's final heuristic block. */
+  if (caps.has_threads && caps.global_max[0] > 1 && !sched_has_axis_type(s, POLY_AXIS_THREAD)) {
+    int candidates[] = {32, 16, 12, 8, 6, 5, 4, 3, 2};
+    PolyUOp *work = poly_uop_alu2(
+        ctx, POLY_OP_IDIV, sched_full_shape_prod(s),
+        poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(128LL << 10))
+    );
+    /* PG-DIV-026: admit CPU shares using bounded peak work. Only fixed,
+     * divisible axes below can be split; the launcher handles small binds. */
+    if (caps.device && strcmp(caps.device, "CPU") == 0) {
+      int64_t lo, hi;
+      poly_uop_minmax(ctx, work, &lo, &hi);
+      if (lo >= 0 && hi >= lo && hi < INT64_MAX)
+        work = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(hi));
+    }
+    for (int ci = 0; ci < (int)(sizeof(candidates) / sizeof(candidates[0])); ci++) {
+      int threads = candidates[ci];
+      if (threads > caps.global_max[0]) continue;
+      PolyUOp *too_small = poly_uop_alu2(
+          ctx, POLY_OP_CMPLT, work,
+          poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(threads))
+      );
+      if (poly_uop_resolve(ctx, too_small, 1) != 0) continue;
+      for (int axis = 0; axis < s->n_rngs; axis++) {
+        if (s->types[axis] != POLY_AXIS_WEAK) continue;
+        if (s->shape[axis] <= 1 || (s->shape[axis] % threads) != 0) continue;
+        if (!apply || sched_apply_int_opt(s, caps, POLY_OPT_THREAD, axis, threads)) return threads;
+      }
+    }
+  }
+  return 1;
+}
+
 /* hand_coded_optimizations (heuristic.py:8-190) */
 static PolyUOp *poly_apply_opts_heuristic(
     PolyCtx *ctx,
@@ -2284,42 +2283,7 @@ static PolyUOp *poly_apply_opts_heuristic(
   }
   if (s.failed) goto done;
 
-  /* == CPU THREAD axis (tinygrad heuristic.py:180-190) ==
-   * ClangRenderer has has_threads=true, then gpudims.py replaces the THREAD
-   * axis with the runtime ALU PARAM "core_id". Keep this after local grouping
-   * just like tinygrad's final heuristic block. */
-  if (caps.has_threads && caps.global_max[0] > 1 && !sched_has_axis_type(&s, POLY_AXIS_THREAD)) {
-    int candidates[] = {32, 16, 12, 8, 6, 5, 4, 3, 2};
-    PolyUOp *work = poly_uop_alu2(
-        ctx, POLY_OP_IDIV, sched_full_shape_prod(&s),
-        poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(128LL << 10))
-    );
-    /* PG-DIV-026: admit CPU shares using bounded peak work. Only fixed,
-     * divisible axes below can be split; the launcher handles small binds. */
-    if (caps.device && strcmp(caps.device, "CPU") == 0) {
-      int64_t lo, hi;
-      poly_uop_minmax(ctx, work, &lo, &hi);
-      if (lo >= 0 && hi >= lo && hi < INT64_MAX)
-        work = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(hi));
-    }
-    for (int ci = 0; ci < (int)(sizeof(candidates) / sizeof(candidates[0])); ci++) {
-      int threads = candidates[ci];
-      if (threads > caps.global_max[0]) continue;
-      PolyUOp *too_small = poly_uop_alu2(
-          ctx, POLY_OP_CMPLT, work,
-          poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(threads))
-      );
-      if (poly_uop_resolve(ctx, too_small, 1) != 0) continue;
-      for (int axis = 0; axis < s.n_rngs; axis++) {
-        if (s.types[axis] != POLY_AXIS_WEAK) continue;
-        if (s.shape[axis] <= 1 || (s.shape[axis] % threads) != 0) continue;
-        if (sched_apply_int_opt(&s, caps, POLY_OPT_THREAD, axis, threads)) {
-          ci = (int)(sizeof(candidates) / sizeof(candidates[0]));
-          break;
-        }
-      }
-    }
-  }
+  sched_threads(&s, caps, true);
 
 done:;
   PolyUOp *out = s.failed ? NULL : s.ast;
@@ -2628,7 +2592,8 @@ static bool beam_get_kernel_action(
   if (opt.has_axis && opt.op != POLY_OPT_TC) {
     int axis = sched_real_axis(s, opt);
     if (axis < 0) return false;
-    if (opt.arg_kind == POLY_OPT_ARG_INT && s->shape[axis] > 0 && s->shape[axis] == opt.arg) {
+    if (actions && opt.arg_kind == POLY_OPT_ARG_INT && s->shape[axis] > 0 &&
+        s->shape[axis] == opt.arg) {
       for (int i = 0; i < actions->count; i++) {
         PolyOpt zero = actions->opts[i];
         if (zero.op == opt.op && zero.has_axis && zero.axis == opt.axis &&
@@ -2860,7 +2825,8 @@ static int beam_prepare_candidate(
     poly_compile_deadline_ms = previous > 0 && previous < deadline ? previous : deadline;
   }
   int rc = beam_prepare_candidate_impl(ctx, sink, opts, runner);
-  if (rc == 0 && beam_device(opts) == POLY_DEVICE_WEBGPU && poly_get_beam_compare())
+  if (rc == 0 && beam_device(opts) == POLY_DEVICE_WEBGPU &&
+      (poly_get_beam_compare() || (opts.beam_width == 0 && poly_get_tune() > 0)))
     runner->timing_repeats = -1;
   bool timed_out = poly_compile_timed_out();
   poly_compile_deadline_ms = previous;
@@ -2961,13 +2927,15 @@ static bool beam_cache_key(
   key->data = poly_uop_key(ctx, sink, &key->size);
   if (!key->data) goto failed;
   PolyRendererCaps c = opts.caps;
-  bool webgpu_compare = poly_get_beam_compare() && beam_device(opts) == POLY_DEVICE_WEBGPU;
+  /* The bounded search always compares full launches against the heuristic. */
+  bool compare = !width || poly_get_beam_compare();
+  bool webgpu_compare = compare && beam_device(opts) == POLY_DEVICE_WEBGPU;
   int fields[] = {
       POLYGRAD_ABI_VERSION,
       1, /* Compiler rules: signed bounds, masked reads and effect-aware loop ordering. */
       width,
-      poly_getenv_flag_default("BEAM_ESTIMATE", true),
-      poly_get_beam_compare() ? (webgpu_compare ? 4 : 3) : 0,
+      width && poly_getenv_flag_default("BEAM_ESTIMATE", true),
+      compare ? (webgpu_compare ? 4 : 3) : 0,
       poly_get_noopt(),
       poly_get_emulated_dtypes(),
       poly_get_transcendental(),
@@ -3007,6 +2975,30 @@ static bool beam_cache_key(
   const char *envs[] = {"CC", "POLY_OPT", "POLY_CPU_ARCH"};
   for (size_t i = 0; i < sizeof(envs) / sizeof(envs[0]); i++)
     if (!beam_key_string(key, getenv(envs[i]))) goto failed;
+  /* Width zero is reserved for the bounded search. Ordinary BEAM entries
+   * remain reusable independently of the configured shortlist size. */
+  if (!width) {
+    int trials = poly_get_tune();
+    const char *settings[] = {
+        "BEAM_UOPS_MAX",
+        "BEAM_LOCAL_MAX",
+        "BEAM_UPCAST_MAX",
+        "NUM_CPU_THREADS",
+        "THREADS",
+        "NOLOCALS",
+        "TC",
+        "TC_OPT",
+        "TC_SELECT",
+        "ALLOW_TF32",
+        "MV",
+        "MV_BLOCKSIZE",
+        "MV_THREADS_PER_ROW",
+        "MV_ROWS_PER_THREAD"};
+    if (!beam_key_string(key, "shortlist-v13") || !beam_key_append(key, &trials, sizeof(trials)))
+      goto failed;
+    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++)
+      if (!beam_key_string(key, getenv(settings[i]))) goto failed;
+  }
   /* Search timings depend on native compiler policy. Keep the default key
    * unchanged and separate ordered-reduction winners from ordinary builds. */
   if (opts.device == POLY_DEVICE_CPU && poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS") &&
@@ -3021,7 +3013,7 @@ static bool beam_cache_key(
     goto failed;
   /* Recompare GPU winners against the corrected broadcast-reduction baseline.
    * Pinned-search and CPU cache identities retain their existing policy. */
-  if (poly_get_beam_compare() &&
+  if (compare &&
       (device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU) &&
       !beam_key_string(key, "broadcast-matvec-baseline-v1"))
     goto failed;
@@ -3295,11 +3287,10 @@ static void beam_debug_graph(PolyCtx *ctx, PolyUOp *sink) {
   poly_uop_toposort_free(topo);
 }
 
-static void beam_debug_opts(const OptScheduler *s) {
+static void beam_debug_opts(PolyUOp *ast) {
   static const char *names[] = {"?",     "TC",       "UPCAST",   "UNROLL", "LOCAL", "THREAD",
                                 "GROUP", "GROUPTOP", "NOLOCALS", "PADTO",  "SWAP"};
-  const PolyKernelInfo *info =
-      s->ast->arg.kind == POLY_ARG_KERNEL_INFO ? s->ast->arg.kernel_info : NULL;
+  const PolyKernelInfo *info = ast->arg.kind == POLY_ARG_KERNEL_INFO ? ast->arg.kernel_info : NULL;
   fputc('[', stderr);
   for (int i = 0; info && i < info->n_applied_opts; i++) {
     PolyOpt o = info->applied_opts[i];
@@ -3321,7 +3312,20 @@ static void beam_debug_opts(const OptScheduler *s) {
   fputc(']', stderr);
 }
 
-static PolyUOp *beam_default_schedule(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) {
+static PolyUOp *tune_schedule(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRewriteOpts opts,
+    int budget,
+    PolyTuneLowering *prediction
+);
+
+static PolyUOp *default_schedule(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRewriteOpts opts,
+    PolyTuneLowering *prediction
+) {
   const PolyKernelInfo *info =
       sink->arg.kind == POLY_ARG_KERNEL_INFO ? sink->arg.kernel_info : NULL;
   if (poly_get_noopt() || (info && info->n_applied_opts)) return sink;
@@ -3333,6 +3337,12 @@ static PolyUOp *beam_default_schedule(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
     staged |= topo[i]->op == POLY_OP_STAGE;
   poly_uop_toposort_free(topo);
   if (staged) return sink;
+  /* BEAM asks for an unmodified heuristic seed. */
+  int trials = prediction ? poly_get_tune() : 0;
+  if (trials != POLY_TUNE_HEURISTIC && opts.opt_policy == POLY_OPT_HEURISTIC &&
+      !(opts.caps.has_local && poly_getenv_flag("NOLOCALS")) && !poly_getenv_flag("IMAGE") &&
+      poly_tune_supported(opts.device, trials == POLY_TUNE_STATIC))
+    return tune_schedule(ctx, sink, opts, trials, prediction);
   return opts.opt_policy == POLY_OPT_TC_ONLY
              ? poly_apply_tc_opt(ctx, sink, opts.caps)
              : poly_apply_opts_heuristic(ctx, sink, opts.caps, opts.beam_width == 0);
@@ -3341,6 +3351,191 @@ static PolyUOp *beam_default_schedule(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
 #ifdef POLY_TESTING
 static const double *beam_compare_test_times;
 #endif
+
+/* Compile each schedule once for comparison. The caller retains every AST
+ * across lowering and releases it after selecting the result. */
+enum { BEAM_SAMPLES = 7, TUNE_CPU_SAMPLES = 13 };
+typedef struct {
+  PolyUOp *ast;
+  PolyRunner runner;
+  bool ready, prepared;
+  double samples[TUNE_CPU_SAMPLES], time_us;
+} BeamTrial;
+
+static void beam_measure_full(
+    PolyCtx *ctx,
+    PolyRewriteOpts opts,
+    const PolyTimingBuffers *raw,
+    BeamTrial *trials,
+    int n,
+    int samples,
+    int tune_debug
+) {
+  PolyDevice device = beam_device(opts);
+  for (int i = 0; i < n; i++) {
+    BeamTrial *t = &trials[i];
+    t->ready = t->prepared = beam_prepare_candidate(ctx, t->ast, opts, &t->runner, false) == 0;
+    t->time_us = INFINITY;
+  }
+  /* Rotate dispatch order on the same buffers and discard warm-up. */
+  for (int round = 0; round <= samples; round++)
+    for (int order = 0; order < n; order++) {
+      int i = (round + order) % n;
+      BeamTrial *t = &trials[i];
+      if (!t->ready) continue;
+      double us = beam_time_candidate(ctx, &t->runner, device, raw, 1, INFINITY, 0);
+#ifdef POLY_TESTING
+      if (beam_compare_test_times && i < 2 && isfinite(us)) us = beam_compare_test_times[i];
+#endif
+      if (round) t->samples[round - 1] = us;
+      /* A failed launch disqualifies the candidate, including during warm-up. */
+      if (!isfinite(us)) {
+        poly_time_call_finish(ctx, &t->runner, device);
+        t->ready = false;
+      }
+    }
+  for (int i = 0; i < n; i++) {
+    BeamTrial *t = &trials[i];
+    if (!t->ready) continue;
+    for (int j = 1; j < samples; j++)
+      for (int k = j; k > 0 && t->samples[k] < t->samples[k - 1]; k--) {
+        double tmp = t->samples[k];
+        t->samples[k] = t->samples[k - 1];
+        t->samples[k - 1] = tmp;
+      }
+    t->time_us = t->samples[samples / 2];
+    if (tune_debug > 1 && i > 0) {
+      PolyUOp *linear = poly_program_linear(t->runner.program);
+      fprintf(
+          stderr, "%d %u uops %.3fus run opts=", i, linear ? (unsigned)linear->n_src : 0, t->time_us
+      );
+      beam_debug_opts(t->ast);
+      fputc('\n', stderr);
+    }
+    poly_time_call_finish(ctx, &t->runner, device);
+  }
+}
+
+static bool tune_apply_choice(
+    OptScheduler *s,
+    PolyRendererCaps caps,
+    const PolyTuneChoice *choice
+) {
+  /* The 4 x 8 tile can consume the only divisible axis. Reject a static
+   * tile that loses workers using the same split rule as the heuristic. */
+  int workers = choice->lowering == POLY_TUNE_COMPACT_WORKER ? sched_threads(s, caps, false) : 1;
+  for (int i = 0; i < choice->count; i++)
+    if (!beam_get_kernel_action(s, caps, choice->opts[i], NULL)) return false;
+  return sched_threads(s, caps, true) >= workers && !s->failed;
+}
+
+/* A fixed budget buys complete schedules, independent of BEAM's frontier.
+ * Only cache an actual comparison. Rejected compilation (e.g. BEAM_UOPS_MAX)
+ * still permits ordinary lowering, a failed execution cannot win. */
+static PolyUOp *tune_schedule(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyRewriteOpts opts,
+    int budget,
+    PolyTuneLowering *prediction
+) {
+  PolyDevice device = beam_device(opts);
+  PolyUOp *result = NULL;
+  BeamCacheKey key = {0};
+  PolyTimingBuffers raw = {0};
+  BeamTrial trials[1 + POLY_TUNE_MAX] = {0};
+  PolyTuneChoice choices[POLY_TUNE_MAX];
+  int n = 0;
+  if (poly_uop_retain(ctx, sink) != 0) return NULL;
+  OptScheduler initial;
+  sched_init(&initial, ctx, sink);
+  int count = sched_can_optimize(&initial)
+                  ? poly_tune_choices(
+                        device, initial.shape, initial.types, initial.n_rngs,
+                        poly_tune_pattern(&initial, device), budget == POLY_TUNE_STATIC, choices
+                    )
+                  : 0;
+  if (budget == POLY_TUNE_STATIC) {
+    if (count && tune_apply_choice(&initial, opts.caps, choices)) {
+      result = initial.ast;
+      *prediction = choices[0].lowering;
+      if (poly_getenv_int("BEAM_DEBUG", 0) || poly_debug_at_least(2)) {
+        fputs("TUNE_STATIC: opts=", stderr);
+        beam_debug_opts(result);
+        fputc('\n', stderr);
+      }
+    } else {
+      result = poly_apply_opts_heuristic(ctx, sink, opts.caps, true);
+    }
+    goto done;
+  }
+  if (count && device == POLY_DEVICE_WEBGPU && !poly_webgpu_supports_timing()) count = 0;
+  bool cache = count > 0 && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
+               beam_cache_key(ctx, sink, 0, opts, &key);
+  if (cache && !poly_get_ignore_beam_cache() && beam_cache_load(&key, &initial, opts.caps)) {
+    result = initial.ast;
+    goto done;
+  }
+  result = poly_apply_opts_heuristic(ctx, sink, opts.caps, true);
+  if (!result || !count) goto done;
+  if (poly_uop_retain(ctx, result) != 0) goto done;
+  trials[n++].ast = result;
+  /* When the heuristic selected a Tensor Core, compare the same contraction
+   * without extra register and workgroup tiling. Keep its precision policy. */
+  const PolyKernelInfo *info =
+      result->arg.kind == POLY_ARG_KERNEL_INFO ? result->arg.kernel_info : NULL;
+  if (info && info->n_applied_opts > 1 && info->applied_opts[0].op == POLY_OPT_TC) {
+    if (count < POLY_TUNE_MAX) count++;
+    memmove(choices + 1, choices, (size_t)(count - 1) * sizeof(*choices));
+    choices[0] = (PolyTuneChoice){.opts = {info->applied_opts[0]}, .count = 1};
+  }
+  for (int i = 0; i < count && n - 1 < budget; i++) {
+    OptScheduler trial;
+    sched_copy(&trial, &initial);
+    bool valid = tune_apply_choice(&trial, opts.caps, &choices[i]);
+    for (int j = 0; valid && j < n; j++)
+      if (trial.ast == trials[j].ast) valid = false;
+    if (valid && poly_uop_retain(ctx, trial.ast) == 0) trials[n++].ast = trial.ast;
+    sched_destroy(&trial);
+  }
+  if (n < 2 || !poly_timing_buffers_init(ctx, sink, device, &raw)) goto done;
+
+  int debug = poly_getenv_int("BEAM_DEBUG", 0);
+  if (debug) {
+    fputs("TUNE_SEARCH:\n", stderr);
+    beam_debug_graph(ctx, sink);
+  }
+  int samples = device == POLY_DEVICE_CPU ? TUNE_CPU_SAMPLES : BEAM_SAMPLES;
+  beam_measure_full(ctx, opts, &raw, trials, n, samples, debug);
+  int best = 1;
+  for (int i = 2; i < n; i++)
+    if (trials[i].time_us < trials[best].time_us) best = i;
+  if (!trials[0].prepared) goto done;
+  if (!isfinite(trials[best].time_us)) {
+    if (!isfinite(trials[0].time_us)) result = NULL;
+    goto done;
+  }
+  /* Prefer the existing schedule for small differences in scratch timings. */
+  int winner = trials[best].time_us < 0.95 * trials[0].time_us ? best : 0;
+  result = trials[winner].ast;
+  if (debug || poly_debug_at_least(2)) {
+    fprintf(
+        stderr, "TUNE_COMPARE: heuristic=%.3fus best=%.3fus selected=%d opts=", trials[0].time_us,
+        trials[best].time_us, winner
+    );
+    beam_debug_opts(result);
+    fputc('\n', stderr);
+  }
+  if (cache) beam_cache_save(&key, result);
+done:
+  poly_timing_buffers_free(&raw);
+  for (int i = 0; i < n; i++)
+    poly_uop_release(ctx, trials[i].ast);
+  poly_uop_release(ctx, sink);
+  sched_destroy(&initial);
+  free(key.data);
+  return result;
+}
 
 /* PG-DIV-022: compare with the ordinary schedule before caching. Use the same
  * buffers and full launch dimensions, alternate order, and discard warm-up.
@@ -3356,7 +3551,7 @@ static bool beam_compare_default(
     BeamEntry *winner,
     int debug
 ) {
-  PolyUOp *heuristic = beam_default_schedule(ctx, sink, opts);
+  PolyUOp *heuristic = default_schedule(ctx, sink, opts, NULL);
   if (!heuristic) return false;
   bool identical = heuristic == winner->sched.ast;
 #ifdef POLY_TESTING
@@ -3366,41 +3561,9 @@ static bool beam_compare_default(
 #endif
   if (identical) return true;
   if (poly_uop_retain(ctx, heuristic) != 0) return false;
-  PolyDevice device = beam_device(opts);
-  PolyRunner runners[2];
-  bool ready[2] = {false, false};
-  PolyUOp *asts[2] = {winner->sched.ast, heuristic};
-  double samples[2][7];
-  for (int i = 0; i < 2; i++) {
-    ready[i] = beam_prepare_candidate(ctx, asts[i], opts, &runners[i], false) == 0;
-  }
-  for (int round = 0; round < 8; round++)
-    for (int order = 0; order < 2; order++) {
-      int i = (round + order) % 2;
-      double t =
-          ready[i] ? beam_time_candidate(ctx, &runners[i], device, raw, 1, INFINITY, 0) : INFINITY;
-#ifdef POLY_TESTING
-      if (beam_compare_test_times && isfinite(t)) t = beam_compare_test_times[i];
-#endif
-      if (round) samples[i][round - 1] = t;
-      /* One rejected execution disqualifies the candidate, even if earlier
-       * dispatches were fast. Never average a validation failure away. */
-      if (!isfinite(t)) {
-        if (ready[i]) poly_time_call_finish(ctx, &runners[i], device);
-        ready[i] = false;
-      }
-    }
-  for (int i = 0; i < 2; i++) {
-    if (ready[i]) poly_time_call_finish(ctx, &runners[i], device);
-    for (int j = 1; j < 7; j++)
-      for (int k = j; k > 0 && samples[i][k] < samples[i][k - 1]; k--) {
-        double t = samples[i][k];
-        samples[i][k] = samples[i][k - 1];
-        samples[i][k - 1] = t;
-      }
-  }
-  double searched = ready[0] ? samples[0][3] : INFINITY;
-  double baseline = ready[1] ? samples[1][3] : INFINITY;
+  BeamTrial trials[2] = {{.ast = winner->sched.ast}, {.ast = heuristic}};
+  beam_measure_full(ctx, opts, raw, trials, 2, BEAM_SAMPLES, 0);
+  double searched = trials[0].time_us, baseline = trials[1].time_us;
   if (debug)
     fprintf(
         stderr, "BEAM_COMPARE: search=%.3fus full=%.3fus heuristic=%.3fus selected=%s\n",
@@ -3562,7 +3725,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
       if (prepared != 0) {
         if (beam_debug) {
           fprintf(stderr, "BEAM rejected compile status=%d opts=", prepared);
-          beam_debug_opts(&candidates[i].sched);
+          beam_debug_opts(candidates[i].sched.ast);
           fputc('\n', stderr);
         }
         continue;
@@ -3612,11 +3775,11 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
             stderr, "%d %u uops %.3fms compile/%.3fus run opts=", i,
             linear ? (unsigned)linear->n_src : 0, compile_ms, time
         );
-        beam_debug_opts(&candidates[i].sched);
+        beam_debug_opts(candidates[i].sched.ast);
         fputc('\n', stderr);
       } else if (beam_debug && !isfinite(time)) {
         fputs("BEAM failed timing opts=", stderr);
-        beam_debug_opts(&candidates[i].sched);
+        beam_debug_opts(candidates[i].sched.ast);
         fputc('\n', stderr);
       }
       poly_time_call_finish(ctx, &runner, device);
@@ -3663,7 +3826,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
 done:
   if (compare_debug && search_started) {
     fprintf(stderr, "BEAM_SEARCH: final tm=%.3fus, applied_opts=", beam[0].time_us);
-    beam_debug_opts(&beam[0].sched);
+    beam_debug_opts(beam[0].sched.ast);
     if (fatal) fputs(" (failed)", stderr);
     fputc('\n', stderr);
   }
@@ -3709,7 +3872,7 @@ PolyUOp *poly_test_beam_search_rejected_comparison(PolyCtx *ctx, PolyUOp *sink) 
  * pass result rather than publishing a partially lowered graph. */
 typedef struct {
   int acc_num;
-  bool failed;
+  bool failed, warp_sum;
 } ReduceContext;
 
 static ReduceContext *current_reduce_ctx(void) {
@@ -6644,6 +6807,25 @@ static PolyUOp *poly_fix_group_for_reduce(
       ctx, red->op, red->dtype, partial_src, n_other + 1, red->arg, red->tag, red->tag_arg
   );
 
+  if (!partial) goto fail;
+  /* The selected schedule assigns one whole workgroup to each row.
+   * Lower the serial part first. Its accumulator is a one-element register
+   * buffer even for a scalar reduction. Keep CUSTOM typed through gpudims. */
+  if (rctx->warp_sum && n_group == 1 && !n_upstream && n_other == 1 &&
+      red->arg.kind == POLY_ARG_REDUCE && red->arg.reduce.op == POLY_OP_ADD &&
+      !red->arg.reduce.num_axes && poly_uop_ndim(ctx, partial) == 0) {
+    PolyUOp *acc = reduce_ranges_to_acc(ctx, partial, NULL);
+    if (!acc) goto fail;
+    PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
+    PolyUOp *v = zero ? poly_uop_index(ctx, acc, &zero, 1) : NULL;
+    if (!v) goto fail;
+    PolyUOp *sum = poly_uop2(
+        ctx, POLY_OP_CUSTOM, red->dtype, v, group_ranges[0], poly_arg_reduce(POLY_OP_ADD, 0)
+    );
+    if (!sum || !(out = poly_uop_stack(ctx, &sum, 1))) goto fail;
+    goto done;
+  }
+
   PolyUOp *stage_src[1 + 2 * POLY_MAX_DIMS] = {partial};
   int n_stage = 1;
   for (int i = 0; i < n_upstream; i++)
@@ -6731,14 +6913,18 @@ static PolyPatternMatcher *poly_pm_reduce_local(void) {
   return pm;
 }
 
-PolyUOp *poly_apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink) {
+static PolyUOp *apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink, bool warp_sum) {
   static _Thread_local PolyPatternMatcher *remove_reduce = NULL;
   if (!remove_reduce)
     remove_reduce =
         poly_pm_thread_cache(poly_pm_concat(poly_mop_cleanup(), poly_pm_reduce_local()));
-  ReduceContext local_ctx = {0};
+  ReduceContext local_ctx = {.warp_sum = warp_sum};
   PolyUOp *out = poly_graph_rewrite_ctx(ctx, sink, remove_reduce, &local_ctx);
   return local_ctx.failed ? NULL : out;
+}
+
+PolyUOp *poly_apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink) {
+  return apply_pm_reduce(ctx, sink, false);
 }
 
 /* Current tinygrad codegen/__init__.py:252-257 makes the operand conversion
@@ -7047,6 +7233,7 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
   /* tinygrad@2026-08-22/a9069c177a9d codegen/__init__.py:292-296 verifies
    * spec_tensor before resolving multi-device and movement operations. */
   if (!ctx || !poly_type_verify_tensor(ctx, sink)) return NULL;
+  PolyTuneLowering prediction = POLY_TUNE_DEFAULT_LOWERING;
   poly_debug_stage_graph(ctx, "input", sink);
 
 #define POLY_REWRITE_CHECK(stage_name)                                                             \
@@ -7130,7 +7317,7 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
       } else if (opts.beam_width > 0) {
         sink = poly_beam_search(ctx, sink, opts.beam_width, opts);
       } else
-        sink = beam_default_schedule(ctx, sink, opts);
+        sink = default_schedule(ctx, sink, opts, &prediction);
       POLY_REWRITE_CHECK("schedule options");
       /* get_optimized_ast consumes construction options and seals scheduling;
        * flatten END range expressions before expander consumes them. */
@@ -7173,7 +7360,7 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
   POLY_REWRITE_CHECK("expander");
 
   /* Current tinygrad: mop_cleanup+pm_reduce_local. */
-  sink = poly_apply_pm_reduce(ctx, sink);
+  sink = apply_pm_reduce(ctx, sink, prediction == POLY_TUNE_WARP_SUM);
   poly_debug_stage_graph(ctx, "remove reduce", sink);
   POLY_REWRITE_CHECK("remove reduce");
 
@@ -7186,7 +7373,8 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
   /* Current Tinygrad codegen/__init__.py:330-331 uses one matcher for GPU
    * SPECIAL axes, CPU core_id, and DEVICE launch parameters. */
   if (opts.caps.has_threads || device_is_gpu(opts.device))
-    sink = poly_add_gpudims_ex(ctx, sink, opts.caps);
+    sink =
+        poly_add_gpudims_with_workers(ctx, sink, opts.caps, prediction == POLY_TUNE_COMPACT_WORKER);
   poly_debug_stage_graph(ctx, "add gpudims", sink);
   POLY_REWRITE_CHECK("add gpudims");
 

@@ -8,6 +8,7 @@
 #include "../src/codegen/decomp/dtype.h"
 #include "../src/codegen/late/coalesce.h"
 #include "../src/codegen/late/gater.h"
+#include "../src/codegen/opt/tune.h"
 #include "../src/codegen/simplify.h"
 #include "../src/renderer/cstyle.h"
 #include "../src/bigint.h"
@@ -2772,6 +2773,158 @@ TEST(codegen, beam_cache_key_covers_width_and_device) {
   PASS();
 }
 
+TEST(codegen, tune_rejects_invalid_modes_and_caps_trials) {
+  int saved = poly_get_tune();
+  int mode = poly_set_tune(-1);
+  int bad = poly_set_tune(-2);
+  int after = poly_get_tune();
+  int large = poly_set_tune(100);
+  int trials = poly_get_tune();
+  poly_set_tune(saved);
+  ASSERT_EQ(mode, 0);
+  ASSERT_EQ(bad, -1);
+  ASSERT_EQ(after, -1);
+  ASSERT_EQ(large, 0);
+  ASSERT_EQ(trials, POLY_TUNE_MAX);
+  PASS();
+}
+
+TEST(codegen, tune_cuda_contiguous_rows) {
+  int64_t rows[] = {512, 4096};
+  PolyAxisType axes[] = {POLY_AXIS_WEAK, POLY_AXIS_REDUCE};
+  PolyTuneChoice choices[POLY_TUNE_MAX];
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM_F64, true, choices), 1
+  );
+  ASSERT_EQ(choices[0].count, 1);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_GROUP);
+  ASSERT_EQ(choices[0].opts[0].arg, 32);
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_WARP_SUM);
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM, true, choices), 1);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_GROUP);
+  ASSERT_EQ(choices[0].opts[0].arg, 64);
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_WARP_SUM);
+  ASSERT_TRUE(
+      poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM, false, choices) > 0
+  );
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_DEFAULT_LOWERING);
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_GENERIC, true, choices), 0
+  );
+  rows[1] = 512;
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM, true, choices), 0);
+  rows[0] = 8192;
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, rows, axes, 2, POLY_TUNE_SUM, true, choices), 1);
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_WARP_SUM);
+  ASSERT_EQ(choices[0].opts[0].arg, 64);
+  int64_t masked[] = {32, 24, 4099};
+  PolyAxisType types[] = {POLY_AXIS_WEAK, POLY_AXIS_WEAK, POLY_AXIS_REDUCE};
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, masked, types, 3, POLY_TUNE_SUM, true, choices), 1);
+  ASSERT_EQ(choices[0].count, 2);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_PADTO);
+  ASSERT_EQ(choices[0].opts[0].axis, 2);
+  ASSERT_EQ(choices[0].opts[1].op, POLY_OPT_GROUP);
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, masked, types, 3, POLY_TUNE_SUM, true, choices), 0
+  );
+  PASS();
+}
+
+TEST(codegen, tune_cuda_pointwise_tail) {
+  int64_t n = 65537;
+  PolyAxisType axis = POLY_AXIS_GLOBAL;
+  PolyTuneChoice choices[POLY_TUNE_MAX];
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, &n, &axis, 1, POLY_TUNE_MAP, true, choices), 1);
+  ASSERT_EQ(choices[0].count, 2);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_PADTO);
+  ASSERT_EQ(choices[0].opts[1].op, POLY_OPT_LOCAL);
+  ASSERT_EQ(choices[0].opts[1].arg, 128);
+  ASSERT_EQ(choices[0].lowering, POLY_TUNE_DEFAULT_LOWERING);
+  n = 65536;
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, &n, &axis, 1, POLY_TUNE_MAP, true, choices), 0);
+  int64_t shape[] = {8, 4099};
+  PolyAxisType axes[] = {POLY_AXIS_GLOBAL, POLY_AXIS_GLOBAL};
+  ASSERT_EQ(poly_tune_choices(POLY_DEVICE_CUDA, shape, axes, 2, POLY_TUNE_MAP, true, choices), 1);
+  ASSERT_EQ(choices[0].opts[0].axis, 1);
+  ASSERT_EQ(choices[0].opts[1].axis, 1);
+  PASS();
+}
+
+TEST(codegen, tune_choices_use_static_axes_and_preserve_beam_keys) {
+  int64_t sizes[] = {32, 128, 64};
+  PolyAxisType types[] = {POLY_AXIS_WEAK, POLY_AXIS_WEAK, POLY_AXIS_REDUCE};
+  PolyTuneChoice choices[POLY_TUNE_MAX];
+  int cpu = poly_tune_choices(POLY_DEVICE_CPU, sizes, types, 3, POLY_TUNE_GENERIC, false, choices);
+  ASSERT_TRUE(cpu > 1 && cpu <= POLY_TUNE_MAX);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_UPCAST);
+  ASSERT_EQ(choices[0].opts[0].axis, 1);
+  ASSERT_TRUE(
+      poly_tune_choices(POLY_DEVICE_WASM, sizes, types, 3, POLY_TUNE_GENERIC, false, choices) > 0
+  );
+  types[0] = types[1] = POLY_AXIS_GLOBAL;
+  int gpu = poly_tune_choices(POLY_DEVICE_CUDA, sizes, types, 3, POLY_TUNE_GENERIC, false, choices);
+  ASSERT_TRUE(gpu > 1 && gpu <= POLY_TUNE_MAX);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_LOCAL);
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, sizes, types, 3, POLY_TUNE_GENERIC, false, choices), 0
+  );
+  int64_t rows[] = {256, 4096};
+  PolyAxisType row_axes[] = {POLY_AXIS_WEAK, POLY_AXIS_REDUCE};
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, false, choices), 0
+  );
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, true, choices), 0
+  );
+  rows[0] = 512;
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, false, choices), 0
+  );
+  rows[0] = 256;
+  rows[1] = 8192;
+  ASSERT_TRUE(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, false, choices) > 0
+  );
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, true, choices), 1
+  );
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_GROUP);
+  rows[0] = 1024;
+  rows[1] = 4096;
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, true, choices), 1
+  );
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_GROUP);
+  rows[1] = 4099;
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_WEBGPU, rows, row_axes, 2, POLY_TUNE_SUM, true, choices), 1
+  );
+  ASSERT_EQ(choices[0].count, 2);
+  ASSERT_EQ(choices[0].opts[0].op, POLY_OPT_PADTO);
+  ASSERT_EQ(choices[0].opts[1].op, POLY_OPT_GROUP);
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_INTERP, sizes, types, 3, POLY_TUNE_GENERIC, false, choices), 0
+  );
+  sizes[0] = -1;
+  ASSERT_EQ(
+      poly_tune_choices(POLY_DEVICE_CUDA, sizes, types, 3, POLY_TUNE_GENERIC, false, choices), 0
+  );
+
+  int saved = poly_get_tune();
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = beam_action_sink(ctx, POLY_AXIS_WEAK, 1024);
+  poly_set_tune(1);
+  uint64_t one = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU);
+  uint64_t beam = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_CPU);
+  poly_set_tune(2);
+  uint64_t two = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU);
+  uint64_t again = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_CPU);
+  poly_set_tune(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(one && two && beam && one != two && one != beam && beam == again);
+  PASS();
+}
+
 TEST(codegen, beam_cache_key_covers_transcendental_policy) {
   int saved = poly_get_transcendental();
   PolyCtx *ctx = poly_ctx_new();
@@ -2795,8 +2948,12 @@ TEST(codegen, beam_cache_key_covers_comparison_policy) {
   PolyUOp *sink = beam_action_sink(ctx, POLY_AXIS_WEAK, 8);
   setenv("BEAM_COMPARE", "0", 1);
   uint64_t pinned = poly_test_beam_cache_key(ctx, sink, 2, POLY_DEVICE_CPU);
+  uint64_t cpu = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU);
+  uint64_t cuda = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CUDA);
   setenv("BEAM_COMPARE", "1", 1);
   uint64_t compared = poly_test_beam_cache_key(ctx, sink, 2, POLY_DEVICE_CPU);
+  bool same = cpu && cuda && cpu == poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU) &&
+              cuda == poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CUDA);
   if (saved)
     setenv("BEAM_COMPARE", saved, 1);
   else
@@ -2804,6 +2961,7 @@ TEST(codegen, beam_cache_key_covers_comparison_policy) {
   free(saved);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(pinned != compared);
+  ASSERT_TRUE(same);
   PASS();
 }
 

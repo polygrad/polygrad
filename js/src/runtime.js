@@ -132,6 +132,7 @@ class PolyRuntime {
   get noopt() { return this._core.ffi.poly_get_noopt() }
 
   get beam() { return this._core.ffi.poly_get_beam() }
+  get tune() { return this._core.ffi.poly_get_tune() }
 
   get ignoreBeamCache() { return this._core.ffi.poly_get_ignore_beam_cache() }
 
@@ -148,7 +149,7 @@ class PolyRuntime {
     if (!this._lifetime.alive || this._closing || this._asyncBusy) {
       throw new Error(`${name} requires a live idle runtime`)
     }
-    this._core.ffi[setter](value)
+    return this._core.ffi[setter](value)
   }
 
   set debug(value) { this._setCompilerPolicy('DEBUG', 'poly_set_debug_level', value) }
@@ -157,6 +158,12 @@ class PolyRuntime {
   set beamCompare(value) { this._setCompilerPolicy('BEAM_COMPARE', 'poly_set_beam_compare', value) }
   set ignoreBeamCache(value) { this._setCompilerPolicy('IGNORE_BEAM_CACHE', 'poly_set_ignore_beam_cache', value) }
   set beam(value) { this._setCompilerPolicy('BEAM', 'poly_set_beam', value) }
+  set tune(value) {
+    const policy = value === 'static' ? -1 : value === 'heuristic' ? 0 : value
+    if (this._setCompilerPolicy('POLY_TUNE', 'poly_set_tune', policy) !== 0) {
+      throw new RangeError('invalid POLY_TUNE budget')
+    }
+  }
   set noopt(value) { this._setCompilerPolicy('NOOPT', 'poly_set_noopt', value) }
 
   get caps() {
