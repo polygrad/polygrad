@@ -1192,6 +1192,10 @@ test-readme: verify-source-mirrors build/libpolygrad.so build/extension/author.s
 PY_PERF_BASELINE ?=
 PY_PERF_OUTPUT ?= temp/python-eager-performance.json
 PY_PERF_BASELINE_SDIST ?=
+.PHONY: bench-optimization
+bench-optimization: build/libpolygrad.so
+	POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=py $(PARITY_PY) bench/bench_optimization.py $(OPT_BENCH_ARGS)
+
 .PHONY: bench-py-eager test-release-py-performance
 bench-py-eager: build/libpolygrad.so
 	@test -n "$(PY_PERF_BASELINE)" || { echo 'Set PY_PERF_BASELINE to the baseline package interpreter'; exit 2; }

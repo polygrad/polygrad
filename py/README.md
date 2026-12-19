@@ -633,6 +633,18 @@ finally:
 Use explicit runtimes for isolation, device-specific package wiring, or tests
 that need independent compiler caches.
 
+For an experimental partitioning policy, use
+`polygrad.create(device="cpu", partition="cost")`. The default is
+`"base"` unless `POLY_PARTITION` selects another policy. The runtime keeps
+this setting. Choose loop optimization separately with
+`polygrad.Context(POLY_TUNE="static")` for prediction without search,
+`POLY_TUNE="heuristic"` for the default, or an integer budget from 1 to 8
+for timed alternatives. Set `CC=clang` for static CPU predictions.
+Positive `BEAM` takes precedence. Tuning is shared across native runtimes.
+Enter the scope before compilation and coordinate overlapping scopes.
+Changing reduction order can change rounding. See
+[compiler tuning](https://github.com/polygrad/polygrad#compiler-tuning).
+
 Use `rt.nn` for layers, optimizers and state loaders, `rt.models` for C-backed
 model types, and `rt.Model` for capture/import on that runtime. For example,
 `rt.Model.load("model.pgb")` is equivalent to

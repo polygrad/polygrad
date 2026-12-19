@@ -950,6 +950,22 @@ Integer settings read by the shared C environment helper diagnose malformed or
 out-of-range values and use their defaults. They do not throw. Existing Node
 validation for `BEAM`, `NOOPT` and `BEAM_COMPARE` still rejects invalid values.
 
+Choose kernel boundaries at runtime creation with `partition: 'base'`
+(the default) or `partition: 'cost'` (experimental). Omitting the option
+uses `POLY_PARTITION` when configured. For individual kernels, set
+`pg.tune = 'heuristic'` for the default, `pg.tune = 'static'` for prediction
+without search, or assign a budget from 1 to 8 to time alternatives.
+Reads return 0, -1 or the budget. A positive `pg.beam` takes precedence.
+Change `pg.tune` while idle, before compilation, and restore its previous
+value when done. It is shared by runtimes using the same library or Wasm
+module. Existing JIT captures keep their schedules.
+
+Static prediction supports native Clang CPU kernels, CUDA and large WebGPU
+row sums. Wasm supports timed tuning. On WebGPU timing requires
+`timestamp-query` and a large reduction or matrix product. Measure startup
+and replay separately, and check floating-point results when changing
+reduction order. See [compiler tuning](https://github.com/polygrad/polygrad#compiler-tuning).
+
 ## Browser bundles
 
 Bundlers should resolve the bare `polygrad` import to the browser bundle

@@ -1156,10 +1156,68 @@ Like Tinygrad, a cached schedule retains its buffer splits. To reschedule the
 same graph after changing the buffer limit, use Python `clear_schedule_cache()`
 or JavaScript `clearScheduleCache()` on its runtime.
 
-#### Search for a schedule
+#### Choose kernel boundaries and kernel schedules
+
+The compiler first decides which operations share a kernel. It then
+optimizes the loops in each kernel. The two experimental controls can be
+used independently. Both default to the existing Tinygrad-based policies.
+
+| Kernel boundaries | Behavior |
+|---|---|
+| `POLY_PARTITION=base` | Keep the ordinary fusion and reduction-splitting rules. |
+| `POLY_PARTITION=cost` | Consider storing a reused transform, separating a CPU map from a sum, or splitting a long CUDA sum across more thread blocks. |
+
+Set this before creating the runtime, or pass `partition="cost"` to Python
+`create()` or `partition: 'cost'` in the JavaScript options. Each runtime
+keeps its policy. The cost pass uses static device capacities and graph
+dimensions. `POLY_PARTITION_MAX_BYTES` sets a per-graph upper bound on the
+extra intermediate data it requests, including any padding in a shared
+CUDA temporary. Zero disables these cuts. This budget does not limit total
+device memory. An explicit `REDUCEOP_SPLIT_THRESHOLD`
+or `SPLIT_REDUCEOP=0` takes precedence over the extra CUDA splits.
+
+| Loop optimization with `BEAM=0` | Behavior |
+|---|---|
+| `POLY_TUNE=heuristic` or `0` | Apply the ordinary kernel heuristic. |
+| `POLY_TUNE=static` or `-1` | Predict one loop schedule from dtype, dimensions and access patterns. Compile without timing alternatives. |
+| `POLY_TUNE=1` through `8` | Time up to this many alternative schedules against the heuristic at full size. Keep the heuristic unless a candidate beats it by more than 5% in the timing run. |
+
+Static prediction targets native CPU with Clang, CUDA and large WebGPU
+row sums. Set `CC=clang` explicitly for CPU predictions and for splitting
+a single-use map from a sum. With `CC` unset the native compiler can fall
+back to GCC. Timed tuning also supports Wasm.
+WebGPU timing requires timestamp queries and a large reduction or matrix
+product. It can add substantial capture time, and device timings exclude
+some browser overhead. Unsupported cases use the ordinary heuristic.
+
+Run a paired comparison against the default schedule from the source tree.
+
+```bash
+make bench-optimization CC=clang OPT_BENCH_ARGS="--device CPU --partition base,cost --optimizer heuristic static"
+```
+
+The benchmark pairs the policies in order. With a single partition, both
+optimizers use it. For example, `--partition base --optimizer beam=2 tune=3`
+compares searches with the same kernel boundaries. The benchmark checks
+outputs against NumPy and reports warm-up plus capture separately from
+replay. Use `--output results.json` for host details and paired samples.
+`samples_us` includes one readback of all outputs per batch, amortized
+over the calls. On CPU, `replay_us` excludes that readback. CUDA uses the
+readback to wait for completion. Changing kernel boundaries or grouping
+a sum can change floating-point rounding.
+
+Python `Context(POLY_TUNE="static")` and JS `runtime.tune = 'static'`
+set the same library-wide or Wasm-module-wide policy. Reads return the
+numeric form. Budgets above eight are capped. Setters reject integers below
+-1. An invalid environment value produces a diagnostic and uses the
+heuristic. Set the policy before compiling. Existing JIT captures retain
+their programs. Explicit kernel options, positive BEAM and NOOPT take
+precedence over POLY_TUNE.
+
+#### Search for a schedule with BEAM
 
 Python `Context(BEAM=2)` and JS `runtime.beam = 2` select kernel beam-search
-width through the same C policy. Zero disables search. Search compiles and
+width through the same C policy. Zero disables BEAM. Search compiles and
 times candidates on the selected backend. WebGPU timing requires the adapter's
 optional `timestamp-query` feature. Without it, candidates are not timed and
 the original kernel is kept.
@@ -1198,7 +1256,9 @@ effect on Wasm or WebGPU.
 
 - Use a version of Clang that accepts
   `-mllvm -force-ordered-reductions`. Compilation fails if the flag is unsupported.
-- Set the option **before compiling or tuning**. The runtime, binary
+- Set the option **before creating the runtime**. The cost partitioner
+  samples it at creation to avoid a separate map when a single ordered
+  loop can handle the sum. The runtime, binary
   and BEAM caches distinguish the two settings, but changing it won't rerun
   BEAM on a graph that already has a schedule.
 - With `BEAM=2`, the search may find a faster schedule that
