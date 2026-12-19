@@ -1069,6 +1069,19 @@ static int cmp_axis_id_desc(const void *a, const void *b) {
   return (ib > ia) - (ib < ia);
 }
 
+/* An explicit LOAD consumes its address mask. Both factors of a plain
+ * dot product must therefore read zero outside the reduction extent.
+ * Earlier PADTOs may already guard the output coordinates. */
+static bool sched_pad_dot_load(PolyCtx *ctx, PolyUOp *u, PolyUOp *rng) {
+  if (u->op != POLY_OP_LOAD || u->n_src != 1) return false;
+  u = u->src[0];
+  while (u->op == POLY_OP_WHERE && u->n_src == 3 && u->src[2]->op == POLY_OP_CONST &&
+         u->src[2]->arg.kind == POLY_ARG_INVALID)
+    u = u->src[1];
+  return u->op == POLY_OP_INDEX && u->n_src == 2 &&
+         poly_uop_in_ranges(ctx, poly_uop_get_idx(ctx, u->src[1]), rng);
+}
+
 /* PADTO gates indexed loads. To exclude a new lane from a reduction, its
  * Invalid value must reach the reduction unconditionally. A pre-existing
  * WHERE can instead select a real fill value, e.g. exp(pad(x, 0)) adds
@@ -1076,6 +1089,12 @@ static int cmp_axis_id_desc(const void *a, const void *b) {
  * by symbolic's unary and binary Invalid propagation rules. */
 static bool sched_pad_guarded_term(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *rng) {
   PolyUOp *term = reduce->src[0];
+  PolyUOp *product = term->op == POLY_OP_CAST && term->n_src == 1 ? term->src[0] : term;
+  if (reduce->arg.kind == POLY_ARG_REDUCE && reduce->arg.reduce.op == POLY_OP_ADD &&
+      product->op == POLY_OP_MUL && product->n_src == 2 &&
+      sched_pad_dot_load(ctx, product->src[0], rng) &&
+      sched_pad_dot_load(ctx, product->src[1], rng))
+    return true;
   /* At the sum itself a zero arm is already the identity. The other arm
    * must still propagate Invalid. Never peel such a mask below another
    * operation, which might turn that zero into a nonzero contribution. */

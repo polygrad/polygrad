@@ -2371,6 +2371,19 @@ TEST(codegen, padto_reduction_needs_an_unconditional_indexed_term) {
     PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "test");
     ok &= poly_test_beam_kernel_action(ctx, sink, caps, pad) == !masked;
   }
+  /* Explicit LOADs can hide Invalid from a later unary op. Only the
+   * plain dot has two zero-filled factors when the range is padded. */
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, x, poly_arg_none());
+  PolyUOp *shift = poly_uop1(ctx, POLY_OP_EXP2, POLY_FLOAT32, load, poly_arg_none());
+  for (int nonlinear = 0; nonlinear < 2; nonlinear++) {
+    PolyUOp *factor = nonlinear ? shift : load;
+    PolyUOp *product = poly_uop_alu2(ctx, POLY_OP_MUL, factor, factor);
+    PolyUOp *sum =
+        poly_uop2(ctx, POLY_OP_REDUCE, POLY_FLOAT32, product, r, poly_arg_reduce(POLY_OP_ADD, 0));
+    PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, dst, sum, poly_arg_none());
+    PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "test");
+    ok &= poly_test_beam_kernel_action(ctx, sink, caps, pad) == !nonlinear;
+  }
   PolyUOp *indices = beam_action_sink(ctx, POLY_AXIS_REDUCE, 4106);
   ok &= poly_test_beam_kernel_action(ctx, indices, caps, pad) == 0;
   poly_ctx_destroy(ctx);
