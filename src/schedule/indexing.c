@@ -3,6 +3,7 @@
 #include "compiler_query.h"
 #include "hashmap.h"
 #include "schedule/indexing.h"
+#include "schedule/partition.h"
 #include "ctx.h"
 #include "device.h"
 #include "uop/upat.h"
@@ -1206,7 +1207,7 @@ static bool pcontig_realizes_ended_axis(
   return false;
 }
 
-bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
+static bool range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink, PolyPartitionState *partition) {
   PolyCtx *ctx = ictx->ctx;
   /* Tinygrad 2026-08-22/a9069c177a9d helpers.py:PCONTIG controls partial-axis
    * realization in schedule/indexing.py. Like other Tinygrad ContextVars in
@@ -1496,13 +1497,36 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
       }
     }
 
+    PolyStageCut cut = {0};
+    if (partition->remaining && n_consumer_rngs && n_out == shape.ndim &&
+        poly_opset_has(POLY_GROUP_ALU, x->op)) {
+      bool realized = poly_is_realized(ictx, x);
+      /* A direct broadcast ends at the consumer. A reshape/expand can pass
+       * those same missing axes back to the producer through ending. */
+      if (n_consumer_rngs == 1 && !realized && (ending->count || broadcast_ending->count)) {
+        cut =
+            poly_partition_reuse(ictx, x, out_rngs, n_out, ending->items, ending->count, partition);
+        if (!cut.stage)
+          cut = poly_partition_reuse(
+              ictx, x, out_rngs, n_out, broadcast_ending->items, broadcast_ending->count, partition
+          );
+      } else if (realized == (n_consumer_rngs > 1) && consumers->count == n_consumer_rngs)
+        cut.stage = poly_partition_map(
+            ictx, x, n_out, consumer_rngs_buf, consumer_rngs_lens, n_consumer_rngs, partition
+        );
+      if (cut.stage && !poly_map_try_set(ictx->non_removable, poly_ptr_hash(x), x, x, poly_ptr_eq))
+        goto node_fail;
+      /* A multi-consumer conflict already created fresh ranges. Preserve
+       * its STAGE without creating a second set of realization axes. */
+      if (realized) cut.stage = false;
+    }
     free(consumer_rngs_buf);
     free(consumer_rngs_lens);
     consumer_rngs_buf = NULL;
     consumer_rngs_lens = NULL;
 
     /* tinygrad parity: if ended ranges flow into elementwise/reduce, realize axes */
-    if (ending->count > 0 &&
+    if ((ending->count > 0 || cut.stage) &&
         (poly_opset_has(POLY_GROUP_ELEMENTWISE, x->op) || is_tensor_reduce(x))) {
       int realize_axes[POLY_MAX_DIMS];
       int n_realize_axes = 0;
@@ -1540,6 +1564,11 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
         for (int i = 0; i < n_realize_axes; i++) {
           int ax = realize_axes[i];
           if (ax >= 0 && ax < n_out && ax < shape.ndim) {
+            if (cut.trailing_extent && ax == n_out - 1) {
+              out_rngs[ax] = new_range(ictx, cut.trailing_extent);
+              if (!out_rngs[ax]) goto node_fail;
+              continue;
+            }
             PolyUOp *dim = poly_uop_shape_dim(ctx, x, ax);
             out_rngs[ax] =
                 dim ? new_range_uop(ictx, dim, POLY_AXIS_WEAK) : new_range(ictx, shape.dims[ax]);
@@ -1548,7 +1577,7 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
       }
     }
 
-    for (int i = 0; i < broadcast_ending->count; i++)
+    for (int i = 0; !cut.stage && i < broadcast_ending->count; i++)
       if (!ending_add(ending, broadcast_ending->items[i])) goto node_fail;
     ending_destroy(NULL, broadcast_ending, NULL);
     broadcast_ending = NULL;
@@ -1560,6 +1589,20 @@ bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
     memset(in_rngs, 0, sizeof(in_rngs));
     int n_in = n_out;
     memcpy(in_rngs, out_rngs, n_out * sizeof(PolyUOp *));
+
+    /* The STAGE closes the full aligned range. Its inputs still have
+     * their original shape. Limit their indices just as a right PAD
+     * would, leaving the consumer's existing prefix mask intact. */
+    if (cut.trailing_extent) {
+      PolyUOp *coord = out_rngs[n_out - 1];
+      PolyUOp *bound = poly_uop_shape_dim(ctx, x, n_out - 1);
+      if (!coord || !bound) goto node_fail;
+      PolyUOp *valid = poly_uop_alu2(ctx, POLY_OP_CMPLT, coord, bound);
+      PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), coord->dtype);
+      if (!valid || !invalid) goto node_fail;
+      in_rngs[n_out - 1] = poly_uop_where(ctx, valid, coord, invalid);
+      if (!in_rngs[n_out - 1]) goto node_fail;
+    }
 
     /* Apply movement op transforms */
     PolyUOp *valid_mask = NULL;
@@ -2007,11 +2050,27 @@ PolyUOp *poly_run_rangeify(PolyCtx *ctx, PolyUOp *sink, bool debug) {
 }
 
 PolyUOp *poly_run_rangeify_counted(PolyCtx *ctx, PolyUOp *sink, bool debug, int *range_count) {
+  PolyPartitionState partition = poly_partition_state(ctx);
+  return poly_run_rangeify_partitioned(ctx, sink, debug, range_count, &partition);
+}
+
+bool poly_range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink) {
+  PolyPartitionState partition = poly_partition_state(ictx->ctx);
+  return range_propagate(ictx, sink, &partition);
+}
+
+PolyUOp *poly_run_rangeify_partitioned(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    bool debug,
+    int *range_count,
+    PolyPartitionState *partition
+) {
   (void)debug;
   if (!ctx || !sink) return NULL;
   PolyIndexingCtx *ictx = poly_indexing_ctx_new(ctx);
   if (!ictx) return NULL;
-  if (!poly_realize_map_build(ictx, sink) || !poly_range_propagate(ictx, sink)) {
+  if (!poly_realize_map_build(ictx, sink) || !range_propagate(ictx, sink, partition)) {
     poly_indexing_ctx_destroy(ictx);
     return NULL;
   }

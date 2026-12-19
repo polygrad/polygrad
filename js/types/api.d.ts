@@ -6,6 +6,7 @@ export interface RuntimeOptions {
   device?: string
   env?: Record<string, string>
   kernels?: boolean
+  partition?: 'base' | 'cost'
   logical?: LogicalPolicy
   webgpuSubmissionPolicy?: 'batched-reuse' | 'separate-fresh'
 }

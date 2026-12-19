@@ -4,6 +4,8 @@ import ctypes
 def bind(lib):
     lib.poly_ctx_clear_caches.restype = ctypes.c_int
     lib.poly_ctx_clear_caches.argtypes = [ctypes.c_void_p]
+    lib.poly_ctx_set_partition_policy.restype = ctypes.c_int
+    lib.poly_ctx_set_partition_policy.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.poly_debug_level.restype = ctypes.c_int
     lib.poly_debug_level.argtypes = []
     lib.poly_diagnostics_version.restype = ctypes.c_int

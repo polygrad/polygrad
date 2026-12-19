@@ -335,13 +335,18 @@ def _bound_model_class(runtime):
 class Runtime:
     """Explicit PolyCtx owner for device/context-scoped Python code."""
 
-    def __init__(self, *, device='auto', logical=None, kernels=None):
+    def __init__(self, *, device='auto', logical=None, kernels=None, partition=None):
       lib = _ffi.get_lib()
       self._device = Device.canonicalize(None if str(device).lower() == 'auto' else device)
       self._ctx = _ffi.new_context()
       self._disposed = False
       try:
           policy = _normalize_logical_policy(logical)
+          if partition is not None:
+              if not isinstance(partition, str) or partition not in ('base', 'cost'):
+                  raise ValueError("partition must be 'base' or 'cost'")
+              if lib.poly_ctx_set_partition_policy(self._ctx, int(partition == 'cost')) != 0:
+                  raise RuntimeError('failed to set partition policy')
           if kernels is not None:
               if not isinstance(kernels, bool):
                   raise TypeError('kernels must be a bool')
@@ -461,9 +466,9 @@ class Runtime:
       return False
 
 
-def create(*, device='auto', logical=None, kernels=None):
+def create(*, device='auto', logical=None, kernels=None, partition=None):
     """Create an explicit Polygrad runtime/context."""
-    return Runtime(device=device, logical=logical, kernels=kernels)
+    return Runtime(device=device, logical=logical, kernels=kernels, partition=partition)
 
 
 __all__ = [

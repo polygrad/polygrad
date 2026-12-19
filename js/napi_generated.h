@@ -13,6 +13,24 @@ static napi_value napi_poly_ctx_clear_caches(napi_env env, napi_callback_info in
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_ctx_set_partition_policy(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_ctx_set_partition_policy: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  int32_t a1;
+  napi_value v1;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[1], &v1));
+  NAPI_CALL(env, napi_get_value_int32(env, v1, &a1));
+  int rc = poly_ctx_set_partition_policy(a0, a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_debug_level(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 0;

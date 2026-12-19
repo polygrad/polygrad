@@ -6,6 +6,7 @@ import math
 import numpy as np
 import os
 import pytest
+import shutil
 import subprocess
 import sys
 import weakref
@@ -88,6 +89,342 @@ def test_large_gather_single_kernel_and_signed_zero(device, operation, n):
         np.testing.assert_array_equal(actual, data[indices])
         np.testing.assert_array_equal(np.signbit(actual), np.signbit(data[indices]))
         assert rt.GlobalCounters.kernel_count - before == 1
+
+
+@pytest.mark.parametrize("device", ["CPU", "CUDA"])
+def test_partition_reuses_broadcast_across_reduction(device, monkeypatch):
+    if device == "CUDA" and not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=(4096, 16))
+    v = rng.normal(size=4096)
+    monkeypatch.setenv("POLY_PARTITION", "cost")
+    # Isolate broadcast reuse from the independent partial-reduction decision.
+    monkeypatch.setenv("REDUCEOP_SPLIT_THRESHOLD", "32768")
+    with Runtime(device=device) as cost, Runtime(device=device, partition="base") as base:
+        for rt, expected in ((base, 1), (cost, 2)):
+            w, x = rt.Tensor(a).realize(), rt.Tensor(v).realize()
+            result = (x.exp().reshape(4096, 1) * w).sum(axis=0)
+            before = rt.GlobalCounters.kernel_count
+            actual = result.numpy()
+            assert rt.GlobalCounters.kernel_count - before == expected
+            np.testing.assert_allclose(actual, np.exp(v) @ a, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("rows,cols,fn,ref,expected", [
+    (512, 8, Tensor.tanh, np.tanh, 2),
+    (32768, 8, Tensor.exp, np.exp, 3),
+    (4096, 8, Tensor.square, np.square, 1),
+])
+def test_cost_partition_views_and_replay(rows, cols, fn, ref, expected):
+    rng = np.random.default_rng(108)
+    with Runtime(device='CPU', partition='cost') as rt:
+        inputs = [(rng.normal(size=rows), rng.normal(size=(rows, cols))) for _ in range(3)]
+        f = rt.jit(lambda x, a: (fn(x).reshape(rows, 1) * a).sum(0))
+        try:
+            for i, (x, a) in enumerate(inputs):
+                args = rt.Tensor(x).realize(), rt.Tensor(a).realize()
+                before = rt.GlobalCounters.kernel_count
+                result = f(*args).numpy()
+                if i == 0:
+                    assert rt.GlobalCounters.kernel_count - before == expected
+                np.testing.assert_allclose(result, ref(x) @ a, rtol=1e-9, atol=1e-9)
+            assert f.replay_count == 1
+        finally:
+            f.reset()
+
+
+@pytest.mark.parametrize("budget,outer,expected", [
+    (0, True, 1), (16383, True, 1), (16384, True, 2), (16384, False, 1),
+])
+def test_cost_partition_output_order_and_byte_limit(monkeypatch, budget, outer, expected):
+    rng = np.random.default_rng(42)
+    x = rng.uniform(-1, 1, 2048)
+    w = rng.uniform(-1, 1, (16, 2048) if outer else (2048, 16))
+    monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget))
+    with Runtime(device="CPU", partition="cost") as rt:
+        monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", "0")
+        u, a = rt.Tensor(x).realize(), rt.Tensor(w).realize()
+        y = u.sin() * a if outer else u.sin().reshape(2048, 1) * a
+        before = rt.GlobalCounters.kernel_count
+        actual = y.numpy()
+        assert rt.GlobalCounters.kernel_count - before == expected
+        np.testing.assert_allclose(actual, w * (np.sin(x) if outer else np.sin(x)[:, None]),
+                                   rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("partition,options,kernels", [
+    ("base", {}, 1),
+    ("cost", {}, 2),
+    ("cost", {"POLY_PARTITION_MAX_BYTES": "1"}, 1),
+    ("cost", {"SPLIT_REDUCEOP": "0"}, 1),
+    ("cost", {"REDUCEOP_SPLIT_THRESHOLD": "32768"}, 1),
+])
+def test_partition_cuda_reduction_parallelism(monkeypatch, partition, options, kernels):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    for key in ("POLY_PARTITION_MAX_BYTES", "SPLIT_REDUCEOP", "REDUCEOP_SPLIT_THRESHOLD",
+                "REDUCEOP_SPLIT_SIZE"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in options.items():
+        monkeypatch.setenv(key, value)
+    x = np.random.default_rng(108).normal(size=(4, 8192))
+    with Runtime(device="CUDA", partition=partition) as rt:
+        u = rt.Tensor(x).realize()
+        y = u.square().sum(-1)
+        before = rt.GlobalCounters.kernel_count
+        actual = y.numpy()
+        assert rt.GlobalCounters.kernel_count - before == kernels
+        np.testing.assert_allclose(actual, (x * x).sum(-1), rtol=1e-10)
+
+
+@pytest.mark.parametrize("dtype,cols,axis", [
+    (np.float32, 4099, 1),
+    (np.float64, 7842, 0),
+    (np.float64, 11991, 1),
+    (np.float64, 32771, 1),
+    (np.float64, 65537, 1),
+])
+def test_partition_cuda_irregular_sum(dtype, cols, axis, monkeypatch):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    values = np.random.default_rng(42).uniform(-0.2, 0.2, (5, cols)).astype(dtype)
+    if not axis:
+        values = values.T.copy()
+    # Padding must be neutral after the nonlinear map. exp(0) is not neutral.
+    expected = np.exp(values.astype(np.float64)).sum(axis=axis)
+    for policy, budget, count in (("cost", 0, 1), ("base", 65536, 1), ("cost", 65536, 2)):
+        monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget))
+        with Runtime(device="CUDA", partition=policy) as rt:
+            x = rt.Tensor(values).realize()
+            y = x.exp().sum(axis=axis)
+            before = rt.GlobalCounters.kernel_count
+            actual = y.numpy()
+            assert rt.GlobalCounters.kernel_count - before == count
+            if dtype == np.float32 and count == 1:
+                # The unsplit odd-length baseline adds serially, unlike NumPy sum.
+                serial = np.add.accumulate(np.exp(values), axis=axis).take(-1, axis=axis)
+                np.testing.assert_allclose(actual, serial, rtol=5e-7)
+            else:
+                np.testing.assert_allclose(actual, expected, rtol=5e-7 if dtype == np.float32 else 2e-12)
+            np.testing.assert_array_equal(x.numpy(), values)
+
+
+@pytest.mark.parametrize("rows,groups,cols,dtype,equality,kernels", [
+    (1, 256, 4096, np.float32, True, 1),
+    (1, 256, 4096, np.float32, False, 2),
+    (1, 5, 1025, np.float64, True, 2),
+    (8, 6, 4099, np.float64, True, 2),
+    (8, 16, 4099, np.float64, True, 3),
+])
+def test_partition_cuda_conditional_reuse(rows, groups, cols, dtype, equality, kernels, monkeypatch):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    # Eight 4099-element rows can fit the unpadded producer and partials,
+    # but not aligned storage. The small 1025-element case has spare capacity.
+    monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str((rows * cols + 2048) * np.dtype(dtype).itemsize))
+    rng = np.random.default_rng(180)
+    a = rng.uniform(0.1, 0.9, (rows, 1, cols)).astype(dtype)
+    bias = rng.uniform(0.0, 0.1, cols).astype(dtype)
+    tags = rng.integers(0, groups, (1, 1, cols), dtype=np.int32)
+    ids = np.arange(groups, dtype=np.int32).reshape(1, groups, 1)
+    mask = tags == ids if equality else tags < ids
+    expected = np.where(mask, np.sin(a.astype(np.float64) + bias), 0).sum(-1)
+    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+        x, y, labels, bins = (rt.Tensor(v).realize() for v in (a, bias, tags, ids))
+        keep = labels == bins if equality else labels < bins
+        before = rt.GlobalCounters.kernel_count
+        actual = keep.where((x + y).sin(), 0.).sum(-1).numpy()
+        np.testing.assert_allclose(actual, expected, rtol=3e-6 if dtype == np.float32 else 2e-12)
+        assert rt.GlobalCounters.kernel_count - before == kernels
+
+
+@pytest.mark.parametrize("spare,kernels", [(-1, 2), (0, 3)])
+def test_partition_cuda_stage_tail_budget(spare, kernels, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    # The 48 output rows use 32 partials each. The 8 producer rows need
+    # 125 extra elements each to fill complete 128-element tiles.
+    budget = (48 * 32 + 8 * 4224) * 8
+    monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget + spare))
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    rng = np.random.default_rng(411)
+    with Runtime(device="CUDA", partition="cost", kernels=False) as rt, Context(BEAM=0, NOOPT=0):
+        run = rt.jit(lambda x, y, labels, bins: (labels == bins).where((x + y).log(), 0.).sum(-1))
+        try:
+            for step in range(3):
+                a = rng.uniform(1.05, 2., (8, 1, 4099))
+                bias = rng.uniform(0., 0.1, a.shape[-1])
+                labels = rng.integers(0, 6, a.shape[-1], dtype=np.int32)
+                groups = np.arange(6, dtype=np.int32).reshape(1, 6, 1)
+                inputs = [rt.Tensor(v).realize() for v in (a, bias, labels, groups)]
+                capfd.readouterr()
+                before = rt.GlobalCounters.kernel_count
+                out = run(*inputs).numpy()
+                expected = np.where(labels == groups, np.log(a + bias), 0.).sum(-1)
+                np.testing.assert_allclose(out, expected, rtol=2e-12)
+                if step == 0:
+                    assert rt.GlobalCounters.kernel_count - before == kernels
+                    assert ("data0_33792" in capfd.readouterr().err) == (kernels == 3)
+                np.testing.assert_array_equal(inputs[0].numpy(), a)
+            assert run.replay_count == 1
+        finally:
+            run.reset()
+
+
+@pytest.mark.parametrize("selector", ["labels", "threshold"])
+def test_partition_cuda_masked_sum(selector, monkeypatch):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    rng = np.random.default_rng(16)
+    x = rng.uniform(0.1, 0.9, (8, 1, 4099))
+    labels = rng.integers(0, 16, (1, 1, x.shape[-1]), dtype=np.int32)
+    groups = np.arange(1, 17, dtype=np.int32).reshape(1, 16, 1)
+    mask = labels + 1 == groups if selector == "labels" else x < groups / 16
+    expected = np.where(mask, x, 0.).sum(-1)
+    for policy, budget, count in (("base", 65536, 1), ("cost", 1, 1), ("cost", 65536, 2)):
+        monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget))
+        with Runtime(device="CUDA", partition=policy, kernels=False) as rt:
+            a, tags, bins = (rt.Tensor(v).realize() for v in (x, labels, groups))
+            keep = tags + 1 == bins if selector == "labels" else a < bins.cast(dtypes.float64) / 16
+            result = keep.where(a, 0.).sum(-1)
+            before = rt.GlobalCounters.kernel_count
+            out = result.numpy()
+            assert rt.GlobalCounters.kernel_count - before == count
+            np.testing.assert_allclose(out, expected, rtol=2e-12)
+            np.testing.assert_array_equal(a.numpy(), x)
+
+
+@pytest.mark.parametrize("spare,kernels", [(-1, 2), (0, 3)])
+def test_partition_cuda_padded_reuse_and_replay(monkeypatch, spare, kernels):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    # Charge 16 partials per output and only the unpadded producer.
+    budget = (8 * 16 * 16 + 8 * 4099) * 8
+    monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget + spare))
+    rng = np.random.default_rng(16)
+    with Runtime(device="CUDA", partition="cost", kernels=False) as rt:
+        run = rt.jit(lambda x, labels, bins: (labels == bins).where(x.exp(), 0.).sum(-1))
+        try:
+            for step in range(3):
+                x = rng.uniform(-0.2, 0.2, (8, 1, 4099))
+                tags = rng.integers(0, 16, (1, 1, x.shape[-1]), dtype=np.int32)
+                groups = np.arange(16, dtype=np.int32).reshape(1, 16, 1)
+                inputs = [rt.Tensor(v).realize() for v in (x, tags, groups)]
+                before = rt.GlobalCounters.kernel_count
+                actual = run(*inputs).numpy()
+                if step == 0:
+                    assert rt.GlobalCounters.kernel_count - before == kernels
+                expected = np.where(tags == groups, np.exp(x), 0.).sum(-1)
+                np.testing.assert_allclose(actual, expected, rtol=2e-12)
+            assert run.replay_count == 1
+        finally:
+            run.reset()
+
+
+@pytest.mark.parametrize("operation", ["log", "reciprocal"])
+def test_partition_cuda_padding_masks_domain_errors(operation):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    # Padding the input would evaluate log(0) or 1/0 in the extra lanes.
+    a = np.random.default_rng(16).uniform(1.1, 3.0, size=(5, 4099))
+    expected = getattr(np, operation)(a).sum(axis=-1)
+    with Runtime(device="CUDA", partition="cost") as rt:
+        x = rt.Tensor(a).realize()
+        y = getattr(x, operation)().sum(-1)
+        before = rt.GlobalCounters.kernel_count
+        out = y.numpy()
+        assert rt.GlobalCounters.kernel_count - before == 2
+        assert np.isfinite(out).all()
+        np.testing.assert_allclose(out, expected, rtol=2e-12)
+        np.testing.assert_array_equal(x.numpy(), a)
+
+
+@pytest.fixture
+def clang_map_partition(monkeypatch):
+    clang = shutil.which("clang")
+    if not clang:
+        pytest.skip("splitting a single-use map for vectorization requires Clang")
+    monkeypatch.setenv("CC", clang)
+    monkeypatch.setenv("POLY_CPU_ORDERED_REDUCTIONS", "0")
+
+
+@pytest.mark.usefixtures("clang_map_partition")
+@pytest.mark.parametrize("operation,reference,base,cost", [
+    (lambda x: x.exp().sum(-1), lambda x: np.exp(x).sum(-1), 1, 2),
+    (lambda x: (x + 1).log().sum(-1), lambda x: np.log1p(x).sum(-1), 1, 2),
+    (lambda x: x.tanh().sum(-1), lambda x: np.tanh(x).sum(-1), 1, 2),
+    (lambda x: x.sin().sum(-1), lambda x: np.sin(x).sum(-1), 1, 1),
+    (lambda x: x.square().sum(-1), lambda x: (x * x).sum(-1), 1, 1),
+    (lambda x: x.softmax(-1), lambda x: np.exp(x) / np.exp(x).sum(-1, keepdims=True), 3, 4),
+])
+def test_cpu_partition_before_reduction(operation, reference, base, cost, monkeypatch):
+    x = np.random.default_rng(42).uniform(-0.25, 0.25, (8, 1024))
+    for policy, budget, expected in (("base", x.nbytes, base), ("cost", x.nbytes, cost),
+                                     ("cost", x.nbytes - 1, base)):
+        monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget))
+        with Runtime(device="CPU", partition=policy) as rt:
+            a = rt.Tensor(x).realize()
+            y = operation(a)
+            before = rt.GlobalCounters.kernel_count
+            actual = y.numpy()
+            assert rt.GlobalCounters.kernel_count - before == expected
+            np.testing.assert_allclose(actual, reference(x), rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.usefixtures("clang_map_partition")
+@pytest.mark.parametrize("op,ref", [
+    (lambda x, b: (x - b).exp(), lambda x, b: np.exp(x - b)),
+    (lambda x, b: (1 + x) ** b, lambda x, b: np.power(1 + x, b)),
+])
+def test_cpu_partition_multi_input_map(op, ref):
+    rng = np.random.default_rng(42)
+    x = rng.uniform(-0.25, 0.25, (8, 1024))
+    bias = rng.uniform(-0.25, 0.25, 1024)
+    for policy, kernels in (("base", 1), ("cost", 2)):
+        with Runtime(device="CPU", partition=policy) as rt:
+            a, b = rt.Tensor(x).realize(), rt.Tensor(bias).realize()
+            y = op(a, b).sum(-1)
+            before = rt.GlobalCounters.kernel_count
+            actual = y.numpy()
+            assert rt.GlobalCounters.kernel_count - before == kernels
+            np.testing.assert_allclose(actual, ref(x, bias).sum(-1), rtol=1e-10)
+
+
+@pytest.mark.parametrize("budget,kernels", [(65536, 2), (67584, 3)])
+def test_partition_cuda_reuse_and_partials_share_one_budget(monkeypatch, budget, kernels):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    for key in ("SPLIT_REDUCEOP", "REDUCEOP_SPLIT_THRESHOLD", "REDUCEOP_SPLIT_SIZE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("POLY_PARTITION_MAX_BYTES", str(budget))
+    rng = np.random.default_rng(108)
+    x, w = rng.normal(size=8192), rng.normal(size=(4, 8192))
+    with Runtime(device="CUDA", partition="cost") as rt:
+        u, a = rt.Tensor(x).realize(), rt.Tensor(w).realize()
+        # 64 partial sums per output take 2048 bytes, leaving space for the
+        # 65536-byte transform only in the second configuration.
+        y = (u.exp() * a).sum(-1)
+        before = rt.GlobalCounters.kernel_count
+        actual = y.numpy()
+        assert rt.GlobalCounters.kernel_count - before == kernels
+        np.testing.assert_allclose(actual, w @ np.exp(x), rtol=1e-10, atol=1e-10)
+
+
+def test_partition_configuration(monkeypatch):
+    for bad in (True, 'fast', 0):
+        with pytest.raises(ValueError, match='partition'):
+            Runtime(partition=bad)
+    with Runtime(device='CPU', partition='cost') as rt:
+        set_policy = _ffi.get_lib().poly_ctx_set_partition_policy
+        assert set_policy(None, 0) == set_policy(rt._ctx, 2) == -1
+        assert set_policy(rt._ctx, 0) == 0
+        rt.Tensor([1., 2.]).square().realize()
+        assert set_policy(rt._ctx, 0) == 0
+        assert set_policy(rt._ctx, 1) == -1
+    monkeypatch.setenv("POLY_PARTITION", "unknown")
+    with pytest.raises(RuntimeError, match='POLY_PARTITION'):
+        Runtime()
 
 
 @pytest.mark.parametrize('operation', ['getitem', 'gather'])

@@ -165,6 +165,7 @@
   "poly_create_schedule": {"exclude":"C-only"},
   "poly_ctx_arena": {"exclude":"C-only"},
   "poly_ctx_clear_caches": {"frontend":"status"},
+  "poly_ctx_set_partition_policy": {"frontend":"status"},
   "poly_ctx_collect": {"manual":["python","native","wasm"]},
   "poly_ctx_destroy": {"manual":["python","native","wasm"]},
   "poly_ctx_get_logical_policy": {"manual":["python","native","wasm"]},

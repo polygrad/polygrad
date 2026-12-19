@@ -12,6 +12,7 @@
 #endif
 #include "codegen/codegen.h"
 #include "runtime/checked.h"
+#include "runtime/target.h"
 #include "error.h"
 #include "utils.h"
 #include <stdio.h>
@@ -79,6 +80,10 @@ typedef struct {
 /* cuDeviceGetAttribute IDs (used instead of deprecated cuDeviceComputeCapability) */
 #define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR 75
 #define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR 76
+#define CU_DEVICE_ATTRIBUTE_WARP_SIZE 10
+#define CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT 16
+#define CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE 38
+#define CU_DEVICE_ATTRIBUTE_SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO 87
 
 /* NVRTC types */
 
@@ -231,6 +236,9 @@ static int cuda_result(
 }
 static pthread_once_t cuda_once = PTHREAD_ONCE_INIT;
 static int cuda_init_status = -1;
+static pthread_once_t cuda_probe_once = PTHREAD_ONCE_INIT;
+static CUdevice cuda_device = -1;
+static PolyTargetInfo cuda_target = {.total_bytes = SIZE_MAX};
 static CUcontext cuda_ctx = NULL;
 static int cuda_arch_major = 0;
 static int cuda_arch_minor = 0;
@@ -252,7 +260,7 @@ static void *load_sym(void *lib, const char *name) {
 
 /* Load libraries + resolve all symbols */
 
-static bool load_cuda_libs(void) {
+static bool load_cuda_driver(void) {
   PolyDiagnostic *diagnostic = &cuda_init_error;
   /* Try common library names */
   cuda_api.libcuda = dlopen("libcuda.so.1", RTLD_LAZY);
@@ -266,6 +274,21 @@ static bool load_cuda_libs(void) {
     return false;
   }
 
+  /* Resolve CUDA driver symbols */
+#define LOAD_CUDA(name)                                                                            \
+  do {                                                                                             \
+    *(void **)&cuda_api.name = load_sym(cuda_api.libcuda, #name);                                  \
+    if (!cuda_api.name) return false;                                                              \
+  } while (0)
+
+  LOAD_CUDA(cuInit);
+  LOAD_CUDA(cuDeviceGet);
+  LOAD_CUDA(cuDeviceGetAttribute);
+  return true;
+}
+
+static bool load_cuda_libs(void) {
+  PolyDiagnostic *diagnostic = &cuda_init_error;
   cuda_api.libnvrtc = dlopen("libnvrtc.so.12", RTLD_LAZY);
   if (!cuda_api.libnvrtc) cuda_api.libnvrtc = dlopen("libnvrtc.so", RTLD_LAZY);
   if (!cuda_api.libnvrtc) {
@@ -279,20 +302,10 @@ static bool load_cuda_libs(void) {
     return false;
   }
 
-  /* Resolve CUDA driver symbols */
-#define LOAD_CUDA(name)                                                                            \
-  do {                                                                                             \
-    *(void **)&cuda_api.name = load_sym(cuda_api.libcuda, #name);                                  \
-    if (!cuda_api.name) return false;                                                              \
-  } while (0)
-
-  LOAD_CUDA(cuInit);
-  LOAD_CUDA(cuDeviceGet);
   LOAD_CUDA(cuCtxCreate_v2);
   LOAD_CUDA(cuCtxPushCurrent_v2);
   LOAD_CUDA(cuCtxPopCurrent_v2);
   LOAD_CUDA(cuCtxDestroy_v2);
-  LOAD_CUDA(cuDeviceGetAttribute);
   LOAD_CUDA(cuMemAlloc_v2);
   LOAD_CUDA(cuMemFree_v2);
   LOAD_CUDA(cuMemcpyHtoD_v2);
@@ -361,11 +374,17 @@ static bool load_cuda_libs(void) {
   return true;
 }
 
-/* Public API */
+static int cuda_attribute(int id) {
+  int value = 0;
+  if (cuda_api.cuDeviceGetAttribute(&value, id, cuda_device) != CUDA_SUCCESS || value < 0) return 0;
+  return value;
+}
 
-static void cuda_initialize(void) {
+/* A physical CUDA graph can be scheduled before any tensor is resident.
+ * Probe the same device once, independently of NVRTC and context creation. */
+static void cuda_probe_device(void) {
   PolyDiagnostic *diagnostic = &cuda_init_error;
-  if (!load_cuda_libs()) return;
+  if (!load_cuda_driver()) return;
 
   CUresult err;
 
@@ -407,8 +426,29 @@ static void cuda_initialize(void) {
     return;
   }
 
-  err = cuda_result(
-      diagnostic, cuda_api.cuCtxCreate_v2(&cuda_ctx, 0, dev), "cuda", "device.cuda",
+  cuda_device = dev;
+  cuda_target.processors = cuda_attribute(CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
+  cuda_target.warp_size = cuda_attribute(CU_DEVICE_ATTRIBUTE_WARP_SIZE);
+  cuda_target.cache_bytes = (size_t)cuda_attribute(CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE);
+  cuda_target.fp32_per_fp64 =
+      cuda_attribute(CU_DEVICE_ATTRIBUTE_SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO);
+  CUresult (*total_mem)(size_t *, CUdevice);
+  *(void **)&total_mem = dlsym(cuda_api.libcuda, "cuDeviceTotalMem_v2");
+  size_t capacity;
+  if (total_mem && total_mem(&capacity, dev) == CUDA_SUCCESS) cuda_target.total_bytes = capacity;
+}
+
+PolyTargetInfo poly_cuda_target_info(void) {
+  pthread_once(&cuda_probe_once, cuda_probe_device);
+  return cuda_target;
+}
+
+static void cuda_initialize(void) {
+  pthread_once(&cuda_probe_once, cuda_probe_device);
+  if (cuda_device < 0 || !load_cuda_libs()) return;
+  PolyDiagnostic *diagnostic = &cuda_init_error;
+  CUresult err = cuda_result(
+      diagnostic, cuda_api.cuCtxCreate_v2(&cuda_ctx, 0, cuda_device), "cuda", "device.cuda",
       "cuCtxCreate_v2"
   );
   if (err != CUDA_SUCCESS) {

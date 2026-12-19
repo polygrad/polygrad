@@ -111,6 +111,9 @@ struct PolyCtx {
   PolyLogicalPolicy logical_policy;
   int kernel_policy; /* -1 Wasm GEMM only, 0 off, 1 all; environment sampled at creation */
   bool kernel_policy_locked;
+  bool cost_partition; /* Fixed with kernel selection at the first lowering. */
+  bool partition_vectorize_map;
+  size_t partition_max_bytes;
   bool gather_collapse; /* Fixed for the lifetime of the context's schedule cache. */
   PolyFrontendBufferReleaseFn frontend_buffer_release;
   PolyDiagnostic last_error; /* Read only when last_error_severity == 2. */

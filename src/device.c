@@ -3,6 +3,7 @@
 
 #include "device.h"
 #include "runtime/checked.h"
+#include "runtime/target.h"
 #include "ctx.h"
 #include "utils.h"
 #include "engine/schedule.h"
@@ -22,6 +23,46 @@
 #endif
 
 static _Thread_local PolyFrontendBufferReleaseFn g_frontend_buffer_release = NULL;
+
+/* The runtime compiler can differ from the one that built Polygrad. With
+ * CC unset the native renderer may fall back to GCC. Scalar loops and 2D
+ * register tiles both depend on Clang's vectorizer. Ordered reductions
+ * require LLVM flags and forbid the GCC fallback. */
+bool poly_cpu_clang_loops(void) {
+  if (poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS")) return true;
+  const char *cc = getenv("CC");
+  if (!cc) return false;
+  const char *base = strrchr(cc, '/');
+  base = base ? base + 1 : cc;
+  return !strcmp(base, "clang") ||
+         (!strncmp(base, "clang-", 6) && base[6] >= '0' && base[6] <= '9');
+}
+
+PolyTargetInfo poly_target_info(PolyDevice device) {
+#ifdef POLY_HAS_CUDA
+  if (device == POLY_DEVICE_CUDA) return poly_cuda_target_info();
+#endif
+  PolyTargetInfo info = {.total_bytes = SIZE_MAX};
+  /* The Wasm runner executes one work item at a time in this module. */
+  if (device == POLY_DEVICE_WASM) info.processors = 1;
+#ifndef __EMSCRIPTEN__
+  if (device == POLY_DEVICE_CPU) {
+    info.processors = poly_getenv_flag_default("THREADS", true) ? poly_cpu_thread_count() : 1;
+#ifdef _SC_LEVEL3_CACHE_SIZE
+    long cache = sysconf(_SC_LEVEL3_CACHE_SIZE);
+    if (cache > 0) info.cache_bytes = (size_t)cache;
+#endif
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+    long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    if (pages >= 0 && page > 0 && (size_t)pages <= SIZE_MAX / (size_t)page)
+      info.total_bytes = (size_t)pages * (size_t)page;
+#endif
+  }
+#else
+  (void)device;
+#endif
+  return info;
+}
 
 #ifdef POLY_TESTING
 static _Thread_local int buffer_handle_fail_after = -1;

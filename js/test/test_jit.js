@@ -53,6 +53,37 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  await test('lifetime: partition policy preserves projection values when replay inputs change', async () => {
+    await assertThrowsAsync(() => createRuntime({ partition: 'unknown' }), 'partition')
+    for (const partition of ['base', 'cost']) {
+      const rt = await createRuntime({ partition })
+      const x = new rt.Tensor(new Float32Array(512))
+      const w = new rt.Tensor(new Float32Array(512 * 8).fill(1)).reshape(512, 8)
+      const f = rt.jitAsync((a, b) => a.exp().reshape(512, 1).mul(b).sum(0))
+      try {
+        await x.realizeAsync(w)
+        let first = true
+        for (const value of [0, 0, Math.LN2, -Math.LN2]) {
+          await x.copyFromAsync(new Float32Array(512).fill(value))
+          const before = rt.stats().coreStats.kernelCount
+          const out = await f(x, w)
+          if (first && x.device === 'WASM') {
+            const count = rt.stats().coreStats.kernelCount - before
+            assert(count === (partition === 'cost' ? 2 : 1), 'unexpected WASM projection kernels ' + count)
+          }
+          first = false
+          assertClose(await out.toArrayAsync(), new Array(8).fill(512 * Math.exp(value)), 2e-3)
+        }
+        assert(f.stats().replayCount === 2, 'projection did not replay')
+      } finally {
+        await f.dispose()
+        await x.dispose()
+        await w.dispose()
+        await rt.dispose()
+      }
+    }
+  })
+
   await test('lifetime: state-only JIT reads current buffers with no Tensor arguments', async () => {
     const pg = await createRuntime()
     const source = new pg.Tensor(Float32Array.of(2, 4)), target = new pg.Tensor(Float32Array.of(0, 0))

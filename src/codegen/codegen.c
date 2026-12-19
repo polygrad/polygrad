@@ -20,6 +20,7 @@
 #include "bigint.h"
 #include "engine/schedule.h"
 #include "schedule/indexing.h"
+#include "schedule/reduction.h"
 #include "schedule/multi.h"
 #include "schedule/rangeify.h"
 #include "codegen/simplify.h"
@@ -1951,8 +1952,7 @@ static PolyUOp *poly_apply_opts_heuristic(
    * Try GROUPTOP(16) on the first few REDUCE axes when the output footprint
    * is small enough. If grouping succeeds, stop here like tinygrad and do not
    * fall through into the later reduce-unroll heuristic. */
-  if (caps.has_local &&
-      sched_output_prod_upcastable(&s) <= (poly_getenv_flag("NOLOCALS") ? 240 : 2048)) {
+  if (caps.has_local && sched_output_prod_upcastable(&s) <= poly_group_reduce_max_outputs()) {
     for (int axis = 0; axis < 3; axis++) {
       int ridx = -1, remaining = axis;
       for (int i = 0; i < s.n_rngs; i++) {
@@ -1963,7 +1963,7 @@ static PolyUOp *poly_apply_opts_heuristic(
       }
       if (ridx < 0) break;
       /* apply_opt/shift_to proves symbolic divisibility; no static-size guard. */
-      if (sched_apply_int_opt(&s, caps, POLY_OPT_GROUPTOP, axis, 16)) {
+      if (sched_apply_int_opt(&s, caps, POLY_OPT_GROUPTOP, axis, POLY_REDUCE_GROUP_SIZE)) {
         break;
       }
     }

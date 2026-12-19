@@ -5,12 +5,14 @@
 #include "hashmap.h"
 #include "error.h"
 #include "device.h"
+#include "runtime/target.h"
 #include "engine/schedule.h"
 #include "uop/ops.h"
 #include "utils.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <stddef.h>
+#include <limits.h>
 #include <string.h>
 
 _Thread_local PolyCompilerQuery *poly_active_compiler_query;
@@ -86,6 +88,11 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   PolyLogicalPolicy logical_policy = POLY_LOGICAL_UNTIL_REALIZE;
   if (logical_env && !logical_policy_from_env(logical_env, &logical_policy))
     return ctx_new_failure(d, "INVALID_CONFIGURATION", "invalid POLY_LOGICAL: expected 0, 1, or 2");
+  const char *partition = getenv("POLY_PARTITION");
+  if (partition && strcmp(partition, "base") && strcmp(partition, "cost"))
+    return ctx_new_failure(
+        d, "INVALID_CONFIGURATION", "invalid POLY_PARTITION: expected base or cost"
+    );
   PolyCtx *ctx = poly_compiler_malloc(sizeof(PolyCtx));
   if (!ctx) return ctx_new_failure(d, "OUT_OF_MEMORY", "context allocation failed");
   ctx->error_scope = NULL;
@@ -98,6 +105,11 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->arena = poly_arena_new(0);
   ctx->kernel_policy = getenv("POLY_KERNELS") ? poly_getenv_int("POLY_KERNELS", 0) == 1 : -1;
   ctx->kernel_policy_locked = false;
+  ctx->cost_partition = partition && !strcmp(partition, "cost");
+  ctx->partition_vectorize_map =
+      poly_cpu_clang_loops() && !poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS");
+  int budget = poly_getenv_int("POLY_PARTITION_MAX_BYTES", INT_MAX);
+  ctx->partition_max_bytes = budget > 0 ? (size_t)budget : 0;
   ctx->gather_collapse = poly_getenv_flag_default("POLY_GATHER_COLLAPSE", true);
   ctx->scratch = poly_arena_new(0);
   ctx->cse = poly_map_try_new(256);
@@ -856,6 +868,13 @@ int poly_ctx_set_kernel_policy(PolyCtx *ctx, int policy) {
    * policy. Each context has its own caches; choose policy before lowering. */
   if (ctx->kernel_policy_locked && ctx->kernel_policy != policy) return -1;
   ctx->kernel_policy = policy;
+  return 0;
+}
+
+int poly_ctx_set_partition_policy(PolyCtx *ctx, int policy) {
+  if (!ctx || (policy != POLY_PARTITION_BASE && policy != POLY_PARTITION_COST)) return -1;
+  if (ctx->kernel_policy_locked && ctx->cost_partition != policy) return -1;
+  ctx->cost_partition = policy == POLY_PARTITION_COST;
   return 0;
 }
 

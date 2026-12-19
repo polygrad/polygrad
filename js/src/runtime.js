@@ -26,6 +26,9 @@ function normalizeOptions(opts) {
   if (options.kernels != null && typeof options.kernels !== 'boolean') {
     throw new TypeError('kernels must be a boolean')
   }
+  if (options.partition != null && !['base', 'cost'].includes(options.partition)) {
+    throw new TypeError("partition must be 'base' or 'cost'")
+  }
   if (options.webgpuSubmissionPolicy !== undefined) {
     if (!['batched-reuse', 'separate-fresh'].includes(options.webgpuSubmissionPolicy)) {
       throw new TypeError("webgpuSubmissionPolicy must be 'batched-reuse' or 'separate-fresh'")
@@ -443,6 +446,10 @@ function canRunDeviceId(core, device) {
 }
 
 function runtimeFromCore(binding, options) {
+  if (options.partition != null &&
+      binding.ffi.poly_ctx_set_partition_policy(binding.ctx, Number(options.partition === 'cost')) !== 0) {
+    throw new Error('failed to set partition policy')
+  }
   if (options.kernels != null && binding.ffi.poly_ctx_set_kernel_policy(binding.ctx, Number(options.kernels)) !== 0) {
     throw new Error('failed to set kernel policy')
   }

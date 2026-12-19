@@ -10,6 +10,7 @@
 #include "../src/engine/realize.h"
 #include "../src/ctx.h"
 #include "../src/schedule/indexing.h"
+#include "../src/schedule/partition.h"
 #include "../src/schedule/multi.h"
 #include "../src/codegen/codegen.h"
 #include "../src/frontend.h"
@@ -7495,6 +7496,316 @@ TEST(rangeify, spec_kernel_graph_rejects_unsupported_direct_node) {
   ASSERT_FALSE(poly_type_verify_kernel_graph(ctx, poly_uop_sink1(ctx, noop)));
 
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+/* A column projection has a shared row transform. Counting CALLs alone
+ * misses a split that still recomputes the transform in the reduction. */
+static PolyUOp *projection_schedule(
+    PolyCtx *ctx,
+    int64_t rows,
+    int64_t cols,
+    PolyOps transform,
+    bool implicit
+) {
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT64, rows, POLY_DEVICE_CPU);
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT64, rows * cols, POLY_DEVICE_CPU);
+  PolyUOp *v = poly_uop1(ctx, transform, POLY_FLOAT64, x, poly_arg_none());
+  if (!implicit) v = poly_uop_reshape(ctx, v, (int64_t[]){rows, 1}, 2);
+  int64_t dims[] = {implicit ? cols : rows, implicit ? rows : cols};
+  PolyUOp *matrix = poly_uop_reshape(ctx, a, dims, 2);
+  PolyUOp *product = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT64, matrix, v, poly_arg_none());
+  PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, product, (int64_t[]){implicit}, 1);
+  PolyUOp *out = NULL;
+  PolyUOp *call = poly_transform_to_call(ctx, &sum, 1, &out);
+  PolyVarBinding *vars = NULL;
+  int n_vars = 0;
+  PolyUOp *linear = poly_create_linear_with_vars(ctx, call, &vars, &n_vars);
+  free(vars);
+  return linear;
+}
+
+TEST(rangeify, partition_policy_freezes_on_direct_lowering) {
+  for (int path = 0; path < 3; path++) {
+    PolyCtx *ctx = poly_ctx_new();
+    int policy = path % 2;
+    ASSERT_INT_EQ(poly_ctx_set_partition_policy(ctx, policy), 0);
+    PolyUOp *buf = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+    PolyUOp *ones = poly_uop_expand(ctx, poly_uop_const_float(ctx, 1.0), (int64_t[]){4}, 1);
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, buf, ones));
+    PolyUOp *result = path == 0   ? poly_run_rangeify(ctx, sink, false)
+                      : path == 1 ? poly_apply_earliest_rewrites(ctx, sink)
+                                  : poly_get_kernel_graph(ctx, sink);
+    bool ok = result && poly_ctx_set_partition_policy(ctx, policy) == 0 &&
+              poly_ctx_set_partition_policy(ctx, 1 - policy) == -1;
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
+#ifdef POLY_HAS_CUDA
+TEST(rangeify, partition_target_stable_across_cuda_open) {
+  PolyTargetInfo before = poly_target_info(POLY_DEVICE_CUDA);
+  if (!poly_cuda_available()) SKIP("no CUDA execution device");
+  PolyTargetInfo after = poly_target_info(POLY_DEVICE_CUDA);
+  ASSERT_TRUE(before.processors > 0 && before.warp_size > 0);
+  ASSERT_INT_EQ(before.processors, after.processors);
+  ASSERT_INT_EQ(before.warp_size, after.warp_size);
+  ASSERT_INT_EQ(before.fp32_per_fp64, after.fp32_per_fp64);
+  ASSERT_TRUE(before.cache_bytes == after.cache_bytes);
+  ASSERT_TRUE(before.total_bytes == after.total_bytes);
+  PASS();
+}
+
+TEST(rangeify, partition_cuda_only_pads_missing_splits) {
+  if (!poly_cuda_available()) SKIP("no CUDA execution device");
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_partition_policy(ctx, POLY_PARTITION_COST), 0);
+  const int widths[] = {32768, 32769, 32771, 65537, 65538};
+  bool ok = true;
+  for (int i = 0; i < 5; i++) {
+    int n = widths[i];
+    PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, n, POLY_DEVICE_CUDA);
+    PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, x, (int64_t[]){0}, 1);
+    PolyUOp *result = poly_apply_earliest_rewrites(ctx, sum);
+    ok &= result && count_ops(ctx, result, POLY_OP_REDUCE) == 2 &&
+          count_ops(ctx, result, POLY_OP_PAD) == (n == 32771 || n == 65537);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+#endif
+
+TEST(rangeify, partition_reuse) {
+  RangeifyEnvSave old = rangeify_save_env("POLY_PARTITION");
+  setenv("POLY_PARTITION", "cost", 1);
+  PolyCtx *reuse = poly_ctx_new();
+  setenv("POLY_PARTITION", "base", 1);
+  PolyCtx *base = poly_ctx_new();
+  rangeify_restore_env(&old);
+  bool ok = true;
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *plain = projection_schedule(base, 4096, 16, POLY_OP_EXP2, i);
+    PolyUOp *split = projection_schedule(reuse, 4096, 16, POLY_OP_EXP2, i);
+    PolyUOp *small = projection_schedule(reuse, 16, 2, POLY_OP_EXP2, i);
+    PolyUOp *cheap = projection_schedule(reuse, 4096, 16, POLY_OP_NEG, i);
+    ok &= plain && plain->n_src == 1 && small && small->n_src == 1 && cheap && cheap->n_src == 1;
+    ok &= split && split->n_src == 2 &&
+          count_ops(reuse, poly_test_linear_call_body(split, 0), POLY_OP_EXP2) == 1 &&
+          count_ops(reuse, poly_test_linear_call_body(split, 1), POLY_OP_EXP2) == 0 &&
+          count_ops(reuse, poly_test_linear_call_body(split, 1), POLY_OP_REDUCE) == 1;
+  }
+  poly_ctx_destroy(base);
+  poly_ctx_destroy(reuse);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, partition_requires_full_independent_axes_and_limits_temporary_bytes) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_partition_policy(ctx, POLY_PARTITION_BASE), 0);
+  const size_t bytes = 4096 * sizeof(double);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 4096, POLY_DEVICE_CPU);
+  PolyUOp *v = poly_uop1(ctx, POLY_OP_EXP2, POLY_FLOAT64, x, poly_arg_none());
+  int64_t dims[] = {16, 4096};
+  PolyUOp *a = poly_test_buffer(ctx, POLY_FLOAT64, 16 * 4096);
+  PolyUOp *out = poly_test_buffer(ctx, POLY_FLOAT64, 16 * 4096);
+  PolyUOp *y = poly_uop2(
+      ctx, POLY_OP_MUL, POLY_FLOAT64, poly_uop_reshape(ctx, a, dims, 2), v, poly_arg_none()
+  );
+  PolyUOp *store = poly_uop_store_val(ctx, poly_uop_reshape(ctx, out, dims, 2), y);
+  PolyUOp *sink = poly_uop_sink1(ctx, store);
+  PolyIndexingCtx *ictx = poly_indexing_ctx_new(ctx);
+  ASSERT_TRUE(poly_realize_map_build(ictx, sink) && poly_range_propagate(ictx, sink));
+  PolyRangeEntry *layout = poly_range_map_get(ictx, store);
+  ASSERT_TRUE(layout && layout->n_out == 2);
+  PolyUOp *i = poly_uop_range(ctx, 4096, 0, POLY_AXIS_REDUCE);
+  PolyUOp *j = poly_uop_range(ctx, 16, 1, POLY_AXIS_WEAK);
+  PolyUOp *short_i = poly_uop_range(ctx, 4095, 2, POLY_AXIS_REDUCE);
+  PolyUOp *row = poly_uop_range(ctx, 4096, 0, POLY_AXIS_WEAK);
+  PolyUOp *inner = poly_uop_range(ctx, 4096, 3, POLY_AXIS_WEAK);
+  PolyPartitionState state = {.remaining = bytes - 1};
+  bool ok =
+      !poly_partition_reuse(ictx, v, &i, 1, &j, 1, &state).stage && state.remaining == bytes - 1;
+  state.remaining = bytes;
+  ok &= !poly_partition_reuse(ictx, v, &short_i, 1, &j, 1, &state).stage;
+  layout->out_rngs[0] = row;
+  layout->out_rngs[1] = j;
+  ok &= !poly_partition_reuse(ictx, v, &row, 1, &j, 1, &state).stage;
+  ok &= !poly_partition_reuse(ictx, v, &i, 1, &i, 1, &state).stage;
+  ok &= state.remaining == bytes && poly_partition_reuse(ictx, v, &i, 1, &j, 1, &state).stage;
+  ok &= state.remaining == 0 && !poly_partition_reuse(ictx, v, &i, 1, &j, 1, &state).stage;
+  state.remaining = bytes;
+  layout->out_rngs[0] = j;
+  layout->out_rngs[1] = inner;
+  ok &= poly_partition_reuse(ictx, v, &inner, 1, &j, 1, &state).stage && state.remaining == 0;
+  /* The output stays [j, i] when the producer's range number changes. */
+  state.remaining = bytes;
+  layout->out_rngs[1] = row;
+  ok &= poly_partition_reuse(ictx, v, &row, 1, &j, 1, &state).stage && state.remaining == 0;
+  poly_indexing_ctx_destroy(ictx);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, partition_stages_shared_transform_once_for_two_reductions) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_partition_policy(ctx, POLY_PARTITION_COST), 0);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 8192, POLY_DEVICE_CPU);
+  PolyUOp *matrix = poly_uop_reshape(ctx, x, (int64_t[]){8, 1024}, 2);
+  PolyUOp *p = poly_uop1(ctx, POLY_OP_LOG2, POLY_FLOAT64, matrix, poly_arg_none());
+  PolyUOp *p2 = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT64, p, p, poly_arg_none());
+  int64_t axis[] = {1};
+  PolyUOp *targets[] = {
+      poly_uop_reduce_axis(ctx, POLY_OP_ADD, p, axis, 1),
+      poly_uop_reduce_axis(ctx, POLY_OP_ADD, p2, axis, 1)};
+  PolyUOp *out[2] = {0};
+  PolyUOp *call = poly_transform_to_call(ctx, targets, 2, out);
+  PolyVarBinding *vars = NULL;
+  int n_vars = 0;
+  PolyUOp *linear = poly_create_linear_with_vars(ctx, call, &vars, &n_vars);
+  free(vars);
+  int kernels = linear ? linear->n_src : 0;
+  int logs = 0, reductions = 0;
+  for (int i = 0; i < kernels; i++) {
+    PolyUOp *body = poly_test_linear_call_body(linear, i);
+    logs += count_ops(ctx, body, POLY_OP_LOG2);
+    reductions += count_ops(ctx, body, POLY_OP_REDUCE);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(kernels, 3);
+  ASSERT_INT_EQ(logs, 1);
+  ASSERT_INT_EQ(reductions, 2);
+  PASS();
+}
+
+TEST(rangeify, partition_cuda_target_bounds_without_opening_a_device) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 8192 * 4, POLY_DEVICE_CUDA);
+  PolyUOp *x = poly_uop_reshape(ctx, a, (int64_t[]){8192, 4}, 2);
+  PolyUOp *r = poly_uop_reduce_axis(ctx, POLY_OP_ADD, x, (int64_t[]){0}, 1);
+  PolyTargetInfo gpu = {
+      .processors = 30,
+      .warp_size = 32,
+      .fp32_per_fp64 = 64,
+      .total_bytes = SIZE_MAX,
+      .cache_bytes = 3 << 20};
+  PolyPartitionState state = {.remaining = SIZE_MAX, .cuda = gpu};
+  bool ok = poly_partition_reduce(ctx, r, 8192, 4, 256, &state).parts == 64;
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 12800 * 31, POLY_DEVICE_CUDA);
+  PolyUOp *y = poly_uop_reshape(ctx, b, (int64_t[]){12800, 31}, 2);
+  PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, y, (int64_t[]){0}, 1);
+  int64_t parts = poly_partition_reduce(ctx, sum, 12800, 31, 256, &state).parts;
+  /* The first pass must still fit a grouped reduction without a tail. */
+  ok &= parts >= 8 && parts * 31 <= 2048 && 12800 % (parts * 16) == 0;
+  state.cuda.processors = 1;
+  ok &= poly_partition_reduce(ctx, r, 8192, 4, 256, &state).parts == 0;
+  state.cuda = gpu;
+  state.cuda.total_bytes = 32 * 4 * sizeof(double) * 16;
+  ok &= poly_partition_reduce(ctx, r, 8192, 4, 256, &state).parts == 16;
+  state.cuda.total_bytes = 0;
+  ok &= poly_partition_reduce(ctx, r, 8192, 4, 256, &state).parts == 0;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, partition_cuda_split_accounts_for_transform_work) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 8192, POLY_DEVICE_CUDA);
+  PolyUOp *square = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, x, x, poly_arg_none());
+  PolyUOp *p = poly_uop1(ctx, POLY_OP_EXP2, POLY_FLOAT32, x, poly_arg_none());
+  int64_t axis[] = {0};
+  PolyUOp *a = poly_uop_reduce_axis(ctx, POLY_OP_ADD, x, axis, 1);
+  PolyUOp *b = poly_uop_reduce_axis(ctx, POLY_OP_ADD, square, axis, 1);
+  PolyUOp *c = poly_uop_reduce_axis(ctx, POLY_OP_ADD, p, axis, 1);
+  PolyPartitionState state = {
+      .remaining = SIZE_MAX, .cuda = {.processors = 30, .warp_size = 32, .total_bytes = SIZE_MAX}};
+  bool ok = poly_partition_reduce(ctx, a, 8192, 1, 256, &state).parts == 0;
+  ok &= poly_partition_reduce(ctx, b, 8192, 1, 256, &state).parts == 0;
+  ok &= poly_partition_reduce(ctx, c, 8192, 1, 256, &state).parts == 64;
+  PolyUOp *odd = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4099, POLY_DEVICE_CUDA);
+  PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, odd, axis, 1);
+  PolyReductionSplit split = poly_partition_reduce(ctx, sum, 4099, 1, 256, &state);
+  ok &= split.parts == 32 && split.padding == 509;
+  /* With enough independent rows a padded second kernel can cost more than
+   * it saves. A one-kernel GROUP remains a separate codegen decision. */
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 1024, 256, &state).parts;
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 2048, 256, &state).parts;
+  state.remaining = 7 * sizeof(float);
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 1, 256, &state).parts;
+  PolyUOp *maximum = poly_uop_reduce_axis(ctx, POLY_OP_MAX, odd, axis, 1);
+  state.remaining = SIZE_MAX;
+  ok &= !poly_partition_reduce(ctx, maximum, 4099, 1, 256, &state).parts;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, partition_cuda_irregular_rows_use_the_group_limit) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *ids = poly_test_buffer_on_device(ctx, POLY_INT32, 4099 * 128, POLY_DEVICE_CUDA);
+  PolyUOp *a = poly_uop_reshape(ctx, ids, (int64_t[]){4099, 128}, 2);
+  PolyUOp *twice = poly_uop_add(ctx, a, a);
+  PolyUOp *valid = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, a, twice, poly_arg_none());
+  PolyUOp *x = poly_uop_cast(ctx, twice, POLY_FLOAT32);
+  PolyUOp *masked = poly_uop3(
+      ctx, POLY_OP_WHERE, POLY_FLOAT32, valid, x, poly_uop_const_float(ctx, 0), poly_arg_none()
+  );
+  PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, masked, (int64_t[]){0}, 1);
+  PolyPartitionState state = {
+      .remaining = SIZE_MAX, .cuda = {.processors = 30, .warp_size = 32, .total_bytes = SIZE_MAX}};
+  PolyReductionSplit split = poly_partition_reduce(ctx, sum, 4099, 128, 256, &state);
+  bool ok = split.parts == 16 && split.padding == 253;
+  PolyUOp *plain = poly_uop_reduce_axis(ctx, POLY_OP_ADD, x, (int64_t[]){0}, 1);
+  ok &= !poly_partition_reduce(ctx, plain, 4099, 128, 256, &state).parts;
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 257, 256, &state).parts;
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 128, 7, &state).parts;
+  state.remaining = 8 * 128 * sizeof(float) - 1;
+  ok &= !poly_partition_reduce(ctx, sum, 4099, 128, 256, &state).parts;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, partition_cuda_reuse_requires_exact_padded_cover) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyIndexingCtx *ictx = poly_indexing_ctx_new(ctx);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 4099, POLY_DEVICE_CUDA);
+  PolyUOp *v = poly_uop1(ctx, POLY_OP_EXP2, POLY_FLOAT64, x, poly_arg_none());
+  PolyUOp *groups = poly_uop_range(ctx, 128, 1, POLY_AXIS_WEAK);
+  PolyUOp *block = poly_uop_range(ctx, 16, 2, POLY_AXIS_WEAK);
+  PolyUOp *lane = poly_uop_range(ctx, 272, 3, POLY_AXIS_REDUCE);
+  PolyUOp *idx = poly_uop_add(ctx, poly_uop_mul(ctx, block, poly_uop_const_int(ctx, 272)), lane);
+  PolyUOp *valid = poly_uop_alu2(ctx, POLY_OP_CMPLT, idx, poly_uop_const_int(ctx, 4099));
+  PolyUOp *shorter = poly_uop_alu2(ctx, POLY_OP_CMPLT, idx, poly_uop_const_int(ctx, 4098));
+  PolyUOp *invalid = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_invalid());
+  PolyUOp *shifted = poly_uop_add(ctx, idx, poly_uop_const_int(ctx, 1));
+  PolyUOp *bad[] = {
+      idx, poly_uop_where(ctx, shorter, idx, invalid), poly_uop_where(ctx, valid, shifted, invalid),
+      poly_uop_where(ctx, valid, idx, poly_uop_const_int(ctx, 0))};
+  PolyUOp *padded = poly_uop_where(ctx, valid, idx, invalid);
+  const size_t bytes = 4099 * sizeof(double);
+  PolyPartitionState state = {
+      .remaining = bytes, .cuda = {.processors = 30, .warp_size = 32, .total_bytes = SIZE_MAX}};
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++)
+    ok &= !poly_partition_reuse(ictx, v, &bad[i], 1, &groups, 1, &state).stage;
+  ok &= state.remaining == bytes;
+  PolyStageCut cut = poly_partition_reuse(ictx, v, &padded, 1, &groups, 1, &state);
+  ok &= cut.stage && !cut.trailing_extent && !state.remaining;
+  state.remaining = 4224 * sizeof(double);
+  PolyUOp *few = poly_uop_range(ctx, 8, 4, POLY_AXIS_WEAK);
+  cut = poly_partition_reuse(ictx, v, &padded, 1, &few, 1, &state);
+  ok &= !cut.stage && !cut.trailing_extent && state.remaining == 4224 * sizeof(double);
+  cut = poly_partition_reuse(ictx, v, &padded, 1, &groups, 1, &state);
+  ok &= cut.stage && cut.trailing_extent == 4224 && !state.remaining;
+  poly_indexing_ctx_destroy(ictx);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
   PASS();
 }
 

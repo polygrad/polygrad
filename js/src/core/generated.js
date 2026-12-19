@@ -4,6 +4,7 @@ const { integer64 } = require('./integer')
 
 module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => ({
   poly_ctx_clear_caches: (a0) => Module._poly_ctx_clear_caches((a0 || 0)),
+  poly_ctx_set_partition_policy: (a0, a1) => Module._poly_ctx_set_partition_policy((a0 || 0), Number(a1)),
   poly_debug_level: () => Module._poly_debug_level(),
   poly_diagnostics_version: () => Module._poly_diagnostics_version(),
   poly_extension_abi_version: () => Module._poly_extension_abi_version(),

@@ -30,6 +30,7 @@
         "csrc/src/selection.c",
         "csrc/src/hashmap.c",
         "csrc/src/schedule/indexing.c",
+        "csrc/src/schedule/partition.c",
         "csrc/src/model.c",
         "csrc/src/interp.c",
         "csrc/src/ir.c",

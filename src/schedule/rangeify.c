@@ -5,11 +5,13 @@
 #include "schedule/rangeify.h"
 #include "schedule/allreduce.h"
 #include "schedule/indexing.h"
+#include "schedule/partition.h"
 #include "schedule/multi.h"
 #include "ctx.h"
 #include "hashmap.h"
 #include "device.h"
 #include "codegen/simplify.h"
+#include "mixin/movement.h"
 #include "uop/movement.h"
 #include "uop/spec.h"
 #include "uop/symbolic.h"
@@ -1210,6 +1212,7 @@ static bool split_reduceop_expanded_axes(
 
 typedef struct {
   bool defer, pending;
+  PolyPartitionState *partition;
 } EarlyReductions;
 
 static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce);
@@ -1230,11 +1233,11 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
   if (!split_reduceop_shape_product(x_dims, x_ndim, &x_product) ||
       !split_reduceop_shape_product(out_dims, out_ndim, &out_product) || out_product <= 0)
     return NULL;
-  int64_t threshold = poly_getenv_int("REDUCEOP_SPLIT_THRESHOLD", 32768);
-  if (x_product / out_product < threshold) return NULL;
-
-  bool expanded[POLY_MAX_DIMS] = {false};
-  if (!split_reduceop_expanded_axes(ctx, x, x_dims, x_ndim, expanded)) return NULL;
+  int64_t extent = x_product / out_product;
+  bool ordinary = extent >= poly_getenv_int("REDUCEOP_SPLIT_THRESHOLD", 32768);
+  EarlyReductions *state = poly_graph_rewrite_userctx();
+  bool cost = state && state->partition->remaining && !getenv("REDUCEOP_SPLIT_THRESHOLD");
+  if (!ordinary && !cost) return NULL;
 
   int split_size = poly_getenv_int("REDUCEOP_SPLIT_SIZE", 22);
   int64_t split_budget = split_size < 0     ? 0
@@ -1242,20 +1245,33 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
                                             : ((int64_t)1 << split_size);
   int64_t max_divisor = split_budget / out_product;
   if (max_divisor > 256) max_divisor = 256;
-
+  bool expanded[POLY_MAX_DIMS] = {false};
   int split_axis = -1;
   int64_t divisor = 0;
-  for (int axis = 0; axis < reduce->arg.reduce.num_axes && split_axis < 0; axis++) {
-    for (int64_t candidate = max_divisor; candidate >= 8; candidate--) {
-      if (x_dims[axis] % candidate == 0 && !expanded[axis]) {
-        split_axis = axis;
-        divisor = candidate;
-        break;
+  if (ordinary) {
+    if (!split_reduceop_expanded_axes(ctx, x, x_dims, x_ndim, expanded)) return NULL;
+    for (int axis = 0; axis < reduce->arg.reduce.num_axes && split_axis < 0; axis++) {
+      for (int64_t candidate = max_divisor; candidate >= 8; candidate--) {
+        if (x_dims[axis] % candidate == 0 && !expanded[axis]) {
+          split_axis = axis;
+          divisor = candidate;
+          break;
+        }
       }
     }
   }
-  if (split_axis < 0) return NULL;
-  EarlyReductions *state = poly_graph_rewrite_userctx();
+  /* The threshold admits the pinned search but does not guarantee a divisor.
+   * Preserve any exact split it found. Only the single-axis cost rule pads. */
+  PolyReductionSplit split = {0};
+  if (split_axis < 0) {
+    if (!cost) return NULL;
+    split = poly_partition_reduce(ctx, reduce, extent, out_product, max_divisor, state->partition);
+    if (!split.parts || split.padding > (INT64_MAX - x_product) / out_product) return NULL;
+    if (!ordinary && !split_reduceop_expanded_axes(ctx, x, x_dims, x_ndim, expanded)) return NULL;
+    if (expanded[0]) return NULL;
+    split_axis = 0;
+    divisor = split.parts;
+  }
   if (state && state->defer) {
     if (gather_candidate(ctx, reduce)) {
       state->pending = true;
@@ -1265,6 +1281,15 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
     return NULL;
   }
 
+  if (split.padding) {
+    /* Pad the summand, not its inputs. exp(0) would bias the tail. PAD
+     * becomes an index validity condition, with no padded allocation. */
+    int64_t pads[POLY_MAX_DIMS][2] = {{0}};
+    pads[split_axis][1] = split.padding;
+    x = poly_uop_pad(ctx, x, pads, x_ndim);
+    if (!x) return NULL;
+    x_dims[split_axis] += split.padding;
+  }
   int64_t split_shape[POLY_MAX_DIMS];
   int split_ndim = x_ndim + 1;
   int write = 0;
@@ -1301,6 +1326,8 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
                  : NULL;
   PolyUOp *result = second ? poly_uop_reshape(ctx, second, out_dims, out_ndim) : NULL;
 
+  if (result && split.parts)
+    state->partition->remaining -= (size_t)out_product * divisor * (reduce->dtype.bitsize / 8);
   if (result && poly_debug_at_least(3)) {
     fprintf(
         stderr, "split %lld: axis=%d input=%lld output=%lld\n", (long long)divisor, split_axis,
@@ -1766,16 +1793,25 @@ static PolyPatternMatcher *earliest_rewrites(void) {
 }
 
 /* Current tinygrad schedule/rangeify.py:earliest_rewrites. */
-PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink) {
+static PolyUOp *apply_earliest_rewrites(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyPartitionState *partition
+) {
   /* Bottom-up matching sees a reduction again when its sources change.
    * Defer the private proof until that rewrite has stabilized. Resolve
    * each surviving reduction independently, before assigning any ranges. */
-  EarlyReductions state = {.defer = true};
+  EarlyReductions state = {.defer = true, .partition = partition};
   PolyPatternMatcher *pm = earliest_rewrites();
   PolyUOp *normalized = poly_graph_rewrite_ctx_ex2(ctx, sink, pm, &state, true, false);
   if (!normalized || !state.pending) return normalized;
   state.defer = false;
   return poly_graph_rewrite_ctx_ex2(ctx, normalized, pm, &state, true, false);
+}
+
+PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink) {
+  PolyPartitionState partition = poly_partition_state(ctx);
+  return apply_earliest_rewrites(ctx, sink, &partition);
 }
 
 static bool rangeify_always_run(PolyUOp *u) {
@@ -3542,7 +3578,8 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fprintf(stderr, "[polygrad:get_kernel_graph] stage earliest_rewrites begin\n");
     fflush(stderr);
   }
-  tensor_sink = poly_apply_earliest_rewrites(ctx, tensor_sink);
+  PolyPartitionState partition = poly_partition_state(ctx);
+  tensor_sink = apply_earliest_rewrites(ctx, tensor_sink, &partition);
   if (!tensor_sink) return NULL;
   tensor_sink = poly_apply_copy_to_store(ctx, tensor_sink);
   double t_earliest = timing ? poly_now_ms() : 0.0;
@@ -3558,8 +3595,9 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fflush(stderr);
   }
   int range_count = 0;
-  PolyUOp *rangeified =
-      poly_run_rangeify_counted(ctx, tensor_sink, poly_debug_at_least(5), &range_count);
+  PolyUOp *rangeified = poly_run_rangeify_partitioned(
+      ctx, tensor_sink, poly_debug_at_least(5), &range_count, &partition
+  );
   if (!rangeified) return NULL;
   double t_rangeify = timing ? poly_now_ms() : 0.0;
   if (timing) {
