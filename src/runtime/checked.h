@@ -52,6 +52,7 @@ PolyCudaProgram *poly_compile_cuda_with_binary_checked(
     int *status,
     PolyDiagnostic *diagnostic
 );
+int poly_cuda_max_threads_checked(PolyCudaProgram *prog, PolyDiagnostic *diagnostic);
 int poly_cuda_launch_timed_checked(
     PolyCudaProgram *prog,
     void **args,

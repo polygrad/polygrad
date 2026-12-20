@@ -642,6 +642,25 @@ def test_static_tuning_cuda_guarded_row_sums(op, dtype, monkeypatch, capfd):
         np.testing.assert_array_equal(x.numpy(), a)
 
 
+@pytest.mark.parametrize("partition", ["base", "cost"])
+def test_cuda_local_size_respects_compiled_launch_bounds(partition, monkeypatch, capfd):
+    if not Device.cuda_available():
+        pytest.skip("poly_cuda_available() returned false")
+    monkeypatch.setenv("NOLOCALS", "1")
+    monkeypatch.setenv("POLY_DUMP_KERNELS", "1")
+    rng = np.random.default_rng(42)
+    a, tags, bins = (rng.normal(size=s) for s in ((4, 1, 6143), (6143,), (1, 11, 1)))
+    with Runtime(device="CUDA", partition=partition, kernels=False) as rt, Context(BEAM=0, NOOPT=0, POLY_TUNE="static"):
+        x, t, g = (rt.Tensor(v).realize() for v in (a, tags, bins))
+        capfd.readouterr()
+        out = (t < g).where(x, 0.).sum(-1).numpy()
+        diag = capfd.readouterr().err
+        np.testing.assert_allclose(out, np.where(tags < bins, a, 0.).sum(-1), rtol=1e-9, atol=1e-9)
+        # A successful unit block can hide failures of the other timing probes.
+        assert "__launch_bounds__(1)" in diag and "blockDim.x" in diag and "blockDim.y" in diag
+        assert "cuLaunchKernel failed" not in diag
+
+
 @pytest.mark.parametrize("selector,fill", [("eq", 0.), ("ne", 0.), ("lt", 0.), ("eq", 2.375)])
 def test_static_tuning_cuda_masked_rows(selector, fill, monkeypatch, capfd):
     if not Device.cuda_available():

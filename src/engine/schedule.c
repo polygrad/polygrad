@@ -3952,6 +3952,7 @@ static PolyUOp *poly_apply_call_beam(PolyCtx *ctx, PolyUOp *call, int beam) {
  * break affect selection; each member of the candidate product is tried twice. */
 static bool optimize_local_size_candidates(
     const int global[3],
+    int max_threads,
     double (*time_candidate)(void *, const int *),
     void *opaque,
     int best[3]
@@ -3971,7 +3972,7 @@ static bool optimize_local_size_candidates(
     for (int y = 0; y < counts[1]; y++)
       for (int z = 0; z < counts[2]; z++) {
         int a = dims[0][x], b = dims[1][y], c = dims[2][z];
-        if (a > 1024 || b > 1024 / a || c > 1024 / a / b) continue;
+        if (a > max_threads || b > max_threads / a || c > max_threads / a / b) continue;
         for (int twice = 0; twice < 2; twice++) {
           candidates[n][0] = a;
           candidates[n][1] = b;
@@ -4072,6 +4073,24 @@ static PolyUOp *poly_optimize_local_size(
           ctx, call, device_uop, device, poly_runtime_cache_env_stamp(), &runner, false, &runtime
       ) != 0)
     goto cleanup;
+  int max_threads = 1024;
+#ifdef POLY_HAS_CUDA
+  if (device == POLY_DEVICE_CUDA) {
+    /* A PROGRAM with idx but no lidx can still have __launch_bounds__(1).
+     * Both alignment variants share the bound. Check the loaded function
+     * before timing so invalid probes never reach cuLaunchKernel. */
+    CudaRunnerHandle *ch = runner.handle;
+    PolyDiagnostic diagnostic = {0};
+    int limit = poly_cuda_max_threads_checked(
+        ch->programs[0] ? ch->programs[0] : ch->programs[1], &diagnostic
+    );
+    if (limit <= 0 || diagnostic.severity == 2) {
+      poly_error_import(ctx, &diagnostic);
+      goto cleanup;
+    }
+    if (limit < max_threads) max_threads = limit;
+  }
+#endif
   runner.n_params = info->n_globals;
   if (poly_bind_runner_vars(ctx, &runner) != 0 ||
       !poly_timing_buffers_init(ctx, program->src[0], device, &buffers))
@@ -4079,7 +4098,9 @@ static PolyUOp *poly_optimize_local_size(
   LocalSizeTiming timing = {.ctx = ctx, .runner = &runner, .device = device, .buffers = &buffers};
   memcpy(timing.global, global, sizeof(global));
   int local[3];
-  if (!optimize_local_size_candidates(global, local_size_time_candidate, &timing, local)) {
+  if (!optimize_local_size_candidates(
+          global, max_threads, local_size_time_candidate, &timing, local
+      )) {
     fprintf(stderr, "polygrad: all optimize_local_size executions failed\n");
     goto cleanup;
   }
@@ -4125,7 +4146,7 @@ bool poly_test_optimize_local_size(
     void *opaque,
     int best[3]
 ) {
-  return optimize_local_size_candidates(global, time, opaque, best);
+  return optimize_local_size_candidates(global, 1024, time, opaque, best);
 }
 int poly_test_runtime_cache_policy(PolyCtx *ctx, PolyUOp *call, PolyDevice device, bool cache) {
   PolyRunner runner = {0};

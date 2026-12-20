@@ -84,6 +84,7 @@ typedef struct {
 #define CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT 16
 #define CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE 38
 #define CU_DEVICE_ATTRIBUTE_SINGLE_TO_DOUBLE_PRECISION_PERF_RATIO 87
+#define CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK 0
 
 /* NVRTC types */
 
@@ -116,6 +117,7 @@ typedef CUresult (*cuMemcpyDtoH_v2_fn)(void *, CUdeviceptr, size_t);
 typedef CUresult (*cuMemcpyDtoD_v2_fn)(CUdeviceptr, CUdeviceptr, size_t);
 typedef CUresult (*cuModuleLoadData_fn)(CUmodule *, const void *);
 typedef CUresult (*cuModuleGetFunction_fn)(CUfunction *, CUmodule, const char *);
+typedef CUresult (*cuFuncGetAttribute_fn)(int *, int, CUfunction);
 typedef CUresult (*cuLaunchKernel_fn
 )(CUfunction,
   unsigned int,
@@ -182,6 +184,7 @@ static struct {
   cuMemcpyDtoD_v2_fn cuMemcpyDtoD_v2;
   cuModuleLoadData_fn cuModuleLoadData;
   cuModuleGetFunction_fn cuModuleGetFunction;
+  cuFuncGetAttribute_fn cuFuncGetAttribute;
   cuLaunchKernel_fn cuLaunchKernel;
   cuCtxSynchronize_fn cuCtxSynchronize;
   cuMemsetD8_v2_fn cuMemsetD8_v2;
@@ -313,6 +316,7 @@ static bool load_cuda_libs(void) {
   LOAD_CUDA(cuMemcpyDtoD_v2);
   LOAD_CUDA(cuModuleLoadData);
   LOAD_CUDA(cuModuleGetFunction);
+  LOAD_CUDA(cuFuncGetAttribute);
   LOAD_CUDA(cuLaunchKernel);
   LOAD_CUDA(cuCtxSynchronize);
   LOAD_CUDA(cuMemsetD8_v2);
@@ -800,6 +804,18 @@ PolyCudaProgram *poly_compile_cuda_with_binary_checked(
   }
   if (status) *status = 0;
   return result;
+}
+
+int poly_cuda_max_threads_checked(PolyCudaProgram *prog, PolyDiagnostic *diagnostic) {
+  if (!prog || !cuda_enter(diagnostic)) return -1;
+  int limit = 0;
+  CUresult err = cuda_result(
+      diagnostic,
+      cuda_api.cuFuncGetAttribute(&limit, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, prog->function),
+      "cuda", "compile.cuda", "cuFuncGetAttribute"
+  );
+  cuda_leave(diagnostic);
+  return err == CUDA_SUCCESS ? limit : -1;
 }
 
 PolyCudaProgram *poly_compile_cuda(const char *source, const char *fn_name) {

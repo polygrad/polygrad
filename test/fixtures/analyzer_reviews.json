@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-19",
-  "basis": "Clang 14 text paths for 107 units. Checked the two mergeable END dereferences and the captured LINEAR copy against their unchanged count and fill passes after the tuning and JIT edits.",
+  "basis": "Clang 14 text paths for 107 units. The CUDA local-size limit moved three schedule diagnostics by 21 lines. The affected traces match the prior review after line relocation.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -169,7 +169,7 @@
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "fa6a180033f95f5b4e6cd7d985d8259ebb1daad017115f958059e9b78a28a275",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
-      "src/engine/schedule.c": "56c929359e1db7db0345a4b75e395653193d75acce89bad4f5f7a74421821d37",
+      "src/engine/schedule.c": "812b5d26e84a9eb70795582cf47726ffb4e55f6ef4c6f1a34ed25f7e024c6df7",
       "src/engine/schedule.h": "d7ab00eb0b087a8b81f0d0b4a38a757b66e8fbb924dd9632999edd29d1f41e11",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "0bcce9d103ed7632ac6fd123b1f2fbfd2a3c78b5ffaceb0fcf7660ef6acd575a",
@@ -268,13 +268,13 @@
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "de6f778706b8dfe21738c29c04ce25db6a823d89ee0c779f837aa55bb26d9482",
       "src/renderer/wgsl.c": "03e0b6df7c40f162c8d9aa3082060c374e27b654e9b3143e660870dbd6068582",
-      "src/runtime/checked.h": "91cbcbfb5bc1ce236b48d7e382e6d660307c9cf2f89669b149f8d65062ed7b06",
+      "src/runtime/checked.h": "98b10c03d2b0b9af9a27ec8289e5b7e5d7ff2f29dbbef510a6b08fe87e346005",
       "src/runtime/graph/cuda.h": "86c4c21518996e21505c2e42c6e1e547a03c73958e6b4ec8298a4c6123b54020",
       "src/runtime/support/memory.c": "640fb8043a74a50bf4bbf0f815aa38779d655f8b0158f0bd17bf90cd5fbf79ba",
       "src/runtime/support/memory.h": "e38f9c0dfe8102ecf8e8e91e65b6cce7e9a713f2034b122e27b53816c6de3d9f",
       "src/runtime/target.h": "d3861e45368e3db5d45cdcf597d3e56d8508153fc7f22e2adc28db74bdfb1bf2",
       "src/runtime_cpu.c": "4245bba626d491e4bc13be9c8a6faaf2ee4e0d61a9073fbc0cd7525beb5e0c38",
-      "src/runtime_cuda.c": "d22c23e170fe67433bbab4c7f27cd586a0bf68676cd2f9c9a16d3418a0028954",
+      "src/runtime_cuda.c": "801ee4ae402770f499d3c6994529b7a35143a6cf2dcd52a0263580604a80ab6f",
       "src/runtime_wasm.c": "b2882962edc2710690edee339bbef186c25e4402b7ac0c91d300a591a952f5f5",
       "src/runtime_wasm.h": "e039162b06eac8a48f69b3ff2d7574fba0da897b992dc4b3b1bf63f5f0c9418c",
       "src/runtime_webgpu.c": "977d65e1a53b541201fadf641ff375c43830adfe58b8e8096c4720970e40f590",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4622,
+      "line": 4643,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5048,
+      "line": 5069,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -474,7 +474,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5260,
+      "line": 5281,
       "column": 11,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
