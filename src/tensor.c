@@ -866,6 +866,28 @@ PolyTensor *poly_tensor_create_result_like(
   return poly_tensor_create_result(ctx, inputs, 1, uop_logical, uop_physical, role, device);
 }
 
+static PolyUOp *rebind_jit_view_root(PolyCtx *ctx, PolyUOp *view, PolyUOp *input) {
+  PolyUOp *from = poly_uop_base(view), *to = poly_uop_base(input), *out = NULL;
+  if (!from || !to || from->op != POLY_OP_BUFFER || to->op != POLY_OP_BUFFER ||
+      poly_uop_numel(ctx, from) < 0 || poly_uop_numel(ctx, from) != poly_uop_numel(ctx, to) ||
+      !poly_dtype_eq(from->dtype, to->dtype))
+    return NULL;
+  return poly_uop_substitute_many_walk(ctx, &view, 1, &from, &to, 1, &out) ? NULL : out;
+}
+
+PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTensor *input) {
+  PolyTensor *sources[] = {view, input};
+  int state = tensor_result_logical_state(ctx, sources, 2);
+  if (state < 0 || !view || !input || view->device != input->device) return NULL;
+  PolyUOp *physical = rebind_jit_view_root(ctx, view->uop_physical, input->uop_physical);
+  PolyUOp *logical = state == POLY_LOGICAL_AVAILABLE
+                         ? rebind_jit_view_root(ctx, view->uop_logical, input->uop_logical)
+                         : NULL;
+  return poly_tensor_create_result(
+      ctx, sources, 2, logical, physical, POLY_TENSOR_VALUE, input->device
+  );
+}
+
 static PolyUOp *gradient_candidate(PolyCtx *ctx, PolyTensor *t) {
   PolyUOp *u = t && t->owner_ctx == ctx ? tensor_current_uop(t) : NULL;
   return u && poly_dtype_is_float(u->dtype) ? u : NULL;
@@ -924,18 +946,47 @@ PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *tar
     }
   free(topo);
   PolyUOp *physical = poly_uop_grad(ctx, loss->uop_physical, target->uop_physical);
+  /* The second reverse pass may allocate pre-write snapshots. */
+  if (!physical || (portable && poly_uop_retain(ctx, physical))) return NULL;
   PolyUOp *logical = portable ? poly_uop_grad(ctx, loss->uop_logical, target->uop_logical) : NULL;
-  if (!physical || (portable && !logical)) return NULL;
-  PolyTensor *out = poly_tensor_create_result(
-      ctx, inputs, 2, logical, physical, POLY_TENSOR_VALUE, target->device
-  );
+  PolyTensor *out = portable && !logical
+                        ? NULL
+                        : poly_tensor_gradient_result(ctx, loss, NULL, target, logical, physical);
+  if (portable) poly_uop_release(ctx, physical);
+  return out;
+}
+
+PolyTensor *poly_tensor_gradient_result(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor *seed,
+    PolyTensor *target,
+    PolyUOp *logical,
+    PolyUOp *physical
+) {
+  if (!ctx || !loss || !target || !poly_ctx_owns_ptr(ctx, physical) ||
+      (logical && !poly_ctx_owns_ptr(ctx, logical)))
+    return NULL;
+  PolyTensor *inputs[] = {loss, target, seed};
+  /* Realization can remove a custom call from only the physical graph.
+   * Without a matching callback sequence the derivative is executable,
+   * but exporting the retained producer would change its meaning. */
+  bool unpaired = !logical && poly_tensor_result_builds_logical(ctx, inputs, 3) == 1;
+  PolyTensor *out =
+      unpaired
+          ? poly_tensor_create_with_roots(ctx, NULL, physical, POLY_TENSOR_VALUE, target->device)
+          : poly_tensor_create_result(
+                ctx, inputs, 3, logical, physical, POLY_TENSOR_VALUE, target->device
+            );
+  /* Constructing the clone is lazy. It must not realize or collect while
+   * the frontend still holds borrowed siblings from the same reverse pass. */
   if (out && poly_uop_device(physical) == POLY_DEVICE_AUTO) {
     PolyTensor *placed = poly_tensor_clone(ctx, out, target->device);
-    PolyTensor *paired = placed ? poly_tensor_create_result(
-                                      ctx, inputs, 2, logical, placed->uop_physical,
-                                      POLY_TENSOR_VALUE, target->device
-                                  )
-                                : NULL;
+    PolyTensor *paired =
+        placed ? poly_tensor_create_result_like(
+                     ctx, out, logical, placed->uop_physical, POLY_TENSOR_VALUE, target->device
+                 )
+               : NULL;
     poly_tensor_release(placed);
     poly_tensor_release(out);
     out = paired;
@@ -4750,6 +4801,17 @@ static int tensor_setitem(
                    poly_buffer_is_allocated(ctx, storage_base));
   bool replace = (!base_realized && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;
+  /* Indexed augmented assignment writes through the view, then assigns
+   * that same view back. Repeating the write would embed the previous
+   * STORE in another value expression and may execute it twice. */
+  if (!advanced && base && base->op == POLY_OP_AFTER && poly_uop_base(v) == base) {
+    PolyTensor *view =
+        tensor_getitem_impl(ctx, self, kinds, starts, sizes, steps, indices, n, NULL);
+    if (!view) return -1;
+    bool same = view->uop_physical == v && view->uop_logical == value->uop_logical;
+    poly_tensor_release(view);
+    if (same) return 0;
+  }
   PolyTensor *computed = NULL;
   if (replace && v->op == POLY_OP_AFTER && v->n_src >= 2 && v->src[1]->op == POLY_OP_STORE &&
       v->src[1]->n_src == 2) {

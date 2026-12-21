@@ -105,6 +105,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->arena = poly_arena_new(0);
   ctx->kernel_policy = getenv("POLY_KERNELS") ? poly_getenv_int("POLY_KERNELS", 0) == 1 : -1;
   ctx->kernel_policy_locked = false;
+  ctx->compile_policy = NULL;
   ctx->cost_partition = partition && !strcmp(partition, "cost");
   ctx->partition_vectorize_map =
       poly_cpu_clang_loops() && !poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS");
@@ -149,6 +150,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->buffer_owners = poly_map_try_new(64);
   ctx->residency_refs_valid = true;
   ctx->check_residency = poly_getenv_flag("POLY_CHECK_RESIDENCY");
+  ctx->gc_stress = poly_getenv_flag("POLY_GC_STRESS");
 #ifdef POLY_TESTING
   ctx->residency_walk_count = 0;
   ctx->residency_sweep_count = 0;
@@ -379,12 +381,16 @@ void poly_ctx_buffer_changed(PolyCtx *ctx, PolyUOp *key) {
   residency_candidate(ctx, key);
 }
 
-void poly_ctx_buffer_removed(PolyCtx *ctx, PolyUOp *key) {
+bool poly_ctx_try_remove_buffer_record(PolyCtx *ctx, PolyUOp *key) {
   BufferRecord *record = poly_map_get(ctx->buffer_records, poly_ptr_hash(key), key, poly_ptr_eq);
-  if (!record) return;
+  if (!record) return true;
+  /* Explicit cleanup has the same dependency order as a sweep. A view
+   * borrows both storage and this record until its edge is retired. */
+  if (record->borrowers) return false;
   buffer_record_clear(ctx, record);
   poly_map_remove(ctx->buffer_records, poly_ptr_hash(key), key, poly_ptr_eq);
   free_buffer_record(NULL, record, NULL);
+  return true;
 }
 
 void poly_ctx_buffer_handle_changed(PolyCtx *ctx, PolyBuffer *buffer) {
@@ -835,7 +841,7 @@ int poly_ctx_collect_at_safe_point(PolyCtx *ctx) {
 }
 
 int poly_ctx_collect_before_allocation(PolyCtx *ctx, PolyUOp *transient_root) {
-  if (!ctx || !ctx->collection_dirty) return ctx ? 0 : -1;
+  if (!ctx || (!ctx->collection_dirty && !ctx->gc_stress)) return ctx ? 0 : -1;
   /* poly_run_linear retains its complete LINEAR, so allocation-time
    * collection preserves every current CALL argument without a pre-run scan. */
   return poly_ctx_collect_with_root(ctx, transient_root, false);
@@ -1080,6 +1086,10 @@ void poly_ctx_reserve_buf_tag(PolyCtx *ctx, int32_t tag) {
   if (ctx->next_buf_tag <= tag) ctx->next_buf_tag = tag + 1;
 }
 
+int poly_frontend_revision(void) {
+  return 1;
+}
+
 int poly_abi_version(void) {
   return POLYGRAD_ABI_VERSION;
 }
@@ -1106,7 +1116,15 @@ PolyDiagnostic *poly_error_set(
     const char *phase,
     const char *message
 ) {
-  if (!ctx || !ctx->error_scope) return NULL;
+  if (!ctx) return NULL;
+  if (!ctx->error_scope) {
+#if defined(POLY_TESTING) || defined(POLY_CHECK_ERROR_SCOPES)
+    fprintf(stderr, "polygrad: diagnostic outside an error scope (%s, %s)\n", code, phase);
+    abort();
+#else
+    return NULL;
+#endif
+  }
   PolyErrorScope *scope = ctx->error_scope;
   /* Cleanup and outer fallbacks cannot replace the originating failure. */
   if (scope->has_error) return NULL;

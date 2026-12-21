@@ -1731,12 +1731,24 @@ PolyUOp *poly_uop_gt(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
 
 PolyUOp *poly_uop_ge(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
+  /* Negating a strict float comparison also accepts unordered operands. */
+  if (poly_dtype_is_float(a->dtype)) {
+    PolyUOp *strict = poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
+    PolyUOp *equal = poly_uop_logical_not(ctx, poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b));
+    return poly_uop_alu2(ctx, POLY_OP_OR, strict, equal);
+  }
   PolyUOp *lt = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
   return poly_uop_logical_not(ctx, lt);
 }
 
 PolyUOp *poly_uop_le(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
+  /* Negating a strict float comparison also accepts unordered operands. */
+  if (poly_dtype_is_float(a->dtype)) {
+    PolyUOp *strict = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
+    PolyUOp *equal = poly_uop_logical_not(ctx, poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b));
+    return poly_uop_alu2(ctx, POLY_OP_OR, strict, equal);
+  }
   PolyUOp *gt = poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
   return poly_uop_logical_not(ctx, gt);
 }

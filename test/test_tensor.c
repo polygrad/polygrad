@@ -24,6 +24,7 @@
 #include "../src/frontend.h"
 #include "../src/model.h"
 #include "../src/device.h"
+#include "../src/error.h"
 #include "../src/engine/schedule.h"
 #include "../src/schedule/rangeify.h"
 #include "../src/nn/nn.h"
@@ -1287,6 +1288,41 @@ TEST(tensor, residency_collection_does_not_rewalk_unchanged_graphs) {
   PASS();
 }
 
+TEST(tensor, residency_stress_sweeps_unowned_buffers_on_clean_allocations) {
+  const char *old = getenv("POLY_GC_STRESS");
+  char *saved = old ? strdup(old) : NULL;
+  for (int stress = 0; stress < 2; stress++) {
+    setenv("POLY_GC_STRESS", stress ? "1" : "0", 1);
+    PolyCtx *ctx = poly_ctx_new();
+    if (saved)
+      setenv("POLY_GC_STRESS", saved, 1);
+    else
+      unsetenv("POLY_GC_STRESS");
+    ASSERT_NOT_NULL(ctx);
+    PolyUOp *dev = poly_device_uop(ctx, POLY_DEVICE_INTERP);
+    PolyUOp *a = poly_uop_new_buffer(ctx, dev, 1, POLY_FLOAT32, poly_ctx_next_unique_id(ctx));
+    PolyUOp *b = poly_uop_new_buffer(ctx, dev, 1, POLY_FLOAT32, poly_ctx_next_unique_id(ctx));
+    float value = 7;
+    ASSERT_EQ(poly_buffer_write(ctx, a, &value, sizeof(value)), 0);
+    ASSERT_NOT_NULL(poly_buffer_get(ctx, a));
+    ASSERT_TRUE(!ctx->collection_dirty);
+    ASSERT_EQ(poly_buffer_write(ctx, b, &value, sizeof(value)), 0);
+    bool swept = !poly_buffer_get(ctx, a);
+    /* A transient root stays live for this allocation only. Its UOp and
+     * other raw IR must survive every buffer-only collection. */
+    ASSERT_EQ(poly_ctx_collect_before_allocation(ctx, b), 0);
+    ASSERT_NOT_NULL(poly_buffer_get(ctx, b));
+    ASSERT_EQ(a->op, POLY_OP_BUFFER);
+    ASSERT_EQ(poly_ctx_collect_before_allocation(ctx, NULL), 0);
+    bool released = !poly_buffer_get(ctx, b);
+    poly_ctx_destroy(ctx);
+    ASSERT_EQ(swept, stress);
+    ASSERT_EQ(released, stress);
+  }
+  free(saved);
+  PASS();
+}
+
 TEST(tensor, residency_sweep_work_is_independent_of_retained_storage) {
   size_t work[2];
   for (int pass = 0; pass < 2; pass++) {
@@ -1325,6 +1361,33 @@ TEST(tensor, residency_sweep_work_is_independent_of_retained_storage) {
   PASS();
 }
 
+TEST(tensor, residency_explicit_remove_preserves_borrowed_storage) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *base = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_INTERP);
+  PolyUOp *alias = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+  float data[] = {7, 11}, actual = 0;
+  ASSERT_EQ(poly_buffer_write(ctx, base, data, sizeof(data)), 0);
+  PolyBuffer *storage = poly_buffer_get(ctx, base);
+  PolyBuffer view = *storage;
+  view.base = storage;
+  view.ptr = NULL;
+  view.offset = sizeof(float);
+  view.nbytes = sizeof(actual);
+  ASSERT_EQ(poly_buffer_attach(ctx, alias, &view), 0);
+  ASSERT_EQ(poly_uop_retain(ctx, alias), 0);
+  /* Rollback can encounter the owner before its view in hash order. */
+  poly_buffer_remove(ctx, base);
+  ASSERT_PTR_EQ(poly_buffer_get(ctx, base), storage);
+  ASSERT_EQ(poly_buffer_read(ctx, alias, &actual, sizeof(actual)), 0);
+  ASSERT_FLOAT_EQ(actual, 11, 0);
+  poly_uop_release(ctx, alias);
+  poly_buffer_remove(ctx, alias);
+  ASSERT_EQ(poly_ctx_collect_at_safe_point(ctx), 0);
+  ASSERT_TRUE(!poly_buffer_get(ctx, base) && !ctx->mem_used);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, residency_candidates_preserve_runtime_aliases_and_reacquired_roots) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
@@ -1358,6 +1421,23 @@ TEST(tensor, residency_candidates_preserve_runtime_aliases_and_reacquired_roots)
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+TEST(tensor, diagnostics_reject_missing_scope) {
+  ASSERT_TRUE(!poly_error_set(NULL, "TEST", "test", "no context"));
+  pid_t child = fork();
+  ASSERT_TRUE(child >= 0);
+  if (!child) {
+    struct rlimit no_core = {0, 0};
+    (void)setrlimit(RLIMIT_CORE, &no_core);
+    PolyCtx *ctx = poly_ctx_new();
+    poly_error_set(ctx, "TEST", "test", "missing scope");
+    _exit(1);
+  }
+  int status;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  ASSERT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+  PASS();
+}
+
 TEST(tensor, residency_debug_check_detects_count_and_root_drift) {
   for (int fault = 0; fault < 4; fault++) {
     pid_t child = fork();
@@ -6856,6 +6936,45 @@ TEST(pe, qr_e2e_matches_tinygrad_probe) {
 }
 
 extern void poly_test_tensor_alloc_fail_after(int count);
+
+TEST(tensor, gradient_result_placement_releases_partial_owners) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_ALWAYS), 0);
+  int64_t shape = 2, axis = 0;
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, &shape, 1, POLY_DEVICE_INTERP);
+  PolyTensor *loss = poly_tensor_sum(ctx, x, &axis, 1, false);
+  ASSERT_NOT_NULL(loss);
+  int owners = ctx->n_tensors;
+  PolyUOp *foreign = poly_uop_const_float(other, 1);
+  ASSERT_PTR_EQ(poly_tensor_gradient_result(ctx, loss, NULL, x, foreign, foreign), NULL);
+  PolyUOp *one = poly_uop_const_float(ctx, 1);
+  PolyTensor *physical = poly_tensor_gradient_result(ctx, loss, NULL, x, NULL, one);
+  ASSERT_NOT_NULL(physical);
+  ASSERT_INT_EQ(physical->logical_state, POLY_LOGICAL_UNSUPPORTED_RESOURCE);
+  ASSERT_INT_EQ(poly_uop_device(physical->uop_physical), POLY_DEVICE_INTERP);
+  poly_tensor_release(physical);
+  /* The derivative is constant, so adoption, clone and pairing each need a handle. */
+  for (int fail = 0; fail < 3; fail++) {
+    poly_test_tensor_alloc_fail_after(fail);
+    PolyTensor *grad = poly_tensor_gradient(ctx, loss, x);
+    poly_test_tensor_alloc_fail_after(-1);
+    ASSERT_PTR_EQ(grad, NULL);
+    ASSERT_INT_EQ(ctx->n_tensors, owners);
+    ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  }
+  PolyTensor *grad = poly_tensor_gradient(ctx, loss, x);
+  ASSERT_NOT_NULL(grad);
+  ASSERT_INT_EQ(poly_uop_device(grad->uop_physical), POLY_DEVICE_INTERP);
+  ASSERT_INT_EQ(poly_uop_device(grad->uop_logical), POLY_DEVICE_AUTO);
+  poly_tensor_release(grad);
+  poly_tensor_release(loss);
+  poly_tensor_release(x);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
 
 TEST(pe, linalg_newton_schulz_and_svd_roots) {
   PolyCtx *foreign = poly_ctx_new();

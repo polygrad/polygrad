@@ -103,6 +103,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       'Rebuild polygrad.wasm or update the polygrad package.'
     )
   }
+  if (typeof Module._poly_frontend_revision !== 'function' || Module._poly_frontend_revision() !== 1) {
+    throw new Error('Polygrad frontend revision mismatch. Rebuild or install the matching core.')
+  }
   if (typeof Module._poly_diagnostics_version !== 'function' || Module._poly_diagnostics_version() !== 1) {
     throw new Error('Polygrad diagnostic API missing or unsupported; rebuild the Wasm core to match this package')
   }

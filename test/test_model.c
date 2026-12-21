@@ -246,8 +246,18 @@ TEST(model, input_requirements_reject_before_writes_and_survive_ir) {
   ASSERT_TRUE(
       poly_model_from_ir_into(ctx, nested, nested_len, NULL, 0, POLY_DEVICE_INTERP, NULL) == NULL
   );
+  PolyDiagnostic rejected;
+  ASSERT_EQ(poly_ctx_error_copy(ctx, &rejected, sizeof(rejected)), 1);
+  ASSERT_STR_EQ(rejected.code, "MODEL_LOAD_FAILED");
+  ASSERT_STR_EQ(rejected.phase, "model.construct");
   free(nested);
   ASSERT_TRUE(poly_model_from_ir_into(ctx, ir, len - 1, NULL, 0, POLY_DEVICE_INTERP, NULL) == NULL);
+  ASSERT_EQ(poly_ctx_error_copy(ctx, &rejected, sizeof(rejected)), 1);
+  ASSERT_STR_EQ(rejected.phase, "model.import.ir");
+  PolyModel *retry = poly_model_from_ir_into(ctx, ir, len, NULL, 0, POLY_DEVICE_INTERP, NULL);
+  ASSERT_NOT_NULL(retry);
+  ASSERT_EQ(poly_ctx_error_copy(ctx, &rejected, sizeof(rejected)), 0);
+  poly_model_free(retry);
   free(ir);
   for (int pass = 0; pass < 2; pass++) {
     PolyModel *p = pass ? loaded : m;
@@ -5910,6 +5920,10 @@ TEST(model, staged_export_flags_reject_unrestorable_bundles) {
       uint8_t *bytes = poly_model_save_bundle(model, &length);
       okay &= !bytes && length == 0 &&
               strcmp(test_model_diagnostic(model).code, "INVALID_ARGUMENT") == 0;
+      PolyDiagnostic rejected;
+      okay &= poly_ctx_error_copy(ctx, &rejected, sizeof(rejected)) == 1 &&
+              !strcmp(rejected.code, "INVALID_ARGUMENT") &&
+              !strcmp(rejected.operation, "poly_model_save_bundle_ex");
       okay &= strstr(test_model_diagnostic(model).message, "hidden") != NULL;
       free(bytes);
       /* A weightless artifact can recreate a pure closed initializer, but
@@ -8173,6 +8187,10 @@ TEST(model, captured_dynamic_calls_preserve_symbolic_views) {
   ASSERT_NOT_NULL(capture);
   PolyIOBinding call = {.name = "x", .tensor = twice};
   PolyTensor *result = NULL;
+  ASSERT_EQ(poly_model_call_tensors(child, "forward", &call, -1, &result, 1), -1);
+  ASSERT_TRUE(result == NULL);
+  ASSERT_EQ(poly_model_call_tensors(child, "forward", NULL, 0, &result, 1), -1);
+  ASSERT_TRUE(result == NULL);
   ASSERT_EQ(poly_model_call_tensors(child, "forward", &call, 1, &result, 1), 0);
   ASSERT_NOT_NULL(result);
   poly_tensor_capture_end(capture);

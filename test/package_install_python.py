@@ -33,6 +33,37 @@ decoded = ggml_data_to_tensor(Tensor(block, dtype=dtypes.uint8, device='INTERP')
 assert hashlib.sha256(decoded.numpy().tobytes()).hexdigest() == (
     '35aa99c61a8a85f22c5fc116e83dcc80299c6f20d820774a00f0cda44d08cdbb')
 np.testing.assert_array_equal(Tensor([1, 2, 3]).mul(2).numpy(), [2, 4, 6])
+
+
+def check_replay_and_gradients():
+    # Exercise the installed Python wrapper and its shared library together.
+    n = polygrad.Variable('installed_length', 1, 8)
+
+    @polygrad.Jit
+    def step(state):
+        x = state['x']
+        return x, (x + state['bias']).realize()
+
+    for k in (3, 4, 6, 2):
+        x = Tensor(np.arange(16, dtype=np.float32)).realize().shrink(((0, n.bind(k)*2),))
+        bias = Tensor([1.]).realize()
+        original, output = step(dict(x=x, bias=bias) if k <= 4 else dict(bias=bias, x=x))
+        assert original is x and output.sum().item() == k*(2*k+1)
+    step.reset()
+
+    z, x = Tensor([1., 2., 3., 4.]).realize(), Tensor([10., 20.])
+    z[:2] *= x
+    loss = z.square().sum()
+    loss.backward()
+    assert loss.item() == 1725
+    np.testing.assert_array_equal(x.grad.numpy(), [20, 160])
+    seed = Tensor([1, 2], dtype='int32')
+    grad, = (x + 1).gradient(x, gradient=seed)
+    assert grad.dtype == seed.dtype and grad[0].item() == grad.numpy()[0] == 1
+
+
+check_replay_and_gradients()
+
 import platform
 if platform.machine().lower() in ('x86_64', 'amd64'):
     with polygrad.create(device='X86') as runtime:

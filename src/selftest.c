@@ -60,6 +60,7 @@ int poly_selftest_device(PolyDevice device) {
   PolyUOp *a = selftest_new_buffer(ctx, POLY_FLOAT32, 4, device);
   PolyUOp *b = selftest_new_buffer(ctx, POLY_FLOAT32, 4, device);
   PolyUOp *out = selftest_new_buffer(ctx, POLY_FLOAT32, 4, device);
+  PolyUOp *sink = NULL;
   if (!a || !b || !out) goto cleanup;
 
   const float av[4] = {1.0f, -2.0f, 3.5f, 8.0f};
@@ -67,13 +68,13 @@ int poly_selftest_device(PolyDevice device) {
   const float expect[4] = {11.0f, 18.0f, -1.0f, 8.25f};
   float got[4] = {0};
 
-  if (poly_buffer_write(ctx, a, av, sizeof(av)) != 0) goto cleanup;
-  if (poly_buffer_write(ctx, b, bv, sizeof(bv)) != 0) goto cleanup;
-
   PolyUOp *sum = poly_uop_alu2(ctx, POLY_OP_ADD, a, b);
   PolyUOp *store = poly_uop_store_val(ctx, out, sum);
-  PolyUOp *sink = poly_uop_sink1(ctx, store);
-  if (!sum || !store || !sink) goto cleanup;
+  sink = poly_uop_sink1(ctx, store);
+  /* Own all three raw buffers before the first allocation can collect. */
+  if (!sum || !store || !sink || poly_uop_retain(ctx, sink) != 0) goto cleanup;
+  if (poly_buffer_write(ctx, a, av, sizeof(av)) != 0) goto cleanup;
+  if (poly_buffer_write(ctx, b, bv, sizeof(bv)) != 0) goto cleanup;
 
   PolyUOp *linear = poly_linear_effect_sink(ctx, sink, &var_bindings, &n_var_bindings);
   if (!linear) goto cleanup;
@@ -87,6 +88,7 @@ int poly_selftest_device(PolyDevice device) {
   rc = 0;
 
 cleanup:
+  poly_uop_release(ctx, sink);
   free(var_bindings);
   poly_ctx_destroy(ctx);
   return rc;

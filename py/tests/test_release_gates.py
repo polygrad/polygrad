@@ -458,6 +458,7 @@ def test_package_fallback_proves_compiler_execution_without_verbose_logs(tmp_pat
                 addon = cwd / 'node_modules/polygrad/build/Release/polygrad_napi.node'
                 addon.parent.mkdir(parents=True)
                 addon.touch()
+                (cwd / 'node_modules/polygrad/README.md').write_bytes((ROOT / 'js/README.md').read_bytes())
             elif invoke_compiler:
                 assert subprocess.run([env['CC']], capture_output=True).returncode == 1
                 if mutate_artifact:

@@ -1329,9 +1329,17 @@ static napi_value napi_poly_tensor_empty_uop_name_by_id(napi_env env, napi_callb
 }
 
 static napi_value napi_poly_tensor_capture_begin(napi_env env, napi_callback_info info) {
-  napi_value argv[1];
-  size_t argc = 1;
+  napi_value argv[2];
+  size_t argc = 2;
+  int32_t revision;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  /* Older wrappers enumerate every child binding. Refuse their capture even
+   * when they accept this addon's additive C ABI. */
+  if (argc != 2 || napi_get_value_int32(env, argv[1], &revision) != napi_ok ||
+      revision != poly_frontend_revision()) {
+    napi_throw_error(env, NULL, "Polygrad frontend revision mismatch during Model capture");
+    return NULL;
+  }
   PolyTensorCapture *capture = poly_tensor_capture_begin(get_external(env, argv[0]));
   napi_value result = make_external(env, capture);
   if (!result) poly_tensor_capture_end(capture);

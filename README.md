@@ -1212,7 +1212,9 @@ numeric form. Budgets above eight are capped. Setters reject integers below
 -1. An invalid environment value produces a diagnostic and uses the
 heuristic. Set the policy before compiling. Existing JIT captures retain
 their programs. Explicit kernel options, positive BEAM and NOOPT take
-precedence over POLY_TUNE.
+precedence over POLY_TUNE. Kernels with potentially faulting integer
+division or remainder skip tuning on synthetic buffers. Real inputs still
+undergo the usual arithmetic checks.
 
 #### Search for a schedule with BEAM
 
@@ -1632,6 +1634,18 @@ make test-release PYTHON=/path/to/test/python PARITY_PY=/path/to/parity/python \
   SPECIAL_PYTHON=/path/to/scipy/python
 ```
 
+Run `make test-semantic-invariants` to compare typed outputs, gradients and
+JIT replay with independent NumPy results. Override `INVARIANT_SEED` to vary
+the generated inputs. Acceptance includes CPU, interpreter and CUDA, with
+separate processes for fresh and cached compiler searches.
+
+This gate includes `make test-gc-stress`. To investigate an ownership failure
+in another test, set `POLY_GC_STRESS=1` before creating the context. This
+forces buffer collection at allocation safe points even when no tensor was
+released. It preserves the allocation's temporary root and skips IR collection.
+Add `POLY_CHECK_RESIDENCY=1` to check the ownership index against live roots.
+Both checks are off by default and can increase test time.
+
 Release acceptance runs each target in sequence. It covers sanitizers, backend and
 frontend suites, browser/Qwen, Qwen3.5/gated-delta references, independent
 special-function references, installed extension SDK, isolated package installs, interchange,
@@ -1683,9 +1697,14 @@ Omitting that variable produces a source and Wasm package for development.
 
 For npm publication, use the tarball from the successful
 `test-js-package-install` run with the prebuild enabled. In the artifact
-directory printed by the gate, run `sha256sum --check SHA256SUMS`. Pass
-the verified tarball path to `npm publish`. Running `make publish-js`
-would rebuild the package from `js/`.
+directory printed by the gate, run `sha256sum --check SHA256SUMS`. Stage
+these exact bytes with the Python distributions. Before pushing a release,
+test the staged packages with supported Node versions, installer defaults
+and disabled scripts, both C compilers, the TypeScript examples, browsers
+and downstream applications. Compare startup and training times with the
+previous release under normal and single-core affinity. Recheck the
+artifacts after publication using fresh registry installs. Running
+`make publish-js` would rebuild the package from `js/`.
 
 `make test-release-runner` tests orchestration without running acceptance.
 `make analyze` is the raw zero-warning check. Release acceptance uses

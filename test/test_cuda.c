@@ -264,12 +264,6 @@ TEST_BACKEND(cuda, signed_addition_preserves_comparison_under_nvrtc) {
     PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_BOOL, 2, POLY_DEVICE_CUDA);
     int32_t a32[] = {1, 0}, b32[] = {1, 1};
     int64_t a64[] = {1, 0}, b64[] = {1, 1};
-    ASSERT_INT_EQ(
-        poly_buffer_write(ctx, a, t ? (void *)a64 : (void *)a32, t ? sizeof(a64) : sizeof(a32)), 0
-    );
-    ASSERT_INT_EQ(
-        poly_buffer_write(ctx, b, t ? (void *)b64 : (void *)b32, t ? sizeof(b64) : sizeof(b32)), 0
-    );
     int64_t scale = INT64_C(1) << (t ? 62 : 30);
     PolyUOp *c = poly_uop_const(ctx, poly_arg_int(scale), dtype);
     PolyUOp *left = poly_uop_add(
@@ -280,6 +274,13 @@ TEST_BACKEND(cuda, signed_addition_preserves_comparison_under_nvrtc) {
         ctx, POLY_OP_CMPLT, sum, poly_uop_const(ctx, poly_arg_int(scale / 2), dtype)
     );
     PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, dst, cmp));
+    ASSERT_INT_EQ(poly_uop_retain(ctx, sink), 0);
+    ASSERT_INT_EQ(
+        poly_buffer_write(ctx, a, t ? (void *)a64 : (void *)a32, t ? sizeof(a64) : sizeof(a32)), 0
+    );
+    ASSERT_INT_EQ(
+        poly_buffer_write(ctx, b, t ? (void *)b64 : (void *)b32, t ? sizeof(b64) : sizeof(b32)), 0
+    );
     PolyVarBinding *vars = NULL;
     int n_vars = 0;
     PolyUOp *linear = poly_linear_effect_sink(ctx, sink, &vars, &n_vars);
@@ -288,6 +289,7 @@ TEST_BACKEND(cuda, signed_addition_preserves_comparison_under_nvrtc) {
     uint8_t actual[2] = {0};
     ASSERT_INT_EQ(poly_buffer_read(ctx, dst, actual, sizeof(actual)), 0);
     free(vars);
+    poly_uop_release(ctx, sink);
     poly_ctx_destroy(ctx);
     ASSERT_INT_EQ(actual[0], 0);
     ASSERT_INT_EQ(actual[1], 1);
@@ -326,8 +328,14 @@ TEST(cuda, beam_nvrtc_failure_is_compile_error) {
     PolyUOp *parts[] = {sink, linear, source};
     PolyUOp *program = poly_uop(ctx, POLY_OP_PROGRAM, POLY_VOID, parts, 3, poly_arg_none());
     PolyRunner runner = {.capture_binary = true};
+    PolyErrorScope scope;
+    poly_error_begin(ctx, &scope, "cuda lowering test");
     status[i] = backend->lower_item(ctx, program, "test", &runner);
+    poly_error_end(ctx, &scope, status[i]);
     if (!status[i]) backend->free_runner(&runner);
+    PolyDiagnostic diagnostic;
+    ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &diagnostic, sizeof(diagnostic)), i != 2);
+    if (i != 2) ASSERT_STR_EQ(diagnostic.code, i == 0 ? "NVRTC_ERROR" : "CUDA_ERROR");
   }
   poly_ctx_destroy(ctx);
   /* NVRTC raises CompileError (strict BEAM propagates); missing driver
@@ -1312,6 +1320,7 @@ TEST_BACKEND(cuda, e2e_vecadd) {
     b[i] = (float)(n - i) * 0.05f;
   }
 
+  ASSERT_INT_EQ(poly_uop_retain(tv.ctx, tv.sink), 0);
   ASSERT_INT_EQ(poly_buffer_write(tv.ctx, tv.buf_a, a, n * sizeof(float)), 0);
   ASSERT_INT_EQ(poly_buffer_write(tv.ctx, tv.buf_b, b, n * sizeof(float)), 0);
   ASSERT_INT_EQ(poly_realize_sink(tv.ctx, tv.sink), 0);
@@ -1323,6 +1332,7 @@ TEST_BACKEND(cuda, e2e_vecadd) {
   free(a);
   free(b);
   free(c_gpu);
+  poly_uop_release(tv.ctx, tv.sink);
   poly_ctx_destroy(tv.ctx);
   PASS();
 }
@@ -1378,6 +1388,7 @@ TEST_BACKEND(cuda, e2e_chain) {
     b[i] = 1.0f;
   }
 
+  ASSERT_INT_EQ(poly_uop_retain(ctx, sink), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, buf_a, a, n * sizeof(float)), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, buf_b, b, n * sizeof(float)), 0);
   ASSERT_INT_EQ(poly_realize_sink(ctx, sink), 0);
@@ -1389,6 +1400,7 @@ TEST_BACKEND(cuda, e2e_chain) {
   free(a);
   free(b);
   free(c_gpu);
+  poly_uop_release(ctx, sink);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -1494,6 +1506,7 @@ TEST_BACKEND(cuda, realize_unified_vecadd) {
     b[i] = (float)(n - i) * 0.05f;
   }
 
+  ASSERT_INT_EQ(poly_uop_retain(tv.ctx, tv.sink), 0);
   ASSERT_INT_EQ(poly_buffer_write(tv.ctx, tv.buf_a, a, n * sizeof(float)), 0);
   ASSERT_INT_EQ(poly_buffer_write(tv.ctx, tv.buf_b, b, n * sizeof(float)), 0);
   PolyVarBinding *vars = NULL;
@@ -1510,6 +1523,7 @@ TEST_BACKEND(cuda, realize_unified_vecadd) {
   free(a);
   free(b);
   free(c_gpu);
+  poly_uop_release(tv.ctx, tv.sink);
   poly_ctx_destroy(tv.ctx);
   PASS();
 }

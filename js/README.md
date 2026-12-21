@@ -58,6 +58,17 @@ To check which core Node selected, run
 node -p "require('polygrad').create().core"
 ```
 
+Under npm 12, the default script policy can leave the Wasm backend selected
+even when the native addon is compatible. You can continue using Wasm.
+To enable native execution in a project where you trust this package,
+approve the installer, rebuild the existing installation and check again.
+
+```bash
+npm install-scripts approve polygrad
+npm rebuild --foreground-scripts polygrad
+node -p "require('polygrad').create().core"
+```
+
 For a source checkout, see [building from source](https://github.com/polygrad/polygrad#building-from-source).
 
 ### TypeScript
@@ -133,6 +144,23 @@ try {
 }
 ```
 
+An explicit WebGPU request fails if the browser supplies no adapter.
+When CPU execution is acceptable, choose the device before creating the
+runtime. This example reports the actual choice.
+
+<!-- readme-test: browser -->
+```js
+import { createAsync } from 'polygrad/async'
+
+const adapter = await navigator.gpu?.requestAdapter()
+const pg = await createAsync({ core: 'wasm', device: adapter ? 'webgpu' : 'cpu' })
+try {
+  console.log(pg.device)
+} finally {
+  await pg.dispose()
+}
+```
+
 Use [asynchronous startup](#devices-and-runtimes) if the host requires it.
 For a script tag or a local build, see [browser bundles](#browser-bundles).
 
@@ -182,7 +210,7 @@ const { Model } = require('polygrad')
 const model = Model.load('linear.pgb')
 try {
   const { prediction } = model.forward({ x: new Float32Array([3, 4, 5, 6, 7]) })
-  console.log(Array.from(prediction))  // approximately [11, 14, 17, 20, 23]
+  console.log([...prediction])  // approximately [11, 14, 17, 20, 23]
 } finally {
   model.dispose()
 }
@@ -204,7 +232,7 @@ try {
   if (!response.ok) throw new Error(`Model download failed: ${response.status}`)
   const model = pg.Model.load(new Uint8Array(await response.arrayBuffer()))
   const { prediction } = await model.forwardAsync({x: new Float32Array([3, 4, 5, 6, 7])})
-  console.log(Array.from(prediction))
+  console.log([...prediction])
 } finally {
   await pg.dispose()
 }
@@ -499,7 +527,7 @@ try {
   const model = new pg.Model(({ x }) => ({ prediction: x.mul(3).add(2) }),
     { inputs: { x: pg.Tensor.empty([n]) } })
   const { prediction } = model.forward({ x: new Float32Array([3, 4, 5]) })
-  console.log(Array.from(prediction))  // [11, 14, 17]
+  console.log([...prediction])  // [11, 14, 17]
 } finally {
   pg.dispose()
 }
@@ -1114,6 +1142,15 @@ try {
 The increase on the third call shows that replay also updates the cache.
 Keep the captured output alive through replay. Disposing it on the
 second iteration makes the third read fail.
+
+If a function returns an input or a view of it, replay uses the current
+argument's storage. If an extension returns a separate retained handle to
+an input, each replay gives the caller its own handle. Disposing that result
+leaves the input and earlier handles usable.
+Keep the keys and array structure of Tensor arguments
+stable. Each Tensor must belong to the same runtime as the JIT function.
+For gradients that need a tensor's contents before an in-place write, use an
+out-of-place expression during JIT or Model capture.
 
 ### Capture rules
 

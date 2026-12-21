@@ -13,7 +13,7 @@
 'use strict'
 
 const { UOp } = require('./uop/ops')
-const { PolyAsyncRequired } = require('./errors')
+const { PolyAsyncRequired, diagnosticError } = require('./errors')
 const { assertJitBufferAccess, assertJitExecution } = require('./jit')
 
 // Non-numeric matrix orders in src/tensor.h.
@@ -450,10 +450,6 @@ function createBoundTensorClass(runtime) {
     ffi.poly_tensor_create_with_roots(
       ctx, rawUop(logical), physical ? rawUop(physical) : null, role, deviceId(device)
     )
-  const tensorCreateResultLike = (ctx, input, logical, physical, role, device) =>
-    ffi.poly_tensor_create_result_like(
-      ctx, input, logical ? rawUop(logical) : null, rawUop(physical), role, deviceId(device)
-    )
   const tensorUop = (tensor) => ffi.poly_tensor_uop(tensor)
   const tensorUopPhysical = (tensor) => ffi.poly_tensor_uop_physical(tensor)
   const tensorUopLogical = (tensor) => ffi.poly_tensor_uop_logical(tensor)
@@ -510,7 +506,7 @@ function createBoundTensorClass(runtime) {
     if (ffi.poly_uop_key) return String(ffi.poly_uop_key(uop))
     return String(uop)
   }
-  const rawUop = (uop) => uop instanceof UOp ? uop.raw : uop
+  const rawUop = (uop) => uop instanceof UOp ? uop._forContext(liveCore().ctx, ffi).raw : uop
   const dtypeNameForUop = (ctx, uop, fallback) => {
     const raw = rawUop(uop)
     if (!raw) return fallback || 'float32'
@@ -530,6 +526,8 @@ function createBoundTensorClass(runtime) {
     const out = ffi.poly_uop_grad_many(ctx, rawUop(root) || 0, rawUop(initialGrad) || 0, clean)
     if (!out || !Array.isArray(out.grads) || !Array.isArray(out.present) ||
         out.grads.length !== clean.length || out.present.length !== clean.length) {
+      const cause = ffi.poly_ctx_error_copy(ctx)
+      if (cause?.severity === 2) throw diagnosticError(cause, 'poly_uop_grad_many failed')
       throw new Error('poly_uop_grad_many failed')
     }
     return out
@@ -561,10 +559,11 @@ function createBoundTensorClass(runtime) {
     return Array.from(byCall.values())
   }
   const gradResultRaw = (grad) => {
-    if (!grad) return null
+    if (grad == null) return null
     if (grad instanceof Tensor) return grad._currentUopRaw()
-    if (grad instanceof UOp) return grad.raw
-    return rawUop(grad)
+    if (grad instanceof UOp) return rawUop(grad)
+    if (grad._rt && grad._rt !== _runtime) throw new Error('gradient belongs to another Runtime')
+    throw new TypeError('customKernel gradFxn must return Tensor, UOp or null gradients')
   }
   const accumulateGradRaw = (ctx, current, next) => {
     const cur = rawUop(current)
@@ -1483,7 +1482,7 @@ function createBoundTensorClass(runtime) {
       // roots at Polygrad's logical/physical boundary, as in the Python adapter.
       if (!(x instanceof Tensor)) throw new TypeError('replace expects a Tensor in the same runtime')
       if (!arraysEqual(this.shape, x.shape)) throw new Error('replace shape mismatch')
-      if (this._ctx !== x._ctx) throw new Error('replace requires Tensors owned by the same PolyCtx')
+      if (this._rt !== x._rt || this._ctx !== x._ctx) throw new Error('replace requires Tensors owned by the same PolyCtx')
       const logical = x._logicalUopRaw(), physical = x._physicalUopRaw()
       if (!logical || !physical) throw new Error('replace source must have logical and physical roots')
       if (ffi.poly_tensor_replace_roots(this._ctx, this._tensor, logical, physical,
@@ -1674,7 +1673,7 @@ function createBoundTensorClass(runtime) {
       const srcs = [this, ...args]
       for (const t of srcs) {
         if (!(t instanceof Tensor)) throw new TypeError('customKernel expects Tensor arguments')
-        if (t._ctx !== this._ctx) throw new Error('customKernel tensors must share a context')
+        if (t._rt !== this._rt || t._ctx !== this._ctx) throw new Error('customKernel tensors must share a context')
       }
       const contig = srcs.map(t => {
         const graph = t._currentUopRaw()
@@ -1685,6 +1684,7 @@ function createBoundTensorClass(runtime) {
       )
       const body = fxn(...placeholders)
       if (!(body instanceof UOp)) throw new TypeError('customKernel function must return a UOp SINK body')
+      body._forContext(this._ctx, ffi)
       const gradFxnKey = customKernelGradKey(gradFxn)
       if (gradFxnKey) customKernelGradFxns.set(gradFxnKey, gradFxn)
       const cores = ffi.poly_tensor_custom_kernel(
@@ -2853,7 +2853,7 @@ function createBoundTensorClass(runtime) {
       const temp = this._ensureTensor(temperature)
       try {
         temp._requireLive()
-        if (temp._ctx !== this._ctx) throw new Error('temperature belongs to another runtime')
+        if (temp._rt !== this._rt || temp._ctx !== this._ctx) throw new Error('temperature belongs to another runtime')
         if (temp.shape.reduce((a, b) => a * b, 1) !== 1) throw new RangeError('temperature must be scalar')
         return this._makeResultFromCore(ffi.poly_tensor_sample_logits(this._ctx, this._tensor, temp._tensor, topK, keepdim ? 1 : 0), 'int32')
       } finally {
@@ -3583,7 +3583,7 @@ function createBoundTensorClass(runtime) {
           kind = 1
         } else if (index instanceof Tensor) {
           if (!isIntegerDtype(index.dtype)) throw new TypeError('index dtype ' + index.dtype + ' is not supported')
-          if (index._ctx !== this._ctx || deviceMismatch(index.device, this.device)) {
+          if (index._rt !== this._rt || index._ctx !== this._ctx || deviceMismatch(index.device, this.device)) {
             throw new Error('expected index and self on the same device and context')
           }
           kind = 3
@@ -3653,8 +3653,8 @@ function createBoundTensorClass(runtime) {
         throw new TypeError('einsum operands must be Tensors')
       }
       const { ffi } = liveCore()
-      const ctx = operands[0]._ctx
-      if (operands.some(t => t._ctx !== ctx)) {
+      const ctx = _runtime._core.ctx
+      if (operands.some(t => t._rt !== _runtime || t._ctx !== ctx)) {
         throw new Error('einsum operands must belong to the same Polygrad context')
       }
       const t0 = operands[0]
@@ -3690,46 +3690,64 @@ function createBoundTensorClass(runtime) {
       if (gradient == null && this.shape.length) throw new Error('gradient requires a scalar output without a seed')
       if (gradient != null) {
         if (typeof gradient._currentUopRaw !== 'function') throw new TypeError('gradient must be a Tensor')
-        if (gradient._ctx !== this._ctx) throw new Error('gradient must share the differentiated Tensor context')
+        if (gradient._rt !== this._rt || gradient._ctx !== this._ctx) throw new Error('gradient must share the differentiated Tensor context')
         if (gradient._disposePromise || !gradient._tensor) throw new Error('Tensor has been disposed')
       }
-      if (targets.some(t => !t?._tensor || t._ctx !== this._ctx)) {
+      if (targets.some(t => !t?._tensor || t._rt !== this._rt || t._ctx !== this._ctx)) {
         throw new Error('gradient targets must share the differentiated Tensor context')
       }
       if (!isFloatDtype(this.dtype) || targets.some(t => !isFloatDtype(t.dtype))) {
         throw new Error('only float Tensors have gradient')
       }
+      // Callbacks and the logical pass can collect sibling results before
+      // their Tensor handles exist. Keep both passes alive through adoption.
+      const held = []
+      const keep = raw => {
+        if (raw) {
+          if (ffi.poly_uop_retain(this._ctx, raw)) throw new Error('cannot retain gradient root')
+          held.push(raw)
+        }
+        return raw
+      }
+      try {
+        return this._gradientResults(targets, gradient, keep)
+      } finally {
+        for (const raw of held) ffi.poly_uop_release(this._ctx, raw)
+      }
+    }
+
+    _gradientResults(targets, gradient, keep) {
       const callbacks = []
       const initialGrad = gradient == null ? null : gradient._currentUopRaw()
-      const gradUops = this._gradientRoots(this._currentUopRaw(), initialGrad, targets.map(t => t._currentUopRaw()), callbacks)
+      const gradUops = this._gradientRoots(this._currentUopRaw(), initialGrad, targets.map(t => t._currentUopRaw()), callbacks, keep)
       const logical = targets.map(() => null)
       const root = tensorUopLogical(this._tensor)
       const logicalSeed = gradient == null ? null : tensorUopLogical(gradient._tensor)
       // A retained loss cannot make a physical-only seed portable. Match the
       // Python path and differentiate logical roots only when both are present.
-      if (root && (gradient == null || logicalSeed)) {
+      if (root && (gradient == null || logicalSeed) && ffi.poly_ctx_get_logical_policy(this._ctx)) {
+        for (const raw of gradUops) keep(raw)
         const indices = targets.flatMap((t, i) => tensorUopLogical(t._tensor) ? [i] : [])
-        const grads = this._gradientRoots(root, logicalSeed, indices.map(i => tensorUopLogical(targets[i]._tensor)), callbacks.values())
-        indices.forEach((i, j) => { logical[i] = grads[j] })
+        const templates = callbacks.values()
+        const grads = this._gradientRoots(root, logicalSeed, indices.map(i => tensorUopLogical(targets[i]._tensor)), templates, keep)
+        // A realized CALL may still exist in the logical graph. Partial
+        // callback sequences cannot describe a portable derivative.
+        if (grads && templates.next().done) indices.forEach((i, j) => { logical[i] = grads[j] })
       }
-      return targets.map((leaf, i) => {
-        const gradUop = gradUops[i]
-        if (!gradUop) throw new Error('poly_uop_grad_many returned NULL for a target tensor')
-        const handle = tensorCreateResultLike(this._ctx, leaf._tensor, logical[i],
-          gradUop, POLY_TENSOR_VALUE, leaf._device)
-        if (!handle) throw new Error('failed to store gradient roots')
-        let grad = new Tensor(null, { _ctx: this._ctx, _tensor: handle,
-          _dtype: leaf._dtype, _device: leaf._device })
-        if (Number(ffi.poly_uop_device(gradUop)) === deviceId('auto')) {
-          const placed = grad.clone(leaf._device)
-          const paired = tensorCreateResultLike(this._ctx, leaf._tensor, logical[i],
-            placed._currentUopRaw(), POLY_TENSOR_VALUE, leaf._device)
-          grad.dispose()
-          placed.dispose()
-          grad = new Tensor(null, { _ctx:this._ctx, _tensor:paired, _dtype:leaf._dtype, _device:leaf._device })
+      const results = []
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          const leaf = targets[i]
+          const handle = ffi.poly_tensor_gradient_result(
+            this._ctx, this._tensor, gradient?._tensor || null, leaf._tensor, logical[i], gradUops[i])
+          if (!handle) throw new Error('failed to store gradient roots')
+          results.push(leaf._makeResultFromCore(handle))
         }
-        return grad
-      })
+        return results
+      } catch (error) {
+        releaseTensorTemporaries(results)
+        throw error
+      }
     }
 
     backward(gradient = null) {
@@ -3754,7 +3772,7 @@ function createBoundTensorClass(runtime) {
       return this
     }
 
-    _gradientRoots(root, initialGrad, targetUops, callbacks) {
+    _gradientRoots(root, initialGrad, targetUops, callbacks, keep) {
       const { ffi } = this._rt._core
       const customRecords = customGradRecordsFor(this._ctx, root)
       let gradUops
@@ -3794,7 +3812,7 @@ function createBoundTensorClass(runtime) {
         const presentByRoot = new Map()
         for (let i = 0; i < tempWrts.length; i++) {
           const key = uopKey(tempWrts[i])
-          gradByRoot.set(key, tempResult.grads[i])
+          gradByRoot.set(key, keep(tempResult.grads[i]))
           presentByRoot.set(key, tempResult.present[i])
         }
 
@@ -3811,6 +3829,7 @@ function createBoundTensorClass(runtime) {
               ffi.poly_uop_reachable(this._ctx, rawUop(arg), rawUop(target))
             ))
             if (needsCallGrad) {
+              if (!Array.isArray(callbacks)) return null
               const bodyOp = call.src[0].op
               const bodyName = Object.keys(ops).find(name => ops[name] === bodyOp) || String(bodyOp)
               throw new Error(`expected TUPLE body for gradient, got Ops.${bodyName}`)
@@ -3818,18 +3837,18 @@ function createBoundTensorClass(runtime) {
             continue
           }
           let returned
+          const body = uopKey(ffi.poly_uop_src(activeCall, 0))
           const args = [...callArgs, ...upstreams].map(rawUop)
           if (Array.isArray(callbacks)) {
             returned = upstreams.length > 1 ? rec.gradFxn(...upstreams, call) : rec.gradFxn(upstreams[0], call)
-            returned = returned ? (Array.isArray(returned) ? returned : [returned]).map(gradResultRaw) : null
-            callbacks.push({ fn: rec.gradFxn, args, returned })
+            returned = returned ? (Array.isArray(returned) ? returned : [returned]).map(g => keep(gradResultRaw(g))) : null
+            callbacks.push({ fn: rec.gradFxn, body, args, returned })
           } else {
             // Reuse the callback expression, not the physical reverse graph.
             const template = callbacks.next().value
-            if (!template || template.fn !== rec.gradFxn || template.args.length !== args.length) {
-              throw new Error('custom gradient root domains have incompatible arguments')
-            }
-            returned = template.returned?.map(g => g ? ffi.poly_uop_substitute(this._ctx, g, template.args, args) : null)
+            if (!template || template.fn !== rec.gradFxn || template.body !== body ||
+                template.args.length !== args.length) return null
+            returned = template.returned?.map(g => g ? keep(ffi.poly_uop_substitute(this._ctx, g, template.args, args)) : null)
           }
           if (!returned) continue
           const returnedList = Array.isArray(returned) ? returned : [returned]
@@ -3837,7 +3856,7 @@ function createBoundTensorClass(runtime) {
             throw new Error(`customKernel gradFxn returned ${returnedList.length} grads, expected ${callArgs.length}`)
           }
           for (let i = 0; i < callArgs.length; i++) {
-            const argGradRaw = gradResultRaw(returnedList[i])
+            const argGradRaw = returnedList[i]
             if (!argGradRaw) continue
             const propagated = gradManyRaw(
               this._ctx, rawUop(callArgs[i]), argGradRaw, tempWrts
@@ -3845,9 +3864,9 @@ function createBoundTensorClass(runtime) {
             for (let j = 0; j < tempWrts.length; j++) {
               if (!propagated.present[j]) continue
               const key = uopKey(tempWrts[j])
-              gradByRoot.set(key, accumulateGradRaw(
+              gradByRoot.set(key, keep(accumulateGradRaw(
                 this._ctx, gradByRoot.get(key), propagated.grads[j]
-              ))
+              )))
               presentByRoot.set(key, true)
             }
           }
@@ -4247,7 +4266,7 @@ function createBoundTensorClass(runtime) {
       )
       const tensor = tensorDevice.startsWith('disk:') || shape.some(x => x instanceof UOp)
         ? ffi.poly_tensor_empty_uop_name_by_id(
-          ctx, dtypeId, shape.map(x => x instanceof UOp ? x.raw : ffi.poly_uop_const_int(ctx, x)), shape.length, tensorDevice)
+          ctx, dtypeId, shape.map(x => x instanceof UOp ? rawUop(x) : ffi.poly_uop_const_int(ctx, x)), shape.length, tensorDevice)
         : ffi.poly_tensor_empty_by_id(ctx, dtypeId, shape, shape.length, deviceId(tensorDevice))
       if (!tensor) throw new Error('poly_tensor_empty_by_id failed')
       return new Tensor(null, {

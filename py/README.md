@@ -721,7 +721,20 @@ print(second is third)                 # True
 Replay writes into the Tensor returned by capture. Keep it alive while
 using the function. To keep a history, copy the values before the next
 call as shown above. A Python variable holding the Tensor still refers to
-the same output on the third call.
+the same output on the third call. If the function returns an input Tensor
+directly, replay returns the current argument. A returned view of an input
+refers to the current input's storage. If an extension returns a separate
+retained handle to an input, each replay gives the caller its own handle.
+Disposing that result leaves the input and earlier handles usable.
+Tensor arguments inside lists,
+tuples, dictionaries and dataclasses are bound by path. Keep the structure
+stable across replays. Use `Context(JIT=0)` to run the original function
+without advancing capture or replay.
+
+When a gradient needs the old contents of a realized tensor, build the
+gradient before realizing the write. Eager differentiation saves those
+contents. JIT and Model capture reject gradients that require this copy.
+Use an out-of-place expression in the captured function.
 
 Use `compile(...)` when you have sample inputs and want to finish warmup
 and capture before the first request. The sample values below are

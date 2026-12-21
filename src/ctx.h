@@ -80,6 +80,7 @@ struct PolyCtx {
   PolyMap *buffer_owners; /* owned metadata (including children) -> record */
   bool residency_refs_valid;
   bool check_residency; /* POLY_CHECK_RESIDENCY: compare against declared owners before sweeping */
+  bool gc_stress; /* Exercise allocation safe points even without a preceding release. */
 #ifdef POLY_TESTING
   size_t residency_walk_count;
   size_t residency_sweep_count;
@@ -111,6 +112,7 @@ struct PolyCtx {
   PolyLogicalPolicy logical_policy;
   int kernel_policy; /* -1 Wasm GEMM only, 0 off, 1 all; environment sampled at creation */
   bool kernel_policy_locked;
+  const struct PolyCompilePolicy *compile_policy; /* borrowed during a synchronous rewrite */
   bool cost_partition; /* Fixed with kernel selection at the first lowering. */
   bool partition_vectorize_map;
   size_t partition_max_bytes;
@@ -177,7 +179,7 @@ bool poly_ctx_ir_collection_due(const PolyCtx *ctx);
 void poly_ctx_root_acquired(PolyCtx *ctx, PolyUOp *root);
 void poly_ctx_root_released(PolyCtx *ctx, PolyUOp *root);
 void poly_ctx_buffer_changed(PolyCtx *ctx, PolyUOp *key);
-void poly_ctx_buffer_removed(PolyCtx *ctx, PolyUOp *key);
+bool poly_ctx_try_remove_buffer_record(PolyCtx *ctx, PolyUOp *key);
 struct PolyBuffer;
 void poly_ctx_buffer_handle_changed(PolyCtx *ctx, struct PolyBuffer *buffer);
 int poly_ctx_collect_at_safe_point(PolyCtx *ctx);

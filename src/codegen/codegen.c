@@ -11,6 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "codegen.h"
+#include "ctx.h"
 #include "error.h"
 #include "codegen/decomp/dtype.h"
 #include "codegen/opt/tune.h"
@@ -1072,14 +1073,28 @@ static int cmp_axis_id_desc(const void *a, const void *b) {
 /* An explicit LOAD consumes its address mask. Both factors of a plain
  * dot product must therefore read zero outside the reduction extent.
  * Earlier PADTOs may already guard the output coordinates. */
-static bool sched_pad_dot_load(PolyCtx *ctx, PolyUOp *u, PolyUOp *rng) {
-  if (u->op != POLY_OP_LOAD || u->n_src != 1) return false;
-  u = u->src[0];
+static bool sched_pad_dot_load(PolyCtx *ctx, PolyUOp *u, PolyUOp *rng, bool implicit) {
+  if (u->op == POLY_OP_LOAD && u->n_src == 1)
+    u = u->src[0];
+  else if (!implicit)
+    return false;
   while (u->op == POLY_OP_WHERE && u->n_src == 3 && u->src[2]->op == POLY_OP_CONST &&
          u->src[2]->arg.kind == POLY_ARG_INVALID)
     u = u->src[1];
   return u->op == POLY_OP_INDEX && u->n_src == 2 &&
          poly_uop_in_ranges(ctx, poly_uop_get_idx(ctx, u->src[1]), rng);
+}
+
+/* Tensor Core selection runs before implicit INDEX loads are made explicit.
+ * WMMA needs the original multiplication and zero in both padded fragments. */
+static bool sched_pad_zero_dot(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *rng) {
+  PolyUOp *term = reduce->src[0];
+  PolyUOp *product = term->op == POLY_OP_CAST && term->n_src == 1 ? term->src[0] : term;
+  bool implicit = reduce->tag == TC_TAG;
+  return reduce->arg.kind == POLY_ARG_REDUCE && reduce->arg.reduce.op == POLY_OP_ADD &&
+         product->op == POLY_OP_MUL && product->n_src == 2 &&
+         sched_pad_dot_load(ctx, product->src[0], rng, implicit) &&
+         sched_pad_dot_load(ctx, product->src[1], rng, implicit);
 }
 
 /* PADTO gates indexed loads. To exclude a new lane from a reduction, its
@@ -1089,12 +1104,8 @@ static bool sched_pad_dot_load(PolyCtx *ctx, PolyUOp *u, PolyUOp *rng) {
  * by symbolic's unary and binary Invalid propagation rules. */
 static bool sched_pad_guarded_term(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *rng) {
   PolyUOp *term = reduce->src[0];
-  PolyUOp *product = term->op == POLY_OP_CAST && term->n_src == 1 ? term->src[0] : term;
-  if (reduce->arg.kind == POLY_ARG_REDUCE && reduce->arg.reduce.op == POLY_OP_ADD &&
-      product->op == POLY_OP_MUL && product->n_src == 2 &&
-      sched_pad_dot_load(ctx, product->src[0], rng) &&
-      sched_pad_dot_load(ctx, product->src[1], rng))
-    return true;
+  if (sched_pad_zero_dot(ctx, reduce, rng)) return true;
+  if (reduce->tag == TC_TAG) return false;
   /* At the sum itself a zero arm is already the identity. The other arm
    * must still propagate Invalid. Never peel such a mask below another
    * operation, which might turn that zero into a nonzero contribution. */
@@ -1189,9 +1200,51 @@ static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount) {
   }
   /* Replacement values contain the old range. Substitute it explicitly:
    * UOp.substitute does not recursively apply its map to replacement values. */
-  for (int i = 1; i < count; i++)
-    to[i] = poly_uop_substitute(ctx, to[i], &rng, &replacement, 1);
-  s->ast = poly_uop_substitute(ctx, s->ast, from, to, count);
+  if (count > 1 && poly_uop_substitute_many(ctx, to + 1, count - 1, &rng, &replacement, 1, to + 1))
+    goto failed;
+  /* Invalid must not reach an unrolled accumulator. Select the reduction
+   * identity per lane before the expander combines lanes. Keep the explicit
+   * load dot intact for tensor core matching, which zero-fills both inputs. */
+  if (padded != size) {
+    for (int i = 0; i < n; i++) {
+      PolyUOp *red = topo[i];
+      /* A masked store cannot suppress checked arithmetic executed before it.
+       * One is safe even for signed minimum. Keep the original denominator
+       * on every live lane, including genuine division by zero. */
+      if (poly_uop_integer_division_may_fault(ctx, red) && poly_uop_in_ranges(ctx, red, rng)) {
+        PolyUOp *op = NULL;
+        if (poly_uop_substitute_many(ctx, &red, 1, from, to, count, &op)) goto failed;
+        PolyUOp *one = poly_uop_const_typed(ctx, op->src[1]->dtype, 1);
+        PolyUOp *divisor = one ? poly_uop_where(ctx, valid, op->src[1], one) : NULL;
+        if (!divisor) goto failed;
+        PolyUOp *src[] = {op->src[0], divisor};
+        from[count] = red;
+        to[count] = poly_uop_replace_src(ctx, op, src);
+        if (!to[count++]) goto failed;
+        continue;
+      }
+      if (red->op != POLY_OP_REDUCE || !contains_uop(red->src + 1, red->n_src - 1, rng)) continue;
+      if (red->arg.kind != POLY_ARG_REDUCE) goto failed;
+      if (sched_pad_zero_dot(ctx, red, rng)) continue;
+      PolyUOp *identity = poly_uop_identity_element(ctx, red->arg.reduce.op, red->dtype);
+      PolyUOp *mapped = NULL;
+      if (!identity || poly_uop_substitute_many(ctx, &red, 1, from, to, count, &mapped))
+        goto failed;
+      PolyUOp *guard = poly_uop3(
+          ctx, POLY_OP_WHERE, red->dtype, valid, mapped->src[0], identity, poly_arg_none()
+      );
+      if (!guard) goto failed;
+      from[count] = red;
+      PolyUOp **src = malloc((size_t)mapped->n_src * sizeof(*src));
+      if (!src) goto failed;
+      memcpy(src, mapped->src, (size_t)mapped->n_src * sizeof(*src));
+      src[0] = guard;
+      to[count] = poly_uop_replace_src(ctx, mapped, src);
+      free(src);
+      if (!to[count++]) goto failed;
+    }
+  }
+  if (poly_uop_substitute_many(ctx, &s->ast, 1, from, to, count, &s->ast)) goto failed;
   free(from);
   free(to);
   poly_uop_toposort_free(topo);
@@ -1444,6 +1497,7 @@ static bool sched_apply_tc_opt(
       PolyUOp *ret = poly_uop_substitute(ctx, found_red, ne, tne, n_ne);
       PolyUOp *ret_mul = ret->src[0];
       if (ret_mul->op == POLY_OP_CAST && ret_mul->n_src > 0) ret_mul = ret_mul->src[0];
+      if (ret_mul->op != POLY_OP_MUL || ret_mul->n_src != 2) return false;
       PolyUOp *srcs[2] = {ret_mul->src[0], ret_mul->src[1]};
 
       /* Apply swizzle permutations (postrange.py:286):
@@ -1728,7 +1782,7 @@ static bool sched_avoid_four_lanes(
     bool native = u->op == POLY_OP_EXP2   ? caps.has_exp2
                   : u->op == POLY_OP_LOG2 ? caps.has_log2
                                           : caps.has_sin;
-    if (native && poly_get_transcendental() < 2) continue;
+    if (native && poly_compile_policy(s->ctx).transcendental < 2) continue;
     if (poly_uop_in_ranges(s->ctx, u, s->rngs[0])) varying += cost;
   }
   return varying > budget;
@@ -2550,7 +2604,29 @@ static void beam_add_action(BeamActions *a, PolyOptOps op, int axis, int64_t amo
   ){.op = op, .has_axis = true, .axis = axis, .arg_kind = POLY_OPT_ARG_INT, .arg = amount};
 }
 
-static void beam_actions(BeamActions *a) {
+PolyCompilePolicy poly_compile_policy(const PolyCtx *ctx) {
+  if (ctx && ctx->compile_policy) return *ctx->compile_policy;
+  return (PolyCompilePolicy){
+      .noopt = poly_get_noopt(),
+      .tune = poly_get_tune(),
+      .transcendental = poly_get_transcendental(),
+      .emulated_dtypes = poly_get_emulated_dtypes(),
+      .compare = poly_get_beam_compare() != 0,
+      .padto = poly_getenv_flag("BEAM_PADTO"),
+      .estimate = poly_getenv_flag_default("BEAM_ESTIMATE", true),
+      .ignore_cache = poly_get_ignore_beam_cache() != 0,
+  };
+}
+
+PolySearchLimits poly_search_limits(void) {
+  return (PolySearchLimits){
+      .uops = poly_getenv_int("BEAM_UOPS_MAX", 3000),
+      .local = poly_getenv_int("BEAM_LOCAL_MAX", 1024),
+      .upcast = poly_getenv_int("BEAM_UPCAST_MAX", 256),
+  };
+}
+
+static void beam_actions(BeamActions *a, bool padto) {
   *a = (BeamActions){0};
   static const struct {
     PolyOptOps op;
@@ -2567,7 +2643,7 @@ static void beam_actions(BeamActions *a) {
     for (int i = 0; i < groups[g].count; i++)
       for (int axis = 0; axis < groups[g].axes; axis++)
         beam_add_action(a, groups[g].op, axis, groups[g].amounts[i]);
-  if (poly_getenv_flag("BEAM_PADTO"))
+  if (padto)
     for (int axis = 0; axis < 7; axis++)
       beam_add_action(a, POLY_OPT_PADTO, axis, 32);
   beam_add_action(a, POLY_OPT_LOCAL, 0, 32);
@@ -2622,6 +2698,7 @@ static bool beam_get_kernel_action(
     }
   }
   if (!sched_apply_opt(s, caps, opt, NULL)) return false;
+  PolySearchLimits limits = poly_search_limits();
   long double up = 1, local = 1, tc_up = 1;
   bool symbolic = false;
   if (s->tensor_core)
@@ -2657,23 +2734,19 @@ static bool beam_get_kernel_action(
         s->ctx, POLY_OP_FLOORDIV, up_size,
         poly_uop0(s->ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int((int64_t)tc_up))
     );
-    int admitted =
-        sched_eval_lt(s->ctx, up_size, (int64_t)poly_getenv_int("BEAM_UPCAST_MAX", 256) + 1);
-    if (admitted == 1)
-      admitted =
-          sched_eval_lt(s->ctx, local_size, (int64_t)poly_getenv_int("BEAM_LOCAL_MAX", 1024) + 1);
+    int admitted = sched_eval_lt(s->ctx, up_size, (int64_t)limits.upcast + 1);
+    if (admitted == 1) admitted = sched_eval_lt(s->ctx, local_size, (int64_t)limits.local + 1);
     if (admitted < 0) s->failed = true;
     return admitted == 1;
   }
-  return floorl(up / tc_up) <= poly_getenv_int("BEAM_UPCAST_MAX", 256) &&
-         local <= poly_getenv_int("BEAM_LOCAL_MAX", 1024);
+  return floorl(up / tc_up) <= limits.upcast && local <= limits.local;
 }
 
 /* Time a single kernel execution using clock_gettime (CLOCK_MONOTONIC). */
 #ifdef POLY_TESTING
 int poly_test_beam_actions(PolyOpt *out, int capacity) {
   static _Thread_local BeamActions actions;
-  beam_actions(&actions);
+  beam_actions(&actions, poly_compile_policy(NULL).padto);
   int count = capacity < actions.count ? capacity : actions.count;
   if (count > 0) memcpy(out, actions.opts, (size_t)count * sizeof(*out));
   return actions.count;
@@ -2859,8 +2932,9 @@ static int beam_prepare_candidate(
     poly_compile_deadline_ms = previous > 0 && previous < deadline ? previous : deadline;
   }
   int rc = beam_prepare_candidate_impl(ctx, sink, opts, lowering, runner);
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
   if (rc == 0 && beam_device(opts) == POLY_DEVICE_WEBGPU &&
-      (poly_get_beam_compare() || (opts.beam_width == 0 && poly_get_tune() > 0)))
+      (policy.compare || (opts.beam_width == 0 && policy.tune > 0)))
     runner->timing_repeats = -1;
   bool timed_out = poly_compile_timed_out();
   poly_compile_deadline_ms = previous;
@@ -2935,6 +3009,7 @@ typedef struct {
   uint8_t *data;
   size_t size;
   uint64_t hash;
+  bool padto;
 } BeamCacheKey;
 
 static bool beam_key_append(BeamCacheKey *key, const void *data, size_t size) {
@@ -2958,22 +3033,28 @@ static bool beam_cache_key(
     PolyRewriteOpts opts,
     BeamCacheKey *key
 ) {
-  *key = (BeamCacheKey){0};
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
+  *key = (BeamCacheKey){.padto = width && policy.padto};
   key->data = poly_uop_key(ctx, sink, &key->size);
   if (!key->data) goto failed;
   PolyRendererCaps c = opts.caps;
   /* The bounded search always compares full launches against the heuristic. */
-  bool compare = !width || poly_get_beam_compare();
+  bool compare = !width || policy.compare;
   bool webgpu_compare = compare && beam_device(opts) == POLY_DEVICE_WEBGPU;
+  PolySearchLimits limits = poly_search_limits();
   int fields[] = {
       POLYGRAD_ABI_VERSION,
-      1, /* Compiler rules: signed bounds, masked reads and effect-aware loop ordering. */
+      2, /* Per-lane padding identities and checked arithmetic admission. */
+      key->padto,
+      limits.uops,
+      limits.local,
+      limits.upcast,
       width,
-      width && poly_getenv_flag_default("BEAM_ESTIMATE", true),
+      width && policy.estimate,
       compare ? (webgpu_compare ? 4 : 3) : 0,
-      poly_get_noopt(),
-      poly_get_emulated_dtypes(),
-      poly_get_transcendental(),
+      policy.noopt,
+      policy.emulated_dtypes,
+      policy.transcendental,
       opts.opt_policy,
       beam_device(opts),
       c.has_mulacc,
@@ -3007,33 +3088,17 @@ static bool beam_cache_key(
   if (!beam_key_append(key, fields, sizeof(fields)) || !beam_key_string(key, c.device) ||
       !beam_key_string(key, c.arch))
     goto failed;
-  const char *envs[] = {"CC", "POLY_OPT", "POLY_CPU_ARCH"};
+  /* Both searches skip candidate compilation on a hit. They must agree on
+   * launch policy and admission budgets, including the UOp limit checked
+   * after compilation. The timed shortlist alone depends on trial count. */
+  const char *envs[] = {"CC",      "POLY_OPT",  "POLY_CPU_ARCH", "NUM_CPU_THREADS",
+                        "THREADS", "NOLOCALS",  "IMAGE",         "TC",
+                        "TC_OPT",  "TC_SELECT", "ALLOW_TF32",    "OCCUPANCY_FLOOR"};
   for (size_t i = 0; i < sizeof(envs) / sizeof(envs[0]); i++)
     if (!beam_key_string(key, getenv(envs[i]))) goto failed;
-  /* Width zero is reserved for the bounded search. Ordinary BEAM entries
-   * remain reusable independently of the configured shortlist size. */
-  if (!width) {
-    int trials = poly_get_tune();
-    const char *settings[] = {
-        "BEAM_UOPS_MAX",
-        "BEAM_LOCAL_MAX",
-        "BEAM_UPCAST_MAX",
-        "NUM_CPU_THREADS",
-        "THREADS",
-        "NOLOCALS",
-        "TC",
-        "TC_OPT",
-        "TC_SELECT",
-        "ALLOW_TF32",
-        "MV",
-        "MV_BLOCKSIZE",
-        "MV_THREADS_PER_ROW",
-        "MV_ROWS_PER_THREAD"};
-    if (!beam_key_string(key, "shortlist-v14") || !beam_key_append(key, &trials, sizeof(trials)))
-      goto failed;
-    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++)
-      if (!beam_key_string(key, getenv(settings[i]))) goto failed;
-  }
+  if (!width && (!beam_key_string(key, "shortlist-v14") ||
+                 !beam_key_append(key, &policy.tune, sizeof(policy.tune))))
+    goto failed;
   /* Search timings depend on native compiler policy. Keep the default key
    * unchanged and separate ordered-reduction winners from ordinary builds. */
   if (opts.device == POLY_DEVICE_CPU && poly_getenv_flag("POLY_CPU_ORDERED_REDUCTIONS") &&
@@ -3052,10 +3117,9 @@ static bool beam_cache_key(
       (device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU) &&
       !beam_key_string(key, "broadcast-matvec-baseline-v1"))
     goto failed;
-  /* Cache hits skip comparison. A winner measured against the old WebGPU
-   * heuristic (or different explicit knobs) is not a comparison against this
-   * policy. Leave pinned-search and other-backend cache identities unchanged. */
-  if (webgpu_compare) {
+  /* A comparison includes the device's matvec heuristic. On WebGPU even
+   * an empty, explicitly supplied setting changes which baseline is used. */
+  if (webgpu_compare || (compare && c.has_local)) {
     const char *mv_envs[] = {"MV", "MV_BLOCKSIZE", "MV_THREADS_PER_ROW", "MV_ROWS_PER_THREAD"};
     for (size_t i = 0; i < sizeof(mv_envs) / sizeof(mv_envs[0]); i++) {
       const char *value = getenv(mv_envs[i]);
@@ -3196,7 +3260,9 @@ static bool beam_cache_load(
                    : 0;
   if ((uint32_t)prefix > count) goto done;
   for (uint32_t i = (uint32_t)prefix; i < count; i++)
-    if (!sched_apply_opt(&candidate, caps, cached[i].opt, NULL)) goto done;
+    if ((cached[i].opt.op == POLY_OPT_PADTO && !key->padto) ||
+        !beam_get_kernel_action(&candidate, caps, cached[i].opt, NULL))
+      goto done;
   sched_destroy(s);
   sched_copy(s, &candidate);
   ok = true;
@@ -3382,17 +3448,22 @@ static PolyUOp *default_schedule(
 ) {
   const PolyKernelInfo *info =
       sink->arg.kind == POLY_ARG_KERNEL_INFO ? sink->arg.kernel_info : NULL;
-  if (poly_get_noopt() || (info && info->n_applied_opts)) return sink;
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
+  if (policy.noopt || (info && info->n_applied_opts)) return sink;
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n);
   if (!topo) return NULL;
-  bool staged = false;
-  for (int i = 0; i < n; i++)
+  bool staged = false, checked = false;
+  for (int i = 0; i < n; i++) {
     staged |= topo[i]->op == POLY_OP_STAGE;
+    checked |= poly_uop_integer_division_may_fault(ctx, topo[i]);
+  }
   poly_uop_toposort_free(topo);
   if (staged) return sink;
   /* BEAM asks for an unmodified heuristic seed. */
-  int trials = prediction ? poly_get_tune() : 0;
+  /* Search timing buffers have arbitrary contents, including zero divisors.
+   * Preserve real operand validation on the normal execution path. */
+  int trials = prediction && !checked ? policy.tune : 0;
   if (trials != POLY_TUNE_HEURISTIC && opts.opt_policy == POLY_OPT_HEURISTIC &&
       !(opts.caps.has_local && poly_getenv_flag("NOLOCALS")) && !poly_getenv_flag("IMAGE") &&
       poly_tune_supported(opts.device, trials == POLY_TUNE_STATIC))
@@ -3530,7 +3601,8 @@ static PolyUOp *tune_schedule(
   bool cache = count > 0 && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
                beam_cache_key(ctx, sink, 0, opts, &key);
   int cached = -1;
-  if (cache && !poly_get_ignore_beam_cache()) beam_cache_load(&key, &initial, opts.caps, &cached);
+  if (cache && !poly_compile_policy(ctx).ignore_cache)
+    beam_cache_load(&key, &initial, opts.caps, &cached);
   result = poly_apply_opts_heuristic(ctx, sink, opts.caps, true);
   if (!result || !count || cached == 0) goto done;
   if (poly_uop_retain(ctx, result) != 0) goto done;
@@ -3675,11 +3747,14 @@ PolyUOp *poly_test_beam_compare(
 
 static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRewriteOpts opts) {
   if (width <= 0) return sink;
+  /* Synthetic timing buffers cannot provide valid denominators. */
+  if (poly_program_checks_arithmetic(ctx, sink)) return default_schedule(ctx, sink, opts, NULL);
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
   int beam_debug = poly_getenv_int("BEAM_DEBUG", 0);
   int compare_debug = beam_debug || poly_debug_at_least(2);
   bool search_started = false;
   BeamActions actions;
-  beam_actions(&actions);
+  beam_actions(&actions, policy.padto);
   if ((size_t)width > SIZE_MAX / sizeof(BeamEntry) / (size_t)actions.count ||
       width > INT_MAX / actions.count)
     return NULL;
@@ -3719,7 +3794,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
   }
   BeamCacheKey key;
   beam_cache_key(ctx, sink, width, opts, &key);
-  if (!poly_get_ignore_beam_cache() && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
+  if (!policy.ignore_cache && poly_getenv_int("CACHELEVEL", 2) >= 1 &&
       beam_cache_load(&key, &beam[0].sched, opts.caps, NULL)) {
     if (poly_uop_retain(ctx, beam[0].sched.ast) != 0)
       beam[0].sched.ast = sink;
@@ -3829,8 +3904,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
       seen[n_seen++] = lib;
       poly_uop_retain(ctx, lib);
       double time = beam_time_candidate(
-          ctx, &runner, device, &raw, 3, beam[0].time_us * 3,
-          poly_getenv_flag_default("BEAM_ESTIMATE", true) ? 65536 : 0
+          ctx, &runner, device, &raw, 3, beam[0].time_us * 3, policy.estimate ? 65536 : 0
       );
       if (beam_debug > 1) {
         PolyUOp *linear = poly_program_linear(runner.program);
@@ -3878,7 +3952,7 @@ static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRew
   }
   /* No admitted search candidate keeps the pinned unoptimized fallback (for
    * example a BEAM-only UOp budget). It is not a rejected tuned winner. */
-  if (poly_get_beam_compare() && isfinite(beam[0].time_us) &&
+  if (policy.compare && isfinite(beam[0].time_us) &&
       !beam_compare_default(ctx, sink, opts, &raw, &beam[0], compare_debug)) {
     /* Neither final candidate executed successfully. Suppressing the cache
      * alone would still publish the rejected schedule to the caller. */
@@ -5763,8 +5837,7 @@ static PolyUOp *rule_decomp_sqrt(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b
  * forces it even for supported operations. Keep both policies cached. */
 static _Thread_local PolyPatternMatcher *g_pm_transcendental_caps[2][2][2][2] = {0};
 
-PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps) {
-  bool force = poly_get_transcendental() >= 2;
+static PolyPatternMatcher *transcendental_patterns(PolyRendererCaps caps, bool force) {
   PolyPatternMatcher **target =
       &g_pm_transcendental_caps[force][caps.has_exp2 ? 1 : 0][caps.has_log2 ? 1 : 0]
                                [caps.has_sin ? 1 : 0];
@@ -5799,6 +5872,10 @@ PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps) {
   }
   *target = poly_pm_thread_cache(poly_pm_new(rules, n));
   return *target;
+}
+
+PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps) {
+  return transcendental_patterns(caps, poly_get_transcendental() >= 2);
 }
 
 /* Current expander2 (tinygrad/codegen/__init__.py:42-90).
@@ -7278,8 +7355,8 @@ static bool device_is_gpu(int device) {
   return device == POLY_DEVICE_CUDA || device == POLY_DEVICE_HIP || device == POLY_DEVICE_WEBGPU;
 }
 
-PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) {
-  int emulated_mask = poly_get_emulated_dtypes();
+static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) {
+  int emulated_mask = ctx->compile_policy->emulated_dtypes;
   if (emulated_mask < 0) {
     fprintf(stderr, "polygrad: invalid EMULATED_DTYPES configuration\n");
     return NULL;
@@ -7555,7 +7632,11 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
       late_decomp ? poly_pm_concat(late_decomp, poly_get_late_rewrite_patterns(opts.caps)) : NULL;
   poly_pm_destroy(late_decomp);
   late_decomp =
-      with_late ? poly_pm_concat(with_late, poly_get_transcendental_patterns(opts.caps)) : NULL;
+      with_late ? poly_pm_concat(
+                      with_late,
+                      transcendental_patterns(opts.caps, ctx->compile_policy->transcendental >= 2)
+                  )
+                : NULL;
   poly_pm_destroy(with_late);
   if (!late_decomp) return NULL;
   sink = poly_graph_rewrite_ctx(ctx, sink, late_decomp, &opts.caps);
@@ -7646,6 +7727,22 @@ PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOp
 
 #undef POLY_REWRITE_CHECK
   return sink;
+}
+
+PolyUOp *poly_full_rewrite_to_sink_ex(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) {
+  if (!ctx) return NULL;
+  /* Direct rewrites own strict search failures. Nested rewrites contribute
+   * to the enclosing compilation's diagnostic and policy snapshot. */
+  PolyErrorScope scope;
+  bool direct = !ctx->error_scope;
+  if (direct) poly_error_begin(ctx, &scope, __func__);
+  const PolyCompilePolicy *previous = ctx->compile_policy;
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
+  ctx->compile_policy = &policy;
+  PolyUOp *result = rewrite_sink(ctx, sink, opts);
+  ctx->compile_policy = previous;
+  if (direct) poly_error_end(ctx, &scope, result ? 0 : -1);
+  return result;
 }
 
 PolyUOp *poly_full_rewrite_to_sink(PolyCtx *ctx, PolyUOp *sink) {

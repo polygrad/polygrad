@@ -87,6 +87,19 @@ static napi_value napi_poly_extension_supports_abi(napi_env env, napi_callback_i
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_frontend_revision(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 0;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 0) {
+    napi_throw_type_error(env, NULL, "poly_frontend_revision: wrong argument count");
+    return NULL;
+  }
+  int rc = poly_frontend_revision();
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_get_max_kernel_buffers(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 0;
@@ -1882,6 +1895,22 @@ static napi_value napi_poly_tensor_gradient(napi_env env, napi_callback_info inf
   PolyTensor *a2 = get_external_nullable(env, argv[2]);
   return make_external(env, poly_tensor_gradient(a0, a1, a2));
 }
+static napi_value napi_poly_tensor_gradient_result(napi_env env, napi_callback_info info) {
+  napi_value argv[6];
+  size_t argc = 6;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 6) {
+    napi_throw_type_error(env, NULL, "poly_tensor_gradient_result: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  PolyTensor *a3 = get_external_nullable(env, argv[3]);
+  PolyUOp *a4 = get_external_nullable(env, argv[4]);
+  PolyUOp *a5 = get_external_nullable(env, argv[5]);
+  return make_external(env, poly_tensor_gradient_result(a0, a1, a2, a3, a4, a5));
+}
 static napi_value napi_poly_tensor_gradient_target(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;
@@ -3299,6 +3328,19 @@ static napi_value napi_poly_tensor_quick_gelu(napi_env env, napi_callback_info i
   PolyCtx *a0 = get_external_nullable(env, argv[0]);
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_tensor_quick_gelu(a0, a1));
+}
+static napi_value napi_poly_tensor_rebind_jit_view(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_tensor_rebind_jit_view: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  return make_external(env, poly_tensor_rebind_jit_view(a0, a1, a2));
 }
 static napi_value napi_poly_tensor_reciprocal(napi_env env, napi_callback_info info) {
   napi_value argv[2];

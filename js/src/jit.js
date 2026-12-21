@@ -30,18 +30,67 @@ function assertJitBufferAccess(runtime) {
   }
 }
 
-function flattenTensors(value, Tensor, out) {
-  if (value instanceof Tensor) {
-    out.push(value)
-    return
+function inputLayout(args, Tensor) {
+  const inputs = [], active = new Set()
+  function visit(value) {
+    if (value instanceof Tensor) {
+      inputs.push(value)
+      return 'tensor'
+    }
+    if (value == null || typeof value !== 'object') return null
+    if (value._rt && value._tensor) throw new Error('jit input belongs to another Runtime')
+    if (active.has(value)) throw new Error('cyclic jit argument')
+    active.add(value)
+    const result = Array.isArray(value)
+      ? ['array', value.map(visit)]
+      : ['object', Object.keys(value).sort().map(key => [key, visit(value[key])])]
+    active.delete(value)
+    return result
   }
-  if (Array.isArray(value)) {
-    for (const item of value) flattenTensors(item, Tensor, out)
-    return
+  const layout = args.every(t => t instanceof Tensor) ? null : JSON.stringify(args.map(visit))
+  return {inputs: layout == null ? args : inputs, layout}
+}
+
+function sameHandle(ffi, a, b) {
+  // The key adapter reads the opaque address. N-API may wrap one address
+  // in different External objects on each return from a native method.
+  return a._tensor && ffi.poly_uop_key(a._tensor) === ffi.poly_uop_key(b._tensor)
+}
+
+function outputAliases(ffi, inputs, outputs) {
+  const base = t => ffi.poly_uop_key(ffi.poly_uop_base(ffi.poly_tensor_uop(t._tensor)))
+  const slots = new Map(inputs.map((t, i) => [base(t), i]))
+  const aliases = new Map()
+  for (const t of outputs) {
+    const slot = slots.get(base(t))
+    if (slot === undefined || aliases.has(t)) continue
+    const source = inputs[slot]
+    const owner = t !== source && sameHandle(ffi, t, source)
+    // Keep an independent reference to the view until JIT reset. The caller
+    // can release a returned alias as soon as the current step is complete.
+    const view = t === source || owner ? null : ffi.poly_tensor_retain(t._tensor)
+    aliases.set(t, {slot, owner, view})
   }
-  if (value && typeof value === 'object') {
-    for (const key of Object.keys(value).sort()) flattenTensors(value[key], Tensor, out)
+  return aliases
+}
+
+function replayReturn(value, aliases, inputs, Tensor) {
+  const current = new Map()
+  for (const [t, {slot, owner, view}] of aliases) {
+    const source = inputs[slot]
+    const ffi = source._rt._core.ffi
+    // An extension transfers a separate reference even on repeated inputs.
+    if (owner) current.set(t, source._makeResultFromCore(ffi.poly_tensor_retain(source._tensor)))
+    else if (view) current.set(t, source._makeResultFromCore(ffi.poly_tensor_rebind_jit_view(source._ctx, view, source._tensor)))
+    else current.set(t, source)
   }
+  function visit(v) {
+    if (v instanceof Tensor) return current.get(v) || v
+    if (v == null) return v
+    if (Array.isArray(v)) return v.map(visit)
+    return Object.fromEntries(Object.entries(v).map(([k, t]) => [k, visit(t)]))
+  }
+  return visit(value)
 }
 
 function retTensors(value, Tensor, out) {
@@ -50,6 +99,7 @@ function retTensors(value, Tensor, out) {
     out.push(value)
     return
   }
+  if (value._rt && value._tensor) throw new Error('jit output belongs to another Runtime')
   if (Array.isArray(value)) {
     for (const item of value) retTensors(item, Tensor, out)
     return
@@ -59,12 +109,6 @@ function retTensors(value, Tensor, out) {
     return
   }
   throw new Error(`jit return contains non-Tensor value of type ${typeof value}`)
-}
-
-function inputTensors(args, Tensor) {
-  const inputs = []
-  for (const arg of args) flattenTensors(arg, Tensor, inputs)
-  return inputs
 }
 
 function inputSignature(inputs) {
@@ -128,6 +172,8 @@ function createBoundJit(runtime) {
       this.cnt = 0
       this.captured = false
       this.ret = null
+      this.aliases = null
+      this.layout = null
       this.signature = null
       this.inputCount = 0
       this._jit = 0
@@ -147,10 +193,15 @@ function createBoundJit(runtime) {
 
     _clear() {
       if (this._jit && ffi.poly_jit_free) ffi.poly_jit_free(this._jit)
+      if (this.aliases) {
+        for (const {view} of this.aliases.values()) if (view) ffi.poly_tensor_release(view)
+      }
       this._jit = 0
       this.cnt = 0
       this.captured = false
       this.ret = null
+      this.aliases = null
+      this.layout = null
       this.signature = null
       this.inputCount = 0
       this.callCount = 0
@@ -256,8 +307,9 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const inputs = inputTensors(args, Tensor)
-      if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
+      const {inputs, layout} = inputLayout(args, Tensor)
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
+      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       const handles = tensorHandles(inputs)
       if (this.cnt < 2) {
         const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
@@ -318,6 +370,8 @@ function createBoundJit(runtime) {
           runtime._jitCapture = null
         }
         Tensor._retainCaptured(outputs)
+        this.layout = layout
+        this.aliases = outputAliases(ffi, inputs, outputs)
         this.ret = ret
         this.signature = sig
         this.inputCount = inputs.length
@@ -329,7 +383,7 @@ function createBoundJit(runtime) {
         }
         const status = ffi.poly_jit_run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        ret = this.ret
+        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 
@@ -364,8 +418,9 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const inputs = inputTensors(args, Tensor)
-      if (this.cnt > 0 && inputs.some(t => t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
+      const {inputs, layout} = inputLayout(args, Tensor)
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
+      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       const handles = tensorHandles(inputs)
       if (this.cnt < 2) {
         // Even on WebGPU, allocated inputs need no await before capture
@@ -450,6 +505,8 @@ function createBoundJit(runtime) {
           runtime._jitCapture = null
         }
         Tensor._retainCaptured(outputs)
+        this.layout = layout
+        this.aliases = outputAliases(ffi, inputs, outputs)
         this.ret = ret
         this.signature = sig
         this.inputCount = inputs.length
@@ -462,7 +519,7 @@ function createBoundJit(runtime) {
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
         const status = await run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        ret = this.ret
+        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 

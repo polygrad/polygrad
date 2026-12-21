@@ -8789,6 +8789,8 @@ TEST(realize, tuple_buffer_and_mstack_use_pinned_multibuffer_ownership) {
       poly_uop_new_buffer(ctx, cpu1_device, 4, POLY_INT32, poly_ctx_next_unique_id(ctx));
   ASSERT_NOT_NULL(cpu);
   ASSERT_NOT_NULL(cpu1);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, cpu), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, cpu1), 0);
   ASSERT_INT_EQ(poly_buffer_allocate(ctx, cpu, POLY_DEVICE_CPU), 0);
   ASSERT_INT_EQ(poly_buffer_allocate(ctx, cpu1, POLY_DEVICE_CPU), 0);
   PolyBuffer *scalar0 = poly_buffer_get(ctx, cpu);
@@ -8810,6 +8812,8 @@ TEST(realize, tuple_buffer_and_mstack_use_pinned_multibuffer_ownership) {
   ASSERT_PTR_EQ(poly_uop_buffer_handle(ctx, select1), scalar1);
   ASSERT_PTR_EQ(poly_uop_buffer(ctx, select1), cpu1);
 
+  poly_uop_release(ctx, cpu);
+  poly_uop_release(ctx, cpu1);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -8893,6 +8897,8 @@ TEST(realize, mselect_call_executes_selected_scalar_lane_like_pinned) {
   ASSERT_NOT_NULL(in1);
   ASSERT_NOT_NULL(out);
 
+  ASSERT_INT_EQ(poly_uop_retain(ctx, in0), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, in1), 0);
   int32_t values0[] = {1, 2, 3, 4};
   int32_t values1[] = {9, 8, 7, 6};
   ASSERT_INT_EQ(poly_buffer_allocate(ctx, in0, POLY_DEVICE_CPU), 0);
@@ -8946,6 +8952,8 @@ TEST(realize, mselect_call_executes_selected_scalar_lane_like_pinned) {
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
   ASSERT_TRUE(stats.kernel_count == 1);
 
+  poly_uop_release(ctx, in0);
+  poly_uop_release(ctx, in1);
   poly_ctx_destroy(ctx);
   PASS();
 }

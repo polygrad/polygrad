@@ -1873,11 +1873,12 @@ static bool build_buffer_transaction_rollback(
   }
 
   bool ok = true;
+  int added = 0;
   for (int i = 0; i < current.n; i++) {
     PolyUOp *key = current.keys[i];
     int prior = build_buffer_transaction_find(transaction, key);
     if (prior < 0) {
-      poly_buffer_remove(ctx, key);
+      current.keys[added++] = key;
       continue;
     }
     PolyBuffer *saved_head = transaction->heads[prior];
@@ -1900,6 +1901,21 @@ static bool build_buffer_transaction_rollback(
     }
     *saved_head = transaction->saved_heads[prior];
     poly_buffer_publish_metadata(ctx, key, saved_head);
+  }
+  /* The hash walk can list a temporary base before its views. Restore
+   * caller edges first, then drain only the transaction's additions. */
+  while (added > 0) {
+    int pending = 0;
+    for (int i = 0; i < added; i++) {
+      PolyUOp *key = current.keys[i];
+      poly_buffer_remove(ctx, key);
+      if (poly_buffer_get(ctx, key)) current.keys[pending++] = key;
+    }
+    if (pending == added) {
+      ok = false;
+      break;
+    }
+    added = pending;
   }
   free(current_keys);
 
@@ -2795,7 +2811,7 @@ static PolyModel *model_from_spec(
   if (!inst) {
     poly_error_set(ctx, "OUT_OF_MEMORY", "model.construct", "failed to allocate Model");
     if (diagnostic && diagnostic->severity != 2) *diagnostic = scope.diagnostic;
-    poly_error_finish_attempt(ctx, &scope, true);
+    poly_error_finish_attempt(ctx, &scope, scope.previous != NULL);
     if (free_spec) poly_ir_spec_free(spec);
     if (owns_ctx) poly_ctx_destroy(ctx);
     return NULL;
@@ -2937,19 +2953,6 @@ static PolyModel *model_from_spec(
       inst->bufs[i].dynamic = true;
     }
 
-    /* Alias names share the same ctx-owned residency. */
-    if (alias < 0) {
-      size_t nbytes = 0;
-      if (!named_buf_nbytes_checked(&inst->bufs[i], &nbytes)) goto fail;
-      if (model_allocate_binding(spec->ctx, inst->bufs[i].buffer, nbytes, true) != 0) {
-        fprintf(
-            stderr, "poly_model: buffer allocation FAILED for '%s' (%lld elements = %lld MB)\n",
-            spec->bufs[i].name ? spec->bufs[i].name : "?", (long long)inst->bufs[i].numel,
-            (long long)(nbytes / 1024 / 1024)
-        );
-        goto fail;
-      }
-    }
     if (spec->bufs[i].role == POLY_ROLE_PARAM) {
       n_params++;
     }
@@ -3057,6 +3060,20 @@ static PolyModel *model_from_spec(
   inst->training.optim.kind = POLY_OPTIM_NONE;
 
   if (model_refresh_residency_roots(inst) != 0) goto fail;
+  /* Allocation may collect the previous binding, even before the parser
+   * releases its logical roots. Own all physical bindings first. Aliases
+   * find the same initialized allocation through model_allocate_binding. */
+  for (int i = 0; i < inst->n_bufs; i++) {
+    NamedBuf *b = &inst->bufs[i];
+    size_t nbytes;
+    if (!named_buf_nbytes_checked(b, &nbytes)) goto fail;
+    if (model_allocate_binding(ctx, b->buffer, nbytes, true) != 0) {
+      poly_model_set_error(
+          inst, POLY_STATUS_ERROR, __func__, "failed to allocate '%s' (%zu bytes)", b->name, nbytes
+      );
+      goto fail;
+    }
+  }
   /* Publish Model ownership before dropping the parser's temporary roots. */
   if (free_spec) poly_ir_spec_free(spec);
   poly_error_finish_attempt(ctx, &scope, false);
@@ -3069,7 +3086,7 @@ fail:
       "failed to construct Model from graph and named state"
   );
   if (diagnostic && diagnostic->severity != 2) *diagnostic = scope.diagnostic;
-  poly_error_finish_attempt(ctx, &scope, true);
+  poly_error_finish_attempt(ctx, &scope, scope.previous != NULL);
   if (free_spec) poly_ir_spec_free(spec);
   poly_model_free(inst);
   return NULL;
@@ -3229,8 +3246,7 @@ void model_set_serialization_error(PolyModel *inst, const char *message) {
   inst->last_error = scope.diagnostic;
 }
 
-int model_validate_bundle_export(PolyModel *inst, uint32_t weight_flags) {
-  if (inst) inst->last_error.severity = 0;
+static int model_validate_bundle_export_impl(PolyModel *inst, uint32_t weight_flags) {
   if (require_stage(inst, POLY_MODEL_BUILT, __func__) != POLY_STATUS_OK) return -1;
   bool has_weights = false;
   for (int i = 0; i < inst->n_bufs; i++)
@@ -3469,7 +3485,17 @@ PolyModel *poly_model_from_ir_into(
     );
     return NULL;
   }
-  return model_import_ir(ctx, ir_data, ir_len, weights_data, weights_len, device, diagnostic);
+  /* The caller can omit the output record and still query its own context.
+   * Keep the first cause across parser, construction and weight failures. */
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
+  PolyDiagnostic cause;
+  PolyModel *inst = model_import_ir(
+      ctx, ir_data, ir_len, weights_data, weights_len, device, diagnostic ? diagnostic : &cause
+  );
+  if (!inst) poly_error_import(ctx, diagnostic ? diagnostic : &cause);
+  poly_error_end(ctx, &scope, inst ? 0 : -1);
+  return inst;
 }
 
 static void cached_executable_clear(PolyLinearEntry *executable);
@@ -3682,7 +3708,15 @@ static int append_runtime_named_buffer(
   nb.trainable = trainable;
 
   size_t nbytes = named_buf_nbytes(&nb);
+  /* The training candidate is private until all optimizer state has been
+   * built. Keep previous slots live across the next slot's allocation. */
+  if (poly_uop_retain(inst->ctx, buffer) != 0) {
+    free(nb.name);
+    return -1;
+  }
   if (model_allocate_binding(inst->ctx, buffer, nbytes, zero) != 0) {
+    poly_buffer_remove(inst->ctx, buffer);
+    poly_uop_release(inst->ctx, buffer);
     free(nb.name);
     return -1;
   }
@@ -3756,6 +3790,7 @@ static void discard_appended_named_buffers(PolyCtx *ctx, NamedBuf *bufs, int fir
   if (!ctx || !bufs) return;
   for (int i = first; i < count; i++) {
     poly_buffer_remove(ctx, bufs[i].buffer);
+    poly_uop_release(ctx, bufs[i].buffer);
     free(bufs[i].name);
   }
 }
@@ -7260,6 +7295,8 @@ static int ensure_train_graph(PolyModel *inst, int loss_ep_idx) {
   inst->n_bufs = candidate.n_bufs;
   inst->training.train = train;
   model_publish_residency_roots(inst, &prepared_roots);
+  for (int i = old_n_bufs; i < inst->n_bufs; i++)
+    poly_uop_release(inst->ctx, inst->bufs[i].buffer);
   free(old_bufs);
   return 0;
 
@@ -7767,7 +7804,7 @@ static int model_capture_call(
     error = "Model composition requires explicit state inputs/outputs, not internal writes";
   else if (inst->n_controls || n_controls)
     error = "Model composition does not yet support integer controls";
-  else if (n_io != entry->n_inputs || (n_io && !io))
+  else if (n_io < 0 || n_io != entry->n_inputs || (n_io && !io))
     error = "Model composition requires every declared input exactly once";
   if (error) goto invalid;
   /* Named-state classification alone is insufficient for a captured lazy
@@ -7961,6 +7998,16 @@ static void model_operation_end(PolyModel *m, PolyErrorScope *scope, uint64_t ep
     m->last_error = scope->diagnostic;
   else
     m->last_error.severity = 0;
+}
+
+int model_validate_bundle_export(PolyModel *inst, uint32_t weight_flags) {
+  if (!inst) return -1;
+  PolyErrorScope scope;
+  uint64_t epoch = inst->ctx->execution_write_epoch;
+  model_operation_begin(inst, &scope, "poly_model_save_bundle_ex");
+  int status = model_validate_bundle_export_impl(inst, weight_flags);
+  model_operation_end(inst, &scope, epoch, status);
+  return status;
 }
 
 PolyStatus poly_model_scope_push(PolyModel *inst, const char *fmt, ...) {

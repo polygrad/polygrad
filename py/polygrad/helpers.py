@@ -196,31 +196,34 @@ def temp(x: str, append_user: bool = False) -> str:
 class Context(contextlib.ContextDecorator):
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        self._frames = []
 
     def __enter__(self):
-        self.old_context = {key: ContextVar._cache[key].value for key in self.kwargs}
-        self.old_logical_policy = None
+        old_context = {key: ContextVar._cache[key].value for key in self.kwargs}
+        old_logical_policy = None
         if "LOGICAL" in self.kwargs:
             from . import _default_ctx, _ffi
-            self.old_logical_policy = int(_ffi.get_lib().poly_ctx_get_logical_policy(_default_ctx))
+            old_logical_policy = int(_ffi.get_lib().poly_ctx_get_logical_policy(_default_ctx))
             policy = _normalize_logical_policy(self.kwargs["LOGICAL"])
             if policy is not None and _ffi.get_lib().poly_ctx_set_logical_policy(_default_ctx, policy) != 0:
                 raise ValueError(f"invalid logical policy {self.kwargs['LOGICAL']!r}")
+        self._frames.append((old_context, old_logical_policy))
         try:
             for key, value in self.kwargs.items():
                 ContextVar._cache[key].value = value
-        except Exception:
+        except BaseException:
             # Validating setters can reject a mode before __enter__ returns;
             # contextlib will not call __exit__ for that failed entry.
             self.__exit__(None, None, None)
             raise
 
     def __exit__(self, *args):
-        if self.old_logical_policy is not None:
+        old_context, old_logical_policy = self._frames.pop()
+        if old_logical_policy is not None:
             from . import _default_ctx, _ffi
-            if _ffi.get_lib().poly_ctx_set_logical_policy(_default_ctx, self.old_logical_policy) != 0:
+            if _ffi.get_lib().poly_ctx_set_logical_policy(_default_ctx, old_logical_policy) != 0:
                 raise RuntimeError("failed to restore logical policy")
-        for key, value in self.old_context.items():
+        for key, value in old_context.items():
             ContextVar._cache[key].value = value
 
 

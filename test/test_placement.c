@@ -390,6 +390,8 @@ TEST(placement, explicit_module_map_inserts_exact_cross_device_cut) {
   float x_data[2] = {1.0f, 2.0f};
   float w0_data[2] = {3.0f, 4.0f};
   float w1_data[2] = {2.0f, 3.0f};
+  ASSERT_INT_EQ(poly_uop_retain(ctx, placed[1]), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, placed[2]), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, px, x_data, sizeof(x_data)), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, pw0, w0_data, sizeof(w0_data)), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, pw1, w1_data, sizeof(w1_data)), 0);
@@ -400,6 +402,8 @@ TEST(placement, explicit_module_map_inserts_exact_cross_device_cut) {
   ASSERT_INT_EQ(poly_buffer_read(ctx, realized[0], out, sizeof(out)), 0);
   ASSERT_FLOAT_NEAR(out[0], 8.0f, 4, 1e-6f);
   ASSERT_FLOAT_NEAR(out[1], 18.0f, 4, 1e-6f);
+  poly_uop_release(ctx, placed[2]);
+  poly_uop_release(ctx, placed[1]);
 
   poly_ctx_destroy(ctx);
   PASS();

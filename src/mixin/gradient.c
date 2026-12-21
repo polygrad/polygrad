@@ -19,6 +19,7 @@
 #include "uop/upat.h"
 #include "tensor.h"
 #include "device.h"
+#include "error.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -401,6 +402,125 @@ done:
 
 /* Gradient construction: tinygrad/mixin/gradient.py:compute_gradient and pm_gradient. */
 
+static int grad_many_in_scope(
+    PolyCtx *ctx,
+    PolyUOp *loss,
+    PolyUOp *seed,
+    PolyUOp **wrts,
+    int n,
+    PolyUOp **out_grads,
+    uint8_t *out_present
+);
+
+/* Backward is lazy. A later realization of the forward STORE must neither
+ * change a saved operand nor run the STORE again through a derivative. Build
+ * a pure expression for each written view, in dependency order. A movement
+ * VJP scatters its argument into the base with zeros outside the view. */
+static bool save_write_operands(
+    PolyCtx *ctx,
+    PolyMap *grads,
+    PolyUOp **targets,
+    int n_targets,
+    PolyUOp **topo,
+    int n_topo
+) {
+  PolyUOp **roots = malloc((size_t)n_targets * sizeof(*roots));
+  if (!roots) return false;
+  int count = 0;
+  for (int i = 0; i < n_targets; i++) {
+    PolyUOp *g = grad_get(grads, targets[i]);
+    if (g) roots[count++] = g;
+  }
+  if (!count) {
+    free(roots);
+    return true;
+  }
+  /* A constant derivative such as d(z+x)/dx needs no saved value. In
+   * particular, do not impose a snapshot on an otherwise capturable JIT. */
+  int n_needed = 0;
+  PolyUOp *sink = poly_uop_sink_n(ctx, roots, count);
+  PolyUOp **needed = sink ? poly_toposort_scratch(ctx, sink, &n_needed) : NULL;
+  bool ok = false;
+  PolyUOp **from = malloc((size_t)n_topo * sizeof(*from));
+  PolyUOp **to = malloc((size_t)n_topo * sizeof(*to));
+  int n = 0;
+  if (!needed || !from || !to) goto done;
+  for (int i = 0; i < n_topo; i++) {
+    PolyUOp *after = topo[i];
+    if (after->op != POLY_OP_AFTER || after->n_src != 2 || after->src[1]->op != POLY_OP_STORE ||
+        after->src[1]->n_src != 2)
+      continue;
+    PolyUOp *dest = after->src[0], *store = after->src[1], *view = store->src[0];
+    /* A pending assignment to an expression owns no previous storage.
+     * Following its first operand through arithmetic could snapshot an
+     * unrelated input and duplicate the dependent STORE in backward. */
+    PolyUOp *buf = poly_uop_base(dest);
+    while (buf && buf->op == POLY_OP_AFTER && buf->n_src)
+      buf = poly_uop_base(buf->src[0]);
+    if (!buf || buf->op != POLY_OP_BUFFER || !poly_buffer_is_allocated(ctx, buf) ||
+        poly_uop_buf_uop(ctx, view) != buf || !grad_walk_contains(needed, n_needed, buf))
+      continue;
+    int j = 0;
+    while (j < n && from[j] != buf)
+      j++;
+    if (j == n) {
+      /* A snapshot outside the recorded LINEAR would freeze one iteration
+       * into all replays. Reject this case before the write executes. */
+      if (ctx->active_jit_capture || ctx->tensor_capture) {
+        poly_error_set(
+            ctx, "GRADIENT_MUTATION", "gradient",
+            "cannot capture a gradient that needs pre-write storage"
+        );
+        goto done;
+      }
+      from[n] = buf;
+      to[n] = poly_buffer_snapshot(ctx, buf);
+      /* Allocating a later snapshot may collect earlier copies. Only BUFFER
+       * substitutions own temporary storage, AFTER substitutions are graphs. */
+      if (!to[n]) goto done;
+      if (poly_uop_retain(ctx, to[n])) {
+        poly_buffer_remove(ctx, to[n]);
+        goto done;
+      }
+      n++;
+    }
+    PolyUOp *value = store->src[1];
+    if (view != dest) {
+      PolyUOp *base = view;
+      while (base != dest && base->n_src && poly_opset_has(POLY_GROUP_MOVEMENT, base->op))
+        base = base->src[0];
+      if (base != dest) goto done;
+      PolyUOp *mask = NULL, *scattered = NULL, *ones = const_like(ctx, value, 1);
+      if (!ones || grad_many_in_scope(ctx, view, ones, &dest, 1, &mask, NULL) ||
+          grad_many_in_scope(ctx, view, value, &dest, 1, &scattered, NULL))
+        goto done;
+      value = poly_uop_where(ctx, cast_to(ctx, mask, POLY_BOOL), scattered, dest);
+    }
+    from[n] = after;
+    if (!value || poly_uop_substitute_many_walk(ctx, &value, 1, from, to, n, &to[n])) goto done;
+    n++;
+  }
+  if (n && count) {
+    if (poly_uop_substitute_many_walk(ctx, roots, count, from, to, n, roots)) goto done;
+    int j = 0;
+    for (int i = 0; i < n_targets; i++) {
+      if (!grad_get(grads, targets[i])) continue;
+      poly_map_set(grads, poly_ptr_hash(targets[i]), targets[i], roots[j++], poly_ptr_eq);
+    }
+  }
+  ok = true;
+done:
+  for (int i = 0; i < n; i++) {
+    if (from[i]->op != POLY_OP_BUFFER) continue;
+    poly_uop_release(ctx, to[i]);
+    if (!ok) poly_buffer_remove(ctx, to[i]);
+  }
+  free(roots);
+  free(from);
+  free(to);
+  return ok;
+}
+
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
  * When targets/n_targets are provided, only walks nodes on paths to targets
  * (port of tinygrad's _deepwalk). This prevents unsupported ops on
@@ -460,6 +580,7 @@ static PolyMap *compute_gradient(
       GRAD_REVERSE_FAIL();                                                                         \
   } while (0)
 
+  bool has_writes = false;
   if (!grad_add(ctx, grads, loss, initial_grad)) GRAD_REVERSE_FAIL();
 
   for (int i = n_walk - 1; i >= 0; i--) {
@@ -753,6 +874,7 @@ static PolyMap *compute_gradient(
         break;
       }
       if (u->n_src == 2 && u->src[1]->op == POLY_OP_STORE && u->src[1]->n_src == 2) {
+        has_writes = true;
         PolyUOp *dest = u->src[0], *store = u->src[1], *view = store->src[0];
         if (poly_uop_buf_uop(ctx, view) != poly_uop_buf_uop(ctx, dest)) {
           GRAD_ADD(dest, g);
@@ -789,7 +911,7 @@ static PolyMap *compute_gradient(
           }
           free(path);
           PolyUOp *mask = NULL, *seed = gv ? const_like(ctx, gv, 1) : NULL;
-          if (!seed || poly_uop_grad_many(ctx, view, seed, &dest, 1, &mask) != 0)
+          if (!seed || grad_many_in_scope(ctx, view, seed, &dest, 1, &mask, NULL) != 0)
             GRAD_REVERSE_FAIL();
           GRAD_ADD(dest, poly_uop_where(ctx, cast_to(ctx, mask, POLY_BOOL), zeros_like(ctx, g), g));
           GRAD_ADD(store, gv);
@@ -1235,6 +1357,8 @@ static PolyMap *compute_gradient(
     }
   }
 
+  if (has_writes && !save_write_operands(ctx, grads, targets, n_targets, topo, n_topo))
+    GRAD_REVERSE_FAIL();
   if (walk_owned) free(walk);
   poly_ctx_scratch_rewind(ctx, scratch);
 #undef GRAD_ADD
@@ -1243,19 +1367,11 @@ static PolyMap *compute_gradient(
 }
 
 PolyUOp *poly_uop_grad(PolyCtx *ctx, PolyUOp *loss, PolyUOp *wrt) {
-  if (!ctx || !loss || !wrt) return NULL;
-
-  PolyMap *grads = compute_gradient(ctx, loss, ones_like(ctx, loss), &wrt, 1);
-  if (!grads) return NULL;
-
-  PolyUOp *out = grad_get(grads, wrt);
-  if (!out) out = zeros_like(ctx, wrt);
-
-  poly_map_destroy(grads);
-  return out;
+  PolyUOp *out = NULL;
+  return wrt && !poly_uop_grad_many_ex(ctx, loss, NULL, &wrt, 1, &out, NULL) ? out : NULL;
 }
 
-int poly_uop_grad_many_ex(
+static int grad_many_in_scope(
     PolyCtx *ctx,
     PolyUOp *loss,
     PolyUOp *initial_grad,
@@ -1274,11 +1390,32 @@ int poly_uop_grad_many_ex(
     PolyUOp *g = grad_get(grads, wrts[i]);
     if (out_present) out_present[i] = g ? 1 : 0;
     if (!g) g = zeros_like(ctx, wrts[i]);
+    if (!g) {
+      poly_map_destroy(grads);
+      return -1;
+    }
     out_grads[i] = g;
   }
 
   poly_map_destroy(grads);
   return 0;
+}
+
+int poly_uop_grad_many_ex(
+    PolyCtx *ctx,
+    PolyUOp *loss,
+    PolyUOp *initial_grad,
+    PolyUOp **wrts,
+    int n,
+    PolyUOp **out_grads,
+    uint8_t *out_present
+) {
+  if (!ctx) return -1;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, __func__);
+  int rc = grad_many_in_scope(ctx, loss, initial_grad, wrts, n, out_grads, out_present);
+  poly_error_end(ctx, &scope, rc);
+  return rc;
 }
 
 int poly_uop_grad_many(

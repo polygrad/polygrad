@@ -76,6 +76,12 @@ class UOp {
     }
   }
 
+  _forContext(ctx, ffi) {
+    // Separate Wasm heaps can issue identical offsets for both context and UOp.
+    if (this.ctx !== ctx || this.ffi !== ffi) throw new Error('UOp belongs to another Runtime context')
+    return this
+  }
+
   get raw() {
     if (this._state && !this._state.alive) {
       throw new Error('polygrad runtime has been disposed')
@@ -183,14 +189,13 @@ class UOp {
   }
 
   static placeholderLike(uop, slot = 0) {
-    const raw = uop.ffi.poly_uop_placeholder_like(uop.ctx, rawUop(uop), Number(slot))
+    const raw = uop.ffi.poly_uop_placeholder_like(uop.ctx, uop.raw, Number(slot))
     return raw ? new UOp(uop.ctx, uop.ffi, raw) : null
   }
 
   static range(ctx, ffi, bound, axisId = 0, axisType = AxisType.WEAK) {
-    if (bound instanceof UOp && bound.ctx !== ctx) throw new Error('UOp.range context mismatch')
     const raw = bound instanceof UOp
-      ? ffi.poly_uop_range_expr_by_id(ctx, bound.raw, Number(axisId), Number(axisType))
+      ? ffi.poly_uop_range_expr_by_id(ctx, bound._forContext(ctx, ffi).raw, Number(axisId), Number(axisType))
       : ffi.poly_uop_range_by_id(ctx, Number(bound), Number(axisId), Number(axisType))
     return raw ? new UOp(ctx, ffi, raw) : null
   }
@@ -209,7 +214,7 @@ class UOp {
   index(...idx) {
     if (idx.length === 1 && Array.isArray(idx[0])) idx = idx[0]
     const rawIdx = idx.map(x => {
-      if (x instanceof UOp) return x.raw
+      if (x instanceof UOp) return x._forContext(this.ctx, this.ffi).raw
       if (Number.isInteger(x)) return this.ffi.poly_uop_const_int(this.ctx, x)
       throw new TypeError(`unsupported index type ${typeof x}`)
     })
@@ -243,17 +248,17 @@ class UOp {
   set(value, ...ranges) {
     if (ranges.length === 1 && Array.isArray(ranges[0])) ranges = ranges[0]
     const v = this._coerce(value)
-    const raw = this.ffi.poly_uop_set(this.ctx, this.raw, v.raw, ranges.map(rawUop))
+    const raw = this.ffi.poly_uop_set(this.ctx, this.raw, v.raw, ranges.map(x => rawUop(x, this.ctx, this.ffi)))
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 
   group(...srcs) {
-    const raw = this.ffi.poly_uop_group(this.ctx, [this, ...srcs].filter(Boolean).map(rawUop))
+    const raw = this.ffi.poly_uop_group(this.ctx, [this, ...srcs].filter(Boolean).map(x => rawUop(x, this.ctx, this.ffi)))
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 
   end(...ranges) {
-    const raw = this.ffi.poly_uop_end(this.ctx, this.raw, ranges.map(rawUop))
+    const raw = this.ffi.poly_uop_end(this.ctx, this.raw, ranges.map(x => rawUop(x, this.ctx, this.ffi)))
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 
@@ -264,7 +269,7 @@ class UOp {
     } else if (srcs.length && srcs[srcs.length - 1] && srcs[srcs.length - 1].arg instanceof KernelInfo) {
       arg = srcs.pop().arg
     }
-    const rawSrcs = [this, ...srcs].filter(Boolean).map(rawUop)
+    const rawSrcs = [this, ...srcs].filter(Boolean).map(x => rawUop(x, this.ctx, this.ffi))
     let raw = arg ? this.ffi.poly_uop_sink_ex(this.ctx, rawSrcs, arg.name || null, true)
       : this.ffi.poly_uop_sink(this.ctx, rawSrcs)
     if (arg) {
@@ -282,14 +287,14 @@ class UOp {
   }
 
   call(...srcs) {
-    const raw = this.ffi.poly_uop_call(this.ctx, this.raw, srcs.map(rawUop))
+    const raw = this.ffi.poly_uop_call(this.ctx, this.raw, srcs.map(x => rawUop(x, this.ctx, this.ffi)))
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 
   after(...effects) {
     let out = this
     for (const effect of effects) {
-      const raw = this.ffi.poly_uop_after(this.ctx, out.raw, rawUop(effect))
+      const raw = this.ffi.poly_uop_after(this.ctx, out.raw, rawUop(effect, this.ctx, this.ffi))
       out = raw ? new UOp(this.ctx, this.ffi, raw) : null
       if (!out) return null
     }
@@ -297,7 +302,7 @@ class UOp {
   }
 
   _coerce(value) {
-    if (value instanceof UOp) return value
+    if (value instanceof UOp) return value._forContext(this.ctx, this.ffi)
     if (typeof value === 'boolean') {
       const dtypeId = (this.ffi.__polygradDtypeIds || {}).bool
       return new UOp(this.ctx, this.ffi, this.ffi.poly_uop_const_int_by_id(this.ctx, value ? 1 : 0, dtypeId))
@@ -320,7 +325,7 @@ class UOp {
   }
 
   _coerceLike(value, ref) {
-    if (value instanceof UOp) return value
+    if (value instanceof UOp) return value._forContext(this.ctx, this.ffi)
     if (typeof value !== 'number') throw new TypeError(`cannot convert ${typeof value} to UOp`)
     const dtypeId = ref instanceof UOp ? ref._dtypeId() : -1
     if (dtypeId >= 0 && this.ffi.poly_uop_const_float_by_id) {
@@ -435,7 +440,7 @@ class UOp {
 
   reduce(op, ...ranges) {
     if (typeof op !== 'string') throw new TypeError('UOp.reduce expects an op name')
-    const raw = this.ffi.poly_uop_reduce(this.ctx, this._op(op), this.raw, ranges.map(rawUop))
+    const raw = this.ffi.poly_uop_reduce(this.ctx, this._op(op), this.raw, ranges.map(x => rawUop(x, this.ctx, this.ffi)))
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
 
@@ -443,8 +448,8 @@ class UOp {
   maxReduce(...ranges) { return this.reduce('MAX', ...ranges) }
 }
 
-function rawUop(value) {
-  if (value instanceof UOp) return value.raw
+function rawUop(value, ctx, ffi) {
+  if (value instanceof UOp) return value._forContext(ctx, ffi).raw
   if (value && Object.prototype.hasOwnProperty.call(value, 'raw')) return value.raw
   return value || null
 }
@@ -464,7 +469,7 @@ function createBoundUopNamespace(runtime) {
   ffi.__polygradLifetimes.set(ctx, state)
 
   function wrap(value) {
-    if (value instanceof UOp) return value
+    if (value instanceof UOp) return value._forContext(ctx, ffi)
     return new UOp(ctx, ffi, value)
   }
 
@@ -517,34 +522,34 @@ function createBoundUopNamespace(runtime) {
       throw new TypeError(`cannot convert ${typeof value} to UOp`)
     },
     placeholderLike(value, slot = 0) {
-      const raw = ffi.poly_uop_placeholder_like(ctx, rawUop(value), Number(slot))
+      const raw = ffi.poly_uop_placeholder_like(ctx, rawUop(value, ctx, ffi), Number(slot))
       return raw ? new UOp(ctx, ffi, raw) : null
     },
     key(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       return raw && ffi.poly_uop_key ? String(ffi.poly_uop_key(raw)) : String(raw || 0)
     },
     shape(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       if (!raw) return []
       return ffi.poly_uop_max_shape_dims(ctx, raw)
     },
     dtype(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       if (!raw) return null
       const id = Number(ffi.poly_uop_dtype_id(ctx, raw))
       return dtypeNameById[id] || String(id)
     },
     op(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       return raw && ffi.poly_uop_op ? Number(ffi.poly_uop_op(raw)) : 0
     },
     hasBufferIdentity(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       return Boolean(raw && ffi.poly_uop_has_buffer_identity(raw))
     },
     buffer(value) {
-      const raw = rawUop(value)
+      const raw = rawUop(value, ctx, ffi)
       if (!raw) return null
       const buffer = ffi.poly_uop_buffer
         ? ffi.poly_uop_buffer(ctx, raw)

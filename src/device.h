@@ -199,11 +199,15 @@ void poly_buffer_free(PolyCtx *ctx, PolyBuffer *b);
  * fully discarding a buffer (remove, ctx destroy, or full rebinding). */
 void poly_buffer_free_chain(PolyCtx *ctx, PolyBuffer *b);
 
-/* Remove a buffer from the side table (frees current + src chain). */
+/* Remove the current + src chain. Live views defer removal until their
+ * last edge is retired and the owner is reconsidered for collection. */
 void poly_buffer_remove(PolyCtx *ctx, PolyUOp *buf);
 
 /* Copy logical contents from src residency into dst residency. */
 int poly_buffer_copy(PolyBuffer *dst, const PolyBuffer *src);
+
+/* Freeze the current contents of a scalar BUFFER for deferred readers. */
+PolyUOp *poly_buffer_snapshot(PolyCtx *ctx, PolyUOp *buffer);
 
 /* Ensure device memory exists for a BUFFER UOp. If the buffer already has valid
  * logical contents, preserve them on the requested device. */

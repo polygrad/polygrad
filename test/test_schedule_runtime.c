@@ -939,10 +939,12 @@ TEST(schedule_runtime, binding_publication_jit_failure) {
     correct &= retry->src[0]->src[2]->op == POLY_OP_PARAM;
     correct &= retry->src[0]->src[2]->arg.param->slot == 0;
     PolyUOp *replacement = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+    ASSERT_INT_EQ(poly_uop_retain(ctx, replacement), 0);
     float value = 13.0f, got = 0;
     correct &= poly_buffer_write(ctx, replacement, &value, sizeof(value)) == 0;
     correct &= poly_run_linear(ctx, retry, NULL, 0, &replacement, 1, true, true, false) == 0;
     correct &= poly_buffer_read(ctx, output, &got, sizeof(got)) == 0 && got == value;
+    poly_uop_release(ctx, replacement);
   }
   if (failed) fprintf(stderr, "failed JIT input substitution returned an executable\n");
   poly_ctx_destroy(ctx);
@@ -2249,6 +2251,7 @@ TEST(schedule_runtime, compile_linear_rewrites_interp_before_program_verificatio
     );
   poly_uop_toposort_free(program_topo);
 
+  ASSERT_INT_EQ(poly_uop_retain(ctx, compiled), 0);
   float a_data[2] = {1.0f, 2.0f};
   float b_data[2] = {3.0f, 4.0f};
   float got[2] = {0};
@@ -2259,6 +2262,7 @@ TEST(schedule_runtime, compile_linear_rewrites_interp_before_program_verificatio
   ASSERT_FLOAT_EQ(got[0], 4.0f, 1e-6f);
   ASSERT_FLOAT_EQ(got[1], 6.0f, 1e-6f);
 
+  poly_uop_release(ctx, compiled);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -2313,6 +2317,8 @@ TEST(schedule_runtime, run_linear_executes_current_call_graph) {
   float got[4] = {0};
   PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
   PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, a), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, b), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, a, a_data, sizeof(a_data)), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, b, b_data, sizeof(b_data)), 0);
   PolyUOp *value = poly_uop_alu2(ctx, POLY_OP_ADD, a, b);
@@ -2329,6 +2335,8 @@ TEST(schedule_runtime, run_linear_executes_current_call_graph) {
     ASSERT_FLOAT_EQ(got[i], a_data[i] + b_data[i], 1e-6f);
 
   free(vars);
+  poly_uop_release(ctx, a);
+  poly_uop_release(ctx, b);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -2386,10 +2394,12 @@ TEST(schedule_runtime, linear_scratch_growth_failure_preserves_untouched_outputs
     PolyCtx *ctx = poly_ctx_new();
     PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
     PolyUOp *out[3];
+    ASSERT_INT_EQ(poly_uop_retain(ctx, a), 0);
     float input = 2, old = 7, got = 0;
     ASSERT_INT_EQ(poly_buffer_write(ctx, a, &input, sizeof(input)), 0);
     for (int i = 0; i < 3; i++) {
       out[i] = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, out[i]), 0);
       ASSERT_INT_EQ(poly_buffer_write(ctx, out[i], &old, sizeof(old)), 0);
     }
     PolyUOp *program = poly_compile_linear(
@@ -2416,6 +2426,9 @@ TEST(schedule_runtime, linear_scratch_growth_failure_preserves_untouched_outputs
       ok &= !poly_buffer_failed(poly_buffer_get(ctx, out[i])) &&
             poly_buffer_read(ctx, out[i], &got, sizeof(got)) == 0 && got == (failure < 0 ? 4 : old);
     ok &= !poly_buffer_failed(poly_buffer_get(ctx, a));
+    for (int i = 0; i < 3; i++)
+      poly_uop_release(ctx, out[i]);
+    poly_uop_release(ctx, a);
     poly_ctx_destroy(ctx);
     ASSERT_TRUE(ok);
     ASSERT_INT_EQ(count, failure >= 0 && failure < 3 ? 3 : 6);
@@ -2429,6 +2442,7 @@ TEST(schedule_runtime, linear_scratch_clears_multi_and_scalar_items) {
   for (int i = 0; i < 2; i++) {
     input[i] = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
     out[i] = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+    ASSERT_INT_EQ(poly_uop_retain(ctx, input[i]), 0);
     float value = (float)(10 + i);
     ASSERT_INT_EQ(poly_buffer_write(ctx, input[i], &value, sizeof(value)), 0);
   }
@@ -2455,6 +2469,8 @@ TEST(schedule_runtime, linear_scratch_clears_multi_and_scalar_items) {
   ok &= poly_run_linear(ctx, failed, NULL, 0, NULL, 0, true, true, false) == -1;
   for (int i = 0; i < 2; i++)
     ok &= !poly_buffer_failed(poly_buffer_get(ctx, out[i]));
+  for (int i = 0; i < 2; i++)
+    poly_uop_release(ctx, input[i]);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   ASSERT_INT_EQ(count, 3);
@@ -2650,11 +2666,13 @@ TEST(schedule_runtime, default_dtypes_separate_program_cache) {
 TEST(schedule_runtime, owner_compiler_options_separate_program_cache) {
   /* to_program_key includes compiler policy even when this particular graph
    * emits identical code. Restoring policy must reuse its original entry. */
-  const char *names[] = {"NUM_CPU_THREADS", "NOLOCALS", "TC_SELECT", "TC_OPT"};
-  const char *first_values[] = {"1", "0", "-1", "0"};
-  const char *second_values[] = {"2", "1", "0", "256"};
+  const char *names[] = {"NUM_CPU_THREADS", "NOLOCALS",        "TC_SELECT",     "TC_OPT",
+                         "BEAM_UOPS_MAX",   "BEAM_UPCAST_MAX", "BEAM_LOCAL_MAX"};
+  const char *first_values[] = {"1", "0", "-1", "0", "3000", "256", "1024"};
+  const char *second_values[] = {"2", "1", "0", "256", "1", "4", "32"};
   bool ok = true;
-  for (int i = 0; i < 4; i++) {
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+    int beam = !strncmp(names[i], "BEAM_", 5);
     const char *prior = getenv(names[i]);
     char *saved = prior ? strdup(prior) : NULL;
     PolyCtx *ctx = poly_ctx_new();
@@ -2664,14 +2682,14 @@ TEST(schedule_runtime, owner_compiler_options_separate_program_cache) {
         ctx, poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, poly_uop_add(ctx, a, a)))
     );
     setenv(names[i], first_values[i], 1);
-    PolyUOp *first = poly_compile_linear(ctx, linear, 0);
+    PolyUOp *first = poly_compile_linear(ctx, linear, beam);
     if (first) poly_uop_retain(ctx, first);
     size_t n_first = poly_to_program_cache_len(ctx);
     setenv(names[i], second_values[i], 1);
-    PolyUOp *second = poly_compile_linear(ctx, linear, 0);
+    PolyUOp *second = poly_compile_linear(ctx, linear, beam);
     size_t n_second = poly_to_program_cache_len(ctx);
     setenv(names[i], first_values[i], 1);
-    PolyUOp *restored = poly_compile_linear(ctx, linear, 0);
+    PolyUOp *restored = poly_compile_linear(ctx, linear, beam);
     bool matched = first && second && restored == first && n_second > n_first &&
                    poly_to_program_cache_len(ctx) == n_second;
     if (!matched)
@@ -3117,6 +3135,8 @@ TEST(schedule_runtime, retained_graph_rejects_checked_arithmetic_before_storage)
   PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
   PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
   PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_INT32, 1, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, a), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, b), 0);
   bool ok = poly_buffer_write(ctx, a, &numerator, sizeof(numerator)) == 0 &&
             poly_buffer_write(ctx, b, &denominator, sizeof(denominator)) == 0;
   PolyUOp *value = poly_uop_alu2(ctx, POLY_OP_CDIV, a, b);
@@ -3141,6 +3161,8 @@ TEST(schedule_runtime, retained_graph_rejects_checked_arithmetic_before_storage)
   if (ok)
     ok = poly_run_linear(ctx, linear, NULL, 0, NULL, 0, true, true, false) == 0 &&
          poly_buffer_read(ctx, out, &got, sizeof(got)) == 0 && got == 3;
+  poly_uop_release(ctx, a);
+  poly_uop_release(ctx, b);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();
@@ -3155,6 +3177,8 @@ TEST(schedule_runtime, multi_kernel_independent_values_execute_linear) {
   float got_add[4] = {0}, got_mul[4] = {0};
   PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
   PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, a), 0);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, b), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, a, a_data, sizeof(a_data)), 0);
   ASSERT_INT_EQ(poly_buffer_write(ctx, b, b_data, sizeof(b_data)), 0);
   PolyUOp *values[] = {
@@ -3176,6 +3200,8 @@ TEST(schedule_runtime, multi_kernel_independent_values_execute_linear) {
   }
 
   free(vars);
+  poly_uop_release(ctx, a);
+  poly_uop_release(ctx, b);
   poly_ctx_destroy(ctx);
   PASS();
 }

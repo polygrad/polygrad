@@ -957,11 +957,16 @@ TEST(codegen, beam_strict_compile_failure_differs_from_budget_rejection) {
   poly_error_end(ctx, &scope, -1);
   setenv("BEAM_UOPS_MAX", "1", 1);
   bool strict_before_budget = poly_full_rewrite_to_sink_ex(ctx, sink, opts) == NULL;
+  PolyDiagnostic error;
+  strict_before_budget &= poly_ctx_error_copy(ctx, &error, sizeof(error)) == 1 &&
+                          !strcmp(error.code, "COMPILER_FAILED") &&
+                          !strcmp(error.phase, "compile.cpu");
   if (old[0])
     setenv("CC", old[0], 1);
   else
     unsetenv("CC");
   bool budget = poly_full_rewrite_to_sink_ex(ctx, sink, opts) != NULL;
+  budget &= poly_ctx_error_copy(ctx, &error, sizeof(error)) == 0;
   poly_ctx_destroy(ctx);
   for (int i = 0; i < 4; i++) {
     if (old[i])
@@ -2783,6 +2788,55 @@ TEST(codegen, beam_cache_key_covers_width_and_device) {
   uint64_t device = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_INTERP);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(base != width && base != device);
+  PASS();
+}
+
+TEST(codegen, beam_padding_changes_only_beam_cache_identity) {
+  const char *old = getenv("BEAM_PADTO");
+  char *saved = old ? strdup(old) : NULL;
+  ASSERT_TRUE(!old || saved);
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = beam_action_sink(ctx, POLY_AXIS_REDUCE, 31);
+  setenv("BEAM_PADTO", "0", 1);
+  uint64_t base = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_CPU);
+  uint64_t tune = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU);
+  setenv("BEAM_PADTO", "1", 1);
+  uint64_t padded = poly_test_beam_cache_key(ctx, sink, 1, POLY_DEVICE_CPU);
+  uint64_t again = poly_test_beam_cache_key(ctx, sink, 0, POLY_DEVICE_CPU);
+  if (saved)
+    setenv("BEAM_PADTO", saved, 1);
+  else
+    unsetenv("BEAM_PADTO");
+  free(saved);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(base && padded && base != padded && tune && tune == again);
+  PASS();
+}
+
+TEST(codegen, search_cache_separates_admission_settings) {
+  const char *names[] = {"BEAM_UOPS_MAX", "BEAM_LOCAL_MAX", "BEAM_UPCAST_MAX",
+                         "NOLOCALS",      "IMAGE",          "TC",
+                         "TC_OPT",        "ALLOW_TF32"};
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *sink = beam_action_sink(ctx, POLY_AXIS_GLOBAL, 384);
+  bool distinct = true;
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+    char *saved = getenv(names[i]) ? strdup(getenv(names[i])) : NULL;
+    for (int width = 0; width <= 1; width++) {
+      setenv(names[i], "0", 1);
+      uint64_t a = poly_test_beam_cache_key(ctx, sink, width, POLY_DEVICE_CUDA);
+      setenv(names[i], "1", 1);
+      uint64_t b = poly_test_beam_cache_key(ctx, sink, width, POLY_DEVICE_CUDA);
+      distinct &= a && b && a != b;
+    }
+    if (saved)
+      setenv(names[i], saved, 1);
+    else
+      unsetenv(names[i]);
+    free(saved);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(distinct);
   PASS();
 }
 

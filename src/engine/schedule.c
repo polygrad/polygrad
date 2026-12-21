@@ -95,7 +95,12 @@ typedef struct {
 } PolyGraphCacheEntry;
 #endif
 
-static uint32_t poly_runtime_cache_env_stamp(void);
+typedef struct {
+  PolyCompilePolicy policy;
+  uint32_t stamp;
+} ProgramConfig;
+
+static ProgramConfig program_config(PolyCtx *ctx);
 static bool program_call_params_valid(PolyCtx *ctx, PolyUOp *call, PolyUOp *ast);
 static int poly_launch_dim_upper_bound(PolyCtx *ctx, PolyUOp *expr);
 static PolyUOp *poly_program_ensure_source(
@@ -157,7 +162,8 @@ bool poly_program_checks_arithmetic(PolyCtx *ctx, PolyUOp *program) {
   }
   /* X86's LINEAR has already selected machine instructions. Its retained
    * kernel body is the source of the private checked-call ABI property. */
-  PolyUOp *body = poly_program_kernel_body(program);
+  PolyUOp *body =
+      program && program->op == POLY_OP_SINK ? program : poly_program_kernel_body(program);
   int n = 0;
   PolyUOp **topo = body ? poly_uop_toposort_alloc(ctx, body, &n) : NULL;
   if (!topo) return body != NULL; /* A failed proof must never omit checking. */
@@ -950,7 +956,8 @@ static PolyUOp *program_capacity_retry(
     PolyUOp *lowered,
     PolyDevice device,
     int count,
-    bool retried
+    bool retried,
+    const PolyCompilePolicy *policy
 ) {
   const PolyKernelInfo *requested =
       raw->arg.kind == POLY_ARG_KERNEL_INFO ? raw->arg.kernel_info : NULL;
@@ -958,7 +965,7 @@ static PolyUOp *program_capacity_retry(
       lowered->arg.kind == POLY_ARG_KERNEL_INFO ? lowered->arg.kernel_info : NULL;
   if (!retried && raw->op == POLY_OP_SINK && !raw->tag && raw->tag_arg.kind == POLY_ARG_NONE &&
       (!requested || (!requested->has_opts_to_apply && !requested->n_applied_opts)) && selected &&
-      selected->n_applied_opts && !poly_get_noopt()) {
+      selected->n_applied_opts && !policy->noopt) {
     /* postrange.apply_opts gives an explicit empty list precedence over
      * search and heuristics. Never change NOOPT for other kernels. */
     PolyKernelInfo info = requested ? *requested : (PolyKernelInfo){.name = "test"};
@@ -2091,14 +2098,24 @@ invalid:
   return false;
 }
 
+static uint32_t program_stamp_extend(uint32_t stamp, const uint32_t *values, size_t count) {
+  for (size_t i = 0; i < count; i++)
+    for (int shift = 0; shift < 32; shift += 8) {
+      stamp ^= (values[i] >> shift) & 0xFF;
+      stamp *= 16777619u;
+    }
+  return stamp;
+}
+
 static PolyUOp *poly_prepare_program_for_backend(
     PolyCtx *ctx,
     PolyUOp *call,
     PolyUOp *device_uop,
     PolyDevice device,
-    uint32_t env_stamp,
+    ProgramConfig config,
     bool cache
 ) {
+  uint32_t env_stamp = config.stamp;
   if (!ctx || !call || call->op != POLY_OP_CALL) return NULL;
   PolyUOp *ast = poly_call_raw_body(call);
   if (!ast) return NULL;
@@ -2115,6 +2132,16 @@ static PolyUOp *poly_prepare_program_for_backend(
       return program_call_indices_valid(poly_program_info(ctx, ast), poly_call_n_buffer_args(call))
                  ? ast
                  : NULL;
+  }
+  /* A raw SINK hit bypasses even the disk search key. Already compiled
+   * PROGRAMs are explicit inputs and never re-enter search. TC_OPT defaults
+   * to 2 for BEAM actions and 0 for the heuristic. */
+  int beam = poly_kernel_beam(ast);
+  if (ast->op == POLY_OP_SINK && (beam > 0 || config.policy.tune > 0)) {
+    PolySearchLimits limits = poly_search_limits();
+    uint32_t search[] = {
+        limits.uops, limits.local, limits.upcast, beam > 0 ? poly_getenv_int("TC_OPT", 2) : 0};
+    env_stamp = program_stamp_extend(env_stamp, search, sizeof(search) / sizeof(*search));
   }
   /* Pinned to_program caches the raw SINK ast.key before do_to_program builds
    * ProgramInfo (codegen/__init__.py:244-250). A PROGRAM input remains a
@@ -2162,7 +2189,10 @@ static PolyUOp *poly_prepare_program_for_backend(
    * the winning SINK and publish only a completely prepared PROGRAM. */
   for (bool retried = false;; retried = true) {
     if (ast->op != POLY_OP_PROGRAM) {
+      const PolyCompilePolicy *previous = ctx->compile_policy;
+      ctx->compile_policy = &config.policy;
       PolyUOp *rewritten = rewrite ? rewrite(ctx, body) : body;
+      ctx->compile_policy = previous;
       if (!rewritten) return NULL;
       prepared =
           poly_program_from_call_body(ctx, call, rewritten, poly_program_arg_name(ast), device);
@@ -2184,7 +2214,7 @@ static PolyUOp *poly_prepare_program_for_backend(
     if (!lines) return NULL;
     if (count > program_linear_limit(ctx)) {
       free(lines);
-      body = program_capacity_retry(ctx, ast, kernel, device, count, retried);
+      body = program_capacity_retry(ctx, ast, kernel, device, count, retried, &config.policy);
       if (!body) return NULL;
       continue;
     }
@@ -2242,18 +2272,18 @@ static int poly_lower_compute_call_cached(
     PolyUOp *call,
     PolyUOp *device_uop,
     PolyDevice device,
-    uint32_t env_stamp,
+    ProgramConfig config,
     PolyRunner *out,
     bool cache,
     PolyRuntimeCacheEntry **runtime_entry_out
 ) {
+  uint32_t env_stamp = config.stamp;
   if (runtime_entry_out) *runtime_entry_out = NULL;
   const PolyBackendDesc *backend = poly_backend_get(device);
   if (!backend || !backend->lower_item) return -1;
   if (poly_backend_ensure_open_in_scope(ctx, device) != 0) return -1;
 
-  PolyUOp *program =
-      poly_prepare_program_for_backend(ctx, call, device_uop, device, env_stamp, true);
+  PolyUOp *program = poly_prepare_program_for_backend(ctx, call, device_uop, device, config, true);
   PolyUOp *body = poly_program_kernel_body(program);
   /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:289-396 owns
    * representation validation; engine/realize.py:263-319 executes PROGRAMs
@@ -2555,10 +2585,10 @@ int poly_time_call_prepare(PolyCtx *ctx, PolyUOp *call, PolyDevice device, PolyR
   if (!backend || !backend->lower_item || poly_backend_ensure_open_in_scope(ctx, device) != 0)
     return -1;
   PolyUOp *program = poly_prepare_program_for_backend(
-      ctx, call, poly_device_uop(ctx, device), device, poly_runtime_cache_env_stamp(), false
+      ctx, call, poly_device_uop(ctx, device), device, program_config(ctx), false
   );
   PolyUOp *linear = poly_program_linear(program);
-  int limit = poly_getenv_int("BEAM_UOPS_MAX", 3000);
+  int limit = poly_search_limits().uops;
   if (!program || !linear) return -1;
   out->capture_binary = true;
   out->arithmetic_checks = poly_program_checks_arithmetic(ctx, program);
@@ -3848,7 +3878,7 @@ int poly_test_runtime_env_stamp_count(bool reset) {
   return count;
 }
 #endif
-static uint32_t poly_runtime_cache_env_stamp(void) {
+static ProgramConfig program_config(PolyCtx *ctx) {
 #ifdef POLY_TESTING
   runtime_env_stamp_count++;
 #endif
@@ -3866,12 +3896,15 @@ static uint32_t poly_runtime_cache_env_stamp(void) {
   /* to_program_config keys code-generating policy, not just the input AST.
    * Keep full integer values: TC_OPT=0 and256 must not alias by truncation.
    * THREADS/SSA and compiled target features are C renderer configuration. */
-  int tune = poly_get_tune();
+  PolyCompilePolicy policy = poly_compile_policy(ctx);
+  int tune = policy.tune;
   uint32_t values[] = {
-      (uint32_t)poly_get_noopt(),
-      (uint32_t)poly_get_transcendental(),
-      (uint32_t)poly_get_emulated_dtypes(),
-      (uint32_t) !!poly_get_beam_compare(),
+      (uint32_t)policy.noopt,
+      (uint32_t)policy.transcendental,
+      (uint32_t)policy.emulated_dtypes,
+      (uint32_t)policy.compare,
+      (uint32_t)policy.padto,
+      (uint32_t)policy.estimate,
       (uint32_t)poly_get_default_float(),
       (uint32_t)poly_get_default_int(),
       (uint32_t)poly_getenv_int("TC_OPT", 0),
@@ -3892,12 +3925,7 @@ static uint32_t poly_runtime_cache_env_stamp(void) {
   /* Append tuning inputs only for opt-in schedules to preserve default keys. */
   size_t count = sizeof(values) / sizeof(values[0]);
   if (tune == 0) count -= 2;
-  for (size_t i = 0; i < count; i++)
-    for (int shift = 0; shift < 32; shift += 8) {
-      stamp ^= (values[i] >> shift) & 0xFF;
-      stamp *= 16777619u;
-    }
-  return stamp;
+  return (ProgramConfig){policy, program_stamp_extend(stamp, values, count)};
 }
 
 /* Current Tinygrad resolves `_device_num` per MULTI execution lane. */
@@ -4070,7 +4098,7 @@ static PolyUOp *poly_optimize_local_size(
   PolyTimingBuffers buffers = {0};
   PolyUOp *selected = NULL;
   if (poly_lower_compute_call_cached(
-          ctx, call, device_uop, device, poly_runtime_cache_env_stamp(), &runner, false, &runtime
+          ctx, call, device_uop, device, program_config(ctx), &runner, false, &runtime
       ) != 0)
     goto cleanup;
   int max_threads = 1024;
@@ -4152,8 +4180,7 @@ int poly_test_runtime_cache_policy(PolyCtx *ctx, PolyUOp *call, PolyDevice devic
   PolyRunner runner = {0};
   PolyRuntimeCacheEntry *entry = NULL;
   int rc = poly_lower_compute_call_cached(
-      ctx, call, poly_device_uop(ctx, device), device, poly_runtime_cache_env_stamp(), &runner,
-      cache, &entry
+      ctx, call, poly_device_uop(ctx, device), device, program_config(ctx), &runner, cache, &entry
   );
   poly_runner_cleanup(&runner, device);
   poly_runtime_cache_entry_release(entry);
@@ -4167,7 +4194,7 @@ PolyUOp *poly_compile_linear(PolyCtx *ctx, PolyUOp *linear, int beam) {
   int beam_value = beam < 0 ? poly_get_beam() : beam;
   PolyUOp **calls = linear->n_src > 0 ? calloc((size_t)linear->n_src, sizeof(*calls)) : NULL;
   if (linear->n_src > 0 && !calls) return NULL;
-  uint32_t env_stamp = poly_runtime_cache_env_stamp();
+  ProgramConfig config = program_config(ctx);
   bool ok = true;
   for (int i = 0; i < linear->n_src; i++) {
     PolyUOp *call = poly_apply_call_beam(ctx, linear->src[i], beam_value);
@@ -4191,7 +4218,7 @@ PolyUOp *poly_compile_linear(PolyCtx *ctx, PolyUOp *linear, int beam) {
       break;
     }
     PolyUOp *program =
-        poly_prepare_program_for_backend(ctx, call, device_uop, item_device, env_stamp, true);
+        poly_prepare_program_for_backend(ctx, call, device_uop, item_device, config, true);
     if (!program) {
       ok = false;
       break;
@@ -4575,7 +4602,7 @@ static int poly_exec_linear_program(
     int n_bindings,
     bool update_stats,
     bool wait,
-    uint32_t env_stamp
+    ProgramConfig config
 ) {
   PolyUOp *program = call && call->n_src > 0 ? call->src[0] : NULL;
   const PolyProgramInfo *info = poly_program_info(ctx, program);
@@ -4607,7 +4634,7 @@ static int poly_exec_linear_program(
     PolyRunner runner = {0};
     PolyRuntimeCacheEntry *runtime_entry = NULL;
     int lower_rc = poly_lower_compute_call_cached(
-        ctx, call, device_uop, device, env_stamp, &runner, true, &runtime_entry
+        ctx, call, device_uop, device, config, &runner, true, &runtime_entry
     );
     if (lower_rc != 0) return -1;
     runner.n_params = info->n_globals;
@@ -5046,11 +5073,10 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
     PolyRunner *runner = &entry->runners[node];
     if (new_entry) {
       PolyUOp *device_uop = poly_device_uop(ctx, POLY_DEVICE_CUDA);
-      if (!device_uop ||
-          poly_lower_compute_call_cached(
-              ctx, item->call, device_uop, POLY_DEVICE_CUDA, poly_runtime_cache_env_stamp(), runner,
-              true, &entry->runtime_entries[node]
-          ) != 0)
+      if (!device_uop || poly_lower_compute_call_cached(
+                             ctx, item->call, device_uop, POLY_DEVICE_CUDA, program_config(ctx),
+                             runner, true, &entry->runtime_entries[node]
+                         ) != 0)
         goto fail_prepared;
       runner->n_params = info->n_globals;
       if (poly_bind_runner_vars(ctx, runner) != 0) goto fail_prepared;
@@ -5211,8 +5237,8 @@ static int run_linear_impl(
 #endif
   bool debug = poly_debug_at_least(7);
   int attempted_calls = 0;
-  uint32_t env_stamp = 0;
-  bool have_env_stamp = false;
+  ProgramConfig config = {0};
+  bool have_config = false;
   /* Invocation-local scratch, never cached residency. Clear resolved items
    * between CALLs; scalar items point inside this array, so grow only when
    * none are live. Recursive/suspended invocations keep their own storage. */
@@ -5309,12 +5335,12 @@ static int run_linear_impl(
     } else if (ok) {
       /* Compiler policy is one invocation's configuration, not per-kernel
        * argument data. Read it anew on each replay; COPY-only calls need none. */
-      if (!have_env_stamp) {
-        env_stamp = poly_runtime_cache_env_stamp();
-        have_env_stamp = true;
+      if (!have_config) {
+        config = program_config(ctx);
+        have_config = true;
       }
       rc = poly_exec_linear_program(
-          ctx, call, resolved, n_args, var_bindings, n_var_bindings, update_stats, wait, env_stamp
+          ctx, call, resolved, n_args, var_bindings, n_var_bindings, update_stats, wait, config
       );
     }
     if (ctx->execution_write_epoch != before) attempted_calls = call_index + 1;

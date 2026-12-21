@@ -4,7 +4,7 @@ CC ?= gcc
 AR ?= ar
 CFLAGS_COMMON = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wno-unused-parameter -pipe -Isrc
 CFLAGS_RELEASE = $(CFLAGS_COMMON) -O2
-CFLAGS_DEBUG = $(CFLAGS_COMMON) -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
+CFLAGS_DEBUG = $(CFLAGS_COMMON) -DPOLY_CHECK_ERROR_SCOPES -g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer
 LDFLAGS = -lm
 LDFLAGS_DEBUG = -lm -ldl -fsanitize=address,undefined
 TSAN_CC ?= clang
@@ -145,7 +145,7 @@ WASM_ASYNCIFY_IMPORTS = ['js_webgpu_batch_end','js_webgpu_dispatch','js_webgpu_g
 # the synchronous compiler fast path. Do not rely on helper inlining for safety.
 # Initial Model bindings may already own WebGPU AUX bytes; packing then reads
 # them through alloc_owned_host, so both frames must survive suspension.
-WASM_ASYNCIFY_ONLY = ['gpt2_into_checked','poly_buffer_read_in_scope','poly_buffer_write_in_scope','poly_buffer_ensure_allocated_in_scope','poly_jit_prepare_inputs_impl','poly_jit_end_capture_impl','poly_jit_run_with_vars_impl','poly_webgpu_batch_end','poly_webgpu_batch_end_in_scope','poly_webgpu_execute_checked','poly_webgpu_read_buffers_checked','poly_webgpu_allocator_copy_checked','webgpu_copy_out_checked','backend_execute_checked','backend_execute_device_checked','poly_allocator_copy_in_scope','poly_buffer_copy_in_scope','model_gpt2_from_hf_decoded','model_llama_from_hf_decoded','model_embeddinggemma2_from_hf_decoded','model_embeddinggemma2_from_config','model_clip_from_hf_decoded','model_vit_from_hf_decoded','model_dinov2_from_hf_decoded','model_dinov3_from_hf_decoded','poly_hf_import_build','poly_hf_import_feed','poly_import_bind_tensor','poly_import_copy_named_tensor','poly_model_upload_buf','poly_model_upload_buf_impl','qwen35_build','model_qwen35_from_config','model_qwen35_from_hf_decoded','model_whisper_from_config','model_whisper_from_hf_decoded','beam_compare_default','default_schedule','tune_schedule','beam_measure_full','beam_prepare_candidate','beam_prepare_candidate_impl','model_end_webgpu_batch','run_linear_impl','onnx_scatter_constant','onnx_const_data_bounded','onnx_loop','loop_condition','onnx_subgraph','onnx_resize','onnx_floats','onnx_const_data','onnx_ints','onnx_operation','onnx_literal','poly_onnx_load','poly_onnx_load_into','onnx_graph','onnx_node','onnx_initializer','model_clip_from_config','model_vit_from_config','model_dinov2_from_config','model_dinov3_from_config','model_vision_finish','model_vision_import','dinov3_rotary','model_from_spec','poly_model_from_program','model_copy_binding','model_initialize_closed_computed_state','poly_model_import_weights','poly_model_import_weights_impl','model_import_weights','poly_model_copy_prefixed_weights','poly_model_copy_prefixed_weights_impl','poly_buffer_alloc_owned_host','poly_model_call_tensors','poly_model_call_tensors_impl','prepare_model_io','model_run_copies','llama_create','model_transformer_build','qwen3_build','poly_qwen3_into','model_qwen3_from_gguf_decoded','poly_model_rope_frequencies','poly_model_aux_from_host','apply','sequence','construct','compose_build','poly_model_from_config','model_sequential_from_config','model_graph_from_config','model_llama_from_config','model_mlp_from_config','model_tabm_from_config','model_nam_from_config','model_gpt2_from_config','model_gpt2_configure','model_distilgpt2_from_config','mlp_build','gpt2_build','model_init_param','poly_model_write_buf_named','poly_model_write_buf_named_impl','poly_model_from_binding_arrays','poly_model_from_bindings','poly_model_build','poly_model_build_impl','prepare_build_named_value_snapshots','snapshot_build_named_value','copy_initial_buffer_data','poly_realize_sink','poly_model_call','poly_model_call_impl','poly_model_reset_transient','poly_model_reset_transient_impl','poly_transformer_append','poly_transformer_prefill','poly_transformer_start','poly_transformer_reset','poly_transformer_next','transformer_tokens','poly_model_call_read','poly_model_call_read_impl','model_call_collect','poly_buffer_read_many_checked','poly_model_call_with_controls','poly_model_call_with_controls_impl','poly_model_call_tensors_with_controls','poly_model_call_tensors_with_controls_impl','poly_model_train_step','poly_model_train_step_impl','poly_model_set_device_map_arrays','poly_model_set_device_map_arrays_impl','poly_model_set_device','poly_model_set_device_impl','poly_model_set_device_name','poly_model_set_device_name_impl','model_set_device_uop','model_place_uniform_device','model_publish_placement','run_model_sink','run_model_sink_bound','poly_model_param_data_raw','poly_model_buf_data','poly_model_buf_data_raw','poly_model_export_weights_ex','poly_model_export_weights_ex_impl','poly_model_save_bundle_ex','poly_model_read_bufs','poly_model_read_bufs_impl','model_read_storage','poly_buffer_read_many','buffer_read_source_into','poly_webgpu_read_buffers','poly_model_read_buf','poly_model_read_buf_impl','poly_model_read_buf_named','poly_model_read_buf_named_impl','poly_model_write_buf','poly_model_write_buf_impl','model_host_data','poly_model_readback_param','poly_model_readback_param_impl','poly_model_readback_buf','poly_model_readback_buf_impl','poly_realize_uops','poly_realize_tensors','poly_realize_tensors_ex','poly_realize_tensors_in_scope','poly_realize_tensors_impl','poly_realize_linear','poly_jit_end_capture','poly_jit_run','poly_jit_prepare_inputs','poly_jit_run_with_vars','poly_jit_run_captured_linear','poly_run_linear','poly_webgpu_execute','poly_buffer_copy','poly_buffer_ensure_device_current','poly_buffer_ensure_host_current','poly_buffer_read','poly_buffer_write','host_copy_in','webgpu_copy_out','poly_compile_linear','poly_prepare_program_for_backend','poly_rewrite_webgpu','poly_full_rewrite_to_sink_ex','poly_beam_search','beam_time_candidate','poly_time_call','poly_timing_buffers_init','poly_time_program','poly_optimize_local_size','optimize_local_size_candidates','local_size_time_candidate','poly_time_call_prepare']
+WASM_ASYNCIFY_ONLY = ['gpt2_into_checked','poly_buffer_read_in_scope','poly_buffer_write_in_scope','poly_buffer_ensure_allocated_in_scope','poly_jit_prepare_inputs_impl','poly_jit_end_capture_impl','poly_jit_run_with_vars_impl','poly_webgpu_batch_end','poly_webgpu_batch_end_in_scope','poly_webgpu_execute_checked','poly_webgpu_read_buffers_checked','poly_webgpu_allocator_copy_checked','webgpu_copy_out_checked','backend_execute_checked','backend_execute_device_checked','poly_allocator_copy_in_scope','poly_buffer_copy_in_scope','model_gpt2_from_hf_decoded','model_llama_from_hf_decoded','model_embeddinggemma2_from_hf_decoded','model_embeddinggemma2_from_config','model_clip_from_hf_decoded','model_vit_from_hf_decoded','model_dinov2_from_hf_decoded','model_dinov3_from_hf_decoded','poly_hf_import_build','poly_hf_import_feed','poly_import_bind_tensor','poly_import_copy_named_tensor','poly_model_upload_buf','poly_model_upload_buf_impl','qwen35_build','model_qwen35_from_config','model_qwen35_from_hf_decoded','model_whisper_from_config','model_whisper_from_hf_decoded','beam_compare_default','default_schedule','tune_schedule','beam_measure_full','beam_prepare_candidate','beam_prepare_candidate_impl','model_end_webgpu_batch','run_linear_impl','onnx_scatter_constant','onnx_const_data_bounded','onnx_loop','loop_condition','onnx_subgraph','onnx_resize','onnx_floats','onnx_const_data','onnx_ints','onnx_operation','onnx_literal','poly_onnx_load','poly_onnx_load_into','onnx_graph','onnx_node','onnx_initializer','model_clip_from_config','model_vit_from_config','model_dinov2_from_config','model_dinov3_from_config','model_vision_finish','model_vision_import','dinov3_rotary','model_from_spec','poly_model_from_program','model_copy_binding','model_initialize_closed_computed_state','poly_model_import_weights','poly_model_import_weights_impl','model_import_weights','poly_model_copy_prefixed_weights','poly_model_copy_prefixed_weights_impl','poly_buffer_alloc_owned_host','poly_model_call_tensors','poly_model_call_tensors_impl','prepare_model_io','model_run_copies','llama_create','model_transformer_build','qwen3_build','poly_qwen3_into','model_qwen3_from_gguf_decoded','poly_model_rope_frequencies','poly_model_aux_from_host','apply','sequence','construct','compose_build','poly_model_from_config','model_sequential_from_config','model_graph_from_config','model_llama_from_config','model_mlp_from_config','model_tabm_from_config','model_nam_from_config','model_gpt2_from_config','model_gpt2_configure','model_distilgpt2_from_config','mlp_build','gpt2_build','model_init_param','poly_model_write_buf_named','poly_model_write_buf_named_impl','poly_model_from_binding_arrays','poly_model_from_bindings','poly_model_build','poly_model_build_impl','prepare_build_named_value_snapshots','snapshot_build_named_value','copy_initial_buffer_data','poly_realize_sink','poly_model_call','poly_model_call_impl','poly_model_reset_transient','poly_model_reset_transient_impl','poly_transformer_append','poly_transformer_prefill','poly_transformer_start','poly_transformer_reset','poly_transformer_next','transformer_tokens','poly_model_call_read','poly_model_call_read_impl','model_call_collect','poly_buffer_read_many_checked','poly_model_call_with_controls','poly_model_call_with_controls_impl','poly_model_call_tensors_with_controls','poly_model_call_tensors_with_controls_impl','poly_model_train_step','poly_model_train_step_impl','poly_model_set_device_map_arrays','poly_model_set_device_map_arrays_impl','poly_model_set_device','poly_model_set_device_impl','poly_model_set_device_name','poly_model_set_device_name_impl','model_set_device_uop','model_place_uniform_device','model_publish_placement','run_model_sink','run_model_sink_bound','poly_model_param_data_raw','poly_model_buf_data','poly_model_buf_data_raw','poly_model_export_weights_ex','poly_model_export_weights_ex_impl','poly_model_save_bundle_ex','poly_model_read_bufs','poly_model_read_bufs_impl','model_read_storage','poly_buffer_read_many','buffer_read_source_into','poly_webgpu_read_buffers','poly_model_read_buf','poly_model_read_buf_impl','poly_model_read_buf_named','poly_model_read_buf_named_impl','poly_model_write_buf','poly_model_write_buf_impl','model_host_data','poly_model_readback_param','poly_model_readback_param_impl','poly_model_readback_buf','poly_model_readback_buf_impl','poly_realize_uops','poly_realize_tensors','poly_realize_tensors_ex','poly_realize_tensors_in_scope','poly_realize_tensors_impl','poly_realize_linear','poly_jit_end_capture','poly_jit_run','poly_jit_prepare_inputs','poly_jit_run_with_vars','poly_jit_run_captured_linear','poly_run_linear','poly_webgpu_execute','poly_buffer_copy','poly_buffer_ensure_device_current','poly_buffer_ensure_host_current','poly_buffer_read','poly_buffer_write','host_copy_in','webgpu_copy_out','poly_compile_linear','poly_prepare_program_for_backend','poly_rewrite_webgpu','poly_full_rewrite_to_sink_ex','rewrite_sink','poly_beam_search','beam_time_candidate','poly_time_call','poly_timing_buffers_init','poly_time_program','poly_optimize_local_size','optimize_local_size_candidates','local_size_time_candidate','poly_time_call_prepare']
 WASM_ASYNCIFY_FLAGS = -s ASYNCIFY=1 \
 	-s "ASYNCIFY_IMPORTS=$(WASM_ASYNCIFY_IMPORTS)" \
 	-s "ASYNCIFY_ONLY=$(WASM_ASYNCIFY_ONLY)"
@@ -522,6 +522,23 @@ test-harness-skip-accounting: build/polygrad_test
 	  rc=$$?; set -e; cat build/test-harness-skip.log; \
 	  test $$rc -eq 2
 
+.PHONY: test-semantic-invariants test-gc-stress
+INVARIANT_DEVICES ?= CPU INTERP
+INVARIANT_SEED ?= 20261221
+GC_STRESS = POLY_GC_STRESS=1 POLY_CHECK_RESIDENCY=1
+test-gc-stress: build/polygrad_test
+	@set -e; for case in residency poly_selftest gradient_result_placement \
+	    model.later_build_failure_unwinds_named_value_snapshot_and_residency \
+	    model.imported_store_bounds_preserve_cache_bytes \
+	    model.tied_parameter_aliases_share_one_adam_state_family \
+	    model.adam_optimizer_state_is_named_checkpoint_state; do \
+	  $(SAN_RUN) $(GC_STRESS) ./build/polygrad_test --require-no-skips "$$case"; \
+	done
+
+test-semantic-invariants: test-gc-stress build/libpolygrad.so
+	$(GC_STRESS) POLY_LIB=$(abspath build/libpolygrad.so) PYTHONPATH=$(abspath py) $(PARITY_PY) \
+	  test/test_semantic_invariants.py --devices $(INVARIANT_DEVICES) --seed $(INVARIANT_SEED)
+
 test-parity: build/polygrad_parity_runner
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode values
 
@@ -753,7 +770,7 @@ test-symbolic-z3-fixed: build/libpolygrad.so
 temp:
 	@mkdir -p $@
 
-build/polygrad_test: $(SRC) $(CODEC_SRC) $(TEST_SRC) | temp
+build/polygrad_test: $(SRC) $(CODEC_SRC) $(TEST_SRC) $(PROJECT_HEADERS) Makefile | temp
 	@mkdir -p build
 	$(CC) $(CFLAGS_DEBUG) -DPOLY_TESTING -o $@ $(filter %.c,$^) $(LDFLAGS_DEBUG)
 
@@ -1236,7 +1253,7 @@ test-js-wasm: verify-source-mirrors wasm-pkg
 	$(NODE) js/test/test_wasm.js
 	$(NODE) js/test/test_jit_boundaries.js
 	$(NODE) js/test/test_wasm_env.js
-	$(NODE) --expose-gc js/test/test_gc.js wasm
+	$(GC_STRESS) $(NODE) --expose-gc js/test/test_gc.js wasm
 	$(NODE) js/test/test_workers.js wasm
 
 test-js-native: verify-source-mirrors js/build/Release/polygrad_napi.node
@@ -1246,7 +1263,7 @@ test-js-native: verify-source-mirrors js/build/Release/polygrad_napi.node
 
 .PHONY: test-js-native-gc
 test-js-native-gc: verify-source-mirrors js/build/Release/polygrad_napi.node
-	$(NODE) --expose-gc js/test/test_gc.js native
+	$(GC_STRESS) $(NODE) --expose-gc js/test/test_gc.js native
 	$(NODE) js/test/test_workers.js native
 
 test-js-package: verify-source-mirrors wasm-pkg js/build/Release/polygrad_napi.node

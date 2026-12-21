@@ -1696,6 +1696,7 @@ TEST(sched, custom_kernel_call_after_executes) {
   PolyUOp *out = poly_uop_after(ctx, c, call);
 
   float a_d[] = {1, 2, 3, 4};
+  ASSERT_INT_EQ(poly_uop_retain(ctx, out), 0);
   float b_d[] = {10, 20, 30, 40};
   float c_d[] = {0, 0, 0, 0};
   ASSERT_INT_EQ(poly_buffer_write(ctx, c, c_d, sizeof(c_d)), 0);
@@ -1709,6 +1710,7 @@ TEST(sched, custom_kernel_call_after_executes) {
   for (int j = 0; j < N; j++)
     ASSERT_FLOAT_EQ(c_d[j], a_d[j] + b_d[j], 1e-6);
 
+  poly_uop_release(ctx, out);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -1736,6 +1738,7 @@ TEST(sched, custom_kernel_call_replays_after_input_mutation) {
   PolyUOp *call = poly_uop_call(ctx, sink, args, 3);
   PolyUOp *out = poly_uop_after(ctx, c, call);
 
+  ASSERT_INT_EQ(poly_uop_retain(ctx, out), 0);
   float b_d[] = {10, 20, 30, 40};
   float c_d[] = {0, 0, 0, 0};
   ASSERT_INT_EQ(poly_buffer_write(ctx, b, b_d, sizeof(b_d)), 0);
@@ -1753,6 +1756,7 @@ TEST(sched, custom_kernel_call_replays_after_input_mutation) {
       ASSERT_FLOAT_EQ(c_d[j], expected[pass][j], 1e-6);
   }
 
+  poly_uop_release(ctx, out);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -1797,6 +1801,7 @@ TEST(sched, custom_kernel_set_accumulator_noopt_executes) {
   PolyUOp *call = poly_uop_call(ctx, sink, args, 2);
   PolyUOp *root = poly_uop_after(ctx, out, call);
 
+  ASSERT_INT_EQ(poly_uop_retain(ctx, root), 0);
   float x_data[candidates * rows];
   float expected[candidates];
   float out_data[candidates];
@@ -1819,6 +1824,7 @@ TEST(sched, custom_kernel_set_accumulator_noopt_executes) {
   for (int ci = 0; ci < candidates; ci++)
     ASSERT_FLOAT_EQ(out_data[ci], expected[ci], 1e-4);
 
+  poly_uop_release(ctx, root);
   poly_ctx_destroy(ctx);
   PASS();
 }

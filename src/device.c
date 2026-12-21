@@ -952,7 +952,7 @@ void poly_buffer_remove(PolyCtx *ctx, PolyUOp *buf) {
   if (!ctx || !buf) return;
   /* Fully discarding this logical buffer: free current + src chain. */
   PolyBuffer *b = poly_buffer_get(ctx, buf);
-  poly_ctx_buffer_removed(ctx, buf);
+  if (!poly_ctx_try_remove_buffer_record(ctx, buf)) return;
   if (b) poly_buffer_free_chain(ctx, b);
   poly_map_remove(ctx->buffers, poly_ptr_hash(buf), buf, poly_ptr_eq);
 }
@@ -1796,6 +1796,25 @@ static const PolyBuffer *poly_buffer_valid_source(PolyBuffer *cur) {
   if (cur->valid) return cur;
   if (cur->src && cur->src->valid) return cur->src;
   return NULL;
+}
+
+PolyUOp *poly_buffer_snapshot(PolyCtx *ctx, PolyUOp *buffer) {
+  if (!ctx || !buffer || buffer->op != POLY_OP_BUFFER || !buffer->n_src ||
+      buffer->src[0]->arg.kind != POLY_ARG_INT)
+    return NULL;
+  const PolyBuffer *source = poly_buffer_valid_source(poly_buffer_get(ctx, buffer));
+  PolyUOp *device;
+  if (!source || !poly_uop_try_device(ctx, buffer, &device) || !device) return NULL;
+  PolyUOp *copy = poly_uop_new_buffer(
+      ctx, device, buffer->src[0]->arg.i, buffer->dtype, poly_ctx_next_unique_id(ctx)
+  );
+  if (!copy || poly_buffer_ensure_device_allocated(ctx, copy, source->device)) return NULL;
+  PolyBuffer *out = poly_buffer_get(ctx, copy);
+  if (!out || out->nbytes != source->nbytes || poly_buffer_copy_in_scope(ctx, out, source)) {
+    poly_buffer_remove(ctx, copy);
+    return NULL;
+  }
+  return copy;
 }
 
 int poly_buffer_ensure_device_current(PolyCtx *ctx, PolyUOp *buf, PolyDevice device) {

@@ -856,6 +856,8 @@ typedef struct PolyDiagnostic {
   char details[384];
 } PolyDiagnostic;
 
+/* Wrapper contract for capture and return metadata. Independent of C ABI. */
+int poly_frontend_revision(void);
 int poly_diagnostics_version(void);
 /* Writes exactly out_size bytes, never a borrowed pointer. The supported prefix
  * is copied, partial string fields are NUL-terminated, and an oversized tail is

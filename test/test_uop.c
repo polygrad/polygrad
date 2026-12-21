@@ -3430,6 +3430,7 @@ TEST(uop, ctx_stats_reports_arena_and_scratch_high_water) {
   PolyUOp *borrowed_buf = poly_test_buffer(ctx, POLY_FLOAT32, 4);
   float borrowed_data[4] = {0};
   PolyBuffer borrowed = poly_buffer_make_host_view(borrowed_data, sizeof(borrowed_data));
+  ASSERT_INT_EQ(poly_uop_retain(ctx, borrowed_buf), 0);
   poly_buffer_attach(ctx, borrowed_buf, &borrowed);
 
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
@@ -3488,6 +3489,7 @@ TEST(uop, ctx_stats_reports_arena_and_scratch_high_water) {
   ASSERT_TRUE(after.scratch_high_water >= during.scratch_high_water);
   ASSERT_INT_EQ(after.arena_bytes, during.arena_bytes);
 
+  poly_uop_release(ctx, borrowed_buf);
   poly_ctx_destroy(ctx);
   PASS();
 }

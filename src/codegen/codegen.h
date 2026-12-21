@@ -23,6 +23,20 @@ typedef enum {
   POLY_OPT_TC_ONLY, /* GPU: TC detection only, no CPU-oriented scheduling */
 } PolyOptPolicy;
 
+/* One sample of mutable optimization settings per LINEAR. Direct codegen
+ * callers get the same scope for the duration of a single rewrite. */
+typedef struct PolyCompilePolicy {
+  int noopt, tune, transcendental, emulated_dtypes;
+  bool compare, padto, estimate, ignore_cache;
+} PolyCompilePolicy;
+PolyCompilePolicy poly_compile_policy(const PolyCtx *ctx);
+
+/* Search-only settings. Ordinary launches do not need to sample them. */
+typedef struct {
+  int uops, local, upcast;
+} PolySearchLimits;
+PolySearchLimits poly_search_limits(void);
+
 typedef struct {
   bool optimize; /* tinygrad optimize path (UPCAST/UNROLL + late pipeline) */
   int beam_width; /* BEAM search width (0 = heuristic, >0 = BEAM search) */

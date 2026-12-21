@@ -408,11 +408,26 @@ PolyTensor *poly_tensor_sparse_categorical_crossentropy(
 
 PolyTensor *poly_tensor_quick_gelu(PolyCtx *ctx, PolyTensor *src);
 
+/* Rebase a captured movement view after JIT input validation. The returned
+ * Tensor owns its own roots, so prior calls retain their original inputs. */
+PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTensor *input);
+
 PolyTensor *poly_tensor_detach(PolyCtx *ctx, PolyTensor *src);
 
 /* Scalar-output gradient. Both root domains are differentiated independently;
  * host-language custom gradient callbacks must be handled by their frontend. */
 PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *target);
+/* Adopt independently differentiated roots. Seed may be NULL. If the physical
+ * callback sequence has no portable counterpart, pass NULL for logical to mark
+ * the result unsupported for export. Never pass a failed differentiation. */
+PolyTensor *poly_tensor_gradient_result(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor *seed,
+    PolyTensor *target,
+    PolyUOp *logical,
+    PolyUOp *physical
+);
 /* Borrowed current root if this live frontend Tensor is an eligible backward
  * target. Frontends own their weak wrapper registries; C owns graph admission. */
 PolyUOp *poly_tensor_gradient_target(PolyCtx *ctx, PolyTensor *loss, PolyTensor *candidate);

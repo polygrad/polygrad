@@ -25,6 +25,38 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-086",
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Ordered floating-point comparisons",
+      "tinygrad": "The pin negates the opposite strict comparison for <= and >=. Either comparison returns true with a NaN operand.",
+      "polygrad": "Floating <= and >= combine strict order and equality. Integer comparisons keep the pinned expression.",
+      "rationale": "Unordered pairs must fail both ordered comparisons. Each reviewed graph differs from its previous Polygrad graph by one comparison.",
+      "approval": "User 2026-12-21 approved the 18 reviewed NaN comparison differences.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/elementwise.py", "src/mixin/elementwise.c:poly_uop_ge", "src/mixin/elementwise.c:poly_uop_le", "py/tests/test_correctness.py:test_unordered_comparisons"],
+      "close_when": "The pinned reference implements equivalent ordered floating comparisons.",
+      "graph_pairs": {
+        "composite_ge_float": {"tinygrad": "daac9c309ccc9384e185f3060f94cee7f048ba6db831a5c63e6d4606cc407881", "polygrad": "1f8150f2bcabf73d43c5644bb79e71a77f632933723500c56230b5a05088ffb3"},
+        "composite_ge_tensor": {"tinygrad": "47c727bb274e6f8c2a3f7cf0042e2bf5139e9da1e556f0f49239602efc25c24a", "polygrad": "d19d9a3456bcc7c1d24a772252934d03a297b4c6883fa690190b2f1836cde646"},
+        "composite_le_float": {"tinygrad": "edad6539148090dbcd8bc2f2ab6f38e22e76dbc64fd489e3eb4ea48c4fde5598", "polygrad": "f0a85087303e6844f93c2f2a29ed115ea0246f8b673c3999dae42488f7f4509e"},
+        "composite_le_tensor": {"tinygrad": "c5d79492f4781b2644c30adf97eaa1331b811a11a969cba1e27c11af170f69d4", "polygrad": "36d7c0d654d7d62f516282bdc87687a79f82dc7cfc61135547d2ea5c2c710484"},
+        "dropout_stateful_rng": {"tinygrad": "3ed527ca9a5eb3444859bde0c71e16ba715bb59017cddb660be038d824b4d43f", "polygrad": "c3c59ff48d3d4b895f1ca564b836dd2a5152b2fe53ed5c43bdfe9d29e884469d"},
+        "integral_isclose_f32_i32": {"tinygrad": "9b34d6993023a2eebab6dd1c732763e33eb117c2f22a5ab54690e707e3509cbb", "polygrad": "2c674fb5409091aec9ae3bd9325504d86e498ada9cb870981ffc8e8f1a5e7c3f"},
+        "multinomial_cdf": {"tinygrad": "5cffb80e2108e7a8c7eb0afcfdd1452c25c898139466764af4a04c04e95ebb7c", "polygrad": "b2a6d74bf78cc9f25216676d2baae8f02ed5aa4a9e1fdbdd0d11f74b4b80696f"},
+        "pointwise_owner_acos_float16": {"tinygrad": "db098b12222c368b57b3ef95ff21123f5d69b9c5b42276d3c5a075a3a6a94122", "polygrad": "843ab5a48e4326181d44f34c41f44251ba265cc40daba7c878ecd091a4ddb4db"},
+        "pointwise_owner_acos_float32": {"tinygrad": "8833b372f39f4975eea37763eb1cd62237fe00ad9712d3503e14512db103a10c", "polygrad": "4ff118d4bf5fca86a4360349f06968a743a6d825559481c597f21be5820348b0"},
+        "pointwise_owner_acosh_float16": {"tinygrad": "f65e08508bed025310946743fa936d31f28959568a644a76d3ebf552a13f5690", "polygrad": "cf4f6ce811a1927261607d46f6f3b7cb20d0e2e2d175722f228f6437063de9be"},
+        "pointwise_owner_acosh_float32": {"tinygrad": "22abe26821732bdcc0fd8712f12a4f9cb3b1dca66c9e8e2b36370599745b9b98", "polygrad": "0e3ecec6823cbae93f5bfdff91fcfcf7c45539a12869a77ad3d7fd6ec037da59"},
+        "pointwise_owner_acosh_float64": {"tinygrad": "4cdfe883470659915f268c321168c40b8ac0a8ff0f33826184ff8246d751f7b5", "polygrad": "60219f3842dbc1738623de84801a50e8d36ed28c515f1950922f4e48765543bb"},
+        "pointwise_owner_asin_float16": {"tinygrad": "23b9eb41c8c943bfc8c4306e7ea8841ed60f0d20997f9c679e97b8dbaf0d79a9", "polygrad": "201d4c43026117978ebabe41359a02fb34ecc40f30d4baeb388f452774b1c354"},
+        "pointwise_owner_asin_float32": {"tinygrad": "1e79650416bee705efcfebb6f9c1584a99af66d9d964ea41edd618717d0a6e6d", "polygrad": "3e56eb7b1600be7f36bf2562419b75bcc86cb06c033affa82f003dca7613738a"},
+        "pointwise_pair_isclose_False": {"tinygrad": "edc8acf879cc55f6c541b169a989cf6ee08971a15d1e4c51aa07b2411beba43e", "polygrad": "13cb4d5426b74cf806326ac86b68ecc58d9bd70442bce5a04e65b7553abf26c1"},
+        "pointwise_pair_isclose_True": {"tinygrad": "aded51360be8ad500f352b9a0c709934c73b9a6e1a7686a30b2cd0d72ba7b68e", "polygrad": "cc629d5c1bc09f50b7c5f57c13f9cebbe747dfaa529c15012033e086fcfd78c9"},
+        "sdpa_dropout_0.25_1": {"tinygrad": "f54a22b584d397e2699d8517c64476d5f0dde7cab131c73c0bba459916124c6c", "polygrad": "9c6fa9fa1ae1c9f73cf91b0e36b36573188fc7b1e2e303761702461be4e15e83"},
+        "sdpa_dropout_random_inputs": {"tinygrad": "b5d2daa24743afb36da2768ea924957391506e11f9bc6fd6f4035b0c5e5c6a12", "polygrad": "04851edb14699d347f6614fc9ad98ec13fe1e78b64dbf2bdc94e46af9b924b21"}
+      }
+    },
+    {
       "id": "PG-DIV-084",
       "status": "approved",
       "approval": "User 2026-12-15 requested the renderer fix after review of the finite-to-infinity and cancellation failures, independently of gradient sharing.",
@@ -475,7 +507,7 @@
       "area": "Floating acosh domain and finite range",
       "tinygrad": "The pinned floating composition log(x+sqrt(x*x-1)) produces -infinity at float32 -32768 and overflows the square at large finite positive inputs. The later CPU snapshot 7bb6492b9 also returns -infinity at -32768.",
       "polygrad": "For floating inputs use twice the inverse hyperbolic sine of sqrt((x-1)/2). Use its small-argument series near one and a sum of square roots elsewhere. The existing integral path is unchanged. Reflect x at and below -1 and subtract the positive magnitude from a constant NaN. This preserves the NaN forward and the pinned positive backward at finite negative inputs outside [-1,1], including +infinity at -1.",
-      "rationale": "Invalid reals below one yield NaN. Positive finite inputs up to the dtype maximum have finite acosh.",
+      "rationale": "Invalid reals below one yield NaN. Positive finite inputs up to the dtype maximum have finite acosh. PG-DIV-086 now records the three acosh tensor graph pairs affected by ordered comparisons.",
       "evidence": [
         "src/mixin/elementwise.c:poly_uop_acosh",
         "py/tests/test_float_order.py:test_floating_acosh_domain_and_extrema",
@@ -483,20 +515,7 @@
       ],
       "close_when": "Check both sides of one, tiny positive outputs, dtype extrema, infinities, NaNs and gradients against an independent oracle before retiring the exact graph pairs.",
       "approval": "User 2026-11-30 requested fixes after the review identified these public numerical counterexamples and proposed the floating-point contract.",
-      "graph_pairs": {
-        "pointwise_owner_acosh_float16": {
-          "tinygrad": "f65e08508bed025310946743fa936d31f28959568a644a76d3ebf552a13f5690",
-          "polygrad": "340cd22c161dd5d82a0749244981c5571e8d955c0580c8ed30f3f364e127112f"
-        },
-        "pointwise_owner_acosh_float32": {
-          "tinygrad": "22abe26821732bdcc0fd8712f12a4f9cb3b1dca66c9e8e2b36370599745b9b98",
-          "polygrad": "54828c4bacad35e501c043a5261e9a6be833440189358eea8427be88340f6d8d"
-        },
-        "pointwise_owner_acosh_float64": {
-          "tinygrad": "4cdfe883470659915f268c321168c40b8ac0a8ff0f33826184ff8246d751f7b5",
-          "polygrad": "c303942d6943618780f4cb796b6f0bec756ad26c33949ff5057ae66e2fd04fbf"
-        }
-      }
+      "graph_pairs": {}
     },
     {
       "id": "PG-DIV-067",
@@ -2203,11 +2222,7 @@
         "hardsigmoid_custom": {"tinygrad": "a8e38544f97a4a572a75b97f49c5e43dd7c7efa8a3d98be777a1aadfad92907d", "polygrad": "9f18c728e3dc60fc1f042f2f921ccbb5acd84f0b6daff328c59002c516bb312a"},
         "hardsigmoid_occurrence": {"tinygrad": "496f1deb7241df96b68f4afd56af523f4b1da17674247df49969b81c9d228a83", "polygrad": "530e32d18e1ebb85f24f30cf5811697eaacf45f6f3bc3a8f7cb59a10f0434ff1"},
         "hardswish_occurrence": {"tinygrad": "f9d00e8c6872ca9e08fe211a3378b9f8c7a64bad1a859bf5ee7268f573d61782", "polygrad": "fdf0a8318aba5b2ac40acf002e81b04aa04d238d46be329a2311fdb9cd3facb4"},
-        "pointwise_owner_acos_float16": {"tinygrad": "db098b12222c368b57b3ef95ff21123f5d69b9c5b42276d3c5a075a3a6a94122", "polygrad": "7db09561aa6cf1fa7a3f109b5ab3f3a7c72126a12d19db194c3a7240bcfd95ba"},
-        "pointwise_owner_acos_float32": {"tinygrad": "8833b372f39f4975eea37763eb1cd62237fe00ad9712d3503e14512db103a10c", "polygrad": "7041cc21e750e809f37637e2040d358e9f3f6bff599b36eb1d9e04dff59e9cda"},
         "pointwise_owner_acos_int32": {"tinygrad": "46af75436abbd056a9621821b5bf5bc75325db0a952dbdb2cdc35e6f6151839f", "polygrad": "59871df1a1a2554c6fdc3ac879988e7c3d86e8f02758820833203d5c2565d06d"},
-        "pointwise_owner_asin_float16": {"tinygrad": "23b9eb41c8c943bfc8c4306e7ea8841ed60f0d20997f9c679e97b8dbaf0d79a9", "polygrad": "c4e52c5542098b85a77483b7226f35cdcb1a6a4b429d40ebc5d70665d1411eee"},
-        "pointwise_owner_asin_float32": {"tinygrad": "1e79650416bee705efcfebb6f9c1584a99af66d9d964ea41edd618717d0a6e6d", "polygrad": "90740a2d5331af20ec9f0e73ee630190d89e22e20d4a978d4618aca99a9c7fd0"},
         "pointwise_owner_asin_int32": {"tinygrad": "ad0e33215519f33e6e9d5cccc5a7d24f9131a46e42f5b16a9319f9a6c4f1863f", "polygrad": "b5626f1485b386bffe0e4b54bee3b4efb7d2996b968acf331c7b6fadf605db50"},
         "pointwise_owner_asinh_float16": {"tinygrad": "2584ba310c3d5a8483c0a56af5805242df288efc7a31382c0bad56b798e346e9", "polygrad": "4c17cd782fcb4a58a890dde64095e5b43d1a4df960d36720d4847fe4747d7b78"},
         "pointwise_owner_asinh_float32": {"tinygrad": "ac1500d6d8ce88356bc2e4d711350c7d8878c606a1ff6f3e3dc5cc501144ba43", "polygrad": "ee14f4f5fb52d062cfc5f3bf98b16bc488871d26af372b762970915a7b8cb81e"},
@@ -2835,10 +2850,6 @@
         "integral_isclose_bool": {
           "tinygrad": "5339c726333cac65941b866f2120c2dd02d0f4f681d7028543d2ddf44a358ffc",
           "polygrad": "371a1ffbbcd00839b86c876dc873c040b2e81e91233cae7f67be4fb143e1507a"
-        },
-        "integral_isclose_f32_i32": {
-          "tinygrad": "9b34d6993023a2eebab6dd1c732763e33eb117c2f22a5ab54690e707e3509cbb",
-          "polygrad": "2795709dcbb7bc42f63f88822e24980cefaecd742776782d0e49c84e73eff2ae"
         },
         "integral_isclose_i32_u64": {
           "tinygrad": "d2590f927c2b98aea35347331b71aef8718e8cc85e3478105b3cb8a7ba780367",

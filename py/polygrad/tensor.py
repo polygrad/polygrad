@@ -1182,7 +1182,7 @@ class Tensor:
             out_arr, present_arr,
         )
         if rc != 0:
-            raise RuntimeError('poly_uop_grad_many failed')
+            raise _ffi.context_exception(ctx, 'poly_uop_grad_many failed')
         grads = tuple(out_arr)
         if return_present:
             return grads, tuple(bool(v) for v in present_arr)
@@ -4123,53 +4123,68 @@ class Tensor:
         if any(_ptr_value(target._ctx) != _ptr_value(self._ctx) for target in targets):
             raise RuntimeError('gradient targets must share the differentiated Tensor context')
 
-        root = _uop_wrap(self._ctx, Tensor._core_uop_raw(self._tensor))
+        # A callback may run the collector, including while its sibling
+        # gradients and the template for the logical pass are still raw.
+        held = []
+
+        def keep(raw):
+            if raw:
+                if _ffi._lib.poly_uop_retain(self._ctx, raw):
+                    raise RuntimeError('cannot retain gradient root')
+                held.append(raw)
+            return raw
+
+        try:
+            return self._gradient_results(targets, gradient, initial_grad, keep)
+        finally:
+            for raw in reversed(held):
+                _ffi._lib.poly_uop_release(self._ctx, raw)
+
+    def _gradient_results(self, targets, gradient, initial_grad, keep):
+        root = Tensor._core_uop_raw(self._tensor)
         target_roots = tuple(Tensor._core_uop_raw(target._tensor) for target in targets)
         callbacks = []
-        out_grads, out_present = self._gradient_roots(root, initial_grad, target_roots, callbacks)
+        out_grads, out_present = self._gradient_roots(root, initial_grad, target_roots, callbacks, keep)
         logical_grads = [None] * len(targets)
-        # Differentiate the existing portable roots independently. A physical
-        # BUFFER is never a valid substitute for a missing logical expression.
-        if self.uop_logical is not None and (gradient is None or gradient.uop_logical is not None):
-            indices = [i for i, target in enumerate(targets) if target.uop_logical is not None]
+        logical_root = Tensor._core_uop_logical_raw(self._tensor)
+        seed = gradient._tensor if gradient is not None else None
+        logical_seed = Tensor._core_uop_logical_raw(seed)
+        if logical_root and (not seed or logical_seed) and _ffi._lib.poly_ctx_get_logical_policy(self._ctx):
+            # A second reverse pass can allocate pre-write snapshots. Own
+            # the physical batch as one root until all results are adopted.
+            if out_grads:
+                n = len(out_grads)
+                batch = out_grads[0] if n == 1 else _ffi._lib.poly_uop_sink_n(
+                    self._ctx, (_ffi._ptr * n)(*out_grads), n)
+                if not batch:
+                    raise RuntimeError('failed to group gradient roots')
+                keep(batch)
+            roots = [Tensor._core_uop_logical_raw(t._tensor) for t in targets]
+            indices = [i for i, raw in enumerate(roots) if raw]
+            templates = iter(callbacks)
             portable, _ = self._gradient_roots(
-                self.uop_logical, gradient.uop_logical if gradient is not None else None,
-                tuple(targets[i].uop_logical for i in indices),
-                iter(callbacks),
+                logical_root, logical_seed, tuple(roots[i] for i in indices), templates, keep,
             )
-            for i, grad in zip(indices, portable):
-                logical_grads[i] = grad
+            # Realizing an intermediate can remove a CALL only from the
+            # physical graph. Pair complete callback sequences or export none.
+            if portable is not None and next(templates, None) is None:
+                for i, grad in zip(indices, portable):
+                    logical_grads[i] = grad
 
         grads = []
         for target, grad_uop, logical, present in zip(targets, out_grads, logical_grads, out_present):
             if not present:
                 grads.append(target.const_like(0))
                 continue
-            if not grad_uop:
-                raise RuntimeError('poly_uop_grad_many returned NULL for a present target')
-            grad_handle = target._core_create_result_like(
-                logical, grad_uop, _POLY_TENSOR_VALUE, target._device,
+            handle = _ffi._lib.poly_tensor_gradient_result(
+                self._ctx, self._tensor, seed, target._tensor, logical, grad_uop,
             )
-            if not grad_handle:
+            if not handle:
                 raise RuntimeError('failed to store backward gradient roots')
-            grad_tensor = Tensor(
-                _ctx=self._ctx, _tensor=grad_handle, _shape=target.shape,
-                _dtype=target._dtype_str, _device=target._device,
-            )
-            if int(_ffi._lib.poly_uop_device(grad_uop)) == 0:
-                placed = grad_tensor.clone(device=target._device)
-                # Placement of a constant derivative needs physical storage,
-                # but that temporary allocation is not portable model state.
-                paired = target._core_create_result_like(
-                    logical, Tensor._core_uop_raw(placed._tensor), _POLY_TENSOR_VALUE, target._device)
-                grad_tensor.dispose()
-                placed.dispose()
-                grad_tensor = Tensor(_ctx=self._ctx, _tensor=paired, _shape=target.shape,
-                                     _dtype=target._dtype_str, _device=target._device)
-            grads.append(grad_tensor)
+            grads.append(target._make_result_from_core(handle, None))
         return grads
 
-    def _gradient_roots(self, root, initial_grad, target_roots, callbacks):
+    def _gradient_roots(self, root, initial_grad, target_roots, callbacks, keep):
         """Apply the same reverse pass to either root domain, including callbacks."""
         custom_records = Tensor._custom_grad_records_for(self._ctx, root)
         if custom_records:
@@ -4208,7 +4223,7 @@ class Tensor:
                 self._ctx, root, initial_grad, temp_wrts, return_present=True
             )
             grad_by_root = {
-                _ptr_value(raw): grad for raw, grad in zip(temp_wrts, temp_grads)
+                _ptr_value(raw): keep(grad) for raw, grad in zip(temp_wrts, temp_grads)
             }
             present_by_root = {
                 _ptr_value(raw): present for raw, present in zip(temp_wrts, temp_present)
@@ -4235,31 +4250,37 @@ class Tensor:
                         for arg in call_args for target_root in target_roots
                     )
                     if needs_call_grad:
+                        if not isinstance(callbacks, list):
+                            return None, None
                         body_op = call.src[0].op_name
                         raise AssertionError(
                             f'expected TUPLE body for gradient, got Ops.{body_op}'
                         )
                     continue
+                body = _ffi._lib.poly_uop_src(active_call, 0)
                 if isinstance(callbacks, list):
                     returned = (rec['grad_fxn'](*upstreams, call=call) if len(upstreams) > 1
                                 else rec['grad_fxn'](upstreams[0], call))
                     if isinstance(returned, (Tensor, UOp)):
                         returned = (returned,)
-                    returned = None if returned is None else tuple(Tensor._grad_result_raw(g) for g in returned)
-                    callbacks.append((rec['grad_fxn'], tuple(map(_uop_raw, (*call_args, *upstreams))), returned))
+                    returned = None if returned is None else tuple(keep(Tensor._grad_result_raw(g)) for g in returned)
+                    callbacks.append((rec['grad_fxn'], body, tuple(map(_uop_raw, (*call_args, *upstreams))), returned))
                 else:
                     # A host callback runs once. Instantiate its derivative
                     # expression on the logical arguments/upstreams, then let
                     # the independent logical reverse pass propagate it.
-                    fn, physical_args, returned = next(callbacks)
+                    template = next(callbacks, None)
+                    if template is None:
+                        return None, None
+                    fn, physical_body, physical_args, returned = template
                     logical_args = tuple(map(_uop_raw, (*call_args, *upstreams)))
-                    if fn is not rec['grad_fxn'] or len(physical_args) != len(logical_args):
-                        raise RuntimeError('custom gradient root domains have incompatible arguments')
+                    if fn is not rec['grad_fxn'] or body != physical_body or len(physical_args) != len(logical_args):
+                        return None, None
                     n = len(physical_args)
                     if returned is not None:
-                        returned = tuple(_ffi._lib.poly_uop_substitute(
+                        returned = tuple(keep(_ffi._lib.poly_uop_substitute(
                             self._ctx, g, (_ffi._ptr*n)(*physical_args),
-                            (_ffi._ptr*n)(*logical_args), n) if g else None for g in returned)
+                            (_ffi._ptr*n)(*logical_args), n)) if g else None for g in returned)
                 if returned is None:
                     continue
                 if isinstance(returned, (Tensor, UOp)):
@@ -4282,9 +4303,9 @@ class Tensor:
                         if not is_present:
                             continue
                         key = _ptr_value(wrt_raw)
-                        grad_by_root[key] = Tensor._accumulate_grad_raw(
+                        grad_by_root[key] = keep(Tensor._accumulate_grad_raw(
                             self._ctx, grad_by_root.get(key), contrib
-                        )
+                        ))
                         present_by_root[key] = True
             out_grads = tuple(grad_by_root.get(_ptr_value(raw)) for raw in target_roots)
             out_present = tuple(

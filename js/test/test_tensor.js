@@ -462,6 +462,87 @@ async function runTensorTests(pg, createRuntime) {
     } finally { await other.dispose() }
   }))
 
+  await test('gradient ownership requires all inputs for portability', isolatedRuntime(async rt => {
+    for (const disabled of ['loss', 'seed', 'context', 'target', null]) {
+      const t = (a, role) => new rt.Tensor(a, {dtype:'float32', logical:disabled !== role})
+      const x = t([1, 2], 'target'), seed = t([2, 3], 'seed')
+      const loss = rt.withLogical(true, () => x.mul(t([4, 5], 'loss')))
+      const [g] = rt.withLogical(disabled !== 'context', () => loss.gradient(x, {gradient:seed}))
+      assert(Boolean(g.uopLogical) === (disabled === null), 'gradient logical state with ' + disabled)
+      assertClose(await g.toArrayAsync(), [8, 15])
+    }
+  }))
+
+  await test('gradient ownership through callback collection', isolatedRuntime(async rt => {
+    const t = values => new rt.Tensor(values, {dtype:'float32'})
+    const w = t([10, 20]), y = t([3, 4])
+    const a = await t([1, 2, 3, 4]).realizeAsync(), b = await t([5, 6, 7, 8]).realizeAsync()
+    const trigger = t([1, 2]).add(4)
+    const x = rt.Tensor.empty([2], {dtype:'float32'}).customKernel(w, {
+      fxn(dst, src) {
+        const i = rt.uop.range(2, 0)
+        return dst.index(i).store(src.index(i)).end(i).sink({arg:new rt.uop.KernelInfo('saved_input')})
+      },
+      gradFxn(g) {
+        if (rt.device === 'webgpu') rt.collect()
+        else trigger.realize()
+        return [null, g]
+      }
+    })[0]
+    for (const [z, multiplier] of [[a, x], [b, y]]) {
+      const slice = {start:0, stop:2}, view = z.getitem(slice), value = view.mul(multiplier)
+      view.assign(value)
+      await value.dispose()
+      z.setitem(slice, view)
+    }
+    const loss = a.square().sum().add(b.square().sum())
+    loss.backward()
+    rt.collect()
+    assertClose(await loss.toArrayAsync(), [2639])
+    assertClose(await w.grad.toArrayAsync(), [20, 160])
+    assertClose(await y.grad.toArrayAsync(), [150, 288])
+  }))
+
+  await test('gradient ownership after realizing one of two custom calls', isolatedRuntime(async rt => {
+    let calls = 0
+    const [x, y, a, loss] = rt.withLogical(true, () => {
+      const x = new rt.Tensor([2, 3], {dtype:'float32'}), y = new rt.Tensor([4, 5], {dtype:'float32'})
+      const copy = {
+        fxn(dst, src) {
+          const i = rt.uop.range(2, 0)
+          return dst.index(i).store(src.index(i)).end(i).sink({arg:new rt.uop.KernelInfo('retired_grad')})
+        },
+        gradFxn(g) { calls++; return [null, g] }
+      }
+      const [a, b] = [x, y].map(t => rt.Tensor.empty([2]).customKernel(t, copy)[0])
+      return [x, y, a, a.add(b).add(x).sum()]
+    })
+    await a.realizeAsync()
+    const [dx, dy] = rt.withLogical(true, () => loss.gradient(x, y))
+    assert(calls === 1 && !dy.uopLogical, 'only the physical callback remains applicable')
+    assertClose(await dx.toArrayAsync(), [1, 1])
+    assertClose(await dy.toArrayAsync(), [1, 1])
+  }))
+
+  await test('gradient ownership capture diagnostic', isolatedRuntime(async rt => {
+    const step = rt.jitAsync((z, x) => {
+      const slice = {start:0, stop:2}, view = z.getitem(slice)
+      view.assign(view.mul(x))
+      z.setitem(slice, view)
+      return z.sum().gradient(x)[0]
+    })
+    const run = async () => step(
+      await new rt.Tensor([1, 2, 3, 4], {dtype:'float32'}).realizeAsync(),
+      await new rt.Tensor([10, 20], {dtype:'float32'}).realizeAsync())
+    try {
+      assertClose(await (await run()).toArrayAsync(), [1, 2])
+      let err
+      try { await run() } catch (e) { err = e }
+      assert(err?.code === 'GRADIENT_MUTATION' && err.phase === 'gradient' &&
+        /pre-write storage/.test(err.message), String(err))
+    } finally { await step.dispose() }
+  }))
+
   await test('correctness regressions: custom gradient receives the explicit seed once', isolatedRuntime(async rt => {
     const T = rt.Tensor
     let calls = 0
@@ -2109,6 +2190,69 @@ async function runTensorTests(pg, createRuntime) {
     assert(x.add(1).uop.device === x.uop.device, 'ALU inherits the physical source device')
     const moved = x.to('interp')
     assert(moved.uop.device === 'INTERP' && moved.device === 'INTERP')
+  })
+
+  await test('Runtime ownership: reject foreign operands, seeds and model bindings', async () => {
+    const other = await createRuntime()
+    const x = new Tensor([2, 3], {dtype:'float32'})
+    const y = new other.Tensor([5, 7], {dtype:'float32'})
+    try {
+      for (const call of [
+        () => Tensor.einsum('i,i->', x, y),
+        () => Tensor.einsum('i,i->', y, y),
+        () => x.square().gradient(x, {gradient:y}),
+        () => x.square().sum().gradient(y),
+        () => pg.Model.fromTensors({params:{x:y}, outputs:{y:y.mul(2)}})
+      ]) {
+        let failure
+        try { await call() } catch (e) { failure = e }
+        assert(failure && /Runtime|context|PolyCtx/.test(failure.message), 'foreign handle accepted')
+      }
+      assertClose(await Tensor.einsum('i,i->', x, new Tensor([5, 7], {dtype:'float32'})).toArrayAsync(), [31])
+    } finally { await other.dispose() }
+  })
+
+  await test('jit correctness validates paths and returns current aliases', async () => {
+    const f = pg.jitAsync(a => [a.x, a.x.sub(a.y), a.x.reshape([1, 1])])
+    try {
+      for (const v of [10, 20, 30]) {
+        const x = new Tensor([v], {dtype:'float32'}), y = new Tensor([1], {dtype:'float32'})
+        const result = await f(v === 30 ? {y, x} : {x, y})
+        assert(result[0] === x, 'returned a captured input instead of the current tensor')
+        assertClose(await result[1].toArrayAsync(), [v-1])
+        assertClose(await result[2].toArrayAsync(), [v])
+      }
+      let failure
+      try { await f({y:Tensor.ones(1), z:Tensor.zeros(1)}) } catch (e) { failure = e }
+      assert(failure && /mismatch/.test(failure.message), 'changed key set was replayed')
+    } finally { await f.dispose() }
+  })
+
+  await test('jit releases alias results independently of their inputs', async () => {
+    const f = pg.jitAsync(x => [
+      x._makeResultFromCore(x._rt._core.ffi.poly_tensor_retain(x._tensor)),
+      x.reshape([1, 2]), x.add(1)
+    ])
+    try {
+      for (const n of [10, 20, 30, 40]) {
+        const x = new Tensor([n, n+1], {dtype:'float32'})
+        const [owner, view, computed] = await f(x)
+        const key = x._rt._core.ffi.poly_uop_key
+        assert(owner !== x && key(owner._tensor) === key(x._tensor), 'extension result lost ownership')
+        assertClose(await view.toArrayAsync(), [n, n+1])
+        assertClose(await computed.toArrayAsync(), [n+1, n+2])
+        await view.dispose()
+        if (n === 20) {
+          const [again, otherView, current] = await f(x)
+          assert(current === computed, 'computed JIT outputs should still be reused')
+          await otherView.dispose()
+          await again.dispose()
+          assertClose(await owner.toArrayAsync(), [20, 21])
+        }
+        await owner.dispose()
+        assertClose(await x.toArrayAsync(), [n, n+1])
+      }
+    } finally { await f.dispose() }
   })
 
   await test('Runtime ownership: reject foreign realization before FFI', async () => {
@@ -8769,6 +8913,23 @@ async function runTensorTests(pg, createRuntime) {
         await view.dispose(); await x.dispose(); await z.dispose()
       }
     }
+  })
+
+  await test('indexed multiply backward uses values before the realized write', async () => {
+    const z = new Tensor([1, 2, 3, 4], {dtype: 'float32'})
+    const x = new Tensor([10, 20], {dtype: 'float32'})
+    await z.realize()
+    const slice = {start: 0, stop: 2}
+    const view = z.getitem(slice)
+    const product = view.mul(x)
+    view.assign(product)
+    await product.dispose()
+    z.setitem(slice, view)
+    const loss = z.square().sum()
+    await loss.backward()
+    assertClose(await loss.toArray(), [1725])
+    assertClose(await x.grad.toArray(), [20, 160])
+    await loss.dispose(); await view.dispose(); await x.dispose(); await z.dispose()
   })
 
   await test('chained assignment: Tinygrad read-order semantics', async () => {

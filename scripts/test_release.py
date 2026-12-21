@@ -58,12 +58,14 @@ def release_gates():
         test-compat-tinygrad-upstream-ratchet test-compat-tinygrad-ops test-compat-tinygrad-nn
         test-compat-tinygrad-policy
         test-compat-tinygrad-tier1 test-compat-tinygrad-convnext test-model-workloads test-generative-soak
-        test-reference-parity fuzz-smoke fuzz-imports test-symbolic-z3-supported
+        test-reference-parity test-semantic-invariants fuzz-smoke fuzz-imports test-symbolic-z3-supported
         test-release-c-performance bench-hlb-cuda-semantic bench-hlb-cuda-timing
     '''.split()
     gates = [dict(target=target, variables={}) for target in targets]
     for gate in gates:
-        if gate['target'] == 'test-llama-pretrained':
+        if gate['target'] == 'test-semantic-invariants':
+            gate['variables']['INVARIANT_DEVICES'] = 'CPU INTERP CUDA'
+        elif gate['target'] == 'test-llama-pretrained':
             gate['variables']['LLAMA_TEST_DEVICES'] = 'cpu cuda'
         elif gate['target'] == 'test-py-integer-safety':
             gate['variables']['INTEGER_TEST_DEVICES'] = 'CPU INTERP X86 CUDA'

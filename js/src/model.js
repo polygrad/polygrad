@@ -302,6 +302,9 @@ function createBoundModelClass(runtime) {
 
   function requireTensor(name, tensor) {
     if (!tensor || !tensor._tensor) throw new Error(`${name} is not a Tensor`)
+    if (tensor._rt !== _runtime || tensor._ctx !== _runtime._core.ctx) {
+      throw new Error(`${name} belongs to another Runtime or PolyCtx`)
+    }
     return tensor
   }
 
@@ -375,7 +378,7 @@ function createBoundModelClass(runtime) {
     }
     return _runtime.withLogical('always', () => {
       const ffi = _runtime._core.ffi, Tensor = _runtime.Tensor
-      const mode = Tensor.training, capture = ffi.poly_tensor_capture_begin(_runtime._core.ctx)
+      const mode = Tensor.training, capture = ffi.poly_tensor_capture_begin(_runtime._core.ctx, ffi.poly_frontend_revision())
       if (!capture) throw new Error('Model capture requires an idle Runtime outside another capture')
       const owned = [], rng = {}, children = {}
       let result, losses, initialParams
@@ -470,7 +473,10 @@ function createBoundModelClass(runtime) {
         for (const entry of entries) {
           for (const [name, variable] of Object.entries(entry.controls === undefined ? controls || {} : entry.controls)) {
             const uop = variable.uop || variable
-            if (uop.ctx !== ctx || api.control(handle, entry.name, name, uop.raw) !== 0) {
+            if (uop.ctx !== ctx || uop.ffi !== _runtime._core.ffi) {
+              throw new Error(`polygrad: invalid Model control '${name}' from another Runtime`)
+            }
+            if (api.control(handle, entry.name, name, uop.raw) !== 0) {
               throw diagnosticError(api.lastError(handle), `polygrad: invalid Model control '${name}'`)
             }
           }

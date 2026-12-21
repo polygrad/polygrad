@@ -3661,8 +3661,8 @@ class TestJit:
 
         x2 = Tensor([100.0, 200.0, 300.0]).realize()
         y2 = f(x2)
-        assert y2 is y1
-        np.testing.assert_allclose(y2.numpy(), [11.0, 21.0, 31.0])
+        assert y2 is x2
+        np.testing.assert_allclose(y2.numpy(), [101.0, 201.0, 301.0])
         np.testing.assert_allclose(x1.numpy(), [11.0, 21.0, 31.0])
         np.testing.assert_allclose(x2.numpy(), [101.0, 201.0, 301.0])
 
@@ -3685,7 +3685,7 @@ class TestJit:
 
         x2 = Tensor([100.0, 200.0, 300.0]).realize()
         y2 = f(x2)
-        assert y2 is y1
+        assert y2 is x2
         np.testing.assert_allclose(y2.numpy(), [7.0, 8.0, 9.0])
         np.testing.assert_allclose(x1.numpy(), [7.0, 8.0, 9.0])
         np.testing.assert_allclose(x2.numpy(), [7.0, 8.0, 9.0])

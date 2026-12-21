@@ -3701,18 +3701,24 @@ static PolyUOp *multi_pm_test_realized_multi(
     const float values[16]
 ) {
   const char *devices[2] = {"CPU", "CPU:1"};
-  PolyUOp *locals[2] = {0};
+  PolyUOp *locals[2], *buffers[2];
   for (int lane = 0; lane < 2; lane++) {
     PolyUOp *device = poly_device_uop_from_name(ctx, devices[lane]);
-    PolyUOp *buffer = poly_uop_new_buffer(ctx, device, 8, POLY_FLOAT32, unique_base + lane);
-    if (!buffer || poly_buffer_allocate(ctx, buffer, POLY_DEVICE_CPU) != 0 ||
-        poly_buffer_copyin(ctx, buffer, values + lane * 8, 8 * sizeof(float)) != 0)
-      return NULL;
-    locals[lane] = poly_uop_reshape(ctx, buffer, (int64_t[]){2, 4}, 2);
+    buffers[lane] = poly_uop_new_buffer(ctx, device, 8, POLY_FLOAT32, unique_base + lane);
+    if (!buffers[lane]) return NULL;
+    locals[lane] = poly_uop_reshape(ctx, buffers[lane], (int64_t[]){2, 4}, 2);
     if (!locals[lane]) return NULL;
   }
   PolyUOp *stack = poly_uop(ctx, POLY_OP_MSTACK, POLY_FLOAT32, locals, 2, poly_arg_none());
-  return multi_pm_test_unshard(ctx, stack, 0, 2);
+  PolyUOp *result = multi_pm_test_unshard(ctx, stack, 0, 2);
+  if (poly_uop_retain(ctx, result) != 0) return NULL;
+  for (int lane = 0; lane < 2; lane++)
+    if (poly_buffer_allocate(ctx, buffers[lane], POLY_DEVICE_CPU) != 0 ||
+        poly_buffer_copyin(ctx, buffers[lane], values + lane * 8, 8 * sizeof(float)) != 0) {
+      poly_uop_release(ctx, result);
+      return NULL;
+    }
+  return result;
 }
 
 static int multi_pm_test_node_count(PolyCtx *ctx, PolyUOp *root) {
@@ -4619,6 +4625,8 @@ TEST(rangeify, multi_pm_function_gettuple_passthrough_matches_pinned) {
     }
   }
 
+  poly_uop_release(ctx, lhs);
+  poly_uop_release(ctx, rhs);
   poly_ctx_destroy(ctx);
   PASS();
 }

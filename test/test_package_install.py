@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -76,13 +77,21 @@ def check_typescript(prefix, work, env):
     fixtures = ROOT / 'test/typescript'
     for source in fixtures.iterdir():
         shutil.copyfile(source, prefix / source.name)
+    # Compile the actual prediction expressions in the installed guide. The
+    # Node example needs an ESM import so TypeScript checks the model types.
+    guide = (prefix / 'node_modules/polygrad/README.md').read_text(encoding='utf-8')
+    for mode in ('load-line', 'browser-model'):
+        blocks = re.findall(r'<!-- readme-test: ' + mode + r' -->\n```js\n(.*?)\n```', guide, re.S)
+        snippet, = [code for code in blocks if 'prediction' in code]
+        snippet = snippet.replace("const { Model } = require('polygrad')", "import { Model } from 'polygrad'")
+        (prefix / (mode + '.mts')).write_text(snippet, encoding='utf-8')
     local = ROOT / 'js/node_modules/.bin/tsc'
     command = [str(local) if local.is_file() else 'tsc', '--strict', '--noEmit', '--target', 'es2020']
     run(command + ['--module', 'NodeNext', '--moduleResolution', 'NodeNext',
-                   'consumer.cts', 'consumer.mts'], prefix, env, work / 'typescript-node.log')
+                   'consumer.cts', 'consumer.mts', 'load-line.mts'], prefix, env, work / 'typescript-node.log')
     run(command + ['--module', 'esnext', '--moduleResolution', 'bundler',
                    '--customConditions', 'browser', '--allowSyntheticDefaultImports', 'false',
-                   'browser.mts'], prefix, env, work / 'typescript-browser.log')
+                   'browser.mts', 'browser-model.mts'], prefix, env, work / 'typescript-browser.log')
 
 
 def node_install(work, env, npm, node, sdk=False, browser=False):

@@ -266,6 +266,54 @@ async function runWasmOwnershipTests() {
     }
   })
 
+  await test('UOp operations and custom callbacks reject a different Wasm module', async () => {
+    const a = await polygrad.createAsync({core:'wasm'})
+    const b = await polygrad.createAsync({core:'wasm'})
+    try {
+      // Matching construction order can produce identical offsets in separate heaps.
+      function graph(rt) {
+        const position = rt.uop.variable('model_pos', 0, 11)
+        const x = new rt.Tensor([2, 4], {dtype:'float32'})
+        const out = rt.Tensor.empty([2], {dtype:'float32'})
+        let body, result
+        const y = out.customKernel(x, {
+          fxn(dst, src) {
+            const i = rt.uop.range(2, 0)
+            body = dst.index(i).store(src.index(i)).end(i).sink({arg:new rt.uop.KernelInfo('copy')})
+            return body
+          },
+          gradFxn() { return [null, result] }
+        })[0]
+        return {x, out, body, position, gradient(value) { result = value; return y.sum().gradient(x) }}
+      }
+      const local = graph(a), other = graph(b)
+      const foreign = other.x.uop
+      for (const [name, call] of [
+        ['kernel', () => local.out.customKernel(local.x, () => other.body)],
+        ['gradient UOp', () => local.gradient(foreign)],
+        ['gradient Tensor', () => local.gradient(other.x)],
+        ['ALU', () => local.x.uop.add(foreign)],
+        ['index', () => local.x.uop.index(foreign)],
+        ['group', () => local.x.uop.group(foreign)],
+        ['namespace', () => a.uop.shape(foreign)],
+        ['range', () => a.uop.range(b.uop.constant(2))],
+        ['dimension', () => a.Tensor.empty([b.uop.constant(2)])]
+      ]) {
+        let error
+        try { call() } catch (e) { error = e }
+        if (!/Runtime|context/.test(error?.message)) throw new Error(name + ' accepted a foreign handle')
+      }
+      const input = a.Tensor.empty([1])
+      const output = input.add(new a.Tensor(local.position))
+      const model = position => a.Model.fromTensors({inputs:{input}, outputs:{output}, controls:{position}})
+      let error
+      try { await model(other.position) } catch (e) { error = e }
+      if (!/another Runtime/.test(error?.message)) throw new Error('Model accepted a foreign control')
+      await (await model(local.position)).dispose()
+      assertClose(await local.x.toArrayAsync(), [2, 4])
+    } finally { await a.dispose(); await b.dispose() }
+  })
+
   await test('typed-array input survives jit replay and runtime disposal', async () => {
     const data = new Float32Array([1, 2, 3, 4])
     let pg = await polygrad.create({ core: 'wasm' })

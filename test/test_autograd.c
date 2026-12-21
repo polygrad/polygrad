@@ -153,6 +153,35 @@ TEST(autograd, after_store_passes_gradient_to_stored_value) {
   PASS();
 }
 
+TEST(autograd, capture_reports_prewrite_gradient_and_clears_on_success) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  PolyUOp *z = poly_test_buffer(ctx, POLY_FLOAT32, 2);
+  PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT32, 2);
+  PolyUOp *write = poly_uop_store_val(ctx, z, poly_uop_mul(ctx, z, x));
+  PolyUOp *after = poly_uop_after(ctx, z, write);
+  PolyUOp *loss = poly_uop_reduce_axis(ctx, POLY_OP_ADD, after, (int64_t[]){0}, 1);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, loss), 0);
+  float data[] = {1, 2};
+  PolyBuffer host = {
+      .device = POLY_DEVICE_HOST, .ptr = data, .nbytes = sizeof(data), .valid = true};
+  ASSERT_INT_EQ(poly_buffer_attach(ctx, z, &host), 0);
+  PolyTensorCapture *capture = poly_tensor_capture_begin(ctx);
+  ASSERT_NOT_NULL(capture);
+  PolyUOp *grad = NULL;
+  PolyDiagnostic d;
+  ASSERT_INT_EQ(poly_uop_grad_many(ctx, loss, NULL, &x, 1, &grad), -1);
+  bool recorded = poly_ctx_error_copy(ctx, &d, sizeof(d)) == 1;
+  poly_tensor_capture_end(capture);
+  ASSERT_NOT_NULL(poly_uop_grad(ctx, loss, x));
+  PolyDiagnostic next;
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &next, sizeof(next)), 0);
+  poly_uop_release(ctx, loss);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(recorded && !strcmp(d.code, "GRADIENT_MUTATION") && !strcmp(d.phase, "gradient"));
+  PASS();
+}
+
 TEST(autograd, after_call_splits_data_and_boundary_gradients) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *data = poly_test_buffer(ctx, POLY_FLOAT32, 4);
