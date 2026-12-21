@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.8.3
+
+If you set `POLY_LIB`, update the shared library with the package. The
+bindings require frontend revision 1 and C ABI 109.
+
+- Preserve pre-write values for eager gradients through in-place updates
+  and custom backward callbacks. Build the gradient before realizing the
+  write. JIT and Model capture now explain when an out-of-place expression
+  is required.
+- Use the actual gradient dtype for mixed-dtype seeds so `item()` and
+  `numpy()` agree.
+- Update symbolic output sizes on JIT replay. Bind nested tensor inputs by
+  path, including dictionary keys and dataclass fields. Returned inputs and
+  views refer to the current call's storage.
+- Restore nested `Context` settings on exit. `Context(JIT=0)` runs the
+  original function without advancing capture or replay.
+- Preserve storage during device placement, optimizer updates and rollback
+  after a failed Model import.
+- Preserve valid lanes in padded, unrolled reductions. Avoid checked integer
+  division and remainder faults in inactive lanes. Recompute cached searches
+  when padding or search limits change.
+- Return false for floating-point `<=` and `>=` when either operand is NaN.
+
 ## 0.8.2
 
 **Review saved Models before sharing them.** In 0.7.2, 0.8.0 and 0.8.1,

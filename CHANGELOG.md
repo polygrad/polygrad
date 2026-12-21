@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.8.3
+
+Upgrade Python and JavaScript together with any custom core builds. The
+bindings check frontend revision 1 in addition to C ABI 109.
+
+- Preserve pre-write values for eager gradients through in-place updates,
+  even when a custom backward callback triggers buffer collection. Build the
+  gradient before realizing the write. Use an out-of-place expression if
+  JIT or Model capture would need to save the old contents.
+- Keep storage alive during device placement, optimizer updates and rollback
+  after a failed Model import. Report the reason for rejected gradients.
+- Bind nested JIT inputs by path and return aliases of the current inputs.
+  Python replay updates symbolic output sizes. Nested Python contexts restore
+  their prior settings and `Context(JIT=0)` runs the original function.
+- Preserve the returned gradient dtype in Python. Reject JavaScript tensors
+  from other runtimes, including separate Wasm instances with equal pointers.
+- Keep valid reduction lanes when combining padding and unrolling. Prevent
+  inactive lanes from triggering checked integer division or remainder errors.
+  Invalidate old search results and distinguish padding and search limits in
+  the compiler cache.
+- Return false for floating-point `<=` and `>=` when either operand is NaN.
+- Add release checks against typed NumPy results, forced buffer collection,
+  fresh and cached compiler searches, and installed TypeScript examples.
+
+Short Node Wasm runs pinned to one CPU core can take longer. On one machine,
+100 training steps took 2.1% longer overall than in 0.8.2, while steady
+steps ran 6.1% faster (median of 12 paired runs).
+
 ## 0.8.2
 
 **Review saved Models before sharing them.** In 0.7.2, 0.8.0 and 0.8.1,

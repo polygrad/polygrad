@@ -1516,8 +1516,10 @@ release notes.
 
 Rebuild native consumers against the headers for C ABI 109. It replaces
 `PolyModelError`, `PolyImportError` and their getters with
-[diagnostic records](#read-an-error-from-c). Python and JavaScript require
-ABI 109. The diagnostic schema version is 1.
+[diagnostic records](#read-an-error-from-c). The diagnostic schema version
+is 1. The 0.8.3 Python and JavaScript bindings require ABI 109 and frontend
+revision 1. If you supply your own shared library, Node addon or Wasm build,
+upgrade it together with the bindings.
 
 ## Building from source
 

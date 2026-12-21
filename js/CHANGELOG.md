@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.3
+
+Upgrade custom native addons and Wasm builds together with the JavaScript
+package. The bindings require frontend revision 1 and C ABI 109.
+
+- Reject tensors from other runtimes before passing their handles to the
+  core, even when separate Wasm instances use the same numeric address.
+- Bind nested JIT inputs by path. Returned inputs and views use the current
+  call's storage. Replayed retained handles can be disposed independently.
+- Preserve pre-write values for eager gradients through in-place updates
+  and custom backward callbacks. Build the gradient before realizing the
+  write. JIT and Model capture now explain when an out-of-place expression
+  is required.
+- Preserve storage during device placement, optimizer updates and rollback
+  after a failed Model import.
+- Keep valid lanes in padded, unrolled reductions and avoid checked integer
+  division and remainder faults in inactive lanes. Recompute cached searches
+  when padding or search limits change.
+- Return false for floating-point `<=` and `>=` when either operand is NaN.
+- Check the installed guide's prediction examples with TypeScript. Document
+  npm 12 installer approval and CPU selection when WebGPU has no adapter.
+
+Short Node Wasm runs pinned to one CPU core can take longer. On one machine,
+100 training steps took 2.1% longer overall than in 0.8.2, while steady
+steps ran 6.1% faster (median of 12 paired runs).
+
 ## 0.8.2
 
 **Review saved Models before sharing them.** In 0.7.2, 0.8.0 and 0.8.1,
