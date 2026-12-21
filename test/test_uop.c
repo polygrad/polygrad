@@ -3794,6 +3794,27 @@ TEST(uop, collect_ordered_buffers_uses_transient_toposort) {
   PASS();
 }
 
+TEST(uop, ordered_buffers_keep_shaped_slice_inside_call) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buffer = poly_uop_buffer_f32(ctx, 8);
+  PolyUOp *matrix = poly_uop_reshape(ctx, buffer, (int64_t[]){2, 4}, 2);
+  PolyUOp *row = poly_uop_shrink(ctx, matrix, (int64_t[][2]){{1, 2}, {0, 4}}, 2);
+  PolyUOp *slice = poly_uop_shrink(ctx, buffer, (int64_t[][2]){{4, 8}}, 1);
+  /* Proving a contiguous view can leave both the shaped expression and
+   * the canonical flat slice in the storage table. Only the latter is
+   * an external storage argument in pinned tensor.pm_replace_buf. */
+  ASSERT_NOT_NULL(poly_uop_buffer(ctx, row));
+  ASSERT_NOT_NULL(poly_uop_buffer(ctx, slice));
+  PolyUOp *ordered[4];
+  int n = poly_collect_ordered_buffers(ctx, poly_uop_sink1(ctx, row), ordered, 4);
+  bool ok = n == 1 && ordered[0] == buffer;
+  n = poly_collect_ordered_buffers(ctx, poly_uop_sink1(ctx, slice), ordered, 4);
+  ok = ok && n == 1 && ordered[0] == slice;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(uop, ordered_buffers_count_unique_outputs_beyond_capacity) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *input = poly_test_buffer(ctx, POLY_FLOAT32, 4);

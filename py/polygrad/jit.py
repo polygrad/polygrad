@@ -412,7 +412,7 @@ class TinyJit:
                 outputs = _realize_return(ret, ctx)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
-                    raise _ffi.context_exception(ctx, "didn't JIT anything", JitError)
+                    raise _ffi.context_exception(ctx, 'JIT capture failed', JitError)
                 self._aliases = _output_aliases(outputs, inputs)
                 if sig[2]:
                     self._symbolic_outputs = tuple(t for t in outputs if id(t) not in self._aliases)

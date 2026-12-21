@@ -14,6 +14,11 @@ bindings check frontend revision 1 in addition to C ABI 109.
 - Bind nested JIT inputs by path and return aliases of the current inputs.
   Python replay updates symbolic output sizes. Nested Python contexts restore
   their prior settings and `Context(JIT=0)` runs the original function.
+- Fix JIT capture when a matrix product and another operation share a
+  slice, including slices reinterpreted with `bitcast`. Report unresolved
+  call arguments separately from empty captures.
+- Fix invalid Wasm generated for some matrix products after flattening
+  higher-dimensional tensors.
 - Preserve the returned gradient dtype in Python. Reject JavaScript tensors
   from other runtimes, including separate Wasm instances with equal pointers.
 - Keep valid reduction lanes when combining padding and unrolling. Prevent

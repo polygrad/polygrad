@@ -40,13 +40,14 @@ static PolyUOp *wasm_kernel(PolyCtx *c, int M, int K, int N, PolyUOp *a, PolyUOp
   PolyUOp *m = poly_uop_range(c, M / rows, 1, POLY_AXIS_LOOP);
   PolyUOp *n = poly_uop_range(c, N / cols, 0, POLY_AXIS_LOOP);
   PolyUOp *k = poly_uop_range(c, K / 16, 2, POLY_AXIS_REDUCE);
-  PolyUOp *acc[8], *updates[8], *stores[8];
+  PolyUOp *initial[8], *acc[8], *updates[8], *stores[8];
   for (int i = 0; i < regs; i++) {
     PolyUOp *reg = buffer(c, 4, i, POLY_ADDR_REG), *zeros[4];
     reg = poly_uop_after(c, poly_uop_after(c, reg, m), n);
     for (int l = 0; l < 4; l++)
       zeros[l] = poly_uop_const_float(c, 0);
-    acc[i] = poly_uop_after(c, reg, poly_uop_store_val(c, reg, poly_uop_stack(c, zeros, 4)));
+    initial[i] = acc[i] =
+        poly_uop_after(c, reg, poly_uop_store_val(c, reg, poly_uop_stack(c, zeros, 4)));
   }
   for (int u = 0; K >= 16 && u < 4; u++) {
     PolyUOp *av[2], *bv[4], *ki = add(c, mul(c, k, 16), ci(c, 4 * u));
@@ -58,13 +59,15 @@ static PolyUOp *wasm_kernel(PolyCtx *c, int M, int K, int N, PolyUOp *a, PolyUOp
       PolyUOp *prev = vector(c, poly_uop_after(c, acc[i], k), ci(c, 0));
       updates[i] =
           poly_uop_store_val(c, acc[i], add(c, prev, poly_uop_mul(c, av[i / cols], bv[i % cols])));
-      acc[i] = poly_uop_after(c, acc[i], updates[i]);
+      if (u < 3) acc[i] = poly_uop_after(c, acc[i], updates[i]);
     }
   }
   PolyUOp *done = K >= 16 ? poly_uop_end(c, poly_uop_group(c, updates, regs), &k, 1) : NULL;
+  /* Only END may carry the K-dependent stores to the final read. A second
+   * path through acc would keep obsolete ranges live after a loop rewrite. */
   if (done)
     for (int i = 0; i < regs; i++)
-      acc[i] = poly_uop_after(c, acc[i], done);
+      acc[i] = poly_uop_after(c, initial[i], done);
   for (int i = 0; i < regs; i++) {
     PolyUOp *v[4];
     for (int l = 0; l < 4; l++)

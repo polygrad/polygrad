@@ -743,6 +743,16 @@ TEST(schedule_runtime, closeout_resolve_preserves_invocation_graph_metadata) {
     correct &= poly_test_resolve_linear_param(ctx, views[i], inputs, 2) == expected;
     free(src);
   }
+  /* A typed storage view may wrap either a whole input or a flat offset. */
+  PolyUOp *typed = poly_uop_bitcast(ctx, b, POLY_UINT32);
+  PolyUOp *typed_slice = poly_uop_bitcast(ctx, slice, POLY_UINT32);
+  PolyUOp *bound_slice = poly_uop_shrink(ctx, inputs[1], (int64_t[][2]){{1, 3}}, 1);
+  correct &= poly_test_resolve_linear_param(ctx, typed, inputs, 2) ==
+             poly_uop_bitcast(ctx, inputs[1], POLY_UINT32);
+  correct &= poly_test_resolve_linear_param(ctx, typed_slice, inputs, 2) ==
+             poly_uop_bitcast(ctx, bound_slice, POLY_UINT32);
+  correct &= !poly_test_resolve_linear_param(ctx, typed_slice, inputs, 1);
+  correct &= typed_slice->src[0] == slice && slice->src[0] == b;
   PolyUOp *stack = poly_uop2(ctx, POLY_OP_MSTACK, POLY_FLOAT32, a, b, poly_arg_none());
   PolyUOp *expected =
       poly_uop2(ctx, POLY_OP_MSTACK, POLY_FLOAT32, inputs[0], inputs[1], poly_arg_none());
@@ -1893,7 +1903,12 @@ static bool runtime_allocates_only_program_globals(PolyDevice device) {
   PolyUOp *bad_sources[] = {linear->src[0]->src[0], out, bad};
   PolyUOp *bad_call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, bad_sources, 3, poly_arg_none());
   PolyUOp *bad_linear = poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, bad_call, poly_arg_none());
-  ok &= poly_run_linear(ctx, bad_linear, NULL, 0, NULL, 0, false, true, true) == -1;
+  int rc = poly_run_linear(ctx, bad_linear, NULL, 0, NULL, 0, false, true, true);
+  PolyDiagnostic error;
+  ok &= rc == -1 && poly_ctx_error_copy(ctx, &error, sizeof(error)) == 1 &&
+        !strcmp(error.operation, "poly_run_linear") &&
+        !strcmp(error.code, "LINEAR_ARGUMENT_FAILED") && !strcmp(error.node_op, "PARAM") &&
+        strstr(error.message, "call 0 argument 1");
   poly_ctx_destroy(ctx);
   return ok;
 }
@@ -3042,6 +3057,62 @@ TEST(schedule_runtime, memory_plan_rewrite_plans_tuple_device_buffer) {
   ASSERT_STR_EQ(arena_device->arg.string_tuple.vals[1], "CPU:1");
 
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(schedule_runtime, jit_capture_preserves_resolution_failure) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyJit *jit = poly_jit_new(ctx);
+  PolyDiagnostic empty, failure;
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, NULL, 0), -1);
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &empty, sizeof(empty)), 1);
+  ASSERT_STR_EQ(empty.code, "JIT_CAPTURE_FAILED");
+  ASSERT_STR_EQ(empty.message, "didn't JIT anything");
+
+  /* Recreate the malformed CALL once emitted for a shaped GEMM slice.
+   * Capture records work, but the first replay cannot bind the expression. */
+  PolyUOp *param = poly_test_program_param(ctx, POLY_FLOAT32, 8, 0);
+  PolyUOp *matrix = poly_uop_reshape(ctx, param, (int64_t[]){2, 4}, 2);
+  PolyUOp *row = poly_uop_shrink(ctx, matrix, (int64_t[][2]){{1, 2}, {0, 4}}, 2);
+  PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_INTERP);
+  PolyUOp *copy = poly_uop1(ctx, POLY_OP_COPY, POLY_FLOAT32, row, poly_arg_str("INTERP"));
+  PolyUOp *args[] = {copy, out, row};
+  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, args, 3, poly_arg_none());
+  PolyUOp *linear = poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, call, poly_arg_none());
+#ifdef POLY_TESTING
+  /* Exercise stage fallbacks when allocation fails without a deeper cause. */
+  PolyTensor *input = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){8}, 1, POLY_DEVICE_INTERP);
+  for (int i = 0; i < 2; i++) {
+    ASSERT_INT_EQ(poly_jit_begin_capture(jit, &input, 1), 0);
+    ASSERT_INT_EQ(poly_jit_record_linear(jit, linear, NULL, 0), 0);
+    if (i == 0)
+      poly_uop_test_substitute_fail_after(0);
+    else
+      poly_test_linear_scratch_fail_after(0);
+    int rc = poly_jit_end_capture(jit, NULL, 0);
+    poly_uop_test_substitute_fail_after(-1);
+    poly_test_linear_scratch_fail_after(-1);
+    ASSERT_INT_EQ(rc, -1);
+    ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &failure, sizeof(failure)), 1);
+    ASSERT_STR_EQ(failure.phase, i == 0 ? "jit.lower" : "jit.execute");
+    ASSERT_TRUE(strcmp(failure.message, empty.message) != 0);
+  }
+  poly_tensor_release(input);
+#endif
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_jit_record_linear(jit, linear, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, NULL, 0), -1);
+  ASSERT_INT_EQ(poly_ctx_error_copy(ctx, &failure, sizeof(failure)), 1);
+  bool cleared = !poly_jit_is_captured(jit) && !poly_jit_is_capturing(jit);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(cleared);
+  ASSERT_STR_EQ(failure.operation, "poly_jit_end_capture");
+  ASSERT_STR_EQ(failure.code, "LINEAR_ARGUMENT_FAILED");
+  ASSERT_STR_EQ(failure.phase, "execute.resolve");
+  ASSERT_STR_EQ(failure.node_op, "SHRINK");
+  ASSERT_TRUE(strstr(failure.message, "call 0 argument 1 (SHRINK)"));
   PASS();
 }
 

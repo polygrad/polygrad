@@ -234,6 +234,36 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
   PASS();
 }
 
+TEST(codegen, wasm_gemm_reads_registers_outside_the_ended_reduction) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);
+  PolyTensor *x =
+      poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){6, 12, 12, 12}, 4, POLY_DEVICE_WASM);
+  PolyUOp *flat = poly_uop_reshape(ctx, x->uop_physical, (int64_t[]){6, 1728}, 2);
+  PolyUOp *dot = poly_uop_dot(ctx, flat, poly_uop_permute(ctx, flat, (int64_t[]){1, 0}, 2));
+  PolyUOp *chosen = poly_kernel_select(ctx, dot);
+  int n = 0, reads = 0, leaks = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(ctx, chosen, &n);
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = nodes[i];
+    if (u->op != POLY_OP_AFTER || u->n_src != 2 || u->src[1]->op != POLY_OP_END) continue;
+    PolyUOp *end = u->src[1];
+    if (end->n_src != 2 || end->src[1]->op != POLY_OP_RANGE ||
+        poly_range_axis_type(end->src[1]->arg) != POLY_AXIS_REDUCE)
+      continue;
+    reads++;
+    /* An independent link to a store inside K would survive a rewrite
+     * replacing the reduction ranges under END. */
+    leaks += poly_uop_in_ranges(ctx, u->src[0], end->src[1]);
+  }
+  poly_uop_toposort_free(nodes);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(reads > 0);
+  ASSERT_INT_EQ(leaks, 0);
+  PASS();
+}
+
 TEST(codegen, portable_packed_gemm_selection) {
   const char *old = getenv("POLY_KERNELS");
   char *saved = old ? strdup(old) : NULL;

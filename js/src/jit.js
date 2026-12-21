@@ -356,9 +356,7 @@ function createBoundJit(runtime) {
           outputs = realizeReturn(ret, Tensor)
           const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
           if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
-            const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
-            if (error.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
-            throw error
+            throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT capture failed')
           }
         } catch (err) {
           if (this._jit && ffi.poly_jit_cancel_capture) ffi.poly_jit_cancel_capture(this._jit)
@@ -479,7 +477,8 @@ function createBoundJit(runtime) {
           if (runtime._usesAsyncHostBridge()) {
             outputs = await realizeReturnAsync(ret, Tensor)
             const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
-            if (await ffi.poly_jit_end_capture_async(this._jit, liveHandles) !== 0) throw new Error("didn't jit anything")
+            if (await ffi.poly_jit_end_capture_async(this._jit, liveHandles) !== 0)
+              throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT capture failed')
           } else {
             // No unconditional await: synchronous authors close CPU capture
             // before another Promise continuation can observe it.
@@ -487,10 +486,8 @@ function createBoundJit(runtime) {
             try { outputs = realizeReturn(ret, Tensor) } finally { this._callbackActive = false }
             const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
             if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
-            const error = diagnosticError(ffi.poly_ctx_error_copy(ctx), "didn't jit anything")
-            if (error.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
-            throw error
-          }
+              throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT capture failed')
+            }
           }
         } catch (err) {
           // Drain initial-stack realizes even when the author throws without

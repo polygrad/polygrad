@@ -2325,10 +2325,10 @@ typedef struct {
 
 static int collect_buffer(PolyUOp *u, void *data) {
   BufferCollector *collector = data;
-  /* Pinned replace_input_view stops at storage-backed views. Walking into
-   * the source would expose the underlying BUFFER as another PARAM. */
-  bool view =
-      (u->op == POLY_OP_SHRINK || u->op == POLY_OP_BITCAST) && poly_buffer_get(collector->ctx, u);
+  /* A contiguous-view proof may also cache SHRINK(RESHAPE(BUFFER)).
+   * That indexing expression must stay inside the call. */
+  PolyUOp *base = poly_call_storage_base(u);
+  bool view = base != u && base->op == POLY_OP_BUFFER && poly_buffer_get(collector->ctx, u);
   if (u->op != POLY_OP_BUFFER && !view && !poly_uop_is_bound_var(u)) return 0;
   if (!poly_uop_is_variable(u) && !callify_uops_push(collector->ordered, u)) return -1;
   return u->n_src;

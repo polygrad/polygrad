@@ -9,6 +9,11 @@ package. The bindings require frontend revision 1 and C ABI 109.
   core, even when separate Wasm instances use the same numeric address.
 - Bind nested JIT inputs by path. Returned inputs and views use the current
   call's storage. Replayed retained handles can be disposed independently.
+- Fix JIT capture when a matrix product and another operation share a
+  slice, including slices reinterpreted with `bitcast`. Report unresolved
+  call arguments separately from empty captures.
+- Fix invalid Wasm generated for some matrix products after flattening
+  higher-dimensional tensors.
 - Preserve pre-write values for eager gradients through in-place updates
   and custom backward callbacks. Build the gradient before realizing the
   write. JIT and Model capture now explain when an out-of-place expression

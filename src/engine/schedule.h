@@ -111,6 +111,14 @@ int poly_estimates_infer(
 
 /* tinygrad.engine.realize CALL/PROGRAM helpers. */
 int poly_call_n_buffer_args(PolyUOp *call);
+/* tensor.pm_replace_buf admits a flat slice with an optional outer
+ * BITCAST. Collection and replay must agree on exactly these wrappers. */
+static inline PolyUOp *poly_call_storage_base(PolyUOp *u) {
+  if (u->op == POLY_OP_BITCAST && u->n_src == 1) u = u->src[0];
+  if (u->op == POLY_OP_SHRINK && u->n_src) u = u->src[0];
+  return u;
+}
+
 PolyUOp *poly_call_buffer_arg(PolyUOp *call, int param_idx);
 int poly_call_get_outs_ins(PolyCtx *ctx, PolyUOp *call, bool *outs, bool *ins, int n_args);
 PolyUOp *poly_program_from_call(PolyCtx *ctx, PolyUOp *call, const char *name);

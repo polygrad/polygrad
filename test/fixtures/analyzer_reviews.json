@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-21",
-  "basis": "Clang 14 text paths for 107 units. The diagnostic sites in codegen, scheduling, gradients and tensor operations moved with the correctness fixes. Reviewed against the previous source statements and diagnostic paths.",
+  "basis": "Clang 14 text paths for 107 units. The GEMM view and JIT diagnostic changes moved three scheduling sites. Checked the same statements, argument bounds and initialization paths against the previous review.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -165,12 +165,12 @@
       "src/diagnostic_layout.h": "e6eb16c3a2b62b5c6549a1762156841dbb55a12ad934a7af46a779e169445bc6",
       "src/dtype.c": "605e4215137911b90f4aca27aab970b34b3ddfc989f7276c1319122c4c00a655",
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
-      "src/engine/jit.c": "01e1617a3d4ee185b334b7df4d9418821cb01cef66ed06ab3df13533e778f0ca",
+      "src/engine/jit.c": "4f6763a4739406c5691a45b2808f926fe9a6bd69d7cb41ef33e9c90cb9d2ec51",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
-      "src/engine/realize.c": "fa6a180033f95f5b4e6cd7d985d8259ebb1daad017115f958059e9b78a28a275",
+      "src/engine/realize.c": "69c39b8959352e95ac75feff13f73387c87061b7120d14588e8bc5dc850e5ca1",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
-      "src/engine/schedule.c": "50e73c8a23a9f08643e7022a1c6e37756883a2b9c9fc3247b31591ef100b5bb1",
-      "src/engine/schedule.h": "d7ab00eb0b087a8b81f0d0b4a38a757b66e8fbb924dd9632999edd29d1f41e11",
+      "src/engine/schedule.c": "6add2784f7ec4b12fac86d88ddbfff69918df6771538e2b3b615b7bc5253da2a",
+      "src/engine/schedule.h": "4890eafe25bb04560255f812afe4f55816e8423bb4794de5ffa600b6946270d7",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "0bcce9d103ed7632ac6fd123b1f2fbfd2a3c78b5ffaceb0fcf7660ef6acd575a",
       "src/frontend.h": "998dad250590210bd9ba44d2a42bc6d4c892b05b85bef0ec0488d05582d13699",
@@ -185,7 +185,7 @@
       "src/kernels/gemm.c": "c09920b57984e703a1de79d012b3bcfb907f7447db67198bc09474d113a304fb",
       "src/kernels/kernels.h": "a99388f0d3922f712ef08095ed8b6bda85defe03a7520b419d65b918f8689667",
       "src/kernels/match.c": "12e12ffbadc473ab457530b3d044e581e279588c8ea5d55794ebec576e1f12e4",
-      "src/kernels/portable.c": "a0f6fb4051822afbc7effbf3be94fcc6c9bd7c23aea1a904f3fd16f4f9e4a1cc",
+      "src/kernels/portable.c": "3a914b8f02a9a8a8c01f16749203c5950d111b6168fa18b5a04f1ecedd298b51",
       "src/kernels/segment.c": "cf97a206187ecc7137791d5439d576d31f091af6338c948c8596e12719d9eb0d",
       "src/kernels/select.c": "daf0b87f90641a68b117fe0eb4a08f55449eef5df7fb7c71019da70ac43a51b7",
       "src/kernels/webgpu.c": "38a3b450cfbb1c73d03e9c4bb272f8c36359437a96030a105fdf5b58de2ff5ec",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4670,
+      "line": 4676,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5095,
+      "line": 5101,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -474,7 +474,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5307,
+      "line": 5322,
       "column": 11,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",

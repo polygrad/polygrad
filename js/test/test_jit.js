@@ -53,6 +53,93 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  await test('lifetime: Gram matrix of a flattened volume closes the split reduction', async () => {
+    const k = 12 ** 3
+    const f = pg.jitAsync(v => {
+      const rows = v.reshape(6, k)
+      return rows.dot(rows.transpose())
+    })
+    try {
+      for (let step = 0; step < 3; step++) {
+        const a = Float32Array.from({ length: 6 * k }, (_, i) => i % 5 - 2 + step)
+        const x = new Tensor(a).reshape(6, 12, 12, 12).contiguous()
+        try {
+          await x.realizeAsync()
+          const expected = new Float32Array(36)
+          for (let i = 0; i < 6; i++)
+            for (let j = 0; j < 6; j++)
+              for (let l = 0; l < k; l++) expected[i * 6 + j] += a[i * k + l] * a[j * k + l]
+          assertClose(await (await f(x)).toArrayAsync(), expected, 0)
+        } finally { await x.dispose() }
+      }
+      assert(f.stats().replayCount === 1, 'Gram matrix did not replay')
+    } finally { await f.dispose() }
+  })
+
+  await test('lifetime: replay keeps a shaped slice shared by dot and pointwise operations', async () => {
+    const n = 64
+    for (const typed of [false, true]) {
+      const f = pg.jitAsync((u, v) => {
+        const row = i => {
+          const part = v.shrink([[i, i + 1], [0, n]])
+          return typed ? part.bitcast('float32') : part
+        }
+        const p = row(1)
+        return u.dot(p.transpose()).dot(p).add(u.mul(row(0)))
+      })
+      try {
+        for (let step = 0; step < 4; step++) {
+          const a = Float32Array.from({ length: 4 * n }, (_, i) => i % 7 - 3 + step)
+          const b = Float32Array.from({ length: 2 * n }, (_, i) => i % 5 - 2 - step)
+          const x = new Tensor(a).reshape(4, n)
+          const data = typed ? new Uint32Array(b.buffer) : b
+          const y = new Tensor(data, { dtype: typed ? 'uint32' : 'float32' }).reshape(2, n)
+          try {
+            await x.realizeAsync(y)
+            const expected = new Float32Array(a.length)
+            for (let i = 0; i < 4; i++) {
+              let dot = 0
+              for (let j = 0; j < n; j++) dot += a[i * n + j] * b[n + j]
+              for (let j = 0; j < n; j++) expected[i * n + j] = dot * b[n + j] + a[i * n + j] * b[j]
+            }
+            assertClose(await (await f(x, y)).toArrayAsync(), expected, 0)
+          } finally { await x.dispose(); await y.dispose() }
+        }
+        assert(f.stats().replayCount === 2, 'sliced projection did not replay')
+      } finally { await f.dispose() }
+    }
+  })
+
+  await test('lifetime: specialized GEMM replays a shared left slice', async () => {
+    // These dimensions qualify for CPU, Wasm and WebGPU GEMM tiles.
+    const m = 32, n = 64
+    const rt = await createRuntime({ kernels: true })
+    const f = rt.jitAsync((u, v) => {
+      const p = v.shrink([[m, 2 * m], [0, n]])
+      return p.dot(u.transpose()).add(p.mul(v.shrink([[0, m], [0, n]])))
+    })
+    try {
+      for (let step = 0; step < 4; step++) {
+        const a = new Float32Array(n * n)
+        for (let i = 0; i < n; i++) a[i * n + (i + step) % n] = 1
+        const b = Float32Array.from({ length: 2 * m * n }, (_, i) => i % 7 - 3 + step)
+        const x = new rt.Tensor(a).reshape(n, n)
+        const y = new rt.Tensor(b).reshape(2 * m, n)
+        try {
+          await x.realizeAsync(y)
+          const expected = new Float32Array(m * n)
+          for (let i = 0; i < m; i++)
+            for (let j = 0; j < n; j++) {
+              const k = (m + i) * n
+              expected[i * n + j] = b[k + (j + step) % n] + b[k + j] * b[i * n + j]
+            }
+          assertClose(await (await f(x, y)).toArrayAsync(), expected, 0)
+        } finally { await x.dispose(); await y.dispose() }
+      }
+      assert(f.stats().replayCount === 2, 'left slice did not replay')
+    } finally { await f.dispose(); await rt.dispose() }
+  })
+
   await test('lifetime: partition policy preserves projection values when replay inputs change', async () => {
     await assertThrowsAsync(() => createRuntime({ partition: 'unknown' }), 'partition')
     for (const partition of ['base', 'cost']) {
@@ -203,6 +290,15 @@ async function runJitTests(pg, filter = '', createRuntime) {
     const original = pg._core.ffi
     const ffi = Object.fromEntries(Object.getOwnPropertyNames(original).map(k => [k, original[k]]))
     const active = new Set()
+    let lowerFailure = false
+    ffi.poly_ctx_error_copy = ctx => {
+      const record = original.poly_ctx_error_copy(ctx)
+      // Lowering and empty capture share an error code. Simulate the
+      // allocation failure injected by the C tests at the binding boundary.
+      if (lowerFailure && record.code === 'JIT_CAPTURE_FAILED')
+        return {...record, phase: 'jit.lower', message: 'failed to prepare captured JIT schedule'}
+      return record
+    }
     ffi.poly_jit_new = (...args) => {
       const handle = original.poly_jit_new(...args)
       if (handle) active.add(handle)
@@ -240,6 +336,11 @@ async function runJitTests(pg, filter = '', createRuntime) {
             assertClose(await warmup.toArrayAsync(), [4, 5])
             await warmup.dispose()
             failing = true
+            if (failure === 'empty' && pg.device !== 'webgpu') {
+              lowerFailure = true
+              try { await assertThrowsAsync(() => call(x), 'failed to prepare captured JIT schedule') }
+              finally { lowerFailure = false }
+            }
             for (let i = 0; i < 20; i++) {
               await assertThrowsAsync(() => call(x), failure === 'empty' ? "didn't jit anything" : 'capture probe')
               assert(active.size === 0, 'cancelled capture still owns a native JIT')

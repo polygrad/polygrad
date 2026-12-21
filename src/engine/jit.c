@@ -916,16 +916,23 @@ static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, in
     return -1;
   if (jit->ctx->active_jit_capture == jit) jit->ctx->active_jit_capture = NULL;
   jit->capturing = false;
-  if (jit->n_linears > 0 &&
-      poly_jit_build_captured_linear(jit, live_tensors, n_live_tensors) == 0) {
-    /* Pinned TinyJit constructs CapturedJit and immediately invokes it once.
-     * Use the same compiled schedule that subsequent exact-input replay uses. */
-    if (poly_jit_run_captured_linear(jit, jit->input_buffers, NULL, 0) == 0) {
-      jit->captured = true;
-      return 0;
-    }
+  /* TinyJit checks for empty capture before lowering and the first execution.
+   * Each fallback leaves a more specific diagnostic from that stage intact. */
+  if (!jit->n_linears) {
+    poly_error_set(jit->ctx, "JIT_CAPTURE_FAILED", "jit.capture", "didn't JIT anything");
+  } else if (poly_jit_build_captured_linear(jit, live_tensors, n_live_tensors) != 0) {
+    poly_error_set(
+        jit->ctx, "JIT_CAPTURE_FAILED", "jit.lower", "failed to prepare captured JIT schedule"
+    );
+  } else if (poly_jit_run_captured_linear(jit, jit->input_buffers, NULL, 0) != 0) {
+    poly_error_set(
+        jit->ctx, "JIT_CAPTURE_FAILED", "jit.execute",
+        "first execution of captured JIT schedule failed"
+    );
+  } else {
+    jit->captured = true;
+    return 0;
   }
-  poly_error_set(jit->ctx, "JIT_CAPTURE_FAILED", "jit.capture", "didn't JIT anything");
   poly_jit_clear(jit);
   return -1;
 }

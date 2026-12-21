@@ -4295,6 +4295,12 @@ static PolyUOp *poly_resolve_linear_param(
     free(src);
     return resolved;
   }
+  /* A typed view can wrap a flat slice of a replay input. Bind the input
+   * before rebuilding the BITCAST so both the byte offset and dtype survive. */
+  if (uop->op == POLY_OP_BITCAST && poly_call_storage_base(uop)->op == POLY_OP_PARAM) {
+    PolyUOp *src = poly_resolve_linear_param(ctx, uop->src[0], inputs, n_inputs);
+    return src ? linear_rebuild_preserving_metadata(ctx, uop, &src) : NULL;
+  }
   if ((uop->op == POLY_OP_MSELECT || uop->op == POLY_OP_SHRINK) && uop->n_src > 0 && uop->src[0] &&
       uop->src[0]->op == POLY_OP_PARAM) {
     PolyUOp **src = malloc((size_t)uop->n_src * sizeof(*src));
@@ -5213,6 +5219,14 @@ static void *poly_linear_scratch_calloc(size_t count, size_t size) {
 #define poly_linear_scratch_calloc calloc
 #endif
 
+static void linear_argument_error(PolyCtx *ctx, int call, int slot, PolyUOp *arg) {
+  const char *op = arg ? poly_op_name(arg->op) : "NULL";
+  char message[128];
+  snprintf(message, sizeof(message), "cannot resolve call %d argument %d (%s)", call, slot, op);
+  PolyDiagnostic *d = poly_error_set(ctx, "LINEAR_ARGUMENT_FAILED", "execute.resolve", message);
+  if (d) poly_diagnostic_text(d, d->node_op, sizeof(d->node_op), op);
+}
+
 /* C control body for current Tinygrad run_linear; the public wrapper below
  * scopes deferred residency collection across every early return. */
 static int run_linear_impl(
@@ -5293,9 +5307,10 @@ static int run_linear_impl(
     /* exec_kernel resolves every PARAM slot, but only ProgramInfo.globals
      * materialize storage. Eliminated CALL arguments must not allocate. */
     for (int i = 0; i < n_args; i++) {
-      resolved[i].uop =
-          poly_resolve_linear_param(ctx, poly_call_buffer_arg(call, i), input_uops, n_input_uops);
+      PolyUOp *arg = poly_call_buffer_arg(call, i);
+      resolved[i].uop = poly_resolve_linear_param(ctx, arg, input_uops, n_input_uops);
       if (!resolved[i].uop) {
+        linear_argument_error(ctx, call_index, i, arg);
         ok = false;
         break;
       }
@@ -5307,6 +5322,7 @@ static int run_linear_impl(
       if (resolved[i].items) continue;
       PolyUOp *arg = resolved[i].uop;
       if (poly_resolve_linear_arg(ctx, arg, ins[i], &resolved[i]) != 0) {
+        linear_argument_error(ctx, call_index, i, arg);
         if (debug)
           fprintf(
               stderr, "[polygrad:run_linear] call=%d arg=%d resolve failed op=%s read=%d\n",
@@ -5425,6 +5441,12 @@ int poly_run_linear(
    * alive as a Python local. Retain the C root; an allocator triggers
    * residency collection only when execution actually needs memory. */
   if (poly_uop_retain(ctx, linear) != 0) return -1;
+  /* Direct LINEAR callers own their diagnostic. A JIT or realization
+   * operation must receive the original cause in its existing scope. */
+  PolyErrorScope scope;
+  bool standalone = !ctx->error_scope;
+  uint64_t before = ctx->execution_write_epoch;
+  if (standalone) poly_error_begin(ctx, &scope, __func__);
   ctx->execution_depth++;
   int rc = run_linear_impl(
       ctx, linear, var_bindings, n_var_bindings, input_uops, n_input_uops, update_stats, jit,
@@ -5432,6 +5454,10 @@ int poly_run_linear(
   );
   ctx->execution_depth--;
   poly_uop_release(ctx, linear);
+  if (standalone) {
+    if (rc && ctx->execution_write_epoch != before) poly_error_outcome(ctx, 2);
+    poly_error_end(ctx, &scope, rc);
+  }
   return rc;
 }
 

@@ -858,12 +858,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
       const status = await callDevice('poly_jit_prepare_inputs', [ctx, ptr, tensors.length, 1])
-      if (status === -1) {
-        const record = copyContextDiagnostic(ctx)
-        const error = diagnosticError(record, 'JIT operation failed')
-        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
-        throw error
-      }
+      if (status === -1) throw diagnosticError(copyContextDiagnostic(ctx), 'JIT operation failed')
       return status
     })
   }
@@ -874,12 +869,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
       const status = await callDevice('poly_jit_run', [jit, ptr, tensors.length])
-      if (status === -1) {
-        const record = copyContextDiagnostic(ctx)
-        const error = diagnosticError(record, 'JIT operation failed')
-        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
-        throw error
-      }
+      if (status === -1) throw diagnosticError(copyContextDiagnostic(ctx), 'JIT operation failed')
       return status
     })
   }
@@ -896,12 +886,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       await ensureWebGPU()
       const ptr = writePtrArrayScratch(tensors)
       const status = await callDevice('poly_jit_end_capture', [jit, ptr, tensors.length])
-      if (status === -1) {
-        const record = copyContextDiagnostic(ctx)
-        const error = diagnosticError(record, 'JIT operation failed')
-        if (record.code === 'JIT_CAPTURE_FAILED') error.message = "didn't jit anything"
-        throw error
-      }
+      if (status === -1) throw diagnosticError(copyContextDiagnostic(ctx), 'JIT operation failed')
       return status
     })
   }

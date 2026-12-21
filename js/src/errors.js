@@ -18,6 +18,9 @@ class PolyWasmSyncUnsupported extends Error {
 
 function diagnosticError(diagnostic, fallback = 'polygrad operation failed') {
   const error = new Error(diagnostic.code === 'OPERATION_FAILED' ? fallback : diagnostic.message || fallback)
+  // Preserve the JS spelling only for the original empty-capture message.
+  if (diagnostic.code === 'JIT_CAPTURE_FAILED' && diagnostic.message === "didn't JIT anything")
+    error.message = "didn't jit anything"
   error.code = diagnostic.code
   error.phase = diagnostic.phase
   error.diagnostic = { ...diagnostic }

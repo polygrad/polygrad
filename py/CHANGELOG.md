@@ -14,6 +14,9 @@ bindings require frontend revision 1 and C ABI 109.
 - Update symbolic output sizes on JIT replay. Bind nested tensor inputs by
   path, including dictionary keys and dataclass fields. Returned inputs and
   views refer to the current call's storage.
+- Fix JIT capture when a matrix product and another operation share a
+  slice, including slices reinterpreted with `bitcast`. Report unresolved
+  call arguments separately from empty captures.
 - Restore nested `Context` settings on exit. `Context(JIT=0)` runs the
   original function without advancing capture or replay.
 - Preserve storage during device placement, optimizer updates and rollback
