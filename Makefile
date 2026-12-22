@@ -1218,9 +1218,18 @@ bench-py-eager: build/libpolygrad.so
 	@test -n "$(PY_PERF_BASELINE)" || { echo 'Set PY_PERF_BASELINE to the baseline package interpreter'; exit 2; }
 	$(PARITY_PY) bench/bench_python_eager.py --baseline-python "$(PY_PERF_BASELINE)" --output "$(PY_PERF_OUTPUT)"
 
+OPTIMIZER_OUTPUT ?= temp/optimizer-scaling.json
+OPTIMIZER_PARAMS ?= 16 96
+.PHONY: bench-optimizer-scaling
+bench-optimizer-scaling:
+	$(PARITY_PY) bench/bench_optimizer_scaling.py --cc '$(RELEASE_CC)' --output "$(OPTIMIZER_OUTPUT)" \
+		--params $(OPTIMIZER_PARAMS) $(if $(OPTIMIZER_BASELINE),--baseline "$(OPTIMIZER_BASELINE)")
+
 test-release-py-performance: build/libpolygrad.so
 	$(PARITY_PY) bench/bench_python_eager.py --prepare-baseline --output "$(PY_PERF_OUTPUT)" \
 		$(if $(PY_PERF_BASELINE_SDIST),--baseline-sdist "$(PY_PERF_BASELINE_SDIST)")
+	$(PARITY_PY) bench/bench_optimizer_scaling.py --cc '$(RELEASE_CC)' \
+		--output "$(dir $(PY_PERF_OUTPUT))optimizer-scaling.json" --params 16 96 256
 
 # Default-runtime assertions stay unchanged; explicit-owner lanes reuse the
 # existing NN numerical and gradient bodies, not a second set of expectations.

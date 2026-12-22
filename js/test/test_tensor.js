@@ -2212,6 +2212,31 @@ async function runTensorTests(pg, createRuntime) {
     } finally { await other.dispose() }
   })
 
+  if (caps.core === 'wasm' && caps.device === 'webgpu') {
+    await test('jit holds borrowed Tensor owners across async capture completion', isolatedRuntime(async rt => {
+      const ffi = rt._core.ffi, end = ffi.poly_jit_end_capture_async
+      const f = rt.jitAsync(x => x.add(2))
+      let capture
+      ffi.poly_jit_end_capture_async = async (jit, handles) => {
+        capture = rt._jitCapture
+        await Promise.resolve()
+        assert(capture && capture._captureOwners?.length === handles.length, 'owners missing during capture')
+        assert(handles.every((h, i) => h === capture._captureOwners[i]._tensor), 'borrowed handles changed')
+        return end(jit, handles)
+      }
+      try {
+        for (const v of [3, 5, 7]) {
+          const y = await f(new rt.Tensor([v], {dtype:'float32'}))
+          assertClose(await y.toArrayAsync(), [v+2])
+        }
+        assert(capture && capture._captureOwners === null, 'owners leaked after capture')
+      } finally {
+        ffi.poly_jit_end_capture_async = end
+        await f.dispose()
+      }
+    }))
+  }
+
   await test('jit correctness validates paths and returns current aliases', async () => {
     const f = pg.jitAsync(a => [a.x, a.x.sub(a.y), a.x.reshape([1, 1])])
     try {
@@ -2226,6 +2251,37 @@ async function runTensorTests(pg, createRuntime) {
       try { await f({y:Tensor.ones(1), z:Tensor.zeros(1)}) } catch (e) { failure = e }
       assert(failure && /mismatch/.test(failure.message), 'changed key set was replayed')
     } finally { await f.dispose() }
+  })
+
+  for (const prepare of [false, true]) await test(`jit rebinds contiguous subranges prepared=${prepare}`, async () => {
+    // WebGPU materializes a four-byte offset, but can bind a 256-byte
+    // offset directly. Only storage aliases preserve previous results.
+    for (const offset of [1, 64]) {
+      const f = pg.jitAsync(x => [x.contiguous(), x.mul(2)])
+      const views = []
+      try {
+        for (let i = 1; i <= 4; i++) {
+          const values = new Float32Array(offset + 3)
+          values.set([i, i+1], offset)
+          const x = new Tensor(values, {dtype:'float32'})
+          await x.realize()
+          let input = x.shrink([[offset, offset+2]])
+          if (prepare) {
+            input = input.contiguous()
+            await input.realize()
+          }
+          const [view, doubled] = await f(input)
+          assertClose(await doubled.toArrayAsync(), [2*i, 2*i+2])
+          assertClose(await view.toArrayAsync(), [i, i+1])
+          views.push(view)
+        }
+        const copied = !prepare && offset === 1 && views[0].device.toLowerCase() === 'webgpu'
+        for (const [i, view] of views.entries()) {
+          const first = copied && i > 0 ? 4 : i+1
+          assertClose(await view.toArrayAsync(), [first, first+1])
+        }
+      } finally { await f.dispose() }
+    }
   })
 
   await test('jit releases alias results independently of their inputs', async () => {
@@ -8915,6 +8971,91 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('backward saves a pending assignment before reading the loss', async () => {
+    const z = new Tensor([1, 2, 3, 4], {dtype: 'float32'})
+    const x = new Tensor([5, 6, 7, 8], {dtype: 'float32'})
+    z.assign(z.mul(x))
+    const loss = z.square().sum()
+    const [grad] = loss.gradient(x)
+    assertClose(await loss.toArrayAsync(), [1634])
+    assertClose(await grad.toArrayAsync(), [10, 48, 126, 256])
+    await grad.dispose(); await loss.dispose(); await x.dispose(); await z.dispose()
+  })
+
+  await test('backward keeps weight gradients with a live batch source', async () => {
+    for (const readFirst of [true, false]) {
+      const t = a => new Tensor(a, {dtype: 'float32'}).realize()
+      const b = await t([0, 0]), batch = await t([3, 2]), w = await t([2, 4])
+      b.assign(batch)
+      const loss = b.mul(w).sum()
+      if (readFirst) assertClose(await loss.toArrayAsync(), [14])
+      await loss.backward()
+      const dw = w.grad, db = batch.grad
+      assertClose(await dw.toArrayAsync(), [3, 2])
+      if (!readFirst) assertClose(await db.toArrayAsync(), [2, 4])
+      for (const value of [dw, db, loss, w, batch, b]) if (value) await value.dispose()
+    }
+  })
+
+  await test('backward distinguishes a stored parameter from its former inputs', async () => {
+    const t = a => new Tensor(a, {dtype:'float32'})
+    const w = await t([2,4]).realize(), b = await t([0,0]).realize()
+    w.assign(w.mul(.5))
+    b.assign(t([5,6]))
+    const loss = w.mul(b).sum()
+    assertClose(await loss.toArrayAsync(), [17])
+    const [dw] = loss.gradient(w)
+    assertClose(await dw.toArrayAsync(), [5,6])
+    const scale = await t([2,4]).realize()
+    scale.assign(scale.mul(.5))
+    const squared = scale.square().sum()
+    assertClose(await squared.toArrayAsync(), [5])
+    await squared.backward()
+    assertClose(await scale.grad.toArrayAsync(), [2,4])
+    for (const tensor of [dw, loss, w, b, squared, scale]) await tensor.dispose()
+  })
+
+  await test('backward saves functional slice inputs before realization', async () => {
+    const z = new Tensor([1,2,3,4], {dtype:'float32'}), x = new Tensor([7,8], {dtype:'float32'})
+    z.setitem({start:2, stop:4}, x)
+    const loss = z.square().sum().add(x.sum())
+    const [grad] = loss.gradient(x)
+    await z.realize()
+    assertClose(await grad.toArrayAsync(), [15,17])
+    for (const tensor of [grad, loss, x, z]) await tensor.dispose()
+  })
+
+  await test('backward saves nested writes through contiguous', async () => {
+    const a = await new Tensor([1,2,3,4], {dtype:'float32'}).realize()
+    const x = await new Tensor([5,6,7,8], {dtype:'float32'}).realize()
+    a.assign(a.mul(2))
+    const z = a.contiguous()
+    z.assign(z.mul(x))
+    const loss = z.sum(), [gx] = loss.gradient(x)
+    assertClose(await loss.toArrayAsync(), [140])
+    assertClose(await gx.toArrayAsync(), [2,4,6,8])
+    for (const tensor of [gx, loss, z, x, a]) await tensor.dispose()
+  })
+
+  await test('backward on a derived loss preserves slice gradients through readback', async () => {
+    for (const realized of [false, true]) {
+      const z = new Tensor([1, 2, 3, 4], {dtype: 'float32'})
+      const x = new Tensor([10, 20], {dtype: 'float32'})
+      if (realized) await z.realize()
+      const slice = {start: 0, stop: 2}
+      const view = z.getitem(slice)
+      const product = view.mul(x)
+      view.assign(product)
+      await product.dispose()
+      z.setitem(slice, view)
+      const loss = z.square().sum().mul(1)
+      await loss.backward()
+      assertClose(await loss.toArrayAsync(), [1725])
+      assertClose(await x.grad.toArrayAsync(), [20,160])
+      await loss.dispose(); await view.dispose(); await x.dispose(); await z.dispose()
+    }
+  })
+
   await test('indexed multiply backward uses values before the realized write', async () => {
     const z = new Tensor([1, 2, 3, 4], {dtype: 'float32'})
     const x = new Tensor([10, 20], {dtype: 'float32'})
@@ -8930,6 +9071,13 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await loss.toArray(), [1725])
     assertClose(await x.grad.toArray(), [20, 160])
     await loss.dispose(); await view.dispose(); await x.dispose(); await z.dispose()
+  })
+
+  await test('full reduction after repeat preserves multiplicity', async () => {
+    const x = new Tensor([[1, 2, 3], [4, 5, 6]], {dtype:'float32'})
+    const y = x.repeat(2, 1)
+    assertClose(await y.sum().toArrayAsync(), [42])
+    assertClose(await y.mean().toArrayAsync(), [3.5])
   })
 
   await test('chained assignment: Tinygrad read-order semantics', async () => {

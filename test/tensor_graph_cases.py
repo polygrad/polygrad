@@ -1721,6 +1721,12 @@ def case_grad_max_axes():
     return {"physical": raw_gradient(x.max(axis=1).sum(), x)}
 
 
+def case_grad_computed_extremum(op):
+    x = realized_input(2, 3)
+    values = x * x + x
+    return {"physical": raw_gradient(getattr(values, op)(axis=1).sum(), x)}
+
+
 def case_grad_expand_reduce():
     x = realized_empty(1)
     expanded = x.reshape(()).reshape((1,)).expand((5,))
@@ -2044,6 +2050,8 @@ CASES = {
     "grad_no_path_zero": ("tensor", case_grad_no_path_zero),
     "reshape_scalar_roundtrip_expand": ("tensor", case_reshape_scalar_roundtrip_expand),
     "grad_max_axes": ("tensor", case_grad_max_axes),
+    "grad_computed_max": ("tensor", lambda: case_grad_computed_extremum("max")),
+    "grad_computed_min": ("tensor", lambda: case_grad_computed_extremum("min")),
     "nn_batchnorm_initializer": ("tensor", case_nn_batchnorm_initializer),
     "nn_conv2d_initializer": ("tensor", case_nn_conv2d_initializer),
     "nn_linear_initializer": ("tensor", case_nn_linear_initializer),

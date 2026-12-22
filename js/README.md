@@ -368,6 +368,33 @@ the learning rate. With a rate of 0.1, the first update moves the slope
 to 1.2 and the intercept to 0.4. The quickstart's `fit` repeats the
 calculation with the updated parameters.
 
+To differentiate through an in-place write, call
+`backward()` before reading the written tensor or the loss. Reading first
+can silently drop the dependency and produce a missing or zero gradient.
+For example, after `b.assign(batch)`, a read can leave `batch.grad` unset
+even when the weight gradients are correct. Use `b.assign(batch.detach())`
+if the batch is data that needs no gradient.
+
+When updating parameters manually, realize all gradients before the first
+update. Realizing each parameter update separately can make a later gradient
+use a weight that already changed. Use `optimizer.step()` on CPU or
+`await optimizer.stepAsync()` on WebGPU to update the parameters together.
+
+If two gradients read each other's parameters, as in `a.mul(b).sum()`,
+the optimizer can report a cycle in the assignment graph. After backward,
+realize the two gradients together with `await da.realizeAsync(db)`
+before the update.
+
+For logging, keep `const grad = w.grad` after backward and save the values
+before the update with `const saved = grad ? [...await grad.toArrayAsync()] : null`.
+Reading the same lazy gradient after the step can recompute it using the
+updated weights. Dispose the gradient when you and the optimizer are done
+with it.
+
+Read the loss before calling `optimizer.step()` to log the value for this
+step. A pending expression can see later updates. To save a snapshot,
+realize `x.clone()` before changing `x` and await completion on WebGPU.
+
 ### Write a training step
 
 Fit a linear model to two observations with two features each. The model

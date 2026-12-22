@@ -364,6 +364,32 @@ In an ordinary Tensor program, Polygrad builds the physical graph as
 you write the expression. It schedules pending work when you request
 the result. This path does not require a separate placement step.
 
+An unevaluated expression can observe later writes to its inputs. To log
+the loss for a training step, build its gradients first and read the loss
+before updating the parameters. Realize a clone before changing its source
+if you need a snapshot.
+
+To differentiate through an in-place write, call
+`backward()` before reading the written tensor or the loss. Reading first
+can silently drop the dependency and produce a missing or zero gradient.
+For example, after `b.assign(batch)`, a read can leave `batch.grad` unset
+even when the weight gradients are correct. Use `b.assign(batch.detach())`
+if the batch is data that needs no gradient.
+
+Avoid calling `p.assign(p - lr * p.grad).realize()` in a loop over parameters.
+Later gradients can read weights that the loop already changed. Use
+`optimizer.step()` or realize all gradients together with
+`Tensor.realize(*(p.grad for p in params))` before the first manual update.
+
+If two gradients read each other's parameters, as in `(a * b).sum()`,
+the optimizer can report a cycle in the assignment graph. After backward,
+call `Tensor.realize(a.grad, b.grad)` before the update.
+
+For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
+Reading `w.grad` again after the step can recompute it using the updated
+weights, even if you read it earlier. To keep the gradient on the device,
+call `w.grad.realize()` before the step.
+
 ```text
 Tensor operations ─┐
                    ├── physical graph ── schedule (LINEAR) ── execution
@@ -1638,8 +1664,11 @@ make test-release PYTHON=/path/to/test/python PARITY_PY=/path/to/parity/python \
 
 Run `make test-semantic-invariants` to compare typed outputs, gradients and
 JIT replay with independent NumPy results. Override `INVARIANT_SEED` to vary
-the generated inputs. Acceptance includes CPU, interpreter and CUDA, with
-separate processes for fresh and cached compiler searches.
+the graphs and their inputs. Acceptance includes CPU, interpreter and CUDA,
+with separate processes for fresh and cached compiler searches. It also
+repeats the graph and extremum-gradient checks with GCC. Use
+`make test-semantic-invariants INVARIANT_CC="gcc gcc-13"` to exercise
+additional installed compilers locally.
 
 This gate includes `make test-gc-stress`. To investigate an ownership failure
 in another test, set `POLY_GC_STRESS=1` before creating the context. This
@@ -1891,6 +1920,21 @@ Use an idle machine and matching Python/NumPy versions. Nine alternating
 candidate/baseline pairs retain all samples without retries. Every workload must
 meet its 1.02 median ratio limit. Numerical results and library origins are checked.
 The report is `temp/python-eager-performance.json`.
+
+Run `make bench-optimizer-scaling OPTIMIZER_BASELINE=HEAD` before committing
+changes to graph traversal, autograd or realization. It builds both CPU
+libraries from source and times eager SGD and Adam separately with 16 and
+96 parameter tensors. Omit the baseline to compare against 0.8.2. The
+corresponding commit must be in the local Git history.
+
+Release checks also include 256 tensors. Run the same sizes locally with
+`make bench-optimizer-scaling OPTIMIZER_PARAMS="16 96 256"`. Each process
+warms up for three steps and times the next three. For every optimizer
+and size, the median candidate/baseline step ratio across six alternating
+pairs must be at most 1.05. Final parameter bytes must match. The report
+also flags slower first steps, backward passes and full training iterations.
+The first step can reuse cached kernels. Find the local results in
+`temp/optimizer-scaling.json`.
 
 For opt-in CPU tile selection, `make bench-cpu-tiles` accepts
 `CPU_TILE_BENCH_ARGS='--baseline /path/to/baseline/build/libpolygrad.so --candidate /path/to/candidate/build/libpolygrad.so --output /path/to/results.json'`.

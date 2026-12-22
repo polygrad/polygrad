@@ -58,7 +58,7 @@ function sameHandle(ffi, a, b) {
 }
 
 function outputAliases(ffi, inputs, outputs) {
-  const base = t => ffi.poly_uop_key(ffi.poly_uop_base(ffi.poly_tensor_uop(t._tensor)))
+  const base = t => ffi.poly_uop_key(ffi.poly_tensor_jit_view_base(t._tensor))
   const slots = new Map(inputs.map((t, i) => [base(t), i]))
   const aliases = new Map()
   for (const t of outputs) {
@@ -476,8 +476,10 @@ function createBoundJit(runtime) {
           if (this._capturePending.length) await Promise.all(this._capturePending)
           if (runtime._usesAsyncHostBridge()) {
             outputs = await realizeReturnAsync(ret, Tensor)
-            const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
-            if (await ffi.poly_jit_end_capture_async(this._jit, liveHandles) !== 0)
+            // WeakRef.deref() keeps wrappers through this job only. Keep the
+            // owners of borrowed handles through every Asyncify suspension.
+            this._captureOwners = Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx)
+            if (await ffi.poly_jit_end_capture_async(this._jit, tensorHandles(this._captureOwners)) !== 0)
               throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT capture failed')
           } else {
             // No unconditional await: synchronous authors close CPU capture
@@ -499,6 +501,7 @@ function createBoundJit(runtime) {
           throw err
         } finally {
           this._capturePending = []
+          this._captureOwners = null
           runtime._jitCapture = null
         }
         Tensor._retainCaptured(outputs)

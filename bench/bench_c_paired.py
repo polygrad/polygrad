@@ -55,9 +55,9 @@ def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(work, spec, cc, env):
-    # Each Makefile must see its own includes and parse-time inputs. Both
-    # revisions use the current benchmark driver and identical CPU flags.
+def prepare(work, spec, cc, env, *, target='build/bench_smoke'):
+    # Each revision supplies its own build inputs. The driver and CPU flags
+    # are shared, including when benchmarking the library via Python.
     work.mkdir(parents=True, exist_ok=False)
     baseline, candidate = work / 'baseline', work / 'candidate'
     baseline.mkdir()
@@ -69,7 +69,7 @@ def prepare(work, spec, cc, env):
     # sources are exercised without copying local builds or benchmark outputs.
     tracked = subprocess.check_output(['git', 'ls-files', '--cached', '-z'], cwd=ROOT)
     new_sources = subprocess.check_output(
-        ['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'src', 'vendor'], cwd=ROOT)
+        ['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'src', 'vendor', 'py/polygrad'], cwd=ROOT)
     for path in os.fsdecode(tracked + new_sources).split('\0'):
         source = ROOT / path
         if source.is_file() or source.is_symlink():
@@ -78,17 +78,18 @@ def prepare(work, spec, cc, env):
             shutil.copy2(source, dest, follow_symlinks=False)
     builds = {}
     for label, tree in [('baseline', baseline), ('candidate', candidate)]:
-        (tree / 'bench').mkdir(exist_ok=True)
-        shutil.copyfile(ROOT / 'bench/bench_smoke.c', tree / 'bench/bench_smoke.c')
-        command = ['make', '-j1', 'build/bench_smoke', f'CC={cc}', f'PYTHON={sys.executable}',
+        if target == 'build/bench_smoke':
+            (tree / 'bench').mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / 'bench/bench_smoke.c', tree / 'bench/bench_smoke.c')
+        command = ['make', '-j1', target, f'CC={cc}', f'PYTHON={sys.executable}',
                    'HAS_CUDA=0', 'HAS_HIP=0', 'HAS_X86=0',
                    'CFLAGS_RELEASE=-std=c11 -D_POSIX_C_SOURCE=200809L -pipe -Isrc -O2']
         with (work / f'{label}-build.log').open('w') as log:
             log.write(shlex.join(command) + '\n')
             log.flush()
             subprocess.run(command, cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-        builds[label] = dict(command=command, executable=str(tree / 'build/bench_smoke'),
-                             sha256=file_hash(tree / 'build/bench_smoke'),
+        builds[label] = dict(command=command, executable=str(tree / target),
+                             sha256=file_hash(tree / target),
                              sources={str(p.relative_to(tree)): file_hash(p) for p in sorted(tree.rglob('*'))
                                       if p.name == 'Makefile' or p.suffix in ('.c', '.h', '.mk')})
     return builds

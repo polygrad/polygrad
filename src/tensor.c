@@ -592,14 +592,20 @@ int poly_tensor_apply_realize_map_tracked(
       int slot = rewrite_slots[rewrite];
       PolyTensor *tensor = snapshot_tensors[slot];
       if (!updates[snapshot_indices[slot]]) continue;
-      if (poly_uop_retain(ctx, snapshot_roots[slot]) != 0) {
-        poly_tensor_finish_realize_map(ctx, *snapshots, *n_snapshots, false);
-        *snapshots = NULL;
-        *n_snapshots = 0;
-        goto cleanup;
+      if (poly_uop_retain(ctx, snapshot_roots[slot]) != 0) goto rollback;
+      PolyTensor *owner = poly_tensor_retain(tensor);
+      if (!owner) {
+        poly_uop_release(ctx, snapshot_roots[slot]);
+        goto rollback;
       }
-      (*snapshots)[(*n_snapshots)++] = (PolyTensorRealizeSnapshot
-      ){poly_tensor_retain(tensor), snapshot_roots[slot], tensor->role, tensor->device};
+      /* Rollback may only see snapshots that own both references. */
+      PolyTensorRealizeSnapshot *saved = &(*snapshots)[*n_snapshots];
+      *saved = (PolyTensorRealizeSnapshot
+      ){.tensor = owner,
+        .physical = snapshot_roots[slot],
+        .role = owner->role,
+        .device = owner->device};
+      (*n_snapshots)++;
     }
   }
   for (int i = 0; i < n_tensors; i++) {
@@ -622,7 +628,12 @@ int poly_tensor_apply_realize_map_tracked(
     tensor_replace_roots_commit(tensor, tensor->uop_logical, realized, role, tensor_device);
   }
   rc = 0;
+  goto cleanup;
 
+rollback:
+  poly_tensor_finish_realize_map(ctx, *snapshots, *n_snapshots, false);
+  *snapshots = NULL;
+  *n_snapshots = 0;
 cleanup:
   poly_map_destroy(scope_map);
   poly_map_destroy(exact);
@@ -866,8 +877,34 @@ PolyTensor *poly_tensor_create_result_like(
   return poly_tensor_create_result(ctx, inputs, 1, uop_logical, uop_physical, role, device);
 }
 
-static PolyUOp *rebind_jit_view_root(PolyCtx *ctx, PolyUOp *view, PolyUOp *input) {
-  PolyUOp *from = poly_uop_base(view), *to = poly_uop_base(input), *out = NULL;
+PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor) {
+  if (!tensor || !tensor->owner_ctx) return NULL;
+  PolyUOp *base = poly_uop_base(tensor->uop_physical);
+  /* Realization leaves CONTIGUOUS over a proven storage subrange intact.
+   * There is no copy CALL to refresh that alias on replay. */
+  if (base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1) {
+    PolyUOp *storage;
+    PolyShape shape;
+    int64_t numel;
+    size_t offset;
+    if (poly_uop_contiguous_view_info(
+            tensor->owner_ctx, base->src[0], &storage, &shape, &numel, &offset
+        ))
+      return storage;
+  }
+  return base;
+}
+
+static PolyUOp *jit_logical_view_base(PolyUOp *root) {
+  /* The physical alias proof precedes logical rebinding. A portable
+   * marker has no residency on which to repeat that proof. */
+  PolyUOp *base = poly_uop_base(root);
+  return base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1 ? poly_uop_base(base->src[0])
+                                                                    : base;
+}
+
+static PolyUOp *rebind_jit_view_root(PolyCtx *ctx, PolyUOp *view, PolyUOp *from, PolyUOp *to) {
+  PolyUOp *out = NULL;
   if (!from || !to || from->op != POLY_OP_BUFFER || to->op != POLY_OP_BUFFER ||
       poly_uop_numel(ctx, from) < 0 || poly_uop_numel(ctx, from) != poly_uop_numel(ctx, to) ||
       !poly_dtype_eq(from->dtype, to->dtype))
@@ -879,10 +916,16 @@ PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTens
   PolyTensor *sources[] = {view, input};
   int state = tensor_result_logical_state(ctx, sources, 2);
   if (state < 0 || !view || !input || view->device != input->device) return NULL;
-  PolyUOp *physical = rebind_jit_view_root(ctx, view->uop_physical, input->uop_physical);
-  PolyUOp *logical = state == POLY_LOGICAL_AVAILABLE
-                         ? rebind_jit_view_root(ctx, view->uop_logical, input->uop_logical)
-                         : NULL;
+  PolyUOp *physical = rebind_jit_view_root(
+      ctx, view->uop_physical, poly_tensor_jit_view_base(view), poly_tensor_jit_view_base(input)
+  );
+  PolyUOp *logical = NULL;
+  if (physical && state == POLY_LOGICAL_AVAILABLE) {
+    logical = rebind_jit_view_root(
+        ctx, view->uop_logical, jit_logical_view_base(view->uop_logical),
+        jit_logical_view_base(input->uop_logical)
+    );
+  }
   return poly_tensor_create_result(
       ctx, sources, 2, logical, physical, POLY_TENSOR_VALUE, input->device
   );

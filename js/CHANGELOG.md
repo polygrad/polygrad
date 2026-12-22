@@ -5,8 +5,21 @@
 Upgrade custom native addons and Wasm builds together with the JavaScript
 package. The bindings require frontend revision 1 and C ABI 109.
 
+- Fix full sums and means of repeated tensors. Compare computed floating-point
+  values with their own stored maximum or minimum during backward so rounding
+  differences cannot erase the winning gradient. In a 512 × 256 float32
+  polynomial followed by a maximum, the extra 512 KiB temporary made warm
+  gradient runs 15–38% slower on a Ryzen 7 5800HS and 20% slower on an
+  RTX 3060 Laptop. The cost depends on the expression and memory layout.
+- Preserve gradients through nested pending assignments, slices and transfers.
+  Call `backward()` before reading the written tensor or loss. Reading first
+  can silently lose a gradient. For example, after `b.assign(batch)` with a
+  live, realized input, reading the loss first can leave `batch.grad` unset
+  even when the weight gradients are correct.
+- Rebind contiguous slices to the current JIT input on replay.
 - Reject tensors from other runtimes before passing their handles to the
   core, even when separate Wasm instances use the same numeric address.
+- Keep Tensor owners alive while WebGPU JIT capture is suspended.
 - Bind nested JIT inputs by path. Returned inputs and views use the current
   call's storage. Replayed retained handles can be disposed independently.
 - Fix JIT capture when a matrix product and another operation share a

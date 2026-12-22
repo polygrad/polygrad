@@ -5,6 +5,19 @@
 Upgrade Python and JavaScript together with any custom core builds. The
 bindings check frontend revision 1 in addition to C ABI 109.
 
+- Fix full sums and means of repeated tensors. Compare computed floating-point
+  values with their own stored maximum or minimum during backward so rounding
+  differences cannot erase the winning gradient. In a 512 × 256 float32
+  polynomial followed by a maximum, the extra 512 KiB temporary made warm
+  gradient runs 15–38% slower on a Ryzen 7 5800HS and 20% slower on an
+  RTX 3060 Laptop. The cost depends on the expression and memory layout.
+- Preserve gradients through nested pending assignments, slices and transfers.
+  Call `backward()` before reading the written tensor or loss. Reading first
+  can silently lose a gradient. For example, after `b.assign(batch)` with a
+  live, realized input, reading the loss first can leave `batch.grad` unset
+  even when the weight gradients are correct.
+- Rebind contiguous slices to the current JIT input on replay. Keep Python
+  and WebGPU Tensor owners alive through capture when garbage collection runs.
 - Preserve pre-write values for eager gradients through in-place updates,
   even when a custom backward callback triggers buffer collection. Build the
   gradient before realizing the write. Use an out-of-place expression if

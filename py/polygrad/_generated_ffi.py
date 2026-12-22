@@ -242,6 +242,8 @@ def bind(lib):
     lib.poly_tensor_isinf_flags.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool]
     lib.poly_tensor_isnan.restype = ctypes.c_void_p
     lib.poly_tensor_isnan.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_jit_view_base.restype = ctypes.c_void_p
+    lib.poly_tensor_jit_view_base.argtypes = [ctypes.c_void_p]
     lib.poly_tensor_layernorm_apply.restype = ctypes.c_void_p
     lib.poly_tensor_layernorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_double]
     lib.poly_tensor_layernorm_axes_apply.restype = ctypes.c_void_p

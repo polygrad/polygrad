@@ -228,9 +228,8 @@ static PolyUOp *simplify_merge_adjacent(PolyCtx *ctx, PolyUOp *root, const PolyB
   if (off < 0 || root->n_src <= off + 1) return NULL;
   for (int i = off; i < root->n_src; i++)
     if (root->src[i]->op != POLY_OP_RANGE) return NULL;
-  PolyUOp *best = root;
-  int best_cost = count_divmod(ctx, root);
-  if (best_cost < 0) return NULL;
+  int original_cost = count_divmod(ctx, root);
+  if (original_cost < 0) return NULL;
   int n_rng = root->n_src - off;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n_topo);
@@ -254,17 +253,19 @@ static PolyUOp *simplify_merge_adjacent(PolyCtx *ctx, PolyUOp *root, const PolyB
         }
       }
       if (!same_reduces) continue;
-      PolyUOp *cand = try_merge_two_ranges(ctx, best, r0, r1);
+      PolyUOp *cand = try_merge_two_ranges(ctx, root, r0, r1);
       if (!cand) continue;
       int cost = count_divmod(ctx, cand);
-      if (cost >= 0 && cost <= best_cost) {
-        best = cand;
-        best_cost = cost;
+      if (cost >= 0 && cost <= original_cost && cand != root) {
+        /* A merge invalidates both the range pairs and their reduction
+         * membership. Restart on the new root (tinygrad dc04c7820). */
+        poly_uop_toposort_free(topo);
+        return cand;
       }
     }
   }
   poly_uop_toposort_free(topo);
-  return (best != root) ? best : NULL;
+  return NULL;
 }
 
 static PolyMap *current_range_ctx(void) {

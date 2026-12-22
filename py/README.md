@@ -262,6 +262,31 @@ either parameter a little lowers the loss here. Plain stochastic gradient
 descent (SGD) subtracts each gradient times the learning rate. With a rate
 of 0.1, the first update moves the slope to 1.2 and the intercept to 0.4.
 
+To differentiate through an in-place write, call
+`backward()` before reading the written tensor or the loss. Reading first
+can silently drop the dependency and produce a missing or zero gradient.
+For example, after `b.assign(batch)`, a read can leave `batch.grad` unset
+even when the weight gradients are correct. Use `b.assign(batch.detach())`
+if the batch is data that needs no gradient.
+
+Avoid calling `p.assign(p - lr * p.grad).realize()` in a loop over parameters.
+Later gradients can read weights that the loop already changed. Use
+`optimizer.step()` or realize all gradients together with
+`Tensor.realize(*(p.grad for p in params))` before the first manual update.
+
+If two gradients read each other's parameters, as in `(a * b).sum()`,
+the optimizer can report a cycle in the assignment graph. After backward,
+call `Tensor.realize(a.grad, b.grad)` before the update.
+
+For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
+Reading `w.grad` again after the step can recompute it using the updated
+weights, even if you read it earlier. To keep the gradient on the device,
+call `w.grad.realize()` before the step.
+
+Read `loss.item()` before `optimizer.step()` to log the value for this step.
+A pending expression can see later parameter updates.
+Use `x.clone().realize()` before modifying `x` to save a snapshot.
+
 ### Write a training loop
 
 With two input features, the prediction becomes `w1*x1 + w2*x2 + b`.

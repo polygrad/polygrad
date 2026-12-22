@@ -106,7 +106,11 @@ static PolyUOp *poly_jit_tensor_base(PolyTensor *tensor) {
 }
 
 static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
-  return (PolyUOp *)poly_uop_get_buffer_identity(poly_jit_tensor_base(tensor));
+  PolyUOp *base = poly_jit_tensor_base(tensor);
+  /* Only resolve this alias after input realization. A pending
+   * CONTIGUOUS may still need a copy, and must pass the readiness check. */
+  if (base && base->op == POLY_OP_CONTIGUOUS) base = poly_tensor_jit_view_base(tensor);
+  return (PolyUOp *)poly_uop_get_buffer_identity(base);
 }
 
 static int poly_jit_prepare_inputs_impl(

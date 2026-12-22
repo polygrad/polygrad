@@ -11,6 +11,262 @@ from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
 
 
+@pytest.mark.parametrize('dtype', [np.int32, np.float32])
+def test_repeat_full_reduction(dtype):
+    a = np.arange(1, 7, dtype=dtype).reshape(2, 3)
+    x = Tensor(a)
+    for y in (x.repeat(2, 1), x.reshape(1, 2, 3).expand(2, 2, 3).reshape(4, 3)):
+        assert y.sum().item() == 42
+        assert y.square().sum().item() == 182
+        if dtype == np.float32:
+            assert y.mean().item() == 3.5
+            np.testing.assert_array_equal(y.square().sum().gradient(x)[0].numpy(), 4*a)
+
+
+@pytest.mark.parametrize('n', [16, 64, 127])
+@pytest.mark.parametrize('op', ['min', 'max'])
+def test_extremum_gradient_matches_stored_winners(op, n):
+    a = np.random.RandomState(0).randn(n, 48).astype(np.float32)
+    # A column shift preserves every winner, including exact ties.
+    a[:2, 0] = 9 if op == 'max' else -9
+    x, d = Tensor(a), Tensor(np.zeros_like(a))
+    h = x + x.var(0, keepdim=True) + d
+    g, = getattr(h, op)(0).sum().gradient(d)
+    mask = a == getattr(a, op)(axis=0)
+    np.testing.assert_array_equal(g.numpy(), mask / mask.sum(0))
+
+
+@pytest.mark.parametrize('source', ['contiguous', 'transfer', 'disk'])
+@pytest.mark.parametrize('joint', [False, True])
+def test_pending_assign_reads_previous_version(source, joint, tmp_path):
+    a = np.arange(1, 5, dtype=np.float32)
+    if source == 'disk':
+        path = tmp_path / 'values.bin'
+        a.tofile(path)
+        z = Tensor(path, dtype='float32').to('CPU')
+    elif source == 'transfer':
+        z = (Tensor(a/2, device='INTERP')*2).to('CPU')
+    else:
+        z = (Tensor(a/2, device='CPU')*2).contiguous()
+    x = Tensor([5., 6., 7., 8.], device='CPU')
+    z.assign(z*x)
+    loss = z.square().sum()
+    grad, = loss.gradient(x)
+    if joint:
+        loss.realize(grad)
+    assert loss.item() == 1634
+    np.testing.assert_array_equal(grad.numpy(), [10, 48, 126, 256])
+    if source == 'disk':
+        np.testing.assert_array_equal(np.fromfile(path, dtype=np.float32), a)
+
+
+@pytest.mark.parametrize('real', [False, True])
+@pytest.mark.parametrize('kind', ['assign', 'mixed', 'overlap'])
+@pytest.mark.parametrize('read', ['loss', 'gradient', 'joint'])
+def test_write_chain_gradient(real, kind, read):
+    z, x = Tensor([1., 2., 3., 4.]), Tensor([5., 6., 7., 8.])
+    if real:
+        z.realize()
+    if kind == 'overlap':
+        z[:2] += x[:2]
+        z[1:3] *= x[1:3]
+        expected = [12, 1344, 126, 0]
+    else:
+        z.assign(z*x)
+        if kind == 'mixed':
+            z[:2] += 1
+        expected = [12, 52, 126, 256] if kind == 'mixed' else [10, 48, 126, 256]
+    loss = z.square().sum()
+    g, = loss.gradient(x)
+    if read == 'gradient':
+        g.realize()
+    if read == 'joint':
+        loss.realize(g)
+    assert loss.item() == {'assign': 1634, 'mixed': 1670, 'overlap': 2797}[kind]
+    np.testing.assert_array_equal(g.numpy(), expected)
+
+
+@pytest.mark.parametrize('real', [False, True])
+@pytest.mark.parametrize('backward', [False, True])
+def test_read_written_loss_after_building_gradient(real, backward):
+    z, x = Tensor([1., 2., 3., 4.]), Tensor([5., 6., 7., 8.])
+    if real:
+        z.realize()
+    z[:2] *= x[:2]
+    loss = z.square().sum()
+    if backward:
+        loss.backward()
+        grad = x.grad
+    else:
+        grad, = loss.gradient(x)
+    assert loss.item() == 194
+    np.testing.assert_array_equal(grad.numpy(), [10., 48., 0., 0.])
+
+
+@pytest.mark.parametrize('transfer, coupled', [(False, False), (False, True), (True, False)])
+def test_nested_pending_write_operand(transfer, coupled):
+    a = Tensor([1., 2., 3., 4.], device='INTERP' if transfer else Device.DEFAULT).realize()
+    x = Tensor([5., 6., 7., 8.], device='CPU' if transfer else a.device).realize()
+    a.assign(a * (x if coupled else 2.0))
+    z = a.to('CPU') if transfer else a.contiguous()
+    if transfer:
+        a.assign(a * 10.)
+    z.assign(z * x)
+    loss = z.sum() + a.to('CPU').sum() if transfer else z.sum()
+    gx, = loss.gradient(x)
+    assert loss.item() == (340 if transfer else 500 if coupled else 140)
+    np.testing.assert_array_equal(gx.numpy(), [10, 24, 42, 64] if coupled else [2, 4, 6, 8])
+
+
+def test_min_gradient_reuses_stored_input():
+    x = Tensor([[1., 2.], [1., -3.]]).realize()
+    g, = x.min(0).sum().gradient(x)
+    assert not any(u.op.name == 'CONTIGUOUS' for u in g.uop.toposort())
+    np.testing.assert_array_equal(g.numpy(), [[.5, 0], [.5, 1]])
+
+
+@pytest.mark.parametrize('read', ['value', 'intermediate', 'loss'])
+def test_derived_loss_gradient_before_read(read):
+    z, x = Tensor([1., 2., 3., 4.]).realize(), Tensor([5., 6., 7., 8.]).realize()
+    z[:2] *= x[:2]
+    h = z.square()
+    loss = h.sum() * 1.0
+    gx, = (loss + x.sum()).gradient(x)
+    if read == 'value':
+        z.numpy()
+    elif read == 'intermediate':
+        h.numpy()
+    else:
+        assert loss.item() == 194
+    np.testing.assert_array_equal(gx.numpy(), [11., 49., 1., 1.])
+    np.testing.assert_array_equal(loss.gradient(z)[0].numpy(), [10., 24., 6., 8.])
+    np.testing.assert_array_equal((z.detach()*x).sum().gradient(x)[0].numpy(), [5., 12., 3., 4.])
+    z.assign(Tensor([3., 4., 5., 6.])).realize()
+    np.testing.assert_array_equal((z*x).sum().gradient(x)[0].numpy(), [3., 4., 5., 6.])
+
+
+@pytest.mark.parametrize('read', ['realize', 'double', 'contiguous'])
+def test_functional_setitem_gradient_before_read(read):
+    z, x = Tensor([1., 2., 3., 4.]), Tensor([5., 6., 7., 8.])
+    z[2:] = x[2:]
+    if read == 'contiguous':
+        z = (z * 2).contiguous()
+    gx, = (z.square().sum() + x.sum()).gradient(x)
+    if read == 'double':
+        np.testing.assert_array_equal(z.numpy(), [1., 2., 7., 8.])
+    z.realize()
+    expected = [1., 1., 57., 65.] if read == 'contiguous' else [1., 1., 15., 17.]
+    np.testing.assert_array_equal(gx.numpy(), expected)
+
+
+def test_implicit_backward_ignores_deviceless_literal_after_write():
+    # Keep an unrelated wrapper of the same interned scalar alive.
+    literal = Tensor(.5)
+    w = Tensor([2., 4.]).realize()
+    w.assign(w * .5)
+    loss = w.square().sum()
+    assert loss.item() == 5
+    loss.backward()
+    np.testing.assert_array_equal(w.grad.numpy(), [2., 4.])
+    assert literal.grad is None
+
+
+@pytest.mark.parametrize('realize_view', [False, True])
+def test_disjoint_slice_gradient(realize_view):
+    z, x = Tensor([1., 2., 3., 4.]).realize(), Tensor([5., 6.]).realize()
+    a, b = z.split(2)
+    b.assign(x)
+    (b if realize_view else z).realize()
+    left = a.sum()
+    left.backward()
+    np.testing.assert_array_equal(z.grad.numpy(), [1., 1., 0., 0.])
+    np.testing.assert_array_equal((left + x.sum()).gradient(x)[0].numpy(), [1., 1.])
+
+
+@pytest.mark.parametrize('covered', [True, False])
+def test_overwritten_slice_gradient(covered):
+    z, x = Tensor([1., 2., 3., 4.]).realize(), Tensor([5., 6., 7., 8.]).realize()
+    z[1:3] = x[1:3].square()
+    if covered:
+        z[1:3] = x[1:3] * 2
+    else:
+        z[1:2] = x[1:2] * 2
+    loss = z.sum()
+    grad, = loss.gradient(x)
+    loss.item()
+    np.testing.assert_array_equal(grad.numpy(), [0., 2., 2. if covered else 14., 0.])
+
+
+@pytest.mark.parametrize('detach, read_first', [(False, False), (False, True), (True, True)])
+def test_batch_buffer_and_live_input(detach, read_first):
+    b, batch, w = (Tensor(data).realize() for data in ([0., 0.], [3., 2.], [2., 4.]))
+    b.assign(batch.detach() if detach else batch)
+    loss = (b * w).sum()
+    if read_first:
+        assert loss.item() == 14
+    loss.backward()
+    np.testing.assert_array_equal(w.grad.numpy(), [3., 2.])
+    if detach:
+        assert batch.grad is None
+    elif not read_first:
+        np.testing.assert_array_equal(batch.grad.numpy(), [2., 4.])
+
+
+@pytest.mark.parametrize('read_grad', [False, True])
+def test_read_loss_after_parameter_and_batch_updates(read_grad):
+    w, b = Tensor([2., 4.]).realize(), Tensor([0., 0.]).realize()
+    b.assign(Tensor([3., 2.]))
+    scaled = w*.5
+    w.assign(scaled)
+    for expected in ([18., 16.], [9., 112./9.]):
+        loss = (b*w).square().sum()
+        loss.item()
+        loss.backward()
+        np.testing.assert_allclose(w.grad.numpy(), expected)
+        if read_grad:
+            w.grad.realize()
+        w.assign(w - w.grad/36.)
+        w.grad = None
+
+
+def test_jit_live_snapshot_owns_wrappers():
+    import gc
+    import weakref
+    from polygrad.jit import _live_tensor_array
+
+    x = Tensor([1.]).realize()
+    ref = weakref.ref(x)
+    handles, _ = _live_tensor_array(x._ctx)
+    assert x._tensor in handles
+    del x
+    gc.collect()
+    assert ref() is not None
+    del handles
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.parametrize('prepare', [False, True])
+def test_jit_contiguous_subrange(prepare):
+    @Jit
+    def f(x):
+        return x.contiguous(), (x*2).realize()
+
+    results = []
+    for i in range(1, 5):
+        a = np.arange(6, dtype=np.float32) + i - 1
+        x = Tensor(a).realize()[1:5]
+        y, doubled = f(x.contiguous().realize() if prepare else x)
+        np.testing.assert_array_equal(doubled.numpy(), a[1:5]*2)
+        results.append(y)
+    for i, y in enumerate(results, 1):
+        np.testing.assert_array_equal(y.numpy(), np.arange(i, i+4))
+    # Equal shapes do not make a different subrange interchangeable.
+    shifted = Tensor(a).realize()[2:6]
+    with pytest.raises(JitError, match='mismatch'):
+        f(shifted.contiguous().realize() if prepare else shifted)
+
+
 @pytest.mark.parametrize('square', [False, True])
 @pytest.mark.parametrize('read', ['loss', 'gradient', 'joint'])
 def test_realized_inplace_gradient(square, read):

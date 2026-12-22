@@ -157,6 +157,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_isinf: (a0, a1) => Module._poly_tensor_isinf((a0 || 0), (a1 || 0)),
   poly_tensor_isinf_flags: (a0, a1, a2, a3) => Module._poly_tensor_isinf_flags((a0 || 0), (a1 || 0), +!!a2, +!!a3),
   poly_tensor_isnan: (a0, a1) => Module._poly_tensor_isnan((a0 || 0), (a1 || 0)),
+  poly_tensor_jit_view_base: (a0) => Module._poly_tensor_jit_view_base((a0 || 0)),
   poly_tensor_layernorm_apply: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_layernorm_apply((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), Number(a4), a5),
   poly_tensor_layernorm_axes_apply: (a0, a1, a2, a3, a4, a5, a6) => {
     if (!Array.isArray(a4) || !Number.isInteger(a5) || a5 < 0 || a5 > 64 || a4.length !== a5 * 1) throw new RangeError('invalid dimension array')

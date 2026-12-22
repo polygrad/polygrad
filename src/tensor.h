@@ -408,6 +408,8 @@ PolyTensor *poly_tensor_sparse_categorical_crossentropy(
 
 PolyTensor *poly_tensor_quick_gelu(PolyCtx *ctx, PolyTensor *src);
 
+/* Borrow the storage root of a realized JIT input or output. */
+PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor);
 /* Rebase a captured movement view after JIT input validation. The returned
  * Tensor owns its own roots, so prior calls retain their original inputs. */
 PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTensor *input);

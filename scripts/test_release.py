@@ -65,6 +65,7 @@ def release_gates():
     for gate in gates:
         if gate['target'] == 'test-semantic-invariants':
             gate['variables']['INVARIANT_DEVICES'] = 'CPU INTERP CUDA'
+            gate['variables']['INVARIANT_CC'] = 'gcc'
         elif gate['target'] == 'test-llama-pretrained':
             gate['variables']['LLAMA_TEST_DEVICES'] = 'cpu cuda'
         elif gate['target'] == 'test-py-integer-safety':
@@ -176,7 +177,7 @@ def preflight(variables):
                    ['-c', 'import torch, transformers, onnx, onnxruntime, safetensors'], None))
     checks.append(('SPECIAL_PYTHON', shlex.split(variables.get('SPECIAL_PYTHON', variables.get('PYTHON', sys.executable))) +
                    ['-c', 'import scipy.special'], None))
-    for name, default in (('EMCC', 'emcc'), ('NODE', 'node')):
+    for name, default in (('EMCC', 'emcc'), ('NODE', 'node'), ('INVARIANT_CC', 'gcc')):
         checks.append((name, shlex.split(variables.get(name, default)) + ['--version'], None))
     # Match the installed-package gate's local compiler preference.
     tsc = ROOT / 'js/node_modules/.bin/tsc'

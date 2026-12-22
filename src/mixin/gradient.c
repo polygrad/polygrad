@@ -18,6 +18,7 @@
 #include "uop/ops.h"
 #include "uop/upat.h"
 #include "tensor.h"
+#include "mixin/elementwise.h"
 #include "device.h"
 #include "error.h"
 #include <stdio.h>
@@ -457,13 +458,28 @@ static bool save_write_operands(
     PolyUOp *buf = poly_uop_base(dest);
     while (buf && buf->op == POLY_OP_AFTER && buf->n_src)
       buf = poly_uop_base(buf->src[0]);
-    if (!buf || buf->op != POLY_OP_BUFFER || !poly_buffer_is_allocated(ctx, buf) ||
-        poly_uop_buf_uop(ctx, view) != buf || !grad_walk_contains(needed, n_needed, buf))
-      continue;
-    int j = 0;
-    while (j < n && from[j] != buf)
-      j++;
-    if (j == n) {
+    bool resident = buf && buf->op == POLY_OP_BUFFER && poly_buffer_is_allocated(ctx, buf);
+    if (resident && poly_uop_buf_uop(ctx, view) != buf) continue;
+    /* Callify can map an assignment and its pending destination to the
+     * same storage. A derivative can read through CONTIGUOUS directly.
+     * Give COPY a distinct CSE identity so the live forward map cannot
+     * retarget that read. Both transfers still use the original source. */
+    if (!resident && buf && buf->n_src == 1 &&
+        (buf->op == POLY_OP_COPY || buf->op == POLY_OP_CONTIGUOUS) &&
+        grad_walk_contains(needed, n_needed, buf) && !grad_walk_contains(from, n, buf)) {
+      from[n] = buf;
+      PolyUOp *repl = buf->op == POLY_OP_CONTIGUOUS ? buf->src[0]
+                                                    : poly_uop_tagged(
+                                                          ctx, buf->op, buf->dtype, buf->src, 1,
+                                                          buf->arg, buf->tag == 1 ? 2 : 1
+                                                      );
+      /* Substitution stops at the replacement. Resolve earlier writes
+       * here so the saved read cannot execute them again. */
+      if (!repl || poly_uop_substitute_many_walk(ctx, &repl, 1, from, to, n, &to[n])) goto done;
+      n++;
+    }
+    if (!grad_walk_contains(needed, n_needed, resident ? buf : after)) continue;
+    if (resident && !grad_walk_contains(from, n, buf)) {
       /* A snapshot outside the recorded LINEAR would freeze one iteration
        * into all replays. Reject this case before the write executes. */
       if (ctx->active_jit_capture || ctx->tensor_capture) {
@@ -519,6 +535,27 @@ done:
   free(from);
   free(to);
   return ok;
+}
+
+/* min(x) lowers to -max(-x). Negation of stored data cannot introduce
+ * a rounding difference between the reduction and its equality mask. */
+static bool stored_extremum_input(PolyUOp *values) {
+  PolyUOp *base = poly_uop_base(values);
+  if (base && base->op == POLY_OP_NEG && base->n_src == 1) {
+    base = poly_uop_base(base->src[0]);
+  } else if (base && base->op == POLY_OP_MUL && base->n_src == 2) {
+    for (int i = 0; i < 2; i++) {
+      PolyUOp *scale = base->src[i];
+      while (scale->n_src && (scale->op == POLY_OP_RESHAPE || scale->op == POLY_OP_EXPAND))
+        scale = scale->src[0];
+      if (scale->op == POLY_OP_CONST && scale->arg.kind == POLY_ARG_FLOAT && scale->arg.f == -1.) {
+        base = poly_uop_base(base->src[1 - i]);
+        break;
+      }
+    }
+  }
+  return base &&
+         (base->op == POLY_OP_BUFFER || base->op == POLY_OP_CONTIGUOUS || base->op == POLY_OP_COPY);
 }
 
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
@@ -1295,7 +1332,15 @@ static PolyMap *compute_gradient(
         int64_t axes[POLY_MAX_DIMS];
         for (int i = 0; i < n_axes; i++)
           axes[i] = i;
-        PolyUOp *mask = poly_uop_eq(ctx, u->src[0], u);
+        /* Separate kernels may contract the same expression differently.
+         * Compare the exact values used to find the winners. Plain views
+         * of stored values need no additional materialization. */
+        PolyUOp *values = u->src[0];
+        if (u->n_src == 1 && poly_dtype_is_float(values->dtype) && !stored_extremum_input(values))
+          values = poly_uop_contiguous(ctx, values);
+        if (!values) GRAD_REVERSE_FAIL();
+        PolyUOp *top = values == u->src[0] ? u : poly_uop_replace_src(ctx, u, &values);
+        PolyUOp *mask = top ? poly_uop_eq(ctx, values, top) : NULL;
         PolyDType acc;
         if (!poly_sum_acc_dtype(g->dtype, &acc)) GRAD_REVERSE_FAIL();
         PolyUOp *fmask = mask ? cast_to(ctx, mask, acc) : NULL;

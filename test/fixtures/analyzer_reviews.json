@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-21",
-  "basis": "Clang 14 text paths for 107 units. The GEMM view and JIT diagnostic changes moved three scheduling sites. Checked the same statements, argument bounds and initialization paths against the previous review.",
+  "reviewed_on": "2026-12-22",
+  "basis": "Clang 14 text paths for 107 units. Compared the seven moved statements in range simplification, JIT, gradient and Tensor code with the previous review. Their bounds and initialization paths are unchanged.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -153,7 +153,7 @@
       "src/codegen/opt/tc.h": "cc48c1f6661a3a99b838bb0aa89981208095f4c1e7ad6e43d574f60a78f8bc44",
       "src/codegen/opt/tune.c": "2801b7b9c7890e4de8149844d4df93a609a26d1a46c83748ff430729dbbfd9d6",
       "src/codegen/opt/tune.h": "adeb8cbcf22c373183c889a0a56744a061f9b3911302a1567c87713f49ade769",
-      "src/codegen/simplify.c": "3d54c896970b46797a8be727ea79e565466663307800ee8bf6814fe50048fe36",
+      "src/codegen/simplify.c": "6c42971bbfa54db222f59ffd427962a29a2b4c42aa9faa32c2f137b514ea3ddb",
       "src/codegen/simplify.h": "c0f1f8e598801557b7d50c66b007c8b12d614529348dd77de5f86dd8e79edaf7",
       "src/compiler_query.h": "5167412ea240f419b5d33c711e45b36451fa054f8ff1981009087efbdac478dc",
       "src/core.h": "3d9954117a3c6f2488ed5c4b28b4917084d5d3b9364c8aca61b43f0a9604839f",
@@ -165,7 +165,7 @@
       "src/diagnostic_layout.h": "e6eb16c3a2b62b5c6549a1762156841dbb55a12ad934a7af46a779e169445bc6",
       "src/dtype.c": "605e4215137911b90f4aca27aab970b34b3ddfc989f7276c1319122c4c00a655",
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
-      "src/engine/jit.c": "4f6763a4739406c5691a45b2808f926fe9a6bd69d7cb41ef33e9c90cb9d2ec51",
+      "src/engine/jit.c": "7cf4532592775579ce74a06ab2070d98808f9b452e0b683f6967f8cd63d1412c",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "69c39b8959352e95ac75feff13f73387c87061b7120d14588e8bc5dc850e5ca1",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
@@ -209,7 +209,7 @@
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
       "src/mixin/elementwise.c": "a18963ce6dc5bacf1e2845daa7a43a7ff414df99df623dbcf03888df62b91e0a",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
-      "src/mixin/gradient.c": "b081cc51bc0b3a52fdb3fc5d4b31c82d28ac5e7887924a864d476e7b314d7b69",
+      "src/mixin/gradient.c": "fead29ba7f031dac34c891f662a144193c1cafd3d6ca3f2593bebe43209000fc",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
       "src/mixin/movement.c": "95f8caf971767639d4048ef1f690801cc6c915ff65c73b7ef054b4d510aef427",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",
@@ -299,8 +299,8 @@
       "src/selection.c": "a35376ea3469b8efc06a3d1d3239f81556fb9b62be6cb4b310e3256a01899bea",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "6c1f538d478b10f32d91cbdbe26e45be93385cc4cb6ee5baf7382fc83cb58b9b",
-      "src/tensor.h": "954ddc2299e745cd9d98cd61fb335b9117fb1e24ad5f718d753f2d618cd87a6a",
+      "src/tensor.c": "b81f96087bf15e88d17af844e718d3b427a80306eb249817ee8551c6e328a68a",
+      "src/tensor.h": "a0a0b89cc8f4bef839422662c166a7a0760c7a1792badaaa71c25115b87dffc8",
       "src/tensor_internal.h": "73449456c524220b81f3efb0e4c872e83f6e160aebdb9faa38cdce6633b8d434",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
@@ -402,7 +402,7 @@
     },
     {
       "path": "src/codegen/simplify.c",
-      "line": 1095,
+      "line": 1096,
       "column": 26,
       "message": "Array access (from variable 'from_arr') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -411,7 +411,7 @@
     },
     {
       "path": "src/engine/jit.c",
-      "line": 779,
+      "line": 783,
       "column": 7,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",
@@ -780,7 +780,7 @@
     },
     {
       "path": "src/mixin/gradient.c",
-      "line": 333,
+      "line": 334,
       "column": 14,
       "message": "Array access (from variable 'from') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -1005,7 +1005,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9015,
+      "line": 9058,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1014,7 +1014,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9107,
+      "line": 9150,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1023,7 +1023,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9499,
+      "line": 9542,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1032,7 +1032,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9751,
+      "line": 9794,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

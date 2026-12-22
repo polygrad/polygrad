@@ -703,6 +703,7 @@
   "poly_tensor_getitem": {"manual":["python","native","wasm"]},
   "poly_tensor_gradient": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_gradient_result": {"frontend":"direct"},
+  "poly_tensor_jit_view_base": {"frontend":"direct"},
   "poly_tensor_rebind_jit_view": {"frontend":"direct"},
   "poly_tensor_gradient_target": {"frontend":"direct"},
   "poly_tensor_gradient_targets": {"manual":["python","native","wasm"]},

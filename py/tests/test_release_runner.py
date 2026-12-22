@@ -24,6 +24,8 @@ def test_release_manifest_covers_required_lanes_once(runner):
     targets = [gate['target'] for gate in runner['release_gates']()]
     assert targets[0] == 'test-release-preflight'
     assert len(targets) == len(set(targets))
+    semantic = next(g for g in runner['release_gates']() if g['target'] == 'test-semantic-invariants')
+    assert semantic['variables']['INVARIANT_CC'] == 'gcc'
     assert {'test', 'test-x86', 'test-interp', 'test-cuda', 'test-py',
             'test-py-x86', 'test-hf-e2e', 'test-qwen3', 'test-js-browser', 'test-browser-env',
             'test-wasm-performance-structure',
@@ -91,6 +93,15 @@ def test_c_gate_has_no_browser_build_and_browser_snapshot_runs_serially(ctype_lo
     assert 'test-browser: test-js-browser\n\t$(MAKE) test-wasm-performance-structure\n' in makefile
     assert 'test-wasm-performance-structure update-wasm-performance-structure: test-bench-wasm wasm-pkg' in makefile
     assert '--no-kernels --warmup 0 --iters 1 --snapshot test/fixtures/wasm_performance_generic.json' in makefile
+
+
+def test_release_times_eager_optimizer_scaling_after_installed_baseline():
+    makefile = (ROOT / 'Makefile').read_text(encoding='utf-8')
+    recipe = re.search(r'^test-release-py-performance:.*\n((?:\t.*\n)+)', makefile, re.M).group(1)
+    assert recipe.index('bench_python_eager.py') < recipe.index('bench_optimizer_scaling.py')
+    assert '$(dir $(PY_PERF_OUTPUT))optimizer-scaling.json' in recipe
+    assert '--params 16 96 256' in recipe
+    assert 'OPTIMIZER_BASELINE' not in recipe
 
 
 def test_onnx_encoder_uses_its_browser_fixture_without_unrelated_performance_gate():

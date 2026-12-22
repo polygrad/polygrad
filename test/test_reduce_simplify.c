@@ -694,6 +694,36 @@ TEST(reduce_simplify, flatten_range_preserves_bool_backedge) {
   PASS();
 }
 
+TEST(reduce_simplify, range_merges_preserve_repeated_axis_multiplicity) {
+  /* The index ignores the repeated axis. Merging its two neighbors must
+   * not change how many times the reduction visits each index. */
+  for (int repeat = 0; repeat < 3; repeat++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *r[3];
+    for (int i = 0; i < 3; i++)
+      r[i] = poly_uop_range(ctx, i == 2 ? 3 : 2, i, POLY_AXIS_REDUCE);
+    PolyUOp *first = r[(repeat + 1) % 3], *last = r[(repeat + 2) % 3];
+    PolyUOp *value = poly_uop_add(ctx, poly_uop_mul(ctx, first, last->src[0]), last);
+    PolyUOp *src[] = {value, r[0], r[1], r[2]};
+    PolyUOp *red =
+        poly_uop(ctx, POLY_OP_REDUCE, value->dtype, src, 4, poly_arg_reduce(POLY_OP_ADD, 0));
+    PolyMap *state = poly_map_new(16);
+    PolyUOp *out = poly_graph_rewrite_ctx(ctx, red, poly_pm_simplify_ranges(), state);
+    poly_map_destroy(state);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(out->op, POLY_OP_REDUCE);
+    int64_t visits = 1;
+    for (int i = 1; i < out->n_src; i++) {
+      ASSERT_INT_EQ(out->src[i]->op, POLY_OP_RANGE);
+      ASSERT_INT_EQ(out->src[i]->src[0]->op, POLY_OP_CONST);
+      visits *= out->src[i]->src[0]->arg.i;
+    }
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(visits, 12);
+  }
+  PASS();
+}
+
 TEST(reduce_simplify, gated_store_preserves_symbolic_loop_end) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_INT32, 1, true);

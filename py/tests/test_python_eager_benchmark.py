@@ -194,3 +194,45 @@ def test_preparation_uses_isolated_pinned_install(bench, tmp_path, monkeypatch):
     assert install[-1] == str(work / artifact.name)
     assert not set(('PIP_TARGET', 'PIP_PREFIX', 'PIP_USER', 'PYTHONPATH', 'PYTHONHOME', 'POLY_LIB')) & env.keys()
     assert json.loads((work / 'provenance.json').read_text())['sha256'] == spec['sha256']
+
+
+def test_optimizer_scaling_fails_one_large_step_despite_faster_small_steps(tmp_path, monkeypatch):
+    bench = runpy.run_path(str(ROOT / 'bench/bench_optimizer_scaling.py'))
+    builds = {key: {'executable': str(tmp_path / key / 'build/libpolygrad.so')}
+              for key in ('baseline', 'candidate')}
+    monkeypatch.setitem(bench['main'].__globals__, 'prepare', lambda *args, **kwargs: builds)
+
+    def fake_output(command, **kwargs):
+        if command[0] == 'git':
+            return bench['BASELINE']
+        if command[-1] == '--version':
+            return 'test compiler'
+        candidate = kwargs['cwd'].name == 'candidate'
+        slow = command[-2:] == ['96', 'Adam']
+        value = (106 if slow else 60) if candidate else 100
+        return json.dumps(dict(median_us=value, parameters_sha256='a' * 64,
+                               steps_us=[200 if candidate else 100] + [value] * 5,
+                               backward_us=[10] * 6, training_us=[300] * 6))
+
+    output = tmp_path / 'scaling.json'
+    monkeypatch.setattr(bench['subprocess'], 'check_output', fake_output)
+    monkeypatch.setattr(sys, 'argv', ['bench', '--output', str(output)])
+    assert bench['main']() == 1
+    workloads = json.loads(output.read_text())['workloads']
+    assert set(workloads) == {'SGD-16', 'Adam-16', 'SGD-96', 'Adam-96'}
+    assert [name for name, result in workloads.items() if not result['passed']] == ['Adam-96']
+    for result in workloads.values():
+        assert result['phase_ratios'] == dict(first_step=2, backward=1, training=1)
+        assert [row['label'] for row in result['rows']] == ['baseline', 'candidate', 'candidate', 'baseline'] * 3
+
+
+def test_optimizer_scaling_requires_matching_parameters_and_all_six_pairs():
+    bench = runpy.run_path(str(ROOT / 'bench/bench_optimizer_scaling.py'))
+    data = [dict(row, parameters_sha256='a' * 64, steps_us=[row['median_us']] * 6,
+                 backward_us=[20] * 6, training_us=[150] * 6) for row in rows([100] * 6, [105] * 6)]
+    assert bench['evaluate'](data)['passed']
+    with pytest.raises(ValueError):
+        bench['evaluate'](data[:-2])
+    data[-1]['parameters_sha256'] = 'b' * 64
+    with pytest.raises(ValueError):
+        bench['evaluate'](data)

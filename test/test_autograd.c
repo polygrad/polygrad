@@ -1062,6 +1062,75 @@ TEST(autograd, chain_mul_exp2_e2e) {
   PASS();
 }
 
+TEST(autograd, pending_assignment_uses_independent_copy_for_backward) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *source = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_HOST);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_INTERP);
+  PolyUOp *z = poly_uop_copy_to_device(ctx, source, poly_device_uop(ctx, POLY_DEVICE_INTERP));
+  PolyUOp *after = poly_uop_after(ctx, z, poly_uop_store_val(ctx, z, poly_uop_mul(ctx, z, x)));
+  PolyUOp *loss = poly_uop_reduce_axis(ctx, POLY_OP_ADD, after, (int64_t[]){0}, 1);
+  PolyUOp *grad = poly_uop_grad(ctx, loss, x);
+  ASSERT_NOT_NULL(grad);
+  ASSERT_TRUE(!poly_uop_reachable(ctx, grad, after));
+  ASSERT_TRUE(!poly_uop_reachable(ctx, grad, z));
+  ASSERT_TRUE(poly_uop_reachable(ctx, grad, source));
+  ASSERT_PTR_EQ(after->src[0], z);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(autograd, max_comparison_shares_materialized_values) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_INTERP);
+  PolyUOp *values = poly_uop_add(ctx, poly_uop_mul(ctx, x, x), x);
+  PolyUOp *loss = poly_uop_reduce_axis(ctx, POLY_OP_MAX, values, (int64_t[]){0}, 1);
+  PolyUOp *grad = poly_uop_grad(ctx, loss, x);
+  ASSERT_NOT_NULL(grad);
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, grad, &n);
+  ASSERT_NOT_NULL(topo);
+  bool shared = false;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op != POLY_OP_CMPNE) continue;
+    PolyUOp *a = u->src[0], *b = poly_uop_base(u->src[1]);
+    shared |= a->op == POLY_OP_CONTIGUOUS && a->src[0] == values && b->op == POLY_OP_REDUCE &&
+              b->arg.reduce.op == POLY_OP_MAX && b->src[0] == a;
+  }
+  poly_uop_toposort_free(topo);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(shared);
+  PASS();
+}
+
+TEST(autograd, realize_snapshot_retain_failure_rolls_back) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_INTERP);
+  PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_INTERP);
+  PolyTensor *a =
+      poly_tensor_create_with_roots(ctx, NULL, x, POLY_TENSOR_VALUE, POLY_DEVICE_INTERP);
+  PolyTensor *b =
+      poly_tensor_create_with_roots(ctx, NULL, x, POLY_TENSOR_VALUE, POLY_DEVICE_INTERP);
+  ASSERT_NOT_NULL(a);
+  ASSERT_NOT_NULL(b);
+  PolyTensorRealizeSnapshot *snapshots = NULL;
+  int n = 0;
+  size_t retained = poly_map_len(ctx->retained_uops);
+  /* Fail only the second retain, after the first snapshot owns both references. */
+  b->owner_refs = UINT32_MAX;
+  int rc =
+      poly_tensor_apply_realize_map_tracked(ctx, &x, &out, 1, POLY_DEVICE_AUTO, &snapshots, &n);
+  b->owner_refs = 1;
+  ASSERT_INT_EQ(rc, -1);
+  ASSERT_TRUE(!snapshots && !n);
+  ASSERT_TRUE(a->owner_refs == 1 && a->uop_physical == x && b->uop_physical == x);
+  ASSERT_TRUE(poly_map_len(ctx->retained_uops) == retained);
+  poly_tensor_release(a);
+  poly_tensor_release(b);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(autograd, max_reduce_backward_e2e) {
   /* Exercise the complete scheduler because the gradient contains nested
    * reductions. */

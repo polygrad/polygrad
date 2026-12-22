@@ -25,6 +25,36 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-088",
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Consistent floating extrema in reverse mode",
+      "tinygrad": "The reduction and equality mask can evaluate a computed input in separate kernels with different rounding.",
+      "polygrad": "The max and min derivatives share one materialization of the computed input. Stored inputs and their exact negations can be reused.",
+      "rationale": "A mismatch at every winning index drops the derivative or produces a division by zero. Removing the single shared CONTIGUOUS restores the pinned graphs exactly.",
+      "approval": "User 2026-12-21 approved the stored-value gradient correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/gradient.py", "src/mixin/gradient.c:compute_gradient", "test/test_autograd.c:max_comparison_shares_materialized_values", "py/tests/test_correctness.py:test_extremum_gradient_matches_stored_winners"],
+      "close_when": "The pin compares each extremum against the same rounded inputs and both gradient graphs agree.",
+      "graph_pairs": {
+        "grad_computed_max": {"tinygrad": "c168a58b23111c95f26d21547356bac6f29501d956d0b3f1aeb9113b104ee4c8", "polygrad": "d5baca5a903e57db9181b9eb34b92fe67bd535529f46a52b28014d97a3b52ad0"},
+        "grad_computed_min": {"tinygrad": "b1cdfd6cb1a5163090d542cdfe1f9ecdc2d01fbd3548a71df1056b046842e29f", "polygrad": "a7800f3cfe7dc45e793575d939a878f94ba9132ed1a4cc184df8aa81d469040d"}
+      }
+    },
+    {
+      "id": "PG-DIV-087",
+      "kind": "upstream_backport",
+      "upstream_commits": ["dc04c7820e25987c31f2068875a515c881b79bb3"],
+      "status": "approved",
+      "stages": ["codegen"],
+      "area": "Adjacent range merges in reductions",
+      "tinygrad": "The pin continues merging based on the previous ranges and reduction membership after changing the graph.",
+      "polygrad": "Return after one accepted merge so the next rewrite recomputes both from the new root.",
+      "rationale": "A full sum of [[1,2,3],[4,5,6]] repeated twice must be 42. The pin can return 126. No value or graph comparison is waived.",
+      "approval": "User 2026-12-21 approved the range merge correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/simplify.py", "src/codegen/simplify.c:simplify_merge_adjacent", "test/test_reduce_simplify.c:range_merges_preserve_repeated_axis_multiplicity", "py/tests/test_correctness.py:test_repeat_full_reduction"],
+      "close_when": "The pin includes the range restart and passes repeated-axis multiplicity and full reduction tests."
+    },
+    {
       "id": "PG-DIV-086",
       "status": "approved",
       "stages": ["tensor"],

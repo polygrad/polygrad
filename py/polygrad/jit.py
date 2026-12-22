@@ -91,7 +91,7 @@ def _input_tensors(args, kwargs):
 def _output_aliases(outputs, inputs):
     lib = _ffi._lib
     def base(t):
-        return lib.poly_uop_base(lib.poly_tensor_uop(t._tensor))
+        return lib.poly_tensor_jit_view_base(t._tensor)
     slots = {base(t): i for i, t in enumerate(inputs)}
     aliases = {}
     for t in outputs:
@@ -274,7 +274,11 @@ def _live_tensor_array(ctx):
             live.append(tensor)
     for tref in stale:
         all_tensors.pop(tref, None)
-    return _tensor_array(live)
+    # ctypes only stores addresses. Keep cyclic Tensor owners alive through
+    # end_capture even if Python collects between the two calls.
+    handles, count = _tensor_array(live)
+    handles._owners = live
+    return handles, count
 
 
 class TinyJit:

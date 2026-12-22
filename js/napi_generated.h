@@ -2094,6 +2094,17 @@ static napi_value napi_poly_tensor_isnan(napi_env env, napi_callback_info info) 
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_tensor_isnan(a0, a1));
 }
+static napi_value napi_poly_tensor_jit_view_base(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_tensor_jit_view_base: wrong argument count");
+    return NULL;
+  }
+  PolyTensor *a0 = get_external_nullable(env, argv[0]);
+  return make_external(env, poly_tensor_jit_view_base(a0));
+}
 static napi_value napi_poly_tensor_layernorm_apply(napi_env env, napi_callback_info info) {
   napi_value argv[6];
   size_t argc = 6;
