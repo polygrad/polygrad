@@ -965,6 +965,21 @@ bool poly_realize_map_build(PolyIndexingCtx *ictx, PolyUOp *sink) {
     case POLY_OP_STORE:
       if (!poly_rangeify_realize(ictx, u)) goto fail;
       break;
+    case POLY_OP_CMPNE: {
+      /* PG-DIV-088: both the maximum and its gradient mask must read the
+       * same rounded sum, even when PCONTIG allows reduction recomputation. */
+      if (u->n_src != 2 || !poly_dtype_is_float(u->src[0]->dtype)) break;
+      PolyUOp *sum = poly_uop_padded_sum_source(poly_uop_base(u->src[0]));
+      if (!sum) break;
+      PolyUOp *top = poly_uop_base(u->src[1]);
+      if (!top || top->op != POLY_OP_REDUCE || top->arg.kind != POLY_ARG_REDUCE ||
+          top->arg.reduce.op != POLY_OP_MAX)
+        break;
+      if (!realize_mark(ictx, sum) ||
+          !poly_map_try_set(ictx->non_removable, poly_ptr_hash(sum), sum, sum, poly_ptr_eq))
+        goto fail;
+      break;
+    }
     default:
       break;
     }

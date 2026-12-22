@@ -541,6 +541,9 @@ done:
  * a rounding difference between the reduction and its equality mask. */
 static bool stored_extremum_input(PolyUOp *values) {
   PolyUOp *base = poly_uop_base(values);
+  /* The realize map pins this sum for the comparison. Copying its expanded
+   * windows would also force a second maximum in the backward pass. */
+  if (poly_uop_padded_sum_source(base)) return true;
   if (base && base->op == POLY_OP_NEG && base->n_src == 1) {
     base = poly_uop_base(base->src[0]);
   } else if (base && base->op == POLY_OP_MUL && base->n_src == 2) {

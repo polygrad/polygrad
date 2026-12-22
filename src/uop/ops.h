@@ -216,6 +216,18 @@ PolyUOp *poly_uop_base(PolyUOp *u);
 PolyUOp *poly_uop_unsharded_base(PolyUOp *u);
 bool poly_uop_op_in_backward_slice_with_self(PolyCtx *ctx, PolyUOp *u, PolyOps op);
 
+/* Pool windows can select from a sum using only views of a constant mask
+ * and fill. No arithmetic after the sum can change a winner's rounding. */
+static inline PolyUOp *poly_uop_padded_sum_source(PolyUOp *base) {
+  if (!base || base->op != POLY_OP_WHERE || base->n_src != 3) return NULL;
+  PolyUOp *sum = poly_uop_base(base->src[1]);
+  if (!sum || sum->op != POLY_OP_REDUCE || sum->arg.kind != POLY_ARG_REDUCE ||
+      sum->arg.reduce.op != POLY_OP_ADD || sum->n_src != 1)
+    return NULL;
+  PolyUOp *mask = poly_uop_base(base->src[0]), *fill = poly_uop_base(base->src[2]);
+  return mask && mask->op == POLY_OP_CONST && fill && fill->op == POLY_OP_CONST ? sum : NULL;
+}
+
 /* Current Tinygrad UOp.buf_uop: return the storage-state UOp used by
  * scheduling and access analysis, preserving MSELECT/MSTACK structure. */
 PolyUOp *poly_uop_buf_uop(PolyCtx *ctx, PolyUOp *u);

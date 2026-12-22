@@ -969,6 +969,14 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(selu, [1.0507009873554805 * 1.6732632423543772 * Math.expm1(-1), 1.0507009873554805], 2e-7)
   }))
 
+  await test('max pool gradient shares padded sums and splits ties', isolatedRuntime(async runtime => {
+    const x = new runtime.Tensor([[-2, -3, -5], [-2, -1, -1]], {dtype: 'float32'})
+    const pooled = x.sum(0).reshape([1, 1, 1, 3]).maxPool2d([1, 2], {stride: 1, padding: [1, 1, 0, 0]})
+    const [grad] = pooled.sum().gradient(x)
+    assertClose(await pooled.toArray(), [-4, -4, -4, -6], 0)
+    assertClose(await grad.toArray(), [1.5, 1.5, 1, 1.5, 1.5, 1], 0)
+  }))
+
   await test('upstream backports: finite FP8 pool and sort padding', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     for (const dtype of ['fp8e4m3', 'fp8e4m3fnuz', 'fp8e5m2fnuz']) {

@@ -9,6 +9,8 @@
 #include "../src/polygrad.h"
 #include "../src/engine/schedule.h"
 #include "../src/schedule/rangeify.h"
+#include "../src/schedule/indexing.h"
+#include "../src/utils.h"
 #include "../src/codegen/codegen.h"
 #include "../src/frontend.h"
 #include "../src/engine/realize.h"
@@ -1100,6 +1102,46 @@ TEST(autograd, max_comparison_shares_materialized_values) {
   poly_uop_toposort_free(topo);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(shared);
+  PASS();
+}
+
+TEST(autograd, max_pool_gradient_reuses_staged_sum) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 32, POLY_DEVICE_INTERP);
+  PolyUOp *data = poly_uop_reshape(ctx, x, (int64_t[]){2, 1, 1, 4, 4}, 5);
+  PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, data, (int64_t[]){0}, 1);
+  PolyUOp *pool =
+      poly_uop_max_pool2d(ctx, sum, (int64_t[]){2, 2}, 2, NULL, NULL, (int64_t[]){1, 1}, 2);
+  ASSERT_NOT_NULL(pool);
+  PolyUOp *top = poly_uop_base(pool);
+  ASSERT_TRUE(top->op == POLY_OP_REDUCE && top->arg.reduce.op == POLY_OP_MAX);
+  PolyUOp *pad = poly_uop_base(top->src[0]), *producer = poly_uop_base(sum);
+  ASSERT_PTR_EQ(poly_uop_padded_sum_source(pad), producer);
+  /* A bare sum, a data-dependent mask, a computed value or a variable
+   * fill does not meet the constant-padding contract. */
+  ASSERT_TRUE(!poly_uop_padded_sum_source(producer));
+  PolyUOp *mask = pad->src[0], *value = pad->src[1], *fill = pad->src[2];
+  PolyUOp *alternatives[] = {
+      poly_uop_where(ctx, poly_uop_ne(ctx, value, fill), value, fill),
+      poly_uop_where(ctx, mask, poly_uop_add(ctx, value, value), fill),
+      poly_uop_where(ctx, mask, value, poly_uop_mul(ctx, value, value)),
+  };
+  for (int i = 0; i < 3; i++)
+    ASSERT_TRUE(alternatives[i] && !poly_uop_padded_sum_source(alternatives[i]));
+  PolyUOp *grad = poly_uop_grad(ctx, pool, x);
+  ASSERT_NOT_NULL(grad);
+  /* The mask shares the forward maximum, even for padded windows. The
+   * common sum, not a copy of the window tensor, must survive fusion. */
+  bool shared = poly_uop_reachable(ctx, grad, top);
+  PolyIndexingCtx *ictx = poly_indexing_ctx_new(ctx);
+  ASSERT_NOT_NULL(ictx);
+  ASSERT_TRUE(poly_realize_map_build(ictx, poly_uop_sink(ctx, &grad, 1)));
+  bool staged = poly_is_realized(ictx, producer) &&
+                poly_map_get(ictx->non_removable, poly_ptr_hash(producer), producer, poly_ptr_eq);
+  poly_indexing_ctx_destroy(ictx);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(shared);
+  ASSERT_TRUE(staged);
   PASS();
 }
 
