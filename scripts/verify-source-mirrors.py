@@ -15,7 +15,6 @@ PY_SYNC = ROOT / "py" / "scripts" / "sync-csrc.py"
 JS_EXCLUDE = {
     "wasm.c",
     "wasm_builder.c",
-    "wgsl.c",
 }
 
 

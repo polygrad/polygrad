@@ -393,7 +393,7 @@ static void wgsl_emit_typed_expr(WgslStrBuf *out, PolyDType dtype, const char *e
 
 /* Current renderer/cstyle.py base_rewrite and renderer/wgsl.py render
  * CAST(strong, CONST(weak/bool)) directly as a destination-typed literal. */
-static char *wgsl_render_const_literal(PolyUOp *c, PolyDType dtype) {
+static char *wgsl_render_const_literal(PolyUOp *c, PolyDType dtype, bool *uses_neg_zero) {
   if (!c || c->op != POLY_OP_CONST) return NULL;
   PolyDType scalar = dtype;
   char val[192];
@@ -402,6 +402,9 @@ static char *wgsl_render_const_literal(PolyUOp *c, PolyDType dtype) {
       snprintf(val, sizeof(val), c->arg.f > 0 ? "INFINITY" : "(-INFINITY)");
     } else if (isnan(c->arg.f)) {
       snprintf(val, sizeof(val), "nan()");
+    } else if (c->arg.f == 0.0 && signbit(c->arg.f)) {
+      *uses_neg_zero = true;
+      return poly_strfmt("%s", scalar.bitsize == 16 ? "f16(neg_zero())" : "neg_zero()");
     } else if (scalar.priority == POLY_FLOAT16.priority && scalar.bitsize == 16) {
       char f32buf[64];
       render_float_const_wgsl(c->arg.f, f32buf, sizeof(f32buf));
@@ -582,7 +585,7 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
   /* Pre-scan: extract local dims from SPECIAL ops, detect f16 usage */
   int local_dims[3] = {1, 1, 1};
   bool has_local_dims = false;
-  bool uses_f16 = false;
+  bool uses_f16 = false, uses_neg_zero = false;
   PolyUOp *gated_lane_keys[128];
   int gated_lane_next[128];
   int n_gated_lane_keys = 0;
@@ -663,7 +666,7 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
 
     /* --- CONST: inline literal ---------------------------------------- */
     if (u->op == POLY_OP_CONST) {
-      char *literal = wgsl_render_const_literal(u, u->dtype);
+      char *literal = wgsl_render_const_literal(u, u->dtype, &uses_neg_zero);
       if (!literal) goto fail;
       wsm_set(&names, u, literal);
       continue;
@@ -886,7 +889,7 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
       if (u->op == POLY_OP_CAST && u->n_src == 1 && u->src[0] && u->src[0]->op == POLY_OP_CONST &&
           (poly_dtype_is_weak(u->src[0]->dtype) || poly_dtype_is_bool(u->src[0]->dtype)) &&
           poly_uop_max_numel(ctx, u) == 1) {
-        char *literal = wgsl_render_const_literal(u->src[0], u->dtype);
+        char *literal = wgsl_render_const_literal(u->src[0], u->dtype, &uses_neg_zero);
         if (!literal) goto fail;
         wsm_set(&names, u, literal);
         continue;
@@ -1030,6 +1033,10 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
    * Matches tinygrad WGSLRenderer.render_kernel lines 107-109. */
   if (uses_f16) wsb_puts(&out, "enable f16;\n");
   wsb_puts(&out, "fn nan() -> f32 { let bits = 0xffffffffu; return bitcast<f32>(bits); }\n");
+  /* Chrome can fold both -0.0 and a constant bitcast to +0. Keep the
+   * bit pattern in a let so the conversion is a runtime expression. */
+  if (uses_neg_zero)
+    wsb_puts(&out, "fn neg_zero() -> f32 { let bits = 0x80000000u; return bitcast<f32>(bits); }\n");
   wsb_puts(&out, "@group(0) @binding(0)\nvar<uniform> INFINITY : f32;\n");
 
   /* Externalized workgroup shared memory declarations.

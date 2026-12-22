@@ -217,6 +217,12 @@ function flattenArray(arr, dtype) {
   return { data: numericTypedArray(flat, dtype), shape }
 }
 
+// Numeric indices like -i at i === 0 still infer integers. Preserve the sign
+// of -0 when a floating operand or explicit dtype already determines its use.
+function useIntegerScalar(value, dtype) {
+  return Number.isInteger(value) && !(Object.is(value, -0) && isFloatDtype(dtype))
+}
+
 // Pinned Tensor.__init__ infers list/tuple inputs as bool, default_int, or
 // default_float from their flattened values (tensor.py:96-100).
 function inferArrayDtype(arr, defaultFloat, defaultInt) {
@@ -1506,11 +1512,11 @@ function createBoundTensorClass(runtime) {
       if (deviceMismatch(this.device, x.device) && !String(this.device).startsWith('DISK:')) {
         throw new Error(`assign device mismatch ${this.device} != ${x.device}`)
       }
-      if (this._dtype !== x._dtype) {
-        throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
-      }
       const assigned = ffi.poly_tensor_assign(this._ctx, this._tensor, x._tensor)
-      if (!assigned) throw new Error('poly_tensor_assign failed')
+      if (!assigned) {
+        if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
+        throw new Error('poly_tensor_assign failed')
+      }
       this._data = null
       return this
     }
@@ -1716,12 +1722,12 @@ function createBoundTensorClass(runtime) {
 
     custom_kernel(...args) { return this.customKernel(...args) }
 
-    _ensureTensor(other) {
+    _ensureTensor(other, scalarDtype = this._dtype) {
       if (other instanceof Tensor) { other._requireLive(); return other }
       if (typeof other === 'bigint') return new Tensor(other, { _ctx: this._ctx, _device: this._device })
       if (typeof other === 'number' || typeof other === 'boolean') {
         const dtype = typeof other === 'boolean' ? 'bool'
-          : Number.isInteger(other) ? 'weakint' : 'weakfloat'
+          : useIntegerScalar(other, scalarDtype) ? 'weakint' : 'weakfloat'
         const dtypeId = DTYPE_ID[dtype]
         if (dtypeId === undefined) throw new Error(`unsupported dtype: ${dtype}`)
         const tensor = dtype === 'bool' || isIntegerDtype(dtype)
@@ -1740,13 +1746,13 @@ function createBoundTensorClass(runtime) {
       throw new TypeError(`Cannot convert ${typeof other} to Tensor`)
     }
 
-    _withTensorOperands(values, fn) {
+    _withTensorOperands(values, fn, scalarDtype) {
       this._requireLive()
       const owned = []
       try {
         const tensors = values.map(value => {
           if (value === null) return null
-          const tensor = this._ensureTensor(value)
+          const tensor = this._ensureTensor(value, scalarDtype)
           if (tensor !== value) owned.push(tensor)
           return tensor
         })
@@ -1763,7 +1769,7 @@ function createBoundTensorClass(runtime) {
         throw new TypeError(`constLike value must be numeric, got ${typeof value}`)
       }
       const { ffi } = this._rt._core
-      const integer = typeof value !== 'number' || Number.isInteger(value)
+      const integer = typeof value !== 'number' || useIntegerScalar(value, dtype ?? this._dtype)
       const scalar = typeof value === 'boolean' ? Number(value) : value
       if (dtype == null) {
         const fn = integer ? ffi.poly_tensor_const_like_int : ffi.poly_tensor_const_like_float
@@ -1921,9 +1927,14 @@ function createBoundTensorClass(runtime) {
       // Current ElementwiseMixin.where uses one branch Tensor only to wrap
       // host scalars. C owns promotion and broadcast shape inference.
       const ref = x instanceof Tensor ? x : y instanceof Tensor ? y : this
+      // With two scalar branches, a fractional value supplies the float
+      // context for -0. The condition's dtype says nothing about either value.
+      const bothNumbers = typeof x === 'number' && typeof y === 'number'
+      const scalarDtype = bothNumbers && (!Number.isInteger(x) || !Number.isInteger(y))
+        ? 'weakfloat' : ref._dtype
       return ref._withTensorOperands([x, y], (a, b) => this._makeResultFromCore(
         ffi.poly_tensor_alu3(this._ctx, ops.WHERE, this._tensor, a._tensor, b._tensor)
-      ))
+      ), scalarDtype)
     }
 
     maximum(other) {
@@ -2520,7 +2531,7 @@ function createBoundTensorClass(runtime) {
       // owns that policy for zero and nonzero fill values alike.
       let fn
       if (typeof value === 'boolean') fn = this._rt._core.ffi.poly_tensor_pad_value_bool
-      else if (typeof value === 'number' && Number.isInteger(value)) {
+      else if (useIntegerScalar(value, this._dtype)) {
         fn = this._rt._core.ffi.poly_tensor_pad_value_int
       } else if (typeof value === 'number') fn = this._rt._core.ffi.poly_tensor_pad_value_float
       else throw new TypeError(`pad value must be boolean or number, got ${typeof value}`)

@@ -2742,18 +2742,9 @@ static bool where_on_load_can_move(PolyCtx *ctx, PolyUOp *clause, PolyUOp *idx) 
   return can_move;
 }
 
-static bool zero_const(PolyUOp *u) {
-  if (!u || u->op != POLY_OP_CONST) return false;
-  if (u->arg.kind == POLY_ARG_BOOL) return !u->arg.b;
-  if (u->arg.kind == POLY_ARG_INT) return u->arg.i == 0;
-  if (u->arg.kind == POLY_ARG_FLOAT) return u->arg.f == 0.0;
-  if (u->arg.kind == POLY_ARG_BIGINT) {
-    PolyInt value = {0};
-    bool ret = poly_int_from_arg(&value, u->arg) && poly_int_is_zero(&value);
-    poly_int_free(&value);
-    return ret;
-  }
-  return false;
+static bool load_zero(PolyUOp *u, PolyDType dtype) {
+  /* Invalid loads supply +0. Check the result dtype after any cast. */
+  return u && u->op == POLY_OP_CONST && poly_arg_is_positive_zero(dtype, u->arg);
 }
 
 static PolyUOp *rebuild_index(PolyCtx *ctx, PolyUOp *index, PolyUOp *coord) {
@@ -2832,7 +2823,8 @@ static PolyUOp *where_on_load(PolyCtx *ctx, PolyUOp *cond, PolyUOp *index, PolyU
 
 static PolyUOp *where_on_load_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 || !zero_const(root->src[2]))
+  if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 ||
+      !load_zero(root->src[2], root->dtype))
     return NULL;
   PolyUOp *or_cast = root->src[1];
   PolyUOp *index = or_cast;
@@ -2843,7 +2835,8 @@ static PolyUOp *where_on_load_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindin
 
 static PolyUOp *where_on_load_reverse_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 || !zero_const(root->src[1]))
+  if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 ||
+      !load_zero(root->src[1], root->dtype))
     return NULL;
   PolyUOp *or_cast = root->src[2];
   PolyUOp *index = or_cast;

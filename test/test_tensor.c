@@ -4036,6 +4036,29 @@ TEST(tensor, mutation_rejects_foreign_runtime_before_publication) {
   PASS();
 }
 
+TEST(tensor, assign_promotes_weak_rhs_after_broadcast) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {2, 3};
+  PolyTensor *dst = poly_tensor_empty(ctx, POLY_INT32, dims, 2, POLY_DEVICE_CPU);
+  PolyTensor *rhs =
+      poly_tensor_const_int_by_id(ctx, 7, poly_dtype_id_by_name("weakint"), POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, dst, rhs));
+  PolyUOp *roots[] = {dst->uop_physical, dst->uop_logical};
+  for (int i = 0; i < 2; i++) {
+    ASSERT_NOT_NULL(roots[i]);
+    ASSERT_INT_EQ(roots[i]->op, POLY_OP_AFTER);
+    PolyUOp *store = roots[i]->src[1];
+    ASSERT_INT_EQ(store->op, POLY_OP_STORE);
+    PolyUOp *cast = store->src[1];
+    ASSERT_INT_EQ(cast->op, POLY_OP_CAST);
+    ASSERT_TRUE(poly_dtype_eq(cast->dtype, POLY_INT32));
+    ASSERT_INT_EQ(cast->src[0]->op, POLY_OP_EXPAND);
+    ASSERT_TRUE(poly_dtype_eq(cast->src[0]->dtype, POLY_WEAKINT));
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, assign_accepts_deviceless_value_with_different_backend_label) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t dims[] = {4};

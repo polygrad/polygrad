@@ -4904,6 +4904,68 @@ async function runTensorTests(pg, createRuntime) {
     assertShape(img.gather(-1, cropIdx).shape, [2, 3, 34, 32])
   })
 
+  await test('numeric boundary: round long values once to float32', async () => {
+    // Keep inputs as BigInts so JavaScript does not round them before the cast.
+    const data = BigInt64Array.of(-6442451201n, 72057598332895233n)
+    const x = new Tensor(data, {dtype: 'int64'})
+    assertClose(await x.cast('float32').toArray(), [-6442451456, 72057602627862528], 0)
+    const unsigned = BigUint64Array.of(33554435n, 140737513521151n, (1n << 63n) + (1n << 39n) + 1n)
+    const y = new Tensor(unsigned, {dtype: 'uint64'})
+    assertClose(await y.cast('float32').toArray(), [33554436, 140737505132544, 2**63 + 2**40], 0)
+  })
+
+  await test('numeric boundary: weak assignment after broadcasting', async () => {
+    const rhs = new Tensor([5, 6], {dtype: 'int32'}).add(Tensor.arange(2)).eq(7)
+      .where(0, 1).pad([[1, 0]])
+    assert(rhs.dtype === 'weakint', rhs.dtype)
+    const target = new Tensor(new Int32Array(6), {dtype: 'int32'}).reshape(2, 3)
+    target.assign(rhs)
+    assertClose(await target.toArray(), [0, 1, 0, 0, 1, 0], 0)
+    let message
+    try { target.assign(rhs.cast('float32')) } catch (e) { message = e.message }
+    assert(message && message.includes('assign dtype mismatch'), 'accepted a strong dtype mismatch')
+  })
+
+  await test('numeric boundary: negative zero in integer expressions', async () => {
+    const values = new Tensor([0, 1, 2].map(i => -i))
+    const x = new Tensor([2, 4, 6])
+    const i = 0
+    assert(values.dtype === 'int32', values.dtype)
+    assert(new Tensor(-i).dtype === 'weakint', 'scalar -0 must stay weakint')
+    assert(Tensor.full([2], -i).dtype === 'int32', 'full inferred a float')
+    const sum = x.add(-i)
+    assert(sum.dtype === 'int32', sum.dtype)
+    assertClose(await sum.toArray(), [2, 4, 6], 0)
+    assertClose(await x.gather(0, new Tensor([-i, 1])).toArray(), [2, 4], 0)
+    const selection = x.lt(4).where(-i, 1)
+    assert(selection.dtype === 'weakint', selection.dtype)
+    assertClose(await selection.toArray(), [0, 1, 1], 0)
+  })
+
+  await test('numeric boundary: signed zero fills', async () => {
+    const x = new Tensor(Float32Array.of(-0, 2, 3, 4))
+    const cond = Tensor.arange(4).lt(2)
+    for (const [result, expected] of [
+      [x.pad([[1, 1]], 'constant', -0), [-0, -0, 2, 3, 4, -0]],
+      [x.padTo(5, {value: -0}), [-0, 2, 3, 4, -0]],
+      [cond.where(x, -0), [-0, 2, -0, -0]],
+      [cond.where(-0, x), [-0, -0, 3, 4]],
+      [cond.where(x, 0), [-0, 2, 0, 0]],
+      [cond.where(-0, 1.5), [-0, -0, 1.5, 1.5]],
+      [cond.where(1.5, -0), [1.5, 1.5, -0, -0]],
+      [Tensor.full([2], -0, {dtype: 'float32'}), [-0, -0]],
+      [new Tensor([-0, 1], {dtype: 'float32'}), [-0, 1]],
+      [new Tensor([-0, 1.5]), [-0, 1.5]],
+      [x.constLike(-0), [-0, -0, -0, -0]],
+      [cond.constLike(-0, 'float32'), [-0, -0, -0, -0]]
+    ]) {
+      const actual = await result.toArray()
+      assertClose(actual, expected, 0)
+      const signs = a => Array.from(a, v => Object.is(v, -0) ? '-0' : String(v)).join(',')
+      assert(actual.every((v, i) => Object.is(v, expected[i])), `[${signs(actual)}] vs [${signs(expected)}]`)
+    }
+  })
+
   await test('pad', async () => {
     const t = new Tensor([1, 2, 3])
     const p = t.pad([[1, 1]])

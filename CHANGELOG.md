@@ -5,6 +5,15 @@
 Upgrade Python and JavaScript together with any custom core builds. The
 bindings check frontend revision 1 in addition to C ABI 109.
 
+- Round large signed and unsigned 64-bit integers correctly when converting
+  to float32, including on WebGPU and the interpreter. Fix X86 conversions
+  from uint64 to float32 and float64. The extra rounding steps can slow
+  uint64 casts on X86 and 64-bit integer casts with forced CPU emulation
+  (`EMULATED_DTYPES=long`).
+- Preserve explicit negative-zero fills in floating-point padding and
+  conditional selection.
+- Allow assignment of a weak integer tensor after broadcasting when promotion
+  preserves the destination dtype. Concrete dtype mismatches still fail.
 - Fix a deadlock when independent runtimes submit multithreaded CPU or X86
   kernels at the same time.
 - Fix invalid CPU code and incorrect loop ordering for partial intermediates

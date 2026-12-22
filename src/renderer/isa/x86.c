@@ -1108,18 +1108,25 @@ static PolyUOp *rule_x86_cast_legalize(PolyCtx *ctx, PolyUOp *u, const PolyBindi
   }
 
   if (poly_dtype_eq(src, POLY_UINT64) && x86_is_float_dtype(dst)) {
+    /* Tinygrad 03c31f37a. Use the signed instruction directly below 2^63.
+     * Above it, preserve a sticky bit before rounding, then scale exactly. */
+    PolyUOp *signed_y = poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, y, poly_arg_none());
+    PolyUOp *direct = poly_uop1(ctx, POLY_OP_CAST, dst, signed_y, poly_arg_none());
+    PolyUOp *large = poly_uop2(
+        ctx, POLY_OP_CMPLT, POLY_BOOL, direct, poly_uop_const_like_float(ctx, direct, 0),
+        poly_arg_none()
+    );
     PolyUOp *one = poly_uop_const_like_int(ctx, y, 1);
     PolyUOp *two_f = poly_uop_const_like_float(ctx, u, 2.0);
     PolyUOp *shr = poly_uop2(ctx, POLY_OP_SHR, src, y, one, poly_arg_none());
-    PolyUOp *shr_i64 = poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, shr, poly_arg_none());
-    PolyUOp *hi = poly_uop2(
-        ctx, POLY_OP_MUL, dst, poly_uop1(ctx, POLY_OP_CAST, dst, shr_i64, poly_arg_none()), two_f,
+    PolyUOp *lsb = poly_uop2(ctx, POLY_OP_AND, src, y, one, poly_arg_none());
+    PolyUOp *odd = poly_uop2(ctx, POLY_OP_OR, src, shr, lsb, poly_arg_none());
+    PolyUOp *half = poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, odd, poly_arg_none());
+    PolyUOp *scaled = poly_uop2(
+        ctx, POLY_OP_MUL, dst, poly_uop1(ctx, POLY_OP_CAST, dst, half, poly_arg_none()), two_f,
         poly_arg_none()
     );
-    PolyUOp *lo_bits = poly_uop2(ctx, POLY_OP_AND, src, y, one, poly_arg_none());
-    PolyUOp *lo_i64 = poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, lo_bits, poly_arg_none());
-    PolyUOp *lo = poly_uop1(ctx, POLY_OP_CAST, dst, lo_i64, poly_arg_none());
-    return poly_uop2(ctx, POLY_OP_ADD, dst, hi, lo, poly_arg_none());
+    return poly_uop3(ctx, POLY_OP_WHERE, dst, large, scaled, direct, poly_arg_none());
   }
 
   return NULL;
@@ -2197,7 +2204,14 @@ static PolyUOp *rule_x86_isel_where_graph(PolyCtx *ctx, PolyUOp *u, const PolyBi
   bool vec = poly_uop_max_numel(ctx, u) > 1;
 
   if (x86_is_float_dtype(u->dtype) && x86_is_float_dtype(mask->src[0]->dtype)) {
-    PolyUOp *mask_value = x86_graph_cmp_mask_as_value(ctx, mask);
+    /* VBLENDV reads just the sign bit. A converted integer cannot be NaN
+     * or negative zero, so x < 0 can reuse x when blending that same value. */
+    PolyUOp *x = mask->src[0], *bound = mask->src[1];
+    bool sign = !vec && mask->op == POLY_OP_CMPLT && x == u->src[2] && x->op == POLY_OP_CAST &&
+                x86_is_int_dtype(x->src[0]->dtype) && bound->op == POLY_OP_CAST &&
+                bound->src[0]->op == POLY_OP_CONST && bound->src[0]->arg.kind == POLY_ARG_FLOAT &&
+                bound->src[0]->arg.f == 0.0;
+    PolyUOp *mask_value = sign ? x : x86_graph_cmp_mask_as_value(ctx, mask);
     if (!mask_value) return NULL;
     PolyX86Op op = x86_dtype_is_float_bits(u->dtype, 64) ? POLY_X86_VBLENDVPD : POLY_X86_VBLENDVPS;
     PolyUOp *falsev = u->src[2];

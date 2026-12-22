@@ -1282,11 +1282,10 @@ class Tensor:
                 raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
         if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
             raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
-        if self.dtype != x.dtype:
-            raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
-
         assigned = self._core_assign(x)
         if not assigned:
+            if self.dtype != x.dtype:
+                raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
             raise RuntimeError('poly_tensor_assign failed')
         self._replace_core_tensor(assigned)
         self._data = None

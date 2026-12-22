@@ -648,6 +648,10 @@ static InterpLane cast_lane(InterpLane src, PolyDType src_dt, PolyDType dst_dt) 
     );
   }
   if (poly_dtype_is_float(dst_dt)) {
+    /* A 64-bit integer just past a float32 midpoint can round to the
+     * midpoint in double. Convert at the destination precision first. */
+    if (dst_dt.bitsize == 32 && src_dt.bitsize == 64 && poly_dtype_is_int(src_dt))
+      return il_flt(poly_dtype_is_unsigned(src_dt) ? (float)src.u : (float)src.i);
     InterpLane out = il_flt(as_float(src, src_dt));
     return interp_truncate_lane(out, dst_dt);
   } else if (poly_dtype_is_unsigned(dst_dt))

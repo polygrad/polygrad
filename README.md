@@ -36,8 +36,10 @@ or newer. On other systems the installer tries a source build. Use
 `npm install --foreground-scripts polygrad` to see build progress or
 `POLYGRAD_SKIP_NATIVE=1 npm install polygrad` for Wasm only.
 
-The native CPU backend compiles kernels at runtime. Install Clang or
-GCC for that backend. JavaScript can also use WebAssembly (Wasm)
+The native CPU backend compiles kernels at runtime with Clang or GCC.
+Native float16 kernels need Clang with `__fp16` support. With GCC on
+x86, set `EMULATED_DTYPES=half` before starting Python to emulate float16.
+JavaScript can also use WebAssembly (Wasm)
 without a local compiler. See the [Python](py/README.md#install) and
 [JavaScript](js/README.md#install) installation guides for platform
 requirements.

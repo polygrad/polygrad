@@ -2362,6 +2362,24 @@ PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const c
   return tensor_to_device_uop(ctx, tensor, ctx ? poly_device_uop_from_name(ctx, device) : NULL);
 }
 
+static PolyUOp *assign_value(
+    PolyCtx *ctx,
+    PolyUOp *value,
+    PolyUOp **dims,
+    int ndim,
+    PolyDType dst
+) {
+  /* Tensor.assign broadcasts before promoting a weak RHS. A concrete
+   * mismatch or a promotion that widens the destination is still an error. */
+  PolyUOp *rhs = broadcast_to_exact(ctx, value, dims, ndim);
+  if (!rhs || poly_dtype_eq(dst, rhs->dtype)) return rhs;
+  PolyDType promoted;
+  if (!poly_dtype_is_weak(rhs->dtype) || !poly_dtype_least_upper(dst, rhs->dtype, &promoted) ||
+      !poly_dtype_eq(dst, promoted))
+    return NULL;
+  return poly_uop_cast(ctx, rhs, dst);
+}
+
 PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *value) {
   /* Tinygrad's STORE/AFTER semantics apply inside one C owner. Check before
    * broadcasting: even a rejected write must not intern foreign graph edges. */
@@ -2386,7 +2404,8 @@ PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *val
     physical_dims[i] = poly_uop_shape_dim(ctx, target_physical, i);
     if (!physical_dims[i]) return NULL;
   }
-  value_physical = broadcast_to_exact(ctx, value_physical, physical_dims, physical_ndim);
+  value_physical =
+      assign_value(ctx, value_physical, physical_dims, physical_ndim, target_physical->dtype);
   if (!value_physical) return NULL;
 
   /* Tensor.assign (tinygrad/tensor.py:445-446) compares concrete graph devices,
@@ -2399,8 +2418,6 @@ PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *val
         (target_device && value_device && target_device != value_device))
       return NULL;
   }
-  if (!poly_dtype_eq(target_physical->dtype, value_physical->dtype)) return NULL;
-
   PolyUOp *physical_store = poly_uop_store_val(ctx, target_physical, value_physical);
   PolyUOp *physical_src[2] = {target_physical, physical_store};
   PolyUOp *physical_after =
@@ -2418,8 +2435,9 @@ PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *val
       logical_dims[i] = poly_uop_shape_dim(ctx, target_logical, i);
       if (!logical_dims[i]) return NULL;
     }
-    value_logical = broadcast_to_exact(ctx, value_logical, logical_dims, logical_ndim);
-    if (!value_logical || !poly_dtype_eq(target_logical->dtype, value_logical->dtype)) return NULL;
+    value_logical =
+        assign_value(ctx, value_logical, logical_dims, logical_ndim, target_logical->dtype);
+    if (!value_logical) return NULL;
     PolyUOp *logical_store = poly_uop_store_val(ctx, target_logical, value_logical);
     PolyUOp *logical_src[2] = {target_logical, logical_store};
     logical_after =
@@ -5031,13 +5049,6 @@ PolyUOp *poly_uop_cat(PolyCtx *ctx, PolyUOp **tensors, int n_tensors, int dim) {
   return acc;
 }
 
-static bool pad_value_is_zero(PolyArg value) {
-  return (value.kind == POLY_ARG_BOOL && !value.b) ||
-         (value.kind == POLY_ARG_INT && value.i == 0) ||
-         (value.kind == POLY_ARG_BIGINT && value.bigint.n_limbs == 0) ||
-         (value.kind == POLY_ARG_FLOAT && value.f == 0.0);
-}
-
 /* Current Tensor._pad_constant -- mixin/op.py:282-290. */
 static PolyUOp *pad_value_arg(
     PolyCtx *ctx,
@@ -5050,7 +5061,8 @@ static PolyUOp *pad_value_arg(
   /* MovementMixin.pad returns a scalar unchanged for an empty movement
    * argument. _pad_constant returns that base directly only for zero fill
    * (mixin/movement.py:187-191, mixin/op.py:282-289). */
-  if (ndim == 0 && pad_value_is_zero(value)) return x;
+  bool implicit_zero = poly_arg_is_positive_zero(x->dtype, value);
+  if (ndim == 0 && (implicit_zero || (value.kind == POLY_ARG_FLOAT && value.f == 0.0))) return x;
 
   int64_t sh[POLY_MAX_DIMS];
   int xnd = poly_uop_shape(ctx, x, sh);
@@ -5092,9 +5104,10 @@ static PolyUOp *pad_value_arg(
     }
   }
 
-  /* Fast path: zero pad */
+  /* PAD supplies +0. A requested -0 needs a mask when adding lanes. */
   PolyUOp *padded_X = poly_uop_pad(ctx, X, nn_pads, ndim);
-  if (pad_value_is_zero(value)) return padded_X;
+  if (implicit_zero || (padded_X == X && value.kind == POLY_ARG_FLOAT && value.f == 0.0))
+    return padded_X;
 
   /* Exact current source:
    *   MovementMixin.pad(X.const_like(True, dtypes.bool), pads).where(base, value)

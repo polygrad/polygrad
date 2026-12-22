@@ -6571,8 +6571,8 @@ TEST(codegen, fnuz_narrowing_masks_sign_and_magnitude_once) {
 }
 
 TEST(codegen, long_to_float_decomposition_keeps_weak_constants) {
-  /* Tinygrad 2026-08-22/a9069c177a9d dtype.py:34-37 constructs the range
-   * checks from Python 0/-1 and the 2**32 scale, hence weak constants. */
+  /* The 24-bit chunk and 16-bit rescaling factors are weak literals.
+   * Rounding the two input words separately loses the discarded tail. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *value = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT64, poly_arg_int(INT64_C(0x100000002)));
@@ -6585,20 +6585,26 @@ TEST(codegen, long_to_float_decomposition_keeps_weak_constants) {
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, rewritten, &n);
   ASSERT_NOT_NULL(topo);
-  bool weak_zero = false, weak_minus_one = false, weak_scale = false;
+  bool chunk = false, scale = false, sticky = false, mask = false;
+  int signed_chunks = 0;
   for (int i = 0; i < n; i++) {
     PolyUOp *u = topo[i];
+    if (u->op == POLY_OP_CAST && poly_dtype_eq(u->dtype, POLY_FLOAT32) &&
+        poly_dtype_eq(u->src[0]->dtype, POLY_INT32))
+      signed_chunks++;
     if (u->op != POLY_OP_CONST) continue;
-    if (poly_dtype_eq(u->dtype, POLY_WEAKINT) && u->arg.kind == POLY_ARG_INT) {
-      weak_zero |= u->arg.i == 0;
-      weak_minus_one |= u->arg.i == -1;
+    if (poly_dtype_eq(u->dtype, POLY_INT32) && u->arg.kind == POLY_ARG_INT) {
+      sticky |= u->arg.i == 0xffff;
+      mask |= u->arg.i == 0xffffff;
     }
-    if (poly_dtype_eq(u->dtype, POLY_WEAKFLOAT) && u->arg.kind == POLY_ARG_FLOAT)
-      weak_scale |= u->arg.f == 4294967296.0;
+    if (poly_dtype_eq(u->dtype, POLY_WEAKFLOAT) && u->arg.kind == POLY_ARG_FLOAT) {
+      chunk |= u->arg.f == 0x1p24;
+      scale |= u->arg.f == 0x1p16;
+    }
   }
-  ASSERT_TRUE(weak_zero);
-  ASSERT_TRUE(weak_minus_one);
-  ASSERT_TRUE(weak_scale);
+  ASSERT_TRUE(chunk && scale);
+  ASSERT_TRUE(sticky && mask);
+  ASSERT_INT_EQ(signed_chunks, 2);
   poly_uop_toposort_free(topo);
   poly_ctx_destroy(ctx);
   PASS();
@@ -8221,9 +8227,15 @@ TEST(codegen, wgsl_float_literals_stay_in_range) {
     ASSERT_NOT_NULL(src);
     char *literal = strstr(src, "data0_1[0] = ");
     ASSERT_NOT_NULL(literal);
-    double parsed = strtod(literal + strlen("data0_1[0] = "), NULL);
-    ASSERT_TRUE(parsed == (double)values[i]);
-    ASSERT_TRUE(!!signbit(parsed) == !!signbit(values[i]));
+    if (values[i] == 0 && signbit(values[i])) {
+      ASSERT_NOT_NULL(strstr(literal, "= neg_zero();"));
+      ASSERT_NOT_NULL(strstr(src, "let bits = 0x80000000u; return bitcast<f32>(bits);"));
+    } else {
+      ASSERT_TRUE(strstr(src, "neg_zero()") == NULL);
+      double parsed = strtod(literal + strlen("data0_1[0] = "), NULL);
+      ASSERT_TRUE(parsed == (double)values[i]);
+      ASSERT_TRUE(!!signbit(parsed) == !!signbit(values[i]));
+    }
     free(src);
   }
   poly_ctx_destroy(ctx);
@@ -10813,6 +10825,18 @@ TEST(codegen, move_where_on_load_preserves_cast_and_existing_valid) {
   );
   PolyPatternMatcher *stage = poly_pm_concat(poly_sym(), poly_pm_move_where_on_load());
   PolyUOp *rewritten = poly_graph_rewrite(ctx, where, stage);
+  /* The invalid lanes of INDEX read positive zero, even through a cast. */
+  PolyUOp *neg = poly_uop_const_float(ctx, -0.0);
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PolyUOp *signed_fill = poly_uop3(
+        ctx, POLY_OP_WHERE, POLY_FLOAT32, outer_gate, reverse ? neg : casted,
+        reverse ? casted : neg, poly_arg_none()
+    );
+    PolyUOp *kept = poly_graph_rewrite(ctx, signed_fill, stage);
+    ASSERT_NOT_NULL(kept);
+    ASSERT_INT_EQ(kept->op, POLY_OP_WHERE);
+    ASSERT_PTR_EQ(kept->src[reverse ? 1 : 2], neg);
+  }
   poly_pm_destroy(stage);
 
   ASSERT_NOT_NULL(rewritten);

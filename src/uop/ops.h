@@ -485,6 +485,9 @@ PolyUOp *poly_uop_substitute(PolyCtx *ctx, PolyUOp *root, PolyUOp **from, PolyUO
 
 int poly_op_count(void);
 
+/* True when an implicit zero-filled lane represents this exact scalar. */
+bool poly_arg_is_positive_zero(PolyDType dtype, PolyArg value);
+
 PolyUOp *poly_uop_const_float(PolyCtx *ctx, double value);
 
 PolyUOp *poly_uop_const_double(PolyCtx *ctx, double value);

@@ -423,6 +423,15 @@ uint32_t poly_kernel_info_hash(const PolyKernelInfo *info) {
   return hash_mix(h, (uint32_t)info->beam);
 }
 
+bool poly_arg_is_positive_zero(PolyDType dtype, PolyArg value) {
+  if (value.kind == POLY_ARG_BOOL) return !value.b;
+  if (value.kind == POLY_ARG_INT) return value.i == 0;
+  if (value.kind == POLY_ARG_BIGINT) return value.bigint.n_limbs == 0;
+  if (value.kind != POLY_ARG_FLOAT || value.f != 0.0) return false;
+  /* Integers and FNUZ formats have only one representation of zero. */
+  return !signbit(value.f) || !poly_dtype_is_float(dtype) || poly_dtype_is_fp8_fnuz(dtype);
+}
+
 bool poly_arg_eq(PolyArg a, PolyArg b) {
   if (a.kind != b.kind) return false;
   switch (a.kind) {

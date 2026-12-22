@@ -106,6 +106,7 @@
   "poly_arena_used": {"exclude":"C-only"},
   "poly_arg_eq": {"exclude":"C-only"},
   "poly_arg_hash": {"exclude":"C-only"},
+  "poly_arg_is_positive_zero": {"exclude":"C-only"},
   "poly_args_from_ast": {"exclude":"C-only"},
   "poly_backend_ensure_open": {"manual":["python"]},
   "poly_backend_get": {"exclude":"C-only"},

@@ -33,6 +33,16 @@ def test_release_build_syncs_both_mirrors_and_preflight_checks_them():
     assert 'sync-csrc' not in preflight
 
 
+def test_mirror_check_covers_conditional_and_common_addon_sources():
+    gyp = (ROOT / 'js/binding.gyp').read_text()
+    required = set(re.findall(r'["\']csrc/([^"\']+\.c)["\']', gyp))
+    verify = runpy.run_path(str(ROOT / 'scripts/verify-source-mirrors.py'))
+    checked = {p.as_posix() for p in verify['js_manifest']()}
+    assert required
+    missing = required - checked
+    assert not missing, sorted(missing)
+
+
 def test_release_manifest_covers_required_lanes_once(runner):
     targets = [gate['target'] for gate in runner['release_gates']()]
     assert targets[0] == 'test-release-preflight'

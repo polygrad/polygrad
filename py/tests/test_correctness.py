@@ -11,6 +11,60 @@ from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
 
 
+@pytest.mark.parametrize('dtype', [np.int64, np.uint64])
+@pytest.mark.parametrize('emulate', [False, True])
+@pytest.mark.parametrize('result,precision', [(np.float32, 24), (np.float64, 53)])
+def test_long_to_float_rounding(dtype, emulate, result, precision):
+    # Probe both sides of a halfway point and both tie parities. Round in
+    # integer arithmetic so the oracle never goes through binary64 first.
+    values = [0, 1, int(np.iinfo(dtype).max)]
+    for bit in range(precision, 64):
+        half = 1 << (bit - precision)
+        for base in (1 << bit, 3 << (bit - 1)):
+            for odd in (1, 3):
+                values.extend(base + odd * half + delta for delta in (-1, 0, 1))
+    if dtype == np.int64:
+        values = [n for n in values if n < 2**63]
+        values += [-n for n in values] + [-2**63]
+
+    def rounded(n):
+        step = 1 << max(0, abs(n).bit_length() - precision)
+        q, r = divmod(n, step)
+        return (q + (2*r > step or (2*r == step and q % 2))) * step
+
+    expected = np.array([rounded(n) for n in values], dtype=result)
+    with Context(EMULATED_DTYPES='long' if emulate else ''):
+        actual = Tensor(np.array(values, dtype=dtype)).cast(np.dtype(result).name).numpy()
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64])
+def test_negative_zero_fill(dtype):
+    x = Tensor(np.array([-0., 2., 3., 4.], dtype=dtype)).realize()
+    cond = Tensor.arange(4) < 2
+    for result, values in ((x.pad(((1, 1),), value=-0.), [-0., -0., 2., 3., 4., -0.]),
+                           (x.pad_to(5, value=-0.), [-0., 2., 3., 4., -0.]),
+                           (cond.where(x, -0.), [-0., 2., -0., -0.]),
+                           (cond.where(-0., x), [-0., -0., 3., 4.]),
+                           (cond.where(x, 0.), [-0., 2., 0., 0.])):
+        actual = result.numpy()
+        np.testing.assert_array_equal(actual, values)
+        np.testing.assert_array_equal(np.signbit(actual), np.signbit(values))
+    integer = Tensor([1], dtype='int32')
+    assert integer.pad_to(2, value=-0.).dtype == integer.dtype
+
+
+def test_assign_broadcast_weak_value():
+    rhs = (Tensor([5, 6]) + Tensor.arange(2) == 7).where(0, 1).pad(((1, 0),))
+    target = Tensor.full((2, 3), 42, dtype="int32").contiguous().realize()
+    target.assign(rhs)
+    np.testing.assert_array_equal(target.numpy(), [[0, 1, 0]] * 2)
+    with pytest.raises(RuntimeError, match="assign dtype mismatch"):
+        target.assign(Tensor([1., 2., 3.]))
+    with pytest.raises(RuntimeError, match="assign dtype mismatch"):
+        target.assign((Tensor.arange(3) < 2).where(0.5, 1.5))
+
+
 @pytest.mark.parametrize('dtype', [np.int32, np.float32])
 def test_repeat_full_reduction(dtype):
     a = np.arange(1, 7, dtype=dtype).reshape(2, 3)

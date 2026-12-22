@@ -377,27 +377,51 @@ static PolyUOp *l2i_cast_from_long(PolyCtx *ctx, PolyDType target, PolyUOp *a0, 
   if (!a0 || !a1) return NULL;
   if (!poly_dtype_is_float(target)) return l2i_cast(ctx, l2i_bitcast(ctx, a0, POLY_UINT32), target);
 
-  /* Tinygrad dtype.py:35-37 keeps Python literals weak through this graph. */
-  PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
-  PolyUOp *minus_one = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(-1));
-  PolyUOp *a0_nonnegative = l2i_not(ctx, l2i_cmp(ctx, POLY_OP_CMPLT, a0, zero));
-  PolyUOp *a0_negative = l2i_cmp(ctx, POLY_OP_CMPLT, a0, zero);
-  PolyUOp *small = l2i_binary(
-      ctx, POLY_OP_OR, POLY_BOOL,
-      l2i_binary(ctx, POLY_OP_AND, POLY_BOOL, l2i_eq(ctx, a1, zero), a0_nonnegative),
-      l2i_binary(ctx, POLY_OP_AND, POLY_BOOL, l2i_eq(ctx, a1, minus_one), a0_negative)
+  if (poly_dtype_eq(target, POLY_FLOAT64)) {
+    /* Both 32-bit words are exact in binary64. */
+    PolyUOp *scale = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(4294967296.0));
+    return l2i_binary(
+        ctx, POLY_OP_ADD, target,
+        l2i_binary(ctx, POLY_OP_MUL, target, l2i_cast(ctx, a1, target), scale),
+        l2i_cast(ctx, l2i_bitcast(ctx, a0, POLY_UINT32), target)
+    );
+  }
+
+  /* Tinygrad 55fbd3af1. Convert two exact 24-bit chunks so only the add
+   * rounds. For |x| >= 2^47 keep the top 48 bits and OR a sticky bit into
+   * the low chunk to distinguish a tie from a value just above it. */
+  PolyDType word = a0->dtype;
+  PolyUOp *small = poly_dtype_is_unsigned(word)
+                       ? l2i_cmp(ctx, POLY_OP_CMPLT, a1, l2i_const(ctx, word, 1u << 15))
+                       : l2i_eq(
+                             ctx, l2i_binary(ctx, POLY_OP_SHR, word, a1, l2i_const(ctx, word, 15)),
+                             l2i_binary(ctx, POLY_OP_SHR, word, a1, l2i_const(ctx, word, 31))
+                         );
+  PolyUOp *large_hi = l2i_binary(ctx, POLY_OP_SHR, word, a1, l2i_const(ctx, word, 8));
+  /* Only the high-word shifts need the input's signedness. Both selected
+   * chunks fit int32, which has a packed conversion to float32 on AVX2. */
+  PolyDType dt = POLY_INT32;
+  a0 = l2i_bitcast(ctx, a0, dt);
+  a1 = l2i_bitcast(ctx, a1, dt);
+  PolyUOp *hi = l2i_where(
+      ctx, dt, small, l2i_shift(ctx, POLY_OP_SHR, dt, a0, a1, l2i_const(ctx, dt, 24)).lo,
+      l2i_bitcast(ctx, large_hi, dt)
   );
-  PolyUOp *direct = l2i_cast(ctx, a0, target);
-  PolyUOp *scale = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(4294967296.0));
-  /* l2i uses float64 intermediates for a float64 destination; a float32
-   * reconstruction would discard low bits before the final widening cast. */
-  PolyDType compute = poly_dtype_eq(target, POLY_FLOAT64) ? POLY_FLOAT64 : POLY_FLOAT32;
-  PolyUOp *wide = l2i_binary(
-      ctx, POLY_OP_ADD, compute,
-      l2i_binary(ctx, POLY_OP_MUL, compute, l2i_cast(ctx, a1, compute), scale),
-      l2i_cast(ctx, l2i_bitcast(ctx, a0, POLY_UINT32), compute)
+  PolyUOp *tail = l2i_binary(ctx, POLY_OP_AND, dt, a0, l2i_const(ctx, dt, 0xffff));
+  PolyUOp *sticky = l2i_cast(ctx, l2i_cmp(ctx, POLY_OP_CMPNE, tail, l2i_const(ctx, dt, 0)), dt);
+  PolyUOp *shifted = l2i_shift(ctx, POLY_OP_SHR, dt, a0, a1, l2i_const(ctx, dt, 16)).lo;
+  PolyUOp *lo = l2i_where(ctx, dt, small, a0, l2i_binary(ctx, POLY_OP_OR, dt, shifted, sticky));
+  lo = l2i_binary(ctx, POLY_OP_AND, dt, lo, l2i_const(ctx, dt, 0xffffff));
+  PolyUOp *base = poly_uop_const_float(ctx, 0x1p24);
+  PolyUOp *sum = l2i_binary(
+      ctx, POLY_OP_ADD, POLY_FLOAT32,
+      l2i_binary(ctx, POLY_OP_MUL, POLY_FLOAT32, l2i_cast(ctx, hi, POLY_FLOAT32), base),
+      l2i_cast(ctx, lo, POLY_FLOAT32)
   );
-  return l2i_where(ctx, target, small, direct, l2i_cast(ctx, wide, target));
+  PolyUOp *scale = l2i_where(
+      ctx, POLY_WEAKFLOAT, small, poly_uop_const_float(ctx, 1.0), poly_uop_const_float(ctx, 0x1p16)
+  );
+  return l2i_cast(ctx, l2i_binary(ctx, POLY_OP_MUL, POLY_FLOAT32, sum, scale), target);
 }
 
 static PolyUOp *split_l2i_inputs(PolyCtx *ctx, PolyUOp **uops, int n_uops) {
