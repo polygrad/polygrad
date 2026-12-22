@@ -5,7 +5,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from polygrad import Context, Device, Jit, Tensor, Variable
+from polygrad import Context, Device, Jit, Tensor, Variable, create
 from polygrad.helpers import POLY_TUNE, TRAINING
 from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
@@ -36,23 +36,35 @@ def test_extremum_gradient_matches_stored_winners(op, n):
     np.testing.assert_array_equal(g.numpy(), mask / mask.sum(0))
 
 
+@pytest.mark.parametrize('pcontig', [2, 3])
+def test_partial_stage_chained_matmul(pcontig, monkeypatch):
+    monkeypatch.setenv('PCONTIG', str(pcontig))
+    with create(device=Device.DEFAULT) as rt:
+        rng = np.random.default_rng(349)
+        a, b, c = rng.integers(-2, 3, (3, 16, 16)).astype(np.float32)
+        np.testing.assert_array_equal((rt.Tensor(a) @ rt.Tensor(b) @ rt.Tensor(c)).numpy(), a @ b @ c)
+
+
 @pytest.mark.parametrize('padding', [0, 1])
-def test_pooled_sum_gradient_preserves_close_winners_and_ties(padding):
-    a = np.array([[-3, -3, -4, -5], [-6, -7, -4, -4],
-                  [-2, -3, -5, -4], [-3, -3, -5, -4]], dtype=np.float32)
-    a[2, 1] = np.nextafter(a[2, 0], np.float32(0))
-    data = np.stack((a, np.zeros_like(a)))
-    x = Tensor(data)
-    pooled = x.sum(0).reshape(1, 1, 4, 4).max_pool2d((2, 2), stride=2, padding=padding)
-    grad, = pooled.sum().gradient(x)
-    side = 2 + padding
-    windows = np.pad(a, padding, constant_values=-np.inf).reshape(side, 2, side, 2)
-    winners = windows.max((1, 3), keepdims=True)
-    mask = windows == winners
-    weights = np.divide(mask, mask.sum((1, 3), keepdims=True), dtype=data.dtype)
-    expected = weights.reshape(2*side, 2*side)[padding:padding+4, padding:padding+4]
-    np.testing.assert_array_equal(pooled.numpy().ravel(), winners.ravel())
-    np.testing.assert_array_equal(grad.numpy(), np.broadcast_to(expected, data.shape))
+@pytest.mark.parametrize('pcontig', [0, 2, 3])
+def test_pooled_sum_gradient_preserves_close_winners_and_ties(padding, pcontig, monkeypatch):
+    monkeypatch.setenv('PCONTIG', str(pcontig))
+    with create(device=Device.DEFAULT) as rt:
+        a = np.array([[-3, -3, -4, -5], [-6, -7, -4, -4],
+                      [-2, -3, -5, -4], [-3, -3, -5, -4]], dtype=np.float32)
+        a[2, 1] = np.nextafter(a[2, 0], np.float32(0))
+        data = np.stack((a, np.zeros_like(a)))
+        x = rt.Tensor(data)
+        pooled = x.sum(0).reshape(1, 1, 4, 4).max_pool2d((2, 2), stride=2, padding=padding)
+        grad, = pooled.sum().gradient(x)
+        side = 2 + padding
+        windows = np.pad(a, padding, constant_values=-np.inf).reshape(side, 2, side, 2)
+        winners = windows.max((1, 3), keepdims=True)
+        mask = windows == winners
+        weights = np.divide(mask, mask.sum((1, 3), keepdims=True), dtype=data.dtype)
+        expected = weights.reshape(2*side, 2*side)[padding:padding+4, padding:padding+4]
+        np.testing.assert_array_equal(pooled.numpy().ravel(), winners.ravel())
+        np.testing.assert_array_equal(grad.numpy(), np.broadcast_to(expected, data.shape))
 
 
 @pytest.mark.parametrize('source', ['contiguous', 'transfer', 'disk'])

@@ -800,7 +800,9 @@ static void *poly_thread_call_main(void *opaque) {
 
     pthread_mutex_lock(&p->mu);
     p->active_workers--;
-    if (p->active_workers == 0) pthread_cond_signal(&p->done_cv);
+    /* Competing submitters wait for !running on the same condition. A single
+     * wake can miss the owner, the only caller that can clear running. */
+    if (p->active_workers == 0) pthread_cond_broadcast(&p->done_cv);
   }
   pthread_mutex_unlock(&p->mu);
   return NULL;

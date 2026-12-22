@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-22",
-  "basis": "Clang 14 text paths for 107 units. Compared the seven moved statements in range simplification, JIT, gradient and Tensor code with the previous review. Their bounds and initialization paths are unchanged.",
+  "basis": "Clang 14 text paths for 107 units. Compared the pool wakeups and partial STAGE lowering with the previous review. Existing diagnostic statements are unchanged.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -263,7 +263,7 @@
       "src/renderer/cstyle.c": "ccabb76f194ba56193200a2c2c32905cdc30d5303912ccd2c94c69210ecf0240",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "22e246f28287fcae55d5ccea4478a84a9ae5b44980867b89fe025c2cc2938f28",
-      "src/renderer/isa/x86.c": "09aec46015fcf7e89bb55413ccce68af744c03328e0f92419abc502f75b6ab79",
+      "src/renderer/isa/x86.c": "cbf2b57261e696dcea16ad081757903306dac625af67783342036099fbca0cc4",
       "src/renderer/isa/x86.h": "65d123117e0d5c6e19e5faf0a1182a01d47f8706dac9be2210a0efff08e7a43f",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "de6f778706b8dfe21738c29c04ce25db6a823d89ee0c779f837aa55bb26d9482",
@@ -273,7 +273,7 @@
       "src/runtime/support/memory.c": "640fb8043a74a50bf4bbf0f815aa38779d655f8b0158f0bd17bf90cd5fbf79ba",
       "src/runtime/support/memory.h": "e38f9c0dfe8102ecf8e8e91e65b6cce7e9a713f2034b122e27b53816c6de3d9f",
       "src/runtime/target.h": "d3861e45368e3db5d45cdcf597d3e56d8508153fc7f22e2adc28db74bdfb1bf2",
-      "src/runtime_cpu.c": "4245bba626d491e4bc13be9c8a6faaf2ee4e0d61a9073fbc0cd7525beb5e0c38",
+      "src/runtime_cpu.c": "852265ea548c2a01a049c6457675e5c61b29a8488d95b918d6d905770833890d",
       "src/runtime_cuda.c": "801ee4ae402770f499d3c6994529b7a35143a6cf2dcd52a0263580604a80ab6f",
       "src/runtime_wasm.c": "b2882962edc2710690edee339bbef186c25e4402b7ac0c91d300a591a952f5f5",
       "src/runtime_wasm.h": "e039162b06eac8a48f69b3ff2d7574fba0da897b992dc4b3b1bf63f5f0c9418c",
@@ -291,7 +291,7 @@
       "src/schedule/multi.h": "a903365a97e9ef424ca693743ff7f75af75744a3bd6ddf30feafc0710f419990",
       "src/schedule/partition.c": "68f53f40f04bc866e0f1e76a242586d6c40c0e76da5bc25cde54942e840065da",
       "src/schedule/partition.h": "b0c3238d630a057dfc621b85c0704324f64e54a01732658b9e524a2814a40491",
-      "src/schedule/rangeify.c": "0079f112a8831d5500aa77544709031abf00c5a45962c756afbd33c5253b294b",
+      "src/schedule/rangeify.c": "e7db315f53a1e680bfae7450b60a8a7233dee9416c17eaaabcfda5ccd3266cd4",
       "src/schedule/rangeify.h": "39b9acfdb27cdfed9024d2bca4a853356442eb1196561e02068ae80c1fe05de9",
       "src/schedule/reduction.h": "17304bb5fb21157ca1bfadf2c3f686042743e57e841172ae967474f165c0c775",
       "src/schedule/schedule.c": "1a94501f5dd57d8e9c9284cfb42953be7458eaa69a12e2d270c44bc3aa155b02",

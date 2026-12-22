@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-089",
+      "status": "approved",
+      "stages": ["rangeify"],
+      "area": "Producer ordering of surviving partial stages",
+      "tinygrad": "With PCONTIG=2 or 3 the pin can read a partially filled local tile during a subsequent reduction, including a chained matrix product and pooling over a sum.",
+      "polygrad": "After stage removal, close the remaining outer ranges of local STAGE nodes in a global producer. All reads use the original outer and tile coordinates.",
+      "rationale": "The fused kernel has no completion barrier between these loops. The separate producer preserves ordering. No graph or value comparison is waived.",
+      "approval": "User 2026-12-22 approved the scoped PCONTIG correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/schedule/indexing.py", "src/schedule/rangeify.c:poly_limit_bufs", "test/test_rangeify.c:pcontig_two_keeps_outer_double_matmul_axis_local", "py/tests/test_correctness.py:test_partial_stage_chained_matmul", "py/tests/test_correctness.py:test_pooled_sum_gradient_preserves_close_winners_and_ties"],
+      "close_when": "The pin completes the producer before reading its tile and agrees on both forward values and gradients."
+    },
+    {
       "id": "PG-DIV-088",
       "status": "approved",
       "stages": ["tensor"],

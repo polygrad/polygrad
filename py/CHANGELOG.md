@@ -5,6 +5,11 @@
 If you set `POLY_LIB`, update the shared library with the package. The
 bindings require frontend revision 1 and C ABI 109.
 
+- Fix a deadlock when independent runtimes submit multithreaded CPU or X86
+  kernels at the same time.
+- Fix invalid CPU code and incorrect loop ordering for partial intermediates
+  left by PCONTIG, including chained matrix products and pooling after a sum.
+  These cases can now use an extra kernel and temporary buffer.
 - Fix full sums and means of repeated tensors. Compare computed floating-point
   values with their own stored maximum or minimum during backward so rounding
   differences cannot erase the winning gradient. In a 512 × 256 float32

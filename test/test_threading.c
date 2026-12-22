@@ -11,6 +11,7 @@
 #include "../src/engine/schedule.h"
 #include "../src/codegen/codegen.h"
 #include "../src/error.h"
+#include "../src/device.h"
 #include <pthread.h>
 #include <unistd.h>
 
@@ -476,3 +477,107 @@ TEST(threading, compiler_pattern_cache_releases_at_thread_exit) {
   ASSERT_TRUE(result.ok);
   PASS();
 }
+
+enum { POOL_CALLERS = 4, POOL_ELEMENTS = 1 << 19 };
+
+typedef struct {
+  PolyCtx *ctx;
+  PolyUOp *linear, *out;
+  float *input, *result;
+  pthread_barrier_t *barrier;
+  int id;
+} PoolCaller;
+
+static void *threading_pool_worker(void *opaque) {
+  PoolCaller *c = opaque;
+  bool ok = true;
+  for (int wave = 0; wave < 12; wave++) {
+    float x = 1 + c->id + wave * POOL_CALLERS;
+    for (int i = 0; i < POOL_ELEMENTS; i++)
+      c->input[i] = x;
+    pthread_barrier_wait(c->barrier);
+    ok &= poly_run_linear(c->ctx, c->linear, NULL, 0, NULL, 0, true, true, false) == 0;
+    ok &= poly_buffer_read(c->ctx, c->out, c->result, POOL_ELEMENTS * sizeof(float)) == 0;
+    for (int i = 0; i < POOL_ELEMENTS; i++)
+      ok &= c->result[i] == x * x;
+  }
+  return (void *)(uintptr_t)ok;
+}
+
+static bool threading_pool_contention(PolyDevice device) {
+  pthread_barrier_t barrier;
+  pthread_t threads[POOL_CALLERS];
+  PoolCaller callers[POOL_CALLERS] = {0};
+  if (pthread_barrier_init(&barrier, NULL, POOL_CALLERS)) return false;
+  char *saved = getenv("NUM_CPU_THREADS") ? strdup(getenv("NUM_CPU_THREADS")) : NULL;
+  char *enabled = getenv("THREADS") ? strdup(getenv("THREADS")) : NULL;
+  setenv("NUM_CPU_THREADS", "2", 1);
+  setenv("THREADS", "1", 1);
+  bool ok = true;
+  for (int i = 0; i < POOL_CALLERS && ok; i++) {
+    PoolCaller *c = &callers[i];
+    c->barrier = &barrier;
+    c->id = i;
+    c->ctx = poly_ctx_new();
+    c->input = calloc(POOL_ELEMENTS, sizeof(float));
+    c->result = calloc(POOL_ELEMENTS, sizeof(float));
+    if (!c->ctx || !c->input || !c->result) {
+      ok = false;
+      break;
+    }
+    PolyCtx *ctx = c->ctx;
+    poly_ctx_set_preferred_device(ctx, device);
+    PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, POOL_ELEMENTS, device);
+    c->out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, POOL_ELEMENTS, device);
+    PolyUOp *value = poly_uop_alu2(ctx, POLY_OP_MUL, a, a);
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, c->out, value));
+    c->linear = poly_compile_linear(ctx, poly_test_create_linear(ctx, sink), 0);
+    PolyUOp *program = poly_test_linear_call_body(c->linear, 0);
+    const PolyProgramInfo *info = program ? poly_program_info(ctx, program) : NULL;
+    /* A small or serial kernel would never reach the shared pool. */
+    ok = info && info->global_size[0] == 2 &&
+         poly_buffer_set(ctx, a, c->input, POOL_ELEMENTS * sizeof(float), device) == 0 &&
+         poly_run_linear(ctx, c->linear, NULL, 0, NULL, 0, true, true, false) == 0;
+  }
+  if (ok) {
+    /* A stuck process-wide pool cannot be reused by subsequent tests. */
+    alarm(20);
+    for (int i = 0; i < POOL_CALLERS; i++)
+      if (pthread_create(&threads[i], NULL, threading_pool_worker, &callers[i])) abort();
+    for (int i = 0; i < POOL_CALLERS; i++) {
+      void *result = NULL;
+      if (pthread_join(threads[i], &result)) abort();
+      ok &= (uintptr_t)result != 0;
+    }
+    alarm(0);
+  }
+  pthread_barrier_destroy(&barrier);
+  for (int i = 0; i < POOL_CALLERS; i++) {
+    if (callers[i].ctx) poly_ctx_destroy(callers[i].ctx);
+    free(callers[i].input);
+    free(callers[i].result);
+  }
+  if (saved)
+    setenv("NUM_CPU_THREADS", saved, 1);
+  else
+    unsetenv("NUM_CPU_THREADS");
+  free(saved);
+  if (enabled)
+    setenv("THREADS", enabled, 1);
+  else
+    unsetenv("THREADS");
+  free(enabled);
+  return ok;
+}
+
+TEST(threading, concurrent_cpu_pool_launches) {
+  ASSERT_TRUE(threading_pool_contention(POLY_DEVICE_CPU));
+  PASS();
+}
+
+#ifdef POLY_HAS_X86
+TEST(threading, concurrent_x86_pool_launches) {
+  ASSERT_TRUE(threading_pool_contention(POLY_DEVICE_X86));
+  PASS();
+}
+#endif

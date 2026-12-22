@@ -3151,14 +3151,24 @@ static int poly_limit_bufs_max_for_device(PolyUOp *device) {
   return 0;
 }
 
+static bool partial_stage(PolyUOp *u) {
+  return u->op == POLY_OP_STAGE && poly_bufferize_arg_addrspace(u->arg) == POLY_ADDR_LOCAL;
+}
+
 /* Upstream f0abe5fa7 uses the same stage() for argument limits and aliased
  * stores. Snapshot the value with fresh WEAK ranges, retaining DEVICE axes. */
-static PolyUOp *limit_bufs_stage(PolyCtx *ctx, PolyUOp *s, PolyUOp *device, int64_t *next_range) {
-  PolyUOp *orig_rngs[POLY_MAX_DIMS];
-  int n_rngs = poly_uop_ranges(ctx, s, orig_rngs, POLY_MAX_DIMS);
-  /* Unlike a flattened END, this STAGE introduces one shape axis per
-   * range. Reject the existing rank limit rather than truncating it. */
-  if (n_rngs < 0) return NULL;
+static PolyUOp *global_stage(
+    PolyCtx *ctx,
+    PolyUOp *value,
+    PolyUOp *device,
+    int64_t *next_range,
+    PolyUOp **orig_rngs,
+    int n_rngs,
+    PolyUOp **inner,
+    int n_inner
+) {
+  /* Unlike a flattened END, this STAGE introduces one shape axis per range. */
+  if (n_rngs < 0 || n_inner > POLY_MAX_DIMS - n_rngs) return NULL;
   PolyUOp *end_rngs[POLY_MAX_DIMS];
   for (int d = 0; d < n_rngs; d++) {
     PolyUOp *r = orig_rngs[d];
@@ -3176,17 +3186,24 @@ static PolyUOp *limit_bufs_stage(PolyCtx *ctx, PolyUOp *s, PolyUOp *device, int6
     if (!end_rngs[d]) return NULL;
   }
 
-  PolyUOp *sub_s = s;
-  if (n_rngs && poly_uop_substitute_many(ctx, &s, 1, orig_rngs, end_rngs, n_rngs, &sub_s) != 0)
-    return NULL;
   PolyUOp *buf_src[POLY_MAX_DIMS + 1];
-  buf_src[0] = sub_s;
+  buf_src[0] = value;
+  if (n_rngs && poly_uop_substitute_many(ctx, &value, 1, orig_rngs, end_rngs, n_rngs, buf_src) != 0)
+    return NULL;
   for (int d = 0; d < n_rngs; d++)
     buf_src[1 + d] = end_rngs[d];
-  PolyUOp *bufferize = poly_uop(
-      ctx, POLY_OP_STAGE, s->dtype, buf_src, n_rngs + 1,
+  for (int d = 0; d < n_inner; d++)
+    buf_src[1 + n_rngs + d] = inner[d];
+  return poly_uop(
+      ctx, POLY_OP_STAGE, value->dtype, buf_src, n_rngs + n_inner + 1,
       poly_bufferize_opts_for_device(device, POLY_ADDR_GLOBAL, false)
   );
+}
+
+static PolyUOp *limit_bufs_stage(PolyCtx *ctx, PolyUOp *s, PolyUOp *device, int64_t *next_range) {
+  PolyUOp *orig_rngs[POLY_MAX_DIMS];
+  int n_rngs = poly_uop_ranges(ctx, s, orig_rngs, POLY_MAX_DIMS);
+  PolyUOp *bufferize = global_stage(ctx, s, device, next_range, orig_rngs, n_rngs, NULL, 0);
   if (!bufferize) return NULL;
 
   PolyUOp *idx_src[POLY_MAX_DIMS + 1];
@@ -3256,7 +3273,7 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
 
   for (int t = 0; t < n_topo; t++) {
     PolyUOp *u = topo[t];
-    const int n_src = u->n_src;
+    int n_src = u->n_src;
 
     bool src_changed = false;
     PolyUOp *ns_buf[POLY_MAX_DIMS + 4];
@@ -3270,7 +3287,30 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       if (ns[i] != u->src[i]) src_changed = true;
     }
 
+    if (u->op == POLY_OP_INDEX && n_src && partial_stage(u->src[0])) {
+      /* All readers of the same tile share its promoted producer. */
+      if (n_src != u->src[0]->n_src || n_src > POLY_MAX_DIMS + 1) goto fail_node;
+      PolyUOp *outer[POLY_MAX_DIMS];
+      int n = poly_uop_ranges(ctx, u->src[0], outer, POLY_MAX_DIMS + 1 - n_src);
+      if (n < 0 || ns[0]->n_src != n_src + n) goto fail_node;
+      memmove(ns + 1 + n, ns + 1, (n_src - 1) * sizeof(*ns));
+      memcpy(ns + 1, outer, n * sizeof(*ns));
+      n_src += n;
+      u = rangeify_clone_preserving_metadata(ctx, u, ns, n_src);
+      if (!u) goto fail_node;
+    }
+
     PolyUOp *result = NULL;
+    if (partial_stage(u)) {
+      /* PG-DIV-089. A local STAGE left after fusion has no ordering barrier
+       * between the producer and consumer loops. Close its free outer axes
+       * in a separate kernel, preserving the original tile and masks. */
+      PolyUOp *device, *outer[POLY_MAX_DIMS];
+      if (!n_src || !poly_try_bufferize_device_hint(ctx, ns[0], &device)) goto fail_node;
+      int n = poly_uop_ranges(ctx, u, outer, POLY_MAX_DIMS);
+      result = global_stage(ctx, ns[0], device, &next_range, outer, n, ns + 1, n_src - 1);
+      if (!result) goto fail_node;
+    }
 
     if (poly_opset_has(POLY_GROUP_BINARY, u->op) || poly_opset_has(POLY_GROUP_TERNARY, u->op) ||
         (u->op == POLY_OP_INDEX && n_src >= 2)) {
@@ -3282,7 +3322,7 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       int max_bufs = poly_limit_bufs_max_for_device(root_device);
       if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu) ||
           (n_topo >= 128 && boundaries + (is_webgpu ? 1 : 0) < max_bufs)) {
-        if (src_changed) rmap_set(rmap, u, check_node);
+        if (src_changed) rmap_set(rmap, topo[t], check_node);
         if (ns != ns_buf) free(ns);
         continue;
       }
@@ -3384,9 +3424,9 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       result = poly_uop_replace_src(ctx, u, ns);
       if (!result) goto fail_node;
     }
-    if (result && result != u) {
+    if (result && result != topo[t]) {
       boundaries = INT_MAX;
-      rmap_set(rmap, u, result);
+      rmap_set(rmap, topo[t], result);
     }
     if (ns != ns_buf) free(ns);
     continue;

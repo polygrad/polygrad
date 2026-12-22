@@ -1163,6 +1163,14 @@ TEST(rangeify, pcontig_two_keeps_outer_double_matmul_axis_local) {
   ASSERT_INT_EQ(stages, 1);
 
   poly_uop_toposort_free(topo);
+
+  /* PG-DIV-089: the partial candidate above survives cleanup. Its producer
+   * must complete all 16 columns before the next reduction reads them. */
+  PolyUOp *linear =
+      poly_test_create_linear(ctx, poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, value)));
+  ASSERT_NOT_NULL(linear);
+  ASSERT_INT_EQ(linear->n_src, 2);
+  ASSERT_INT_EQ(count_ops(ctx, linear, POLY_OP_STAGE), 0);
   poly_ctx_destroy(ctx);
   rangeify_restore_env(&pcontig);
   PASS();
