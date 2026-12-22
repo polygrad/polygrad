@@ -20,6 +20,19 @@ def runner():
     return runpy.run_path(str(ROOT / 'scripts/test_release.py'))
 
 
+def test_release_build_syncs_both_mirrors_and_preflight_checks_them():
+    def commands(target):
+        return subprocess.check_output(['make', '-n', target], cwd=ROOT, text=True)
+
+    build = commands('build-js-prebuild')
+    for script in ('py/scripts/sync-csrc.py', 'js/scripts/sync-csrc.js'):
+        assert build.index('scripts/extension_bindings.py --core') < build.index(script)
+        assert build.index(script) < build.index('scripts/build_js_prebuild.sh')
+    preflight = commands('test-release-preflight')
+    assert preflight.index('scripts/verify-source-mirrors.py') < preflight.index('scripts/test_release.py --preflight')
+    assert 'sync-csrc' not in preflight
+
+
 def test_release_manifest_covers_required_lanes_once(runner):
     targets = [gate['target'] for gate in runner['release_gates']()]
     assert targets[0] == 'test-release-preflight'

@@ -1420,7 +1420,7 @@ test-release:
 		--make-var 'CC=$(RELEASE_CC)' --make-var 'PYTHON=$(RELEASE_PYTHON)' \
 		$(foreach var,$(RELEASE_MAKE_VARS),--make-var '$(var)=$($(var))')
 
-test-release-preflight:
+test-release-preflight: verify-source-mirrors
 	@$(PARITY_PY) scripts/test_release.py --preflight \
 		--make-var 'CC=$(RELEASE_CC)' --make-var 'PYTHON=$(RELEASE_PYTHON)' --make-var 'PARITY_PY=$(PARITY_PY)' \
 		--make-var 'PYTHON_MIN=$(PYTHON_MIN)' \
@@ -1518,7 +1518,7 @@ MANYLINUX_RELEASE_DIR ?=
 .PHONY: build-py-manylinux build-js-prebuild
 NODE_GYP ?= node-gyp
 build-js-prebuild: extension-bindings
-	$(NODE) js/scripts/sync-csrc.js
+	$(MAKE) sync-source-mirrors
 	APPTAINER="$(APPTAINER)" MANYLINUX_IMAGE="$(MANYLINUX_IMAGE)" \
 	  MANYLINUX_WORK_DIR="$(MANYLINUX_WORK_DIR)" NODE="$(NODE)" NODE_INCLUDE="$(NODE_INCLUDE)" \
 	  NODE_GYP="$(NODE_GYP)" bash scripts/build_js_prebuild.sh
