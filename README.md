@@ -1528,6 +1528,7 @@ symbolic verification, including unsigned constant negation and division.
 | WebGPU narrow integers | Preserve 8/16-bit integer overflow and cast behavior, correcting lost narrowing in the pinned WGSL renderer |
 | WebGPU scheduling | Use different matrix-vector tiles for small outputs and longer reductions. Other shapes and explicit tuning settings retain the reference policy |
 | CPU scheduling | Use bounded maximum sizes for native CPU tiling and threading. Small runtime batches avoid worker wake-ups |
+| Clang on x86-64 | Polygrad's two C runtime entry points share one typed kernel body. Keeping it out of line avoids duplicating the loop and changing strided loads into gathers in each wrapper (PG-DIV-095). |
 | X86 reductions | Scalar accumulators use register copies and preserve spill state across loops, following [Tinygrad #18542](https://github.com/tinygrad/tinygrad/commit/dc6ee9be36965252880d785e06bbc182d742e869) ahead of the pinned version (PG-DIV-094). Multi-element buffers retain stack storage. |
 | Assignment | Assigning realized data to an unrealized expression produces readable, independent destination storage. The pinned reference can lose that assignment |
 

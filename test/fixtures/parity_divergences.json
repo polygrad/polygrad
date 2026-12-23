@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-095",
+      "status": "pending_evidence",
+      "stages": ["renderer"],
+      "area": "Clang x86-64 kernel boundary for the C runtime entry points",
+      "tinygrad": "The pinned Clang renderer emits a single typed kernel. Polygrad additionally exposes call and call_core wrappers for its native runtime.",
+      "polygrad": "On x86-64 Clang keep one typed kernel body behind both wrappers using noinline. The entry points, argument order, reduction order and scheduler are unchanged.",
+      "rationale": "Inlining can create divergent copies of a strided reduction. Clang 18.1.3 emitted gathers in the wrappers for dot127 but scalar loads in the typed kernel. The policy is local to Polygrad's C ABI.",
+      "approval": "Local renderer change for review. No comparison waiver requested or granted.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py", "src/renderer/cstyle.c:poly_render_c", "src/runtime_cpu.c:poly_program_call", "test/test_codegen.c:render_vecadd", "bench/bench_renderers.py", "bench/README.md"],
+      "close_when": "The extra wrappers are retired or supported Clang releases reliably preserve the single-kernel code quality across odd and aligned reductions."
+    },
+    {
       "id": "PG-DIV-094",
       "kind": "upstream_backport",
       "upstream_commits": ["dc6ee9be36965252880d785e06bbc182d742e869"],

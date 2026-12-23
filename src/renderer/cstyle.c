@@ -1831,7 +1831,14 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     );
   }
 
-  /* function signature */
+  /* PG-DIV-095. Polygrad's two ABI wrappers share this typed kernel.
+   * Inlining can duplicate its loop and turn strided scalar loads into
+   * expensive gathers in the copies. Keep one body on x86-64 Clang. */
+  sb_puts(
+      &out, "#if defined(__clang__) && defined(__x86_64__)\n"
+            "__attribute__((noinline))\n"
+            "#endif\n"
+  );
   sb_printf(&out, "void %s(", fn_name);
   for (int i = 0; i < n_params; i++) {
     if (i > 0) sb_puts(&out, ", ");

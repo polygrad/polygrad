@@ -4795,7 +4795,8 @@ TEST(codegen, render_vecadd) {
 
   /* Pinned cstyle.py:194,232-237 inlines a single-consumer ALU unless
    * EXPAND_SSA is enabled. */
-  ASSERT_NOT_NULL(strstr(src, "void vecadd("));
+  /* PG-DIV-095 keeps the optimization boundary on the typed function. */
+  ASSERT_NOT_NULL(strstr(src, "__attribute__((noinline))\n#endif\nvoid vecadd("));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data0"));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data1"));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data2"));
@@ -4805,6 +4806,7 @@ TEST(codegen, render_vecadd) {
   ASSERT_TRUE(strstr(src, "float alu0") == NULL);
   /* wrapper function */
   ASSERT_NOT_NULL(strstr(src, "void vecadd_call(void **args)"));
+  ASSERT_NOT_NULL(strstr(src, "void vecadd_call_core(void **args, int core_id)"));
 
   free(src);
 
