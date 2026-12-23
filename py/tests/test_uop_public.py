@@ -32,6 +32,41 @@ def test_uop_boundaries_and_index_metadata():
     assert UOp.cconst(3, dtypes.int32).src == (UOp.const(3),)
 
 
+@pytest.mark.parametrize("op, expected", [(Ops.ADD, [2, 15]), (Ops.MUL, [-6, 120]), (Ops.MAX, [3, 6])])
+def test_custom_kernel_reduce_arg(op, expected):
+    def kernel(out, a):
+        i, k = UOp.range(2, 0, AxisType.WEAK), UOp.range(3, 1, AxisType.WEAK)
+        value = a[i, k]
+        reduced = value.reduce(k, arg=op)
+        assert reduced.op is Ops.REDUCE and reduced.arg == (op, 0)
+        assert reduced == value.reduce(k, arg=reduced.arg) == value.reduce(k, op=op.name)
+        if op is Ops.ADD:
+            assert reduced == value.reduce(k) == value.sum(k)
+        return out[i].store(reduced).end(i).sink(arg=KernelInfo(name="row_reduce"))
+
+    x = Tensor([[1., -2., 3.], [4., 5., 6.]])
+    out = Tensor.empty(2).custom_kernel(x, fxn=kernel)[0]
+    assert out.numpy().tolist() == expected
+
+
+def test_reduce_arg_ranges_and_errors():
+    i, j = UOp.range(3, 0), UOp.range(4, 1)
+    x = (i + j).cast(dtypes.int32)
+    for op in (Ops.ADD, Ops.MUL, Ops.MAX, Ops.AND, Ops.OR):
+        assert x.reduce(i, j, arg=op) == x.reduce(i, j, op=op.name)
+    with pytest.raises(TypeError, match="only one"):
+        x.reduce(i, arg=Ops.ADD, op="MAX")
+    for invalid in ("ADD", int(Ops.ADD), (), (Ops.ADD,), (Ops.ADD, False)):
+        with pytest.raises(TypeError):
+            x.reduce(i, arg=invalid)
+    with pytest.raises(NotImplementedError, match="explicit ranges"):
+        x.reduce(i, arg=(Ops.ADD, 1))
+    with pytest.raises(ValueError):
+        x.reduce(i, arg=Ops.SUB)
+    with pytest.raises(ValueError):
+        x.reduce(arg=Ops.ADD)
+
+
 def test_large_integer_arguments_are_not_narrowed_by_ctypes():
     value = 2**81
     assert UOp.const(value).replace(arg=-value).val == -value

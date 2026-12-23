@@ -1399,6 +1399,14 @@ Scalar C stores can convert numerically, but that is not a portable kernel
 contract. INTERP follows Tinygrad's Python memoryview conversion rules. Cast
 explicitly on every backend.
 
+Inside a custom kernel, use `value.reduce(k, arg=Ops.ADD)` to sum over an
+explicit reduction range `k`. Import `Ops` from `polygrad.uop.ops`.
+The [Tinygrad operation form](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/uop/ops.py#L649-L652)
+and `arg=(Ops.ADD, 0)` build the same reduction as `op="ADD"`.
+Use `ADD`, `MUL` or `MAX` for executable reductions, matching
+[Tinygrad's reduction group](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/uop/__init__.py#L132).
+The tuple's second element must be zero because this API takes explicit ranges.
+
 An empty option list (`opts_to_apply=()`) disables automatic scheduling choices while
 keeping compiler simplification enabled. Bound scalar arguments can supply loop
 limits through `UOp.range`. Buffer arguments keep their own storage slots.

@@ -1066,12 +1066,35 @@ class UOp:
     def mulacc(self, mul, acc):
         return self._alu3('MULACC', mul, acc)
 
-    def reduce(self, *ranges, op='ADD'):
-        if not isinstance(op, str):
-            raise TypeError('UOp.reduce expects op as a string name')
+    def reduce(self, *ranges, arg=..., op=...):
+        """Reduce explicit ranges with Tinygrad's arg=Ops.ADD or Polygrad's op='ADD'."""
+        if arg is ...:
+            if op is ...:
+                op = 'ADD'
+            if not isinstance(op, str):
+                raise TypeError('UOp.reduce expects op as a string name')
+            reduce_op = Ops[op]
+        else:
+            if op is not ...:
+                raise TypeError('specify only one of arg and op')
+            # Tinygrad UOp.reduce normalizes Ops to (op, 0). The C range
+            # constructor accepts only explicit ranges, with no shape axes.
+            if isinstance(arg, tuple):
+                if len(arg) != 2 or type(arg[1]) is not int:
+                    raise TypeError('expected (Ops, axis count)')
+                if arg[1] != 0:
+                    raise NotImplementedError('UOp.reduce supports only explicit ranges')
+                arg = arg[0]
+            if not isinstance(arg, Ops):
+                raise TypeError('UOp.reduce expects arg=Ops or arg=(Ops, 0)')
+            if not ranges:
+                raise ValueError('UOp.reduce requires an explicit range')
+            reduce_op = arg
         arr = self._input_array(ranges)
-        raw = _ffi._lib.poly_uop_reduce(self.ctx, _ffi.OPS[op], self.raw, arr, len(ranges))
-        return UOp(self.ctx, raw) if raw else None
+        raw = _ffi._lib.poly_uop_reduce(self.ctx, reduce_op, self.raw, arr, len(ranges))
+        if not raw and arg is ...:
+            return None  # Preserve the original op= API for unsupported ranges.
+        return self._wrap(raw)
 
     def sum(self, *ranges):
         return self.reduce(*ranges, op='ADD')
