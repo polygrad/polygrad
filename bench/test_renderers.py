@@ -47,6 +47,36 @@ class RendererTests(unittest.TestCase):
                     np.testing.assert_array_equal(x, y)
                 np.testing.assert_array_equal(ref, other)
 
+    def test_seed_and_extreme_input_contracts(self):
+        for case in bench.SHAPES:
+            with self.subTest(case=case):
+                hashes = bench.input_hashes(bench.fixtures(case))
+                self.assertEqual(hashes, bench.input_hashes(bench.fixtures(case, 42)))
+                self.assertNotEqual(hashes, bench.input_hashes(bench.fixtures(case, 43)))
+                self.assertNotEqual(hashes[0], hashes[1])
+        for (x,), ref in bench.fixtures("softmax_shift"):
+            self.assertTrue((abs(x) > 9000).all())
+            np.testing.assert_allclose(ref[0], 1 / x.shape[-1])
+            np.testing.assert_allclose(ref.sum(1), 1)
+        for (x, _), ref in bench.fixtures("rms_small"):
+            np.testing.assert_array_equal(ref[0], 0)
+            self.assertLess(np.max(abs(x[1])), 1e-6)
+
+    def test_rejects_different_inputs_and_incomparable_timings(self):
+        record = dict(case="gemm", backend="pg-wasm-api", scope="wasm_api_readback", samples_us=[1, 2],
+                      inputs_sha256=["a", "b"])
+        seen = {}
+        bench.validate_run(record, 2, seen)
+        for name in bench.WASM_APIS:
+            bench.validate_run(dict(record, backend=name), 2, seen)
+        for change in (dict(inputs_sha256=["a", "a"]), dict(inputs_sha256=["b", "a"]),
+                       dict(scope="wasm_launches"), dict(samples_us=[1]), dict(samples_us=[1, 0]),
+                       dict(samples_us=[1, float("nan")])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                bench.validate_run(dict(record, **change), 2, seen)
+        with self.assertRaises(ValueError):
+            bench.validate_run(dict(record, scope="python_jit", backend="pg-x86", kernel_samples_us=[]), 2, seen)
+
     def test_invalid_outputs(self):
         ref = np.ones(2, dtype=np.float64)
         for actual in (ref, np.ones((1, 2), np.float32), np.array([1., np.nan], np.float32),
@@ -58,7 +88,8 @@ class RendererTests(unittest.TestCase):
         def run_one(args, name, case, folder):
             if name == "pg-x86":
                 raise RuntimeError("no x86")
-            return dict(median_us=3, scope="python_jit", max_abs_err=0)
+            return dict(median_us=3, scope="python_jit", max_abs_err=0, inputs_sha256=["a", "b"],
+                        samples_us=[3]*args.samples, kernel_samples_us=[1]*args.samples)
 
         with tempfile.TemporaryDirectory(dir=bench.ROOT / "temp") as tmp:
             out = Path(tmp) / "run"

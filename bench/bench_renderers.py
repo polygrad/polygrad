@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -23,6 +24,7 @@ LIB = ROOT / "build/libpolygrad.so"
 WASM = ROOT / "js/wasm/core.sync.js"
 DISTINCT = "tg-wasm-distinct"
 BACKENDS = ("pg-clang", "tg-clang", "pg-x86", "tg-x86", "pg-wasm", DISTINCT, "pg-wasm-generic")
+WASM_APIS = ("pg-wasm-api", "jax-wasm", "tfjs-wasm")
 SHAPES = {
     "muladd": [(65536,)] * 3,
     "custom": [(65536,)] * 3,
@@ -36,6 +38,11 @@ SHAPES = {
     "tail": [(13, 127), (127, 61)],
     "projection": [(2, 4, 128), (256, 128), (256,)],
     "attention": [(2, 4, 32, 32), (2, 4, 48, 32), (2, 4, 48, 32)],
+    "strided": [(9, 127, 11), (1, 127, 1)],
+    "softmax_shift": [(8, 257)],
+    "rms_small": [(17, 63), (63,)],
+    "batched": [(3, 5, 17), (1, 7, 17)],
+    "ffn": [(5, 64), (97, 64), (97, 64), (64, 97)],
 }
 ATOL, RTOL = 2e-5, 2e-5
 
@@ -81,6 +88,12 @@ def workload(name, lib):
 
         return lib.Tensor.empty(*x.shape, dtype=x.dtype).custom_kernel(x, y, z, fxn=kernel)[0]
 
+    def silu(x):
+        return x / (1 + np.exp(-x)) if lib is None else x.silu()
+
+    def transpose(x):
+        return x.swapaxes(-1, -2) if lib is None else x.transpose(-1, -2)
+
     return {
         "muladd": lambda x, y, z: x*y + z,
         "custom": custom,
@@ -89,20 +102,38 @@ def workload(name, lib):
         "dot127": lambda x, y: (x*y).sum(-1),
         "dot128": lambda x, y: (x*y).sum(-1),
         "softmax": softmax,
-        "swiglu": lambda x, y: (x / (1 + np.exp(-x)) if lib is None else x.silu()) * y,
+        "swiglu": lambda x, y: silu(x) * y,
         "gemm": lambda x, w: x @ w,
         "tail": lambda x, w: x @ w,
         "projection": lambda x, w, b: (np.maximum(x.reshape(-1, x.shape[-1]) @ w.T + b, 0) if lib is None
                                        else (x.reshape(-1, x.shape[-1]) @ w.transpose(0, 1) + b).relu()),
-        "attention": lambda q, k, v: softmax((q @ (k.swapaxes(-1, -2) if lib is None else k.transpose(-1, -2)))
-                                             * (q.shape[-1] ** -0.5)) @ v,
+        "attention": lambda q, k, v: softmax((q @ transpose(k)) * (q.shape[-1] ** -0.5)) @ v,
+        "strided": lambda x, w: (x*w).sum(1),
+        "softmax_shift": softmax,
+        "rms_small": norm,
+        "batched": lambda x, w: x @ transpose(w),
+        "ffn": lambda x, g, u, d: (silu(x @ transpose(g)) * (x @ transpose(u))) @ transpose(d),
     }[name]
 
 
-def fixtures(name):
-    rng = np.random.default_rng(42)
+def fixtures(name, seed=42):
+    rng = np.random.default_rng(seed)
     for _ in range(2):
         data = [rng.uniform(-1, 1, shape).astype(np.float32) for shape in SHAPES[name]]
+        if name == "softmax_shift":
+            # A naive exponentiation overflows. Include ties and a uniform row.
+            x = data[0]
+            x *= 32
+            x[0] = 0
+            x[1, ::2] = 32
+            x += np.where(np.arange(len(x))[:, None] % 2, 10000, -10000).astype(np.float32)
+        if name == "rms_small":
+            x = data[0]
+            x *= np.geomspace(1e-8, 1, len(x), dtype=np.float32)[:, None]
+            x[0] = 0
+        if name == "ffn":
+            for w in data[1:]:
+                w *= w.shape[-1] ** -0.5
         yield data, workload(name, None)(*(x.astype(np.float64) for x in data))
 
 
@@ -113,6 +144,25 @@ def check(actual, expected):
         raise ValueError("nonfinite workload output")
     np.testing.assert_allclose(actual, expected, rtol=RTOL, atol=ATOL, equal_nan=False)
     return float(np.max(np.abs(actual - expected)))
+
+
+def input_hashes(data):
+    return [hashlib.sha256(b"".join(x.tobytes() for x in xs)).hexdigest() for xs, _ in data]
+
+
+def validate_run(row, samples, fingerprints):
+    name, case = row["backend"], row["case"]
+    scope = ("wasm_api_readback" if name in WASM_APIS else
+             "wasm_launches" if "wasm" in name else "python_jit")
+    if row["scope"] != scope:
+        raise ValueError(f"{name} must report {scope}")
+    for key in ("samples_us", "kernel_samples_us") if scope == "python_jit" else ("samples_us",):
+        values = row[key]
+        if len(values) != samples or not all(math.isfinite(x) and x > 0 for x in values):
+            raise ValueError(f"invalid {key} for {name}")
+    hashes = row["inputs_sha256"]
+    if len(hashes) != 2 or hashes[0] == hashes[1] or hashes != fingerprints.setdefault(case, hashes):
+        raise ValueError(f"inconsistent input banks for {case}")
 
 
 def tinygrad_code(fn, target, folder):
@@ -216,15 +266,21 @@ def worker(folder):
             raise RuntimeError("unexpected Polygrad library")
     if lib and Path(lib.__file__).resolve().parents[1] != Path(os.environ["PYTHONPATH"]).resolve():
         raise RuntimeError(f"unexpected import {lib.__file__}")
-    data = list(fixtures(case))
+    data = list(fixtures(case, config["seed"]))
+    hashes = input_hashes(data)
     result = (wasm(lib, case, data, config, folder) if target == "wasm"
               else native(lib, case, target, data, config, folder))
+    if input_hashes(data) != hashes:
+        raise RuntimeError("workload modified host inputs")
+    result["inputs_sha256"] = hashes
     (folder / "result.json").write_text(json.dumps(result, allow_nan=False))
 
 
 def run_one(args, name, case, folder):
     folder.mkdir(parents=True)
-    config = dict(backend=name, case=case, warmup=args.warmup, samples=args.samples)
+    config = dict(backend=name, case=case, warmup=args.warmup, samples=args.samples, seed=args.seed)
+    if name in WASM_APIS:
+        config["js_deps"] = str(args.js_deps)
     if name in ("pg-clang", "pg-x86"):
         config["polygrad_lib"] = str(args.polygrad_lib)
     (folder / "config.json").write_text(json.dumps(config))
@@ -239,7 +295,7 @@ def run_one(args, name, case, folder):
                BEAM="0", NOOPT="0", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1")
     if name.startswith("pg-"):
         env.update(POLY_LIB=str(args.polygrad_lib), POLY_CACHE="0", POLY_DEBUG_KERNELS="1")
-        if name != "pg-wasm":
+        if name not in ("pg-wasm", "pg-wasm-api"):
             env["POLY_KERNELS"] = "0"
         if name == "pg-x86":
             env["POLY_X86_DUMP_DIR"] = str(folder)
@@ -262,8 +318,10 @@ def run_one(args, name, case, folder):
     row = json.loads((folder / "result.json").read_text())
     if name.startswith("pg-"):
         row["providers"] = sorted(set(re.findall(r"^polygrad: kernel (.+): selected$", log_text, re.M)))
-        if row["providers"] and name != "pg-wasm":
+        if row["providers"] and name not in ("pg-wasm", "pg-wasm-api"):
             raise RuntimeError(f"unexpected kernel provider in {log}")
+    if name in WASM_APIS:
+        return dict(row, median_us=statistics.median(row["samples_us"]))
     suffix = {"wasm": "wasm", "clang": "c", "x86": "bin"}[name.split("-")[1]]
     artifacts = {p.name: p.stat().st_size for p in sorted(folder.glob("*." + suffix))}
     if not artifacts or min(artifacts.values()) < 1:
@@ -286,10 +344,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tinygrad", type=Path, default=ROOT / "references/tinygrad_head")
     parser.add_argument("--polygrad-lib", type=Path, default=LIB, help="override native Polygrad library for A/B runs")
-    parser.add_argument("--backend", choices=(*BACKENDS, "tg-wasm"), action="append",
+    parser.add_argument("--backend", choices=(*BACKENDS, "tg-wasm", *WASM_APIS), action="append",
                         help="repeat to select backends. Default tg-wasm-distinct audits and separates colliding "
                              "export symbols. Use tg-wasm to reject upstream collisions.")
     parser.add_argument("--case", choices=SHAPES, action="append")
+    parser.add_argument("--js-deps", type=Path, default=ROOT / "temp/renderer-deps",
+                        help="npm install prefix for optional jax-wasm and tfjs-wasm workers")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--samples", type=int, default=41)
     parser.add_argument("--warmup", type=int, default=40)
@@ -299,12 +360,13 @@ def main():
     args = parser.parse_args()
     if args.worker:
         return worker(args.worker)
-    if min(args.samples, args.warmup, args.pairs, args.timeout) < 1:
-        parser.error("counts must be positive")
+    if min(args.samples, args.warmup, args.pairs, args.timeout) < 1 or args.seed < 0:
+        parser.error("counts must be positive and seed nonnegative")
     if not args.output or args.output.exists():
         parser.error("supply a new --output directory")
     args.output, args.tinygrad = args.output.resolve(), args.tinygrad.resolve()
     args.polygrad_lib = args.polygrad_lib.resolve()
+    args.js_deps = args.js_deps.resolve()
     backends, cases = list(dict.fromkeys(args.backend or BACKENDS)), list(dict.fromkeys(args.case or SHAPES))
     if any(b.startswith("tg-") for b in backends) and not (args.tinygrad / "tinygrad/__init__.py").is_file():
         parser.error("--tinygrad must point to a Tinygrad source checkout")
@@ -312,7 +374,10 @@ def main():
     rows = []
     sources = (args.polygrad_lib, WASM, Path(__file__), Path(__file__).with_suffix(".mjs"),
                Path(__file__).with_name("tinygrad_wasm.py"), ROOT / "py/polygrad/uop/ops.py",
-               ROOT / "src/renderer/isa/x86.c")
+               ROOT / "src/renderer/isa/x86.c", ROOT / "src/renderer/cstyle.c",
+               Path(__file__).with_name("wasm_frameworks.mjs"))
+    if any(b in ("jax-wasm", "tfjs-wasm") for b in backends):
+        sources += (args.js_deps / "package-lock.json",)
     tools = ["clang", os.environ.get("NODE", "node"), os.environ.get("EMCC", "emcc")]
     versions = {tool: subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
                 for tool in tools if shutil.which(tool)}
@@ -321,6 +386,7 @@ def main():
                   affinity=sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                   rows=rows, versions=versions, numpy=np.__version__,
                   sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.is_file()})
+    fingerprints = {}
     for i in range(args.pairs):
         for case in cases:
             for name in (backends[::-1] if i % 2 else backends):
@@ -328,12 +394,13 @@ def main():
                 folder = args.output / str(i) / case / name
                 try:
                     row.update(run_one(args, name, case, folder))
+                    validate_run(row, args.samples, fingerprints)
                     msg = f"{row['median_us']:9.2f} us {row['scope']}  {row['max_abs_err']:.2e} max error"
                     if "kernel_us" in row:
                         msg += f"  {row['kernel_us']:.2f} us native kernels"
                     if row.get("renamed_symbols"):
                         msg += f"  export symbols {row['renamed_symbols']}"
-                except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as exc:
+                except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
                     row["error"] = str(exc)
                     msg = "FAIL " + str(exc)
                 rows.append(row)

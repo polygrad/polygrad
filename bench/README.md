@@ -33,6 +33,37 @@ choose an ABI-compatible shared library. The Python wrapper stays fixed.
 Run both orders, compare medians across processes and inspect variability.
 The defaults are 40 warmups and 41 samples per timing pass.
 
+## Optional comparisons
+
+To compare the Node APIs, install [JAX-JS](https://github.com/ekzhang/jax-js)
+and [TensorFlow.js Wasm](https://github.com/tensorflow/tfjs/blob/master/tfjs-backend-wasm/README.md)
+in a local directory. These packages are only needed for their respective
+workers. Use `--js-deps` to change the npm prefix. The following uses Node 24.
+
+```sh
+mkdir -p temp/renderer-deps
+npm install --prefix temp/renderer-deps --ignore-scripts --no-audit --no-fund --save-exact \
+  @jax-js/jax@0.1.30 @tensorflow/tfjs@4.22.0 @tensorflow/tfjs-backend-wasm@4.22.0
+make bench-renderers RENDERER_ARGS='--output temp/renderer-api --backend pg-wasm-api --backend jax-wasm --backend tfjs-wasm --pairs 4 --seed 42'
+```
+
+For independent value and gradient checks, install PyTorch in the Python environment.
+The [gradient check](check_renderer_gradients.py) compares both input banks
+with float64 NumPy and float64 PyTorch, then compares derivatives with
+PyTorch autograd using a seeded upstream gradient for each output. It tests
+every input of the 15 differentiable cases. The two custom UOp kernels
+provide forward results only.
+The [Node worker](check_wasm_gradients.mjs) uses the same Polygrad workloads
+as the timed runs. It checks eager gradients in the Wasm CPU runtime with
+kernel selection enabled or disabled.
+
+```sh
+make test-renderer-gradients
+make test-renderer-gradients RENDERER_GRAD_BACKENDS='tg-clang tg-x86 pg-clang pg-x86' \
+  RENDERER_ARGS='--seed 20261223 --tinygrad references/tinygrad_latest'
+make test-renderer-gradients RENDERER_GRAD_BACKENDS='pg-wasm pg-wasm-generic'
+```
+
 ## Measurements
 
 | Backends | Timed region |
@@ -43,6 +74,7 @@ The defaults are 40 warmups and 41 samples per timing pass.
 | `pg-wasm-generic` | Same trace collection with kernel providers disabled |
 | `tg-wasm-distinct` | One call to the Tinygrad export compiled with `-O3 -msimd128`, with the symbol check below |
 | `tg-wasm` | Strict upstream export, requested explicitly. Rejects symbol collisions before compilation |
+| `pg-wasm-api`, `jax-wasm`, `tfjs-wasm` | Public Node API from resident inputs through synchronous output readback |
 
 Native runs disable Polygrad kernel providers to isolate generated code.
 `median_us` includes the Python call and dispatch. A separate pass enables
@@ -50,20 +82,27 @@ Native runs disable Polygrad kernel providers to isolate generated code.
 `GlobalCounters.time_sum_s`. This yields `kernel_us` for all kernels in
 one replay. The frameworks instrument their runtimes differently.
 
-For Wasm, Node times the calls with inputs already in linear memory.
+For `wasm_launches`, Node times the calls with inputs already in linear memory.
 Polygrad executes every launch in the recorded order, including repeated
-uses of one kernel. The [Tinygrad exporter](https://github.com/tinygrad/tinygrad/blob/887cec58786a79bf2d70631ebed7eb8f7af9107a/extra/export_model.py)
+uses of one kernel. The [Tinygrad exporter](https://github.com/tinygrad/tinygrad/blob/de04bef64717e64cbc1eb4cece95312c40bc61fc/extra/export_model.py)
 emits C with one network entry point. LLVM may combine its calls. Wasm
 results include different dispatch costs. Keep them separate from native
-JIT and native kernel measurements. All timings exclude setup, compilation,
-input allocation and output readback.
+JIT and native kernel measurements. Both native and raw Wasm timings exclude
+setup, compilation, input allocation and output readback.
+
+The [public API workers](wasm_frameworks.mjs) report `wasm_api_readback`.
+Polygrad and JAX-JS replay JITs. TensorFlow.js runs eager operations inside
+`tf.tidy` with one Wasm thread. Timings include the framework's output
+handling and `toArray()` or `dataSync()`. Correctness checks run outside the
+timer. For `custom` and `rms_custom` the other two frameworks use equivalent
+Tensor expressions. Only Polygrad runs the UOp kernels in this comparison.
 
 ## Tinygrad Wasm export difference
 
 The [pin](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/extra/export_model.py#L37-L45)
-and [887cec58](https://github.com/tinygrad/tinygrad/blob/887cec58786a79bf2d70631ebed7eb8f7af9107a/extra/export_model.py#L38-L49)
+and [de04bef6](https://github.com/tinygrad/tinygrad/blob/de04bef64717e64cbc1eb4cece95312c40bc61fc/extra/export_model.py#L38-L49)
 key C definitions by function name. Two reductions of the same shape can
-have different bodies with one name. In `softmax` and `attention` this loses
+have different bodies with one name. In `softmax`, `softmax_shift` and `attention` this loses
 the first reduction. Packed arguments can hide the error from the C compiler.
 
 The default `tg-wasm-distinct` worker [checks the original rendered bodies](tinygrad_wasm.py)
@@ -72,7 +111,7 @@ preserves repeated calls and arguments, and saves `upstream.c`, `net.c` and
 `collisions.json`. The console and `renamed_symbols` report the change. All
 other exports use the original C unchanged. The adapter runs only in the
 benchmark subprocess and leaves the reference checkout untouched. Recheck
-with `--backend tg-wasm --case softmax --case attention` on reference updates.
+with `--backend tg-wasm --case softmax --case softmax_shift --case attention` on reference updates.
 
 ## Workloads and evidence
 
@@ -81,12 +120,17 @@ with `--backend tg-wasm --case softmax --case attention` on reference updates.
   a custom reduction that stores one inverse RMS per row.
 - `dot127`, `dot128`, `tail` and `gemm` exercise odd and aligned reductions.
   `softmax`, `swiglu`, `projection` and `attention` cover individual
-  transformer operations. See [SHAPES](bench_renderers.py) for exact sizes.
+  transformer operations. `ffn` combines three projections and a SiLU gate.
+- `strided` reduces a non-final axis after broadcasting. `batched` broadcasts
+  transposed weights. `softmax_shift` includes ties and shifts of ±10,000.
+  `rms_small` includes zeros and rows dominated by epsilon. See
+  [SHAPES](bench_renderers.py) for all 17 sizes.
 - `report.json` contains revisions, tool versions, file hashes, shapes, raw
-  timings, maximum absolute errors and provider selections. Tolerance is
+  timings, input fingerprints, maximum absolute errors and provider selections.
+  Every backend must use the same two distinct input banks per case. Tolerance is
   `2e-5 + 2e-5 * abs(reference)` per element. A missing Git revision means
   the checkout lacked its own Git metadata. Hashes identify the local builds.
-- Inspect `<round>/<case>/<backend>/worker.log` and the generated C, binary
-  or Wasm files. With GNU objdump installed, each x86 binary has an Intel
+- Inspect `<round>/<case>/<backend>/worker.log`. Native and raw Wasm workers
+  also save generated C, binary or Wasm files. With GNU objdump installed, each x86 binary has an Intel
   syntax disassembly. Dumps include capture-time compilations. Use the
   replay counts in the report to determine actual launches.

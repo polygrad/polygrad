@@ -1,8 +1,9 @@
-// One isolated Node process per graph. Time only the generated Wasm launches
-// with arguments already resident, including JS dispatch between kernels.
+// One isolated Node process per graph. Keep API readback timings separate
+// from raw Wasm launches with resident inputs.
 import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { framework, polygradWorkload } from './wasm_frameworks.mjs'
 
 const require = createRequire(import.meta.url)
 const cfg = JSON.parse(readFileSync(0, 'utf8'))
@@ -23,38 +24,6 @@ function check(actual, bank) {
       throw Error(`bank ${bank} at ${i} got ${actual[i]}, expected ${ref[i]}`)
     maxError = Math.max(maxError, err)
   }
-}
-
-function workload(pg) {
-  const custom = (x, y, z) => pg.Tensor.empty(x.shape, {dtype:'float32'}).customKernel(x, y, z, (out, a, b, c) => {
-    const i = pg.uop.range(out.numel(), 0, pg.uop.AxisType.WEAK)
-    return out.index(i).store(a.index(i).mul(b.index(i)).add(c.index(i))).end(i).sink(new pg.uop.KernelInfo('bench_muladd'))
-  })[0]
-  const rmsCustom = (x, w) => {
-    const [rows, width] = x.shape
-    const inv = pg.Tensor.empty([rows], {dtype:'float32'}).customKernel(x, (out, a) => {
-      const i = pg.uop.range(rows, 0, pg.uop.AxisType.WEAK)
-      const k = pg.uop.range(width, 1, pg.uop.AxisType.WEAK)
-      const v = a.index(i, k)
-      const scale = v.mul(v).sum(k).mul(1 / width).add(1e-5).sqrt().reciprocal()
-      return out.index(i).store(scale).end(i).sink(new pg.uop.KernelInfo('bench_inv_rms'))
-    })[0]
-    return x.mul(inv.reshape(rows, 1)).mul(w)
-  }
-  return {
-    muladd: (x, y, z) => x.mul(y).add(z),
-    custom,
-    rmsnorm: (x, w) => x.mul(x.mul(x).mean(-1, true).add(1e-5).rsqrt()).mul(w),
-    rms_custom: rmsCustom,
-    dot127: (x, y) => x.mul(y).sum(-1),
-    dot128: (x, y) => x.mul(y).sum(-1),
-    softmax: x => x.softmax(-1),
-    swiglu: (x, y) => x.silu().mul(y),
-    gemm: (x, w) => x.matmul(w),
-    tail: (x, w) => x.matmul(w),
-    projection: (x, w, b) => x.reshape(-1, x.shape.at(-1)).matmul(w.transpose(0, 1)).add(b).relu(),
-    attention: (q, k, v) => q.matmul(k.transpose(-1, -2)).mul(q.shape.at(-1) ** -0.5).softmax(-1).matmul(v),
-  }[cfg.case]
 }
 
 // Record the actual call sequence, including repeated uses of one module.
@@ -85,7 +54,7 @@ function polygrad() {
   })
   const pg = require('../js').create({core:'wasm', device:'cpu'})
   const banks = inputs.map(xs => xs.map((x, i) => new pg.Tensor(x).reshape(...cfg.shapes[i]).realize()))
-  const jit = pg.jit(workload(pg))
+  const jit = pg.jit(polygradWorkload(pg, cfg.case))
   for (let i = 0; i < 2; i++) check(jit(...banks[i]).toArray(), i)
   const traces = []
   let out
@@ -132,7 +101,8 @@ async function tinygrad() {
   }
 }
 
-const runner = cfg.backend.startsWith('tg-') ? await tinygrad() : polygrad()
+const api = cfg.js_deps !== undefined
+const runner = api ? await framework(cfg, inputs) : cfg.backend.startsWith('tg-') ? await tinygrad() : polygrad()
 const samples = []
 try {
   for (let i = 0; i < 2 + cfg.warmup + cfg.samples; i++) {
@@ -142,7 +112,9 @@ try {
     check(runner.read(), i % 2)
     if (i >= 2 + cfg.warmup) samples.push(us)
   }
-  console.log(JSON.stringify({samples_us:samples, max_abs_err:maxError, kernels:runner.kernels, scope:'wasm_launches', node:process.version}))
+  runner.verify?.()
+  console.log(JSON.stringify({samples_us:samples, max_abs_err:maxError, kernels:runner.kernels,
+    scope:api ? 'wasm_api_readback' : 'wasm_launches', node:process.version, ...runner.info}))
 } finally {
   runner.close()
 }

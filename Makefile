@@ -921,12 +921,18 @@ bench-parity: build/libpolygrad.so
 	POLY_LIB=$(abspath build/libpolygrad.so) $(PARITY_PY) bench/bench_tinygrad_parity.py
 
 RENDERER_ARGS ?=
-.PHONY: bench-renderers test-bench-renderers
+.PHONY: bench-renderers test-bench-renderers test-renderer-gradients
 bench-renderers: build/libpolygrad.so wasm-pkg
 	EMCC=$(EMCC) NODE=$(NODE) $(PYTHON) bench/bench_renderers.py $(RENDERER_ARGS)
 
 test-bench-renderers: | temp
 	$(PYTHON) bench/test_renderers.py
+
+RENDERER_GRAD_BACKENDS ?= pg-clang pg-x86
+test-renderer-gradients: build/libpolygrad.so $(if $(filter pg-wasm%,$(RENDERER_GRAD_BACKENDS)),wasm-pkg) | temp
+	@set -e; for backend in $(RENDERER_GRAD_BACKENDS); do \
+		NODE=$(NODE) $(PYTHON) bench/check_renderer_gradients.py --backend $$backend $(RENDERER_ARGS); \
+	done
 
 KV_BENCH_ARGS ?=
 .PHONY: bench-kv
