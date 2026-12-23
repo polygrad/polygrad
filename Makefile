@@ -920,6 +920,14 @@ bench-ratios: build/libpolygrad.so wasm-pkg
 bench-parity: build/libpolygrad.so
 	POLY_LIB=$(abspath build/libpolygrad.so) $(PARITY_PY) bench/bench_tinygrad_parity.py
 
+RENDERER_ARGS ?=
+.PHONY: bench-renderers test-bench-renderers
+bench-renderers: build/libpolygrad.so wasm-pkg
+	EMCC=$(EMCC) NODE=$(NODE) $(PYTHON) bench/bench_renderers.py $(RENDERER_ARGS)
+
+test-bench-renderers: | temp
+	$(PYTHON) bench/test_renderers.py
+
 KV_BENCH_ARGS ?=
 .PHONY: bench-kv
 bench-kv: build/libpolygrad.so

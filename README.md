@@ -1900,6 +1900,7 @@ build changes even when kernels match.
 | `test-wasm-performance-structure` | Deterministic browser/Wasm regression check. Fixture changes require review. |
 | `bench-wasm-regression` | Frozen-build browser comparison, blocked until its timing controls qualify. |
 | `test-release-c-performance`, `test-release-py-performance` | Existing paired native release checks. |
+| [`bench-renderers`](bench/README.md) | Compare Clang, direct X86 and Wasm kernels with a separate Tinygrad checkout. The report identifies any benchmark-only Wasm export renaming. |
 | `bench-smoke-regression`, `bench-ratios`, `bench-compare` | Local diagnostics. Historical numbers are not browser release evidence. |
 | `test-bench-wasm` | Tests the benchmark harness. |
 
