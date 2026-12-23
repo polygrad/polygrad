@@ -403,6 +403,8 @@ PolyTensor *poly_tensor_arange_float_by_id(
              : NULL;
 }
 
+/* These factories author new values, even when their constant expressions
+ * are interned. Raw imports would give them borrowed write ownership. */
 PolyTensor *poly_tensor_linspace_by_id(
     PolyCtx *ctx,
     double start,
@@ -413,16 +415,18 @@ PolyTensor *poly_tensor_linspace_by_id(
 ) {
   PolyUOp *value_uop = poly_uop_linspace_by_id(ctx, start, stop, steps, dtype_id);
   if (!value_uop) return NULL;
-  return poly_tensor_create_with_roots(
-      ctx, value_uop, value_uop, POLY_TENSOR_VALUE, (PolyDevice)device_id
+  return poly_tensor_create_result(
+      ctx, NULL, 0, poly_tensor_result_builds_logical(ctx, NULL, 0) ? value_uop : NULL, value_uop,
+      POLY_TENSOR_VALUE, (PolyDevice)device_id
   );
 }
 
 PolyTensor *poly_tensor_eye_by_id(PolyCtx *ctx, int64_t n, int64_t m, int dtype_id, int device_id) {
   PolyUOp *value_uop = poly_uop_eye_by_id(ctx, n, m, dtype_id);
   if (!value_uop) return NULL;
-  return poly_tensor_create_with_roots(
-      ctx, value_uop, value_uop, POLY_TENSOR_VALUE, (PolyDevice)device_id
+  return poly_tensor_create_result(
+      ctx, NULL, 0, poly_tensor_result_builds_logical(ctx, NULL, 0) ? value_uop : NULL, value_uop,
+      POLY_TENSOR_VALUE, (PolyDevice)device_id
   );
 }
 

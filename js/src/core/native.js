@@ -23,7 +23,7 @@ function checkNativeBinding(binding) {
     )
   }
 
-  if (typeof binding.poly_frontend_revision !== 'function' || binding.poly_frontend_revision() !== 1) {
+  if (typeof binding.poly_frontend_revision !== 'function' || binding.poly_frontend_revision() !== 2) {
     throw new Error('Polygrad frontend revision mismatch. Rebuild or install the matching core.')
   }
   if (typeof binding.poly_diagnostics_version !== 'function' || binding.poly_diagnostics_version() !== 1) {

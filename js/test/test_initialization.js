@@ -71,7 +71,7 @@ async function main() {
       })
     }
   }
-  for (const failure of ['abi', 'device']) {
+  for (const failure of ['abi', 'revision', 'device']) {
     await test(`native ${failure} failure preserves ownership`, () => {
       const calls = []
       let fail = true
@@ -79,6 +79,7 @@ async function main() {
       const binding = new Proxy({}, {get: (_, name) => (...args) => {
         calls.push(name)
         if (name === 'poly_abi_version') return fail && failure === 'abi' ? 110 : 109
+        if (name === 'poly_frontend_revision') return fail && failure === 'revision' ? 1 : 2
         if (name === 'poly_device_name') return 'cpu'
         if (name === 'poly_op_count') return 0
         if (name === 'poly_ctx_new') return {}
@@ -92,8 +93,9 @@ async function main() {
       }
       try {
         for (let i = 0; i < 2; i++) assert.throws(() => createNativeCore('cpu'),
-          failure === 'abi' ? /ABI mismatch/ : e => e === marker)
+          failure === 'abi' ? /ABI mismatch/ : failure === 'revision' ? /revision mismatch/ : e => e === marker)
         if (failure === 'abi') assert.deepEqual(calls, ['poly_abi_version', 'poly_abi_version'])
+        else if (failure === 'revision') assert(!calls.includes('poly_ctx_new'))
         else assert.equal(calls.filter(x => x === 'poly_ctx_destroy').length, 2)
         fail = false
         const core = createNativeCore('cpu')

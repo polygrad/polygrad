@@ -2108,6 +2108,23 @@ static bool napi_read_tensor_ptr_array_len(
   return true;
 }
 
+static napi_value napi_poly_tensor_prepare_parameters(napi_env env, napi_callback_info info) {
+  napi_value argv[2], result;
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "expected context and parameters");
+    return NULL;
+  }
+  PolyTensor **params = NULL;
+  int n = 0;
+  if (!napi_read_tensor_ptr_array_len(env, argv[1], &params, &n)) return NULL;
+  int rc = poly_tensor_prepare_parameters(get_external(env, argv[0]), params, n);
+  free(params);
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+
 static napi_value napi_poly_tensor_gradient_targets(napi_env env, napi_callback_info info) {
   napi_value argv[3], buffer, result;
   size_t argc = 3;

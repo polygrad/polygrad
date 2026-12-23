@@ -4,6 +4,7 @@ const { isIntegerDtype } = require('../tensor')
 
 function createBoundModules(runtime) {
   const Tensor = runtime.Tensor
+  const handle = Tensor._ownedHandle
 
   function gatedDeltaRule(q, k, v, logDecay, beta, state = null, opts = {}) {
     const inputs = [q, k, v, logDecay, beta, state]
@@ -15,7 +16,7 @@ function createBoundModules(runtime) {
     const chunk = opts.chunkSize === undefined ? 64 : opts.chunkSize
     if (!Number.isInteger(chunk) || chunk < 1 || chunk > 64) throw new RangeError('chunkSize must be an integer in [1,64]')
     const pair = runtime._core.ffi.poly_tensor_gated_delta_rule(q._ctx,
-      ...inputs.map(t => t === null ? null : t._tensor), chunk, opts.normalizeQk !== false)
+      ...inputs.map(t => t === null ? null : handle(t)), chunk, opts.normalizeQk !== false)
     if (!pair) throw new Error('gatedDeltaRule requires compatible concrete floating shapes and a power-of-two chunkSize in [1,64]')
     return pair.map(handle => q._makeResultFromCore(handle))
   }
@@ -34,8 +35,8 @@ function createBoundModules(runtime) {
     }
 
     call(x) {
-      const core = runtime._core.ffi.poly_tensor_linear_apply(x._ctx, x._tensor,
-        this.weight._tensor, this.bias === null ? null : this.bias._tensor)
+      const core = runtime._core.ffi.poly_tensor_linear_apply(x._ctx, handle(x),
+        handle(this.weight), this.bias === null ? null : handle(this.bias))
       return x._makeResultFromCore(core)
     }
   }
@@ -58,8 +59,8 @@ function createBoundModules(runtime) {
           tail.some((dim, i) => dim !== this.normalizedShape[i])) {
         throw new Error(`last dimensions of ${JSON.stringify(x.shape)} must match ${JSON.stringify(this.normalizedShape)}`)
       }
-      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_layernorm_axes_apply(x._ctx, x._tensor,
-        this.weight === null ? null : this.weight._tensor, this.bias === null ? null : this.bias._tensor, this.axis, this.axis.length, this.eps))
+      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_layernorm_axes_apply(x._ctx, handle(x),
+        this.weight === null ? null : handle(this.weight), this.bias === null ? null : handle(this.bias), this.axis, this.axis.length, this.eps))
     }
   }
 
@@ -112,6 +113,9 @@ function createBoundModules(runtime) {
     }
 
     call(x) {
+      handle(x)
+      handle(this.weight)
+      if (this.bias !== null) handle(this.bias)
       return x.conv2d(this.weight, this.bias, {
         groups: this.groups,
         stride: this.stride,
@@ -135,6 +139,9 @@ function createBoundModules(runtime) {
     }
 
     call(x) {
+      handle(x)
+      handle(this.weight)
+      if (this.bias !== null) handle(this.bias)
       return x.convTranspose2d(this.weight, this.bias, {groups: this.groups, stride: this.stride,
         dilation: this.dilation, padding: this.padding, outputPadding: this.outputPadding})
     }
@@ -153,8 +160,8 @@ function createBoundModules(runtime) {
     }
 
     call(x) {
-      const core = runtime._core.ffi.poly_tensor_instancenorm_apply(x._ctx, x._tensor,
-        this.weight === null ? null : this.weight._tensor, this.bias === null ? null : this.bias._tensor,
+      const core = runtime._core.ffi.poly_tensor_instancenorm_apply(x._ctx, handle(x),
+        this.weight === null ? null : handle(this.weight), this.bias === null ? null : handle(this.bias),
         this.numFeatures, this.eps)
       return x._makeResultFromCore(core)
     }
@@ -173,7 +180,7 @@ function createBoundModules(runtime) {
       const [h, c] = hc === null ? [null, null] : hc
       const inputs = [x, h, c, this.weightIh, this.weightHh, this.biasIh, this.biasHh]
       if (inputs.some(t => t !== null && t._ctx !== x._ctx)) throw new Error('LSTMCell inputs must share the same context')
-      const pair = runtime._core.ffi.poly_tensor_lstm_cell(x._ctx, ...inputs.map(t => t === null ? null : t._tensor))
+      const pair = runtime._core.ffi.poly_tensor_lstm_cell(x._ctx, ...inputs.map(t => t === null ? null : handle(t)))
       if (!pair) throw new Error('poly_tensor_lstm_cell failed')
       return pair.map(core => x._makeResultFromCore(core))
     }
@@ -198,8 +205,8 @@ function createBoundModules(runtime) {
       if (shape[1] !== this.numChannels) {
         throw new Error(`GroupNorm expected C=${this.numChannels}, got C=${shape[1]}`)
       }
-      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_groupnorm_apply(x._ctx, x._tensor,
-        this.weight === null ? null : this.weight._tensor, this.bias === null ? null : this.bias._tensor, this.numGroups, this.eps))
+      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_groupnorm_apply(x._ctx, handle(x),
+        this.weight === null ? null : handle(this.weight), this.bias === null ? null : handle(this.bias), this.numGroups, this.eps))
     }
   }
 
@@ -210,8 +217,8 @@ function createBoundModules(runtime) {
     }
 
     call(x) {
-      const core = runtime._core.ffi.poly_tensor_rmsnorm_apply(x._ctx, x._tensor,
-        this.weight === null ? null : this.weight._tensor, this.eps)
+      const core = runtime._core.ffi.poly_tensor_rmsnorm_apply(x._ctx, handle(x),
+        this.weight === null ? null : handle(this.weight), this.eps)
       return x._makeResultFromCore(core)
     }
   }
@@ -223,6 +230,8 @@ function createBoundModules(runtime) {
     }
 
     call(idx) {
+      handle(idx)
+      handle(this.weight)
       if (!isIntegerDtype(idx.dtype)) throw new TypeError(`Expected integer dtype for index in embedding, got ${idx.dtype}`)
       // nn._embedding_fwd: ordered selector and explicit weight-dtype reduction.
       const mask = Tensor.arange(this.vocabSize).eq(idx.unsqueeze(-1))
@@ -250,16 +259,16 @@ function createBoundModules(runtime) {
     }
 
     calcStats(x) {
-      return runtime._core.ffi.poly_tensor_batchnorm_stats(x._ctx, x._tensor,
-        this.trackRunningStats ? this.runningMean._tensor : null, this.trackRunningStats ? this.runningVar._tensor : null,
+      return runtime._core.ffi.poly_tensor_batchnorm_stats(x._ctx, handle(x),
+        this.trackRunningStats ? handle(this.runningMean) : null, this.trackRunningStats ? handle(this.runningVar) : null,
         !!Tensor.training).map(core => x._makeResultFromCore(core))
     }
 
     call(x) {
-      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_batchnorm_apply(x._ctx, x._tensor,
-        this.weight === null ? null : this.weight._tensor, this.bias === null ? null : this.bias._tensor,
-        this.trackRunningStats ? this.runningMean._tensor : null, this.trackRunningStats ? this.runningVar._tensor : null,
-        this.numBatchesTracked._tensor, !!Tensor.training, this.eps, this.momentum))
+      return x._makeResultFromCore(runtime._core.ffi.poly_tensor_batchnorm_apply(x._ctx, handle(x),
+        this.weight === null ? null : handle(this.weight), this.bias === null ? null : handle(this.bias),
+        this.trackRunningStats ? handle(this.runningMean) : null, this.trackRunningStats ? handle(this.runningVar) : null,
+        handle(this.numBatchesTracked), !!Tensor.training, this.eps, this.momentum))
     }
   }
 

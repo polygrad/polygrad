@@ -172,6 +172,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->next_tensor_order = 1;
   ctx->active_jit_capture = NULL;
   ctx->tensor_capture = NULL;
+  ctx->optim_step = NULL;
   if (!ctx->arena || !ctx->scratch || !ctx->cse || !ctx->uop_storage || !ctx->schedule_cache ||
       !ctx->to_program_cache || !ctx->runtime_cache || !ctx->local_size_cache ||
       !ctx->graph_cache || !ctx->mem_used_by_device || !ctx->shape_cache || !ctx->buffers ||
@@ -1087,7 +1088,7 @@ void poly_ctx_reserve_buf_tag(PolyCtx *ctx, int32_t tag) {
 }
 
 int poly_frontend_revision(void) {
-  return 1;
+  return 2;
 }
 
 int poly_abi_version(void) {

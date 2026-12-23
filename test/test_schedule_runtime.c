@@ -3116,6 +3116,47 @@ TEST(schedule_runtime, jit_capture_preserves_resolution_failure) {
   PASS();
 }
 
+TEST(schedule_runtime, jit_live_writes_reject_stale_state_before_dispatch) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  float two = 2, got = 0;
+  PolyTensor *state = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1}, 1, POLY_DEVICE_INTERP);
+  ASSERT_NOT_NULL(state);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, state->uop_physical, &two, sizeof(two)), 0);
+  PolyTensor *one = poly_tensor_const_like_float(ctx, state, 1);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_NOT_NULL(jit);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, NULL, 0), 0);
+  /* Temporary writes must be forgotten without leaving a dangling handle. */
+  PolyTensor *temp = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1}, 1, POLY_DEVICE_INTERP);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, temp, one), temp);
+  poly_tensor_release(temp);
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *next = poly_tensor_alu2(ctx, POLY_OP_ADD, state, one);
+    ASSERT_PTR_EQ(poly_tensor_assign(ctx, state, next), state);
+    poly_tensor_release(next);
+  }
+  ASSERT_INT_EQ(poly_jit_finish_authoring(jit), 0);
+  ASSERT_INT_EQ(poly_jit_finish_authoring(jit), -1);
+  ASSERT_TRUE(poly_jit_is_capturing(jit));
+  ASSERT_TRUE(poly_tensor_assign(ctx, state, one) == NULL);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, &state, 1), 0);
+  PolyUOp *buf = state->uop_physical;
+  ASSERT_INT_EQ(poly_buffer_read(ctx, buf, &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 4.f);
+  ASSERT_INT_EQ(poly_jit_run(jit, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, buf, &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 6.f);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, state, one), state);
+  ASSERT_INT_EQ(poly_jit_run(jit, NULL, 0), -1);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, buf, &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 6.f);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(schedule_runtime, jit_capture_records_linear_before_memory_plan) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

@@ -2457,9 +2457,12 @@ TEST(tensor, realized_source_assignment_materializes_independent_target) {
               poly_uop_get_buffer_identity(source->uop_physical);
     ok &= read_tensor_bytes(ctx, alias, got, sizeof(got)) == 0;
     for (int i = 0; ok && i < 4; i++)
-      ok &= got[i] == values[i] + 1;
+      ok &= got[i] == values[i];
     ok &= poly_tensor_assign(ctx, target, poly_tensor_alu2(ctx, POLY_OP_ADD, target, one)) != NULL;
     ok &= read_tensor_bytes(ctx, target, got, sizeof(got)) == 0;
+    ok &= read_tensor_bytes(ctx, alias, got, sizeof(got)) == 0;
+    for (int i = 0; ok && i < 4; i++)
+      ok &= got[i] == values[i] + 1;
     ok &= read_tensor_bytes(ctx, source, got, sizeof(got)) == 0;
     for (int i = 0; ok && i < 4; i++)
       ok &= got[i] == values[i];
@@ -2964,6 +2967,31 @@ TEST(tensor, logical_never_conv_batchnorm_pool_keep_physical_graph_and_values_ex
   ASSERT_FLOAT_EQ(never_value[0], always_value[0], 1e-5);
   poly_ctx_destroy(always_ctx);
   poly_ctx_destroy(never_ctx);
+  PASS();
+}
+
+TEST(tensor, assign_optimizer_registration_preserves_existing_forward_edges) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  float data[] = {1, 2};
+  int64_t shape[] = {2}, axis[] = {0};
+  PolyTensor *x = logical_policy_tensor_from_f32(ctx, data, 2, shape, 1);
+  PolyTensor *foreign = logical_policy_tensor_from_f32(other, data, 2, shape, 1);
+  PolyTensor *w = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *unused = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+  PolyTensor *loss = poly_tensor_sum(ctx, w, axis, 1, false);
+  ASSERT_NOT_NULL(loss);
+  ASSERT_NOT_NULL(unused);
+  PolyUOp *root = w->uop_physical, *logical = w->uop_logical, *initial = unused->uop_physical;
+  PolyTensor *params[] = {unused, w, foreign};
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, params, 3), -1);
+  ASSERT_PTR_EQ(unused->uop_physical, initial);
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, params, 2), 0);
+  ASSERT_PTR_EQ(unused->uop_physical, initial);
+  ASSERT_PTR_EQ(w->uop_physical, root);
+  ASSERT_PTR_EQ(w->uop_logical, logical);
+  ASSERT_TRUE(poly_uop_reachable(ctx, loss->uop_physical, w->uop_physical));
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
   PASS();
 }
 
@@ -4598,6 +4626,7 @@ TEST(tensor, custom_kernel_uses_ordered_roots_and_one_call_per_graph) {
     ASSERT_PTR_EQ(outputs[i]->uop_physical->src[0], inputs[i]->uop_physical);
     ASSERT_PTR_EQ(outputs[i]->uop_logical->src[1], outputs[0]->uop_logical->src[1]);
     ASSERT_PTR_EQ(outputs[i]->uop_physical->src[1], outputs[0]->uop_physical->src[1]);
+    ASSERT_INT_EQ(poly_tensor_prepare_host_write(ctx, inputs[i]), 0);
   }
   PolyUOp *logical_call = outputs[0]->uop_logical->src[1];
   PolyUOp *physical_call = outputs[0]->uop_physical->src[1];

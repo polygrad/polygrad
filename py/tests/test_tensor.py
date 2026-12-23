@@ -1991,7 +1991,7 @@ x = Tensor.ones(3, 3)
 for copier in (copy.copy, copy.deepcopy):
     y = copier(x)
     assert y._tensor != x._tensor, 'copy aliased a mutable C Tensor handle'
-    assert y.uop.raw == x.uop.raw
+    assert (y.uop.raw == x.uop.raw) == (copier is copy.copy)
     x.dispose()
     gc.collect()
     assert y.tolist() == [[1., 1., 1.]] * 3
@@ -7122,7 +7122,8 @@ class TestMaterializationParity:
         alias = target.reshape(1, -1)
         target.assign(rhs).realize()
         np.testing.assert_array_equal(target.numpy(), [4., 5.] if view else [3., 4., 5., 6.])
-        np.testing.assert_array_equal(alias.numpy(), np.ones((1, rhs.numel())))
+        # A view follows its parent even if created before its first assignment.
+        np.testing.assert_array_equal(alias.numpy(), [[4., 5.]] if view else [[3., 4., 5., 6.]])
         # Assignment creates destination storage, not an alias of its source.
         target.assign(target + 10).realize()
         np.testing.assert_array_equal(source.numpy(), [3., 4., 5., 6.])

@@ -2200,6 +2200,65 @@ async function runTensorTests(pg, createRuntime) {
     assert(moved.uop.device === 'INTERP' && moved.device === 'INTERP')
   })
 
+  await test('contracts: clone and explicit seed have independent storage', async () => {
+    const x = new Tensor(Float32Array.of(1,2))
+    const snapshot = await x.clone().realizeAsync()
+    await x.assign(x.mul(2)).realizeAsync()
+    assertClose(await snapshot.toArrayAsync(), [1,2], 0)
+    const seed = await new Tensor(Float32Array.of(3,5)).realizeAsync()
+    const y = await new Tensor(Float32Array.of(3,4)).realizeAsync()
+    const loss = x.add(y)
+    for (let i = 0; i < 3; i++) loss.backward(seed)
+    for (const t of [x, y]) assertClose(await t.grad.toArrayAsync(), [9,15], 0)
+    assertClose(await seed.toArrayAsync(), [3,5], 0)
+  })
+
+  await test('contracts: contiguous over a pending full write keeps storage', async () => {
+    const t = await new Tensor(Float32Array.of(1,2,3,4)).reshape(2,2).realizeAsync()
+    t.assign(t.mul(2))
+    const v = await t.contiguous().realizeAsync()
+    await v.assign(v.mul(3)).realizeAsync()
+    assertClose(await t.toArrayAsync(), [6,12,18,24], 0)
+    const transposed = await t.transpose(0,1).contiguous().realizeAsync()
+    await transposed.assign(transposed.mul(2)).realizeAsync()
+    assertClose(await t.toArrayAsync(), [6,12,18,24], 0)
+  })
+
+  await test('contracts: join axes and runtime ownership before handle access', async () => {
+    const other = await createRuntime()
+    const x = new Tensor([[2,3]], {dtype:'float32'}), y = new Tensor([[5,7]], {dtype:'float32'})
+    const foreign = new other.Tensor([[5,7]], {dtype:'float32'})
+    const rejected = fn => {
+      let error
+      try { fn() } catch (e) { error = e }
+      assert(error && /Runtime|context/.test(error.message), 'foreign tensor accepted')
+    }
+    try {
+      x.grad = y
+      rejected(() => { x.grad = foreign })
+      assert(x.grad === y)
+      for (const op of ['cat','stack']) {
+        for (const args of [[x,foreign], [foreign,x], [[x,foreign]], [[foreign,x],1], [x,foreign,{dim:1}]])
+          rejected(() => Tensor[op](...args))
+        for (const dim of [1,{dim:1}]) for (const args of [[x,y,dim],[[x,y],dim]]) {
+          const z = Tensor[op](...args)
+          assertShape(z.shape, op === 'cat' ? [1,4] : [1,2,2])
+          assertClose(await z.toArrayAsync(), [2,3,5,7], 0)
+        }
+      }
+      const m = new pg.nn.Linear(2,1)
+      m.weight = foreign
+      rejected(() => m.call(x))
+      m.weight = y
+      m.bias = foreign
+      rejected(() => m.call(x))
+      m.bias = null
+      rejected(() => m.call(foreign))
+      assertClose(await m.call(x).toArrayAsync(), [31], 0)
+      assertClose(await foreign.toArrayAsync(), [5,7], 0)
+    } finally { await other.dispose() }
+  })
+
   await test('Runtime ownership: reject foreign operands, seeds and model bindings', async () => {
     const other = await createRuntime()
     const x = new Tensor([2, 3], {dtype:'float32'})
@@ -3417,8 +3476,10 @@ async function runTensorTests(pg, createRuntime) {
       [new Float32Array([1, 2, 3, 4]), [11, 22, 33, 44]],
       [new Float32Array([5, 6, 7, 8]), [15, 26, 37, 48]],
     ]
+    const inputRoot = a.uopPhysical.key
     for (const [vals, expected] of runs) {
       a.copyFrom(vals)
+      assert(a.uopPhysical.key === inputRoot, 'customKernel input must keep its storage')
       const out = c.customKernel(a, b, addKernel)[0]
       assert(out.uopLogical, 'custom output should keep a logical root')
       await out.realize()
@@ -7069,9 +7130,10 @@ async function runTensorTests(pg, createRuntime) {
     target.assign(source)
     await target.realize()
     assertClose(await target.toArray(), [3, 4, 5, 6])
-    assertClose(await alias.toArray(), [1, 1, 1, 1])
+    assertClose(await alias.toArray(), [3, 4, 5, 6])
     target.assign(target.add(10))
     await target.realize()
+    assertClose(await alias.toArray(), [13, 14, 15, 16])
     assertClose(await source.toArray(), [3, 4, 5, 6])
     source.assign(source.mul(0))
     await source.realize()

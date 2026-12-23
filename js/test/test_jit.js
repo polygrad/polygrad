@@ -53,6 +53,154 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  for (const asyncMode of [false, true]) {
+    if (!asyncMode && pg.device === 'webgpu') continue
+    await test('lifetime: contracts: ' + (asyncMode ? 'async ' : '') + 'stale gradient storage', async () => {
+      const w = new Tensor(Float32Array.of(2)), count = new Tensor(Float32Array.of(0))
+      await w.realizeAsync(count)
+      function step(x) {
+        count.assign(count.add(1))
+        const loss = w.mul(x).sum()
+        loss.backward()
+        return loss
+      }
+      const call = asyncMode ? pg.jitAsync(step) : pg.jit(step)
+      try {
+        for (const i of [1,2,3]) await call(new Tensor(Float32Array.of(i)))
+        const g = w.grad
+        g.assign(g.mul(0))
+        await assertThrowsAsync(() => call(new Tensor(Float32Array.of(4))), 'captured state')
+        assertClose(await count.toArrayAsync(), [3], 0)
+        await g.realizeAsync()
+        assertClose(await g.toArrayAsync(), [0], 0)
+        await call(new Tensor(Float32Array.of(4)))
+        assertClose(await count.toArrayAsync(), [4], 0)
+        assert(w.grad === g)
+        assertClose(await g.toArrayAsync(), [4], 0)
+      } finally { await call.dispose() }
+    })
+    await test('lifetime: contracts: ' + (asyncMode ? 'async ' : '') + 'persistent gradients', async () => {
+      const a = new Tensor(Float32Array.of(1)), b = new Tensor(Float32Array.of(2))
+      await a.realizeAsync(b)
+      function step(x) {
+        const loss = a.add(b).mul(x).sum()
+        loss.backward()
+        return loss
+      }
+      const call = asyncMode ? pg.jitAsync(step) : pg.jit(step)
+      for (let i=1; i<=5; i++) await call(new Tensor(Float32Array.of(i)))
+      const old = a.grad
+      assertClose(await old.toArrayAsync(), [15], 0)
+      assertClose(await b.grad.toArrayAsync(), [15], 0)
+      a.grad = new Tensor(Float32Array.of(100))
+      let failure
+      try { await call(new Tensor(Float32Array.of(6))) } catch (e) { failure = e }
+      assert(failure && /gradient/.test(failure.message))
+      assertClose(await old.toArrayAsync(), [15], 0)
+      assertClose(await b.grad.toArrayAsync(), [15], 0)
+      await call.dispose()
+    })
+  }
+
+  for (const asyncMode of [false, true]) {
+    if (!asyncMode && pg.device === 'webgpu') continue
+    await test(`lifetime: contracts: ${asyncMode ? 'async ' : ''}training mode rejects before writes`, async () => {
+      const wasTraining = Tensor.training
+      const layer = new pg.nn.BatchNorm(1)
+      const state = [layer.runningMean, layer.runningVar, layer.numBatchesTracked]
+      const f = asyncMode
+        ? pg.jitAsync(async x => layer.call(x).realizeAsync(...state))
+        : pg.jit(x => layer.call(x).realize(...state))
+      const call = () => f(new Tensor(Float32Array.of(1, 3)).reshape(2, 1))
+      try {
+        Tensor.training = false
+        await call()
+        Tensor.training = true
+        await call()
+        const before = []
+        for (const t of state) before.push(Array.from(await t.toArrayAsync(), Number))
+        Tensor.training = false
+        await assertThrowsAsync(call, 'training mode')
+        for (let i = 0; i < state.length; ++i) assertClose(Array.from(await state[i].toArrayAsync(), Number), before[i], 0)
+        Tensor.training = true
+        await call()
+        assert(Number(await layer.numBatchesTracked.itemAsync()) === 2)
+      } finally {
+        Tensor.training = wasTraining
+        await f.dispose()
+      }
+    })
+  }
+
+  await test('lifetime: contracts: rebind typed views and reject changed scalars before writes', async () => {
+    const state = await new Tensor(Float32Array.of(0)).realizeAsync()
+    const f = pg.jitAsync((t,k) => {
+      const slice = t.shrink([[0,1]])
+      return [t, slice, t.bitcast('int32'), t.mul(k), state.assign(state.add(slice))]
+    })
+    try {
+      for (let i = 1; i <= 4; i++) {
+        const t = await new Tensor(Float32Array.of(i,10)).realizeAsync()
+        if (i === 3) {
+          await assertThrowsAsync(() => f(t,3), 'mismatch')
+          assertClose(await state.toArrayAsync(), [3], 0)
+        }
+        const [direct, v, bits, y] = await f(t,2)
+        assert(direct === t)
+        assertClose(await v.toArrayAsync(), [i], 0)
+        assertClose(await y.toArrayAsync(), [i*2,20], 0)
+        assertClose(await bits.toArrayAsync(), new Int32Array(Float32Array.of(i,10).buffer), 0)
+        await t.assign(t.add(10)).realizeAsync()
+        assertClose(await bits.toArrayAsync(), new Int32Array(Float32Array.of(i+10,20).buffer), 0)
+        await v.dispose()
+        await bits.dispose()
+      }
+      assertClose(await state.toArrayAsync(), [10], 0)
+    } finally { await f.dispose(); await state.dispose() }
+  })
+
+  await test('lifetime: contracts: typed replay matrix across logical policies', async () => {
+    for (const logical of ['always', 'never', 'until_realize']) {
+      const rt = await createRuntime({logical})
+      try {
+        for (const prep of ['plain', 'slice', 'contiguous', 'computed']) {
+          for (const [dtype, Type] of [['int32', Int32Array], ['uint32', Uint32Array], ['uint8', Uint8Array]]) {
+            for (const mode of ['direct', 'slice', 'contiguous']) {
+              const f = rt.jitAsync(x => {
+                const v = x.bitcast(dtype)
+                return [mode === 'slice' ? v.shrink([[0,1]]) : mode === 'contiguous' ? v.contiguous() : v, x.add(1)]
+              })
+              let captured
+              try {
+                for (let i = 1; i <= 4; i++) {
+                  let a = Float32Array.from({length: 8}, (_, k) => 100*i+k)
+                  let x = new rt.Tensor(a)
+                  if (prep === 'computed') {
+                    x = await x.add(1).realizeAsync()
+                    a = a.map(v => v+1)
+                  } else if (prep !== 'plain') {
+                    x = (await x.realizeAsync()).shrink([[4,8]])
+                    if (prep === 'contiguous') x = x.contiguous()
+                    a = a.slice(4)
+                  }
+                  const [v, y] = await f(x)
+                  // A WebGPU slice at byte offset 16 needs materialization.
+                  // Its capture output is reused, unlike a true input alias.
+                  if (i === 2) captured = v
+                  const bits = new Type(a.buffer)
+                  assertClose(await v.toArrayAsync(), mode === 'slice' ? bits.slice(0,1) : bits, 0)
+                  assertClose(await y.toArrayAsync(), a.map(v => v+1), 0)
+                  if (v !== captured) await v.dispose()
+                  await x.dispose()
+                }
+              } finally { await f.dispose(); await captured?.dispose() }
+            }
+          }
+        }
+      } finally { await rt.dispose() }
+    }
+  })
+
   await test('lifetime: Gram matrix of a flattened volume closes the split reduction', async () => {
     const k = 12 ** 3
     const f = pg.jitAsync(v => {

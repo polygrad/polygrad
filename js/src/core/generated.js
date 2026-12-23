@@ -13,10 +13,15 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_get_max_kernel_buffers: () => Module._poly_get_max_kernel_buffers(),
   poly_get_transcendental: () => Module._poly_get_transcendental(),
   poly_get_tune: () => Module._poly_get_tune(),
+  poly_jit_finish_authoring: (a0) => Module._poly_jit_finish_authoring((a0 || 0)),
+  poly_jit_register_output: (a0, a1, a2) => Module._poly_jit_register_output((a0 || 0), (a1 || 0), Number(a2)),
+  poly_jit_take_output: (a0, a1) => Module._poly_jit_take_output((a0 || 0), Number(a1)),
   poly_model_delete_metadata_key: (a0, a1) => Module.ccall('poly_model_delete_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]),
   poly_model_get_metadata_key: (a0, a1) => { const p = Module.ccall('poly_model_get_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]) >>> 0; try { return p ? Module.UTF8ToString(p) : null } finally { if (p) Module._free(p) } },
   poly_model_set_metadata_key: (a0, a1, a2) => Module.ccall('poly_model_set_metadata_key', 'number', ["number", "string", "string"], [(a0 || 0), a1, a2]),
   poly_model_set_optimizer_groups: (a0, a1) => Module.ccall('poly_model_set_optimizer_groups', 'number', ["number", "string"], [(a0 || 0), a1]),
+  poly_optim_begin_step: (a0) => Module._poly_optim_begin_step((a0 || 0)),
+  poly_optim_end_step: (a0, a1) => Module._poly_optim_end_step((a0 || 0), +!!a1),
   poly_set_debug_level: (a0) => Module._poly_set_debug_level(Number(a0)),
   poly_set_max_kernel_buffers: (a0) => Module._poly_set_max_kernel_buffers(Number(a0)),
   poly_set_transcendental: (a0) => Module._poly_set_transcendental(Number(a0)),
@@ -272,6 +277,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     for (const value of a5) integer64(value)
     return callWithArrays(Module._poly_tensor_pool, [(a0 || 0), (a1 || 0), a2, Number(a3), a4, a5], [2, 4, 5])
   },
+  poly_tensor_prepare_host_write: (a0, a1) => Module._poly_tensor_prepare_host_write((a0 || 0), (a1 || 0)),
+  poly_tensor_prepare_parameter: (a0, a1) => Module._poly_tensor_prepare_parameter((a0 || 0), (a1 || 0)),
   poly_tensor_prod: (a0, a1, a2, a3, a4) => {
     if (!Array.isArray(a2) || !Number.isInteger(a3) || a3 < 0 || a3 > 64 || a2.length !== a3 * 1) throw new RangeError('invalid dimension array')
     for (const value of a2) integer64(value)

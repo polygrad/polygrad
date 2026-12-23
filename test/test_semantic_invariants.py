@@ -1,5 +1,6 @@
 """Small independent execution oracles. Run each cache phase in a new process."""
 import argparse
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -70,6 +71,141 @@ def check_symbolic_replay(runtime):
     prefix.reset()
 
 
+def check_storage(runtime, seed):
+    rng = np.random.default_rng(seed)
+    for n in (3, 5, 6, 9):
+        old = rng.integers(1, 8, size=n).astype(np.float32)
+        scale = rng.integers(-4, 5, size=(n+1)//2).astype(np.float32)
+        source = runtime.Tensor(old.copy())
+        z, x = source.clone(), runtime.Tensor(scale.copy()).realize()
+        z[::2] *= x
+        loss = z.square().sum()
+        grad, = loss.gradient(x)
+        runtime.collect()
+        expected = old.copy()
+        expected[::2] *= scale
+        compare((loss, grad, source), (np.square(expected).sum(), 2*old[::2]**2*scale, old))
+
+        # Equal parameter expressions need distinct derivatives before their
+        # first write. Equal gradients can share work until one accumulator changes.
+        data = runtime.Tensor(old.copy()).realize()
+        a, b = data * .5, data * .5
+        if n % 2:
+            a.realize(b)
+        a.is_param_(True)
+        b.is_param_(True)
+        (a + 3*b).sum().backward()
+        compare((a.grad, b.grad), (np.ones_like(old), np.full_like(old, 3)))
+        a.grad = b.grad = None
+        ((a + b) * data.square()).sum().backward()
+        if n % 2:
+            a.grad.realize(b.grad)
+        (a * data.square()).sum().backward()
+        a.grad.realize(b.grad)
+        runtime.collect()
+        compare((a.grad, b.grad), (2*old**2, old**2))
+
+    offset = runtime.Variable('offset_replay', 0, 8)
+
+    @runtime.jit
+    def views(x):
+        return x[:1], x.bitcast('int32'), x+1
+
+    for j in (0, 2, 4, 8):
+        data = rng.integers(-32, 32, size=(12, 2)).astype(np.float32)
+        start = offset.bind(j)
+        results = views(runtime.Tensor(data.copy()).realize().shrink(((start,start+4),(0,2))))
+        runtime.collect()
+        window = data[j:j+4]
+        compare(results, (window[:1], window.view(np.int32), window+1))
+    views.reset()
+
+
+def check_write(runtime, rng, n, stride, ready, clone, op, square, grad_first):
+    old = rng.integers(-5, 6, n).astype(np.float32)
+    source = runtime.Tensor(old.copy())
+    if ready:
+        source.realize()
+    z = source.clone() if clone else source
+    idx = slice(None, None, stride)
+    a = rng.integers(-5, 6, old[idx].size).astype(np.float32)
+    x = runtime.Tensor(a.copy()).realize()
+    expected = old.copy()
+    if op == 'mul':
+        z[idx] *= x
+        expected[idx] *= a
+        derivative = old[idx]
+    elif op == 'add':
+        z[idx] += x
+        expected[idx] += a
+        derivative = np.ones_like(a)
+    else:
+        z[idx] = x*x
+        expected[idx] = a*a
+        derivative = 2*a
+    loss = z.square().sum() if square else z.sum()
+    grad, = loss.gradient(x)
+    runtime.collect()
+    if square:
+        derivative = derivative * 2 * expected[idx]
+    if grad_first:
+        grad.realize()
+    # Small integers keep both evaluation orders exact, including the reduction.
+    assert loss.item() == (np.square(expected).sum() if square else expected.sum())
+    np.testing.assert_array_equal(grad.numpy(), derivative)
+    np.testing.assert_array_equal(z.numpy(), expected)
+    if clone:
+        np.testing.assert_array_equal(source.numpy(), old)
+
+
+def check_seed(runtime, rng, n, view, second, ready, read, reset, dtype, op):
+    ref = rng.integers(1, 8, n).astype(dtype)
+    src = runtime.Tensor(ref.copy() if view == 'plain' else np.concatenate((ref, ref)))
+    if ready:
+        src.realize()
+    g = src if view == 'plain' else src[:n]
+    if view == 'contiguous':
+        g = g.contiguous()
+    x = runtime.Tensor(np.full(n, 2, dtype)).realize()
+    y = runtime.Tensor(np.full(n, 3, dtype)).realize() if second else 2.
+    z = x+y if op == 'add' else x*y
+    targets = [(x, 1 if op == 'add' else (3 if second else 2))]
+    if second:
+        targets.append((y, 1 if op == 'add' else 2))
+    runs = 0
+    for i in range(3):
+        if reset and i == 1:
+            for t, _ in targets:
+                t.grad = None
+            runs = 0
+        z.backward(g)
+        runs += 1
+        if read == 'first':
+            x.grad.realize()
+        elif read == 'last':
+            t, scale = targets[-1]
+            np.testing.assert_array_equal(t.grad.numpy(), ref*runs*scale)
+    runtime.collect()
+    for t, scale in targets:
+        np.testing.assert_array_equal(t.grad.numpy(), ref*runs*scale)
+    np.testing.assert_array_equal(g.numpy(), ref)
+
+
+def check_write_matrix(runtime, device, seed):
+    rng = np.random.default_rng(seed)
+    flag = (False, True)
+    writes = product((3, 4, 5, 6, 7, 9), (2, 3), flag, flag, ('mul', 'add', 'set'), flag, flag)
+    seeds = product((1, 2, 7), ('plain', 'slice', 'contiguous'), flag, flag,
+                    ('none', 'first', 'last'), flag, (np.float32, np.float64), ('add', 'mul'))
+    for fn, cases in ((check_write, writes), (check_seed, seeds)):
+        for index, case in enumerate(cases, 1):
+            try:
+                fn(runtime, rng, *case)
+            except Exception as error:
+                raise AssertionError((device, seed, fn.__name__, index, case)) from error
+        print(device, seed, fn.__name__, index, 'passed', flush=True)
+
+
 def check_graphs(runtime, seed, count):
     """Compare random graphs and gradients with NumPy forward differentiation."""
     rng = np.random.default_rng(seed)
@@ -127,6 +263,7 @@ def check(device, seed, examples, graphs_only):
         if graphs_only:
             return
         check_gradient_callback(runtime)
+        check_storage(runtime, seed)
 
     policies = [(1, 0, 0), (0, 0, 0), (0, 'static', 0), (0, 2, 0), (0, 0, 1)]
     if device == 'INTERP':
@@ -202,10 +339,15 @@ if __name__ == '__main__':
     parser.add_argument('--devices', nargs='+', default=['CPU', 'INTERP'])
     parser.add_argument('--worker')
     parser.add_argument('--graphs-only', action='store_true')
+    parser.add_argument('--write-matrix', action='store_true')
     parser.add_argument('--cpu-cc', nargs='*', default=os.environ.get('INVARIANT_CC', '').split())
     args = parser.parse_args()
     if args.worker:
         check(args.worker, args.seed, args.examples, args.graphs_only)
+        if args.write_matrix:
+            from polygrad import Runtime
+            with Runtime(device=args.worker) as runtime:
+                check_write_matrix(runtime, args.worker, args.seed)
     else:
         with tempfile.TemporaryDirectory() as directory:
             for device in args.devices:
@@ -217,10 +359,13 @@ if __name__ == '__main__':
                         subprocess.run([compiler, '--version'], check=True)
                         subprocess.run([sys.executable, __file__, '--worker', device, '--graphs-only',
                                         '--seed', str(args.seed), '--examples', str(args.examples)], env=env, check=True)
-                for phase in (['1'] if device == 'INTERP' else ['1', '1', '0']):
+                for i, phase in enumerate(['1'] if device == 'INTERP' else ['1', '1', '0']):
                     root = Path(directory) / device
                     root.mkdir(exist_ok=True)
                     env = dict(os.environ, HOME=str(root), XDG_CACHE_HOME=str(root), CACHELEVEL='2',
                                BEAM_PADTO=phase, IGNORE_BEAM_CACHE='0', DEV=device)
-                    subprocess.run([sys.executable, __file__, '--worker', device, '--seed',
-                                    str(args.seed), '--examples', str(args.examples)], env=env, check=True)
+                    command = [sys.executable, __file__, '--worker', device, '--seed',
+                               str(args.seed), '--examples', str(args.examples)]
+                    if i == 0 and device in ('CPU', 'INTERP'):
+                        command.append('--write-matrix')
+                    subprocess.run(command, env=env, check=True)

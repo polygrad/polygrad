@@ -103,7 +103,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       'Rebuild polygrad.wasm or update the polygrad package.'
     )
   }
-  if (typeof Module._poly_frontend_revision !== 'function' || Module._poly_frontend_revision() !== 1) {
+  if (typeof Module._poly_frontend_revision !== 'function' || Module._poly_frontend_revision() !== 2) {
     throw new Error('Polygrad frontend revision mismatch. Rebuild or install the matching core.')
   }
   if (typeof Module._poly_diagnostics_version !== 'function' || Module._poly_diagnostics_version() !== 1) {
@@ -1542,6 +1542,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_schedule_cache_clear: (ctx) => Module._poly_schedule_cache_clear(ctx),
     poly_ctx_stats: readCtxStats,
     poly_ctx_reset_counters: (ctx) => Module._poly_ctx_reset_counters(ctx),
+    poly_tensor_prepare_parameters: (ctx, params) => {
+      const ptr = writePtrArray(params)
+      try { return Module._poly_tensor_prepare_parameters(ctx, ptr, params.length) }
+      finally { Module._free(ptr) }
+    },
     poly_tensor_gradient_targets: (ctx, loss, candidates) => {
       const n = candidates.length
       if (!n) return new Uint8Array()

@@ -8,6 +8,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "engine/schedule.h"
+#include "tensor_internal.h"
 #include "bigint.h"
 #include "ctx.h"
 #include "error.h"
@@ -5227,6 +5228,36 @@ static void linear_argument_error(PolyCtx *ctx, int call, int slot, PolyUOp *arg
   if (d) poly_diagnostic_text(d, d->node_op, sizeof(d->node_op), op);
 }
 
+/* A checked operation may fail in a temporary producer before any STORE
+ * to its target. Follow only the failing call's descendants, not outputs
+ * that happen to use an earlier successfully computed temporary. */
+static void optim_failed_dependents(PolyCtx *ctx, PolyUOp *linear, int failed_call) {
+  PolyMap *failed = poly_map_new(16);
+  if (!failed) return;
+  for (int i = failed_call; i < linear->n_src; i++) {
+    PolyUOp *call = linear->src[i];
+    if (!call || call->op != POLY_OP_CALL || !call->n_src) continue;
+    PolyUOp *body = call->src[0];
+    const PolyProgramInfo *info = body->op == POLY_OP_PROGRAM ? poly_program_info(ctx, body) : NULL;
+    int n_ins = info ? info->n_ins : body->op == POLY_OP_COPY ? 1 : 0;
+    int n_outs = info ? info->n_outs : body->op == POLY_OP_COPY ? 1 : 0;
+    bool depends = i == failed_call;
+    for (int j = 0; !depends && j < n_ins; j++) {
+      PolyUOp *arg = poly_call_buffer_arg(call, info ? info->ins[j] : 1);
+      const PolyUOp *base = arg ? poly_call_storage_base(arg) : NULL;
+      depends = base && poly_map_get(failed, poly_ptr_hash(base), base, poly_ptr_eq);
+    }
+    if (!depends) continue;
+    for (int j = 0; j < n_outs; j++) {
+      PolyUOp *arg = poly_call_buffer_arg(call, info ? info->outs[j] : 0);
+      const PolyUOp *base = arg ? poly_call_storage_base(arg) : NULL;
+      if (base) poly_map_set(failed, poly_ptr_hash(base), base, (void *)1, poly_ptr_eq);
+    }
+  }
+  poly_optim_failed_results(ctx, failed);
+  poly_map_destroy(failed);
+}
+
 /* C control body for current Tinygrad run_linear; the public wrapper below
  * scopes deferred residency collection across every early return. */
 static int run_linear_impl(
@@ -5362,6 +5393,8 @@ static int run_linear_impl(
     if (ctx->execution_write_epoch != before) attempted_calls = call_index + 1;
     poly_resolved_linear_args_release_items(resolved, n_args);
     if (rc != 0) {
+      if (ctx->optim_step && attempted_calls == call_index + 1)
+        optim_failed_dependents(ctx, executable, call_index);
       if (debug)
         fprintf(
             stderr, "[polygrad:run_linear] call=%d body=%s execution failed\n", call_index,

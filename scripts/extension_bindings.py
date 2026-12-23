@@ -96,7 +96,7 @@ CORE_HEADERS = (
     'bundle.h', 'engine/schedule.h', 'engine/realize.h', 'codegen/codegen.h',
     'utils.h', 'schedule/rangeify.h', 'uop/spec.h',
 )
-OPAQUE = {"PolyCtx *", "PolyTensor *", "PolyUOp *", "PolyTensorCapture *", "PolyModel *"}
+OPAQUE = {"PolyJit *", "PolyCtx *", "PolyTensor *", "PolyUOp *", "PolyTensorCapture *", "PolyModel *"}
 SCALARS = {
     "int",
     "_Bool",

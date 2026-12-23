@@ -408,6 +408,17 @@ PolyTensor *poly_tensor_sparse_categorical_crossentropy(
 
 PolyTensor *poly_tensor_quick_gelu(PolyCtx *ctx, PolyTensor *src);
 
+/* Establish a distinct differentiation root before a parameter enters a
+ * forward graph. Repeated registration of the same handle is idempotent. */
+int poly_tensor_prepare_parameter(PolyCtx *ctx, PolyTensor *target);
+/* Optimizer construction may follow the forward pass. Preserve existing
+ * unambiguous gradient targets. The parameter list is borrowed. */
+int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n);
+
+/* Resolve competing owners before a direct host upload. Return 1 when
+ * private storage needs realization, 0 if already exclusive, -1 on error. */
+int poly_tensor_prepare_host_write(PolyCtx *ctx, PolyTensor *target);
+
 /* Borrow the storage root of a realized JIT input or output. */
 PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor);
 /* Rebase a captured movement view after JIT input validation. The returned

@@ -36,6 +36,15 @@ int poly_jit_set_strict_shapes(PolyJit *jit, bool strict);
  * rejection. This permits JS to preserve capture admission before yielding. */
 int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize);
 int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs);
+/* Async authors close write admission before yielding. Previously admitted
+ * realizations can still record LINEAR until end_capture. */
+int poly_jit_finish_authoring(PolyJit *jit);
+/* Optional frontend return protocol. Register after recording realization and
+ * before ending capture. slot is the alias input or -1 for a computed result.
+ * Negative status rejects registration, zero needs no rebinding. A positive
+ * view index transfers one owned Tensor after each successful replay. */
+int poly_jit_register_output(PolyJit *jit, PolyTensor *tensor, int slot);
+PolyTensor *poly_jit_take_output(PolyJit *jit, int index);
 int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors);
 void poly_jit_cancel_capture(PolyJit *jit);
 bool poly_jit_is_captured(PolyJit *jit);

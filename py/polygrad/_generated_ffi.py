@@ -22,6 +22,12 @@ def bind(lib):
     lib.poly_get_transcendental.argtypes = []
     lib.poly_get_tune.restype = ctypes.c_int
     lib.poly_get_tune.argtypes = []
+    lib.poly_jit_finish_authoring.restype = ctypes.c_int
+    lib.poly_jit_finish_authoring.argtypes = [ctypes.c_void_p]
+    lib.poly_jit_register_output.restype = ctypes.c_int
+    lib.poly_jit_register_output.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    lib.poly_jit_take_output.restype = ctypes.c_void_p
+    lib.poly_jit_take_output.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.poly_model_delete_metadata_key.restype = ctypes.c_int
     lib.poly_model_delete_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_model_get_metadata_key.restype = ctypes.c_void_p
@@ -30,6 +36,10 @@ def bind(lib):
     lib.poly_model_set_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
     lib.poly_model_set_optimizer_groups.restype = ctypes.c_int
     lib.poly_model_set_optimizer_groups.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.poly_optim_begin_step.restype = ctypes.c_int
+    lib.poly_optim_begin_step.argtypes = [ctypes.c_void_p]
+    lib.poly_optim_end_step.restype = ctypes.c_int
+    lib.poly_optim_end_step.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     lib.poly_set_debug_level.restype = ctypes.c_int
     lib.poly_set_debug_level.argtypes = [ctypes.c_int]
     lib.poly_set_max_kernel_buffers.restype = ctypes.c_int
@@ -350,6 +360,10 @@ def bind(lib):
     lib.poly_tensor_pinv_rcond.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_pool.restype = ctypes.c_void_p
     lib.poly_tensor_pool.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64)]
+    lib.poly_tensor_prepare_host_write.restype = ctypes.c_int
+    lib.poly_tensor_prepare_host_write.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_prepare_parameter.restype = ctypes.c_int
+    lib.poly_tensor_prepare_parameter.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_prod.restype = ctypes.c_void_p
     lib.poly_tensor_prod.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_qr_ex.restype = ctypes.c_int

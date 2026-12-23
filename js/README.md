@@ -380,10 +380,32 @@ update. Realizing each parameter update separately can make a later gradient
 use a weight that already changed. Use `optimizer.step()` on CPU or
 `await optimizer.stepAsync()` on WebGPU to update the parameters together.
 
+In the 0.8.4 candidate, slices, reshapes, `detach()` and `contiguous()` on
+contiguous storage share writes with their parent. This includes views
+created before the first assignment. Independent arithmetic results share
+no writes. For a snapshot, use `await x.clone().realizeAsync()`.
+
+You can construct the optimizer after the forward pass if each weight has
+a distinct gradient target. If independent weights use the same initializer
+expression, construct the optimizer before the forward pass or call
+`w.is_param_(true)` on each weight first. Reuse the same Tensor object for
+tied weights.
+
 If two gradients read each other's parameters, as in `a.mul(b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
 realize the two gradients together with `await da.realizeAsync(db)`
-before the update.
+before the first update. A rejected step on 0.8.3 can leave pending writes.
+Restore a checkpoint in a fresh session before retrying. The 0.8.4 candidate
+restores the original roots on rejection before dispatch. A device failure
+after dispatch can still leave affected buffers unusable.
+
+Manual assignments remain independent. If you realize several together
+and one fails, reading another destination later can still run its pending
+write. Restore the training state from a checkpoint before continuing.
+
+Use a fresh explicit seed for each `backward(seed)` on 0.8.3. The 0.8.4 candidate
+gives each accumulator independent storage. Realize pending gradients
+before writing to the seed yourself.
 
 For logging, keep `const grad = w.grad` after backward and save the values
 before the update with `const saved = grad ? [...await grad.toArrayAsync()] : null`.
@@ -393,7 +415,9 @@ with it.
 
 Read the loss before calling `optimizer.step()` to log the value for this
 step. A pending expression can see later updates. To save a snapshot,
-realize `x.clone()` before changing `x` and await completion on WebGPU.
+use `await x.realizeAsync()` followed by `const saved = await x.clone().realizeAsync()`
+before changing `x`. On 0.8.3, skipping the first step can leave a clone
+sharing storage with a pending host transfer.
 
 ### Write a training step
 
@@ -1175,11 +1199,18 @@ argument's storage. If an extension returns a separate retained handle to
 an input, each replay gives the caller its own handle. Disposing that result
 leaves the input and earlier handles usable.
 Keep the keys and array structure of Tensor arguments
-stable. Each Tensor must belong to the same runtime as the JIT function.
+stable. Scalar arguments are fixed during capture. Pass a Tensor for a
+varying value. On 0.8.3, avoid returning a bitcast of an input from JIT.
+Each Tensor must belong to the same runtime as the JIT function.
 For gradients that need a tensor's contents before an in-place write, use an
 out-of-place expression during JIT or Model capture.
 
 ### Capture rules
+
+The 0.8.4 candidate checks training mode before replay. Use separate JITs
+for training and evaluation. Reset the JIT if you replace a persistent
+gradient used for accumulation. Pass changing state as Tensor inputs.
+Arbitrary objects captured by the callback are not tracked.
 
 Runtime-bound JIT functions may take no Tensor arguments and update retained
 state. Realize writes inside the function when it returns no Tensors. The same
@@ -1188,8 +1219,10 @@ contract applies to `jitAsync` and to `compile(update, [])` / `compileAsync`.
 For asynchronous capture, keep the following order.
 
 1. Wait for pending operations on the runtime, including readbacks and disposal.
-2. Start intermediate realizations before the callback's first `await`,
-   or return lazy Tensors. A realization started after yielding is rejected.
+2. Assign persistent state and start intermediate realizations before the
+   callback's first `await`. You can still return lazy Tensors after yielding.
+   The JIT stops collecting assignments when the callback yields. Starting
+   another realization inside the callback after that point raises an error.
 3. Read the result after the JIT call finishes. Keep other execution,
    Model calls and readback on that runtime outside the JIT call.
 

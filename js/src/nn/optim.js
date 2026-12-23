@@ -28,12 +28,53 @@ function createBoundOptim(runtime) {
   const Tensor = runtime.Tensor
   const ffi = runtime._core.ffi
 
+  // A step owns a context-wide rollback scope. Queue the entire operation on
+  // WebGPU, including graph publication, separately from the Asyncify queue
+  // used by individual transfers. Never wait for our own queue from inside it.
+  let tail = null
+  async function submit(optimizers) {
+    if (!runtime._usesAsyncHostBridge()) return runtime._withAsync(() => runStep(optimizers, 'sync'))
+    const prepared = optimizers.map(opt => opt._prepareStep())
+    const owners = prepared.flatMap(p => p.owners)
+    return Tensor._withOptimizerStep(owners, () => {
+      const start = () => runStep(optimizers, 'async', prepared)
+      const task = tail ? tail.then(start) : Promise.resolve(start())
+      const end = () => { if (tail === fence) tail = null }
+      const fence = task.then(end, end)
+      tail = fence
+      return task
+    })
+  }
+
+  function runStep(optimizers, mode, prepared = optimizers.map(opt => opt._prepareStep())) {
+    const ctx = runtime._core.ctx
+    if (ffi.poly_optim_begin_step(ctx) !== 0) throw new Error('cannot begin optimizer step')
+    let success = false, pending = false
+    try {
+      const scheduled = optimizers.flatMap((opt, i) => opt._buildStep(prepared[i]))
+      if (mode === 'async' && scheduled.length) {
+        const handles = prepared.flatMap(p => p.outputs)
+        const done = Tensor._realizeHandlesAsync(ctx, handles).then(() => { success = true })
+          .finally(() => ffi.poly_optim_end_step(ctx, success))
+        pending = true
+        return done
+      }
+      if (mode === 'sync' && scheduled.length) scheduled[0].realize(...scheduled.slice(1))
+      success = true
+      if (mode === 'schedule') return scheduled
+    } finally {
+      if (!pending) ffi.poly_optim_end_step(ctx, success)
+    }
+  }
+
   class Optimizer {
     constructor(params, lr = 0.001, opts = {}) {
       const lrTensor = lr instanceof Tensor ? lr : null
       this._disposed = false
       if (!lrTensor && Number(lr) < 0) throw new Error(`Invalid learning rate: ${lr}`)
+      if (lr?._rt) Tensor._ownedHandle(lr)
       const allParams = normalizeParams(params)
+      for (const p of allParams) if (p) Tensor._ownedHandle(p)
       this.params = dedup(allParams.filter(p => p && p.isParam))
       if (!this.params.length) throw new Error('optimizer must have at least one param')
       this.buffers = dedup(allParams.filter(p => p && !p.isParam))
@@ -50,6 +91,10 @@ function createBoundOptim(runtime) {
       // lr is replaceable; ownership stays with the Tensor we allocated.
       this._ownedLR = lrTensor ? null : this.lr
       this._validateLearningRate()
+      const handles = this.params.map(p => Tensor._ownedHandle(p))
+      if (ffi.poly_tensor_prepare_parameters(this._ctx, handles)) {
+        throw new Error('cannot prepare optimizer parameters')
+      }
     }
 
     _newOptimParam() {
@@ -91,7 +136,7 @@ function createBoundOptim(runtime) {
       }
     }
 
-    scheduleStep() {
+    _prepareStep() {
       if (this._disposed) throw new Error('optimizer has been disposed')
       // nn.optim.Optimizer.schedule_step uses the same training context as
       // dropout and BatchNorm; reject before publishing assignment effects.
@@ -105,39 +150,34 @@ function createBoundOptim(runtime) {
       }
       this._validateLearningRate()
       const state = this._stateArgs()
-      const result = ffi.poly_optim_build_step(
-        this._ctx,
-        {...this._config(), fused: this.fused},
-        this.lr._tensor,
-        this.params.map(t => t._tensor),
-        grads.map(t => t._tensor),
-        state.m ? state.m.map(t => t._tensor) : null,
-        state.v ? state.v.map(t => t._tensor) : null,
-        state.bc1 ? state.bc1._tensor : null,
-        state.bc2 ? state.bc2._tensor : null
-      )
+      // Disposal closes a wrapper immediately, even when its native lease is
+      // still held. Snapshot handles and options at submission, including LR.
+      const owners = [this.lr, ...this.params, ...grads, ...this.buffers, ...(state.m || []),
+        ...(state.v || []), state.bc1, state.bc2].filter(t => t != null)
+      for (const t of owners) Tensor._ownedHandle(t)
+      const handles = list => list ? list.map(t => t._tensor) : null
+      const scheduled = this._scheduledEffects()
+      const args = [{...this._config(), fused: this.fused}, this.lr._tensor, handles(this.params),
+        handles(grads), handles(state.m), handles(state.v), state.bc1?._tensor ?? null, state.bc2?._tensor ?? null]
+      return {owners, scheduled, buffers: this.buffers, outputs: handles(scheduled.concat(this.buffers)), args}
+    }
+
+    _buildStep({scheduled, buffers, args}) {
+      const result = ffi.poly_optim_build_step(this._ctx, ...args)
       if (!result) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'optimizer step graph build failed')
 
-      const scheduled = this._scheduledEffects()
       if (result.length !== scheduled.length) {
         throw new Error(
           `optimizer step graph returned ${result.length} tensors, expected ${scheduled.length}`
         )
       }
-      return scheduled.concat(this.buffers)
+      return scheduled.concat(buffers)
     }
 
+    scheduleStep() { return runStep([this], 'schedule') }
     schedule_step() { return this.scheduleStep() }
-
-    step() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) scheduled[0].realize(...scheduled.slice(1))
-    }
-
-    async stepAsync() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
-    }
+    step() { return runStep([this], 'sync') }
+    stepAsync() { return submit([this]) }
 
     dispose() {
       if (this._disposed) return this._disposal
@@ -164,22 +204,19 @@ function createBoundOptim(runtime) {
 
     zero_grad() { this.zeroGrad() }
 
-    scheduleStep() {
+    _members() {
       if (this._disposed) throw new Error('optimizer group has been disposed')
-      return this.optimizers.flatMap(opt => opt.scheduleStep())
+      return this.optimizers.flatMap(opt => {
+        if (opt instanceof OptimizerGroup) return opt._members()
+        if (!(opt instanceof Optimizer)) throw new Error('optimizer belongs to another Runtime')
+        return [opt]
+      })
     }
 
+    scheduleStep() { return runStep(this._members(), 'schedule') }
     schedule_step() { return this.scheduleStep() }
-
-    step() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) scheduled[0].realize(...scheduled.slice(1))
-    }
-
-    async stepAsync() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
-    }
+    step() { return runStep(this._members(), 'sync') }
+    stepAsync() { return submit(this._members()) }
 
     dispose() {
       if (this._disposed) return this._disposal

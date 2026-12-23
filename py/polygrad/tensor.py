@@ -874,7 +874,9 @@ class Tensor:
 
     def __deepcopy__(self, memo):
         import copy
-        ret = self.__copy__()
+        # A deepcopy is a snapshot even if the source is written before the
+        # first read. Memoization preserves repeated references to a weight.
+        ret = self._clone_value().realize()
         memo[id(self)] = ret
         ret._grad = copy.deepcopy(self._grad, memo)
         return ret
@@ -1046,10 +1048,12 @@ class Tensor:
 
     @is_param.setter
     def is_param(self, val):
+        if val and _ffi._lib.poly_tensor_prepare_parameter(self._ctx, self._tensor):
+            raise RuntimeError('cannot establish independent parameter storage')
         self._is_param = bool(val)
 
     def is_param_(self, is_param=True):
-        self._is_param = bool(is_param)
+        self.is_param = is_param
         return self
 
     @property
@@ -1286,8 +1290,11 @@ class Tensor:
         if not assigned:
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
-            raise RuntimeError('poly_tensor_assign failed')
+            raise _ffi.context_exception(self._ctx, 'poly_tensor_assign failed')
         self._replace_core_tensor(assigned)
+        warmup = getattr(_jit_author, 'warmup', None)
+        if warmup is not None:
+            warmup[id(self)] = weakref.ref(self)
         self._data = None
         return self
 
@@ -1308,6 +1315,12 @@ class Tensor:
         # writing, then use current storage only. UOp.buffer alone is not a
         # materialization test: it can look through an unexecuted AFTER.
         if not _ffi._lib.poly_uop_has_buffer_identity(physical.raw):
+            self.realize()
+            physical = self.uop_physical
+        split = _ffi._lib.poly_tensor_prepare_host_write(self._ctx, self._tensor)
+        if split < 0:
+            raise RuntimeError('copy_from could not isolate destination')
+        if split:
             self.realize()
             physical = self.uop_physical
         write_buf = physical.buffer
@@ -1469,7 +1482,7 @@ class Tensor:
         core = _ffi._lib.poly_tensor_contiguous_backward(self._ctx, self._tensor)
         return self._make_result_from_core(core, self.shape)
 
-    def clone(self, device=None):
+    def _clone_value(self, device=None):
         from .device import Device
 
         dev = self._device if device is None else Device.canonicalize(device)
@@ -1483,9 +1496,13 @@ class Tensor:
             _tensor=cloned,
             _device=dev,
         )
-        if self._grad is not None:
-            ret._grad = self._grad.clone(device=dev)
         ret._is_param = self._is_param
+        return ret
+
+    def clone(self, device=None):
+        ret = self._clone_value(device)
+        if self._grad is not None:
+            ret._grad = self._grad.clone(device=ret._device)
         return ret
 
     def to(self, device):
@@ -4323,6 +4340,8 @@ class Tensor:
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
         targets = self._live_grad_targets()
+        warmup = getattr(_jit_author, 'warmup', None)
+        capture = getattr(_jit_author, 'jit', None)
         for target, grad_tensor in zip(
             targets, self.gradient(*targets, gradient=gradient)
         ):
@@ -4330,9 +4349,14 @@ class Tensor:
                 f'grad shape must match tensor shape, {grad_tensor.shape!r} != {target.shape!r}'
             )
             if target._grad is not None:
+                if capture is not None:
+                    capture._bind_accumulator(target)
                 target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
             else:
+                # The C gradient handle owns writes even when the expression is the seed.
                 target._grad = grad_tensor
+                if warmup is not None:
+                    warmup[id(target._grad)] = weakref.ref(target._grad)
         return self
 
     # --- Representation ---

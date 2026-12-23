@@ -269,6 +269,20 @@ For example, after `b.assign(batch)`, a read can leave `batch.grad` unset
 even when the weight gradients are correct. Use `b.assign(batch.detach())`
 if the batch is data that needs no gradient.
 
+In the 0.8.4 candidate, a write updates the tensor and its views, including
+slices, reshapes, `detach()`, `copy.copy(x)` and `contiguous()` when the
+input is already contiguous. This also applies to a view made before
+the parent's first assignment. Separate arithmetic results can share
+reads but have independent writes. Use `x.clone().realize()` for an
+independent snapshot. `copy.deepcopy` copies a weight once even if two
+attributes refer to it.
+
+You can construct the optimizer after the forward pass if each weight has
+a distinct gradient target. If independent weights use the same initializer
+expression, construct the optimizer before the forward pass or call
+`w.is_param_(True)` on each weight first. Reuse the same Tensor object for
+tied weights.
+
 Avoid calling `p.assign(p - lr * p.grad).realize()` in a loop over parameters.
 Later gradients can read weights that the loop already changed. Use
 `optimizer.step()` or realize all gradients together with
@@ -276,7 +290,19 @@ Later gradients can read weights that the loop already changed. Use
 
 If two gradients read each other's parameters, as in `(a * b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
-call `Tensor.realize(a.grad, b.grad)` before the update.
+call `Tensor.realize(a.grad, b.grad)` before the first update. In 0.8.3, a
+rejected step can leave pending writes. Restore a checkpoint in a fresh
+training session before retrying. In the 0.8.4 candidate, rejection before dispatch
+restores the original roots. A device failure after dispatch can still
+leave the affected buffers unusable.
+
+Manual assignments remain independent. If you realize several together
+and one fails, reading another destination later can still run its pending
+write. Restore the training state from a checkpoint before continuing.
+
+Use a fresh explicit seed for each `backward(seed)` on 0.8.3. The 0.8.4 candidate
+isolates the first accumulator from the supplied seed. Gradients are lazy,
+so realize them before changing the seed yourself.
 
 For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
 Reading `w.grad` again after the step can recompute it using the updated
@@ -285,7 +311,8 @@ call `w.grad.realize()` before the step.
 
 Read `loss.item()` before `optimizer.step()` to log the value for this step.
 A pending expression can see later parameter updates.
-Use `x.clone().realize()` before modifying `x` to save a snapshot.
+Use `x.realize().clone().realize()` before modifying `x` to save a snapshot.
+In 0.8.3, a clone of a pending host transfer can otherwise share its source storage.
 
 ### Write a training loop
 
@@ -753,8 +780,17 @@ retained handle to an input, each replay gives the caller its own handle.
 Disposing that result leaves the input and earlier handles usable.
 Tensor arguments inside lists,
 tuples, dictionaries and dataclasses are bound by path. Keep the structure
-stable across replays. Use `Context(JIT=0)` to run the original function
+stable across replays. Keep scalar arguments fixed. Use a bound
+`Variable` or a Tensor for a varying value. On 0.8.3, avoid returning
+bitcasts or views with changing symbolic offsets and create a separate JIT
+for each instance of a layer. Use `Context(JIT=0)` to run the original function
 without advancing capture or replay.
+
+The 0.8.4 candidate checks training mode before replay. Use separate
+JITs for training and evaluation. When accumulating into a persistent
+gradient, reset the JIT if you replace that gradient. A gradient passed
+as a Tensor input can follow the current argument. Changes to arbitrary
+objects closed over by the function are not tracked.
 
 When a gradient needs the old contents of a realized tensor, build the
 gradient before realizing the write. Eager differentiation saves those

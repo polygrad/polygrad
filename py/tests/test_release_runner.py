@@ -55,7 +55,7 @@ def test_release_manifest_covers_required_lanes_once(runner):
             'test-js-native-cpu', 'test-js-native-x86', 'test-js-native-interp',
             'test-js-native-cuda', 'test-js-native-gc', 'test-js-wasm',
             'test-py-sdist-install', 'test-py-min-install', 'test-js-package-install',
-            'test-parity', 'test-parity-graph', 'test-parity-cuda',
+            'test-parity', 'test-parity-values-noopt', 'test-parity-graph', 'test-parity-cuda',
             'test-compat-tinygrad-upstream-ratchet', 'test-compat-tinygrad-ops',
             'test-compat-tinygrad-nn', 'test-compat-tinygrad-policy', 'test-nn-wasm',
             'test-reference-parity', 'test-analyze-reviewed', 'test-release-op-census', 'format-check',

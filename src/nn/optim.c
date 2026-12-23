@@ -5,6 +5,7 @@
 #include "nn/optim.h"
 #include "tensor.h"
 #include "error.h"
+#include "ctx.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -624,10 +625,14 @@ int poly_optim_build_step_ex(
   if (!ctx) return -1;
   PolyErrorScope scope;
   poly_error_begin(ctx, &scope, "poly_optim_build_step");
-  int result = optim_build_step(
-      fused, ctx, cfg, lr, params, grads, n_params, m_tensors, v_tensors, bc1_tensor, bc2_tensor,
-      out_tensors, out_cap
-  );
+  bool local = out_tensors && !ctx->optim_step;
+  int result = local && poly_optim_begin_step(ctx) != 0
+                   ? -1
+                   : optim_build_step(
+                         fused, ctx, cfg, lr, params, grads, n_params, m_tensors, v_tensors,
+                         bc1_tensor, bc2_tensor, out_tensors, out_cap
+                     );
+  if (local) poly_optim_end_step(ctx, result >= 0);
   if (result < 0)
     poly_error_set(
         ctx, "OPTIMIZER_GRAPH_INVALID", "optimizer.build",

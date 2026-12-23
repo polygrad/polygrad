@@ -488,14 +488,14 @@ function createBoundTensorClass(runtime) {
       if (tensor) ffi.poly_tensor_release(tensor)
     }
   }
-  function withTensorAsync(tensors, fn) {
+  function withTensorAsync(tensors, fn, optimizer = false) {
     // Every participant in a batched call must join its completion on dispose.
     const owners = [...new Set(tensors)]
     for (const tensor of owners) {
       if (!tensor || tensor._rt !== _runtime) return Promise.reject(new Error('Tensor belongs to another Runtime'))
       if (tensor._disposePromise || !tensor._tensor) return Promise.reject(new Error('Tensor has been disposed'))
     }
-    const run = _runtime._withAsync(fn)
+    const run = _runtime._withAsync(fn, false, optimizer)
     for (const tensor of owners) (tensor._pendingAsync ||= new Set()).add(run)
     return run.finally(() => {
       for (const tensor of owners) tensor._pendingAsync.delete(run)
@@ -690,7 +690,26 @@ function createBoundTensorClass(runtime) {
     releaseCore.__frontendBufferReleaseRegistered = true
   }
 
+  function joinArgs(args, name) {
+    let dim = 0
+    const last = args[args.length - 1]
+    if (args.length > 1 && typeof last === 'number') dim = args.pop()
+    else if (args.length > 1 && last && Object.getPrototypeOf(last) === Object.prototype &&
+      Object.keys(last).every(k => k === 'dim')) dim = args.pop().dim ?? 0
+    const tensors = args.length === 1 && Array.isArray(args[0]) ? args[0] : args
+    if (!tensors.length) throw new Error(name + ' requires at least one tensor')
+    for (const t of tensors) Tensor._ownedHandle(t)
+    return { tensors, dim: tensors[0]._resolveDim(dim, name === 'stack') }
+  }
+
   class Tensor {
+    // Separate Wasm heaps can issue identical numeric handles.
+    static _ownedHandle(t) {
+      if (!(t instanceof Tensor) || t._rt !== _runtime) throw new TypeError('Expected Tensor from this Runtime')
+      t._requireLive()
+      return t._tensor
+    }
+
     static get training() { return _runtime.TRAINING.value }
     static set training(value) { _runtime.TRAINING.value = value }
 
@@ -1026,10 +1045,18 @@ function createBoundTensorClass(runtime) {
       return realized
     }
 
-    static async _coreRealizeBatchAsync(ctx, targets) {
+    static _withOptimizerStep(tensors, fn) {
+      return withTensorAsync(tensors, fn, true)
+    }
+
+    static _coreRealizeBatchAsync(ctx, targets) {
+      return Tensor._realizeHandlesAsync(ctx, targets.map(t => t._tensor))
+    }
+
+    static async _realizeHandlesAsync(ctx, handles) {
       const fn = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
-      const realized = await fn(ctx, targets.map(t => t._tensor))
-      if (!realized || realized.length !== targets.length) {
+      const realized = await fn(ctx, handles)
+      if (!realized || realized.length !== handles.length) {
         throw new Error('poly_realize_tensors failed')
       }
       return realized
@@ -1119,11 +1146,16 @@ function createBoundTensorClass(runtime) {
     }
     get ndim() { return this._rt._core.ffi.poly_uop_ndim(this._ctx, this._uop) || 0 }
     get isParam() { return this._isParam }
-    set isParam(v) { this._isParam = Boolean(v) }
+    set isParam(v) {
+      if (v && ffi.poly_tensor_prepare_parameter(this._ctx, Tensor._ownedHandle(this))) {
+        throw new Error('cannot establish independent parameter storage')
+      }
+      this._isParam = Boolean(v)
+    }
     get is_param() { return this._isParam }
-    set is_param(v) { this._isParam = Boolean(v) }
+    set is_param(v) { this.isParam = v }
     is_param_(isParam = true) {
-      this._isParam = Boolean(isParam)
+      this.isParam = isParam
       return this
     }
     get grad() {
@@ -1133,6 +1165,7 @@ function createBoundTensorClass(runtime) {
       return this._grad
     }
     set grad(value) {
+      if (value != null) Tensor._ownedHandle(value)
       if (this._ownsGrad && this._grad !== value) this._grad.dispose()
       if (scope && value) trackGradient(this)
       this._grad = value
@@ -1500,6 +1533,7 @@ function createBoundTensorClass(runtime) {
     }
 
     assign(x) {
+      if (_runtime._pendingUpdates) throw new Error('wait for the pending optimizer step')
       if (!(x instanceof Tensor)) x = new Tensor(x, { dtype: this._dtype, device: this._device })
       if (!arraysEqual(this.shape, x.shape)) {
         const nDrop = Math.max(0, x.shape.length - this.shape.length)
@@ -1515,8 +1549,9 @@ function createBoundTensorClass(runtime) {
       const assigned = ffi.poly_tensor_assign(this._ctx, this._tensor, x._tensor)
       if (!assigned) {
         if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
-        throw new Error('poly_tensor_assign failed')
+        throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'poly_tensor_assign failed')
       }
+      if (_runtime._jitWarmup) _runtime._jitWarmup.set(this._tensor, new WeakRef(this))
       this._data = null
       return this
     }
@@ -1557,6 +1592,7 @@ function createBoundTensorClass(runtime) {
     }
 
     copyFrom(data) {
+      if (_runtime._pendingUpdates) throw new Error('wait for the pending optimizer step')
       const view = this._copyFromData(data)
       const physical = this._physicalUopRaw()
       if (!physical) throw new Error('copyFrom requires a physical Tensor root')
@@ -1567,6 +1603,9 @@ function createBoundTensorClass(runtime) {
         requireSyncHostBridge('copyFrom()', 'copyFromAsync()')
         this.realize()
       }
+      const split = ffi.poly_tensor_prepare_host_write(this._ctx, this._tensor)
+      if (split < 0) throw new Error('copyFrom could not isolate destination')
+      if (split) this.realize()
       return this._writeCurrentBuffer(view)
     }
 
@@ -1578,6 +1617,9 @@ function createBoundTensorClass(runtime) {
         // closes while realization is pending. Query its realized root below.
         const tensor = this._tensor
         await this._realizeAsyncUnleased()
+        const split = ffi.poly_tensor_prepare_host_write(this._ctx, tensor)
+        if (split < 0) throw new Error('copyFrom could not isolate destination')
+        if (split) await Tensor._realizeHandlesAsync(this._ctx, [tensor])
         return this._writeCurrentBuffer(view, tensor)
       })
     }
@@ -3639,6 +3681,7 @@ function createBoundTensorClass(runtime) {
     }
 
     setitem(indices, value) {
+      if (_runtime._pendingUpdates) throw new Error('wait for the pending optimizer step')
       if (!(value instanceof Tensor)) value = new Tensor(value, {dtype: this.dtype, device: this._device})
       const {args, owners} = this._indexArgs(Array.isArray(indices) ? indices : [indices])
       const rc = ffi.poly_tensor_setitem(this._ctx, this._tensor, ...args, value._tensor)
@@ -3768,6 +3811,7 @@ function createBoundTensorClass(runtime) {
       for (let i = 0; i < leaves.length; i++) {
         const leaf = leaves[i], grad = grads[i]
         if (leaf._grad) {
+          if (_runtime._jitCapture) _runtime._jitCapture._bindAccumulator(leaf)
           const placed = grad.to(leaf._grad._device)
           const sum = leaf._grad.add(placed)
           leaf._grad.assign(sum)
@@ -3776,8 +3820,10 @@ function createBoundTensorClass(runtime) {
           grad.dispose()
         } else {
           if (scope) trackGradient(leaf)
+          // The C gradient handle owns writes even when the expression is the seed.
           leaf._grad = grad
           leaf._ownsGrad = true
+          if (_runtime._jitWarmup) _runtime._jitWarmup.set(leaf._grad._tensor, new WeakRef(leaf._grad))
         }
       }
       return this
@@ -4299,19 +4345,8 @@ function createBoundTensorClass(runtime) {
       finally { if (source && source !== value) source.dispose() }
     }
 
-    static cat(...tensors) {
-      let dim = 0
-      if (tensors.length >= 2 && typeof tensors[tensors.length - 1] === 'object'
-        && !(tensors[tensors.length - 1] instanceof Tensor)
-        && !Array.isArray(tensors[tensors.length - 1])) {
-        dim = tensors.pop().dim || 0
-      }
-      if (tensors.length === 1 && Array.isArray(tensors[0])) tensors = tensors[0]
-      if (!tensors.length) throw new Error('cat requires at least one tensor')
-
-      if (tensors.some(t => !(t instanceof Tensor))) throw new TypeError('cat expects tensors')
-      for (const tensor of tensors) tensor._requireLive()
-      dim = tensors[0]._resolveDim(dim)
+    static cat(...args) {
+      const { tensors, dim } = joinArgs(args, 'cat')
       if (tensors[0].ndim === 0) throw new RangeError('cat requires a tensor with at least one dimension')
       const core = tensors[0]._rt._core.ffi.poly_tensor_cat(tensors[0]._ctx, tensors.map(t => t._tensor), dim)
       return tensors[0]._makeResultFromCore(core)
@@ -4321,17 +4356,8 @@ function createBoundTensorClass(runtime) {
       return Tensor.stack(this, ...tensors)
     }
 
-    static stack(...tensors) {
-      let dim = 0
-      if (tensors.length >= 2 && typeof tensors[tensors.length - 1] === 'object'
-        && !(tensors[tensors.length - 1] instanceof Tensor)
-        && !Array.isArray(tensors[tensors.length - 1])) {
-        dim = tensors.pop().dim || 0
-      }
-      if (tensors.length === 1 && Array.isArray(tensors[0])) tensors = tensors[0]
-      if (!tensors.length || tensors.some(t => !(t instanceof Tensor))) throw new TypeError('stack expects tensors')
-      for (const tensor of tensors) tensor._requireLive()
-      dim = tensors[0]._resolveDim(dim, true)
+    static stack(...args) {
+      const { tensors, dim } = joinArgs(args, 'stack')
       if (tensors.some(t => !arraysEqual(t.shape, tensors[0].shape))) throw new Error('stack shape mismatch')
       const core = tensors[0]._rt._core.ffi.poly_tensor_stack(tensors[0]._ctx, tensors.map(t => t._tensor), dim)
       return tensors[0]._makeResultFromCore(core)

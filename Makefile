@@ -542,6 +542,10 @@ test-semantic-invariants: test-gc-stress build/libpolygrad.so
 test-parity: build/polygrad_parity_runner
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode values
 
+.PHONY: test-parity-values-noopt
+test-parity-values-noopt: build/polygrad_parity_runner
+	$(SAN_RUN) NOOPT=1 CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode values --no-opt
+
 test-parity-opt: build/polygrad_parity_runner
 	$(SAN_RUN) CACHELEVEL=0 $(PARITY_PY) $(PARITY_SCRIPT) --runner build/polygrad_parity_runner --mode values
 

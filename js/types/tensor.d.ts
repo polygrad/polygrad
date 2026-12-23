@@ -56,7 +56,8 @@ type Reduction = 'mean' | 'sum' | 'none'
 type ReductionOptions = Axes | {axis?: Axes, keepdim?: boolean}
 type ShapeArgs<O> = Dimensions | [Shape, O] | [...number[], O]
 type TensorArgs = Tensor[] | [Tensor[]]
-type JoinArgs = TensorArgs | [...Tensor[], number] | [Tensor[], number]
+type JoinAxis = number | { dim?: number }
+type JoinArgs = TensorArgs | [...Tensor[], JoinAxis] | [Tensor[], JoinAxis]
 type Factory<O = TensorOptions> = (...shape: ShapeArgs<O>) => Tensor
 type Layer = ((x: Tensor) => Tensor) | {call(x: Tensor): Tensor}
 type PoolOptions = { stride?: number | Shape, dilation?: number | Shape, padding?: number | Shape, ceilMode?: boolean }

@@ -41,6 +41,140 @@ async function runOptimTests(pg, filter = '') {
 
   console.log('\n== Optimizers ==')
 
+  await test('lifetime: contracts: optimizer after forward preserves parameter roots', async () => {
+    const m = new pg.nn.Linear(2, 3)
+    const loss = m.call(new Tensor([[1., 2.]], {dtype: 'float32'})).sum()
+    const opt = new pg.nn.optim.SGD([m.weight, m.bias], {lr:.125})
+    loss.backward()
+    assert(m.weight.grad && m.bias.grad, 'missing Linear gradient')
+    await opt.stepAsync()
+    assertClose(await m.weight.grad.toArrayAsync(), [1,2,1,2,1,2], 0)
+    assertClose(await m.bias.grad.toArrayAsync(), [1,1,1], 0)
+    await opt.dispose()
+
+    const data = new Tensor(Float32Array.of(1,2))
+    await data.realizeAsync()
+    const w = data.mul(.5)
+    const tied = w.add(w.mul(2)).sum()
+    const other = new pg.nn.optim.SGD([w, w], {lr:.125})
+    tied.backward()
+    await other.stepAsync()
+    assertClose(await w.toArrayAsync(), [.125,.625], 0)
+    await other.dispose()
+  })
+
+  await test('lifetime: contracts: registered constant expressions are distinct parameters', async () => {
+    for (const make of [() => Tensor.eye(2), () => Tensor.linspace(0,1,2)]) {
+      const a = make().is_param_(true), b = make().is_param_(true)
+      a.add(b.mul(3)).sum().backward()
+      await a.grad.realizeAsync(b.grad)
+      assertClose(await a.grad.toArrayAsync(), Array(a.numel()).fill(1), 0)
+      assertClose(await b.grad.toArrayAsync(), Array(b.numel()).fill(3), 0)
+    }
+  })
+
+  await test('lifetime: contracts: independent parameters from equal expressions', async () => {
+    for (const explicit of [true, false]) {
+      const s = new Tensor(Float32Array.of(1,2))
+      await s.realizeAsync()
+      const a = s.mul(.5), b = s.mul(.5)
+      await a.realizeAsync(b)
+      if (explicit) { a.is_param_(true); b.is_param_(true) }
+      const opt = explicit ? null : new pg.nn.optim.SGD([a, b], {lr:.125})
+      a.add(b.mul(3)).sum().backward()
+      await a.grad.realizeAsync(b.grad)
+      assertClose(await a.grad.toArrayAsync(), [1,1], 0)
+      assertClose(await b.grad.toArrayAsync(), [3,3], 0)
+      if (opt) {
+        await opt.stepAsync()
+        assertClose(await a.toArrayAsync(), [.375,.875], 0)
+        assertClose(await b.toArrayAsync(), [.125,.625], 0)
+        await opt.dispose()
+      }
+    }
+  })
+
+  await test('lifetime: contracts: separate optimizers and a later equal initializer', async () => {
+    const data = new Tensor(Float32Array.of(1,2))
+    await data.realizeAsync()
+    const a = data.mul(.5)
+    const first = new pg.nn.optim.SGD([a], {lr:.125})
+    const b = data.mul(.5)
+    const second = new pg.nn.optim.SGD([b], {lr:.125})
+    const group = new pg.nn.optim.OptimizerGroup(first, second)
+    a.add(b.mul(3)).sum().backward()
+    await group.stepAsync()
+    assertClose(await a.toArrayAsync(), [.375,.875], 0)
+    assertClose(await b.toArrayAsync(), [.125,.625], 0)
+    await group.dispose()
+  })
+
+  await test('lifetime: contracts: concurrent steps keep submitted gradients and rates', async () => {
+    const a = new Tensor(Float32Array.of(1,2)), b = new Tensor(Float32Array.of(3,4))
+    await a.realizeAsync(b)
+    const p = new pg.nn.optim.SGD([a], {lr:.125}), q = new pg.nn.optim.SGD([b], {lr:.125})
+    a.square().sum().backward()
+    b.square().sum().backward()
+    const first = p.stepAsync(), second = q.stepAsync()
+    if (pg.device === 'webgpu') {
+      for (const action of [() => a.copyFrom([7,9]), () => a.copyFromAsync([7,9]), () => a.toArrayAsync()]) {
+        let failure
+        try { await action() } catch (error) { failure = error }
+        assert(failure && /pending optimizer/.test(failure.message), 'host access during step')
+      }
+    }
+    q.zeroGrad()
+    q.lr = new Tensor(Float32Array.of(.25))
+    await Promise.all([first, second, q.dispose()])
+    assertClose(await a.toArrayAsync(), [.75,1.5], 0)
+    assertClose(await b.toArrayAsync(), [2.25,3], 0)
+    await p.dispose()
+  })
+
+  await test('lifetime: contracts: jointly realized accumulators remain independent', async () => {
+    const a = new Tensor(Float32Array.of(1,2)), b = new Tensor(Float32Array.of(3,4))
+    const x = new Tensor(Float32Array.of(2,3))
+    await a.realizeAsync(b, x)
+    const p = new pg.nn.optim.SGD([a,b], {lr:.125})
+    a.add(b).mul(x.square()).sum().backward()
+    a.mul(x.square()).sum().backward()
+    await a.grad.realizeAsync(b.grad)
+    await p.stepAsync()
+    assertClose(await a.toArrayAsync(), [0,-.25], 0)
+    assertClose(await b.toArrayAsync(), [2.5,2.875], 0)
+    await p.dispose()
+  })
+
+  await test('lifetime: contracts: rejected optimizer steps leave no pending updates', async () => {
+    for (const mode of ['scheduleStep', 'step', 'stepAsync']) {
+      const a = new Tensor(Float32Array.of(1,2)), b = new Tensor(Float32Array.of(3,4))
+      await a.realizeAsync(b)
+      const group = new pg.nn.optim.OptimizerGroup(
+        new pg.nn.optim.SGD([a], {lr:.125}), new pg.nn.optim.SGD([b], {lr:.125}))
+      a.grad = b
+      let failure
+      try { await group[mode]() } catch (error) { failure = error }
+      assert(failure && /no gradient/.test(failure.message))
+      assertClose(await a.toArrayAsync(), [1,2], 0)
+      assertClose(await b.toArrayAsync(), [3,4], 0)
+      await group.dispose()
+    }
+    const a = new Tensor(Float32Array.of(1,2)), b = new Tensor(Float32Array.of(3,4))
+    await a.realizeAsync(b)
+    const opt = new pg.nn.optim.SGD([a,b], {lr:.125})
+    a.mul(b).sum().backward()
+    let failure
+    try { await opt.stepAsync() } catch (error) { failure = error }
+    assert(failure && /cycle|realize/i.test(failure.message), String(failure))
+    assertClose(await b.toArrayAsync(), [3,4], 0)
+    assertClose(await a.toArrayAsync(), [1,2], 0)
+    await a.grad.realizeAsync(b.grad)
+    await opt.stepAsync()
+    assertClose(await a.toArrayAsync(), [.625,1.5], 0)
+    assertClose(await b.toArrayAsync(), [2.875,3.75], 0)
+    await opt.dispose()
+  })
+
   await test('lifetime: RMSprop reads current gradients, square average and learning rate', async () => {
     for (const momentum of [0, .7]) {
       const p = new Tensor(Float32Array.of(.2, -.4, 1, -2)), g = new Tensor(new Float32Array(4))

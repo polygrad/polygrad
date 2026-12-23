@@ -139,6 +139,54 @@ static napi_value napi_poly_get_tune(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_jit_finish_authoring(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_jit_finish_authoring: wrong argument count");
+    return NULL;
+  }
+  PolyJit *a0 = get_external_nullable(env, argv[0]);
+  int rc = poly_jit_finish_authoring(a0);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_jit_register_output(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_jit_register_output: wrong argument count");
+    return NULL;
+  }
+  PolyJit *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  int rc = poly_jit_register_output(a0, a1, a2);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_jit_take_output(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_jit_take_output: wrong argument count");
+    return NULL;
+  }
+  PolyJit *a0 = get_external_nullable(env, argv[0]);
+  int32_t a1;
+  napi_value v1;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[1], &v1));
+  NAPI_CALL(env, napi_get_value_int32(env, v1, &a1));
+  return make_external(env, poly_jit_take_output(a0, a1));
+}
 static napi_value napi_poly_model_delete_metadata_key(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;
@@ -250,6 +298,38 @@ static napi_value napi_poly_model_set_optimizer_groups(napi_env env, napi_callba
   }
   int rc = poly_model_set_optimizer_groups(a0, a1);
   free(a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_optim_begin_step(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_optim_begin_step: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  int rc = poly_optim_begin_step(a0);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_optim_end_step(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_optim_end_step: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  bool a1;
+  napi_value b1;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[1], &b1));
+  NAPI_CALL(env, napi_get_value_bool(env, b1, &a1));
+  int rc = poly_optim_end_step(a0, a1);
   napi_value result;
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
@@ -3256,6 +3336,36 @@ static napi_value napi_poly_tensor_pool(napi_env env, napi_callback_info info) {
     return NULL;
   }
   return make_external(env, poly_tensor_pool(a0, a1, a2, a3, a4, a5));
+}
+static napi_value napi_poly_tensor_prepare_host_write(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_tensor_prepare_host_write: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int rc = poly_tensor_prepare_host_write(a0, a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_tensor_prepare_parameter(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_tensor_prepare_parameter: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int rc = poly_tensor_prepare_parameter(a0, a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
 }
 static napi_value napi_poly_tensor_prod(napi_env env, napi_callback_info info) {
   napi_value argv[5];

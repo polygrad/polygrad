@@ -208,21 +208,30 @@ def test_optimizer_scaling_fails_one_large_step_despite_faster_small_steps(tmp_p
         if command[-1] == '--version':
             return 'test compiler'
         candidate = kwargs['cwd'].name == 'candidate'
-        slow = command[-2:] == ['96', 'Adam']
+        mode = command[-3]
+        slow = command[-3:] == ['plain', '96', 'Adam']
+        slow_iteration = candidate and command[-3:] == ['clip', '16', 'SGD']
         value = (106 if slow else 60) if candidate else 100
-        return json.dumps(dict(median_us=value, parameters_sha256='a' * 64,
+        return json.dumps(dict(median_us=value, parameters_sha256=('c' if mode == 'clip' else 'a') * 64,
                                steps_us=[200 if candidate else 100] + [value] * 5,
-                               backward_us=[10] * 6, training_us=[300] * 6))
+                               clipping_us=[15] * 6 if mode == 'clip' else [],
+                               backward_us=[10] * 6, training_us=[360 if slow_iteration else 300] * 6))
 
     output = tmp_path / 'scaling.json'
     monkeypatch.setattr(bench['subprocess'], 'check_output', fake_output)
     monkeypatch.setattr(sys, 'argv', ['bench', '--output', str(output)])
     assert bench['main']() == 1
     workloads = json.loads(output.read_text())['workloads']
-    assert set(workloads) == {'SGD-16', 'Adam-16', 'SGD-96', 'Adam-96'}
-    assert [name for name, result in workloads.items() if not result['passed']] == ['Adam-96']
-    for result in workloads.values():
-        assert result['phase_ratios'] == dict(first_step=2, backward=1, training=1)
+    assert set(workloads) == {base + suffix for base in ('SGD-16', 'Adam-16', 'SGD-96', 'Adam-96')
+                              for suffix in ('', '-clip', '-accumulate')}
+    assert {name for name, result in workloads.items() if not result['passed']} == {'SGD-16-clip', 'Adam-96'}
+    for name, result in workloads.items():
+        expected = dict(first_step=2, backward=1, training=1.2 if name == 'SGD-16-clip' else 1)
+        if name.endswith('-clip'):
+            expected['clipping'] = 1
+        assert result['phase_ratios'] == expected
+        assert result['step_passed'] == (name != 'Adam-96')
+        assert result['training_passed'] == (name != 'SGD-16-clip')
         assert [row['label'] for row in result['rows']] == ['baseline', 'candidate', 'candidate', 'baseline'] * 3
 
 
@@ -236,3 +245,17 @@ def test_optimizer_scaling_requires_matching_parameters_and_all_six_pairs():
     data[-1]['parameters_sha256'] = 'b' * 64
     with pytest.raises(ValueError):
         bench['evaluate'](data)
+
+
+def test_optimizer_scaling_blocks_iteration_regression_with_flat_step():
+    bench = runpy.run_path(str(ROOT / 'bench/bench_optimizer_scaling.py'))
+    data = [dict(row, parameters_sha256='a' * 64, steps_us=[100] * 6,
+                 backward_us=[20] * 6, training_us=[200 if row['label'] == 'baseline' else 240] * 6)
+            for row in rows([100] * 6, [100] * 6)]
+    result = bench['evaluate'](data)
+    assert result['phase_ratios']['training'] == 1.2
+    assert not result['passed']
+    for row in data:
+        if row['label'] == 'candidate':
+            row['training_us'] = [210] * 6
+    assert bench['evaluate'](data)['passed']

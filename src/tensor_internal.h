@@ -8,6 +8,15 @@
 #pragma GCC visibility push(hidden)
 #endif
 
+void poly_tensor_inherit_view(PolyTensor *view, PolyTensor *source);
+/* A capture observes published writes without keeping temporary tensors alive. */
+int poly_jit_record_write(PolyJit *jit, PolyTensor *tensor);
+void poly_jit_forget_write(PolyJit *jit, PolyTensor *tensor);
+
+/* The invocation owns failed results. Unattempted destinations still own
+ * valid pre-step storage, even if a derivative that would feed them failed. */
+void poly_optim_failed_results(PolyCtx *ctx, PolyMap *failed);
+
 /* A failed inline call can only undo bindings appended by that call. */
 int poly_tensor_capture_binding_count(const PolyTensorCapture *capture);
 void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count);

@@ -3815,6 +3815,28 @@ TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
 }
 #endif
 
+TEST(realize, clone_keeps_creation_copy_independent) {
+  PolyCtx *ctx = poly_ctx_new();
+  float initial = 2.0f;
+  PolyUOp *host = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_HOST);
+  poly_buffer_set(ctx, host, &initial, sizeof(initial), POLY_DEVICE_HOST);
+  PolyUOp *copy = poly_uop_copy_to_device(ctx, host, poly_device_uop(ctx, POLY_DEVICE_CPU));
+  PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *after = poly_uop_after(ctx, dst, poly_uop_store_val(ctx, dst, copy));
+  PolyUOp **orig = NULL, **repl = NULL, *out = NULL, *copy_out = NULL;
+  int count = 0;
+  ASSERT_NOT_NULL(poly_transform_to_call_with_map(ctx, &after, 1, &out, &orig, &repl, &count));
+  for (int i = 0; i < count; ++i)
+    if (orig[i] == copy) copy_out = repl[i];
+  free(orig);
+  free(repl);
+  ASSERT_PTR_EQ(poly_uop_get_buffer_identity(out), dst);
+  ASSERT_NOT_NULL(poly_uop_get_buffer_identity(copy_out));
+  ASSERT_PTR_NEQ(poly_uop_get_buffer_identity(copy_out), dst);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyCtx *ctx = poly_ctx_new();
 
@@ -3829,7 +3851,7 @@ TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyUOp *after = poly_uop(ctx, POLY_OP_AFTER, POLY_FLOAT32, after_src, 2, poly_arg_none());
   ASSERT_NOT_NULL(after);
 
-  /* Pinned add_tags merges a creation COPY tag into this assignment AFTER.
+  /* Here the creation COPY is itself the destination of the write.
    * Keep live tensors for both original UOps to prove finalize_after's two
    * becomes-map entries, while the executable consumer reads the new value. */
   PolyTensor *counter = physical_tensor_from_uop(ctx, after, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
@@ -6886,6 +6908,65 @@ TEST(realize, poly_jit_capture_and_replay_require_only_physical_tensor_roots) {
   poly_ctx_destroy(ctx);
   PASS();
 }
+
+#ifdef POLY_TESTING
+extern void poly_test_tensor_alloc_fail_after(int count);
+
+TEST(realize, jit_view_admission_precedes_replay_and_survives_collection) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  int64_t shape[] = {2};
+  float values[] = {1, 2};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(x);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, x->uop_physical, values, sizeof(values)), 0);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_NOT_NULL(jit);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, &x, 1), 0);
+  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+  PolyTensor *alias = poly_tensor_bitcast(ctx, x, POLY_INT32);
+  ASSERT_NOT_NULL(out);
+  ASSERT_NOT_NULL(alias);
+  PolyTensor *realized = NULL;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &out, 1, &realized), 0);
+  ASSERT_INT_EQ(poly_jit_register_output(jit, out, 0), -1);
+  int index = poly_jit_register_output(jit, alias, 0);
+  ASSERT_TRUE(index > 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  poly_tensor_release(alias);
+  poly_tensor_release(x);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+
+  PolyTensor *next = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(next);
+  values[0] = 9;
+  ASSERT_INT_EQ(poly_buffer_write(ctx, next->uop_physical, values, sizeof(values)), 0);
+  poly_ctx_reset_counters(ctx);
+  poly_test_tensor_alloc_fail_after(0);
+  int rc = poly_jit_run(jit, &next, 1);
+  poly_test_tensor_alloc_fail_after(-1);
+  ASSERT_TRUE(rc != 0);
+  ASSERT_INT_EQ(ctx->kernel_count, 0);
+  ASSERT_TRUE(poly_jit_take_output(jit, index) == NULL);
+  ASSERT_INT_EQ(poly_jit_run(jit, &next, 1), 0);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  PolyTensor *view = poly_jit_take_output(jit, index);
+  ASSERT_NOT_NULL(view);
+  ASSERT_TRUE(poly_jit_take_output(jit, index) == NULL);
+  ASSERT_PTR_EQ(poly_tensor_jit_view_base(view), poly_tensor_jit_view_base(next));
+  ASSERT_INT_EQ(view->uop_physical->op, POLY_OP_BITCAST);
+  poly_jit_free(jit);
+  poly_tensor_release(next);
+  poly_tensor_release(out);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  int32_t bits[2];
+  ASSERT_INT_EQ(poly_tensor_read(ctx, view, bits, sizeof(bits)), 0);
+  ASSERT_INT_EQ(memcmp(bits, values, sizeof(bits)), 0);
+  poly_tensor_release(view);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+#endif
 
 TEST(realize, live_jit_owns_captured_residency_after_tensor_release) {
   /* Tinygrad 2026-08-22 engine/jit.py:250-280 retains the final captured

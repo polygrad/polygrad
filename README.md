@@ -368,8 +368,9 @@ the result. This path does not require a separate placement step.
 
 An unevaluated expression can observe later writes to its inputs. To log
 the loss for a training step, build its gradients first and read the loss
-before updating the parameters. Realize a clone before changing its source
-if you need a snapshot.
+before updating the parameters. For a snapshot, use
+`x.realize().clone().realize()` before changing `x`. In 0.8.3, a clone of a
+pending host transfer can otherwise share its source storage.
 
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first
@@ -378,6 +379,20 @@ For example, after `b.assign(batch)`, a read can leave `batch.grad` unset
 even when the weight gradients are correct. Use `b.assign(batch.detach())`
 if the batch is data that needs no gradient.
 
+In the 0.8.4 candidate, a write updates the tensor and its views, including
+slices, reshapes, `detach()`, `copy.copy(x)` and `contiguous()` when the
+input is already contiguous. This also applies to a view made before
+the parent's first assignment. Separate arithmetic results can share
+reads but have independent writes. Use `x.clone().realize()` for an
+independent snapshot. `copy.deepcopy` copies a weight once even if two
+attributes refer to it.
+
+You can construct the optimizer after the forward pass if each weight has
+a distinct gradient target. If independent weights use the same initializer
+expression, construct the optimizer before the forward pass or call
+`w.is_param_(True)` on each weight first. Reuse the same Tensor object for
+tied weights.
+
 Avoid calling `p.assign(p - lr * p.grad).realize()` in a loop over parameters.
 Later gradients can read weights that the loop already changed. Use
 `optimizer.step()` or realize all gradients together with
@@ -385,7 +400,19 @@ Later gradients can read weights that the loop already changed. Use
 
 If two gradients read each other's parameters, as in `(a * b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
-call `Tensor.realize(a.grad, b.grad)` before the update.
+call `Tensor.realize(a.grad, b.grad)` before the first update. In 0.8.3, a
+rejected step can leave pending writes. Restore a checkpoint in a fresh
+training session before retrying. In the 0.8.4 candidate, rejection before dispatch
+restores the original roots. A device failure after dispatch can still
+leave the affected buffers unusable.
+
+Manual assignments remain independent. If you realize several together
+and one fails, reading another destination later can still run its pending
+write. Restore the training state from a checkpoint before continuing.
+
+Use a fresh explicit seed for each `backward(seed)` on 0.8.3. The 0.8.4 candidate
+isolates the first accumulator from the supplied seed. Gradients are lazy,
+so realize them before changing the seed yourself.
 
 For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
 Reading `w.grad` again after the step can recompute it using the updated
@@ -1546,8 +1573,9 @@ Rebuild native consumers against the headers for C ABI 109. It replaces
 `PolyModelError`, `PolyImportError` and their getters with
 [diagnostic records](#read-an-error-from-c). The diagnostic schema version
 is 1. The 0.8.3 Python and JavaScript bindings require ABI 109 and frontend
-revision 1. If you supply your own shared library, Node addon or Wasm build,
-upgrade it together with the bindings.
+revision 1. The 0.8.4 candidate keeps ABI 109 and requires frontend revision 2.
+If you supply your own shared library, Node addon or Wasm build, upgrade it
+together with the bindings.
 
 ## Building from source
 
@@ -1667,8 +1695,10 @@ make test-release PYTHON=/path/to/test/python PARITY_PY=/path/to/parity/python \
 Run `make test-semantic-invariants` to compare typed outputs, gradients and
 JIT replay with independent NumPy results. Override `INVARIANT_SEED` to vary
 the graphs and their inputs. Acceptance includes CPU, interpreter and CUDA,
-with separate processes for fresh and cached compiler searches. It also
-repeats the graph and extremum-gradient checks with GCC. Use
+with separate processes for fresh and cached compiler searches. The CPU
+and interpreter runs each include 576 strided writes and 864 explicit
+gradient accumulation cases. Acceptance also repeats the graph and
+extremum-gradient checks with GCC. Use
 `make test-semantic-invariants INVARIANT_CC="gcc gcc-13"` to exercise
 additional installed compilers locally.
 
@@ -1926,16 +1956,23 @@ The report is `temp/python-eager-performance.json`.
 Run `make bench-optimizer-scaling OPTIMIZER_BASELINE=HEAD` before committing
 changes to graph traversal, autograd or realization. It builds both CPU
 libraries from source and times eager SGD and Adam separately with 16 and
-96 parameter tensors. Omit the baseline to compare against 0.8.2. The
-corresponding commit must be in the local Git history.
+96 parameter tensors. The default comparison uses 0.8.3. Set
+`OPTIMIZER_BASELINE=v0.8.2` for the previous comparison. The reference
+must be in the local Git history.
 
 Release checks also include 256 tensors. Run the same sizes locally with
 `make bench-optimizer-scaling OPTIMIZER_PARAMS="16 96 256"`. Each process
-warms up for three steps and times the next three. For every optimizer
-and size, the median candidate/baseline step ratio across six alternating
-pairs must be at most 1.05. Final parameter bytes must match. The report
-also flags slower first steps, backward passes and full training iterations.
-The first step can reuse cached kernels. Find the local results in
+warms up for three steps and times the next three. Each size and optimizer
+runs ordinary training, global gradient norm clipping and two backward calls
+per update. Across six alternating process pairs, the median candidate/baseline
+ratio must be at most 1.05 for both the optimizer step and the complete
+iteration in each workload. Final parameter bytes must match. At 16 tensors
+an independent NumPy computation also checks the updates. For a shorter
+check run `make bench-optimizer-scaling OPTIMIZER_PARAMS=16`.
+
+The report flags every slower phase, including backward and clipping, and
+records kernel counts and peak process RSS. The first step can reuse
+cached kernels. Find the local results in
 `temp/optimizer-scaling.json`.
 
 For opt-in CPU tile selection, `make bench-cpu-tiles` accepts

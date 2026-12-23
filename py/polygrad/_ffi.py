@@ -268,7 +268,7 @@ def get_lib():
             f'Polygrad ABI mismatch: expected version {POLYGRAD_ABI_VERSION}, got {abi}. '
             'Rebuild the library or install a matching polygrad package.'
         )
-    if not hasattr(lib, 'poly_frontend_revision') or lib.poly_frontend_revision() != 1:
+    if not hasattr(lib, 'poly_frontend_revision') or lib.poly_frontend_revision() != 2:
         raise RuntimeError('Polygrad frontend revision mismatch. Rebuild or install the matching core.')
     if not hasattr(lib, 'poly_diagnostics_version'):
         raise RuntimeError('Polygrad diagnostic API missing: rebuild the native library to match this package')

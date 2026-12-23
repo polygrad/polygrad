@@ -53,7 +53,7 @@ def release_gates():
         test-indexing-wasm test-materialization-wasm
         test-js-wasm test-js-package test-js-browser test-wasm-performance-structure test-browser-env test-browser-qwen3
         test-model-interchange test-py-sdist-install test-py-min-install test-js-package-install
-        test-parity test-parity-ir test-parity-ir-opt test-parity-cuda
+        test-parity test-parity-values-noopt test-parity-ir test-parity-ir-opt test-parity-cuda
         test-parity-graph test-release-op-census
         test-compat-tinygrad-upstream-ratchet test-compat-tinygrad-ops test-compat-tinygrad-nn
         test-compat-tinygrad-policy

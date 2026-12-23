@@ -734,22 +734,8 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
     ret = poly_callify_tag_uop(ctx, tctx, u, ret);
     if (!ret) return NULL;
 
-    /* Pinned callify.py:32-39 merges a creation-COPY tag into the assignment
-     * AFTER, clears the COPY tag, and preserves ordered (AFTER, COPY)
-     * provenance so both originals finalize to the assignment destination. */
-    PolyUOp *copy = assign_store->n_src >= 2 ? assign_store->src[1] : NULL;
-    if (assign_store->n_src == 2 && copy && copy->op == POLY_OP_COPY &&
-        poly_callify_tag_ids(ret, NULL, NULL) && poly_callify_tag_ids(copy, NULL, NULL)) {
-      PolyUOp *untagged_copy = poly_callify_rebuild_without_tag(ctx, copy, NULL);
-      PolyUOp *store_src[2] = {assign_store->src[0], untagged_copy};
-      PolyUOp *untagged_store =
-          untagged_copy ? poly_rebuild_with_sources(ctx, assign_store, store_src) : NULL;
-      PolyUOp *after_src[2] = {ret->src[0], untagged_store};
-      PolyUOp *merged =
-          untagged_store ? poly_callify_merge_tagged_uops(ctx, ret, after_src, ret, copy) : NULL;
-      if (!merged) return NULL;
-      ret = merged;
-    }
+    /* The creation COPY on the RHS can still have live readers. Its tag
+     * must finalize to its own buffer, independently of the STORE target. */
   }
 
   /* Pinned apply_after records the original untagged AFTER immediately, even
@@ -2244,6 +2230,7 @@ static int poly_realize_tensors_impl(
   }
   poly_error_outcome(ctx, 3);
   execution_succeeded = true;
+  if (ctx->optim_step) ctx->optim_committed = true;
   int n_materialized = 0;
   for (int pending = 0; pending < n_pending; pending++) {
     /* Tinygrad 2026-08-22 leaves a zero-CALL movement root unchanged. The

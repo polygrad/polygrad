@@ -928,7 +928,8 @@ static PolyMap *compute_gradient(
         PolyUOp *base = view;
         while (base != dest && base->n_src &&
                (base->op == POLY_OP_RESHAPE || base->op == POLY_OP_SHRINK ||
-                base->op == POLY_OP_PERMUTE || base->op == POLY_OP_FLIP)) {
+                base->op == POLY_OP_PERMUTE || base->op == POLY_OP_FLIP || base->op == POLY_OP_PAD)
+        ) {
           n++;
           base = base->src[0];
         }

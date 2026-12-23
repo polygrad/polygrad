@@ -242,6 +242,30 @@ async function runLifecycleTests(create, {filter = ''} = {}) {
     } finally { release(); if (pending) await pending; await f.dispose(); await model.dispose(); await x.dispose(); await state.dispose() }
   })
 
+  await test('capture rejects a second writer while the author is suspended', async rt => {
+    const x = await input(rt), state = await input(rt)
+    let release, began, hold = false
+    const gate = new Promise(r => { release = r }), entered = new Promise(r => { began = r })
+    const f = rt.jitAsync(async v => {
+      state.assign(state.add(1))
+      if (hold) { began(); await gate }
+      return v.add(2)
+    })
+    let pending
+    try {
+      await f(x)
+      hold = true
+      pending = f(x)
+      await entered
+      await reject(() => state.assign(state.add(10)), /capture|assign/)
+      release()
+      await pending
+      equal(Array.from(await state.toArrayAsync()), [3,4,5])
+      await f(x)
+      equal(Array.from(await state.toArrayAsync()), [4,5,6])
+    } finally { release(); if (pending) await pending; await f.dispose(); await x.dispose(); await state.dispose() }
+  })
+
   await test('synchronous callback closes CPU capture before yielding', async rt => {
     const x = await input(rt), f = rt.jitAsync(v => v.add(1))
     try {

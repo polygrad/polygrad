@@ -302,13 +302,17 @@ class PolyRuntime {
     return this._activeAsync > 0 || !!this._core?.asyncifyPeerBusy
   }
 
-  _beginAsync(cleanup = false) {
+  _beginAsync(cleanup = false, optimizer = false) {
     if (this._closing || !this._core) throw new Error('polygrad runtime has been disposed')
     if (this._modelCapture) {
       this._modelCapture.failed = true
       throw new Error('Asynchronous execution is not allowed during Model capture')
     }
-    if (!cleanup) assertJitExecution(this)
+    if (!cleanup) {
+      assertJitExecution(this)
+      if (!optimizer && this._pendingUpdates) throw new Error('wait for the pending optimizer step')
+    }
+    if (optimizer) this._pendingUpdates = (this._pendingUpdates || 0) + 1
     // Context lifetime also spans host I/O on synchronous devices. Keep this
     // separate from Asyncify admission: CPU calls do not suspend the C stack.
     const asyncHost = this._usesAsyncHostBridge()
@@ -319,6 +323,7 @@ class PolyRuntime {
       if (released) return
       released = true
       if (asyncHost) this._activeAsync--
+      if (optimizer) this._pendingUpdates--
       this._pendingAsync--
       if (this._pendingAsync === 0) {
         const waiters = this._asyncDrain.splice(0)
@@ -327,10 +332,10 @@ class PolyRuntime {
     }
   }
 
-  _withAsync(fn, cleanup = false) {
+  _withAsync(fn, cleanup = false, optimizer = false) {
     let release
     try {
-      release = this._beginAsync(cleanup)
+      release = this._beginAsync(cleanup, optimizer)
       const result = Promise.resolve(fn()).finally(release)
       if (!cleanup && this._jitCapture && this._jitCapture._callbackActive) {
         this._jitCapture._capturePending.push(result)

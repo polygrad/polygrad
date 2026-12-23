@@ -7,6 +7,8 @@ const rt = await createAsync({device: "webgpu"})
 const enabled: boolean = await rt.ContextAsync({TRAINING: true}, async () => rt.TRAINING.value)
 rt.beam = 0
 const r: Tensor = rt.Tensor.eye(2).qr({mode: "r"})
+const joined: Tensor = rt.Tensor.cat(r, r, 1)
+const stacked: Tensor = rt.Tensor.stack([r, r], {dim: 1})
 const logProbabilities: Tensor = r.logSoftmax(-1, "float32")
 const captured = await rt.Model.fromTensors({inputs: {r}, outputs: {logProbabilities}})
 const program: Uint8Array = await captured.exportProgramAsync()
