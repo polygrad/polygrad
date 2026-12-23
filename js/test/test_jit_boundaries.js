@@ -168,7 +168,7 @@ async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   let browser
   try {
-    browser = await chromium.launch(launchOptionsFor({ launcherName: 'chromium' }, 'webgpu').opts)
+    browser = await chromium.launch(launchOptionsFor({ launcherName: 'chromium' }, 'cpu').opts)
     const page = await browser.newPage()
     await page.addInitScript(`globalThis.boundaryState = (${observeBoundaries.toString()})()`)
     await page.goto(`http://127.0.0.1:${server.address().port}/`)

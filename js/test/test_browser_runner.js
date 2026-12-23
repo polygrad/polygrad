@@ -37,9 +37,10 @@ async function check(device) {
   const qwen = fs.readFileSync(require.resolve('./browser/qwen_webgpu'), 'utf8')
   assert.match(qwen, /waitForFunction\(\(\) => window\.__qwenResults, null, \{ timeout: 900000 \}\)/,
     'Qwen timeout must be the third argument, not predicate data')
-  for (const device of ['auto', 'interp', 'webgpu']) {
+  for (const device of ['auto', 'cpu', 'interp', 'webgpu']) {
     const spec = { launcherName: 'chromium' }
     const opts = launchOptionsFor(spec, device).opts
+    assert.equal(opts.headless === false, device === 'webgpu')
     if (fs.existsSync('/usr/bin/google-chrome')) assert.equal(opts.executablePath, '/usr/bin/google-chrome')
     assert.equal(launchOptionsFor({...spec, executablePath:'/chosen/chrome'}, device).opts.executablePath, '/chosen/chrome')
     assert.equal(launchOptionsFor({...spec, channel:'chrome-beta'}, device).opts.channel, 'chrome-beta')
