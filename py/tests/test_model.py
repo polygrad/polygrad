@@ -3092,11 +3092,12 @@ class TestStorageCopies:
 
 class TestModelConstructors:
     def test_tied_adam_survives_placement_freeze_and_checkpoint(self):
-        w = Tensor([1.0])
-        model = Model.from_tensors(params={'w': w, 'tied': w},
-                                   losses={'cost': (w+w).square().sum()})
-        restored = None
-        try:
+        from polygrad import create
+        # Placement changes the context's preferred device, including for later imports.
+        with create() as rt:
+            w = rt.Tensor([1.0])
+            model = rt.Model.from_tensors(params={'w': w, 'tied': w},
+                                          losses={'cost': (w+w).square().sum()})
             model.place('interp')
             model.set_trainable('tied', False)
             assert not model.buf_trainable(model.find_buf('w'))
@@ -3109,7 +3110,7 @@ class TestModelConstructors:
                      'optim.adam.m.w', 'optim.adam.v.w'}
             weights = model.export_weights()
             assert {n for n in safetensor_names(weights) if n.startswith('optim.')} == names
-            restored = Model.from_ir(model.export_ir(), weights)
+            restored = rt.Model.from_ir(model.export_ir(), weights)
             restored.place('interp')
             restored.set_trainable('w', False)
             assert not restored.buf_trainable(restored.find_buf('tied'))
@@ -3119,9 +3120,6 @@ class TestModelConstructors:
             for name in names | {'w', 'tied'}:
                 np.testing.assert_array_equal(restored.read_buffer(name), model.read_buffer(name))
             assert {n for n in safetensor_names(restored.export_weights()) if n.startswith('optim.')} == names
-        finally:
-            if restored: restored.free()
-            model.free()
 
     @pytest.mark.parametrize('dtype', ['float16', 'float64'])
     def test_non_f32_training_preserves_named_objective_storage(self, dtype):
