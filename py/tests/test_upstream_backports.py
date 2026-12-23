@@ -514,22 +514,35 @@ def test_interpolate_single_aligned_output():
     np.testing.assert_array_equal(x.interpolate((1,), mode='linear', align_corners=True).numpy(), [[[1.]]])
 
 
-@pytest.mark.parametrize('dtype', [np.int32, np.float32, np.float64])
-def test_x86_spilled_reduction_accumulators(dtype):
-    """PG-DIV-094. Keep more independent sums live than either register file can hold."""
+@pytest.mark.parametrize('dtype,op,depth', [
+    (np.int32, 'ADD', 1), (np.float32, 'ADD', 1), (np.float64, 'ADD', 1),
+    (np.int8, 'MUL', 1), (np.uint8, 'MUL', 1),
+    (np.int32, 'ADD', 3), (np.float32, 'ADD', 3),
+])
+def test_x86_spilled_reduction_accumulators(dtype, op, depth):
+    """PG-DIV-094. More live accumulators than registers, including nested loops."""
     from polygrad.uop.ops import AxisType, KernelInfo, Ops, UOp
     with Runtime(device='X86') as rt:
         rows, width = 25, 17
-        data = np.random.default_rng(42).integers(-4, 5, (rows, width)).astype(dtype)
+        shape = (rows, width) if depth == 1 else (rows, width, depth)
+        data = np.random.default_rng(42).integers(0 if dtype == np.uint8 else -4, 5, shape).astype(dtype)
+        if op == 'MUL':
+            data[:, 2:] = 1  # Avoid overflow while keeping the entire loop live.
 
         def kernel(out, x):
             k = UOp.range(out.ctx, width, 0, AxisType.WEAK)
-            stores = [out[i].store(x[i, k].reduce(k, arg=Ops.ADD)) for i in range(rows)]
+            if depth == 1:
+                values = [x[i, k] for i in range(rows)]
+            else:
+                j = UOp.range(out.ctx, depth, 1, AxisType.WEAK)
+                values = [x[i, k, j].reduce(j, arg=Ops.MAX) for i in range(rows)]
+            stores = [out[i].store(v.reduce(k, arg=Ops[op])) for i, v in enumerate(values)]
             return stores[0].sink(*stores[1:], arg=KernelInfo(opts_to_apply=()))
 
         x = rt.Tensor(data)
         out = rt.Tensor.empty(rows, dtype=x.dtype).custom_kernel(x, fxn=kernel)[0]
-        np.testing.assert_array_equal(out.numpy(), data.sum(axis=1))
+        expected = data if depth == 1 else data.max(axis=2)
+        np.testing.assert_array_equal(out.numpy(), (np.prod if op == 'MUL' else np.sum)(expected, axis=1))
 
 
 @pytest.mark.parametrize('count', [1, 4, 17])
