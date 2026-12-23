@@ -1062,6 +1062,66 @@ TEST_BACKEND(x86, schedule_runtime_cross_entropy_dense_axis1_keeps_fifth_arg_liv
   PASS();
 }
 
+TEST_BACKEND(x86, scalar_reg_buffer_gates_select_values) {
+  /* tinygrad dc6ee9be. A false store preserves the previous value. A false
+   * load returns the alternate. Neither needs a stack address for the buffer. */
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *flag = poly_test_program_param(ctx, POLY_INT32, 1, 1);
+  PolyUOp *buf =
+      poly_uop_placeholder(ctx, (int64_t[]){1}, 1, POLY_FLOAT32, 0, POLY_ADDR_REG, NULL, false);
+  PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(0));
+  PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(2));
+  PolyUOp *sel = poly_uop1(
+      ctx, POLY_OP_LOAD, POLY_INT32, poly_uop_index(ctx, flag, &zero, 1), poly_arg_none()
+  );
+  PolyUOp *write = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, zero, sel, poly_arg_none());
+  PolyUOp *read = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, sel, two, poly_arg_none());
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), zero->dtype);
+  PolyUOp *wi = poly_uop3(ctx, POLY_OP_WHERE, zero->dtype, write, zero, invalid, poly_arg_none());
+  PolyUOp *ri = poly_uop3(ctx, POLY_OP_WHERE, zero->dtype, read, zero, invalid, poly_arg_none());
+  PolyUOp *init = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, poly_uop_index(ctx, buf, &zero, 1),
+      poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(-4)), poly_arg_none()
+  );
+  PolyUOp *ready = poly_uop2(ctx, POLY_OP_AFTER, POLY_FLOAT32, buf, init, poly_arg_none());
+  PolyUOp *update = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, poly_uop_index(ctx, ready, &wi, 1),
+      poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(7)), poly_arg_none()
+  );
+  PolyUOp *done = poly_uop2(ctx, POLY_OP_AFTER, POLY_FLOAT32, buf, update, poly_arg_none());
+  PolyUOp *val = poly_uop_load(ctx, poly_uop_index(ctx, done, &ri, 1));
+  PolyUOp *store = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, poly_uop_index(ctx, out, &zero, 1), val, poly_arg_none()
+  );
+  int n_lin = 0, n_code = 0;
+  PolyUOp **lin = poly_linearize_x86(ctx, poly_uop_sink1(ctx, store), &n_lin);
+  ASSERT_NOT_NULL(lin);
+  int copies = 0;
+  for (int i = 0; i < n_lin; i++) {
+    if (lin[i]->op != POLY_OP_INS) continue;
+    ASSERT_TRUE(lin[i]->arg.i != POLY_X86_LEA);
+    if (lin[i]->arg.i == POLY_X86_VMOVSS && lin[i]->n_src == 1) copies++;
+  }
+  ASSERT_TRUE(copies > 0);
+  uint8_t *code = poly_render_x86(lin, n_lin, &n_code);
+  ASSERT_NOT_NULL(code);
+  PolyX86Program *prog = poly_compile_x86(code, n_code);
+  ASSERT_NOT_NULL(prog);
+  const float expected[] = {-4, 7, 0};
+  for (int32_t i = 0; i < 3; i++) {
+    float actual = 0;
+    void *args[] = {&actual, &i};
+    ASSERT_INT_EQ(poly_x86_program_call(prog, args, 2), 0);
+    ASSERT_FLOAT_EQ(actual, expected[i], 0);
+  }
+  poly_x86_program_destroy(prog);
+  free(code);
+  free(lin);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, canonical_reg_buffer_extent_survives_isel) {
   /* Pinned tinygrad renderer/isa/x86.py:371-379 retains BUFFER size sources
    * through isel, and codegen/late/regalloc.py:87-89 allocates

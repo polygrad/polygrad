@@ -514,6 +514,24 @@ def test_interpolate_single_aligned_output():
     np.testing.assert_array_equal(x.interpolate((1,), mode='linear', align_corners=True).numpy(), [[[1.]]])
 
 
+@pytest.mark.parametrize('dtype', [np.int32, np.float32, np.float64])
+def test_x86_spilled_reduction_accumulators(dtype):
+    """PG-DIV-094. Keep more independent sums live than either register file can hold."""
+    from polygrad.uop.ops import AxisType, KernelInfo, Ops, UOp
+    with Runtime(device='X86') as rt:
+        rows, width = 25, 17
+        data = np.random.default_rng(42).integers(-4, 5, (rows, width)).astype(dtype)
+
+        def kernel(out, x):
+            k = UOp.range(out.ctx, width, 0, AxisType.WEAK)
+            stores = [out[i].store(x[i, k].reduce(k, arg=Ops.ADD)) for i in range(rows)]
+            return stores[0].sink(*stores[1:], arg=KernelInfo(opts_to_apply=()))
+
+        x = rt.Tensor(data)
+        out = rt.Tensor.empty(rows, dtype=x.dtype).custom_kernel(x, fxn=kernel)[0]
+        np.testing.assert_array_equal(out.numpy(), data.sum(axis=1))
+
+
 @pytest.mark.parametrize('count', [1, 4, 17])
 def test_x86_nan_and_mixed_width_selections(count):
     with Runtime(device='X86') as rt:

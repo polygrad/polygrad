@@ -25,6 +25,20 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-094",
+      "kind": "upstream_backport",
+      "upstream_commits": ["dc6ee9be36965252880d785e06bbc182d742e869"],
+      "status": "pending_evidence",
+      "stages": ["renderer"],
+      "area": "X86 scalar register buffers and loop spill restoration",
+      "tinygrad": "The pin gives REG buffers a stack address, including scalar reduction accumulators.",
+      "polygrad": "Backport scalar REG copies, gated value selection, live register reuse and loop exit reloads. Multi-element buffers keep the existing stack allocation.",
+      "rationale": "A scalar accumulator can stay in a register across iterations. A register filled only inside a loop may be undefined on exit if the loop never ran.",
+      "approval": "Local backport for review. No comparison waiver requested or granted.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/isa/x86.py", "references/tinygrad_latest/tinygrad/codegen/late/regalloc.py", "src/renderer/isa/x86.c:x86_is_regbuf", "src/renderer/isa/x86.c:x86_tg_restore_loop_live_ins", "test/test_x86.c:scalar_reg_buffer_gates_select_values", "py/tests/test_upstream_backports.py:test_x86_spilled_reduction_accumulators", "test/test_x86.c:canonical_reg_buffer_extent_survives_isel"],
+      "close_when": "The pin includes scalar REG lowering and loop spill restoration and the X86 gated, reduction and register pressure regressions pass."
+    },
+    {
       "id": "PG-DIV-093",
       "kind": "upstream_backport",
       "upstream_commits": ["db673fb589e8db440ca0dcec13ce3723b57017fe", "4a4501ebdfb511d4ffeec47eaa1bc9b80dc5dca6"],

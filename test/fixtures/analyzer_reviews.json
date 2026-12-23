@@ -263,7 +263,7 @@
       "src/renderer/cstyle.c": "ccabb76f194ba56193200a2c2c32905cdc30d5303912ccd2c94c69210ecf0240",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "22e246f28287fcae55d5ccea4478a84a9ae5b44980867b89fe025c2cc2938f28",
-      "src/renderer/isa/x86.c": "593b2b0df635bb83904e0a994aaccd6165e880b83360fe81f156e254b6955f3c",
+      "src/renderer/isa/x86.c": "fb98c165e4e49759f071c4066bc05434b6ca82867ca67f093c734a77a3c0af5d",
       "src/renderer/isa/x86.h": "65d123117e0d5c6e19e5faf0a1182a01d47f8706dac9be2210a0efff08e7a43f",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "de6f778706b8dfe21738c29c04ce25db6a823d89ee0c779f837aa55bb26d9482",
@@ -870,12 +870,12 @@
     },
     {
       "path": "src/renderer/isa/x86.c",
-      "line": 5325,
+      "line": 5393,
       "column": 29,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "label_pos_add only increments n_labels after successful allocation and assignment. label_pos_find returns -1 for an empty table, and the caller rejects negative lookup results before labels[li]. Thus a null label table cannot yield the successful lookup needed for this read. Statement and table ownership are unchanged from old line5301; focused current Clang14 trace retained under temp/release-fixes-20261129/analyzer-audit/src_renderer_isa_x86.c.trace.log."
+      "rationale": "label_pos_add only increments n_labels after successful allocation and assignment. label_pos_find returns -1 for an empty table, and the caller rejects negative lookup results before labels[li]. Thus a null label table cannot yield the successful lookup needed for this read. Clang 14 reports the same read as at line 5325 before PG-DIV-094. The entire label lookup, allocation and fixup code is unchanged."
     },
     {
       "path": "src/renderer/wasm.c",

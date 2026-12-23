@@ -1278,6 +1278,35 @@ static PolyUOp *rule_x86_cmod_safe_to_cdiv(PolyCtx *ctx, PolyUOp *u, const PolyB
   return poly_uop_integer_division_may_fault(ctx, u) ? NULL : rule_x86_cmod_to_cdiv(ctx, u, b);
 }
 
+/* tinygrad dc6ee9be, renderer/isa/x86.py is_regbuf. Keep AFTER on the
+ * operand for ordering. Larger register arrays still need an address. */
+static bool x86_is_regbuf(PolyCtx *ctx, PolyUOp *u) {
+  while (u && u->op == POLY_OP_AFTER && u->n_src)
+    u = u->src[0];
+  return u && u->op == POLY_OP_BUFFER && poly_program_memory_is(u, POLY_ADDR_REG) &&
+         poly_uop_max_numel(ctx, u) == 1;
+}
+
+static PolyUOp *x86_regbuf_operand(PolyCtx *ctx, PolyUOp *addr) {
+  if (addr && (addr->op == POLY_OP_INDEX || addr->op == POLY_OP_SHRINK) && addr->n_src)
+    addr = addr->src[0];
+  return x86_is_regbuf(ctx, addr) ? addr : NULL;
+}
+
+/* Legalize the new WHERE in the same pass, including float mask widths
+ * and narrow integer values, before pre-isel handles memory addresses. */
+static PolyUOp *rule_x86_gated_regbuf(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (!u || u->n_src != 3 || !x86_regbuf_operand(ctx, u->src[0])) return NULL;
+  PolyUOp *addr = u->src[0], *value = u->src[1], *gate = u->src[2];
+  if (!poly_dtype_is_bool(gate->dtype)) return NULL;
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, value->dtype, addr, poly_arg_none());
+  if (u->op == POLY_OP_LOAD)
+    return poly_uop3(ctx, POLY_OP_WHERE, u->dtype, gate, load, value, poly_arg_none());
+  PolyUOp *sel = poly_uop3(ctx, POLY_OP_WHERE, value->dtype, gate, value, load, poly_arg_none());
+  return poly_uop2(ctx, POLY_OP_STORE, u->dtype, addr, sel, u->arg);
+}
+
 static _Thread_local PolyPatternMatcher *g_pm_x86_extra = NULL;
 static PolyPatternMatcher *poly_pm_x86_extra(void) {
   if (g_pm_x86_extra) return g_pm_x86_extra;
@@ -1299,6 +1328,8 @@ static PolyPatternMatcher *poly_pm_x86_extra(void) {
       {poly_upat_op(POLY_OP_WHERE, NULL, 0, NULL), rule_x86_float_where_mask_legalize},
       {poly_upat_op(POLY_OP_NEG, NULL, 0, NULL), rule_x86_neg_to_sub},
       {poly_upat_op(POLY_OP_CMOD, NULL, 0, NULL), rule_x86_cmod_safe_to_cdiv},
+      {poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL), rule_x86_gated_regbuf},
+      {poly_upat_op(POLY_OP_STORE, NULL, 0, NULL), rule_x86_gated_regbuf},
   };
   /* Pinned tinygrad renderer/isa/x86.py:933 excludes bfloat16 from X86
    * supported_dtypes, and codegen/__init__.py:121 runs pm_dtype_decomps
@@ -1332,11 +1363,13 @@ static PolyUOp *rule_x86_pre_isel_gated_load(PolyCtx *ctx, PolyUOp *u, const Pol
   (void)b;
   if (!u || u->op != POLY_OP_LOAD || u->n_src != 3) return NULL;
   PolyUOp *addr = u->src[0];
-  if (!addr || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) || addr->n_src < 2)
+  if (!addr || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) || addr->n_src < 2 ||
+      !addr->src[0])
     return NULL;
   PolyUOp *alt = u->src[1];
   PolyUOp *gate = u->src[2];
   if (!alt || !gate || !poly_dtype_is_bool(gate->dtype)) return NULL;
+  if (x86_regbuf_operand(ctx, addr)) return NULL; /* legalized in the extra matcher */
 
   int64_t numel = poly_uop_max_numel(ctx, u);
   int count = numel > 0 && numel <= INT_MAX ? (int)numel : 1;
@@ -1365,11 +1398,13 @@ static PolyUOp *rule_x86_pre_isel_gated_store(PolyCtx *ctx, PolyUOp *u, const Po
   (void)b;
   if (!u || u->op != POLY_OP_STORE || u->n_src != 3) return NULL;
   PolyUOp *addr = u->src[0];
-  if (!addr || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) || addr->n_src < 2)
+  if (!addr || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) || addr->n_src < 2 ||
+      !addr->src[0])
     return NULL;
   PolyUOp *val = u->src[1];
   PolyUOp *gate = u->src[2];
   if (!val || !gate || !poly_dtype_is_bool(gate->dtype)) return NULL;
+  if (x86_regbuf_operand(ctx, addr)) return NULL;
 
   int64_t numel = poly_uop_max_numel(ctx, val);
   int count = numel > 0 && numel <= INT_MAX ? (int)numel : 1;
@@ -1603,7 +1638,7 @@ static PolyUOp *x86_alloc_vregs(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
       return NULL;
     }
   }
-  int32_t def = x86_graph_vreg(x86_u64(), true);
+  int32_t def = x86_graph_vreg(u->dtype, !x86_is_regbuf(ctx, u));
   PolyUOp *ret = poly_uop_tagged_arg(
       ctx, POLY_OP_BUFFER, u->dtype, srcs, u->n_src, u->arg, def,
       x86_arg_int_tuple((int64_t[]){def}, 1)
@@ -1987,10 +2022,18 @@ static bool x86_graph_load_dtype_supported(PolyCtx *ctx, PolyUOp *u) {
   return !(x86_dtype_is_float_bits(u->dtype, 64) && numel > 1 && bytes != 16);
 }
 
+static PolyX86Op x86_copy_op(PolyDType dt) {
+  return poly_dtype_is_bool(dt) ? POLY_X86_MOVZX : x86_mov_op_for_dtype(dt, false);
+}
+
 static PolyUOp *rule_x86_isel_load_graph(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (!u || u->op != POLY_OP_LOAD || u->n_src != 1 || !x86_graph_load_dtype_supported(ctx, u))
     return NULL;
+  /* A load snapshots the current value in its own virtual register. */
+  PolyUOp *buf = x86_regbuf_operand(ctx, u->src[0]);
+  if (buf)
+    return x86_ins(ctx, x86_copy_op(u->dtype), u->dtype, &buf, 1, x86_graph_vreg(u->dtype, false));
   PolyUOp *addr[4];
   if (x86_graph_fold_address(ctx, u->src[0], addr) != 0) return NULL;
   int64_t numel = poly_uop_max_numel(ctx, u);
@@ -2163,6 +2206,7 @@ static PolyUOp *x86_graph_materialize_cmp_lhs(PolyCtx *ctx, PolyUOp *u) {
   if (!u) return NULL;
   if (u->op != POLY_OP_LOAD) return u;
   if (u->n_src != 1 || !x86_graph_load_dtype_supported(ctx, u)) return NULL;
+  if (x86_regbuf_operand(ctx, u->src[0])) return rule_x86_isel_load_graph(ctx, u, NULL);
   PolyUOp *addr[4];
   if (x86_graph_fold_address(ctx, u->src[0], addr) != 0) return NULL;
   return x86_ins(
@@ -2491,6 +2535,16 @@ static PolyUOp *rule_x86_isel_store_graph(PolyCtx *ctx, PolyUOp *u, const PolyBi
   PolyUOp *value = u->src[1];
   if (!value) return NULL;
   if (value->op == POLY_OP_STACK && x86_dtype_is_float_bits(value->dtype, 64)) return NULL;
+  PolyUOp *buf = x86_regbuf_operand(ctx, u->src[0]);
+  if (buf) {
+    /* A store redefines the buffer's register after its dependencies. */
+    int32_t reg = x86_uop_reg(buf);
+    if (reg < 0 || u->n_src != 2) return NULL;
+    value = x86_graph_materialize_scalar_int_const(ctx, value);
+    if (!value) return NULL;
+    PolyUOp *dep = poly_uop2(ctx, POLY_OP_AFTER, value->dtype, value, buf, poly_arg_none());
+    return x86_ins(ctx, x86_copy_op(value->dtype), buf->dtype, &dep, 1, reg);
+  }
   PolyUOp *srcs[6];
   if (x86_graph_fold_address(ctx, u->src[0], srcs) != 0) return NULL;
   int ns = 5;
@@ -2562,7 +2616,7 @@ static PolyUOp *rule_x86_isel_address_lea_graph(PolyCtx *ctx, PolyUOp *u, const 
     if (x86_const_as_i64(u->src[2], &width) && width > 1) return NULL;
   }
   PolyUOp *base = u->src[0];
-  if (!base || x86_graph_is_vec_xmm(ctx, base)) return NULL;
+  if (!base || x86_is_regbuf(ctx, base) || x86_graph_is_vec_xmm(ctx, base)) return NULL;
   PolyUOp *addr[4];
   if (x86_graph_fold_address(ctx, u, addr) != 0) return NULL;
   return x86_ins(ctx, POLY_X86_LEA, x86_u64(), addr, 4, x86_graph_vreg(x86_u64(), false));
@@ -3769,7 +3823,7 @@ static int x86_spill_slot_for_vreg(X86RegAllocCtx *ra, int32_t vreg) {
   if (idx >= 0) return idx;
   PolyUOp *def = x86_vdef(ra, vreg);
   if (!def) return -1;
-  bool buffer_value = def->op == POLY_OP_BUFFER;
+  bool buffer_value = def->op == POLY_OP_BUFFER && !x86_is_regbuf(ra->ctx, def);
   return x86_spill_slot(ra, vreg, buffer_value ? x86_u64() : def->dtype, buffer_value);
 }
 
@@ -4054,6 +4108,13 @@ static int x86_tg_restore_loop_live_ins(X86RegAllocCtx *ra, int end_idx) {
       break;
     }
   }
+  /* tinygrad dc6ee9be, codegen/late/regalloc.py. A fill inside a loop
+   * might never execute. Force a reload if it wasn't live on entry. */
+  for (int i = ra->n_live - 1; i >= 0; i--) {
+    int32_t v = ra->live[i].vreg;
+    if (x86_spill_find(ra, v) >= 0 && !x86_loop_live_set_get(&set, v, NULL))
+      x86_live_remove_at(ra, i);
+  }
   x86_loop_live_set_free(&set);
   return rc;
 }
@@ -4152,6 +4213,11 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
         continue;
       }
       if (!x86_tag_is_virtual(v)) continue;
+      int live = x86_live_find(ra, v);
+      if (live >= 0) {
+        if (x86_loop_live_set_push(&ra->reals_by_idx[i], v, ra->live[live].real) != 0) return -1;
+        continue;
+      }
       int32_t cands[80];
       int n_cands = 0;
       if (u->op == POLY_OP_INS && u->arg.kind == POLY_ARG_INT &&
@@ -4199,7 +4265,7 @@ static int x86_tg_allocate_registers(X86RegAllocCtx *ra) {
       }
     }
 
-    if (u->op == POLY_OP_BUFFER) {
+    if (u->op == POLY_OP_BUFFER && !x86_is_regbuf(ra->ctx, u)) {
       int64_t nbytes = x86_local_buffer_nbytes(u);
       if (nbytes <= 0 || nbytes > INT32_MAX) return -1;
       ra->local_offsets[i] = ra->stack_size;
@@ -4303,7 +4369,9 @@ static PolyUOp **x86_regalloc_linear(PolyCtx *ctx, PolyUOp **lin, int n, int *n_
 
     PolyUOp *nu = NULL;
     PolyX86Op xop = 0;
-    if (u->op == POLY_OP_BUFFER) {
+    if (x86_is_regbuf(ctx, u) && n_defs == 1) {
+      nu = x86_define_reg(ctx, u->dtype, new_defs[0]);
+    } else if (u->op == POLY_OP_BUFFER) {
       if (n_defs != 1 || ra.local_offsets[i] < 0) {
         if (new_srcs != new_srcs_stack) free(new_srcs);
         goto fail;
