@@ -234,6 +234,47 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
   PASS();
 }
 
+TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
+  /* PG-DIV-096. Check the physical rewrite, its fixed point and both
+   * memory bounds without executing or allocating the large test tables. */
+  const struct {
+    int rows, k, n, batches, enabled;
+    PolyDType dtype;
+    bool materialize;
+  } cases[] = {
+      {64, 32, 32, 2, 1, POLY_FLOAT32, true},     {33, 63, 47, 2, 1, POLY_FLOAT32, true},
+      {64, 32, 32, 2, 0, POLY_FLOAT32, false},    {63, 32, 32, 2, 1, POLY_FLOAT32, false},
+      {80, 31, 32, 2, 1, POLY_FLOAT32, false},    {64, 32, 31, 2, 1, POLY_FLOAT32, false},
+      {64, 32, 32, 2, 1, POLY_FLOAT64, false},    {512, 32, 32, 1, 1, POLY_FLOAT32, false},
+      {2048, 2048, 32, 2, 1, POLY_FLOAT32, true}, {2048, 2049, 32, 2, 1, POLY_FLOAT32, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_EQ(poly_ctx_set_kernel_policy(ctx, cases[i].enabled), 0);
+    int64_t ps[] = {2, cases[i].rows, cases[i].k};
+    int64_t vs[] = {cases[i].batches, cases[i].k, cases[i].n};
+    PolyTensor *x = poly_tensor_empty(ctx, cases[i].dtype, ps, 3, POLY_DEVICE_WASM);
+    PolyTensor *v = poly_tensor_empty(ctx, cases[i].dtype, vs, 3, POLY_DEVICE_WASM);
+    ASSERT_NOT_NULL(x);
+    ASSERT_NOT_NULL(v);
+    PolyUOp *p = poly_uop_softmax(ctx, x->uop_physical, -1);
+    PolyUOp *dot = poly_uop_dot(ctx, p, v->uop_physical);
+    PolyUOp *selected = poly_kernel_select(ctx, dot);
+    ASSERT_NOT_NULL(selected);
+    ASSERT_TRUE(poly_kernel_select(ctx, selected) == selected);
+    PolyUOp *expected = cases[i].materialize
+                            ? poly_uop_dot(ctx, poly_uop_contiguous(ctx, p), v->uop_physical)
+                            : dot;
+    ASSERT_TRUE(selected == expected);
+    PolyUOp *plain = poly_uop_dot(ctx, x->uop_physical, v->uop_physical);
+    ASSERT_TRUE(poly_kernel_select(ctx, plain) == plain);
+    poly_tensor_release(x);
+    poly_tensor_release(v);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(codegen, wasm_gemm_reads_registers_outside_the_ended_reduction) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_INT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);

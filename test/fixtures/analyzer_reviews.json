@@ -185,7 +185,7 @@
       "src/kernels/gemm.c": "c09920b57984e703a1de79d012b3bcfb907f7447db67198bc09474d113a304fb",
       "src/kernels/kernels.h": "a99388f0d3922f712ef08095ed8b6bda85defe03a7520b419d65b918f8689667",
       "src/kernels/match.c": "12e12ffbadc473ab457530b3d044e581e279588c8ea5d55794ebec576e1f12e4",
-      "src/kernels/portable.c": "3a914b8f02a9a8a8c01f16749203c5950d111b6168fa18b5a04f1ecedd298b51",
+      "src/kernels/portable.c": "97bbd11900530b7e469cb38896be362df8dd477dd9edbe9003ff71d99f7f41d9",
       "src/kernels/segment.c": "cf97a206187ecc7137791d5439d576d31f091af6338c948c8596e12719d9eb0d",
       "src/kernels/select.c": "daf0b87f90641a68b117fe0eb4a08f55449eef5df7fb7c71019da70ac43a51b7",
       "src/kernels/webgpu.c": "38a3b450cfbb1c73d03e9c4bb272f8c36359437a96030a105fdf5b58de2ff5ec",

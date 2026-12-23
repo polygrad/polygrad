@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-096",
+      "status": "pending_evidence",
+      "stages": ["schedule"],
+      "area": "Wasm batched attention probability reuse",
+      "tinygrad": "The pinned softmax returns an exponential multiplied by its reciprocal sum. A following dot can recompute that exponential across value channels.",
+      "polygrad": "The Wasm provider reuses the existing CPU probability materialization rule for fixed FP32 batched values with at least 32 keys, 32 columns and 4096 to 8388608 probabilities. The logical graph and the softmax expression are unchanged. Disabling kernels bypasses the rule.",
+      "rationale": "One extra dispatch and at most 32 MiB of temporary storage avoid repeated exponentials. Small products can lose to the extra dispatch. Ordinary matrix multiplication and single-batch right operands retain their existing policy.",
+      "approval": "Local policy for review. No comparison waiver requested or granted.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:_softmax", "src/kernels/match.c:match_probabilities", "src/kernels/gemm.c:poly_kernel_probabilities_lower", "src/kernels/portable.c:wasm_probabilities_supported", "test/test_codegen.c:wasm_attention_materializes_only_reused_probabilities", "js/test/test_jit.js", "bench/README.md"],
+      "close_when": "The common scheduler or a replacement attention kernel handles this reuse with equal numerical coverage and no regression on the measured shapes."
+    },
+    {
       "id": "PG-DIV-095",
       "status": "pending_evidence",
       "stages": ["renderer"],

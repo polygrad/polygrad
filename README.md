@@ -1313,6 +1313,13 @@ combined as `(s0+s2)+(s1+s3)`. Contiguous output columns use serial K accumulati
 Both paths round the multiply and add separately. The striped order can
 change results under cancellation. Either order can be more accurate.
 
+For fixed FP32 attention with batched values, Wasm can store the last-axis
+softmax once before multiplying by the values. This uses the existing CPU
+materialization rule when there are at least 32 keys, 32 value columns and
+4,096 to 8,388,608 probabilities. The extra table is at most 32 MiB. See
+[PG-DIV-096](test/fixtures/parity_divergences.json) and the
+[attention benchmark](bench/README.md).
+
 Use `create({ kernels: false })` or `POLY_KERNELS=0` to disable kernel
 selection. Disabled kernels and unsupported shapes use the normal optimizer
 and Wasm renderer. The renderer itself does not substitute specialized

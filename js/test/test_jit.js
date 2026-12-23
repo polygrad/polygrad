@@ -140,6 +140,43 @@ async function runJitTests(pg, filter = '', createRuntime) {
     } finally { await f.dispose(); await rt.dispose() }
   })
 
+  await test('lifetime: masked attention refreshes the probability table on replay', async () => {
+    // PG-DIV-096. Odd sizes force a tail on each axis and cross the Wasm reuse threshold.
+    const heads = 2, rows = 33, keys = 63, cols = 47
+    for (const kernels of [false, true]) {
+      const rt = await createRuntime({ kernels })
+      const f = rt.jitAsync((s, v) => s.softmax(-1).matmul(v))
+      try {
+        for (let step = 0; step < 4; step++) {
+          const scores = Float32Array.from({ length: heads * rows * keys }, (_, i) =>
+            (i + step) % 7 === 0 ? -Infinity : 1000 + ((i + step * 3) % 17) / 4)
+          // Move a fully masked row (NaN) and a single visible key on every call.
+          scores.fill(-Infinity, step * keys, (step + 2) * keys)
+          scores[(step + 1) * keys + step] = 0
+          const values = Float32Array.from({ length: heads * keys * cols }, (_, i) => (i % 19 - 9 + step) / 13)
+          const expected = new Float64Array(heads * rows * cols)
+          for (let r = 0; r < heads * rows; r++) {
+            const row = scores.subarray(r * keys, (r + 1) * keys)
+            const max = Math.max(...row)
+            const weights = Float64Array.from(row, x => Math.exp(x - max))
+            const denom = weights.reduce((sum, x) => sum + x, 0)
+            for (let k = 0; k < keys; k++) {
+              const start = (Math.floor(r / rows) * keys + k) * cols
+              for (let j = 0; j < cols; j++) expected[r * cols + j] += weights[k] / denom * values[start + j]
+            }
+          }
+          const s = new rt.Tensor(scores).reshape(heads, rows, keys)
+          const v = new rt.Tensor(values).reshape(heads, keys, cols)
+          try {
+            await s.realizeAsync(v)
+            assertClose(await (await f(s, v)).toArrayAsync(), expected, 2e-5)
+          } finally { await s.dispose(); await v.dispose() }
+        }
+        assert(f.stats().replayCount === 2, 'attention did not replay')
+      } finally { await f.dispose(); await rt.dispose() }
+    }
+  })
+
   await test('lifetime: partition policy preserves projection values when replay inputs change', async () => {
     await assertThrowsAsync(() => createRuntime({ partition: 'unknown' }), 'partition')
     for (const partition of ['base', 'cost']) {

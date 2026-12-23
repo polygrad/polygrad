@@ -8,6 +8,24 @@ static const char *wasm_supported(PolyCtx *ctx, const PolyGemmDesc *d) {
   return poly_kernel_gemm_supported(ctx, d, 1, 1);
 }
 
+/* PG-DIV-096. Batched values cannot use the striped GEMM above. As in the
+ * CPU provider, materialize the pinned last-axis softmax once instead of
+ * evaluating its exponential inside each output column's reduction. */
+static const char *wasm_probabilities_supported(PolyCtx *ctx, const PolyGemmDesc *d) {
+  (void)ctx;
+  if (!d->probabilities) return "no last-axis softmax";
+  if (!poly_dtype_eq(d->root->dtype, POLY_FLOAT32) || !poly_dtype_eq(d->a->dtype, POLY_FLOAT32) ||
+      !poly_dtype_eq(d->b->dtype, POLY_FLOAT32))
+    return "requires float32";
+  /* Small tables and narrow products do not reliably pay for another
+   * dispatch. Bound additional storage to the CPU provider's 32 MiB. */
+  if (d->N < 32 || d->K < 32 || d->probability_elements < 4096) return "insufficient reuse";
+  if (d->probability_elements > 8 * 1024 * 1024) return "probability table exceeds 32 MiB";
+  for (int i = 0; i < d->bd - 2; i++)
+    if (d->bs[i] != 1) return NULL;
+  return "unbatched right operand";
+}
+
 static PolyUOp *ci(PolyCtx *c, int n) {
   return poly_uop_const_int(c, n);
 }
@@ -158,12 +176,19 @@ static PolyUOp *wasm_lower(PolyCtx *ctx, const PolyGemmDesc *d) {
 }
 
 const PolyKernelImpl *poly_portable_kernel_impls(const char *device, int *count) {
-  static const PolyKernelImpl wasm[] = {{"gemm_simd128_striped", wasm_supported, wasm_lower}};
+  static const PolyKernelImpl wasm[] = {
+      {"gemm_simd128_striped", wasm_supported, wasm_lower},
+      {"softmax_av_materialize", wasm_probabilities_supported, poly_kernel_probabilities_lower}};
   static const PolyKernelImpl webgpu[] = {
       {"gemm_workgroup_32x64", poly_kernel_webgpu_supported, poly_kernel_webgpu_lower}};
-  *count = 1;
-  if (!strcmp(device, "WASM")) return wasm;
-  if (!strcmp(device, "WEBGPU")) return webgpu;
+  if (!strcmp(device, "WASM")) {
+    *count = sizeof(wasm) / sizeof(wasm[0]);
+    return wasm;
+  }
+  if (!strcmp(device, "WEBGPU")) {
+    *count = sizeof(webgpu) / sizeof(webgpu[0]);
+    return webgpu;
+  }
   *count = 0;
   return NULL;
 }

@@ -97,6 +97,29 @@ handling and `toArray()` or `dataSync()`. Correctness checks run outside the
 timer. For `custom` and `rms_custom` the other two frameworks use equivalent
 Tensor expressions. Only Polygrad runs the UOp kernels in this comparison.
 
+## Wasm attention
+
+[PG-DIV-096](../test/fixtures/parity_divergences.json) keeps the
+[pinned softmax](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L660-L688)
+and stores its result once before the product with batched values. The
+[Wasm provider](../src/kernels/portable.c) selects fixed FP32 products with
+at least 32 keys, 32 value columns and 4,096 to 8,388,608 probabilities.
+For the attention fixture, the extra dispatch writes a 48 KiB table. Check
+`providers`, `kernels` and `max_abs_err` with selection on and off. Standalone
+softmax is a control for changes unrelated to the product.
+
+```sh
+make bench-renderers RENDERER_ARGS='--output temp/attention --case attention --case softmax --backend pg-wasm --backend pg-wasm-generic --pairs 4'
+```
+
+On one Linux x86-64 CPU core with Node 24.13.1 and Emscripten 5.0.1, the
+attention fixture went from four launches in 980 µs to five in 411 µs.
+With public API readback the times were 1,096 µs and 541 µs. These are
+medians over four alternating before/after runs against `bd7e437a`, with 40
+warmups and 41 samples per run. Both controls were within 2% on paired
+medians. Treat these numbers as local observations. Check other engines and
+shapes before widening the selection bounds.
+
 ## Tinygrad Wasm export difference
 
 The [pin](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/extra/export_model.py#L37-L45)
