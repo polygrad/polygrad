@@ -219,6 +219,7 @@ double poly_test_beam_compile_and_time(
 PolyPatternMatcher *poly_get_simplifying_rewrite_patterns(PolyRendererCaps caps);
 PolyPatternMatcher *poly_get_late_rewrite_patterns(PolyRendererCaps caps);
 PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps);
+PolyUOp *poly_xexp2_polynomial(PolyCtx *ctx, PolyUOp *s);
 PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink);
 /* Tinygrad-aligned late codegen stage helpers used by probes/tests.
  * These apply the same stage slices as full_rewrite_to_sink_ex instead of

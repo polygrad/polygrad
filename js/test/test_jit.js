@@ -140,6 +140,97 @@ async function runJitTests(pg, filter = '', createRuntime) {
     } finally { await f.dispose(); await rt.dispose() }
   })
 
+  if (pg.core === 'wasm' && (pg.device === 'wasm' || pg.device === 'cpu')) {
+    await test('lifetime: standalone Wasm softmax handles tails and nonfinite rows', async () => {
+      // PG-DIV-097. Check direct readback, capture and alternating JIT replays.
+      for (const kernels of [false, true]) {
+        const rt = await createRuntime({ kernels })
+        const f = rt.jitAsync(x => x.softmax(-1))
+        try {
+          for (let step = 0; step < 4; step++) {
+            const n = 257
+            const data = Float32Array.from({ length: 8 * n }, (_, i) =>
+              (i % 5 === 0 ? -Infinity : (step % 2 ? 1e4 : -1e4) + Math.sin(i + step) * 32))
+            data.fill(-Infinity, 0, 3 * n)
+            data[n + n - 1 - step] = 0
+            data.set([0, -87, -88, -100, -103, -104], 2 * n)
+            data[3 * n + step] = Infinity
+            data[5 * n - 1] = NaN
+            data.fill(0, 5 * n, 6 * n)
+            const expected = new Float64Array(data.length)
+            for (let start = 0; start < data.length; start += n) {
+              const row = data.subarray(start, start + n)
+              const maximum = Math.max(...row)
+              const weights = Float64Array.from(row, x => Math.exp(x - maximum))
+              const total = weights.reduce((s, x) => s + x, 0)
+              expected.set(weights.map(x => x / total), start)
+            }
+            const x = new rt.Tensor(data).reshape(2, 4, n)
+            try {
+              await x.realizeAsync()
+              const before = rt.stats().coreStats.kernelCount
+              const y = await f(x)
+              const count = rt.stats().coreStats.kernelCount - before
+              assert(kernels ? count === 1 : count > 1, 'unexpected softmax launch count ' + count)
+              const actual = await y.toArrayAsync()
+              assertClose(actual, expected, 2e-6)
+              assert(actual[2 * n + 4] === 2 ** -149 && actual[2 * n + 5] === 0, 'underflow boundary')
+              if (!step) {
+                const direct = x.softmax(-1)
+                try {
+                  const start = rt.stats().coreStats.kernelCount
+                  assertClose(await direct.toArrayAsync(), expected, 2e-6)
+                  if (kernels) assert(rt.stats().coreStats.kernelCount - start === 1, 'softmax readback copy')
+                } finally { await direct.dispose() }
+              }
+            } finally { await x.dispose() }
+          }
+          assert(f.stats().replayCount === 2, 'softmax did not replay')
+        } finally { await f.dispose(); await rt.dispose() }
+      }
+    })
+
+    await test('lifetime: Wasm softmax preserves a transposed source across replay', async () => {
+      const rt = await createRuntime({ kernels: true })
+      const f = rt.jitAsync(x => x.transpose().softmax(-1))
+      const rows = 8, n = 258
+      try {
+        for (let step = 0; step < 4; step++) {
+          const data = Float32Array.from({ length: n * rows }, (_, i) => Math.cos(i + step) * 5)
+          const x = new rt.Tensor(data).reshape(n, rows)
+          try {
+            await x.realizeAsync()
+            const y = await f(x)
+            const expected = new Float64Array(data.length)
+            for (let r = 0; r < rows; r++) {
+              const weights = Float64Array.from({ length: n }, (_, j) => Math.exp(data[j * rows + r]))
+              const sum = weights.reduce((s, v) => s + v, 0)
+              expected.set(weights.map(v => v / sum), r * n)
+            }
+            assertClose(await y.toArrayAsync(), expected, 2e-6)
+            assertClose(await x.toArrayAsync(), data, 0)
+          } finally { await x.dispose() }
+        }
+        assert(f.stats().replayCount === 2, 'transposed softmax did not replay')
+      } finally { await f.dispose(); await rt.dispose() }
+    })
+
+    await test('lifetime: Wasm softmax retains small contributions to a dominant row', async () => {
+      const rt = await createRuntime({ kernels: true })
+      const n = 4096
+      const values = new Float32Array(n).fill(-17)
+      values[0] = 0
+      const x = new rt.Tensor(values)
+      const y = x.softmax(-1)
+      try {
+        const result = await y.toArrayAsync()
+        const p = 1 / (1 + (n - 1) * Math.exp(-17))
+        assert(Math.abs(result[0] - p) < 3e-7, 'lost small exponentials')
+        assert(Math.abs(result.reduce((s, x) => s + x, 0) - 1) < 3e-7, 'unnormalized row')
+      } finally { await y.dispose(); await x.dispose(); await rt.dispose() }
+    })
+  }
+
   await test('lifetime: masked attention refreshes the probability table on replay', async () => {
     // PG-DIV-096. Odd sizes force a tail on each axis and cross the Wasm reuse threshold.
     const heads = 2, rows = 33, keys = 63, cols = 47

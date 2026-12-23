@@ -234,6 +234,84 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
   PASS();
 }
 
+TEST(codegen, wasm_softmax_matches_only_stable_last_axis_outputs) {
+  /* PG-DIV-097. Large bounds here only construct graphs. */
+  const struct {
+    int rows, width, axis, enabled;
+    PolyDevice device;
+    PolyDType dtype;
+    bool selected;
+  } cases[] = {
+      {64, 32, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, true},
+      {8, 257, 1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, true},
+      {1, 4096, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, true},
+      {2048, 4096, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, true},
+      {2049, 4096, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {1, 4097, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {80, 31, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {63, 32, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {64, 32, -1, 0, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {64, 32, 0, 1, POLY_DEVICE_WASM, POLY_FLOAT32, false},
+      {64, 32, -1, 1, POLY_DEVICE_WASM, POLY_FLOAT64, false},
+      {64, 32, -1, 1, POLY_DEVICE_CPU, POLY_FLOAT32, false},
+      {64, 32, -1, 1, POLY_DEVICE_WEBGPU, POLY_FLOAT32, false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_EQ(poly_ctx_set_kernel_policy(ctx, cases[i].enabled), 0);
+    int64_t shape[] = {cases[i].rows, cases[i].width};
+    PolyTensor *x = poly_tensor_empty(ctx, cases[i].dtype, shape, 2, cases[i].device);
+    ASSERT_NOT_NULL(x);
+    PolyUOp *p = poly_uop_softmax(ctx, x->uop_physical, cases[i].axis);
+    ASSERT_NOT_NULL(p);
+    PolyUOp *selected = poly_kernel_select_node(ctx, p);
+    ASSERT_NOT_NULL(selected);
+    ASSERT_TRUE((selected != p) == cases[i].selected);
+    ASSERT_TRUE(poly_kernel_select_node(ctx, selected) == selected);
+    if (cases[i].selected) {
+      PolyUOp *after = poly_uop_base(selected);
+      ASSERT_EQ(after->op, POLY_OP_AFTER);
+      PolyUOp *call = after->src[1];
+      ASSERT_EQ(call->op, POLY_OP_CALL);
+      ASSERT_EQ(call->n_src, 3);
+      ASSERT_TRUE(call->src[1] == after->src[0]);
+      ASSERT_TRUE(strcmp(call->src[0]->arg.kernel_info->name, "wasm_softmax") == 0);
+    }
+    poly_tensor_release(x);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
+TEST(codegen, wasm_softmax_rejects_similar_normalized_exponentials) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 8, 129}, 3, POLY_DEVICE_WASM);
+  ASSERT_NOT_NULL(x);
+  PolyUOp *a = x->uop_physical;
+  PolyUOp *shift = poly_uop_sub(ctx, a, poly_uop_max_reduce(ctx, a, -1, 1));
+  PolyUOp *e = poly_uop_exp(ctx, shift);
+  PolyUOp *wrong_axis = poly_uop_sub(ctx, a, poly_uop_max_reduce(ctx, a, 1, 1));
+  PolyUOp *terms[] = {
+      poly_uop_exp(ctx, a), poly_uop_exp(ctx, wrong_axis), poly_uop_alu1(ctx, POLY_OP_EXP2, shift),
+      e};
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *sum = poly_uop_sum_reduce(ctx, terms[i], i == 3 ? 1 : -1, 1);
+    PolyUOp *p = poly_uop_mul(ctx, terms[i], poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, sum));
+    ASSERT_NOT_NULL(p);
+    ASSERT_TRUE(poly_kernel_select_node(ctx, p) == p);
+  }
+  /* Callify has removed the DETACH. The shifted exponential still matches. */
+  PolyUOp *total = poly_uop_sum_reduce(ctx, e, -1, 1);
+  PolyUOp *p = poly_uop_mul(ctx, e, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, total));
+  PolyUOp *selected = poly_kernel_select_node(ctx, p);
+  ASSERT_NOT_NULL(selected);
+  ASSERT_TRUE(selected != p);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
   /* PG-DIV-096. Check the physical rewrite, its fixed point and both
    * memory bounds without executing or allocating the large test tables. */

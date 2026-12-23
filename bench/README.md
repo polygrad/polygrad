@@ -97,6 +97,50 @@ handling and `toArray()` or `dataSync()`. Correctness checks run outside the
 timer. For `custom` and `rms_custom` the other two frameworks use equivalent
 Tensor expressions. Only Polygrad runs the UOp kernels in this comparison.
 
+## Wasm softmax
+
+Compare the default [predefined kernel](../src/kernels/portable.c) with
+selection disabled on the same inputs. `pg-wasm-api` includes readback.
+
+```sh
+make bench-renderers RENDERER_ARGS='--output temp/softmax --case softmax --case softmax_shift --case attention --backend pg-wasm --backend pg-wasm-generic --backend pg-wasm-api --pairs 4 --warmup 50 --samples 61'
+```
+
+For `softmax` (64 × 511) and `softmax_shift` (8 × 257), check for
+`softmax_simd128` and one launch in the `pg-wasm` results. The
+[matcher](../src/kernels/match.c) requires the exact max shift and reciprocal
+sum over the same last axis. Fixed FP32 outputs with 32 to 4,096 columns
+and 2,048 to 8,388,608 elements qualify. A view may need a separate
+contiguous copy. The `attention` case exercises a different policy below.
+
+[PG-DIV-097](../test/fixtures/parity_divergences.json) specializes
+[Tinygrad's xexp2](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/codegen/decomp/transcendental.py#L193-L218)
+for nonpositive arguments and reuses its polynomial. Each SIMD lane
+accumulates a compensated sum. A scalar tail handles up to three remaining
+columns. The final reduction combines lanes as `(s0+s2)+(s1+s3)`.
+The [Wasm tests](../js/test/test_jit.js) check a dominant logit followed
+by 4,095 small contributions, nonfinite rows, underflow and JIT replay.
+
+On one Linux x86-64 CPU core with Node 24.13.1 and Emscripten 5.0.1,
+the 64 × 511 case went from three launches to one. Twelve alternating
+pairs against `5908377d` gave these medians, with 100 warmups and 201
+samples per process. Speedups are medians of the within-pair ratios.
+
+| Scope | Before | After | Speedup |
+|---|---:|---:|---:|
+| Wasm launches | 382.9 µs | 102.2 µs | 3.73× |
+| JIT replay with readback | 449.3 µs | 156.6 µs | 2.86× |
+
+First use can cost more. Across eight fresh Node processes per build,
+the median first `jit(x)` call including readback on 64 × 511 took 76 ms
+before and 101 ms after. Runtime creation and input realization were
+outside the timer. Measure first use separately for one-shot workloads
+and compare with `create({ kernels: false })`.
+
+Attention emitted identical Wasm kernels in both builds. Its paired
+ratios were within 1% in this run. Recheck on the target engine before
+extending the selection bounds.
+
 ## Wasm attention
 
 [PG-DIV-096](../test/fixtures/parity_divergences.json) keeps the
@@ -105,8 +149,8 @@ and stores its result once before the product with batched values. The
 [Wasm provider](../src/kernels/portable.c) selects fixed FP32 products with
 at least 32 keys, 32 value columns and 4,096 to 8,388,608 probabilities.
 For the attention fixture, the extra dispatch writes a 48 KiB table. Check
-`providers`, `kernels` and `max_abs_err` with selection on and off. Standalone
-softmax is a control for changes unrelated to the product.
+`providers`, `kernels` and `max_abs_err` with selection on and off. The
+standalone softmax case exercises its own provider.
 
 ```sh
 make bench-renderers RENDERER_ARGS='--output temp/attention --case attention --case softmax --backend pg-wasm --backend pg-wasm-generic --pairs 4'

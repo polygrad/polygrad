@@ -1,5 +1,6 @@
 #include "kernels/kernels.h"
 #include "ctx.h"
+#include "codegen/codegen.h"
 #include "mixin/elementwise.h"
 #include "mixin/movement.h"
 #include <string.h>
@@ -46,6 +47,127 @@ static PolyUOp *vector(PolyCtx *c, PolyUOp *p, PolyUOp *i) {
   for (int l = 0; l < 4; l++)
     lanes[l] = load(c, p, add(c, i, ci(c, l)));
   return poly_uop_stack(c, lanes, 4);
+}
+
+/* PG-DIV-097. The pinned maximum shift guarantees z <= 0 or NaN. Thus
+ * rintk always truncates d-0.5 towards zero (also correct for either zero).
+ * Clamp at the FP32 underflow tie, 2^-150. The ordered comparison keeps NaN
+ * in the polynomial, including for a row of all -inf or a +inf maximum. */
+static PolyUOp *softmax_exp(PolyCtx *c, PolyUOp *z) {
+  PolyUOp *d = poly_uop_mul(c, z, poly_uop_const_float(c, 1.4426950408889634));
+  PolyUOp *x = poly_uop_alu2(c, POLY_OP_MAX, d, poly_uop_const_float(c, -150.0));
+  PolyUOp *q = poly_uop_cast(c, add(c, x, poly_uop_const_float(c, -0.5)), POLY_INT32);
+  PolyUOp *s = poly_uop_sub(c, x, poly_uop_cast(c, q, POLY_FLOAT32));
+  PolyUOp *u = poly_xexp2_polynomial(c, s);
+  /* As in ldexp2k, both scale factors are normal. For q in [-150,0]
+   * the split (q+64, -64) only rounds into the subnormal range once. */
+  PolyUOp *biased = add(c, q, poly_uop_cast(c, ci(c, 127 + 64), POLY_INT32));
+  PolyUOp *bits = poly_uop_alu2(c, POLY_OP_SHL, biased, ci(c, 23));
+  PolyUOp *scaled = poly_uop_mul(c, u, poly_uop_bitcast(c, bits, POLY_FLOAT32));
+  return poly_uop_mul(c, scaled, poly_uop_const_float(c, 0x1p-64));
+}
+
+/* One row at a time. First find its max, then accumulate exp(x-max) while
+ * writing those values to the fresh destination. The last loop normalizes
+ * that destination in place. No row scratch buffer or padded loads. */
+static PolyUOp *softmax_program(PolyCtx *c, int rows, int width) {
+  int n = rows * width, full = width / 4, tail = width % 4;
+  PolyUOp *out = buffer(c, n, 0, POLY_ADDR_GLOBAL), *in = buffer(c, n, 1, POLY_ADDR_GLOBAL);
+  PolyUOp *row = poly_uop_range(c, rows, 0, POLY_AXIS_LOOP), *base = mul(c, row, width);
+  PolyUOp *maximum = NULL, *sum = NULL, *saved = NULL, *extra[3];
+  for (int step = 0; step < 2; step++) {
+    PolyOps op = step ? POLY_OP_ADD : POLY_OP_MAX;
+    PolyUOp *k = poly_uop_range(c, full, 1 + step, POLY_AXIS_REDUCE);
+    PolyUOp *reg = poly_uop_after(c, buffer(c, 4, step, POLY_ADDR_REG), row);
+    PolyUOp *init[4], *v[4], *updates[6];
+    PolyUOp *i = add(c, base, mul(c, k, 4));
+    for (int l = 0; l < 4; l++) {
+      init[l] = poly_uop_const_float(c, step ? 0 : -__builtin_inf());
+      PolyUOp *idx = add(c, i, ci(c, l));
+      v[l] = load(c, in, idx);
+      if (step) {
+        v[l] = softmax_exp(c, poly_uop_sub(c, v[l], maximum));
+        updates[1 + l] = poly_uop_store(c, poly_uop_index(c, out, &idx, 1), v[l]);
+      }
+    }
+    PolyUOp *acc = poly_uop_after(c, reg, poly_uop_store_val(c, reg, poly_uop_stack(c, init, 4)));
+    PolyUOp *prev = vector(c, poly_uop_after(c, acc, k), ci(c, 0));
+    PolyUOp *term = poly_uop_stack(c, v, 4);
+    if (step) {
+      /* Kahan summation per lane. Otherwise a dominant first logit can
+       * hide thousands of individually small terms from the denominator. */
+      PolyUOp *err = poly_uop_after(c, buffer(c, 4, 3, POLY_ADDR_REG), row);
+      err = poly_uop_after(c, err, poly_uop_store_val(c, err, poly_uop_stack(c, init, 4)));
+      PolyUOp *y = poly_uop_sub(c, term, vector(c, poly_uop_after(c, err, k), ci(c, 0)));
+      PolyUOp *next = add(c, prev, y);
+      updates[0] = poly_uop_store_val(c, acc, next);
+      updates[5] = poly_uop_store_val(c, err, poly_uop_sub(c, poly_uop_sub(c, next, prev), y));
+    } else {
+      updates[0] = poly_uop_store_val(c, acc, poly_uop_alu2(c, op, prev, term));
+    }
+    PolyUOp *end = poly_uop_end(c, poly_uop_group(c, updates, step ? 6 : 1), &k, 1);
+    PolyUOp *finished = poly_uop_after(c, acc, end);
+    PolyUOp *parts[4];
+    for (int l = 0; l < 4; l++) {
+      parts[l] = load(c, finished, ci(c, l));
+      if (l < tail) {
+        PolyUOp *idx = add(c, base, ci(c, 4 * full + l));
+        PolyUOp *t = load(c, in, idx);
+        if (step) extra[l] = t = softmax_exp(c, poly_uop_sub(c, t, maximum));
+        parts[l] = poly_uop_alu2(c, op, parts[l], t);
+      }
+    }
+    PolyUOp *result = poly_uop_alu2(
+        c, op, poly_uop_alu2(c, op, parts[0], parts[2]), poly_uop_alu2(c, op, parts[1], parts[3])
+    );
+    if (step) {
+      sum = result;
+      saved = poly_uop_after(c, out, end);
+    } else
+      maximum = result;
+  }
+
+  /* Keep the pinned reciprocal outside the normalization loop. A naked
+   * multiply by reciprocal would be rewritten as one division per lane. */
+  PolyUOp *inv = poly_uop_after(c, buffer(c, 1, 2, POLY_ADDR_REG), row);
+  PolyUOp *recip = poly_uop_alu1(c, POLY_OP_RECIPROCAL, sum);
+  PolyUOp *scale = load(c, poly_uop_after(c, inv, poly_uop_store_val(c, inv, recip)), ci(c, 0));
+  PolyUOp *k = poly_uop_range(c, full, 3, POLY_AXIS_LOOP);
+  PolyUOp *writes[4], *all[4];
+  for (int l = 0; l < 4; l++) {
+    PolyUOp *idx = add(c, base, add(c, mul(c, k, 4), ci(c, l)));
+    PolyUOp *v = poly_uop_mul(c, load(c, saved, idx), scale);
+    writes[l] = poly_uop_store(c, poly_uop_index(c, saved, &idx, 1), v);
+    if (l < tail) {
+      PolyUOp *j = add(c, base, ci(c, full * 4 + l));
+      all[l + 1] =
+          poly_uop_store(c, poly_uop_index(c, out, &j, 1), poly_uop_mul(c, extra[l], scale));
+    }
+  }
+  all[0] = poly_uop_end(c, poly_uop_group(c, writes, 4), &k, 1);
+  PolyUOp *done = poly_uop_end(c, poly_uop_group(c, all, 1 + tail), &row, 1);
+  PolyKernelInfo info = {.name = "wasm_softmax", .has_opts_to_apply = true};
+  return poly_uop1(c, POLY_OP_SINK, POLY_VOID, done, poly_arg_kernel_info(&info));
+}
+
+const char *poly_kernel_wasm_softmax_supported(const PolySoftmaxDesc *d) {
+  int64_t width = d->shape[d->ndim - 1];
+  if (width < 32 || width > 4096 || d->elements < 2048 || d->elements > 8 * 1024 * 1024)
+    return "shape outside validated bounds";
+  return NULL;
+}
+
+PolyUOp *poly_kernel_wasm_softmax_lower(PolyCtx *c, const PolySoftmaxDesc *d) {
+  int width = (int)d->shape[d->ndim - 1];
+  PolyUOp *body = softmax_program(c, (int)d->elements / width, width);
+  PolyUOp *dev = poly_uop0(c, POLY_OP_DEVICE, POLY_VOID, poly_arg_str(d->device));
+  PolyUOp *out = poly_uop_new_buffer(c, dev, d->elements, POLY_FLOAT32, poly_ctx_next_unique_id(c));
+  PolyUOp *in = poly_uop_contiguous(c, poly_uop_reshape(c, d->input, &d->elements, 1));
+  if (!body || !in || !out) return NULL;
+  PolyUOp *src[] = {body, out, in};
+  PolyCallInfo info = {0};
+  PolyUOp *call = poly_uop(c, POLY_OP_CALL, POLY_VOID, src, 3, poly_arg_call_info(&info));
+  return call ? poly_uop_reshape(c, poly_uop_after(c, out, call), d->shape, d->ndim) : NULL;
 }
 
 /* One SIMD register per output, with K%4 stripes. Each update is strict

@@ -65,6 +65,15 @@ typedef struct {
 } PolySegmentDesc;
 bool poly_kernel_match_segment(PolyCtx *, PolyUOp *, PolySegmentDesc *);
 PolyUOp *poly_kernel_segment_lower(PolyCtx *, const PolySegmentDesc *);
+typedef struct {
+  PolyUOp *input;
+  int ndim;
+  int64_t shape[POLY_MAX_DIMS], elements;
+  const char *device;
+} PolySoftmaxDesc;
+bool poly_kernel_match_softmax(PolyCtx *, PolyUOp *, PolySoftmaxDesc *);
+const char *poly_kernel_wasm_softmax_supported(const PolySoftmaxDesc *);
+PolyUOp *poly_kernel_wasm_softmax_lower(PolyCtx *, const PolySoftmaxDesc *);
 PolyUOp *poly_kernel_select(PolyCtx *, PolyUOp *);
 /* One already-rewritten tensor node; NULL is failure, unchanged is no match. */
 PolyUOp *poly_kernel_select_node(PolyCtx *, PolyUOp *);

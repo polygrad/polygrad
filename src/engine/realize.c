@@ -1239,10 +1239,18 @@ static PolyUOp *callify_early(
    * Carry the original tag onto the shaped AFTER so ordinary finalize_after
    * publishes the provider's fresh storage. Explicit assignment destinations
    * still go through their existing STORE/hazard rules. */
-  if (!tctx->effect_sink && ret->op == POLY_OP_REDUCE && ctx->kernel_policy != 0) {
-    PolyUOp *selected = poly_kernel_select_node(ctx, ret);
+  /* Only offer elementwise roots that already need their own output,
+   * including explicit CONTIGUOUS for readback. Interior products stay
+   * available for fusion and AV selection. */
+  PolyUOp *candidate = ret;
+  if (ret->op == POLY_OP_CONTIGUOUS && ret->n_src == 1 && ret->src[0]->op == POLY_OP_MUL)
+    candidate = ret->src[0];
+  if (!tctx->effect_sink && ctx->kernel_policy != 0 &&
+      (ret->op == POLY_OP_REDUCE ||
+       (candidate->op == POLY_OP_MUL && poly_callify_tag_ids(ret, NULL, NULL)))) {
+    PolyUOp *selected = poly_kernel_select_node(ctx, candidate);
     if (!selected) return NULL;
-    if (selected != ret) {
+    if (selected != candidate) {
       PolyUOp *after = poly_uop_base(selected);
       PolyUOp *shaped;
       if (after && after->op == POLY_OP_AFTER && after->n_src == 2) {

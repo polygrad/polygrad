@@ -5064,6 +5064,30 @@ static PolyUOp *xd_ilogb2k(PolyCtx *ctx, PolyDType ft, PolyDType it, PolyUOp *d)
   return poly_uop_sub(ctx, masked, poly_uop_const_int(ctx, bias));
 }
 
+/* Pinned xexp2 polynomial on the reduced argument [-0.5, 0.5].
+ * Keep one coefficient table and evaluation order for specialized kernels. */
+PolyUOp *poly_xexp2_polynomial(PolyCtx *ctx, PolyUOp *s) {
+  bool is_f64 = poly_dtype_eq(s->dtype, POLY_FLOAT64);
+  /* Polynomial coefficients (from tinygrad decompositions.py) */
+  static const double coeffs_f32[] = {
+      0.1535920892e-3,
+      0.1339262701e-2,
+      0.9618384764e-2,
+      0.5550347269e-1,
+      0.2402264476e+0,
+      0.6931471825e+0,
+      1.0};
+  static const double coeffs_f64[] = {
+      0.4434359082926529454e-9, 0.7073164598085707425e-8, 0.1017819260921760451e-6,
+      0.1321543872511327615e-5, 0.1525273353517584730e-4, 0.1540353045101147808e-3,
+      0.1333355814670499073e-2, 0.9618129107597600536e-2, 0.5550410866482046596e-1,
+      0.2402265069591012214e+0, 0.6931471805599452862e+0, 0.1000000000000000000e+1};
+  const double *coeffs = is_f64 ? coeffs_f64 : coeffs_f32;
+  int ncoeffs = is_f64 ? 12 : 7;
+
+  return xd_polyN(ctx, s->dtype, s, coeffs, ncoeffs);
+}
+
 /*
  * rule_decomp_exp2 — Port of tinygrad's xexp2 from decompositions.py.
  *
@@ -5103,23 +5127,6 @@ static PolyUOp *rule_decomp_exp2(PolyCtx *ctx, PolyUOp *root, const PolyBindings
   PolyUOp *f_upper = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(upper));
   PolyUOp *f_lower = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(lower));
 
-  /* Polynomial coefficients (from tinygrad decompositions.py) */
-  static const double coeffs_f32[] = {
-      0.1535920892e-3,
-      0.1339262701e-2,
-      0.9618384764e-2,
-      0.5550347269e-1,
-      0.2402264476e+0,
-      0.6931471825e+0,
-      1.0};
-  static const double coeffs_f64[] = {
-      0.4434359082926529454e-9, 0.7073164598085707425e-8, 0.1017819260921760451e-6,
-      0.1321543872511327615e-5, 0.1525273353517584730e-4, 0.1540353045101147808e-3,
-      0.1333355814670499073e-2, 0.9618129107597600536e-2, 0.5550410866482046596e-1,
-      0.2402265069591012214e+0, 0.6931471805599452862e+0, 0.1000000000000000000e+1};
-  const double *coeffs = is_f64 ? coeffs_f64 : coeffs_f32;
-  int ncoeffs = is_f64 ? 12 : 7;
-
   /* Step 1: _lazy_map_numbers — mask +-inf/NaN to 0 */
   PolyUOp *x = xd_lazy_map_numbers(ctx, ft, d, f_zero, f_zero, f_zero, d);
   PolyUOp *nan_chk = poly_uop2(ctx, POLY_OP_CMPNE, bt, d, d, poly_arg_none());
@@ -5132,7 +5139,7 @@ static PolyUOp *rule_decomp_exp2(PolyCtx *ctx, PolyUOp *root, const PolyBindings
   PolyUOp *s = xd_sub_like_tinygrad(ctx, ft, x, q_float);
 
   /* Step 4: polyN — Horner's method */
-  PolyUOp *u = xd_polyN(ctx, ft, s, coeffs, ncoeffs);
+  PolyUOp *u = poly_xexp2_polynomial(ctx, s);
 
   /* Step 5: ldexp2k — u * 2^q */
   PolyUOp *result = xd_ldexp2k(ctx, ft, it, u, q);

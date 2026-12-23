@@ -10,6 +10,20 @@ typedef struct {
 
 static PolyUOp *select_node(PolyCtx *ctx, PolyUOp *u, KernelSelection *s) {
   if (s->failed) return NULL;
+  if (u->op == POLY_OP_MUL) {
+    PolySoftmaxDesc d;
+    if (!poly_kernel_match_softmax(ctx, u, &d) || strcmp(d.device, "WASM")) return NULL;
+    const char *reason = poly_kernel_wasm_softmax_supported(&d);
+    if (s->debug)
+      fprintf(
+          stderr, "polygrad: kernel WASM elements=%lld width=%lld softmax_simd128: %s\n",
+          (long long)d.elements, (long long)d.shape[d.ndim - 1], reason ? reason : "selected"
+      );
+    if (reason) return NULL;
+    PolyUOp *result = poly_kernel_wasm_softmax_lower(ctx, &d);
+    if (!result) s->failed = true;
+    return result;
+  }
   PolySegmentDesc segment;
   if (ctx->kernel_policy == 1 && poly_kernel_match_segment(ctx, u, &segment)) {
     const char *dev = segment.device;

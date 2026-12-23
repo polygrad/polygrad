@@ -1259,6 +1259,7 @@
   "poly_upat_or_casted": {"exclude":"C-only"},
   "poly_upat_repeat_src": {"exclude":"C-only"},
   "poly_upat_set_dtype": {"exclude":"C-only"},
+  "poly_xexp2_polynomial": {"exclude":"C-only"},
   "poly_model_error_copy": {"manual":["python","native","wasm"],"python":{"pointers":{"out":"record"}}},
   "poly_transformer_error_copy": {"manual":["python","native","wasm"],"python":{"pointers":{"out":"record"}}},
   "poly_hf_import_error_copy": {"manual":["python","native","wasm"],"python":{"pointers":{"out":"record"}}}

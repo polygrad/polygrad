@@ -1,5 +1,6 @@
 #include "kernels/kernels.h"
 #include "mixin/composite.h"
+#include "mixin/elementwise.h"
 #include <limits.h>
 #include <string.h>
 
@@ -12,26 +13,58 @@ static bool fixed_shape(PolyCtx *ctx, PolyUOp *u, int nd, int64_t *shape) {
   return true;
 }
 
-static void match_probabilities(PolyCtx *ctx, PolyGemmDesc *d) {
-  if (d->a->op != POLY_OP_RESHAPE || d->a->n_src != 2) return;
-  PolyUOp *p = d->a->src[0];
-  if (!p || p->op != POLY_OP_MUL || p->n_src != 2) return;
+/* The AV materialization rule only needs normalized exponentials. Replacing
+ * the softmax arithmetic itself additionally requires the exact max shift. */
+static PolyUOp *normalized_exp(PolyCtx *ctx, PolyUOp *p, PolySoftmaxDesc *d) {
+  if (!p || p->op != POLY_OP_MUL || p->n_src != 2) return NULL;
   PolyUOp *e = p->src[0], *r = p->src[1];
   if (e->op == POLY_OP_RECIPROCAL) {
     e = p->src[1];
     r = p->src[0];
   }
-  if (e->op != POLY_OP_EXP2 || r->op != POLY_OP_RECIPROCAL || r->n_src != 1) return;
+  if (e->op != POLY_OP_EXP2 || e->n_src != 1 || r->op != POLY_OP_RECIPROCAL || r->n_src != 1)
+    return NULL;
   int nd = poly_uop_ndim(ctx, e);
-  int64_t shape[POLY_MAX_DIMS], count = 1;
-  if (nd < 2 || nd > POLY_MAX_DIMS || !fixed_shape(ctx, e, nd, shape)) return;
+  int64_t count = 1;
+  if (nd < 1 || nd > POLY_MAX_DIMS || !fixed_shape(ctx, e, nd, d->shape)) return NULL;
   for (int i = 0; i < nd; i++) {
-    if (shape[i] > INT64_MAX / count) return;
-    count *= shape[i];
+    if (d->shape[i] > INT64_MAX / count) return NULL;
+    count *= d->shape[i];
   }
-  if (r->src[0] != poly_uop_sum_reduce(ctx, e, nd - 1, 1)) return;
+  if (r->src[0] != poly_uop_sum_reduce(ctx, e, nd - 1, 1)) return NULL;
+  d->ndim = nd;
+  d->elements = count;
+  return e;
+}
+
+bool poly_kernel_match_softmax(PolyCtx *ctx, PolyUOp *p, PolySoftmaxDesc *d) {
+  PolyUOp *e = normalized_exp(ctx, p, d);
+  if (!e || !poly_dtype_eq(p->dtype, POLY_FLOAT32) || !poly_dtype_eq(e->dtype, POLY_FLOAT32))
+    return false;
+  PolyUOp *scaled = e->src[0];
+  if (scaled->op != POLY_OP_MUL || scaled->n_src != 2) return false;
+  PolyUOp *shift = scaled->src[0];
+  if (shift->op != POLY_OP_ADD || shift->n_src != 2) return false;
+  PolyUOp *x = shift->src[0];
+  if (!poly_dtype_eq(x->dtype, POLY_FLOAT32) || poly_uop_ndim(ctx, x) != d->ndim) return false;
+  /* Match the exact pinned expression by identity, including the scale,
+   * reduced axis and shared input. Callify strips DETACH before selection. */
+  PolyUOp *m = poly_uop_max_reduce(ctx, x, d->ndim - 1, 1);
+  if (!m || (e != poly_uop_exp(ctx, poly_uop_sub(ctx, x, m)) &&
+             e != poly_uop_exp(ctx, poly_uop_sub(ctx, x, poly_uop_detach(ctx, m)))))
+    return false;
+  d->input = x;
+  d->device = poly_uop_device_name(ctx, x);
+  return d->device != NULL;
+}
+
+static void match_probabilities(PolyCtx *ctx, PolyGemmDesc *d) {
+  if (d->a->op != POLY_OP_RESHAPE || d->a->n_src != 2) return;
+  PolyUOp *p = d->a->src[0];
+  PolySoftmaxDesc desc;
+  if (!normalized_exp(ctx, p, &desc) || desc.ndim < 2) return;
   d->probabilities = p;
-  d->probability_elements = count;
+  d->probability_elements = desc.elements;
 }
 
 /* Canonical dot: reduce the K prefix of permute(A[...,1,K] * B[...,N,K]).

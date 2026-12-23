@@ -1313,6 +1313,16 @@ combined as `(s0+s2)+(s1+s3)`. Contiguous output columns use serial K accumulati
 Both paths round the multiply and add separately. The striped order can
 change results under cancellation. Either order can be more accurate.
 
+For a standalone FP32 Tensor `softmax(-1)` output, Wasm selects a predefined
+SIMD128 kernel for fixed shapes with 32 to 4,096 columns and 2,048 to
+8,388,608 elements. With a contiguous input it takes one launch. The kernel
+stores each shifted exponential in the output, sums each of four lanes
+with compensation, then normalizes the output in place. This helps retain
+small contributions when one logit dominates. Rounding can differ from
+the generic reduction. Explicit stores, including Model output buffers,
+keep their existing scheduling. See [PG-DIV-097](test/fixtures/parity_divergences.json)
+and the [softmax benchmark](bench/README.md#wasm-softmax).
+
 For fixed FP32 attention with batched values, Wasm can store the last-axis
 softmax once before multiplying by the values. This uses the existing CPU
 materialization rule when there are at least 32 keys, 32 value columns and
@@ -1535,6 +1545,7 @@ symbolic verification, including unsigned constant negation and division.
 | WebGPU narrow integers | Preserve 8/16-bit integer overflow and cast behavior, correcting lost narrowing in the pinned WGSL renderer |
 | WebGPU scheduling | Use different matrix-vector tiles for small outputs and longer reductions. Other shapes and explicit tuning settings retain the reference policy |
 | CPU scheduling | Use bounded maximum sizes for native CPU tiling and threading. Small runtime batches avoid worker wake-ups |
+| Wasm scheduling | Use a [predefined kernel](#optional-kernels) with compensated summation for eligible standalone softmax outputs (PG-DIV-097). Store reused attention probabilities separately (PG-DIV-096). |
 | Clang on x86-64 | Polygrad's two C runtime entry points share one typed kernel body. Keeping it out of line avoids duplicating the loop and changing strided loads into gathers in each wrapper (PG-DIV-095). |
 | X86 reductions | Scalar accumulators use register copies and preserve spill state across loops, following [Tinygrad #18542](https://github.com/tinygrad/tinygrad/commit/dc6ee9be36965252880d785e06bbc182d742e869) ahead of the pinned version (PG-DIV-094). Multi-element buffers retain stack storage. |
 | Assignment | Assigning realized data to an unrealized expression produces readable, independent destination storage. The pinned reference can lose that assignment |
