@@ -2449,6 +2449,10 @@ TEST(tensor, realized_source_assignment_materializes_independent_target) {
     PolyTensor *target = poly_tensor_alu2(ctx, POLY_OP_ADD, source, one);
     PolyTensor *alias = poly_tensor_reshape(ctx, target, (int64_t[]){1, 4}, 2);
     ok &= target && poly_tensor_assign(ctx, target, source);
+    PolyUOp *root = target->uop_physical;
+    ok &= root->op == POLY_OP_AFTER && poly_uop_has_buffer_identity(root->src[0]) &&
+          root->src[1]->op == POLY_OP_STORE && root->src[1]->src[0] == root->src[0] &&
+          root->src[1]->src[1] == source->uop_physical;
     ok &= read_tensor_bytes(ctx, target, got, sizeof(got)) == 0;
     for (int i = 0; ok && i < 4; i++)
       ok &= got[i] == values[i];

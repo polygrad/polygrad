@@ -2510,15 +2510,28 @@ PolyTensor *poly_tensor_assign_after(
     return NULL;
   if (tensor_capture_record(ctx) != 0) return NULL;
   PolyUOp *assigned_to = tensor_storage_base(target_physical);
-  /* Keep the pin's full-value assignment and portable state identity. The
-   * backport only materializes pending values when a live ancestor is viewed. */
   if (!poly_uop_has_buffer_identity(assigned_to) &&
-      !tensor_assign_has_view_owner(ctx, target_physical))
-    return poly_tensor_replace_roots(
-               ctx, target, logical_after, physical_after, target->role, target->device
-           ) == 0
-               ? target
-               : NULL;
+      !tensor_assign_has_view_owner(ctx, target_physical)) {
+    /* Model effects target the original binding. A pending transfer also
+     * has a destination that callify will publish to existing readers. */
+    PolyTensor *copy = NULL;
+    if (!ctx->tensor_capture && assigned_to->op != POLY_OP_COPY) {
+      /* Initialize an unbuffered value with one lazy store of the RHS.
+       * Equal expressions can share the math while keeping distinct stores. */
+      copy = tensor_assign_clone(
+          ctx, target, build_logical ? logical_after->src[1]->src[1] : NULL,
+          physical_after->src[1]->src[1]
+      );
+      if (!copy) return NULL;
+      logical_after = copy->uop_logical;
+      physical_after = copy->uop_physical;
+    }
+    int rc = poly_tensor_replace_roots(
+        ctx, target, logical_after, physical_after, target->role, target->device
+    );
+    poly_tensor_release(copy);
+    return rc == 0 ? target : NULL;
+  }
   PolyUOp *physical_view_anchor = tensor_assign_view_anchor(ctx, target_physical, false);
   PolyUOp *logical_view_anchor =
       build_logical ? tensor_assign_view_anchor(ctx, target_logical, true) : NULL;

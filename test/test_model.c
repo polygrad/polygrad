@@ -554,6 +554,8 @@ TEST(model, capture_restores_author_and_retains_explicit_effects) {
   ASSERT_EQ(wrapped[0]->uop_logical->n_src, 2);
   ASSERT_EQ(wrapped[0]->uop_logical->src[1]->op, POLY_OP_AFTER);
   ASSERT_EQ(wrapped[0]->uop_logical->src[1]->src[1]->op, POLY_OP_STORE);
+  ASSERT_EQ(wrapped[0]->uop_logical->src[1]->src[1]->src[0], before_logical);
+  ASSERT_EQ(wrapped[0]->uop_physical->src[1]->src[1]->src[0], before_physical);
   poly_tensor_capture_end(capture);
   PolyBindingSpec bindings[] = {
       {"x", POLY_ROLE_INPUT, x, 0},

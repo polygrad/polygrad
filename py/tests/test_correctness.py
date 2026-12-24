@@ -39,6 +39,93 @@ def test_two_pending_clones_realized_together():
     np.testing.assert_array_equal(b.numpy(), [2, 3])
 
 
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('same_update', [False, True])
+def test_first_assignment_owns_destination(logical, same_update):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        a, b = x * 2, x * 2
+        before = a[:1]
+        calls = rt.GlobalCounters.kernel_count
+        a += 1
+        if same_update:
+            b += 1
+        assert rt.GlobalCounters.kernel_count == calls
+        root = a.uop_physical
+        assert root.op_name == 'AFTER' and root.src[0].has_buffer_identity()
+        assert root.src[1].op_name == 'STORE' and root.src[1].src[0] == root.src[0]
+        if logical != 'never':
+            assert a.uop_logical.src[0].has_buffer_identity()
+        after = a[:1]
+        a.realize(b)
+        a.assign(a + 10).realize()
+        np.testing.assert_array_equal(a.numpy(), [13., 15.])
+        np.testing.assert_array_equal(b.numpy(), [3., 5.] if same_update else [2., 4.])
+        np.testing.assert_array_equal(before.numpy(), [2.])
+        np.testing.assert_array_equal(after.numpy(), [13.])
+
+
+@pytest.fixture
+def initialized_pair():
+    with create(device=Device.DEFAULT) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        a, b = x * 3, x * 3
+        a.assign(x * 2)
+        b.assign(x * 2)
+        yield rt, a, b
+
+
+def test_equal_first_writes_backward(initialized_pair):
+    _, a, b = initialized_pair
+    (a + 3 * b).sum().backward()
+    a.grad.realize(b.grad)
+    np.testing.assert_array_equal(a.grad.numpy(), [1., 1.])
+    np.testing.assert_array_equal(b.grad.numpy(), [3., 3.])
+
+
+def test_equal_first_writes_replay(initialized_pair):
+    rt, a, b = initialized_pair
+    a.realize(b)
+
+    @rt.jit
+    def add(t):
+        t.assign(t + 10)
+        return t * 1.
+
+    for _ in range(2):
+        add(rt.Tensor([1., 2.]).realize()).realize()
+    add(a).realize()
+    np.testing.assert_array_equal(a.numpy(), [12., 14.])
+    np.testing.assert_array_equal(b.numpy(), [2., 4.])
+
+
+def test_equal_first_writes_model_round_trip(initialized_pair):
+    rt, a, b = initialized_pair
+    a.realize(b)
+    model = rt.Model.from_tensors(params={'a': a, 'b': b}, outputs={'z': a + 3 * b})
+    loaded = rt.Model.load(model.save())
+    try:
+        loaded.place(Device.DEFAULT)
+        np.testing.assert_array_equal(loaded.forward()['z'], [8., 16.])
+        loaded.write_buffer('a', np.array([10., 20.], np.float32))
+        np.testing.assert_array_equal(loaded.forward()['z'], [16., 32.])
+    finally:
+        loaded.dispose()
+        model.dispose()
+
+
+@Context(TRAINING=1)
+def test_pending_step_reads_current_learning_rate():
+    from polygrad.nn.optim import SGD
+    p = Tensor([1.])
+    p.grad = Tensor([1.])
+    opt = SGD([p], lr=0.1)
+    pending = opt.schedule_step()
+    opt.lr.assign([0.2]).realize()
+    Tensor.realize(*pending)
+    np.testing.assert_allclose(p.numpy(), [0.8], atol=1e-6)
+
+
 @pytest.mark.parametrize('dtype', [np.int64, np.uint64])
 @pytest.mark.parametrize('emulate', [False, True])
 @pytest.mark.parametrize('result,precision', [(np.float32, 24), (np.float64, 53)])

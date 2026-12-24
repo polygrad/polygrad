@@ -2987,6 +2987,17 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await source.toArrayAsync(), [2, 4, 6, 8], 0)
   })
 
+  await test('first assignment to equal expressions reserves independent destinations', async () => {
+    const x = await new Tensor(Float32Array.of(1, 2)).realizeAsync()
+    const a = x.mul(2), b = x.mul(2)
+    a.assign(a.add(1))
+    b.assign(b.add(1))
+    await a.realizeAsync(b)
+    await a.assign(a.add(10)).realizeAsync()
+    assertClose(await a.toArrayAsync(), [13, 15], 0)
+    assertClose(await b.toArrayAsync(), [3, 5], 0)
+  })
+
   await test('clone is lazy separate and preserves state', async () => {
     const source = Tensor.empty([4], { dtype: 'float32' }).is_param_(false)
     source.copyFrom(new Float32Array([1, 2, 3, 4]))

@@ -25,6 +25,20 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-116",
+      "kind": "upstream_backport",
+      "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
+      "status": "approved",
+      "stages": ["tensor", "mutation"],
+      "area": "Full assignment to a pending expression without a live view owner",
+      "tinygrad": "The pin builds the same AFTER for equal destinations and equal updates. Realizing both can make the next write affect both.",
+      "polygrad": "Use the lazy clone of the RHS from Tensor.assign in the upstream snapshot. Preserve the existing destination for a pending transfer, a buffer, a write through a live view or a declared Model effect.",
+      "rationale": "Equal initializations must remain independently writable. A slice of a pending expression still describes the original expression. No comparison is waived.",
+      "approval": "User 2026-12-24 approved the local Tinygrad first-write rule on a separate branch.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.assign", "src/tensor.c:poly_tensor_assign_after", "test/test_tensor.c:realized_source_assignment_materializes_independent_target", "test/test_model.c:capture_restores_author_and_retains_explicit_effects", "py/tests/test_correctness.py:test_first_assignment_owns_destination", "py/tests/test_correctness.py:test_pending_step_reads_current_learning_rate", "js/test/test_tensor.js"],
+      "close_when": "The pin initializes unbuffered destinations independently and the view, gradient and optimizer checks pass."
+    },
+    {
       "id": "PG-DIV-094",
       "kind": "upstream_backport",
       "upstream_commits": ["0811d78eaaddb349c0d1dd11f37f853c0964a1c5"],
@@ -1553,7 +1567,7 @@
       ],
       "area": "Upstream singleton strides and lazy-view assignment ownership",
       "tinygrad": "The pin skips unstriding a singleton write, drops writes into views of pending computations, and retargets earlier computed readers when assigning through a view.",
-      "polygrad": "Unstride singleton dimensions too. Follow upstream deepest-owned-view selection, clone pending partial-write storage, substitute only the destination, and publish writes only to live aliases of the original storage base. Port ordering-only and partial-store gradients for these graphs. Preserve the pin's full-value assignment, paired logical/physical roots and C ownership.",
+      "polygrad": "Unstride singleton dimensions too. Follow upstream deepest-owned-view selection, clone pending partial-write storage, substitute only the destination, and publish writes only to live aliases of the original storage base. Port ordering-only and partial-store gradients for these graphs. Preserve paired logical/physical roots and C ownership. PG-DIV-116 covers full assignment to a pending expression.",
       "rationale": "Earlier lazy reads must keep their value version, while live views see the pending write. No new executor or storage owner is introduced.",
       "approval": "User 2026-10-26 requested investigation, probes, measurement, port and tests of singleton strided assignment and lazy-view mutation handling.",
       "evidence": [
