@@ -6432,6 +6432,18 @@ TEST(codegen, float_dtype_decomposition_uses_shaped_load_store_lanes) {
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[0]), 1);
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[1]), 1);
     }
+    if (poly_dtype_eq(storage_dtypes[d], POLY_FLOAT16)) {
+      /* Storing an explicit cast must run the same encoder once per lane.
+       * Encoding, decoding, then encoding again doubles conversion work. */
+      for (int i = 0; i < 2; i++)
+        values[i] = poly_uop_cast(ctx, values[i], POLY_FLOAT16);
+      PolyUOp *narrow = poly_uop2(
+          ctx, POLY_OP_STORE, POLY_VOID, address, poly_uop_stack(ctx, values, 2), poly_arg_none()
+      );
+      ASSERT_PTR_EQ(
+          poly_graph_rewrite_ctx_ex(ctx, narrow, poly_pm_float_decomp(), &fctx, true), store_out
+      );
+    }
   }
 
   poly_ctx_destroy(ctx);

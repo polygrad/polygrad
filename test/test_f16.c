@@ -14,8 +14,7 @@
 #include "../src/codegen/codegen.h"
 #include "../src/engine/schedule.h"
 
-/* Helper: f32 <-> f16 bit conversion (IEEE 754 half-precision) */
-
+/* Fixtures here use exactly representable normal values and signed zeros. */
 static uint16_t f32_to_f16_bits(float f) {
   uint32_t u;
   memcpy(&u, &f, sizeof(u));
@@ -32,9 +31,8 @@ static float f16_bits_to_f32(uint16_t h) {
   uint32_t exp = (h >> 10) & 0x1F;
   uint32_t frac = h & 0x3FF;
   uint32_t u;
-  if (exp == 0) {
-    u = sign; /* flush denorms to zero for simplicity */
-  } else if (exp == 31) {
+  if (exp == 0) return ldexpf(sign ? -(float)frac : (float)frac, -24);
+  if (exp == 31) {
     u = sign | 0x7F800000 | (frac << 13);
   } else {
     u = sign | (((uint32_t)exp + 127 - 15) << 23) | (frac << 13);
@@ -207,36 +205,33 @@ TEST(f16, interp_compile_keeps_f16_storage_as_uint16) {
 TEST(f16, cast_f32_to_f16_ieee_edges_e2e) {
   PolyCtx *ctx = poly_ctx_new();
 
-  PolyUOp *in = poly_uop_buffer_f32(ctx, 9);
-  PolyUOp *casted = poly_uop_cast(ctx, in, POLY_FLOAT16);
-  PolyUOp *out = poly_test_buffer(ctx, POLY_FLOAT16, 9);
-  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, casted));
-
   float in_data[] = {
-      0x1p-24f,        -0x1p-24f, 0x1.ff8p-15f, 0x1p-14f, 1.0f + 0x1p-11f,
-      1.0f + 0x3p-11f, INFINITY,  -INFINITY,    NAN,
+      0x1p-24f,  -0x1p-24f, 0x1.ff8p-15f, 0x1p-14f, 1.0f + 0x1p-11f, 1.0f + 0x3p-11f, INFINITY,
+      -INFINITY, 0x1p-25f,  -0x1p-25f,    0x3p-25f, 0x1.ffcp-15f,    65505.f,         -65519.f,
+      65520.f,   NAN,       0.f,
   };
-  uint16_t out_data[9] = {0};
+  /* A NaN whose payload disappears if just the high ten fraction bits are kept. */
+  const uint32_t low_payload = 0x7f800001;
+  memcpy(&in_data[16], &low_payload, sizeof(low_payload));
+  const uint16_t expected[] = {
+      0x0001, 0x8001, 0x03ff, 0x0400, 0x3c00, 0x3c02, 0x7c00, 0xfc00,
+      0x0000, 0x8000, 0x0002, 0x0400, 0x7bff, 0xfbff, 0x7c00,
+  };
+  enum { N = sizeof(in_data) / sizeof(*in_data) };
+  uint16_t out_data[N] = {0};
+  PolyUOp *in = poly_uop_buffer_f32(ctx, N);
+  PolyUOp *casted = poly_uop_cast(ctx, in, POLY_FLOAT16);
+  PolyUOp *out = poly_test_buffer(ctx, POLY_FLOAT16, N);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, casted));
   PolyTestBufferView binds[] = {
       POLY_TEST_HOST_VIEW(in, in_data),
       POLY_TEST_HOST_VIEW(out, out_data),
   };
   ASSERT_INT_EQ(poly_test_realize_buffer_views(ctx, sink, binds, 2), 0);
-
-  const uint16_t native_expected[] = {
-      0x0001u, 0x8001u, 0x03ffu, 0x0400u, 0x3c00u, 0x3c02u, 0x7c00u, 0xfc00u,
-  };
-  /* Pinned PythonRenderer excludes float16 on Python 3.11 and applies
-   * pm_float_decomp, while the other tested renderers keep native IEEE half
-   * (`runtime/ops_python.py:203-223`). */
-  const uint16_t interp_expected[] = {
-      0x0000u, 0x8000u, 0x0000u, 0x0400u, 0x3c00u, 0x3c02u, 0x7c00u, 0xfc00u,
-  };
-  const uint16_t *expected =
-      poly_ctx_get_preferred_device(ctx) == POLY_DEVICE_INTERP ? interp_expected : native_expected;
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < N - 2; i++)
     ASSERT_INT_EQ(out_data[i], expected[i]);
-  ASSERT_TRUE((out_data[8] & 0x7c00u) == 0x7c00u && (out_data[8] & 0x03ffu) != 0);
+  for (int i = N - 2; i < N; i++)
+    ASSERT_TRUE((out_data[i] & 0x7c00u) == 0x7c00u && (out_data[i] & 0x03ffu) != 0);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -247,13 +242,14 @@ TEST(f16, cast_f32_to_f16_ieee_edges_e2e) {
 TEST(f16, cast_f16_to_f32_e2e) {
   PolyCtx *ctx = poly_ctx_new();
 
-  PolyUOp *in = poly_test_buffer(ctx, POLY_FLOAT16, 3);
+  PolyUOp *in = poly_test_buffer(ctx, POLY_FLOAT16, 6);
   PolyUOp *casted = poly_uop_cast(ctx, in, POLY_FLOAT32);
-  PolyUOp *out = poly_uop_buffer_f32(ctx, 3);
+  PolyUOp *out = poly_uop_buffer_f32(ctx, 6);
   PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, out, casted));
 
-  uint16_t in_data[] = {f32_to_f16_bits(1.0f), f32_to_f16_bits(3.5f), f32_to_f16_bits(-2.0f)};
-  float out_data[3] = {0};
+  uint16_t in_data[] = {
+      f32_to_f16_bits(1.0f), f32_to_f16_bits(3.5f), f32_to_f16_bits(-2.0f), 1, 0x83ff, 0x8000};
+  float out_data[6] = {0};
 
   PolyTestBufferView binds[] = {
       POLY_TEST_HOST_VIEW(in, in_data), POLY_TEST_HOST_VIEW(out, out_data)};
@@ -263,6 +259,10 @@ TEST(f16, cast_f16_to_f32_e2e) {
   ASSERT_FLOAT_EQ(out_data[0], 1.0f, 1e-3f);
   ASSERT_FLOAT_EQ(out_data[1], 3.5f, 1e-3f);
   ASSERT_FLOAT_EQ(out_data[2], -2.0f, 1e-3f);
+
+  ASSERT_TRUE(out_data[3] == 0x1p-24f);
+  ASSERT_TRUE(out_data[4] == -0x1.ff8p-15f);
+  ASSERT_TRUE(out_data[5] == 0.f && signbit(out_data[5]));
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -605,11 +605,8 @@ TEST(f16, bitcast_bf16_float16_roundtrip_e2e) {
       POLY_TEST_HOST_VIEW(f16_out, f16_data),
   };
   ASSERT_INT_EQ(poly_test_realize_buffer_views(ctx, first_sink, first_binds, 2), 0);
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < 5; i++)
     ASSERT_INT_EQ(f16_data[i], bf16_data[i]);
-  bool non_native_f16 = poly_ctx_get_preferred_device(ctx) == POLY_DEVICE_INTERP;
-  ASSERT_INT_EQ(f16_data[3], non_native_f16 ? 0x0000u : bf16_data[3]);
-  ASSERT_INT_EQ(f16_data[4], non_native_f16 ? 0x8000u : bf16_data[4]);
 
   PolyUOp *f16_in = poly_test_buffer(ctx, POLY_FLOAT16, 5);
   PolyUOp *bf16_out = poly_test_buffer(ctx, POLY_BFLOAT16, 5);
@@ -794,8 +791,8 @@ TEST(f16, saturated_gelu_family_backward) {
       {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9636u},
   };
   uint16_t expected_interp[2][5] = {
-      {0x0000u, 0x0000u, 0x8000u, 0x8000u, 0x8000u},
-      {0x8000u, 0x8000u, 0x84ccu, 0x8d8du, 0x9634u},
+      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801cu},
+      {0x800bu, 0x8103u, 0x84ccu, 0x8d8du, 0x9634u},
   };
   PolyDevice device = poly_device_default();
   uint16_t(*expected)[5] = expected_cpu;

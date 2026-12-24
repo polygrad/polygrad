@@ -1235,3 +1235,27 @@ def test_jit_two_offsets_on_one_buffer():
         expected = data[i:i+4,j:j+3]
         np.testing.assert_array_equal(out.numpy(), expected + 1)
         np.testing.assert_array_equal(row.numpy(), expected[:1])
+
+
+@pytest.mark.parametrize('emulate', [False, True])
+def test_half_storage_and_fused_conversion(emulate):
+    # All half words, then both neighbors of every rounding boundary, including
+    # carry into the smallest normal and overflow to infinity.
+    half = np.arange(65536, dtype=np.uint16).view(np.float16)
+    positive = half[:0x7c00].astype(np.float32)
+    mid = (positive + np.append(positive[1:], np.float32(65536))) / 2
+    probes = np.concatenate((np.nextafter(mid, np.float32(-np.inf)), mid,
+                             np.nextafter(mid, np.float32(np.inf)),
+                             np.array([0., 65505., 65519., np.inf], dtype=np.float32),
+                             np.array([0x7f800001], dtype=np.uint32).view(np.float32)))
+    def check(actual, expected):
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(np.signbit(actual[expected == 0]), np.signbit(expected[expected == 0]))
+
+    with np.errstate(over='ignore', invalid='ignore'), Context(EMULATED_DTYPES='half' if emulate else ''):
+        check(Tensor(half).realize().float().numpy(), half.astype(np.float32))
+        inputs = np.concatenate((probes, -probes))
+        expected = inputs.astype(np.float16)
+        x = Tensor(inputs).realize()
+        check(x.half().float().numpy(), expected.astype(np.float32))
+        check(x.half().realize().numpy(), expected)

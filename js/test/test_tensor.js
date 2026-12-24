@@ -1074,11 +1074,7 @@ async function runTensorTests(pg, createRuntime) {
   if (supportsF16) await test('upstream backports: half rounding and max gradient', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const rounded = Array.from(await new Tensor([70000, 1.0001, -70000]).cast('float16').cast('float32').toArray())
-    // WASM and INTERP emulate half (like pinned Python 3.11). Mantissa rounding
-    // happens at storage; the approved upstream cast backport preserves overflow.
-    const emulated = ['wasm', 'interp'].includes(executionDevice(runtime))
-    const middle = emulated ? Math.fround(1.0001) : 1
-    assert(rounded[0] === Infinity && rounded[1] === middle && rounded[2] === -Infinity, `half roundtrip: ${rounded}`)
+    assert(rounded[0] === Infinity && rounded[1] === 1 && rounded[2] === -Infinity, `half roundtrip: ${rounded}`)
     const stored = await new Tensor([1.0001]).cast('float16').contiguous().cast('float32').toArray()
     assert(stored[0] === 1, 'stored half must round on every backend')
     const cmp = new Tensor([-1, 1], {dtype: 'float16'}).gt(0)
@@ -1086,8 +1082,8 @@ async function runTensorTests(pg, createRuntime) {
     const x = Tensor.ones(70000, {dtype: 'float16'}).contiguous()
     await x.max().backward()
     const values = await x.grad.cast('float32').toArray()
-    // Test the count overflow independently of emulation's storage rounding.
-    const expected = emulated ? Math.fround(1 / 70000) : 240 / 16777216
+    // Round the reciprocal of the full float32 count to half.
+    const expected = 240 * 2 ** -24
     assert(values.length === 70000 && values.every(v => v === expected), `half tie gradient: ${values[0]}, expected ${expected}`)
   }))
 
@@ -2925,20 +2921,8 @@ async function runTensorTests(pg, createRuntime) {
     }
     const directSubnormal = new Tensor([2 ** -24], { dtype: 'float16' })
     const controlSubnormal = new Tensor([2 ** -24], { dtype: 'float32' }).cast('float16')
-    if (pg.core === 'native' && pg.device === 'cpu') {
-      assert((await directSubnormal.item()) === 2 ** -24,
-        'native CPU direct float16 lost minimum subnormal storage')
-      assert((await controlSubnormal.item()) === 2 ** -24,
-        'native CPU float16 control lost minimum subnormal')
-    } else if (backend === 'wasm' || backend === 'interp') {
-      // Pinned PythonRenderer on Python 3.11 decomposes unsupported half LOAD
-      // through f2f: a direct half subnormal flushes, while the unmaterialized
-      // f32->half->f32 control remains exact (codegen/__init__.py:116-140).
-      assert((await directSubnormal.item()) === 0,
-        `${pg.device} direct float16 must match pinned non-native-half flush`)
-      assert((await controlSubnormal.item()) === 2 ** -24,
-        `${pg.device} float16 control must match pinned non-native-half graph`)
-    }
+    assert((await directSubnormal.item()) === 2 ** -24, 'float16 lost minimum subnormal in storage')
+    assert((await controlSubnormal.item()) === 2 ** -24, 'float16 lost minimum subnormal under fusion')
     const scalar = new Tensor(1.5, { dtype: 'float16' })
     assertShape(scalar.shape, [])
     assert((await scalar.item()) === 1.5, 'scalar float16 construction mismatch')
@@ -5907,6 +5891,30 @@ async function runTensorTests(pg, createRuntime) {
         : method === 'softmax' ? [0.490, 0.443, 0.066] : [0.105, 0.116, 0.778]
       assertClose(values, ref, 0.003)
     }
+  })
+
+  await testIf(supportsF16, 'half cast rounds the same in a fused expression and in storage', async () => {
+    const values = [0, -0, 2 ** -25, 2 ** -24, 3 * 2 ** -25, 1 + 2 ** -11, 1 + 3 * 2 ** -11,
+      65505, 65519, 65520, -65520, NaN]
+    const expected = [0, -0, 0, 2 ** -24, 2 ** -23, 1, 1 + 2 ** -9, 65504, 65504, Infinity, -Infinity, NaN]
+    for (const stored of [false, true]) {
+      const x = new Tensor(Float32Array.from(values)).half()
+      if (stored) await x.realize()
+      const actual = await x.cast('float32').toArray()
+      for (let i = 0; i < values.length; i++) {
+        assert(Object.is(actual[i], expected[i]), `half(${values[i]}) = ${actual[i]}, stored=${stored}`)
+      }
+    }
+  })
+
+  await testIf(supportsF16, 'half softmax preserves subnormal probabilities', async () => {
+    const n = 65536
+    const x = new Tensor(new Float32Array(n)).half()
+    const p = x.softmax()
+    const logs = x.logSoftmax()
+    assert(p.dtype === 'float16' && logs.dtype === 'float16')
+    assert((await p.toArray()).every(v => v === 1 / n))
+    assert((await logs.toArray()).every(v => v === -11.09375))
   })
 
   await test('softmax', async () => {

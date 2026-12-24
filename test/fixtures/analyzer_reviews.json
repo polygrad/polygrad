@@ -139,7 +139,7 @@
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
       "src/codegen/codegen.c": "d3b56c18e24167ec103bd821b22b9c0b538c7118f99edbbac901bc1a95a9aa9b",
       "src/codegen/codegen.h": "6f05a05deba44962acabc7767b224d96340a20aafcd0e1ba147bdd8f484eb8d8",
-      "src/codegen/decomp/dtype.c": "c83335e5e4ce63bdbfcf337a7e6541b12ed63a5c6fae0ed8a830b960e9c033ba",
+      "src/codegen/decomp/dtype.c": "722ab1f859629aa2d408626107ee206d6e10fa8b26a280d067305b30d3a662e3",
       "src/codegen/decomp/dtype.h": "8af2dbab4872edc2864b1ba3826c7832337fabe1e1d11f39d1bf954c9de78c78",
       "src/codegen/gpudims.c": "851995bacd9d37819b029639ea6d66e99f323123cf49855d1529f27d6928e325",
       "src/codegen/late/coalesce.c": "27d51e186b146dad7e075f881f0849d706bc33b0ed40fd3fba05e4e1cc4d4ed1",
@@ -299,7 +299,7 @@
       "src/selection.c": "a35376ea3469b8efc06a3d1d3239f81556fb9b62be6cb4b310e3256a01899bea",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "51c7e55a5cecf39be4b3d9674213eee7a23cb7ab799fe81193097eda7310b629",
+      "src/tensor.c": "5d0caef3daf989d4696406555121928dcb2680dcb46fee1c6c617095239ed24c",
       "src/tensor.h": "a0a0b89cc8f4bef839422662c166a7a0760c7a1792badaaa71c25115b87dffc8",
       "src/tensor_internal.h": "5e9649ff21c10d1ee9d6f769644037a778848188ba2c5b29a3d401de81e8cee8",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
@@ -381,15 +381,6 @@
       "checker": "core.NullDereference",
       "disposition": "false_positive",
       "rationale": "The count and fill passes visit the same immutable topological order and match the same mergeable END predicate. All counted entries have a nonnull END."
-    },
-    {
-      "path": "src/codegen/decomp/dtype.c",
-      "line": 826,
-      "column": 72,
-      "message": "The result of the left shift is undefined because the right operand is negative",
-      "checker": "core.UndefinedBinaryOperatorResult",
-      "disposition": "false_positive",
-      "rationale": "The reported negative ts-fs is incompatible with admitted finfo widths and fe<=te, fm<tm. The trace assumes both."
     },
     {
       "path": "src/codegen/late/coalesce.c",
@@ -1005,7 +996,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9051,
+      "line": 9061,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1014,7 +1005,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9143,
+      "line": 9153,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1023,7 +1014,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9535,
+      "line": 9545,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1032,7 +1023,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9787,
+      "line": 9797,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

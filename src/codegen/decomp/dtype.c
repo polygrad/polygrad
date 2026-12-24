@@ -934,6 +934,51 @@ static PolyUOp *f2f_clamp(PolyCtx *ctx, PolyUOp *val, PolyDType dtype) {
   );
 }
 
+/* Round FP32 to binary16 once, producing either packed storage or the
+ * corresponding FP32 value for a fused consumer. All integer work is on
+ * magnitudes, keeping the sign (including negative zero) independent. */
+static PolyUOp *round_half(PolyCtx *ctx, PolyUOp *bits, bool pack) {
+  if (!bits) return NULL;
+  PolyDType u = POLY_UINT32;
+  PolyUOp *mag = binary(ctx, POLY_OP_AND, u, bits, weakint(ctx, 0x7fffffff));
+  PolyUOp *sign = pack ? binary(ctx, POLY_OP_AND, u, shr(ctx, bits, 16), weakint(ctx, 0x8000))
+                       : binary(ctx, POLY_OP_XOR, u, bits, mag);
+  /* To round once, add a power of two whose FP32 spacing is one FP16
+   * ulp. A normal exponent e needs e+13. For half subnormals clamp e to
+   * -14 (113 biased) to give a spacing of 2^-24. */
+  PolyUOp *exp = binary(ctx, POLY_OP_MAX, u, shr(ctx, mag, 23), weakint(ctx, 113));
+  PolyUOp *offset = shl(ctx, binary(ctx, POLY_OP_ADD, u, exp, weakint(ctx, 13)), 23);
+  PolyUOp *bias = bitcast(ctx, offset, POLY_FLOAT32);
+  PolyUOp *shift = binary(ctx, POLY_OP_ADD, POLY_FLOAT32, bitcast(ctx, mag, POLY_FLOAT32), bias);
+  PolyUOp *finite;
+  if (pack) {
+    /* The low bits count 0..2048 units. Adding to the exponent propagates a carry. */
+    PolyUOp *units = binary(ctx, POLY_OP_AND, u, bitcast(ctx, shift, u), weakint(ctx, 4095));
+    PolyUOp *base = shl(ctx, binary(ctx, POLY_OP_SUB, u, exp, weakint(ctx, 113)), 10);
+    finite = binary(ctx, POLY_OP_ADD, u, units, base);
+  } else {
+    finite = bitcast(ctx, binary(ctx, POLY_OP_SUB, POLY_FLOAT32, shift, bias), u);
+  }
+
+  /* 65520 rounds to infinity. A quiet bit preserves NaNs whose entire
+   * payload would be discarded. */
+  PolyUOp *payload = binary(
+      ctx, POLY_OP_AND, u, pack ? shr(ctx, mag, 13) : mag, weakint(ctx, pack ? 0x1ff : 0x3fe000)
+  );
+  PolyUOp *nan = binary(ctx, POLY_OP_OR, u, payload, weakint(ctx, pack ? 0x7e00 : 0x7fc00000));
+  PolyUOp *special = where(
+      ctx, u, cmp(ctx, POLY_OP_CMPLT, weakint(ctx, 0x7f800000), mag), nan,
+      weakint(ctx, pack ? 0x7c00 : 0x7f800000)
+  );
+  PolyDType out = pack ? POLY_UINT16 : u;
+  PolyUOp *val = where(
+      ctx, out, cmp(ctx, POLY_OP_CMPLT, mag, weakint(ctx, 0x477ff000)), cast(ctx, finite, out),
+      cast(ctx, special, out)
+  );
+  PolyUOp *signed_val = binary(ctx, POLY_OP_OR, out, cast(ctx, sign, out), val);
+  return pack ? signed_val : bitcast(ctx, signed_val, POLY_FLOAT32);
+}
+
 /* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py:f2f. */
 static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
   int fe = 0, fm = 0, te = 0, tm = 0;
@@ -942,7 +987,7 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
   int fb = exponent_bias(from), tb = exponent_bias(to);
   PolyDType from_uint = f2f_dt(from), to_uint = f2f_dt(to);
 
-  if (fe <= te && fm < tm) {
+  if (fs < ts && fe <= te && fm < tm) {
     PolyUOp *sign =
         shl(ctx,
             cast(
@@ -982,14 +1027,21 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
     PolyUOp *is_nan = dtype_is(from, POLY_FP8E4M3)
                           ? eq(ctx, nosign, weakint(ctx, (INT64_C(1) << (fm + fe)) - 1))
                           : eq(ctx, exp, weakint(ctx, (INT64_C(1) << fe) - 1));
+    PolyUOp *tiny = weakint(ctx, 0);
+    if (dtype_is(from, POLY_FLOAT16) && dtype_is(to, POLY_FLOAT32)) {
+      /* Every half subnormal is an exact integer multiple of 2^-24. */
+      tiny = bitcast(
+          ctx, binary(ctx, POLY_OP_MUL, to, cast(ctx, nosign, to), weakfloat(ctx, 0x1p-24)), to_uint
+      );
+    }
     PolyUOp *magnitude = where(
-        ctx, to_uint, eq(ctx, exp, weakint(ctx, 0)), weakint(ctx, 0),
-        where(ctx, to_uint, is_nan, nan, norm)
+        ctx, to_uint, eq(ctx, exp, weakint(ctx, 0)), tiny, where(ctx, to_uint, is_nan, nan, norm)
     );
     return bitcast(ctx, binary(ctx, POLY_OP_OR, to_uint, sign, magnitude), to);
   }
 
-  if (fe >= te && fm > tm) {
+  if (dtype_is(to, POLY_FLOAT16) && dtype_is(from, POLY_FLOAT32)) return round_half(ctx, v, true);
+  if (fs > ts && fe >= te && fm > tm) {
     PolyUOp *bits = bitcast(ctx, f2f_clamp(ctx, bitcast(ctx, v, from), to), from_uint);
     PolyUOp *sign = binary(
         ctx, POLY_OP_AND, from_uint, shr(ctx, bits, fs - ts), weakint(ctx, INT64_C(1) << (ts - 1))
@@ -1096,40 +1148,34 @@ static PolyUOp *f2f_store(
     PolyDType to
 ) {
   int64_t lanes = poly_uop_max_numel(ctx, val);
-  if (lanes < 1 || lanes > INT32_MAX) return NULL;
-  if (lanes == 1) {
-    PolyUOp **src = malloc((size_t)store->n_src * sizeof(*src));
-    if (!src) return NULL;
-    memcpy(src, store->src, (size_t)store->n_src * sizeof(*src));
-    src[0] = idx;
-    src[1] = f2f(ctx, bitcast(ctx, val, f2f_dt(to)), to, from);
-    PolyUOp *ret = src[1] ? replace(ctx, store, store->dtype, src) : NULL;
-    free(src);
-    return ret;
-  }
-  PolyUOp **stores = malloc((size_t)lanes * sizeof(*stores));
-  PolyUOp **src = malloc((size_t)store->n_src * sizeof(*src));
-  if (!stores || !src) {
-    free(stores);
-    free(src);
-    return NULL;
-  }
-  memcpy(src, store->src, (size_t)store->n_src * sizeof(*src));
-  for (int64_t i = 0; i < lanes; i++) {
-    PolyUOp *lane = weakint(ctx, i);
-    PolyUOp *lane_val = poly_uop_index(ctx, val, &lane, 1);
-    src[0] = poly_reindex(ctx, idx, (int)i, 1);
-    src[1] = lane_val ? f2f(ctx, bitcast(ctx, lane_val, f2f_dt(to)), to, from) : NULL;
-    stores[i] = src[0] && src[1] ? replace(ctx, store, store->dtype, src) : NULL;
-    if (!stores[i]) {
-      free(stores);
-      free(src);
-      return NULL;
+  if (store->n_src != 2 || lanes < 1 || lanes > UINT16_MAX) return NULL;
+  PolyUOp *single = NULL;
+  PolyUOp **stores = lanes == 1 ? &single : malloc((size_t)lanes * sizeof(*stores));
+  if (!stores) return NULL;
+  PolyUOp *ret = NULL;
+  for (int i = 0; i < lanes; i++) {
+    PolyUOp *v = val, *address = idx;
+    if (lanes > 1) {
+      PolyUOp *lane = weakint(ctx, i);
+      v = poly_uop_index(ctx, val, &lane, 1);
+      address = poly_reindex(ctx, idx, i, 1);
     }
+    if (!v || !address) goto done;
+    /* A terminal CAST, including a lane of a STACK, rounds once here.
+     * Other consumers of that same CAST still need the rounded value. */
+    if (dtype_is(v->dtype, from)) {
+      if (v->op != POLY_OP_CAST || v->n_src != 1) goto done;
+      v = cast(ctx, v->src[0], to);
+    }
+    PolyUOp *bits = v ? bitcast(ctx, v, f2f_dt(to)) : NULL;
+    PolyUOp *value = bits ? f2f(ctx, bits, to, from) : NULL;
+    if (!value || !(stores[i] = replace(ctx, store, store->dtype, (PolyUOp *[]){address, value})))
+      goto done;
   }
-  PolyUOp *ret = poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, stores, (int)lanes, poly_arg_none());
-  free(stores);
-  free(src);
+  ret = lanes == 1 ? single
+                   : poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, stores, (int)lanes, poly_arg_none());
+done:
+  if (stores != &single) free(stores);
   return ret;
 }
 
@@ -1213,9 +1259,11 @@ static PolyUOp *float_bitcast_to(PolyCtx *ctx, PolyUOp *bc, const PolyBindings *
 static PolyUOp *float_cast(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   PolyFloatDecompContext *fctx = float_ctx();
   PolyUOp *val = poly_bind(b, "val");
-  return fctx && val && dtype_is(x->dtype, fctx->from)
-             ? f2f_clamp(ctx, cast(ctx, val, fctx->to), fctx->from)
-             : NULL;
+  if (!fctx || !val || !dtype_is(x->dtype, fctx->from)) return NULL;
+  PolyUOp *wide = cast(ctx, val, fctx->to);
+  return dtype_is(fctx->from, POLY_FLOAT16)
+             ? round_half(ctx, bitcast(ctx, wide, POLY_UINT32), false)
+             : f2f_clamp(ctx, wide, fctx->from);
 }
 
 static PolyUOp *float_const(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
@@ -1261,8 +1309,13 @@ static PolyUOp *float_store_bitcast(PolyCtx *ctx, PolyUOp *st, const PolyBinding
 static PolyUOp *float_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
   PolyFloatDecompContext *fctx = float_ctx();
   PolyUOp *idx = poly_bind(b, "idx"), *val = poly_bind(b, "val");
-  if (!fctx || !idx || !val || !dtype_is(val->dtype, fctx->to)) return NULL;
+  if (!fctx || !idx || !val) return NULL;
   if (idx->op == POLY_OP_CAST && idx->n_src == 1) idx = idx->src[0];
+  if (dtype_is(fctx->from, POLY_FLOAT16) && dtype_is(idx->dtype, fctx->from) &&
+      dtype_is(val->dtype, fctx->from) && (val->op == POLY_OP_CAST || val->op == POLY_OP_STACK))
+    idx = rewrite_index(ctx, idx, fctx);
+  else if (!dtype_is(val->dtype, fctx->to))
+    return NULL;
   return tagged_float(idx, fctx->from) ? f2f_store(ctx, st, idx, val, fctx->from, fctx->to) : NULL;
 }
 

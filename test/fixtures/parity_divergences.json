@@ -51,6 +51,45 @@
       "close_when": "The pin initializes unbuffered destinations independently and the view, gradient and optimizer checks pass."
     },
     {
+      "id": "PG-DIV-115",
+      "status": "approved",
+      "stages": ["codegen", "execution"],
+      "area": "Emulated binary16 storage and explicit casts",
+      "tinygrad": "The half conversion can flush subnormals, overflow below the midpoint, map a NaN to infinity or omit rounding of a fused narrowing cast.",
+      "polygrad": "Decode half subnormals and round float32 to nearest even at storage and explicit cast boundaries, preserving signed zero, infinities and NaNs. Leave ordinary widened arithmetic unchanged.",
+      "rationale": "Eliminating a temporary must preserve the observable rounding of the requested type.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/decomp/dtype.py", "src/codegen/decomp/dtype.c:round_half", "test/test_f16.c:cast_f32_to_f16_ieee_edges_e2e", "test/test_codegen.c:float_dtype_decomposition_uses_shaped_load_store_lanes", "py/tests/test_correctness.py:test_half_storage_and_fused_conversion", "js/test/test_tensor.js"],
+      "close_when": "The pin matches IEEE binary16 rounding and exceptional classes for stored and fused casts."
+    },
+    {
+      "id": "PG-DIV-114",
+      "status": "approved",
+      "stages": ["tensor", "autograd"],
+      "area": "FP16 softmax and log-softmax normalization",
+      "tinygrad": "A uniform row of 65536 half values can produce zero total probability and negative infinite log probabilities.",
+      "polygrad": "Normalize half inputs in float32 and cast the result to the requested type. For narrowing after a wider shift use float32 when the denominator can exceed the finite half range.",
+      "rationale": "The sum of shifted exponentials can overflow half even when every term and the final output fit.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py", "src/tensor.c:softmax_root", "py/tests/test_tensor.py:test_half_normalization_long_row_and_gradient", "js/test/test_tensor.js"],
+      "graph_pairs": {
+        "default_dtype_float16_cross_entropy_raw": {"tinygrad": "31ed7bbb1811c5c707f84a29a0d9b3a466ae1c9a3117c7511ec06560414d8def", "polygrad": "1221b67a1c77a3c9864c82c5c129637acdf99dae30917cbc7059fcf622800025"},
+        "default_dtype_float64_cross_entropy_raw": {"tinygrad": "c5507a18899149ed1356ca079c2b73b4ee8e054203a5c07879668da8806b3280", "polygrad": "d31590bb36b5fb89b7f59e8455686b53d367324d18ffe5dcd09e04506e265612"},
+        "log_softmax_float16": {"tinygrad": "bff8df4498c31d843fd571534a41b7891f7095544e3e2910c24df64b60ea98b7", "polygrad": "fabeeb2cd4ccb57d617aa11ea90c7922077209ee6f1953861841c99b6dad2d88"},
+        "log_softmax_float16_acc_float32": {"tinygrad": "b7d000cf91bccebd2bebce171c706616871e8544ac4251b5f1fab07fc0db1f0f", "polygrad": "7350ee086f1aae0659824ade6b5820f5e093fa7c7e1a5d6b1a5d65dd01a55fe8"},
+        "sdpa_core_bias_float16": {"tinygrad": "7c2dc107e57c7c2fe314b8299e77d0ecad9914a8066086d3d8ce40fd5a1be041", "polygrad": "43b66fb093c45d6d4f5e1802967ed9e16f799d9c75b5f39efcd338ca9f65bbc3"},
+        "sdpa_core_bool_float16": {"tinygrad": "909507eff1dd4f9e8c449c7fd9a605b2309d19ae1b82ab0fc7e981024749459d", "polygrad": "a07e1ebb970d8f1123a2a8f26bee1a382f434e70bbc66b8869df037ab0c03621"},
+        "sdpa_core_causal_float16": {"tinygrad": "b1eacb12c35bf86b1d2204b271c3f5de60b18538e037a9a95f33053b51953583", "polygrad": "fb794cc0f2bcb17c4b07535cd888e39570fa19f7a274fa30655b49350ee6bbdf"},
+        "sdpa_core_empty_float16": {"tinygrad": "94ef5b4a651dcd3f0a4355f2623e97545c21b2b3c05c737e81f53aecb7b5ad30", "polygrad": "77a7c75c3621b11ea0b815c5760a8ed2ba6aafcc5120bf20a4cb0e8c60baee21"},
+        "sdpa_core_gqa_float16": {"tinygrad": "7dbae0415145388a7238370bba13745711b1d40976eb306c14c6cd343afcf77b", "polygrad": "225068e497afbf3d2b3aeb27289734817ec803987658d1b0f825e6a66a1663d2"},
+        "sdpa_core_plain_float16": {"tinygrad": "87dbee119302a3bdf265e9491defc4ff93ce1c20ca80ee55025ba8ad00a386fc", "polygrad": "45abd9ffe2ef36eddbba61c02cb3ec9360882bdad5029b615d19566add12c7b6"},
+        "softmax_float16": {"tinygrad": "45d3f8ec7f40d3d5136eb2bbb48977db8914345a3d593f36f7418a67f61ed787", "polygrad": "23066c424bdd1438940f4779661034816905a7e9c1d04cd6f15fb652f8901c6e"},
+        "softmax_float16_acc_float32": {"tinygrad": "d2aa177d6fb8c8c0d34842904c43c8a857e372f3da814cb3faf86259e70c198e", "polygrad": "cb8e253fd1d85018dd98cc027bd2e624a73353dd1dfc8a32f892583654a3577c"},
+        "softmin_float16_acc_float32": {"tinygrad": "7cc471116b3cfafcca77f173ac6181765e24d648690103d1a8ed5af6fb3a08bd", "polygrad": "1d24890ad32833f9153d967c4b601cbe794fcdf8c547869767e0eab563f31abd"}
+      },
+      "close_when": "The pin computes finite, correctly normalized long rows and their gradients."
+    },
+    {
       "id": "PG-DIV-110",
       "status": "approved",
       "stages": ["autograd", "tensor"],

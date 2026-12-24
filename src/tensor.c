@@ -7202,22 +7202,32 @@ static PolyUOp *softmax_root(
 ) {
   if (!ctx || !x) return NULL;
   int64_t axis64 = axis;
-  /* Pinned mixin/op.py:_softmax shifts in the input dtype. Casting before
-   * subtraction can round distinct large logits to the same value. Keep
-   * ordinary keepdim broadcasting to retain exact symbolic dimensions. */
+  /* The shifted exponentials fit half, their sum need not. Widen half
+   * inputs through normalization and round only the public result.
+   * Keep narrowing casts after the shift as in mixin/op.py:_softmax. */
+  bool half = poly_dtype_eq(x->dtype, POLY_FLOAT16);
+  bool round_half = half && (!dtype || poly_dtype_eq(*dtype, POLY_FLOAT16));
+  if (!half && dtype && poly_dtype_eq(*dtype, POLY_FLOAT16)) {
+    /* Each term is at most 1. Retain the requested post-shift narrowing
+     * only where the largest possible denominator fits in half. */
+    PolyShape shape = poly_uop_max_shape_cached(ctx, x);
+    int ax = axis < 0 && shape.ndim > 0 ? axis + shape.ndim : axis;
+    if (ax >= 0 && ax < shape.ndim && shape.dims) round_half = shape.dims[ax] > 65504;
+  }
+  if (half) x = poly_uop_cast(ctx, x, POLY_FLOAT32);
+  if (!x) return NULL;
   PolyUOp *m = poly_max_axes_root(ctx, x, &axis64, 1, true);
   m = m ? poly_uop_detach(ctx, m) : NULL;
   PolyUOp *shifted = m ? poly_uop_sub(ctx, x, m) : NULL;
-  if (shifted && dtype) shifted = poly_uop_cast(ctx, shifted, *dtype);
+  if (shifted && dtype) shifted = poly_uop_cast(ctx, shifted, round_half ? POLY_FLOAT32 : *dtype);
   PolyUOp *e = shifted ? poly_uop_exp(ctx, shifted) : NULL;
   PolyUOp *sum = e ? poly_sum_axes_root(ctx, e, &axis64, 1, true) : NULL;
   if (!sum) return NULL;
-  if (logarithmic) {
-    PolyUOp *log_sum = poly_uop_log(ctx, sum);
-    return log_sum ? poly_uop_sub(ctx, shifted, log_sum) : NULL;
-  }
-  PolyUOp *reciprocal = poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, sum);
-  return reciprocal ? poly_uop_mul(ctx, e, reciprocal) : NULL;
+  PolyUOp *scale =
+      logarithmic ? poly_uop_log(ctx, sum) : poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, sum);
+  if (!scale) return NULL;
+  PolyUOp *out = logarithmic ? poly_uop_sub(ctx, shifted, scale) : poly_uop_mul(ctx, e, scale);
+  return out && round_half ? poly_uop_cast(ctx, out, POLY_FLOAT16) : out;
 }
 
 PolyUOp *poly_uop_softmax(PolyCtx *ctx, PolyUOp *x, int axis) {
