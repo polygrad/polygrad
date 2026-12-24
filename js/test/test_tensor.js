@@ -2979,6 +2979,14 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await flattened.toArray(), Array.from({ length: 32 }, (_, i) => i))
   })
 
+  await test('clone of a pending transfer keeps an independent snapshot', async () => {
+    const source = new Tensor(Float32Array.of(1, 2, 3, 4))
+    const snapshot = await source.clone().realizeAsync()
+    await source.assign(source.mul(2)).realizeAsync()
+    assertClose(await snapshot.toArrayAsync(), [1, 2, 3, 4], 0)
+    assertClose(await source.toArrayAsync(), [2, 4, 6, 8], 0)
+  })
+
   await test('clone is lazy separate and preserves state', async () => {
     const source = Tensor.empty([4], { dtype: 'float32' }).is_param_(false)
     source.copyFrom(new Float32Array([1, 2, 3, 4]))

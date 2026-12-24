@@ -11,6 +11,34 @@ from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
 
 
+@pytest.mark.parametrize('prepare', ['list', 'array', 'realized'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_clone_isolation(prepare, reverse):
+    values = np.arange(1, 5, dtype=np.float32)
+    a = Tensor(values.copy() if prepare == 'array' else values.tolist())
+    if prepare == 'realized':
+        a.realize()
+    view = a[1:3]
+    b = a.clone().realize()
+    if reverse:
+        a, b = b, a
+    a.assign(a * 2).realize()
+    np.testing.assert_array_equal(a.numpy(), 2 * values)
+    np.testing.assert_array_equal(b.numpy(), values)
+    np.testing.assert_array_equal(view.numpy(), values[1:3] * (1 if reverse else 2))
+
+
+def test_two_pending_clones_realized_together():
+    x = Tensor([2., 3.])
+    a, b = x.clone(), x.clone()
+    Tensor.realize(a, b)
+    a.assign(a * 2).realize()
+    x.assign(x + 1).realize()
+    np.testing.assert_array_equal(x.numpy(), [3, 4])
+    np.testing.assert_array_equal(a.numpy(), [4, 6])
+    np.testing.assert_array_equal(b.numpy(), [2, 3])
+
+
 @pytest.mark.parametrize('dtype', [np.int64, np.uint64])
 @pytest.mark.parametrize('emulate', [False, True])
 @pytest.mark.parametrize('result,precision', [(np.float32, 24), (np.float64, 53)])

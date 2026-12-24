@@ -734,22 +734,8 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
     ret = poly_callify_tag_uop(ctx, tctx, u, ret);
     if (!ret) return NULL;
 
-    /* Pinned callify.py:32-39 merges a creation-COPY tag into the assignment
-     * AFTER, clears the COPY tag, and preserves ordered (AFTER, COPY)
-     * provenance so both originals finalize to the assignment destination. */
-    PolyUOp *copy = assign_store->n_src >= 2 ? assign_store->src[1] : NULL;
-    if (assign_store->n_src == 2 && copy && copy->op == POLY_OP_COPY &&
-        poly_callify_tag_ids(ret, NULL, NULL) && poly_callify_tag_ids(copy, NULL, NULL)) {
-      PolyUOp *untagged_copy = poly_callify_rebuild_without_tag(ctx, copy, NULL);
-      PolyUOp *store_src[2] = {assign_store->src[0], untagged_copy};
-      PolyUOp *untagged_store =
-          untagged_copy ? poly_rebuild_with_sources(ctx, assign_store, store_src) : NULL;
-      PolyUOp *after_src[2] = {ret->src[0], untagged_store};
-      PolyUOp *merged =
-          untagged_store ? poly_callify_merge_tagged_uops(ctx, ret, after_src, ret, copy) : NULL;
-      if (!merged) return NULL;
-      ret = merged;
-    }
+    /* PG-DIV-094: a creation COPY on the RHS can have other readers.
+     * Its tag must resolve to its own buffer, independently of the STORE. */
   }
 
   /* Pinned apply_after records the original untagged AFTER immediately, even

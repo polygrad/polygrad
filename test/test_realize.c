@@ -3815,6 +3815,28 @@ TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
 }
 #endif
 
+TEST(realize, clone_keeps_creation_copy_independent) {
+  PolyCtx *ctx = poly_ctx_new();
+  float initial = 2.0f;
+  PolyUOp *host = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_HOST);
+  poly_buffer_set(ctx, host, &initial, sizeof(initial), POLY_DEVICE_HOST);
+  PolyUOp *copy = poly_uop_copy_to_device(ctx, host, poly_device_uop(ctx, POLY_DEVICE_CPU));
+  PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *after = poly_uop_after(ctx, dst, poly_uop_store_val(ctx, dst, copy));
+  PolyUOp **orig = NULL, **repl = NULL, *out = NULL, *copy_out = NULL;
+  int count = 0;
+  ASSERT_NOT_NULL(poly_transform_to_call_with_map(ctx, &after, 1, &out, &orig, &repl, &count));
+  for (int i = 0; i < count; ++i)
+    if (orig[i] == copy) copy_out = repl[i];
+  free(orig);
+  free(repl);
+  ASSERT_PTR_EQ(poly_uop_get_buffer_identity(out), dst);
+  ASSERT_NOT_NULL(poly_uop_get_buffer_identity(copy_out));
+  ASSERT_PTR_NEQ(poly_uop_get_buffer_identity(copy_out), dst);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyCtx *ctx = poly_ctx_new();
 
@@ -3829,7 +3851,7 @@ TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyUOp *after = poly_uop(ctx, POLY_OP_AFTER, POLY_FLOAT32, after_src, 2, poly_arg_none());
   ASSERT_NOT_NULL(after);
 
-  /* Pinned add_tags merges a creation COPY tag into this assignment AFTER.
+  /* Here the creation COPY is itself the destination of the write.
    * Keep live tensors for both original UOps to prove finalize_after's two
    * becomes-map entries, while the executable consumer reads the new value. */
   PolyTensor *counter = physical_tensor_from_uop(ctx, after, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);

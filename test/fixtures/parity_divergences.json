@@ -25,6 +25,20 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-094",
+      "kind": "upstream_backport",
+      "upstream_commits": ["0811d78eaaddb349c0d1dd11f37f853c0964a1c5"],
+      "status": "approved",
+      "stages": ["callify", "realize"],
+      "area": "Independent creation COPY on an assignment RHS",
+      "tinygrad": "Callify can finalize a live creation COPY to the destination of a different tensor.",
+      "polygrad": "Keep separate finalization tags for the copied source and the assignment. Preserve tagging of creation and disk transfers.",
+      "rationale": "A realized clone of a pending transfer must survive a write to either tensor. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/engine/realize.c", "test/test_realize.c:clone_keeps_creation_copy_independent", "py/tests/test_correctness.py:test_clone_isolation"],
+      "close_when": "The pinned callify preserves both independent copies and actual destination aliases."
+    },
+    {
       "id": "PG-DIV-093",
       "kind": "upstream_backport",
       "upstream_commits": ["db673fb589e8db440ca0dcec13ce3723b57017fe", "4a4501ebdfb511d4ffeec47eaa1bc9b80dc5dca6"],
