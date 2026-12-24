@@ -94,6 +94,48 @@ async function runJitTests(pg, filter = '', createRuntime) {
     } finally { await f.dispose() }
   })
 
+  await test('lifetime: typed replay matrix across logical policies', async () => {
+    for (const logical of ['always', 'never', 'until_realize']) {
+      const rt = await createRuntime({logical})
+      try {
+        for (const prep of ['plain', 'slice', 'contiguous', 'computed']) {
+          for (const [dtype, Type] of [['int32', Int32Array], ['uint32', Uint32Array], ['uint8', Uint8Array]]) {
+            for (const mode of ['direct', 'slice', 'contiguous']) {
+              const f = rt.jitAsync(x => {
+                const v = x.bitcast(dtype)
+                return [mode === 'slice' ? v.shrink([[0,1]]) : mode === 'contiguous' ? v.contiguous() : v, x.add(1)]
+              })
+              let captured
+              try {
+                for (let i = 1; i <= 4; i++) {
+                  let a = Float32Array.from({length: 8}, (_, k) => 100*i+k)
+                  let x = new rt.Tensor(a)
+                  if (prep === 'computed') {
+                    x = await x.add(1).realizeAsync()
+                    a = a.map(v => v+1)
+                  } else if (prep !== 'plain') {
+                    x = (await x.realizeAsync()).shrink([[4,8]])
+                    if (prep === 'contiguous') x = x.contiguous()
+                    a = a.slice(4)
+                  }
+                  const [v, y] = await f(x)
+                  // A WebGPU slice at byte offset 16 needs materialization.
+                  // Its capture output is reused, unlike a true input alias.
+                  if (i === 2) captured = v
+                  const bits = new Type(a.buffer)
+                  assertClose(await v.toArrayAsync(), mode === 'slice' ? bits.slice(0,1) : bits, 0)
+                  assertClose(await y.toArrayAsync(), a.map(v => v+1), 0)
+                  if (v !== captured) await v.dispose()
+                  await x.dispose()
+                }
+              } finally { await f.dispose(); await captured?.dispose() }
+            }
+          }
+        }
+      } finally { await rt.dispose() }
+    }
+  })
+
   await test('lifetime: Gram matrix of a flattened volume closes the split reduction', async () => {
     const k = 12 ** 3
     const f = pg.jitAsync(v => {

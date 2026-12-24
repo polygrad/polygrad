@@ -314,6 +314,12 @@ static bool tensor_holds_root(PolyCtx *ctx, PolyUOp *root, bool logical) {
   return false;
 }
 
+PolyUOp *poly_tensor_view_base(PolyUOp *u) {
+  while (u && u->n_src && tensor_assign_anchor_op(u->op))
+    u = u->src[0];
+  return u;
+}
+
 /* Upstream storage_base strips views and pending writes, not computations. */
 static PolyUOp *tensor_storage_base(PolyUOp *u) {
   while (u && u->n_src &&
@@ -819,7 +825,7 @@ PolyTensor *poly_tensor_create_result_like(
 
 PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor) {
   if (!tensor || !tensor->owner_ctx) return NULL;
-  PolyUOp *base = poly_uop_base(tensor->uop_physical);
+  PolyUOp *base = poly_tensor_view_base(tensor->uop_physical);
   /* Realization leaves CONTIGUOUS over a proven storage subrange intact.
    * There is no copy CALL to refresh that alias on replay. */
   if (base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1) {
@@ -838,36 +844,61 @@ PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor) {
 static PolyUOp *jit_logical_view_base(PolyUOp *root) {
   /* The physical alias proof precedes logical rebinding. A portable
    * marker has no residency on which to repeat that proof. */
-  PolyUOp *base = poly_uop_base(root);
-  return base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1 ? poly_uop_base(base->src[0])
-                                                                    : base;
+  PolyUOp *base = poly_tensor_view_base(root);
+  while (base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1)
+    base = poly_tensor_view_base(base->src[0]);
+  return base;
 }
 
-static PolyUOp *rebind_jit_view_root(PolyCtx *ctx, PolyUOp *view, PolyUOp *from, PolyUOp *to) {
-  PolyUOp *out = NULL;
-  if (!from || !to || from->op != POLY_OP_BUFFER || to->op != POLY_OP_BUFFER ||
-      poly_uop_numel(ctx, from) < 0 || poly_uop_numel(ctx, from) != poly_uop_numel(ctx, to) ||
-      !poly_dtype_eq(from->dtype, to->dtype))
-    return NULL;
-  return poly_uop_substitute_many_walk(ctx, &view, 1, &from, &to, 1, &out) ? NULL : out;
+/* A bound offset can change while every extent stays constant. Collect the
+ * bound nodes of the input view, stopping at storage, never its initializer. */
+static PolyUOp **jit_view_bindings(PolyUOp *u, int *n) {
+  *n = 0;
+  while (u && u->n_src &&
+         (poly_uop_literal_movement(u) || u->op == POLY_OP_BITCAST || u->op == POLY_OP_DETACH ||
+          u->op == POLY_OP_CONTIGUOUS))
+    u = u->src[0];
+  if (!u || u->op == POLY_OP_BUFFER) return NULL;
+  int count = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(NULL, u, &count);
+  if (!nodes) *n = -1;
+  for (int i = 0; nodes && i < count; ++i)
+    if (poly_uop_is_bound_var(nodes[i])) nodes[(*n)++] = nodes[i];
+  return nodes;
 }
 
 PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTensor *input) {
   PolyTensor *sources[] = {view, input};
   int state = tensor_result_logical_state(ctx, sources, 2);
   if (state < 0 || !view || !input || view->device != input->device) return NULL;
-  PolyUOp *physical = rebind_jit_view_root(
-      ctx, view->uop_physical, poly_tensor_jit_view_base(view), poly_tensor_jit_view_base(input)
-  );
-  PolyUOp *logical = NULL;
-  if (physical && state == POLY_LOGICAL_AVAILABLE) {
-    logical = rebind_jit_view_root(
-        ctx, view->uop_logical, jit_logical_view_base(view->uop_logical),
-        jit_logical_view_base(input->uop_logical)
-    );
+  PolyUOp *from = poly_tensor_jit_view_base(view), *to = poly_tensor_jit_view_base(input);
+  if (!from || !to || from->op != POLY_OP_BUFFER || to->op != POLY_OP_BUFFER ||
+      poly_uop_numel(ctx, from) < 0 || poly_uop_numel(ctx, from) != poly_uop_numel(ctx, to) ||
+      !poly_dtype_eq(from->dtype, to->dtype))
+    return NULL;
+
+  int n, m = 0;
+  PolyUOp **current = jit_view_bindings(input->uop_physical, &n);
+  PolyUOp **old = n > 0 ? jit_view_bindings(view->uop_physical, &m) : NULL;
+  PolyUOp *roots[] = {view->uop_physical, view->uop_logical};
+  int count = state == POLY_LOGICAL_AVAILABLE ? 2 : 1;
+  int rc = n < 0 || m < 0;
+  for (int i = 0; !rc && i < m; ++i)
+    for (int j = 0; !rc && j < n; ++j)
+      if (old[i]->src[0] == current[j]->src[0] && old[i] != current[j])
+        rc = poly_uop_substitute_many_walk(ctx, roots, count, &old[i], &current[j], 1, roots);
+  poly_uop_toposort_free(old);
+  poly_uop_toposort_free(current);
+  if (!rc) rc = poly_uop_substitute_many_walk(ctx, roots, 1, &from, &to, 1, roots);
+  if (!rc && count == 2) {
+    from = jit_logical_view_base(roots[1]);
+    to = jit_logical_view_base(input->uop_logical);
+    if (!from || !to || !poly_dtype_eq(from->dtype, to->dtype)) return NULL;
+    rc = poly_uop_substitute_many_walk(ctx, roots + 1, 1, &from, &to, 1, roots + 1);
   }
+  if (rc) return NULL;
   return poly_tensor_create_result(
-      ctx, sources, 2, logical, physical, POLY_TENSOR_VALUE, input->device
+      ctx, sources, 2, count == 2 ? roots[1] : NULL, roots[0], POLY_TENSOR_VALUE, input->device
   );
 }
 
@@ -2367,8 +2398,6 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   return *p && (!logical || *l);
 }
 
-/* Optimizer batches already have STOREs. For ordinary assignment select
- * the destination first so no discarded write enters the intern table. */
 /* A SHRINK can select one coordinate of a broadcast axis. Follow the
  * selected extents through permutations. A reshape loses that proof. */
 static bool tensor_assign_repeats(PolyCtx *ctx, PolyUOp *u) {
@@ -2393,11 +2422,14 @@ static bool tensor_assign_repeats(PolyCtx *ctx, PolyUOp *u) {
         if (selected[i] > (i < rank - n ? 1 : axes[i - (rank - n)])) return true;
       if (n < rank) memmove(selected, selected + rank - n, (size_t)n * sizeof(*selected));
       rank = n;
-    } else rank = -1;
+    } else
+      rank = -1;
   }
   return false;
 }
 
+/* Optimizer batches already have STOREs. For ordinary assignment select
+ * the destination first so no discarded write enters the intern table. */
 static PolyTensor *tensor_assign_publish(
     PolyCtx *ctx,
     PolyTensor *target,

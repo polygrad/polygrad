@@ -7,7 +7,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from polygrad import Context, Device, Jit, Tensor, Variable, create, nn
+from polygrad import Context, Device, Jit, Tensor, Variable, create, dtypes, nn
 from polygrad.helpers import POLY_TUNE, TRAINING
 from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
@@ -1173,3 +1173,65 @@ def test_jit_scalar_arguments_are_static(a, b):
     assert count.item() == 2
     with Context(JIT=0):
         assert run(x, b).item() == b
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('prepare', ['computed', 'plain', 'slice', 'contiguous'])
+@pytest.mark.parametrize('dtype', ['int32', 'int16', 'uint8', 'uint32'])
+@pytest.mark.parametrize('output', ['direct', 'slice', 'contiguous'])
+def test_jit_returns_current_bitcast(logical, prepare, dtype, output):
+    with create(device='cpu', logical=logical) as rt:
+        @rt.jit
+        def f(t):
+            v = t.bitcast(getattr(dtypes, dtype))
+            return (v[:1] if output == 'slice' else v.contiguous() if output == 'contiguous' else v), t+1
+
+        for i in range(4):
+            a = np.arange(12, dtype='f').reshape(3, 4) + i*100
+            x = rt.Tensor(a.copy())
+            if prepare == 'computed':
+                x, a = (x + 1).realize(), a + 1
+            if prepare in ('slice', 'contiguous'):
+                x, a = x.realize()[1:], a[1:]
+                if prepare == 'contiguous':
+                    x = x.contiguous()
+            v, y = f(x)
+            if i == 1:
+                state = v.logical_state
+            if i > 1:
+                assert v.logical_state == state
+            np.testing.assert_array_equal(y.numpy(), a + 1)
+            np.testing.assert_array_equal(v.numpy(), (a[:1] if output == 'slice' else a).view(dtype))
+            v.dispose()
+
+
+def test_jit_bitcast_input():
+    f = Jit(lambda t: t + 1)
+    for i in range(4):
+        t = Tensor(np.arange(i, i + 2, dtype=np.int32)).realize()
+        np.testing.assert_array_equal(f(t.bitcast(dtypes.uint32)).numpy(), [i+1, i+2])
+
+
+def test_jit_constant_length_changing_offset():
+    offset = Variable('offset', 0, 8)
+    f = Jit(lambda t: (t[:1], t + 1))
+    for i, start in enumerate((0, 2, 4, 8)):
+        data = np.arange(24, dtype=np.float32).reshape(12, 2) + 100*i
+        pos = offset.bind(start)
+        x = Tensor(data.copy()).realize().shrink(((pos, pos+4), (0, 2)))
+        row, out = f(x)
+        np.testing.assert_array_equal(out.numpy(), data[start:start+4] + 1)
+        np.testing.assert_array_equal(row.numpy(), data[start:start+1])
+
+
+def test_jit_two_offsets_on_one_buffer():
+    r, c = Variable('row', 0, 4), Variable('col', 0, 3)
+    data = np.arange(48, dtype=np.float32).reshape(8,6)
+    x = Tensor(data.copy()).realize()
+    f = Jit(lambda t: (t[:1], t + 1))
+    for i, j in ((0,1), (2,1), (2,3), (4,0)):
+        a, b = r.bind(i), c.bind(j)
+        row, out = f(x.shrink(((a, a+4), (b, b+3))))
+        expected = data[i:i+4,j:j+3]
+        np.testing.assert_array_equal(out.numpy(), expected + 1)
+        np.testing.assert_array_equal(row.numpy(), expected[:1])

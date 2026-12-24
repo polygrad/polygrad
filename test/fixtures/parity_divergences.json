@@ -135,6 +135,18 @@
       "close_when": "The pin respects receiver identity, key bindings and scalar specialization."
     },
     {
+      "id": "PG-DIV-099",
+      "status": "approved",
+      "stages": ["jit", "tensor"],
+      "area": "Replay typed aliases with current storage and symbolic offsets",
+      "tinygrad": "The captured input and offset can survive in returned slices and bitcasts.",
+      "polygrad": "Return input views on current storage, including typed views. Match implicit offset bindings by their variable and rebind the available logical view separately.",
+      "rationale": "Returning a view must expose the current invocation even when only an offset changes. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_jit_tensor_base", "src/tensor.c:poly_tensor_rebind_jit_view", "py/tests/test_correctness.py:test_jit_returns_current_bitcast", "py/tests/test_correctness.py:test_jit_bitcast_input", "py/tests/test_correctness.py:test_jit_constant_length_changing_offset", "js/test/test_jit.js"],
+      "close_when": "The pin rebinds the current storage and all implicit and explicit variables on returned views."
+    },
+    {
       "id": "PG-DIV-097",
       "status": "approved",
       "stages": ["autograd", "frontend"],

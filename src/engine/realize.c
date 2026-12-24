@@ -15,7 +15,7 @@
 #include "uop/upat.h"
 #include "schedule/rangeify.h"
 #include "schedule/schedule.h"
-#include "tensor.h"
+#include "tensor_internal.h"
 #include "utils.h"
 
 #include <limits.h>
@@ -2092,12 +2092,6 @@ int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
   return ret;
 }
 
-static PolyUOp *result_base(PolyUOp *u) {
-  while ((u = poly_uop_base(u)) && u->op == POLY_OP_BITCAST && u->n_src)
-    u = u->src[0];
-  return u;
-}
-
 /* The complete rewrite includes intermediates, even when only their consumer
  * was requested. Keep one producer and order a copy after its STORE for each
  * equal result. The existing snapshots own every changed root until commit. */
@@ -2112,12 +2106,12 @@ static PolyUOp *separate_results(
   CallifyUOps effects = {0};
   PolyUOp *result = NULL;
   for (int i = 0; i < n; i++) {
-    PolyUOp *old = snap[i].physical, *base = result_base(old);
+    PolyUOp *old = snap[i].physical, *base = poly_tensor_view_base(old);
     if (!base || base->op == POLY_OP_AFTER || base->op == POLY_OP_COPY ||
         poly_uop_has_buffer_identity(base))
       continue;
     PolyTensor *t = snap[i].tensor;
-    PolyUOp *u = t->uop_physical, *buf = result_base(u);
+    PolyUOp *u = t->uop_physical, *buf = poly_tensor_view_base(u);
     if (!buf || buf->op != POLY_OP_BUFFER) continue;
     if (!seen && !(seen = poly_map_try_new((size_t)n * 2))) goto done;
     uint32_t h = poly_ptr_hash(old);
@@ -2130,7 +2124,7 @@ static PolyUOp *separate_results(
     for (int j = 0; j < sink->n_src; j++) {
       PolyUOp *e = sink->src[j];
       if (e->op == POLY_OP_AFTER && e->n_src == 2 && e->src[1]->op == POLY_OP_STORE &&
-          result_base(e->src[0]) == buf)
+          poly_tensor_view_base(e->src[0]) == buf)
         producer = e->src[1];
     }
     if (!producer) continue;

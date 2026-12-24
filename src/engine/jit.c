@@ -10,7 +10,7 @@
 #include "device.h"
 #include "uop/upat.h"
 #include "schedule/memory.h"
-#include "tensor.h"
+#include "tensor_internal.h"
 #include "utils.h"
 
 #include <limits.h>
@@ -93,15 +93,9 @@ static void poly_jit_clear(PolyJit *jit) {
 }
 
 static PolyUOp *poly_jit_tensor_base(PolyTensor *tensor) {
-  PolyUOp *current = poly_tensor_uop(tensor);
-  /* Pinned tinygrad prepares JIT inputs with u.base, where base traverses
-   * movement views, MULTI, and DETACH. Keep this local to JIT: global
-   * has_buffer_identity intentionally does not make SHRINK/PERMUTE/etc.
-   * storage identities. */
-  while (current && current->n_src >= 1 &&
-         (poly_opset_has(POLY_GROUP_MOVEMENT, current->op) || current->op == POLY_OP_UNSHARD ||
-          current->op == POLY_OP_DETACH))
-    current = current->src[0];
+  PolyUOp *current = poly_tensor_view_base(poly_tensor_uop(tensor));
+  while (current && current->n_src && current->op == POLY_OP_UNSHARD)
+    current = poly_tensor_view_base(current->src[0]);
   return current;
 }
 
