@@ -931,20 +931,6 @@ class Tensor:
             raise RuntimeError("Tensor.assign requires core PolyTensor handles")
         return _ffi._lib.poly_tensor_assign(self._ctx, self._tensor, value._tensor)
 
-    @staticmethod
-    def _core_realize_batch(ctx, targets, *, update_stats=True):
-        author = getattr(_jit_author, 'jit', None)
-        if author is not None and ctx != author._ctx:
-            from .jit import JitError
-            raise JitError('captured computations must share one Runtime')
-        n = len(targets)
-        in_arr = (_ffi._ptr * n)(*[t._tensor for t in targets])
-        out_arr = (_ffi._ptr * n)()
-        rc = _ffi._lib.poly_realize_tensors_ex(ctx, in_arr, n, out_arr, bool(update_stats))
-        if rc != 0:
-            return rc, []
-        return 0, [out_arr[i] for i in range(n)]
-
     # --- Properties ---
 
     def _wrap_root(self, slot, raw):
@@ -1333,21 +1319,17 @@ class Tensor:
         Batches tensors into the shared core realization path, which publishes
         the becomes-map to every live PolyTensor before scheduling."""
         self._check_runtime(*lst)
-        targets = []
-        seen = set()
-        for x in (self,) + lst:
-            current_raw = Tensor._core_uop_raw(x._tensor)
-            device_id = int(_ffi._lib.poly_tensor_device(x._tensor))
-            key = (_ptr_value(current_raw), device_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            targets.append(x)
-        if not targets:
-            return self
-        rc, _ = Tensor._core_realize_batch(
-            self._ctx, targets, update_stats=do_update_stats
-        )
+        author = getattr(_jit_author, 'jit', None)
+        if author is not None and self._ctx != author._ctx:
+            from .jit import JitError
+            raise JitError('captured computations must share one Runtime')
+        # Equal roots can belong to distinct writable results. The core
+        # groups computations and updates the original Tensor handles.
+        targets = (self, *lst)
+        n = len(targets)
+        batch = _ffi._ptr * n
+        inputs = batch(*[t._tensor for t in targets])
+        rc = _ffi._lib.poly_realize_tensors_ex(self._ctx, inputs, n, batch(), bool(do_update_stats))
         if rc != 0:
             devices = ', '.join(sorted({str(t._device) for t in targets}))
             raise _ffi.context_exception(self._ctx, f'poly_realize_tensors failed for device(s): {devices}')

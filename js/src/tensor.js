@@ -488,6 +488,15 @@ function createBoundTensorClass(runtime) {
       if (tensor) ffi.poly_tensor_release(tensor)
     }
   }
+  function realizationHandles(tensors) {
+    // Separate Wasm heaps can issue the same pointer. Validate the runtime
+    // before handing any handle to the core, which groups equal expressions.
+    return tensors.map(t => {
+      if (t._rt !== _runtime) throw new Error('Tensor belongs to another Runtime')
+      t._requireLive()
+      return t._tensor
+    })
+  }
   function withTensorAsync(tensors, fn) {
     // Every participant in a batched call must join its completion on dispose.
     const owners = [...new Set(tensors)]
@@ -1018,23 +1027,6 @@ function createBoundTensorClass(runtime) {
       if (!this._tensor) throw new Error('Tensor has no core PolyTensor')
       return ffi.poly_tensor_to_device_name(this._ctx, this._tensor, String(device))
     }
-    static _coreRealizeBatch(ctx, targets) {
-      const realized = ffi.poly_realize_tensors(ctx, targets.map(t => t._tensor))
-      if (!realized || realized.length !== targets.length) {
-        throw new Error('poly_realize_tensors failed')
-      }
-      return realized
-    }
-
-    static async _coreRealizeBatchAsync(ctx, targets) {
-      const fn = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
-      const realized = await fn(ctx, targets.map(t => t._tensor))
-      if (!realized || realized.length !== targets.length) {
-        throw new Error('poly_realize_tensors failed')
-      }
-      return realized
-    }
-
     get _uop() { return this._currentUopRaw() }
     get _buffer() {
       const raw = this._currentUopRaw()
@@ -1160,51 +1152,24 @@ function createBoundTensorClass(runtime) {
       return candidates.filter((_, i) => selected[i])
     }
 
-    _realizeWith(realizeBatch, ...lst) {
-      // Triggers the computation needed to create these Tensor(s). The core
-      // decides whether a buffer identity is already current on the requested
-      // device or still needs an allocation/copy.
-      const { ffi, ctx } = this._rt._core
-      const tensors = [this, ...lst]
+    realize(...lst) {
+      requireSyncHostBridge('realize()', 'realizeAsync()')
+      const handles = realizationHandles([this, ...lst])
       if (!ffi.poly_realize_tensors) throw new Error('poly_realize_tensors is required')
-      const targets = []
-      const seen = new Set()
-      for (const t of tensors) {
-        // Different Wasm heaps can reuse the same numeric C pointer. Compare
-        // runtime owners before even querying a foreign Tensor handle.
-        if (t._rt !== this._rt) throw new Error('Tensor belongs to another Runtime')
-        const key = `${uopKey(t._currentUopRaw())}:${tensorDevice(t._tensor)}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        targets.push(t)
-      }
-      if (!targets.length) return this
-      realizeBatch.call(Tensor, ctx, targets)
+      const realized = ffi.poly_realize_tensors(this._ctx, handles)
+      if (realized?.length !== handles.length) throw new Error('poly_realize_tensors failed')
       return this
     }
 
-    realize(...lst) {
-      requireSyncHostBridge('realize()', 'realizeAsync()')
-      return this._realizeWith(Tensor._coreRealizeBatch, ...lst)
+    static async _coreRealizeBatchAsync(ctx, handles) {
+      const run = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
+      if (!run) throw new Error('poly_realize_tensors is required')
+      const realized = await run(ctx, handles)
+      if (realized?.length !== handles.length) throw new Error('poly_realize_tensors failed')
     }
 
     async _realizeAsyncUnleased(...lst) {
-      const { ffi, ctx } = this._rt._core
-      const tensors = [this, ...lst]
-      if (!ffi.poly_realize_tensors_async && !ffi.poly_realize_tensors) {
-        throw new Error('poly_realize_tensors is required')
-      }
-      const targets = []
-      const seen = new Set()
-      for (const t of tensors) {
-        if (t._rt !== this._rt) throw new Error('Tensor belongs to another Runtime')
-        const key = `${uopKey(t._currentUopRaw())}:${tensorDevice(t._tensor)}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        targets.push(t)
-      }
-      if (!targets.length) return this
-      await Tensor._coreRealizeBatchAsync(ctx, targets)
+      await Tensor._coreRealizeBatchAsync(this._ctx, realizationHandles([this, ...lst]))
       return this
     }
 
