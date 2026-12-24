@@ -541,6 +541,18 @@ def test_gradient_seed_readback(target, seed, backward):
     assert result.numpy().tolist() == [1, 2]
 
 
+def test_accumulate_into_realized_gradient_view():
+    x = Tensor([1., 2.]).realize()
+    y = x.square()
+    y.backward(Tensor([3., 5.]).realize())
+    grad = x.grad.realize()
+    view = grad[:1]
+    y.backward(Tensor([6., 10.]).realize())
+    assert x.grad is grad
+    np.testing.assert_array_equal(grad.numpy(), [18, 60])
+    np.testing.assert_array_equal(view.numpy(), [18])
+
+
 def test_recursive_context():
     state = Context(TRAINING=1, POLY_TUNE='static')
     with Context(TRAINING=0, POLY_TUNE=0):
