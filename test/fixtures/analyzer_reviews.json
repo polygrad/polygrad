@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-24",
-  "basis": "Clang 14 text paths for 107 units. The six findings in realization and Tensor code retain the same statements, surrounding code, checkers and messages after the creation copy and assignment changes.",
+  "basis": "Clang 14 text paths for 107 units. The seven findings in realization, Tensor and gradient code retain the same statements, surrounding code, checkers and messages.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -209,7 +209,7 @@
       "src/mixin/creation.h": "299cd8b3afda624f0f2ca4903c9ab2dce44f4fccc82492f9a726b23241b10663",
       "src/mixin/elementwise.c": "a18963ce6dc5bacf1e2845daa7a43a7ff414df99df623dbcf03888df62b91e0a",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
-      "src/mixin/gradient.c": "ed64807e07b730ed0a605e7bacf12b8b740f1847501a4b16238233452710b830",
+      "src/mixin/gradient.c": "4ea9b24a58a27af62f7f809003579aabbc0bf9cbd14160b286a8f7625b1e0374",
       "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
       "src/mixin/movement.c": "95f8caf971767639d4048ef1f690801cc6c915ff65c73b7ef054b4d510aef427",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",

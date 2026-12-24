@@ -281,6 +281,27 @@ def test_pending_assign_reads_previous_version(source, joint, tmp_path):
         np.testing.assert_array_equal(np.fromfile(path, dtype=np.float32), a)
 
 
+@pytest.mark.parametrize('shape,step', [((4,), 2), ((5,), 2), ((5, 4), 3)])
+@pytest.mark.parametrize('read', ['loss', 'gradient', 'joint'])
+def test_strided_write_gradient(shape, step, read):
+    values = np.arange(1, np.prod(shape)+1, dtype=np.float32).reshape(shape)
+    view = (slice(None, None, step),) * len(shape)
+    scale = np.arange(1, values[view].size+1, dtype=np.float32).reshape(values[view].shape)
+    z, x = Tensor(values.tolist()).realize(), Tensor(scale.tolist()).realize()
+    z[view] *= x
+    assert any(u.op.name == 'PAD' for u in z.uop.toposort()) == any(n % step for n in shape)
+    loss = z.square().sum()
+    grad, = loss.gradient(x)
+    if read == 'gradient':
+        grad.realize()
+    if read == 'joint':
+        loss.realize(grad)
+    expected = values.copy()
+    expected[view] *= scale
+    assert loss.item() == np.square(expected).sum()
+    np.testing.assert_array_equal(grad.numpy(), 2 * np.square(values[view]) * scale)
+
+
 @pytest.mark.parametrize('real', [False, True])
 @pytest.mark.parametrize('kind', ['assign', 'mixed', 'overlap'])
 @pytest.mark.parametrize('read', ['loss', 'gradient', 'joint'])

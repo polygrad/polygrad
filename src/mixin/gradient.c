@@ -926,9 +926,10 @@ static PolyMap *compute_gradient(
         }
         int n = 0;
         PolyUOp *base = view;
-        while (base != dest && base->n_src &&
-               (base->op == POLY_OP_RESHAPE || base->op == POLY_OP_SHRINK ||
-                base->op == POLY_OP_PERMUTE || base->op == POLY_OP_FLIP)) {
+        /* Strided writes can pad to a whole number of steps. Replay the
+         * view on the incoming gradient, excluding repeated destinations. */
+        while (base != dest && base->n_src && base->op != POLY_OP_EXPAND &&
+               poly_opset_has(POLY_GROUP_MOVEMENT, base->op)) {
           n++;
           base = base->src[0];
         }
@@ -940,14 +941,10 @@ static PolyMap *compute_gradient(
             path[j] = base;
           PolyUOp *gv = g;
           for (int j = n - 1; gv && j >= 0; j--) {
-            PolyUOp *src[3] = {gv};
-            if (path[j]->n_src > 3) {
-              gv = NULL;
-              break;
-            }
-            for (int k = 1; k < path[j]->n_src; k++)
-              src[k] = path[j]->src[k];
-            gv = poly_uop_replace_src(ctx, path[j], src);
+            PolyUOp *op = path[j];
+            PolyUOp *src[] = {
+                gv, op->n_src > 1 ? op->src[1] : NULL, op->n_src > 2 ? op->src[2] : NULL};
+            gv = op->n_src <= 3 ? poly_uop_replace_src(ctx, op, src) : NULL;
           }
           free(path);
           PolyUOp *mask = NULL, *seed = gv ? const_like(ctx, gv, 1) : NULL;

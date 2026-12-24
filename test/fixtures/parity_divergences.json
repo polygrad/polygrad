@@ -39,6 +39,20 @@
       "close_when": "The pin initializes unbuffered destinations independently and the view, gradient and optimizer checks pass."
     },
     {
+      "id": "PG-DIV-095",
+      "kind": "upstream_backport",
+      "upstream_commits": ["3c59521d24c26c9575652299b80b45f0a76ea5df"],
+      "status": "approved",
+      "stages": ["autograd"],
+      "area": "Partial writes through a padded odd stride",
+      "tinygrad": "An odd-length strided view can place PAD between the STORE destination and its owner, causing reverse traversal to fail.",
+      "polygrad": "Apply the destination PAD with the other view transforms to the incoming gradient, preserving saved pre-write operands.",
+      "rationale": "The stride-two update of five lanes must differentiate exactly the three selected elements. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/gradient.py", "src/mixin/gradient.c", "py/tests/test_correctness.py:test_strided_write_gradient"],
+      "close_when": "The pin follows PAD in partial-write gradients and passes both read orders."
+    },
+    {
       "id": "PG-DIV-094",
       "kind": "upstream_backport",
       "upstream_commits": ["0811d78eaaddb349c0d1dd11f37f853c0964a1c5"],
