@@ -4034,11 +4034,10 @@ static bool substitute_iter(
     PolyUOp *root,
     PolyMap *sub_map,
     PolyMap *memo,
-    bool walk,
     bool enter_calls,
     PolyUOp **out
 ) {
-  if (!ctx || !root || !sub_map || !memo || !out) return false;
+  if (!ctx || !root || !memo || !out) return false;
 
   PolyMap *visiting = poly_map_new(256);
   SubFrame *stack = NULL;
@@ -4062,13 +4061,8 @@ static bool substitute_iter(
       }
       poly_map_set(visiting, h, u, (void *)(uintptr_t)1, poly_ptr_eq);
 
-      PolyUOp *sub = poly_map_get(sub_map, h, u, poly_ptr_eq);
+      PolyUOp *sub = sub_map ? poly_map_get(sub_map, h, u, poly_ptr_eq) : NULL;
       if (sub) {
-        if (walk) {
-          poly_map_set(memo, h, u, sub, poly_ptr_eq);
-          poly_map_remove(visiting, h, u, poly_ptr_eq);
-          continue;
-        }
         PolyUOp *cached = poly_map_get(memo, poly_ptr_hash(sub), sub, poly_ptr_eq);
         if (cached) {
           poly_map_set(memo, h, u, cached, poly_ptr_eq);
@@ -4135,20 +4129,18 @@ static bool substitute_iter(
     }
     if (!ok) break;
 
-    PolyUOp *result = u;
-    if (changed) {
-      result = (u->tag != 0 || u->tag_arg.kind != POLY_ARG_NONE)
-                   ? poly_uop_tagged_arg(
-                         ctx, u->op, u->dtype, new_srcs, u->n_src, u->arg, u->tag, u->tag_arg
-                     )
-                   : poly_uop(ctx, u->op, u->dtype, new_srcs, u->n_src, u->arg);
-    }
+    PolyUOp *result = changed ? poly_uop_replace_src(ctx, u, new_srcs) : u;
     if (new_srcs != src_buf) free(new_srcs);
+    if (!result) {
+      ok = false;
+      break;
+    }
     /* Pinned unified_rewrite (walk=False) also matches the rebuilt parent. In
      * particular, restoring a child RANGE can restore a placeholder parent's
      * identity; walk_rewrite (walk=True) is strictly single-pass and must not
      * re-match rebuilt nodes against sub_map. */
-    if (!walk && result != u && poly_map_get(sub_map, poly_ptr_hash(result), result, poly_ptr_eq)) {
+    if (sub_map && result != u &&
+        poly_map_get(sub_map, poly_ptr_hash(result), result, poly_ptr_eq)) {
       ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, result, 2}) &&
            sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){result, NULL, 0});
       continue;
@@ -4224,21 +4216,24 @@ int poly_uop_substitute_many_ex(
       return 0;
     }
   }
-  PolyMap *sub_map = poly_map_new((size_t)n * 2 + 16);
-  PolyMap *memo = poly_map_new(256);
-  if (!sub_map || !memo) {
-    if (sub_map) poly_map_destroy(sub_map);
-    if (memo) poly_map_destroy(memo);
+  /* walk=True replacements are final. Seed the rewrite memo directly
+   * so an exact match needs neither a traversal nor a second table. */
+  PolyMap *sub_map = walk ? NULL : poly_map_new((size_t)n * 2 + 16);
+  PolyMap *memo = poly_map_new(walk ? (size_t)n * 2 + 16 : 256);
+  PolyMap *bindings = walk ? memo : sub_map;
+  if (!bindings || !memo) {
+    poly_map_destroy(sub_map);
+    poly_map_destroy(memo);
     return -1;
   }
 
   for (int i = 0; i < n; i++) {
     if (!from[i] || !to[i] || from[i] == to[i]) continue;
-    poly_map_set(sub_map, poly_ptr_hash(from[i]), from[i], to[i], poly_ptr_eq);
+    poly_map_set(bindings, poly_ptr_hash(from[i]), from[i], to[i], poly_ptr_eq);
   }
 
   int rc = 0;
-  if (poly_map_len(sub_map) == 0) {
+  if (poly_map_len(bindings) == 0) {
     for (int i = 0; i < n_roots; i++) {
       if (!roots[i]) {
         rc = -1;
@@ -4255,8 +4250,7 @@ int poly_uop_substitute_many_ex(
       }
       PolyUOp *rewritten = poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq);
       if (!rewritten &&
-          (!substitute_iter(ctx, root, sub_map, memo, walk, enter_calls, &rewritten) || !rewritten
-          )) {
+          (!substitute_iter(ctx, root, sub_map, memo, enter_calls, &rewritten) || !rewritten)) {
         rc = -1;
         break;
       }

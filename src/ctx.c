@@ -154,6 +154,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
 #ifdef POLY_TESTING
   ctx->residency_walk_count = 0;
   ctx->residency_sweep_count = 0;
+  ctx->realize_scope_walk_count = 0;
   ctx->residency_fail_stack_growth = false;
 #endif
   ctx->collection_requested = false;

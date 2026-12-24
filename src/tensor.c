@@ -435,26 +435,11 @@ static int tensor_retarget_view_assign_roots(
   return 0;
 }
 
-static bool tensor_map_scope_node(PolyUOp *u, PolyMap *exact) {
-  return u && exact && poly_map_get(exact, poly_ptr_hash(u), u, poly_ptr_eq) != NULL;
+static bool tensor_map_scope_unseen(PolyUOp *u, void *scope) {
+  return u && !poly_map_get(scope, poly_ptr_hash(u), u, poly_ptr_eq);
 }
 
-typedef struct {
-  PolyMap *scope;
-} TensorMapScopeGate;
-
-static bool tensor_map_scope_unseen(PolyUOp *u, void *user_data) {
-  TensorMapScopeGate *gate = user_data;
-  return u && gate && gate->scope && !poly_map_get(gate->scope, poly_ptr_hash(u), u, poly_ptr_eq);
-}
-
-static bool tensor_map_scope_visit(
-    PolyCtx *ctx,
-    PolyUOp *root,
-    PolyMap *exact,
-    PolyMap *scope_map
-) {
-  if (!ctx || !root || !exact || !scope_map) return false;
+static int tensor_map_scope_visit(PolyCtx *ctx, PolyUOp *root, PolyMap *scope_map) {
   /* Tinygrad topovisit caches both booleans. NULL means unvisited, so encode
    * false as 1 and true as 2; unrelated shared subgraphs must be pruned too. */
   void *cached = poly_map_get(scope_map, poly_ptr_hash(root), root, poly_ptr_eq);
@@ -462,22 +447,21 @@ static bool tensor_map_scope_visit(
 
   int n_topo = 0;
   PolyScratchMark scratch = poly_ctx_scratch_mark(ctx);
-  TensorMapScopeGate gate = {.scope = scope_map};
   PolyUOp **topo =
-      poly_toposort_ex_user_scratch(ctx, root, &n_topo, tensor_map_scope_unseen, &gate, true);
+      poly_toposort_ex_user_scratch(ctx, root, &n_topo, tensor_map_scope_unseen, scope_map, true);
   if (!topo || n_topo <= 0) {
     poly_ctx_scratch_rewind(ctx, scratch);
-    return false;
+    return -1;
   }
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *u = topo[i];
 #ifdef POLY_TESTING
     ctx->realize_scope_walk_count++;
 #endif
-    bool scope = tensor_map_scope_node(u, exact);
-    for (int j = 0; j < u->n_src; j++) {
+    bool scope = false;
+    for (int j = 0; !scope && j < u->n_src; j++) {
       void *child = poly_map_get(scope_map, poly_ptr_hash(u->src[j]), u->src[j], poly_ptr_eq);
-      scope |= child == (void *)(uintptr_t)2;
+      scope = child == (void *)(uintptr_t)2;
     }
     poly_map_set(scope_map, poly_ptr_hash(u), u, (void *)(uintptr_t)(scope ? 2 : 1), poly_ptr_eq);
   }
@@ -504,70 +488,43 @@ int poly_tensor_apply_realize_map_tracked(
   if (!ctx || n < 0 || (n > 0 && (!from || !to))) return -1;
   if (n == 0) return 0;
 
-  /* Pinned _apply_map_to_tensors filters live roots through one shared scope
-   * cache, substitutes one temporary aggregate with one rewrite memo, and only
-   * then mutates the Tensor wrappers. Polygrad's ctx-lifetime UOp arena cannot
-   * intern that temporary SINK without retaining all of its roots, so use one
-   * private multi-root substitution memo instead. */
   int n_tensors = ctx->n_tensors;
-  if (n_tensors <= 0) return 0;
-  size_t n_slots = (size_t)n_tensors;
+  if (!n_tensors) return 0;
 
+  /* Tinygrad d9a230635 _apply_map_to_tensors seeds the scope cache
+   * with exact replacements. Their producers need no traversal. */
+  int rc = -1, count = 0;
+  PolyMap *scope = poly_map_new((size_t)n_tensors * 2 + (size_t)n + 16);
+  PolyTensor **tensors = calloc((size_t)n_tensors, sizeof(*tensors));
+  PolyUOp **roots = calloc((size_t)n_tensors, sizeof(*roots));
   PolyUOp **updates = calloc((size_t)n_tensors, sizeof(*updates));
-  PolyTensor **snapshot_tensors = calloc(n_slots, sizeof(*snapshot_tensors));
-  PolyUOp **snapshot_roots = calloc(n_slots, sizeof(*snapshot_roots));
-  int *snapshot_indices = calloc(n_slots, sizeof(*snapshot_indices));
-  PolyUOp **rewrite_roots = calloc(n_slots, sizeof(*rewrite_roots));
-  PolyUOp **rewrite_results = calloc(n_slots, sizeof(*rewrite_results));
-  int *rewrite_slots = calloc(n_slots, sizeof(*rewrite_slots));
+  if (!scope || !tensors || !roots || !updates) goto cleanup;
+  for (int i = 0; i < n; i++) {
+    if (from[i] && to[i] && from[i] != to[i])
+      poly_map_set(scope, poly_ptr_hash(from[i]), from[i], (void *)(uintptr_t)2, poly_ptr_eq);
+  }
 
-  int rc = -1;
-  PolyMap *exact = NULL;
-  PolyMap *scope_map = NULL;
-  if (!updates || !snapshot_tensors || !snapshot_roots || !snapshot_indices || !rewrite_roots ||
-      !rewrite_results || !rewrite_slots)
+  if (!poly_map_len(scope)) {
+    rc = 0;
     goto cleanup;
-
-  int n_snapshot = 0;
+  }
   for (int i = 0; i < n_tensors; i++) {
     PolyTensor *tensor = ctx->tensors[i];
-    if (!tensor) continue;
-    PolyUOp *current = tensor_current_uop(tensor);
+    PolyUOp *current = tensor ? tensor_current_uop(tensor) : NULL;
     if (!current) continue;
-    PolyDevice resolved_device = tensor_resolved_device(ctx, tensor);
-    if (resolved_device <= POLY_DEVICE_AUTO || resolved_device > POLY_DEVICE_DISK) goto cleanup;
-    if (device != POLY_DEVICE_AUTO && resolved_device != device) continue;
-    snapshot_tensors[n_snapshot] = tensor;
-    snapshot_roots[n_snapshot] = current;
-    snapshot_indices[n_snapshot++] = i;
+    PolyDevice resolved = tensor_resolved_device(ctx, tensor);
+    if (resolved <= POLY_DEVICE_AUTO || resolved > POLY_DEVICE_DISK) goto cleanup;
+    if (device != POLY_DEVICE_AUTO && resolved != device) continue;
+    int affected = tensor_map_scope_visit(ctx, current, scope);
+    if (affected < 0) goto cleanup;
+    if (!affected) continue;
+    /* Publishing a transfer can release its source and reorder the registry.
+     * Without rollback snapshots we hold the selected wrappers locally. */
+    if (!snapshots && !poly_tensor_retain(tensor)) goto cleanup;
+    tensors[count] = tensor;
+    roots[count++] = current;
   }
-
-  if (n_snapshot == 0) {
-    rc = 0;
-    goto cleanup;
-  }
-  exact = poly_map_new((size_t)n * 2 + 16);
-  if (!exact) goto cleanup;
-  for (int i = 0; i < n; i++) {
-    if (!from[i] || !to[i] || from[i] == to[i]) continue;
-    poly_map_set(exact, poly_ptr_hash(from[i]), from[i], (void *)(uintptr_t)1, poly_ptr_eq);
-  }
-  if (poly_map_len(exact) == 0) {
-    rc = 0;
-    goto cleanup;
-  }
-  scope_map = poly_map_new((size_t)n_snapshot * 2 + 16);
-  if (!scope_map) goto cleanup;
-
-  int n_rewrite = 0;
-  for (int slot = 0; slot < n_snapshot; slot++) {
-    PolyUOp *current = snapshot_roots[slot];
-    if (!tensor_map_scope_visit(ctx, current, exact, scope_map)) continue;
-    rewrite_roots[n_rewrite] = current;
-    rewrite_slots[n_rewrite++] = slot;
-  }
-
-  if (n_rewrite == 0) {
+  if (!count) {
     rc = 0;
     goto cleanup;
   }
@@ -575,43 +532,28 @@ int poly_tensor_apply_realize_map_tracked(
    * single-pass substitution without re-matching rebuilt parents (otherwise
    * sequential realization of lazy RNG counters collapses independent tensors
    * onto the same buffer). */
-  if (poly_uop_substitute_many_walk(ctx, rewrite_roots, n_rewrite, from, to, n, rewrite_results) !=
-      0)
-    goto cleanup;
-
-  for (int rewrite = 0; rewrite < n_rewrite; rewrite++) {
-    int slot = rewrite_slots[rewrite];
-    if (rewrite_results[rewrite] != snapshot_roots[slot])
-      updates[snapshot_indices[slot]] = rewrite_results[rewrite];
-  }
+  if (poly_uop_substitute_many_walk(ctx, roots, count, from, to, n, updates)) goto cleanup;
 
   if (snapshots) {
-    *snapshots = calloc((size_t)n_rewrite, sizeof(**snapshots));
+    *snapshots = calloc((size_t)count, sizeof(**snapshots));
     if (!*snapshots) goto cleanup;
-    for (int rewrite = 0; rewrite < n_rewrite; rewrite++) {
-      int slot = rewrite_slots[rewrite];
-      PolyTensor *tensor = snapshot_tensors[slot];
-      if (!updates[snapshot_indices[slot]]) continue;
-      if (poly_uop_retain(ctx, snapshot_roots[slot]) != 0) goto rollback;
-      PolyTensor *owner = poly_tensor_retain(tensor);
+    for (int i = 0; i < count; i++) {
+      if (updates[i] == roots[i]) continue;
+      if (poly_uop_retain(ctx, roots[i]) != 0) goto rollback;
+      PolyTensor *owner = poly_tensor_retain(tensors[i]);
       if (!owner) {
-        poly_uop_release(ctx, snapshot_roots[slot]);
+        poly_uop_release(ctx, roots[i]);
         goto rollback;
       }
       /* Rollback may only see snapshots that own both references. */
-      PolyTensorRealizeSnapshot *saved = &(*snapshots)[*n_snapshots];
-      *saved = (PolyTensorRealizeSnapshot
-      ){.tensor = owner,
-        .physical = snapshot_roots[slot],
-        .role = owner->role,
-        .device = owner->device};
-      (*n_snapshots)++;
+      (*snapshots)[(*n_snapshots)++] = (PolyTensorRealizeSnapshot
+      ){.tensor = owner, .physical = roots[i], .role = owner->role, .device = owner->device};
     }
   }
-  for (int i = 0; i < n_tensors; i++) {
-    PolyTensor *tensor = ctx->tensors[i];
+  for (int i = 0; i < count; i++) {
+    PolyTensor *tensor = tensors[i];
     PolyUOp *realized = updates[i];
-    if (!tensor || !realized) continue;
+    if (realized == roots[i]) continue;
     /* Pinned tinygrad applies transform_to_call's becomes_map to every live
      * current Tensor.uop before schedule creation (tensor.py:195-206).
      * Polygrad installs the same rewrite only in its current physical root;
@@ -635,14 +577,12 @@ rollback:
   *snapshots = NULL;
   *n_snapshots = 0;
 cleanup:
-  poly_map_destroy(scope_map);
-  poly_map_destroy(exact);
-  free(rewrite_slots);
-  free(rewrite_results);
-  free(rewrite_roots);
-  free(snapshot_indices);
-  free(snapshot_roots);
-  free(snapshot_tensors);
+  if (!snapshots)
+    for (int i = 0; i < count; i++)
+      poly_tensor_release(tensors[i]);
+  poly_map_destroy(scope);
+  free(tensors);
+  free(roots);
   free(updates);
   return rc;
 }

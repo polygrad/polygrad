@@ -1208,6 +1208,32 @@ TEST(tensor, downstream_graph_owns_input_residency_after_input_handle_release) {
   PASS();
 }
 
+TEST(tensor, realize_map_stops_at_replaced_producers) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *one = poly_uop_const(ctx, poly_arg_float(1), POLY_FLOAT32);
+  PolyUOp *from = one;
+  for (int i = 0; i < 256; i++)
+    from = poly_uop_add(ctx, from, one);
+  PolyUOp *to = poly_uop_const(ctx, poly_arg_float(7), POLY_FLOAT32);
+  PolyTensor *t = poly_tensor_create_with_roots(
+      ctx, poly_uop_alu1(ctx, POLY_OP_NEG, from), poly_uop_alu1(ctx, POLY_OP_NEG, from),
+      POLY_TENSOR_VALUE, POLY_DEVICE_INTERP
+  );
+  ASSERT_NOT_NULL(t);
+  ASSERT_INT_EQ(ctx->realize_scope_walk_count, 0);
+  ASSERT_INT_EQ(poly_tensor_apply_realize_map(ctx, &from, &from, 1, POLY_DEVICE_AUTO), 0);
+  ASSERT_INT_EQ(ctx->realize_scope_walk_count, 0);
+  ASSERT_INT_EQ(poly_tensor_apply_realize_map(ctx, &from, &to, 1, POLY_DEVICE_AUTO), 0);
+  size_t visited = ctx->realize_scope_walk_count;
+  ASSERT_PTR_EQ(t->uop_physical, poly_uop_alu1(ctx, POLY_OP_NEG, to));
+  ASSERT_PTR_EQ(t->uop_logical, poly_uop_alu1(ctx, POLY_OP_NEG, from));
+  poly_tensor_release(t);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(visited, 1);
+  PASS();
+}
+
 TEST(tensor, realize_map_visits_unaffected_shared_graph_once) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
