@@ -63,6 +63,18 @@
       "close_when": "The pin preserves the destination and its views for these writes while still protecting other live readers."
     },
     {
+      "id": "PG-DIV-106",
+      "status": "approved",
+      "stages": ["tensor", "python-api"],
+      "area": "Deep copies of mutable weights",
+      "tinygrad": "A deep copy can observe writes through the original weight.",
+      "polygrad": "Materialize the copied value and preserve repeated object identities through the Python deepcopy memo.",
+      "rationale": "A saved model copy must survive subsequent updates to its source.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "py/polygrad/tensor.py:__deepcopy__", "py/tests/test_tensor.py:test_execution_python_copy_has_independent_handle", "py/tests/test_correctness.py:test_deepcopy_snapshots_weights_and_preserves_ties"],
+      "close_when": "Deep-copied weights are independent and preserve ties in the pin."
+    },
+    {
       "id": "PG-DIV-103",
       "status": "approved",
       "stages": ["tensor", "realize"],
@@ -85,6 +97,18 @@
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_ownership_across_realization", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit"],
       "close_when": "The pin isolates implicit accumulation across joint and separate realization."
+    },
+    {
+      "id": "PG-DIV-100",
+      "status": "approved",
+      "stages": ["jit", "python-api"],
+      "area": "JIT receiver isolation",
+      "tinygrad": "A class descriptor can replay another receiver’s weights.",
+      "polygrad": "Scope captures to each receiver and start copied callables without native state.",
+      "rationale": "Alternating two layers with distinct weights must use the active layer and preserve its own state. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "py/polygrad/jit.py:TinyJit", "py/tests/test_correctness.py:test_jit_copied_method_and_slotted_receivers", "py/tests/test_correctness.py:test_jit_copy_starts_uncaptured"],
+      "close_when": "The pin respects receiver identity during method replay."
     },
     {
       "id": "PG-DIV-097",

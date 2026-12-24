@@ -1,4 +1,6 @@
 """Cross-feature checks with independent values and explicit error controls."""
+import copy
+import weakref
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -1008,3 +1010,60 @@ def test_gradient_view_follows_pending_edit(kind):
     np.testing.assert_array_equal(grad.numpy(), [row, [15, 17]])
     np.testing.assert_array_equal(column.numpy(), [[row[1]], [17]])
     np.testing.assert_array_equal(seed.numpy(), [5, 7])
+
+
+@pytest.mark.parametrize('stored', [False, True])
+def test_deepcopy_snapshots_weights_and_preserves_ties(stored):
+    w = Tensor([1., 2.])
+    w.grad = Tensor([3., 4.])
+    if stored:
+        Tensor.realize(w, w.grad)
+    twin, tied, grad = copy.deepcopy([w, w, w.grad])
+    assert twin is tied and twin.grad is grad
+    w.assign(w + 10).realize()
+    grad.assign(grad * 2).realize()
+    np.testing.assert_array_equal(twin.numpy(), [1., 2.])
+    np.testing.assert_array_equal(w.grad.numpy(), [3., 4.])
+    np.testing.assert_array_equal(tied.grad.numpy(), [6., 8.])
+    assert w.uop.raw != twin.uop.raw
+
+
+def test_jit_copied_method_and_slotted_receivers():
+    class Layer:
+        __slots__ = ('w', '__weakref__')
+        __hash__ = None
+
+        def __init__(self):
+            self.w = Tensor([2.]).realize()
+
+        @Jit
+        def call(self, x):
+            calls.append(1)
+            return self.w * x
+
+    a, calls = Layer(), []
+    for i in (1., 2., 3.):
+        assert a.call(Tensor([i])).item() == 2*i
+    b = copy.deepcopy(a)
+    b.w.assign(b.w + 1).realize()
+    for i in (4., 5., 6.):
+        assert b.call(Tensor([i])).item() == 3*i
+        assert a.call(Tensor([i])).item() == 2*i
+    assert len(calls) == 4
+    ref = weakref.ref(b)
+    del b
+    assert ref() is None
+
+
+@pytest.mark.parametrize('copier', [copy.copy, copy.deepcopy])
+def test_jit_copy_starts_uncaptured(copier):
+    f = Jit(lambda x: x + 1)
+    for i in range(3):
+        assert f(Tensor([i])).item() == i + 1
+    other = copier(f)
+    if other._jit == f._jit:
+        other._jit = None  # avoid freeing the same native capture twice on failure
+        pytest.fail('copied JIT reused its native capture')
+    assert not other.captured
+    f.reset()
+    assert other(Tensor([8])).item() == 9

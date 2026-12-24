@@ -1991,7 +1991,7 @@ x = Tensor.ones(3, 3)
 for copier in (copy.copy, copy.deepcopy):
     y = copier(x)
     assert y._tensor != x._tensor, 'copy aliased a mutable C Tensor handle'
-    assert y.uop.raw == x.uop.raw
+    assert (y.uop.raw == x.uop.raw) == (copier is copy.copy)
     x.dispose()
     gc.collect()
     assert y.tolist() == [[1., 1., 1.]] * 3

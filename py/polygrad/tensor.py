@@ -874,7 +874,7 @@ class Tensor:
 
     def __deepcopy__(self, memo):
         import copy
-        ret = self.__copy__()
+        ret = self._clone_value().realize()
         memo[id(self)] = ret
         ret._grad = copy.deepcopy(self._grad, memo)
         return ret
@@ -1451,23 +1451,21 @@ class Tensor:
         core = _ffi._lib.poly_tensor_contiguous_backward(self._ctx, self._tensor)
         return self._make_result_from_core(core, self.shape)
 
-    def clone(self, device=None):
+    def _clone_value(self, device=None):
         from .device import Device
 
         dev = self._device if device is None else Device.canonicalize(device)
-        cloned = _ffi._lib.poly_tensor_clone(
-            self._ctx, self._tensor, _device_id(dev),
-        )
+        cloned = _ffi._lib.poly_tensor_clone(self._ctx, self._tensor, _device_id(dev))
         if not cloned:
             raise RuntimeError('poly_tensor_clone failed')
-        ret = Tensor(
-            _ctx=self._ctx,
-            _tensor=cloned,
-            _device=dev,
-        )
-        if self._grad is not None:
-            ret._grad = self._grad.clone(device=dev)
+        ret = Tensor(_ctx=self._ctx, _tensor=cloned, _device=dev)
         ret._is_param = self._is_param
+        return ret
+
+    def clone(self, device=None):
+        ret = self._clone_value(device)
+        if self._grad is not None:
+            ret._grad = self._grad.clone(device=ret._device)
         return ret
 
     def to(self, device):

@@ -5,6 +5,7 @@ import functools
 import dataclasses
 import ctypes
 import time
+import weakref
 
 from . import _ffi
 from .helpers import JIT
@@ -295,24 +296,24 @@ class TinyJit:
         self.fxn = fxn
         self._runtime = _runtime
         self.prune = bool(prune)
-        self.cnt = 0
-        self.captured = False
-        self.ret = None
-        self._aliases = {}
-        self._symbolic_outputs = ()
-        self.signature = None
-        self._shape_binding_keys = ()
         self._jit = None
-        self._ctx = None
-        self.call_count = 0
-        self.replay_count = 0
-        self.last_call_ms = 0.0
+        self.reset()
+
+    def __copy__(self):
+        return type(self)(self.fxn, prune=self.prune, _runtime=self._runtime)
+
+    def __deepcopy__(self, memo):
+        # A capture owns native state bound to the original callable.
+        ret = memo[id(self)] = type(self).__new__(type(self))
+        ret.__init__(copy.deepcopy(self.fxn, memo), prune=self.prune, _runtime=self._runtime)
+        return ret
 
     def reset(self):
         if self._jit:
             _ffi._lib.poly_jit_free(self._jit)
         self._jit = None
         self._ctx = None
+        self._receivers = {}
         self.cnt = 0
         self.captured = False
         self.ret = None
@@ -348,7 +349,19 @@ class TinyJit:
             pass
 
     def __get__(self, obj, objtype):
-        return functools.partial(self.__call__, obj)
+        if obj is None:
+            return self
+        # Identity, not equality, selects the weights. Keep the receiver out
+        # of its cached callable so deleting a layer releases its capture.
+        cache, key = self._receivers, id(obj)
+        if key in cache:
+            return functools.partial(cache[key][1], obj)
+        jit = self.__copy__()
+        try:
+            cache[key] = weakref.ref(obj, lambda _: cache.pop(key, None)), jit
+        except TypeError:  # no weak-reference slot, cannot track id reuse
+            pass
+        return functools.partial(jit, obj)
 
     def _raise_args_mismatch(self, names, inputs, explicit_var_bindings):
         # Current metadata is only needed for diagnostics after rejection.
