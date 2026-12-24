@@ -1703,25 +1703,25 @@ class Tensor:
                     _ffi._lib.poly_tensor_const_like_float_by_id(*args, _dtype_id(dtype)))
         return self._make_result_from_core(core, self.shape)
 
-    def _broadcast_shape(self, other_shape):
-        """Compute broadcast shape between self.shape and other_shape."""
-        return _broadcast_shape_pair(self._ctx, self.shape, other_shape)
-
     # --- Element-wise arithmetic ---
 
     def _broadcasted(self, other, reverse=False):
         other = self._ensure_tensor(other)
-        x, y = (self, other) if not reverse else (other, self)
-        out_shape = x._broadcast_shape(y.shape)
-        return x, y, out_shape
+        x, y = (other, self) if reverse else (self, other)
+        return x, y, _broadcast_shape_pair(self._ctx, x.shape, y.shape)
 
     def _binop(self, other, op_name, reverse=False):
         """Build a binary Tensor ALU from ordered current operand occurrences."""
-        x, y, out_shape = self._broadcasted(other, reverse)
-        core = _ffi._lib.poly_tensor_alu2(
-            self._ctx, _ffi.OPS[op_name], x._tensor, y._tensor
-        )
-        return self._make_result_from_core(core, None)
+        other = self._ensure_tensor(other)
+        x, y = (other, self) if reverse else (self, other)
+        core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS[op_name], x._tensor, y._tensor)
+        result = self._make_result_from_core(core, None) if core else None
+        # The core checks broadcasting on the first shape query. Unpack
+        # operands only on failure, preserving shape errors before device errors.
+        if not core or _ffi._lib.poly_uop_ndim(self._ctx, self._core_uop_raw(core)) < 0:
+            _broadcast_shape_pair(self._ctx, x.shape, y.shape)
+            raise RuntimeError('core Tensor operation failed')
+        return result
 
     def bitwise_and(self, x=..., reverse=False, *, other=...):
         other = _required_arg(x, other, 'x', 'other')
@@ -3051,10 +3051,7 @@ class Tensor:
                 except ValueError as error:
                     raise IndexError(str(error)) from None
             raise RuntimeError(f'cannot dot {self.shape} and {w.shape}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core, None)
 
     def matmul(self, x=..., reverse=False, dtype=None, *, other=...):
         x = _required_arg(x, other, 'x', 'other')

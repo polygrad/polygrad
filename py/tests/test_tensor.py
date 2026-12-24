@@ -6068,6 +6068,21 @@ class TestMatmulAndLoss:
             with pytest.raises(ValueError, match='poly_uop_rearrange failed'):
                 x.rearrange(formula)
 
+    def test_matmul_bias_reads_extents_only_on_demand(self, monkeypatch):
+        x, w, b = Tensor([[1., 2.], [3., 4.]]), Tensor([[2.], [3.]]), Tensor([1., 2.])
+        with monkeypatch.context() as patch:
+            patch.setattr('polygrad.tensor._shape_from_uop', lambda *_: pytest.fail('eager shape read'))
+            y = x @ w + b
+        with monkeypatch.context() as patch:
+            patch.setattr(_ffi._lib, 'poly_uop_max_shape_dims', lambda *_: pytest.fail('redundant max_shape'))
+            assert y.shape == (2, 2)
+        np.testing.assert_array_equal(y.numpy(), [[9., 10.], [19., 20.]])
+
+    @pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+    def test_binop_reports_shape_mismatch_before_device_error(self, device):
+        with pytest.raises(IndexError, match='shape mismatch'):
+            Tensor.ones(2, device='CPU') + Tensor.ones(3, device=device)
+
     def test_matmul_shape_mismatch_raises(self):
         a = Tensor([[1.0, 2.0], [3.0, 4.0]])
         b = Tensor([[1.0, 2.0, 3.0]])
