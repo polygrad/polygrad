@@ -1176,7 +1176,7 @@ class Tensor:
             return ((), ()) if return_present else ()
         wrt_arr = (_ffi._ptr * len(wrts))(*wrts)
         out_arr = (_ffi._ptr * len(wrts))()
-        present_arr = (ctypes.c_uint8 * len(wrts))()
+        present_arr = (ctypes.c_uint8 * len(wrts))() if return_present else None
         rc = _ffi._lib.poly_uop_grad_many_ex(
             ctx, _uop_raw(root), _uop_raw(initial_grad), wrt_arr, len(wrts),
             out_arr, present_arr,
@@ -4143,7 +4143,7 @@ class Tensor:
         root = Tensor._core_uop_raw(self._tensor)
         target_roots = tuple(Tensor._core_uop_raw(target._tensor) for target in targets)
         callbacks = []
-        out_grads, out_present = self._gradient_roots(root, initial_grad, target_roots, callbacks, keep)
+        out_grads = self._gradient_roots(root, initial_grad, target_roots, callbacks, keep)
         logical_grads = [None] * len(targets)
         logical_root = Tensor._core_uop_logical_raw(self._tensor)
         seed = gradient._tensor if gradient is not None else None
@@ -4161,7 +4161,7 @@ class Tensor:
             roots = [Tensor._core_uop_logical_raw(t._tensor) for t in targets]
             indices = [i for i, raw in enumerate(roots) if raw]
             templates = iter(callbacks)
-            portable, _ = self._gradient_roots(
+            portable = self._gradient_roots(
                 logical_root, logical_seed, tuple(roots[i] for i in indices), templates, keep,
             )
             # Realizing an intermediate can remove a CALL only from the
@@ -4171,8 +4171,8 @@ class Tensor:
                     logical_grads[i] = grad
 
         grads = []
-        for target, grad_uop, logical, present in zip(targets, out_grads, logical_grads, out_present):
-            if not present:
+        for target, grad_uop, logical in zip(targets, out_grads, logical_grads):
+            if not grad_uop:
                 grads.append(target.const_like(0))
                 continue
             handle = _ffi._lib.poly_tensor_gradient_result(
@@ -4250,7 +4250,7 @@ class Tensor:
                     )
                     if needs_call_grad:
                         if not isinstance(callbacks, list):
-                            return None, None
+                            return None
                         body_op = call.src[0].op_name
                         raise AssertionError(
                             f'expected TUPLE body for gradient, got Ops.{body_op}'
@@ -4270,11 +4270,11 @@ class Tensor:
                     # the independent logical reverse pass propagate it.
                     template = next(callbacks, None)
                     if template is None:
-                        return None, None
+                        return None
                     fn, physical_body, physical_args, returned = template
                     logical_args = tuple(map(_uop_raw, (*call_args, *upstreams)))
                     if fn is not rec['grad_fxn'] or body != physical_body or len(physical_args) != len(logical_args):
-                        return None, None
+                        return None
                     n = len(physical_args)
                     if returned is not None:
                         returned = tuple(keep(_ffi._lib.poly_uop_substitute(
@@ -4306,19 +4306,10 @@ class Tensor:
                             self._ctx, grad_by_root.get(key), contrib
                         ))
                         present_by_root[key] = True
-            out_grads = tuple(grad_by_root.get(_ptr_value(raw)) for raw in target_roots)
-            out_present = tuple(
-                present_by_root.get(_ptr_value(raw), False) for raw in target_roots
-            )
-        else:
-            # tinygrad calls gradient(*targets), so every live target is handled by
-            # one reverse pass. Calling poly_uop_grad repeatedly can observe frontend
-            # retargeting side effects between targets.
-            out_grads, out_present = Tensor._grad_many_raw(
-                self._ctx, root, initial_grad, target_roots, return_present=True
-            )
-
-        return out_grads, out_present
+            return tuple(grad_by_root.get(_ptr_value(raw)) for raw in target_roots)
+        # The core already supplies shaped zeros for disconnected targets.
+        # Only custom callbacks need separate reachability information.
+        return Tensor._grad_many_raw(self._ctx, root, initial_grad, target_roots)
 
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""

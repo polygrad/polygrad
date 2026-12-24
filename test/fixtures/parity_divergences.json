@@ -39,6 +39,66 @@
       "close_when": "The pin initializes unbuffered destinations independently and the view, gradient and optimizer checks pass."
     },
     {
+      "id": "PG-DIV-110",
+      "status": "approved",
+      "stages": ["autograd", "tensor"],
+      "area": "Gradient results derived from a borrowed seed",
+      "tinygrad": "A realized derivative returned directly from an external seed can change when the host overwrites the seed.",
+      "polygrad": "Realize derivatives of a borrowed seed into writable results while the original continues to reference host storage.",
+      "rationale": "A host store bypasses tensor assignment and cannot trigger a later copy on write.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_borrowed_storage.py:test_borrowed_seed_isolated_after_realize"],
+      "close_when": "Realized gradients in the pin remain independent of writes to the original external seed."
+    },
+    {
+      "id": "PG-DIV-109",
+      "status": "approved",
+      "stages": ["tensor", "realize"],
+      "area": "Indexed writes with a live view of a pending destination",
+      "tinygrad": "The pin treats a slice of a pending AFTER as an unrelated reader and rejects an indexed write to the parent.",
+      "polygrad": "Keep the pending BUFFER destination when a live view shares its AFTER. Continue to reject unrelated arithmetic readers.",
+      "rationale": "An indexed edit must update the original storage when realized, including held gradient views.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "py/tests/test_correctness.py:test_indexed_write_after_pending_assignment", "py/tests/test_tensor.py:test_setitem_rejects_other_live_uses"],
+      "close_when": "The pin preserves the destination and its views for these writes while still protecting other live readers."
+    },
+    {
+      "id": "PG-DIV-103",
+      "status": "approved",
+      "stages": ["tensor", "realize"],
+      "area": "Independent writes to equal computed results",
+      "tinygrad": "Two separately computed results can acquire the same writable buffer when realized together.",
+      "polygrad": "Share the lazy expression. When materializing equal computed roots, publish independent destinations in the same schedule. Existing views of a buffer keep sharing it.",
+      "rationale": "Writing one result must leave the other value intact even if the compiler eliminated a common expression.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/engine/realize.c:poly_realize_tensors", "test/test_realize.c:tensor_shared_lazy_retarget_keeps_distinct_tensor_records", "py/tests/test_correctness.py:test_equal_computations_own_their_results", "js/test/test_tensor.js"],
+      "close_when": "The pin isolates writes across independent expressions while preserving views."
+    },
+    {
+      "id": "PG-DIV-101",
+      "status": "approved",
+      "stages": ["tensor", "autograd"],
+      "area": "Implicit gradient accumulation and shared intermediates",
+      "tinygrad": "Joint realization can apply one target’s accumulated gradient to another target with the same initial derivative.",
+      "polygrad": "Realize equal derivatives into distinct writable destinations. Keep a pending destination when an indexed edit must update an existing view.",
+      "rationale": "Realization order must preserve the numerical update for every parameter.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_ownership_across_realization", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit"],
+      "close_when": "The pin isolates implicit accumulation across joint and separate realization."
+    },
+    {
+      "id": "PG-DIV-097",
+      "status": "approved",
+      "stages": ["autograd", "frontend"],
+      "area": "Explicit backward seeds and accumulator ownership",
+      "tinygrad": "The first accumulator can share its storage with the supplied gradient or another target.",
+      "polygrad": "Use a lazy writable result when the derivative is the seed, aliases existing storage or has broadcast or masked coordinates. The original seed remains unchanged.",
+      "rationale": "Three additions of [3,5] must leave the seed intact and produce [9,15]. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit", "js/test/test_tensor.js"],
+      "close_when": "The pinned backward preserves the seed and separate accumulators including views."
+    },
+    {
       "id": "PG-DIV-095",
       "kind": "upstream_backport",
       "upstream_commits": ["3c59521d24c26c9575652299b80b45f0a76ea5df"],

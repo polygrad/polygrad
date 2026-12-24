@@ -86,13 +86,17 @@ def test_first_write_preserves_later_reader(joint, reverse):
         np.testing.assert_array_equal(b.numpy(), [2., 4.])
 
 
-@pytest.fixture
-def initialized_pair():
+@pytest.fixture(params=['first_write', 'realized'])
+def initialized_pair(request):
     with create(device=Device.DEFAULT) as rt:
         x = rt.Tensor([1., 2.]).realize()
-        a, b = x * 3, x * 3
-        a.assign(x * 2)
-        b.assign(x * 2)
+        if request.param == 'first_write':
+            a, b = x * 3, x * 3
+            a.assign(x * 2)
+            b.assign(x * 2)
+        else:
+            a, b = x * 2, x * 2
+            a.realize(b)
         yield rt, a, b
 
 
@@ -909,3 +913,98 @@ def test_explicit_pad_checked_arithmetic(device, remainder):
     b[-1] = 0
     with pytest.raises(RuntimeError, match='division|zero|remainder'):
         evaluate()
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('form', ['flat', 'reshape', 'slice', 'bitcast'])
+def test_equal_computations_own_their_results(logical, form):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        x = rt.Tensor([1., 2., 3., 4.]).realize()
+
+        def value(t):
+            if form == 'reshape':
+                return t.reshape(2, 2)
+            if form == 'slice':
+                return t[1:]
+            if form == 'bitcast':
+                return t.bitcast('int32')
+            return t
+
+        a, b = value(x * 2), value(x * 2)
+        assert a.uop == b.uop
+        a.realize(a, b)
+        expected = np.arange(2, 10, 2, dtype=np.float32)
+        if form == 'reshape':
+            expected = expected.reshape(2, 2)
+        elif form == 'slice':
+            expected = expected[1:]
+        elif form == 'bitcast':
+            expected = expected.view(np.int32)
+        np.testing.assert_array_equal(b.numpy(), expected)
+        alias = a.detach()
+        a.assign(a + 10).realize()
+        np.testing.assert_array_equal(alias.numpy(), expected + 10)
+        np.testing.assert_array_equal(b.numpy(), expected)
+        np.testing.assert_array_equal(x.numpy(), [1, 2, 3, 4])
+
+
+@pytest.mark.parametrize('method', ['consumer', 'clone'])
+def test_equal_contiguous_results_realized_indirectly(method):
+    x = Tensor([[1., 2.], [3., 4.]]).realize()
+    a, b = x.T.contiguous(), x.T.contiguous()
+    (a * 3 if method == 'consumer' else a.clone()).realize()
+    np.testing.assert_array_equal(b.numpy(), [[1, 3], [2, 4]])
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(a.numpy(), [[11, 13], [12, 14]])
+    np.testing.assert_array_equal(b.numpy(), [[1, 3], [2, 4]])
+
+
+@pytest.mark.parametrize('read', [False, True])
+def test_gradient_ownership_across_realization(read):
+    a, b, x = [Tensor(t).realize() for t in ([1., 2.], [3., 4.], [2., 3.])]
+    ((a + b) * x.square()).sum().backward()
+    if read:
+        Tensor.realize(a.grad, b.grad)
+    (a * x.square()).sum().backward()
+    Tensor.realize(a.grad, b.grad)
+    np.testing.assert_array_equal(a.grad.numpy(), [8, 18])
+    a.grad.assign(a.grad * .25).realize()
+    np.testing.assert_array_equal(a.grad.numpy(), [2, 4.5])
+    np.testing.assert_array_equal(b.grad.numpy(), [4, 9])
+
+
+@pytest.mark.parametrize('read_before', [False, True])
+def test_indexed_write_after_pending_assignment(read_before):
+    x = Tensor([7., 5., 2., 6.]).realize()
+    before = x[2:]
+    x.assign(x * 3)
+    after = x[1:]
+    x[2:] = 31.
+    if read_before:
+        # The earlier view has no dependency on the pending write.
+        np.testing.assert_array_equal(before.numpy(), [2, 6])
+    x.realize()
+    np.testing.assert_array_equal(before.numpy(), [31, 31])
+    np.testing.assert_array_equal(after.numpy(), [15, 31, 31])
+    np.testing.assert_array_equal(x.numpy(), [21, 15, 31, 31])
+
+
+@pytest.mark.parametrize('kind', ['detach', 'compare', 'reduce', 'slice', 'expand'])
+def test_gradient_view_follows_pending_edit(kind):
+    x = Tensor([[1., 2.], [3., 4.]]).realize()
+    seed = Tensor([5., 7.]).realize()
+    if kind in ('detach', 'compare'):
+        y = x.detach() if kind == 'detach' else (x > 1).where(seed, seed * 2)
+        for _ in range(2):
+            (y * seed).sum().backward()
+        row = [0, 0]
+    else:
+        y = x.sum(0) if kind == 'reduce' else x[0] if kind == 'slice' else x + 1
+        y.backward(seed.expand(2, 2) if kind == 'expand' else seed)
+        row = [5, 7]
+    grad = x.grad
+    column = grad[:, 1:]
+    grad[1:] = seed + 10
+    np.testing.assert_array_equal(grad.numpy(), [row, [15, 17]])
+    np.testing.assert_array_equal(column.numpy(), [[row[1]], [17]])
+    np.testing.assert_array_equal(seed.numpy(), [5, 7])

@@ -7088,8 +7088,10 @@ class TestMaterializationParity:
 
         x1.realize()
 
-        assert x1.uop == x2.uop
-        assert x1.uop.buffer == x2.uop.buffer
+        assert x1.uop != x2.uop
+        assert x1.uop.buffer != x2.uop.buffer
+        x1.assign(x1 + 10).realize()
+        np.testing.assert_allclose(x1.numpy(), [12.0])
         np.testing.assert_allclose(x2.numpy(), [2.0])
 
     def test_realize_rewrites_downstream_live_graph_to_snapshot(self):

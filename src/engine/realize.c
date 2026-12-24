@@ -214,44 +214,15 @@ static PolyUOp *poly_transform_to_call_rebuild_view(
       if (!view) return NULL;
     }
   }
-  int n_views = views ? views->n : 0;
-  for (int i = n_views - 1; i >= 0; i--) {
-    PolyUOp *step = views->items[i];
-    if (step->op == POLY_OP_BITCAST) {
-      /* Preserve the view's dtype, not the underlying allocation's dtype,
-       * matching finalize_after's v.replace(src=(replace_uop,)+v.src[1:]). */
-      view = poly_uop1(ctx, POLY_OP_BITCAST, step->dtype, view, step->arg);
-    } else if (step->op == POLY_OP_RESHAPE) {
-      if (step->arg.kind != POLY_ARG_NONE || step->n_src != 2) return NULL;
-      /* Pinned callify substitutes only the materialized base in the immutable
-       * movement graph (callify.py:204-220, tensor.py:202-206). Preserve the
-       * exact symbolic RESHAPE shape source instead of its cached max shape. */
-      PolyUOp *reshape_src[2] = {view, step->src[1]};
-      view = poly_uop(ctx, POLY_OP_RESHAPE, step->dtype, reshape_src, 2, poly_arg_none());
-    } else if (step->op == POLY_OP_EXPAND && step->arg.kind == POLY_ARG_NONE && step->n_src == 2) {
-      /* Same immutable-source substitution as RESHAPE and pinned callify.py:
-       * replace only the materialized base, not the shape-value UOp. */
-      PolyUOp *expand_src[2] = {view, step->src[1]};
-      view = poly_uop(ctx, POLY_OP_EXPAND, step->dtype, expand_src, 2, poly_arg_none());
-    } else if (step->op == POLY_OP_PERMUTE && step->arg.kind == POLY_ARG_INT_TUPLE) {
-      view = poly_uop_permute(ctx, view, step->arg.int_tuple.vals, step->arg.int_tuple.n);
-    } else if (step->op == POLY_OP_PAD && step->arg.kind == POLY_ARG_NONE && step->n_src == 3) {
-      PolyUOp *offsets[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
-      int n_offsets = poly_uop_as_shape(ctx, step->src[1], offsets, POLY_MAX_DIMS);
-      int n_sizes = poly_uop_as_shape(ctx, step->src[2], sizes, POLY_MAX_DIMS);
-      view = n_offsets >= 0 && n_offsets == n_sizes
-                 ? poly_uop_pad_symbolic(ctx, view, offsets, sizes, n_offsets)
-                 : NULL;
-    } else if (step->op == POLY_OP_SHRINK && step->arg.kind == POLY_ARG_NONE && step->n_src >= 3) {
-      PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
-      int n_starts = poly_uop_as_shape(ctx, step->src[1], starts, POLY_MAX_DIMS);
-      int n_sizes = poly_uop_as_shape(ctx, step->src[2], sizes, POLY_MAX_DIMS);
-      view = n_starts >= 0 && n_starts == n_sizes
-                 ? poly_uop_shrink_symbolic(ctx, view, starts, sizes, n_starts)
-                 : NULL;
-    } else if (step->op == POLY_OP_FLIP && step->arg.kind == POLY_ARG_INT_TUPLE) {
-      view = poly_uop1(ctx, POLY_OP_FLIP, view->dtype, view, step->arg);
-    }
+  /* finalize_after replaces only src[0]. The original dtype, symbolic
+   * bounds and remaining operands already describe the view exactly. */
+  for (int i = views ? views->n : 0; i && view;) {
+    PolyUOp *step = views->items[--i];
+    if (step->op == POLY_OP_CONTIGUOUS) continue;
+    if (step->n_src < 1 || step->n_src > 3) return NULL;
+    PolyUOp *src[] = {
+        view, step->n_src > 1 ? step->src[1] : NULL, step->n_src > 2 ? step->src[2] : NULL};
+    view = poly_uop_replace_src(ctx, step, src);
   }
   return view;
 }
@@ -1594,11 +1565,10 @@ done:
 
 /* Partial C analogue of tinygrad's transform_to_call(UOp.sink(...)).
  * Current scope:
- * - batch requested unrealized value UOps into one CALL whose body is a SINK
- *   of STOREs
+ * - batch requested unrealized values into a SINK before CALL parameterization
  * - preserve already-realized values and ASSIGN targets in out_uops
  * - return the complete physical original-to-result map to the caller */
-PolyUOp *poly_transform_to_call_with_map(
+static PolyUOp *callify_sink(
     PolyCtx *ctx,
     PolyUOp **uops,
     int n,
@@ -1863,19 +1833,43 @@ PolyUOp *poly_transform_to_call_with_map(
   /* Only the two public arrays are needed while constructing the CALL.
    * In particular, drop all per-node maps before PARAM substitution. */
   callify_free_workspace(&tctx);
-  PolyUOp *outer_call = sink_body ? poly_transform_to_call_wrap_call(ctx, sink_body) : NULL;
-  if (outer_call && out_map_orig) {
+  if (!sink_body)
+    for (int i = 0; i < n; i++)
+      out_uops[i] = NULL;
+  if (sink_body && out_map_orig) {
     *out_map_orig = tctx.public_orig;
     *out_map_repl = tctx.public_repl;
     *out_map_n = tctx.n_public;
   } else {
     free(tctx.public_orig);
     free(tctx.public_repl);
-    if (!outer_call)
-      for (int i = 0; i < n; i++)
-        out_uops[i] = NULL;
   }
-  return outer_call;
+  return sink_body;
+}
+
+PolyUOp *poly_transform_to_call_with_map(
+    PolyCtx *ctx,
+    PolyUOp **uops,
+    int n,
+    PolyUOp **out_uops,
+    PolyUOp ***out_map_orig,
+    PolyUOp ***out_map_repl,
+    int *out_map_n
+) {
+  PolyUOp *body = callify_sink(ctx, uops, n, out_uops, out_map_orig, out_map_repl, out_map_n);
+  if (!body) return NULL;
+  PolyUOp *call = poly_transform_to_call_wrap_call(ctx, body);
+  if (!call) {
+    for (int i = 0; i < n; i++)
+      out_uops[i] = NULL;
+    if (out_map_orig) {
+      free(*out_map_orig);
+      free(*out_map_repl);
+      *out_map_orig = *out_map_repl = NULL;
+      *out_map_n = 0;
+    }
+  }
+  return call;
 }
 
 PolyUOp *poly_transform_to_call(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
@@ -2099,6 +2093,67 @@ int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
   return ret;
 }
 
+static PolyUOp *result_base(PolyUOp *u) {
+  while ((u = poly_uop_base(u)) && u->op == POLY_OP_BITCAST && u->n_src)
+    u = u->src[0];
+  return u;
+}
+
+/* The complete rewrite includes intermediates, even when only their consumer
+ * was requested. Keep one producer and order a copy after its STORE for each
+ * equal result. The existing snapshots own every changed root until commit. */
+static PolyUOp *separate_results(
+    PolyCtx *ctx,
+    PolyUOp *sink,
+    PolyTensorRealizeSnapshot *snap,
+    int n
+) {
+  if (n < 2) return sink;
+  PolyMap *seen = NULL;
+  CallifyUOps effects = {0};
+  PolyUOp *result = NULL;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *old = snap[i].physical, *base = result_base(old);
+    if (!base || base->op == POLY_OP_AFTER || base->op == POLY_OP_COPY ||
+        poly_uop_has_buffer_identity(base))
+      continue;
+    PolyTensor *t = snap[i].tensor;
+    PolyUOp *u = t->uop_physical, *buf = result_base(u);
+    if (!buf || buf->op != POLY_OP_BUFFER) continue;
+    if (!seen && !(seen = poly_map_try_new((size_t)n * 2))) goto done;
+    uint32_t h = poly_ptr_hash(old);
+    if (!poly_map_get(seen, h, old, poly_ptr_eq)) {
+      if (!poly_map_try_set(seen, h, old, u, poly_ptr_eq)) goto done;
+      continue;
+    }
+    /* A contiguous subrange of existing storage has no producer STORE. */
+    PolyUOp *producer = NULL;
+    for (int j = 0; j < sink->n_src; j++) {
+      PolyUOp *e = sink->src[j];
+      if (e->op == POLY_OP_AFTER && e->n_src == 2 && e->src[1]->op == POLY_OP_STORE &&
+          result_base(e->src[0]) == buf)
+        producer = e->src[1];
+    }
+    if (!producer) continue;
+    if (!effects.n)
+      for (int j = 0; j < sink->n_src; j++)
+        if (!callify_uops_push(&effects, sink->src[j])) goto done;
+    PolyUOp *dst = poly_transform_to_call_empty_buffer_like(
+        ctx, NULL, u->dtype, poly_uop_max_shape_cached(ctx, u), u
+    );
+    PolyUOp *src = poly_uop_after(ctx, u, producer);
+    PolyUOp *store = dst && src ? poly_uop_store_val(ctx, dst, src) : NULL;
+    if (!store || !callify_uops_push(&effects, store) ||
+        poly_tensor_set_physical(ctx, t, dst, t->role, t->device))
+      goto done;
+  }
+  result = effects.n ? poly_uop_sink_n(ctx, effects.items, effects.n) : sink;
+done:
+  callify_uops_free(&effects);
+  poly_map_destroy(seen);
+  return result;
+}
+
 static int poly_realize_tensors_impl(
     PolyCtx *ctx,
     PolyTensor **inputs,
@@ -2191,10 +2246,9 @@ static int poly_realize_tensors_impl(
   /* Pinned Tensor.linear_with_vars publishes transform_to_call's complete map
    * to live current Tensor.uop roots before create_linear_with_vars
    * (tensor.py:195-206). Polygrad's current parity surface is uop_physical. */
-  PolyUOp *big_call = poly_transform_to_call_with_map(
-      ctx, pending_roots, n_pending, pending_out, &map_orig, &map_repl, &map_n
-  );
-  if (!big_call) goto cleanup;
+  PolyUOp *body =
+      callify_sink(ctx, pending_roots, n_pending, pending_out, &map_orig, &map_repl, &map_n);
+  if (!body) goto cleanup;
   if (map_n > 0 && poly_tensor_apply_realize_map_tracked(
                        ctx, map_orig, map_repl, map_n, POLY_DEVICE_AUTO, &snapshots, &n_snapshots
                    ) != 0)
@@ -2218,6 +2272,9 @@ static int poly_realize_tensors_impl(
       goto cleanup;
   }
 
+  body = separate_results(ctx, body, snapshots, n_snapshots);
+  PolyUOp *big_call = body ? poly_transform_to_call_wrap_call(ctx, body) : NULL;
+  if (!big_call) goto cleanup;
   linear = poly_create_linear_with_vars(ctx, big_call, &var_bindings, &n_var_bindings);
   if (!linear) goto cleanup;
   /* Use the same attempted-write epoch as LINEAR's poisoning contract. A

@@ -939,6 +939,8 @@ PolyTensor *poly_tensor_gradient(PolyCtx *ctx, PolyTensor *loss, PolyTensor *tar
   return out;
 }
 
+static bool tensor_assign_clone(PolyCtx *, PolyDevice, PolyUOp **, PolyUOp **);
+
 PolyTensor *poly_tensor_gradient_result(
     PolyCtx *ctx,
     PolyTensor *loss,
@@ -955,26 +957,21 @@ PolyTensor *poly_tensor_gradient_result(
    * Without a matching callback sequence the derivative is executable,
    * but exporting the retained producer would change its meaning. */
   bool unpaired = !logical && poly_tensor_result_builds_logical(ctx, inputs, 3) == 1;
-  PolyTensor *out =
-      unpaired
-          ? poly_tensor_create_with_roots(ctx, NULL, physical, POLY_TENSOR_VALUE, target->device)
-          : poly_tensor_create_result(
-                ctx, inputs, 3, logical, physical, POLY_TENSOR_VALUE, target->device
-            );
-  /* Constructing the clone is lazy. It must not realize or collect while
-   * the frontend still holds borrowed siblings from the same reverse pass. */
-  if (out && poly_uop_device(physical) == POLY_DEVICE_AUTO) {
-    PolyTensor *placed = poly_tensor_clone(ctx, out, target->device);
-    PolyTensor *paired =
-        placed ? poly_tensor_create_result_like(
-                     ctx, out, logical, placed->uop_physical, POLY_TENSOR_VALUE, target->device
-                 )
-               : NULL;
-    poly_tensor_release(placed);
-    poly_tensor_release(out);
-    out = paired;
-  }
-  return out;
+  /* A derivative can be an input view or have broadcast or masked coordinates.
+   * Give these results a lazy writable destination before adopting the root.
+   * Keep the logical derivative intact for export and higher derivatives. */
+  PolyUOp *base = tensor_storage_base(physical);
+  bool copy = poly_uop_has_buffer_identity(base) || base->op == POLY_OP_COPY ||
+              (seed && base == tensor_storage_base(seed->uop_physical)) ||
+              poly_uop_device(physical) == POLY_DEVICE_AUTO;
+  for (PolyUOp *u = physical; !copy && u != base; u = u->src[0])
+    copy = u->op == POLY_OP_EXPAND || u->op == POLY_OP_PAD;
+  if (copy && !tensor_assign_clone(ctx, target->device, NULL, &physical)) return NULL;
+  return unpaired
+             ? poly_tensor_create_with_roots(ctx, NULL, physical, POLY_TENSOR_VALUE, target->device)
+             : poly_tensor_create_result(
+                   ctx, inputs, 3, logical, physical, POLY_TENSOR_VALUE, target->device
+               );
 }
 
 static PolyUOp *custom_kernel_replace_param(PolyCtx *ctx, PolyUOp *param, const PolyBindings *b) {
@@ -2362,7 +2359,7 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   if (!device) device = poly_device_uop(ctx, fallback);
   PolyUOp *logical = NULL;
   PolyUOp *physical = tensor_empty_roots(
-      ctx, poly_dtype_strong((*p)->dtype), dims, ndim, device, *l ? &logical : NULL, NULL
+      ctx, poly_dtype_strong((*p)->dtype), dims, ndim, device, l && *l ? &logical : NULL, NULL
   );
   if (!physical) return false;
   *p = tensor_store_after(ctx, physical, *p);
@@ -4738,13 +4735,20 @@ static int tensor_setitem(
   if (poly_dtype_is_weak(u->dtype)) return -4;
   if (!poly_dtype_eq(u->dtype, v->dtype)) return -3;
   PolyUOp *base = poly_uop_base(u);
-  bool base_realized = base && base->op == POLY_OP_BUFFER && poly_buffer_is_allocated(ctx, base);
+  PolyUOp *storage = tensor_storage_base(base);
+  bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
+  bool inplace = base && base->op == POLY_OP_BUFFER && poly_buffer_is_allocated(ctx, base);
   if (poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
-    PolyUOp *shared = base_realized ? base : NULL;
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
       if (!t || t == self || !t->uop_physical || t->uop_physical == v) continue;
-      if (poly_uop_base(t->uop_physical) != shared && poly_uop_reachable(ctx, t->uop_physical, u) &&
+      /* A pending STORE already names the BUFFER shared by its live views.
+       * Functional replacement would strand those views on the previous value. */
+      if ((inplace || pending) && poly_uop_base(t->uop_physical) == base) {
+        inplace = true;
+        continue;
+      }
+      if (poly_uop_reachable(ctx, t->uop_physical, u) &&
           !poly_uop_reachable(ctx, v, t->uop_physical))
         return -2;
     }
@@ -4762,13 +4766,9 @@ static int tensor_setitem(
   /* _getitem distinguishes incompatible index shapes from RHS broadcast errors. */
   if (nt && poly_uop_broadcast_shape(ctx, index_roots, nt, index_shape, POLY_MAX_DIMS) < 0)
     return -6;
-  PolyUOp *storage_base = base;
-  while (storage_base && storage_base->op == POLY_OP_AFTER && storage_base->n_src)
-    storage_base = poly_uop_base(storage_base->src[0]);
   bool realized = self->device == POLY_DEVICE_DISK || (base && base->op == POLY_OP_BUFFER) ||
-                  (storage_base && storage_base->op == POLY_OP_BUFFER &&
-                   poly_buffer_is_allocated(ctx, storage_base));
-  bool replace = (!base_realized && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
+                  (pending && (inplace || poly_buffer_is_allocated(ctx, storage)));
+  bool replace = (!inplace && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;
   /* Indexed augmented assignment writes through the view, then assigns
    * that same view back. Repeating the write would embed the previous

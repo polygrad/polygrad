@@ -434,6 +434,21 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('equal gradients and their seed are independently writable', isolatedRuntime(async rt => {
+    const make = xs => new rt.Tensor(xs, {dtype:'float32'})
+    const a = make([1, 2]), b = make([3, 4]), seed = make([4, 8])
+    await a.realizeAsync(b, seed)
+    const y = a.add(b)
+    y.backward(seed)
+    await a.grad.realizeAsync(b.grad)
+    await a.grad.assign(a.grad.mul(0.5)).realizeAsync()
+    assertClose(await b.grad.toArrayAsync(), [4, 8])
+    y.backward(seed)
+    assertClose(await a.grad.toArrayAsync(), [6, 12])
+    assertClose(await b.grad.toArrayAsync(), [8, 16])
+    assertClose(await seed.toArrayAsync(), [4, 8])
+  }))
+
   await test('correctness regressions: backward seed ownership and logical retirement', isolatedRuntime(async rt => {
     const other = await createRuntime()
     try {
@@ -7583,8 +7598,10 @@ async function runTensorTests(pg, createRuntime) {
 
     await x1.realize()
 
-    assert(x1.uop.key === x2.uop.key, 'shared lazy root should retarget to one realized root')
-    assert(x1.uop.buffer.key === x2.uop.buffer.key, 'shared lazy root should share realized buffer')
+    assert(x1.uop.key !== x2.uop.key, 'distinct results need separate destinations')
+    assert(x1.uop.buffer.key !== x2.uop.buffer.key, 'distinct results must isolate writes')
+    await x1.assign(x1.add(10)).realize()
+    assertClose(await x1.toArray(), [12])
     assertClose(await x2.toArray(), [2])
   })
 

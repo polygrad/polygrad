@@ -3221,9 +3221,12 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   ASSERT_PTR_EQ(out, x1);
   PolyUOp *shared_buf = poly_tensor_uop(x1);
   ASSERT_TRUE(poly_uop_has_buffer_identity(shared_buf));
-  ASSERT_PTR_EQ(poly_tensor_uop_physical(x2), shared_buf);
+  PolyUOp *second = poly_tensor_uop_physical(x2);
+  ASSERT_TRUE(poly_uop_has_buffer_identity(second));
+  ASSERT_PTR_NEQ(second, shared_buf);
+  ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), second);
+  ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), shared_buf);
   ASSERT_PTR_NEQ(x1, x2);
-  ASSERT_PTR_EQ(poly_tensor_uop(x1), poly_tensor_uop(x2));
 
   float *dv = malloc(sizeof(float));
   ASSERT_NOT_NULL(dv);
@@ -3237,12 +3240,13 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   out = NULL;
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &x2, 1, &out), 0);
   ASSERT_PTR_EQ(out, x2);
-  ASSERT_PTR_EQ(poly_tensor_uop(x2), shared_buf);
-  PolyBuffer *storage = realized_buffer(ctx, shared_buf);
-  ASSERT_NOT_NULL(storage);
+  ASSERT_PTR_EQ(poly_tensor_uop(x2), second);
+  ASSERT_PTR_NEQ(realized_buffer(ctx, shared_buf), realized_buffer(ctx, second));
   float stored_val = 0.0f;
-  READ_REALIZED_F32(ctx, shared_buf, &stored_val, 1);
+  READ_REALIZED_F32(ctx, second, &stored_val, 1);
   ASSERT_FLOAT_EQ(stored_val, 5.0f, 1e-5f);
+  READ_REALIZED_F32(ctx, shared_buf, &stored_val, 1);
+  ASSERT_FLOAT_EQ(stored_val, 2.0f, 1e-5f);
 
   poly_ctx_destroy(ctx);
   free(da);

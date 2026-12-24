@@ -1892,7 +1892,12 @@ TEST(tensor, logical_until_realize_does_not_rewrite_always_sibling) {
   ASSERT_INT_EQ(until->logical_state, POLY_LOGICAL_RETIRED);
   ASSERT_PTR_EQ(sibling->uop_logical, producer);
   ASSERT_INT_EQ(sibling->logical_state, POLY_LOGICAL_AVAILABLE);
-  ASSERT_PTR_EQ(sibling->uop_physical, until->uop_physical);
+  ASSERT_PTR_NEQ(sibling->uop_physical, until->uop_physical);
+  ASSERT_TRUE(poly_uop_has_buffer_identity(sibling->uop_physical));
+  float got[2];
+  ASSERT_INT_EQ(poly_tensor_read(ctx, sibling, got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got[0], 2.0f, 0);
+  ASSERT_FLOAT_EQ(got[1], 3.0f, 0);
 
   poly_tensor_release(sibling);
   poly_tensor_release(until);
@@ -7010,17 +7015,18 @@ TEST(tensor, gradient_result_placement_releases_partial_owners) {
   ASSERT_INT_EQ(physical->logical_state, POLY_LOGICAL_UNSUPPORTED_RESOURCE);
   ASSERT_INT_EQ(poly_uop_device(physical->uop_physical), POLY_DEVICE_INTERP);
   poly_tensor_release(physical);
-  /* The derivative is constant, so adoption, clone and pairing each need a handle. */
-  for (int fail = 0; fail < 3; fail++) {
-    poly_test_tensor_alloc_fail_after(fail);
-    PolyTensor *grad = poly_tensor_gradient(ctx, loss, x);
-    poly_test_tensor_alloc_fail_after(-1);
-    ASSERT_PTR_EQ(grad, NULL);
-    ASSERT_INT_EQ(ctx->n_tensors, owners);
-    ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
-  }
+  /* Placement builds UOps before adopting the derivative in one Tensor. */
+  poly_test_tensor_alloc_fail_after(0);
   PolyTensor *grad = poly_tensor_gradient(ctx, loss, x);
+  poly_test_tensor_alloc_fail_after(-1);
+  ASSERT_PTR_EQ(grad, NULL);
+  ASSERT_INT_EQ(ctx->n_tensors, owners);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  poly_test_tensor_alloc_fail_after(1);
+  grad = poly_tensor_gradient(ctx, loss, x);
+  poly_test_tensor_alloc_fail_after(-1);
   ASSERT_NOT_NULL(grad);
+  ASSERT_INT_EQ(ctx->n_tensors, owners + 1);
   ASSERT_INT_EQ(poly_uop_device(grad->uop_physical), POLY_DEVICE_INTERP);
   ASSERT_INT_EQ(poly_uop_device(grad->uop_logical), POLY_DEVICE_AUTO);
   poly_tensor_release(grad);
