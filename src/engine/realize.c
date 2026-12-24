@@ -2048,6 +2048,10 @@ int poly_test_placement_query_count(bool reset) {
 }
 #endif
 
+static bool placement_pending(PolyUOp *u, void *unused) {
+  return !u->placement_admission;
+}
+
 bool poly_tensor_root_has_unplaced_buffer(PolyCtx *ctx, PolyUOp *root) {
   if (!ctx || !root) return true;
   if (root->placement_admission) return root->placement_admission == 2;
@@ -2056,30 +2060,25 @@ bool poly_tensor_root_has_unplaced_buffer(PolyCtx *ctx, PolyUOp *root) {
 #endif
   PolyScratchMark scratch = poly_ctx_scratch_mark(ctx);
   int n = 0;
-  /* CALL/FUNCTION bodies contain placeholders, not Tensor storage. Their
-   * caller-visible arguments remain part of the traversal. */
-  PolyUOp **topo = poly_toposort_ex_user_scratch(ctx, root, &n, NULL, NULL, false);
-  if (!topo) {
-    poly_ctx_scratch_rewind(ctx, scratch);
-    return true;
-  }
-  bool unplaced = false, precompiled = false;
-  for (int i = 0; i < n; i++) {
-    if (topo[i] && topo[i]->op == POLY_OP_FUNCTION && topo[i]->arg.kind == POLY_ARG_CALL_INFO &&
-        topo[i]->arg.call_info && topo[i]->arg.call_info->precompile)
-      precompiled = true;
-    if (topo[i] && topo[i]->op == POLY_OP_BUFFER && !poly_uop_is_variable(topo[i]) &&
-        poly_uop_device(topo[i]) == POLY_DEVICE_AUTO) {
-      unplaced = true;
-      break;
+  /* A batch can share most of its dependency graph. Prove each immutable
+   * subtree once. CALL/FUNCTION bodies are opaque, including on cache hits. */
+  PolyUOp **topo = poly_toposort_ex_user_scratch(ctx, root, &n, placement_pending, NULL, false);
+  for (int i = 0; topo && i < n; i++) {
+    PolyUOp *u = topo[i];
+    bool unplaced = u->op == POLY_OP_BUFFER && !poly_uop_is_variable(u) &&
+                    poly_uop_device(u) == POLY_DEVICE_AUTO;
+    bool precompiled = u->op == POLY_OP_FUNCTION && u->arg.kind == POLY_ARG_CALL_INFO &&
+                       u->arg.call_info && u->arg.call_info->precompile;
+    int first = u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION;
+    for (int j = first; j < u->n_src; j++) {
+      unplaced |= u->src[j]->placement_admission == 2;
+      precompiled |= u->src[j]->has_precompiled_function;
     }
+    u->has_precompiled_function = precompiled;
+    u->placement_admission = unplaced ? 2 : 1;
   }
   poly_ctx_scratch_rewind(ctx, scratch);
-  /* Placement is an immutable graph property, not a residency/validity check.
-   * Rewritten roots get their own proof; failed traversals above stay uncached. */
-  root->has_precompiled_function = precompiled;
-  root->placement_admission = unplaced ? 2 : 1;
-  return unplaced;
+  return root->placement_admission != 1;
 }
 
 int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {

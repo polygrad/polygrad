@@ -67,7 +67,17 @@ TEST(realize, placement_admission_reuses_graph_proof) {
     ok &= !poly_tensor_root_has_unplaced_buffer(ctx, good);
     ok &= poly_tensor_root_has_unplaced_buffer(ctx, bad);
   }
+  /* The first two traversals also establish both shared producers. */
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, storage);
+  ok &= poly_tensor_root_has_unplaced_buffer(ctx, logical);
   int visits = poly_test_placement_query_count(false);
+  /* A cached unplaced body is opaque. A cached argument is still visible. */
+  PolyCallInfo info = {.precompile = true};
+  PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, bad, good, poly_arg_call_info(&info));
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, fn);
+  PolyUOp *outer = poly_uop_sink(ctx, &fn, 1);
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, outer) && outer->has_precompiled_function;
+  ok &= poly_tensor_root_has_unplaced_buffer(ctx, poly_uop_call(ctx, good, &bad, 1));
   /* New topology must not inherit a proof from its placed child. */
   PolyUOp *changed = poly_uop_sink(ctx, (PolyUOp *[]){good, bad}, 2);
   ok &= poly_tensor_root_has_unplaced_buffer(ctx, changed);
