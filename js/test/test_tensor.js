@@ -434,6 +434,19 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('indexed writes keep empty storage and reject repeated rows', isolatedRuntime(async rt => {
+    const T = rt.Tensor, rows = new T([[1, 2], [3, 4]], {dtype:'float32'})
+    const x = await T.empty([2, 3, 2], {dtype:'float32'}).realizeAsync()
+    x.detach().reshape(2, 6).setitem([{step:1}, {start:2, stop:4}], rows)
+    assertClose(await x.getitem([{step:1}, 1]).toArrayAsync(), [1, 2, 3, 4])
+    const row = await new T([[5, 6]], {dtype:'float32'}).realizeAsync()
+    const expanded = row.expand(2, 2)
+    let error
+    try { expanded.assign(rows) } catch (e) { error = e }
+    assert(/expanded/.test(error?.message), 'repeated row assignment was not rejected')
+    assertClose(await row.toArrayAsync(), [5, 6])
+  }))
+
   await test('equal gradients and their seed are independently writable', isolatedRuntime(async rt => {
     const make = xs => new rt.Tensor(xs, {dtype:'float32'})
     const a = make([1, 2]), b = make([3, 4]), seed = make([4, 8])

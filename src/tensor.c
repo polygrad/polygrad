@@ -2369,6 +2369,35 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
 
 /* Optimizer batches already have STOREs. For ordinary assignment select
  * the destination first so no discarded write enters the intern table. */
+/* A SHRINK can select one coordinate of a broadcast axis. Follow the
+ * selected extents through permutations. A reshape loses that proof. */
+static bool tensor_assign_repeats(PolyCtx *ctx, PolyUOp *u) {
+  int64_t selected[POLY_MAX_DIMS], axes[POLY_MAX_DIMS];
+  int rank = -1;
+  for (; u && u->n_src && tensor_assign_anchor_op(u->op); u = u->src[0]) {
+    if (u->op == POLY_OP_DETACH || u->op == POLY_OP_FLIP) continue;
+    if (u->op == POLY_OP_PERMUTE && rank >= 0) {
+      if (u->arg.kind != POLY_ARG_INT_TUPLE || u->arg.int_tuple.n != rank) return true;
+      for (int i = 0; i < rank; i++) {
+        int64_t axis = u->arg.int_tuple.vals[i];
+        if (axis < 0 || axis >= rank) return true;
+        axes[axis] = selected[i];
+      }
+      memcpy(selected, axes, (size_t)rank * sizeof(*axes));
+    } else if (u->op == POLY_OP_SHRINK || u->op == POLY_OP_EXPAND) {
+      if (rank < 0) rank = poly_tensor_static_shape(ctx, u, selected);
+      if (u->op != POLY_OP_EXPAND) continue;
+      int n = poly_tensor_static_shape(ctx, u->src[0], axes);
+      if (n < 0 || rank < n) return true;
+      for (int i = 0; i < rank; i++)
+        if (selected[i] > (i < rank - n ? 1 : axes[i - (rank - n)])) return true;
+      if (n < rank) memmove(selected, selected + rank - n, (size_t)n * sizeof(*selected));
+      rank = n;
+    } else rank = -1;
+  }
+  return false;
+}
+
 static PolyTensor *tensor_assign_publish(
     PolyCtx *ctx,
     PolyTensor *target,
@@ -2382,6 +2411,15 @@ static PolyTensor *tensor_assign_publish(
   PolyUOp *assigned_to = tensor_storage_base(target_physical);
   bool whole = !poly_uop_has_buffer_identity(assigned_to) &&
                !tensor_assign_has_view_owner(ctx, target_physical);
+  if (!whole && tensor_assign_repeats(ctx, target_physical)) {
+    PolyErrorScope scope;
+    poly_error_begin(ctx, &scope, "poly_tensor_assign");
+    poly_error_set(
+        ctx, "ASSIGN_EXPAND", "assign", "cannot write to repeated elements of an expanded view"
+    );
+    poly_error_end(ctx, &scope, -1);
+    return NULL;
+  }
   PolyUOp *physical_view_anchor =
       whole ? target_physical : tensor_assign_view_anchor(ctx, target_physical, false);
   if (physical_view_anchor != target_physical) {
@@ -4737,7 +4775,9 @@ static int tensor_setitem(
   PolyUOp *base = poly_uop_base(u);
   PolyUOp *storage = tensor_storage_base(base);
   bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
-  bool inplace = base && base->op == POLY_OP_BUFFER && poly_buffer_is_allocated(ctx, base);
+  /* Tensor.empty already has a destination before the allocator runs.
+   * Rebinding a temporary view would drop the write with that view. */
+  bool inplace = base && base->op == POLY_OP_BUFFER;
   if (poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
@@ -4766,8 +4806,8 @@ static int tensor_setitem(
   /* _getitem distinguishes incompatible index shapes from RHS broadcast errors. */
   if (nt && poly_uop_broadcast_shape(ctx, index_roots, nt, index_shape, POLY_MAX_DIMS) < 0)
     return -6;
-  bool realized = self->device == POLY_DEVICE_DISK || (base && base->op == POLY_OP_BUFFER) ||
-                  (pending && (inplace || poly_buffer_is_allocated(ctx, storage)));
+  bool realized = self->device == POLY_DEVICE_DISK || inplace ||
+                  (pending && poly_buffer_is_allocated(ctx, storage));
   bool replace = (!inplace && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;
   /* Indexed augmented assignment writes through the view, then assigns

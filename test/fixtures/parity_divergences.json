@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-117",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "py/tests/test_correctness.py:test_first_indexed_write_keeps_buffer", "js/test/test_tensor.js"],
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "First indexed write through a view of empty storage",
+      "tinygrad": "The pin functionally replaces an unallocated floating-point view, losing the write when the temporary is released.",
+      "polygrad": "Use the existing BUFFER as the destination before allocation, as in upstream d9a230635. Keep live-reader checks.",
+      "rationale": "Writing through a view of an empty tensor must initialize the selected region of its parent.",
+      "approval": "User 2026-12-24 approved the empty-buffer view correction.",
+      "close_when": "The pin preserves the written elements through views of an empty buffer."
+    },
+    {
       "id": "PG-DIV-116",
       "kind": "upstream_backport",
       "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
@@ -121,6 +133,20 @@
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit", "js/test/test_tensor.js"],
       "close_when": "The pinned backward preserves the seed and separate accumulators including views."
+    },
+    {
+      "id": "PG-DIV-096",
+      "kind": "upstream_backport",
+      "upstream_commits": ["cb00f9bb13123216b116648f1dae1f651d933718"],
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Reject repeated expanded write destinations",
+      "tinygrad": "Different logical rows can store different values to one physical row.",
+      "polygrad": "Reject a broadcast destination when unique writes cannot be established. Preserve RHS expansion and a direct shrink selecting one row.",
+      "rationale": "A repeated write kept different rows on CPU and CUDA. No comparison is waived.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.assign", "src/tensor.c:tensor_assign_repeats", "py/tests/test_correctness.py:test_expanded_write_requires_distinct_destinations", "js/test/test_tensor.js"],
+      "close_when": "The pin rejects ambiguous destinations and preserves the verified unique writes."
     },
     {
       "id": "PG-DIV-095",

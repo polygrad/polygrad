@@ -1480,7 +1480,7 @@ function createBoundTensorClass(runtime) {
       const assigned = ffi.poly_tensor_assign(this._ctx, this._tensor, x._tensor)
       if (!assigned) {
         if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
-        throw new Error('poly_tensor_assign failed')
+        throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'poly_tensor_assign failed')
       }
       this._data = null
       return this

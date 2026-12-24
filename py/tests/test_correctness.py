@@ -1084,3 +1084,44 @@ def test_equal_results_keep_bound_extent(length, logical):
         a.assign(a + 10).realize()
         assert a.sum().item() == length*(length + 9)
         assert b.sum().item() == length*(length - 1)
+
+
+@pytest.mark.parametrize('init', ['empty', 'zeros'])
+@pytest.mark.parametrize('via', ['direct', 'detach', 'reshape', 'slice', 'transpose'])
+def test_first_indexed_write_keeps_buffer(init, via):
+    x = (Tensor.empty(2, 3, 2) if init == 'empty' else Tensor.zeros(2, 3, 2).contiguous()).realize()
+    rows = Tensor([[1., 2.], [3., 4.]]).realize()
+    if via == 'direct':
+        x[:, 1, :] = rows
+    elif via == 'detach':
+        x.detach()[:, 1, :] = rows
+    elif via == 'reshape':
+        x.reshape(2, 6)[:, 2:4] = rows
+    elif via == 'slice':
+        x[:, :2, :][:, 1, :] = rows
+    else:
+        x.transpose(0, 1)[1] = rows
+    if via != 'direct':
+        assert x.uop_physical.op_name == 'AFTER'
+    np.testing.assert_array_equal(x.numpy()[:, 1, :], rows.numpy())
+
+
+@pytest.mark.parametrize('width', [1, 2, 4])
+def test_expanded_write_requires_distinct_destinations(width):
+    data = np.arange(6, dtype='f').reshape(2, 1, 3)
+    x = Tensor(data.copy()).realize()
+    expanded = x.expand(2, 4, 3)
+    view = expanded.permute(1, 2, 0).flip(0)[:width]
+    rhs = Tensor(np.arange(width*6, dtype='f').reshape(width, 3, 2))
+    if width == 1:
+        view.assign(rhs).realize()
+        np.testing.assert_array_equal(x.numpy(), rhs.numpy().transpose(2, 0, 1))
+    else:
+        root = x.uop_physical
+        with pytest.raises(RuntimeError, match='expanded'):
+            view.assign(rhs)
+        assert x.uop_physical == root
+        np.testing.assert_array_equal(x.numpy(), data)
+    dest = Tensor.zeros(2, 4, 3)
+    dest.assign(expanded).realize()
+    np.testing.assert_array_equal(dest.numpy(), np.broadcast_to(x.numpy(), (2, 4, 3)))

@@ -1273,7 +1273,7 @@ class Tensor:
                 raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
-            raise RuntimeError('poly_tensor_assign failed')
+            raise _ffi.context_exception(self._ctx, 'poly_tensor_assign failed')
         self._data = None
         return self
 
