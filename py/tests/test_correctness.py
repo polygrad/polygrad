@@ -1090,10 +1090,11 @@ def test_equal_results_keep_bound_extent(length, logical):
         assert b.sum().item() == length*(length - 1)
 
 
-@pytest.mark.parametrize('init', ['empty', 'zeros'])
+@pytest.mark.parametrize('init', ['empty', 'zeros', 'contiguous_zeros'])
 @pytest.mark.parametrize('via', ['direct', 'detach', 'reshape', 'slice', 'transpose'])
 def test_first_indexed_write_keeps_buffer(init, via):
-    x = (Tensor.empty(2, 3, 2) if init == 'empty' else Tensor.zeros(2, 3, 2).contiguous()).realize()
+    x = Tensor.empty(2, 3, 2) if init == 'empty' else Tensor.zeros(2, 3, 2)
+    x = (x.contiguous() if init == 'contiguous_zeros' else x).realize()
     rows = Tensor([[1., 2.], [3., 4.]]).realize()
     if via == 'direct':
         x[:, 1, :] = rows
