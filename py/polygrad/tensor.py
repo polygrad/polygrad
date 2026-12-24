@@ -1274,20 +1274,20 @@ class Tensor:
         if not isinstance(x, Tensor):
             x = Tensor(x, dtype=self._dtype_str, device=self._device, _ctx=self._ctx)
         self._check_runtime(x)
-        if self.shape != x.shape:
-            n_drop = max(0, len(x.shape) - len(self.shape))
-            if not all(type(d) is int and d == 1 for d in x.shape[:n_drop]):
-                raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
-            if _broadcast_shape_pair(self._ctx, x.shape[n_drop:], self.shape) != self.shape:
-                raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
-        if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
-            raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
-        assigned = self._core_assign(x)
-        if not assigned:
+        # C validates broadcasting, device and dtype before publishing a write.
+        # Only unpack graph metadata across the FFI to explain a rejection.
+        if not self._core_assign(x):
+            dst, src = self.shape, x.shape
+            if dst != src:
+                n_drop = max(0, len(src) - len(dst))
+                if (not all(type(d) is int and d == 1 for d in src[:n_drop]) or
+                        _broadcast_shape_pair(self._ctx, src[n_drop:], dst) != dst):
+                    raise ValueError(f'assign shape mismatch {dst} != {src}')
+            if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
+                raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
             raise RuntimeError('poly_tensor_assign failed')
-        self._replace_core_tensor(assigned)
         self._data = None
         return self
 
