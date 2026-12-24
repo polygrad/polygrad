@@ -4807,16 +4807,15 @@ static int tensor_setitem(
   PolyUOp *base = poly_uop_base(u);
   PolyUOp *storage = tensor_storage_base(base);
   bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
-  /* Tensor.empty already has a destination before the allocator runs.
-   * Rebinding a temporary view would drop the write with that view. */
-  bool inplace = base && base->op == POLY_OP_BUFFER;
+  bool buffered = base && base->op == POLY_OP_BUFFER;
+  bool inplace = buffered && poly_buffer_is_allocated(ctx, base);
   if (poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
       if (!t || t == self || !t->uop_physical || t->uop_physical == v) continue;
-      /* A pending STORE already names the BUFFER shared by its live views.
-       * Functional replacement would strand those views on the previous value. */
-      if ((inplace || pending) && poly_uop_base(t->uop_physical) == base) {
+      /* A live alias needs the STORE even before Tensor.empty allocates
+       * its BUFFER. A lone unallocated result can still use _getitem. */
+      if ((buffered || pending) && poly_uop_base(t->uop_physical) == base) {
         inplace = true;
         continue;
       }
@@ -4838,7 +4837,7 @@ static int tensor_setitem(
   /* _getitem distinguishes incompatible index shapes from RHS broadcast errors. */
   if (nt && poly_uop_broadcast_shape(ctx, index_roots, nt, index_shape, POLY_MAX_DIMS) < 0)
     return -6;
-  bool realized = self->device == POLY_DEVICE_DISK || inplace ||
+  bool realized = self->device == POLY_DEVICE_DISK || buffered || inplace ||
                   (pending && poly_buffer_is_allocated(ctx, storage));
   bool replace = (!inplace && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;

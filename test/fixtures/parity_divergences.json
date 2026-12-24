@@ -25,15 +25,18 @@
   },
   "entries": [
     {
+      "kind": "upstream_backport",
+      "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
       "id": "PG-DIV-117",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "py/tests/test_correctness.py:test_first_indexed_write_keeps_buffer", "js/test/test_tensor.js"],
       "status": "approved",
       "stages": ["tensor"],
       "area": "First indexed write through a view of empty storage",
       "tinygrad": "The pin functionally replaces an unallocated floating-point view, losing the write when the temporary is released.",
-      "polygrad": "Use the existing BUFFER as the destination before allocation, as in upstream d9a230635. Keep live-reader checks.",
+      "polygrad": "Preserve the STORE on the original BUFFER when a view shares it before allocation. Keep functional replacement for an unallocated result with no live aliases.",
       "rationale": "Writing through a view of an empty tensor must initialize the selected region of its parent.",
       "approval": "User 2026-12-24 approved the empty-buffer view correction.",
+      "graph_pairs": {"indexed_owner_write_detached": {"tinygrad": "7f153e6ba1de823f962291c7c76b23018dd9c8419beadb7921b499ad9509c8ea", "polygrad": "88c0323772613afc7da58a766e72b9d39277e2111571d7452dd0dabd3269acd6"}},
       "close_when": "The pin preserves the written elements through views of an empty buffer."
     },
     {
