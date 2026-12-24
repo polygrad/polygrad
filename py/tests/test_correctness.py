@@ -1050,9 +1050,13 @@ def test_jit_copied_method_and_slotted_receivers():
         assert b.call(Tensor([i])).item() == 3*i
         assert a.call(Tensor([i])).item() == 2*i
     assert len(calls) == 4
+    assert Layer.call.cnt == 9
     ref = weakref.ref(b)
     del b
     assert ref() is None
+    assert Layer.call.cnt == 9
+    Layer.call.reset()
+    assert Layer.call.cnt == 0
 
 
 @pytest.mark.parametrize('copier', [copy.copy, copy.deepcopy])

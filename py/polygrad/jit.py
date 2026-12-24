@@ -6,6 +6,7 @@ import dataclasses
 import ctypes
 import time
 import weakref
+from types import MethodType
 
 from . import _ffi
 from .helpers import JIT, TRAINING
@@ -52,6 +53,9 @@ def _realize_return(ret, ctx=None):
     return tensors
 
 
+_SCALARS = frozenset((int, float, bool, complex, str, bytes, type(None)))
+
+
 def _input_tensors(args, kwargs):
     inputs, variables, names = [], [], []
     active = set()
@@ -63,7 +67,7 @@ def _input_tensors(args, kwargs):
         elif isinstance(obj, (Variable, BoundVariable)):
             names.append((path, 'var'))
             variables.append(obj)
-        elif static and (type(obj) in (int, float, bool, complex, str, bytes, type(None)) or
+        elif static and (type(obj) in _SCALARS or
                          (type(obj).__module__ == 'numpy' and getattr(obj, 'ndim', None) == 0)):
             # Scalars are baked into the trace. Include the type and the sign of zero.
             names.append((path, type(obj), repr(obj)))
@@ -87,7 +91,7 @@ def _input_tensors(args, kwargs):
 
     for i, arg in enumerate(args):
         visit(i, arg)
-    for name in sorted(kwargs):
+    for name in sorted(kwargs) if kwargs else ():
         visit(name, kwargs[name])
     return names, inputs, variables
 
@@ -318,7 +322,7 @@ class TinyJit:
         self._jit = None
         self._ctx = None
         self._receivers = {}
-        self.cnt = 0
+        self._retired_calls = 0
         self.captured = False
         self.ret = None
         self._aliases = {}
@@ -328,6 +332,12 @@ class TinyJit:
         self.call_count = 0
         self.replay_count = 0
         self.last_call_ms = 0.0
+
+    @property
+    def cnt(self):
+        # The class descriptor counts calls across receivers. Each
+        # capture advances from its own call_count, including after reset.
+        return self.call_count + self._retired_calls + sum(j.call_count for _, j in self._receivers.values())
 
     @property
     def schedule_count(self):
@@ -359,13 +369,17 @@ class TinyJit:
         # of its cached callable so deleting a layer releases its capture.
         cache, key = self._receivers, id(obj)
         if key in cache:
-            return functools.partial(cache[key][1], obj)
+            return MethodType(cache[key][1], obj)
         jit = self.__copy__()
+
+        def forget(_):
+            self._retired_calls += self._receivers.pop(key)[1].call_count
+
         try:
-            cache[key] = weakref.ref(obj, lambda _: cache.pop(key, None)), jit
+            cache[key] = weakref.ref(obj, forget), jit
         except TypeError:  # no weak-reference slot, cannot track id reuse
             pass
-        return functools.partial(jit, obj)
+        return MethodType(jit, obj)
 
     def _raise_args_mismatch(self, names, inputs, explicit_var_bindings):
         # Current metadata is only needed for diagnostics after rejection.
@@ -403,16 +417,16 @@ class TinyJit:
             return ret
         explicit_var_bindings = _bound_var_items(variables, ctx) if variables else ()
         arr, n = _tensor_array(inputs)
-        if self.cnt < 2 and inputs:
+        if self.call_count < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
 
-        if self.cnt == 0:
+        if self.call_count == 0:
             # Preserve explicit/shape Variable conflict rejection before the
             # first user callback, before a C capture owns its input signature.
             _input_info(names, inputs, explicit_var_bindings)
             ret = self.fxn(*args, **kwargs)
             _realize_return(ret, ctx)
-        elif self.cnt == 1:
+        elif self.call_count == 1:
             sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
@@ -502,7 +516,6 @@ class TinyJit:
                 ret = _replay_return(ret, aliases)
             replayed = True
 
-        self.cnt += 1
         self.call_count += 1
         if replayed:
             self.replay_count += 1
