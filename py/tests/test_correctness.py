@@ -65,6 +65,27 @@ def test_first_assignment_owns_destination(logical, same_update):
         np.testing.assert_array_equal(after.numpy(), [13.])
 
 
+@pytest.mark.parametrize('joint', [True, False])
+@pytest.mark.parametrize('reverse', [True, False])
+def test_first_write_preserves_later_reader(joint, reverse):
+    with create(device=Device.DEFAULT) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        a = x * 2
+        a += 10
+        # A scan for aliases at assignment time would miss this reader.
+        b = x * 2
+        first, second = (b, a) if reverse else (a, b)
+        if joint:
+            first.realize(second)
+        else:
+            first.realize()
+            second.realize()
+        np.testing.assert_array_equal(a.numpy(), [12., 14.])
+        np.testing.assert_array_equal(b.numpy(), [2., 4.])
+        a.assign(a + 1).realize()
+        np.testing.assert_array_equal(b.numpy(), [2., 4.])
+
+
 @pytest.fixture
 def initialized_pair():
     with create(device=Device.DEFAULT) as rt:

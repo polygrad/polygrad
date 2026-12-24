@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-22",
-  "basis": "Clang 14 text paths for 107 units. Compared the integer cast, signed-zero and assignment changes with the previous review. All diagnostic statements and checker messages are unchanged.",
+  "reviewed_on": "2026-12-24",
+  "basis": "Clang 14 text paths for 107 units. The six findings in realization and Tensor code retain the same statements, surrounding code, checkers and messages after the creation copy and assignment changes.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -167,7 +167,7 @@
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
       "src/engine/jit.c": "7cf4532592775579ce74a06ab2070d98808f9b452e0b683f6967f8cd63d1412c",
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
-      "src/engine/realize.c": "69c39b8959352e95ac75feff13f73387c87061b7120d14588e8bc5dc850e5ca1",
+      "src/engine/realize.c": "4123dd341db3f3f7123c748ac0d13da88c23d7e3d2e7082767906a9b09cb3a1c",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
       "src/engine/schedule.c": "6add2784f7ec4b12fac86d88ddbfff69918df6771538e2b3b615b7bc5253da2a",
       "src/engine/schedule.h": "4890eafe25bb04560255f812afe4f55816e8423bb4794de5ffa600b6946270d7",
@@ -299,7 +299,7 @@
       "src/selection.c": "a35376ea3469b8efc06a3d1d3239f81556fb9b62be6cb4b310e3256a01899bea",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "f19c75193aef39a40b995ad7ed7871f33eb37c0322f384400231489c6ab94fb3",
+      "src/tensor.c": "62fcdbcbe2e2009fc90ae56017bda993508d269e274d97ed5ab5dce5b91d498e",
       "src/tensor.h": "a0a0b89cc8f4bef839422662c166a7a0760c7a1792badaaa71c25115b87dffc8",
       "src/tensor_internal.h": "73449456c524220b81f3efb0e4c872e83f6e160aebdb9faa38cdce6633b8d434",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
@@ -420,7 +420,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 953,
+      "line": 939,
       "column": 23,
       "message": "Array access (from variable 'deps') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -429,7 +429,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 1003,
+      "line": 989,
       "column": 46,
       "message": "Access to field 'dtype' results in a dereference of a null pointer (loaded from variable 'source')",
       "checker": "core.NullDereference",
@@ -1005,7 +1005,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9071,
+      "line": 9039,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1014,7 +1014,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9163,
+      "line": 9131,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1023,7 +1023,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9555,
+      "line": 9523,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1032,7 +1032,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9807,
+      "line": 9775,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

@@ -2448,7 +2448,10 @@ TEST(tensor, realized_source_assignment_materializes_independent_target) {
     PolyTensor *one = poly_tensor_const_like_float(ctx, source, 1);
     PolyTensor *target = poly_tensor_alu2(ctx, POLY_OP_ADD, source, one);
     PolyTensor *alias = poly_tensor_reshape(ctx, target, (int64_t[]){1, 4}, 2);
+    /* The destination is two graph roots, with no transient Tensor owner. */
+    uint64_t next_order = ctx->next_tensor_order;
     ok &= target && poly_tensor_assign(ctx, target, source);
+    ok &= ctx->next_tensor_order == next_order;
     PolyUOp *root = target->uop_physical;
     ok &= root->op == POLY_OP_AFTER && poly_uop_has_buffer_identity(root->src[0]) &&
           root->src[1]->op == POLY_OP_STORE && root->src[1]->src[0] == root->src[0] &&
