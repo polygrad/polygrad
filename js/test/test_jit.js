@@ -53,6 +53,47 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  for (const asyncMode of [false, true]) {
+    if (!asyncMode && pg.device === 'webgpu') continue
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}training mode rejects before writes`, async () => {
+      const wasTraining = Tensor.training
+      const layer = new pg.nn.BatchNorm(1)
+      const state = [layer.runningMean, layer.runningVar, layer.numBatchesTracked]
+      const f = asyncMode
+        ? pg.jitAsync(async x => layer.call(x).realizeAsync(...state))
+        : pg.jit(x => layer.call(x).realize(...state))
+      const call = () => f(new Tensor(Float32Array.of(1, 3)).reshape(2, 1))
+      try {
+        Tensor.training = false
+        await call()
+        Tensor.training = true
+        await call()
+        const before = []
+        for (const t of state) before.push(Array.from(await t.toArrayAsync(), Number))
+        Tensor.training = false
+        await assertThrowsAsync(call, 'training mode')
+        for (let i = 0; i < state.length; ++i) assertClose(Array.from(await state[i].toArrayAsync(), Number), before[i], 0)
+        Tensor.training = true
+        await call()
+        assert(Number(await layer.numBatchesTracked.itemAsync()) === 2)
+      } finally {
+        Tensor.training = wasTraining
+        await f.dispose()
+      }
+    })
+  }
+
+  await test('static numbers reject a stale replay before writes', async () => {
+    const x = await new Tensor(Float32Array.of(1)).realizeAsync()
+    const f = pg.jitAsync((t, n) => t.assign(t.add(n)))
+    try {
+      await f(x, 2)
+      await f(x, 2)
+      await assertThrowsAsync(() => f(x, 3), 'args mismatch')
+      assertClose(await x.toArrayAsync(), [5])
+    } finally { await f.dispose() }
+  })
+
   await test('lifetime: Gram matrix of a flattened volume closes the split reduction', async () => {
     const k = 12 ** 3
     const f = pg.jitAsync(v => {

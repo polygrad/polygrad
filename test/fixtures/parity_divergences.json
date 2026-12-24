@@ -99,6 +99,18 @@
       "close_when": "The pin isolates writes across independent expressions while preserving views."
     },
     {
+      "id": "PG-DIV-102",
+      "status": "approved",
+      "stages": ["jit"],
+      "area": "Training mode at replay",
+      "tinygrad": "A captured training program can update BatchNorm state during evaluation.",
+      "polygrad": "Reject a mode change before replay in Python and synchronous and asynchronous JavaScript.",
+      "rationale": "An evaluation call must leave training statistics unchanged.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_correctness.py:test_jit_rejects_mode_change_before_batchnorm_updates", "js/test/test_jit.js"],
+      "close_when": "The pin validates or specializes training mode before replay."
+    },
+    {
       "id": "PG-DIV-101",
       "status": "approved",
       "stages": ["tensor", "autograd"],
@@ -114,13 +126,13 @@
       "id": "PG-DIV-100",
       "status": "approved",
       "stages": ["jit", "python-api"],
-      "area": "JIT receiver isolation",
-      "tinygrad": "A class descriptor can replay another receiver’s weights.",
-      "polygrad": "Scope captures to each receiver and start copied callables without native state.",
+      "area": "JIT receiver and static scalar specialization",
+      "tinygrad": "A class descriptor can replay another receiver’s weights. Static scalar arguments can change without invalidating the capture.",
+      "polygrad": "Scope captures to each receiver, bind dictionaries by key and reject changes to captured scalar arguments before replay.",
       "rationale": "Alternating two layers with distinct weights must use the active layer and preserve its own state. No comparison is waived.",
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
-      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "py/polygrad/jit.py:TinyJit", "py/tests/test_correctness.py:test_jit_copied_method_and_slotted_receivers", "py/tests/test_correctness.py:test_jit_copy_starts_uncaptured"],
-      "close_when": "The pin respects receiver identity during method replay."
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "py/polygrad/jit.py:TinyJit", "js/src/jit.js", "py/tests/test_correctness.py:test_jit_copied_method_and_slotted_receivers", "py/tests/test_correctness.py:test_jit_copy_starts_uncaptured", "py/tests/test_correctness.py:test_jit_mixed_dictionary_keys", "py/tests/test_correctness.py:test_jit_scalar_arguments_are_static", "js/test/test_jit.js"],
+      "close_when": "The pin respects receiver identity, key bindings and scalar specialization."
     },
     {
       "id": "PG-DIV-097",

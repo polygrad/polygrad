@@ -37,7 +37,8 @@ function inputLayout(args, Tensor) {
       inputs.push(value)
       return 'tensor'
     }
-    if (value == null || typeof value !== 'object') return null
+    if (value == null || typeof value !== 'object')
+      return [typeof value, Object.is(value, -0) ? '-0' : String(value)]
     if (value._rt && value._tensor) throw new Error('jit input belongs to another Runtime')
     if (active.has(value)) throw new Error('cyclic jit argument')
     active.add(value)
@@ -47,8 +48,8 @@ function inputLayout(args, Tensor) {
     active.delete(value)
     return result
   }
-  const layout = args.every(t => t instanceof Tensor) ? null : JSON.stringify(args.map(visit))
-  return {inputs: layout == null ? args : inputs, layout}
+  if (args.every(t => t instanceof Tensor)) return {inputs: args, layout: Tensor.training}
+  return {inputs, layout: JSON.stringify([Tensor.training, args.map(visit)])}
 }
 
 function sameHandle(ffi, a, b) {
@@ -308,7 +309,7 @@ function createBoundJit(runtime) {
       let replayed = false
 
       const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
       if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       const handles = tensorHandles(inputs)
       if (this.cnt < 2) {
@@ -417,7 +418,7 @@ function createBoundJit(runtime) {
       let replayed = false
 
       const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
       if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
       const handles = tensorHandles(inputs)
       if (this.cnt < 2) {

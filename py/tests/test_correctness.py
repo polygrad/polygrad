@@ -7,7 +7,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from polygrad import Context, Device, Jit, Tensor, Variable, create
+from polygrad import Context, Device, Jit, Tensor, Variable, create, nn
 from polygrad.helpers import POLY_TUNE, TRAINING
 from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
@@ -1125,3 +1125,51 @@ def test_expanded_write_requires_distinct_destinations(width):
     dest = Tensor.zeros(2, 4, 3)
     dest.assign(expanded).realize()
     np.testing.assert_array_equal(dest.numpy(), np.broadcast_to(x.numpy(), (2, 4, 3)))
+
+
+@pytest.mark.parametrize('train', [0, 1])
+def test_jit_rejects_mode_change_before_batchnorm_updates(train):
+    layer = nn.BatchNorm(1)
+    state = (layer.running_mean, layer.running_var, layer.num_batches_tracked)
+    f = Jit(lambda x: layer(x).realize(*state))
+    x = Tensor([[1.], [3.]]).realize()
+    with Context(TRAINING=train):
+        f(x)
+        f(x)
+        before = [t.numpy().copy() for t in state]
+    with Context(TRAINING=1-train):
+        with pytest.raises(JitError, match='training mode'):
+            f(x)
+        for t, saved in zip(state, before):
+            np.testing.assert_array_equal(t.numpy(), saved)
+    with Context(TRAINING=train):
+        f(x)
+    assert layer.num_batches_tracked.item() == 3*train
+
+
+@pytest.mark.parametrize('jit', [0, 1])
+def test_jit_mixed_dictionary_keys(jit):
+    f = Jit(lambda d: d[0] - d['0'])
+    with Context(JIT=jit):
+        for i in range(1, 6):
+            data = {0: Tensor([i]), '0': Tensor([2*i])}
+            assert f(data if i % 2 else dict(reversed(data.items()))).item() == -i
+
+
+@pytest.mark.parametrize('a,b', [(2, 3), (2., 2), (-0., 0.), (np.int64(2), np.int64(5))])
+def test_jit_scalar_arguments_are_static(a, b):
+    count = Tensor([0.]).realize()
+
+    @Jit
+    def run(x, scale):
+        count.assign(count + 1).realize()
+        return x * float(scale)
+
+    x = Tensor([1.]).realize()
+    run(x, a)
+    run(x, a)
+    with pytest.raises(JitError, match='args mismatch'):
+        run(x, b)
+    assert count.item() == 2
+    with Context(JIT=0):
+        assert run(x, b).item() == b

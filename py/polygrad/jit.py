@@ -8,7 +8,7 @@ import time
 import weakref
 
 from . import _ffi
-from .helpers import JIT
+from .helpers import JIT, TRAINING
 from .runtime.owners import ContextOwners
 from .tensor import BoundVariable, Tensor, Variable, all_tensors, _jit_author as _author
 from polygrad.uop.ops import UOp
@@ -56,22 +56,25 @@ def _input_tensors(args, kwargs):
     inputs, variables, names = [], [], []
     active = set()
 
-    def visit(path, obj):
+    def visit(path, obj, static=True):
         if isinstance(obj, Tensor):
             names.append(path)
             inputs.append(obj)
         elif isinstance(obj, (Variable, BoundVariable)):
             names.append((path, 'var'))
             variables.append(obj)
+        elif static and (type(obj) in (int, float, bool, complex, str, bytes, type(None)) or
+                         (type(obj).__module__ == 'numpy' and getattr(obj, 'ndim', None) == 0)):
+            # Scalars are baked into the trace. Include the type and the sign of zero.
+            names.append((path, type(obj), repr(obj)))
         else:
             if isinstance(obj, dict):
-                try:
-                    children = [(k, obj[k]) for k in sorted(obj)]
-                except TypeError as exc:
-                    raise JitError('JIT dictionary keys must be sortable') from exc
+                children = sorted(obj.items(), key=lambda kv: (type(kv[0]).__name__, repr(kv[0])))
             elif isinstance(obj, (tuple, list)):
                 children = enumerate(obj)
             elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+                # Mutable receiver metadata (such as call counters) isn't an argument.
+                static = False
                 children = ((f.name, getattr(obj, f.name)) for f in dataclasses.fields(obj))
             else:
                 return
@@ -79,7 +82,7 @@ def _input_tensors(args, kwargs):
                 raise JitError('cyclic JIT input')
             active.add(id(obj))
             for key, value in children:
-                visit((path, type(obj), key), value)
+                visit((path, type(obj), key), value, static)
             active.remove(id(obj))
 
     for i, arg in enumerate(args):
@@ -250,6 +253,7 @@ def _input_info(names, inputs, explicit_var_bindings):
         tuple(names),
         tuple(tensor_info),
         tuple(_raw_int(raw) for raw, _ in var_bindings),
+        bool(TRAINING.value),
     )
     return signature, tuple(_raw_int(raw) for raw, _ in _merge_var_bindings(shape_bindings))
 
@@ -375,7 +379,12 @@ class TinyJit:
         replayed = False
         # A positional Tensor list already has the required order, including
         # duplicate inputs. Native admission checks their current buffers.
-        positional = not kwargs and all(isinstance(t, Tensor) for t in args)
+        positional = not kwargs
+        if positional:
+            for t in args:
+                if not isinstance(t, Tensor):
+                    positional = False
+                    break
         names, inputs, variables = (range(len(args)), args, ()) if positional else _input_tensors(args, kwargs)
         if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
             raise JitError('JIT inputs must share the bound Runtime')
@@ -448,6 +457,8 @@ class TinyJit:
         else:
             if not self.captured or not self._jit:
                 raise JitError('JIT has not captured')
+            if bool(TRAINING.value) != self.signature[3]:
+                raise JitError('training mode changed since capture')
             # Python owns argument names and explicit Variable arguments. C
             # validates the current Tensor views (including their variables)
             # and extracts current shape bindings. The captured keys here only
