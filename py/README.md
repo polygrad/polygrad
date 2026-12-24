@@ -262,6 +262,13 @@ either parameter a little lowers the loss here. Plain stochastic gradient
 descent (SGD) subtracts each gradient times the learning rate. With a rate
 of 0.1, the first update moves the slope to 1.2 and the intercept to 0.4.
 
+Initialize independent weights before building the loss. Two identical
+pending expressions such as `a, b = base * .5, base * .5` can share a graph
+node. Then `(a + 3*b).sum()` gives both weights a gradient of 4 instead of
+1 and 3. For this example, call `Tensor.realize(a, b)` first. For a shared
+initializer, create each weight with `seed.clone().realize()`. To tie
+weights, reuse the same Tensor.
+
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first
 can silently drop the dependency and produce a missing or zero gradient.
@@ -276,7 +283,9 @@ Later gradients can read weights that the loop already changed. Use
 
 If two gradients read each other's parameters, as in `(a * b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
-call `Tensor.realize(a.grad, b.grad)` before the update.
+call `Tensor.realize(a.grad, b.grad)` before the first update attempt.
+A failed step can leave pending writes that run on a later read. Restore
+parameters and optimizer state from a saved checkpoint before retrying.
 
 For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
 Reading `w.grad` again after the step can recompute it using the updated
@@ -742,6 +751,16 @@ third = step(Tensor([7, 8, 9]))
 print(saved, third.numpy())             # [5 6 7] [8 9 10]
 print(second is third)                 # True
 ```
+
+Replay rejects a change in training mode or scalar arguments before
+running captured writes. Use separate JIT functions for training and
+evaluation. Pass values that change between calls as Tensor inputs.
+
+Replay executes the captured schedule. A pending state update can be
+missed if the function only realizes its return value. Realize state
+updates inside the function and create a fresh JIT after replacing
+captured tensors. Use ordinary execution when you need gradients to
+accumulate across different input batches.
 
 Replay writes into the Tensor returned by capture. Keep it alive while
 using the function. To keep a history, copy the values before the next

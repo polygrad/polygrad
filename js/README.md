@@ -368,6 +368,12 @@ the learning rate. With a rate of 0.1, the first update moves the slope
 to 1.2 and the intercept to 0.4. The quickstart's `fit` repeats the
 calculation with the updated parameters.
 
+Initialize independent weights before building the loss. Two calls to
+`base.mul(0.5)` can share a graph node, so `a.add(b.mul(3)).sum()` gives
+both weights a gradient of 4 instead of 1 and 3. For this example, call
+`await a.realizeAsync(b)` first. For a shared initializer, clone it twice
+and realize both clones. To tie weights, reuse the same Tensor.
+
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first
 can silently drop the dependency and produce a missing or zero gradient.
@@ -383,7 +389,9 @@ use a weight that already changed. Use `optimizer.step()` on CPU or
 If two gradients read each other's parameters, as in `a.mul(b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
 realize the two gradients together with `await da.realizeAsync(db)`
-before the update.
+before the first update attempt.
+A failed step can leave pending writes that run on a later read. Restore
+parameters and optimizer state from a saved checkpoint before retrying.
 
 For logging, keep `const grad = w.grad` after backward and save the values
 before the update with `const saved = grad ? [...await grad.toArrayAsync()] : null`.
@@ -1107,6 +1115,16 @@ try {
   step.dispose()
 }
 ```
+
+Replay rejects a change in training mode or scalar arguments before
+running captured writes. Use separate JIT functions for training and
+evaluation. Pass values that change between calls as Tensor inputs.
+
+Replay executes the captured schedule. A pending state update can be
+missed if the function only realizes its return value. Realize state
+updates inside the function and create a fresh JIT after replacing
+captured tensors. Use ordinary execution when you need gradients to
+accumulate across different input batches.
 
 Replay writes into the Tensor returned by capture. Keep it alive while
 you use the function. If you need a history, copy the values before
