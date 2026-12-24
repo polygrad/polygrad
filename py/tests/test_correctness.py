@@ -1067,3 +1067,20 @@ def test_jit_copy_starts_uncaptured(copier):
     assert not other.captured
     f.reset()
     assert other(Tensor([8])).item() == 9
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('length', [1, 3, 8])
+def test_equal_results_keep_bound_extent(length, logical):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        n = rt.Variable('length', 1, 8).bind(length)
+        x = rt.Tensor(np.arange(8, dtype=np.float32)).realize().shrink(((0, n),))
+        a, b = x * 2, x * 2
+        a.realize(b)
+        for t in (a, b):
+            assert (t + 1).sum().item() == length**2
+            assert t.shape == x.shape
+        assert a.uop_physical.base != b.uop_physical.base
+        a.assign(a + 10).realize()
+        assert a.sum().item() == length*(length + 9)
+        assert b.sum().item() == length*(length - 1)

@@ -2137,9 +2137,10 @@ static PolyUOp *separate_results(
     if (!effects.n)
       for (int j = 0; j < sink->n_src; j++)
         if (!callify_uops_push(&effects, sink->src[j])) goto done;
-    PolyUOp *dst = poly_transform_to_call_empty_buffer_like(
+    PolyUOp *buf_copy = poly_transform_to_call_empty_buffer_like(
         ctx, NULL, u->dtype, poly_uop_max_shape_cached(ctx, u), u
     );
+    PolyUOp *dst = poly_callify_shrink_to_like(ctx, buf_copy, u);
     PolyUOp *src = poly_uop_after(ctx, u, producer);
     PolyUOp *store = dst && src ? poly_uop_store_val(ctx, dst, src) : NULL;
     if (!store || !callify_uops_push(&effects, store) ||
