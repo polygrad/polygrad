@@ -18,9 +18,9 @@ class ContextOwners:
 
     def current(self, ctx):
         with self._lock:
-            owners = list(self._by_ctx.get(ctx, ()))
+            owners = self._by_ctx.get(ctx, ())
         # A reset JIT can subsequently capture under a different context.
-        return (owner for owner in owners if owner._ctx == ctx)
+        return (owner for owner in list(owners) if owner._ctx == ctx)
 
     def dispose(self, ctx, release):
         for owner in self.current(ctx):
