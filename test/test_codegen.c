@@ -4961,6 +4961,57 @@ TEST(codegen, render_half_single_consumer_chain_preserves_grouping) {
   PASS();
 }
 
+TEST(codegen, c_packed_dot_products) {
+  /* Mix in one non-dot lane to check that ordinary packed expressions stay inline. */
+  for (int mixed = 0; mixed <= 1; ++mixed) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 4, 0);
+    PolyUOp *slice = poly_uop3(
+        ctx, POLY_OP_SHRINK, POLY_FLOAT32, buf, poly_uop_const_int(ctx, 0),
+        poly_uop_const_int(ctx, 4), poly_arg_none()
+    );
+    PolyUOp *load = poly_uop_load(ctx, slice), *lanes[4], *x[4];
+    for (int i = 0; i < 4; ++i) {
+      PolyUOp *idx = poly_uop_cast(ctx, poly_uop_const_int(ctx, i), POLY_INT32);
+      x[i] = poly_uop_index(ctx, load, &idx, 1);
+    }
+    for (int i = 0; i < 4; ++i) {
+      PolyUOp *a = poly_uop_mul(ctx, x[i], x[0]);
+      PolyUOp *b = poly_uop_mul(ctx, x[3 - i], x[1]);
+      lanes[i] = mixed && i == 3 ? a : poly_uop_add(ctx, a, b);
+    }
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, slice, poly_uop_stack(ctx, lanes, 4)));
+    int n = 0;
+    PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+    char *cc = getenv("CC") ? strdup(getenv("CC")) : NULL;
+    setenv("CC", "gcc", 1);
+    char *gcc = poly_render_c(ctx, linear, n, "packed_dots");
+    setenv("CC", "clang", 1);
+    char *source = poly_render_c(ctx, linear, n, "packed_dots");
+    if (cc)
+      setenv("CC", cc, 1);
+    else
+      unsetenv("CC");
+    free(cc);
+    ASSERT_NOT_NULL(gcc);
+    ASSERT_NOT_NULL(source);
+    bool locals = strstr(source, " dot0;") != NULL;
+    bool inlined = strstr(gcc, " dot0;") == NULL;
+    free(gcc);
+    PolyProgram *prog = poly_compile_c(source, "packed_dots");
+    ASSERT_NOT_NULL(prog);
+    float data[] = {1, 2, 3, 4}, expected[] = {9, 8, 7, mixed ? 4 : 6};
+    void *args[] = {data};
+    poly_program_call(prog, args, 1);
+    poly_program_destroy(prog);
+    free(source);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(memcmp(data, expected, sizeof(data)) == 0);
+    ASSERT_TRUE(inlined && locals == !mixed);
+  }
+  PASS();
+}
+
 TEST(codegen, c_scalar_lane_memory) {
   /* Model the mixed float/integer exponent construction in the exp2 polynomial.
    * Reverse the four lanes in-place on a scalar-aligned buffer to check that

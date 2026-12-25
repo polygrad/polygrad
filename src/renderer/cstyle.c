@@ -8,6 +8,7 @@
 #include "codegen/codegen.h"
 #include "bigint.h"
 #include "ctx.h"
+#include "runtime/target.h"
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
@@ -1169,6 +1170,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (param_capacity && !params) goto fail;
   bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
   bool lane_memory = bitcast && c_scalar_lane_memory(ctx, uops, n);
+  bool clang = poly_cpu_clang_loops();
 
   /* function parameter entries: (type_str, name_str, sort_key) */
   int n_params = 0;
@@ -1282,11 +1284,16 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       StrBuf vexpr;
       sb_init(&vexpr);
       sb_printf(&vexpr, "((%s){", dtype_s);
+      /* Independent dot products can vectorize together before their stores.
+       * Keep inline stores for GCC, where the temporaries increase spills. */
+      bool dots = clang && u->n_src > 1 && poly_dtype_eq(u->dtype, POLY_FLOAT32);
       if (u->n_src > 0) {
         for (int j = 0; j < u->n_src; j++) {
           if (j) sb_puts(&vexpr, ",");
-          char *s = smap_get(&names, u->src[j]);
-          sb_puts(&vexpr, s);
+          PolyUOp *x = u->src[j];
+          dots = dots && x->op == POLY_OP_ADD && x->n_src == 2 && x->src[1]->op == POLY_OP_MUL &&
+                 (x->src[0]->op == POLY_OP_ADD || x->src[0]->op == POLY_OP_MUL);
+          sb_puts(&vexpr, smap_get(&names, x));
         }
       } else if (u->arg.kind == POLY_ARG_INT_TUPLE) {
         for (int j = 0; j < u->arg.int_tuple.n; j++) {
@@ -1295,7 +1302,16 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         }
       }
       sb_puts(&vexpr, "})");
-      smap_set(&names, u, vexpr.buf); /* takes ownership */
+      if (dots) {
+        char name[32];
+        snprintf(name, sizeof(name), "dot%d", c_alu++);
+        sb_printf(&decls, "  %s %s;\n", dtype_s, name);
+        sb_printf(&body, "%*s%s = %s;\n", depth * 2, "", name, vexpr.buf);
+        free(vexpr.buf);
+        smap_set(&names, u, strdup(name));
+      } else {
+        smap_set(&names, u, vexpr.buf); /* takes ownership */
+      }
       continue;
     }
 

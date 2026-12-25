@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-118",
+      "status": "approved",
+      "stages": ["codegen"],
+      "area": "Packed FP32 dot products in the CPU C renderer",
+      "tinygrad": "The pin inlines a single-use STACK in its STORE.",
+      "polygrad": "Under the existing Clang loop policy, name FP32 vectors whose lanes end in a multiply added to a sum or product. Emit each at its STACK and keep the original STORE order. GCC and unspecified compiler selection keep the inline form.",
+      "rationale": "Clang can vectorize independent weight-gradient dot products before the stores. GCC spilled more registers with the same locals. No change to graph, arithmetic, tuning, compiler flags or tolerances.",
+      "approval": "User 2026-12-25 approved the scoped CPU renderer change subject to matched training and correctness checks.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py:CStyleLanguage.render", "src/renderer/cstyle.c:poly_render_c", "test/test_codegen.c:c_packed_dot_products", "py/tests/test_jit_effects.py:test_jit_step_skips_unused_batch_derivatives"],
+      "close_when": "The pin or supported compilers produce equivalent gradient code from the inline form."
+    },
+    {
       "kind": "upstream_backport",
       "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
       "id": "PG-DIV-117",
