@@ -274,6 +274,7 @@ void wb_append(WasmBuf *dst, const WasmBuf *src);
 #define WASM_SIMD_V128_XOR 0x51
 #define WASM_SIMD_F32X4_ABS 0xE0
 #define WASM_SIMD_F32X4_NEG 0xE1
+#define WASM_SIMD_F32X4_TRUNC 0x69
 #define WASM_SIMD_F32X4_SQRT 0xE3
 #define WASM_SIMD_F32X4_ADD 0xE4
 #define WASM_SIMD_F32X4_SUB 0xE5
@@ -281,6 +282,8 @@ void wb_append(WasmBuf *dst, const WasmBuf *src);
 #define WASM_SIMD_F32X4_DIV 0xE7
 #define WASM_SIMD_F32X4_MIN 0xE8
 #define WASM_SIMD_F32X4_MAX 0xE9
+#define WASM_SIMD_F32X4_PMIN 0xEA
+#define WASM_SIMD_F32X4_PMAX 0xEB
 #define WASM_SIMD_F32X4_RELAXED_MADD 0x105
 #define WASM_SIMD_V128_BITSELECT 0x52
 #define WASM_SIMD_V128_LOAD32_ZERO 0x5C
@@ -295,6 +298,7 @@ void wb_append(WasmBuf *dst, const WasmBuf *src);
 #define WASM_SIMD_F64X2_REPLACE 0x22
 #define WASM_SIMD_F64X2_ABS 0xEC
 #define WASM_SIMD_F64X2_NEG 0xED
+#define WASM_SIMD_F64X2_TRUNC 0x7A
 #define WASM_SIMD_F64X2_SQRT 0xEF
 #define WASM_SIMD_F64X2_ADD 0xF0
 #define WASM_SIMD_F64X2_SUB 0xF1
@@ -302,6 +306,8 @@ void wb_append(WasmBuf *dst, const WasmBuf *src);
 #define WASM_SIMD_F64X2_DIV 0xF3
 #define WASM_SIMD_F64X2_MIN 0xF4
 #define WASM_SIMD_F64X2_MAX 0xF5
+#define WASM_SIMD_F64X2_PMIN 0xF6
+#define WASM_SIMD_F64X2_PMAX 0xF7
 #define WASM_SIMD_F64X2_SPLAT 0x14
 #define WASM_SIMD_I32X4_TRUNC_SAT_F32X4_S 0xF8
 #define WASM_SIMD_I32X4_TRUNC_SAT_F32X4_U 0xF9

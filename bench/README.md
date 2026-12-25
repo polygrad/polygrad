@@ -138,6 +138,41 @@ before and 101 ms after. Runtime creation and input realization were
 outside the timer. Measure first use separately for one-shot workloads
 and compare with `create({ kernels: false })`.
 
+### SIMD range reduction
+
+The [predefined kernel](../src/kernels/portable.c) keeps the truncated
+exponent in FP32. For finite inputs the maximum shift and underflow
+clamp bound it to integers from −150 through 0. Adding the exponent bias
+and the first scale factor's offset gives 41 through 191. FP32 spacing
+at 2²³ is one, so adding 2²³ puts that integer exactly in the low bits.
+A shift then constructs the scale factor. This removes two conversions
+from the vector loop and preserves the split scaling for subnormals.
+
+The following incremental results compare against `18065109`, which
+already used one softmax launch. On one Linux x86-64 CPU core with Node
+24.13.1, eight alternating pairs used seed 25226, 80 warmups and 101
+samples per process. Times are medians across processes. Ratios are
+medians within pairs. The API timings include output readback.
+
+| Case | Scope | Before | After | Speedup |
+|---|---|---:|---:|---:|
+| 64 × 511 | Wasm launches | 102.2 µs | 82.9 µs | 1.23× |
+| 64 × 511 | JIT with readback | 159.0 µs | 143.7 µs | 1.10× |
+| 8 × 257, shifted | Wasm launches | 6.84 µs | 5.73 µs | 1.19× |
+| Attention | Three Wasm launches | 218.5 µs | 208.8 µs | 1.04× |
+
+Run the same cases in both builds, alternating the order of the builds
+and using a fresh output directory for each run.
+
+```sh
+make bench-renderers RENDERER_ARGS='--output temp/wasm-simd --case softmax --case softmax_shift --case attention --backend pg-wasm --backend pg-wasm-api --backend pg-wasm-generic --warmup 80 --samples 101 --seed 25226'
+```
+
+The two standalone kernels improved in all eight pairs. The paired
+speedups for generic execution ranged from 0.99× to 1.00×. All 17
+workloads produced identical output bits to the previous build with
+kernel selection both enabled and disabled.
+
 ## Wasm attention
 
 [PG-DIV-111](../test/fixtures/parity_divergences.json) stores the
@@ -183,6 +218,14 @@ from 10,603 to 7,929 bytes, eliminating 224 lane extractions and 56 integer
 adds. The renderer change alone left the output bits identical on both
 input banks across all 17 fixtures in both modes. Smaller modules did
 not consistently improve warm replay times.
+
+For packed floating-point selections the renderer also recognizes
+[Tinygrad's ordered maximum](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/codegen/decomp/op.py#L89)
+and the corresponding minimum. Wasm [pseudo-maximum and pseudo-minimum](https://github.com/WebAssembly/simd/blob/main/proposals/simd/SIMD.md#pseudo-maximum)
+select their first operand on a tie or unordered comparison. Keeping
+the false arm first preserves signed zeros and NaNs. A pack that mixes
+the two orders still needs its comparison mask. The [renderer tests](../test/test_wasm.c)
+execute both paths in Node for FP32 and FP64.
 
 ## Tinygrad Wasm export difference
 

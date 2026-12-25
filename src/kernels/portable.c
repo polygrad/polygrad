@@ -56,12 +56,16 @@ static PolyUOp *vector(PolyCtx *c, PolyUOp *p, PolyUOp *i) {
 static PolyUOp *softmax_exp(PolyCtx *c, PolyUOp *z) {
   PolyUOp *d = poly_uop_mul(c, z, poly_uop_const_float(c, 1.4426950408889634));
   PolyUOp *x = poly_uop_alu2(c, POLY_OP_MAX, d, poly_uop_const_float(c, -150.0));
-  PolyUOp *q = poly_uop_cast(c, add(c, x, poly_uop_const_float(c, -0.5)), POLY_INT32);
-  PolyUOp *s = poly_uop_sub(c, x, poly_uop_cast(c, q, POLY_FLOAT32));
+  PolyUOp *q = poly_uop_alu1(c, POLY_OP_TRUNC, add(c, x, poly_uop_const_float(c, -0.5)));
+  PolyUOp *s = poly_uop_sub(c, x, q);
   PolyUOp *u = poly_xexp2_polynomial(c, s);
   /* As in ldexp2k, both scale factors are normal. For q in [-150,0]
-   * the split (q+64, -64) only rounds into the subnormal range once. */
-  PolyUOp *biased = add(c, q, poly_uop_cast(c, ci(c, 127 + 64), POLY_INT32));
+   * the split (q+64, -64) only rounds into the subnormal range once.
+   * At 2^23 the FP32 spacing is one. Adding the integer exponent field
+   * q+64+127 in [41,191] places it exactly in the low bits. Shift those
+   * bits into position without a saturating float-to-int conversion. */
+  PolyUOp *field = add(c, q, poly_uop_const_float(c, 0x1p23 + 127 + 64));
+  PolyUOp *biased = poly_uop_bitcast(c, field, POLY_UINT32);
   PolyUOp *bits = poly_uop_alu2(c, POLY_OP_SHL, biased, ci(c, 23));
   PolyUOp *scaled = poly_uop_mul(c, u, poly_uop_bitcast(c, bits, POLY_FLOAT32));
   return poly_uop_mul(c, scaled, poly_uop_const_float(c, 0x1p-64));

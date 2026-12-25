@@ -157,6 +157,10 @@ async function runJitTests(pg, filter = '', createRuntime) {
             data[3 * n + step] = Infinity
             data[5 * n - 1] = NaN
             data.fill(0, 5 * n, 6 * n)
+            // Cover every exponent field in the Wasm range reduction.
+            // Move the low end through both the vector loop and scalar tail.
+            data.fill(-Infinity, 6 * n, 7 * n)
+            for (let k = 0; k <= 150; k++) data[7 * n - 151 + (k + step) % 151] = -k * Math.LN2
             const expected = new Float64Array(data.length)
             for (let start = 0; start < data.length; start += n) {
               const row = data.subarray(start, start + n)
@@ -175,6 +179,10 @@ async function runJitTests(pg, filter = '', createRuntime) {
               const actual = await y.toArrayAsync()
               assertClose(actual, expected, 2e-6)
               assert(actual[2 * n + 4] === 2 ** -149 && actual[2 * n + 5] === 0, 'underflow boundary')
+              for (let i = 6 * n; i < 7 * n; i++) {
+                const tolerance = Math.max(2 ** -149, 1e-5 * expected[i])
+                assert(Math.abs(actual[i] - expected[i]) <= tolerance, 'softmax exponent at ' + i)
+              }
               if (!step) {
                 const direct = x.softmax(-1)
                 try {

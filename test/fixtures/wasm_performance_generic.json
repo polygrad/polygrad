@@ -15,8 +15,8 @@
       "cold": {
         "modules": [
           {
-            "sha256": "47441cc4a7dd67c2576af2dfca5642ed4aa8ade4c8caee5ae497c9bc2d201ed7",
-            "bytes": 1645,
+            "sha256": "306087f270ae1f239455e191725c8b27212e7fe5b3e13fabe3fa3d89a8afb863",
+            "bytes": 1609,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -24,20 +24,19 @@
               "f32.const": 1,
               "f32x4.add": 20,
               "f32x4.extract_lane": 16,
-              "f32x4.lt": 4,
               "f32x4.mul": 16,
-              "f32x4.splat": 12,
+              "f32x4.pmax": 4,
+              "f32x4.splat": 8,
               "i32.add": 24,
               "i32.const": 44,
               "i32.ge_u": 3,
               "i32.mul": 15,
               "i32.shl": 3,
               "i8x16.shuffle": 24,
-              "local.get": 193,
+              "local.get": 185,
               "local.set": 114,
-              "local.tee": 12,
+              "local.tee": 8,
               "loop": 3,
-              "v128.bitselect": 4,
               "v128.const": 4,
               "v128.load": 9,
               "v128.store": 4

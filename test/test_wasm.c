@@ -3314,6 +3314,71 @@ static PolyUOp *wasm_test_literal(PolyCtx *ctx, PolyDType dtype, int value) {
   );
 }
 
+TEST(wasm, ordered_extrema_and_trunc_preserve_float_lanes) {
+  for (int wide = 0; wide <= 1; wide++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyDType dt = wide ? POLY_FLOAT64 : POLY_FLOAT32;
+    int width = wide ? 2 : 4;
+    PolyUOp *buf = poly_test_program_param(ctx, dt, 6 * width, 0);
+    PolyUOp *slices[6], *values[4][4], *stores[4];
+    PolyUOp *size = poly_uop_const_int(ctx, width);
+    for (int i = 0; i < 6; i++) {
+      PolyUOp *start = poly_uop_const_int(ctx, i * width);
+      slices[i] = poly_uop_shrink_symbolic(ctx, buf, &start, &size, 1);
+    }
+    PolyUOp *x = poly_uop_load(ctx, slices[4]), *y = poly_uop_load(ctx, slices[5]);
+    for (int i = 0; i < width; i++) {
+      PolyUOp *idx = poly_uop_const_int(ctx, i);
+      PolyUOp *a = poly_uop_index(ctx, x, &idx, 1), *b = poly_uop_index(ctx, y, &idx, 1);
+      PolyUOp *lt = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
+      values[0][i] = poly_uop3(ctx, POLY_OP_WHERE, dt, lt, b, a, poly_arg_none());
+      values[1][i] = poly_uop3(ctx, POLY_OP_WHERE, dt, lt, a, b, poly_arg_none());
+      /* Only the last lane selects the minimum. This still needs a mask. */
+      values[2][i] = values[i == width - 1][i];
+      values[3][i] = poly_uop_alu1(ctx, POLY_OP_TRUNC, a);
+    }
+    for (int i = 0; i < 4; i++)
+      stores[i] = poly_uop_store(ctx, slices[i], poly_uop_stack(ctx, values[i], width));
+
+    int n = 0, bytes = 0;
+    PolyUOp **ops = poly_uop_toposort_alloc(ctx, poly_uop_sink(ctx, stores, 4), &n);
+    uint8_t *wasm = poly_render_wasm(ctx, ops, n, &bytes, true);
+    ASSERT_TRUE(wasm != NULL);
+    int expected[] = {
+        wide ? WASM_SIMD_F64X2_PMAX : WASM_SIMD_F32X4_PMAX,
+        wide ? WASM_SIMD_F64X2_PMIN : WASM_SIMD_F32X4_PMIN,
+        wide ? WASM_SIMD_F64X2_TRUNC : WASM_SIMD_F32X4_TRUNC,
+    };
+    for (int i = 0; i < 3; i++)
+      ASSERT_INT_EQ(wasm_count_simd_opcode(wasm, bytes, expected[i]), 1);
+    free(wasm);
+
+    /* Node strict deepEqual distinguishes signed zeros and accepts NaNs. */
+    const char *view = wide ? "Float64Array" : "Float32Array";
+    const char *inputs[] = {
+        "[-0,0,1,-1,0,-0,1,-1]", "[NaN,7,3,NaN,3,NaN,NaN,7]",
+        "[-0.5,2.75,-Infinity,Infinity,3,-4,0,0]"};
+    for (int i = 0; i < 3; i++) {
+      char setup[256];
+      snprintf(
+          setup, sizeof(setup),
+          "const v=%s,a=v.slice(0,%d),b=v.slice(4,4+%d);new %s(mem.buffer,128).set([...a,...b])",
+          inputs[i], width, width, view
+      );
+      int rc = wasm_check_memory_module(
+          ctx, ops, n, true, view,
+          "[...a.map((x,j)=>x<b[j]?b[j]:x),...a.map((x,j)=>x<b[j]?x:b[j]),"
+          "...a.map((x,j)=>(x<b[j])===(j<a.length-1)?b[j]:x),...a.map(Math.trunc)]",
+          setup, "64"
+      );
+      ASSERT_INT_EQ(rc, 0);
+    }
+    free(ops);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(wasm, memory_vector_accumulators) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *out =

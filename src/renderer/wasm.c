@@ -1562,6 +1562,10 @@ static void emit_alu_simd_f32x4(WasmBuf *code, PolyOps op) {
     wb_byte(code, WASM_SIMD_PREFIX);
     wb_uleb128(code, WASM_SIMD_F32X4_NEG);
     break;
+  case POLY_OP_TRUNC:
+    wb_byte(code, WASM_SIMD_PREFIX);
+    wb_uleb128(code, WASM_SIMD_F32X4_TRUNC);
+    break;
   case POLY_OP_SQRT:
     wb_byte(code, WASM_SIMD_PREFIX);
     wb_uleb128(code, WASM_SIMD_F32X4_SQRT);
@@ -1621,6 +1625,10 @@ static void emit_alu_simd_f64x2(WasmBuf *code, PolyOps op) {
     wb_byte(code, WASM_SIMD_PREFIX);
     wb_uleb128(code, WASM_SIMD_F64X2_NEG);
     break;
+  case POLY_OP_TRUNC:
+    wb_byte(code, WASM_SIMD_PREFIX);
+    wb_uleb128(code, WASM_SIMD_F64X2_TRUNC);
+    break;
   case POLY_OP_SQRT:
     wb_byte(code, WASM_SIMD_PREFIX);
     wb_uleb128(code, WASM_SIMD_F64X2_SQRT);
@@ -1677,6 +1685,7 @@ static void emit_alu_simd_f64x2(WasmBuf *code, PolyOps op) {
 static bool has_simd_op(PolyOps op) {
   switch (op) {
   case POLY_OP_NEG:
+  case POLY_OP_TRUNC:
   case POLY_OP_SQRT:
   case POLY_OP_ADD:
   case POLY_OP_SUB:
@@ -2190,6 +2199,30 @@ static WasmLaneEntry *wasm_transpose_pair(WasmRegVectors *v, PolyUOp **lanes, in
   return wasm_lane_entry(v, &key);
 }
 
+/* Tinygrad lowers MAX to (a < b) ? b : a. Wasm pmax(a,b) and pmin(b,a)
+ * select the first operand on ties and unordered inputs, so always emit
+ * the false arm first. Only fuse if every lane compares its own two arms
+ * in the same order. Plain SIMD min/max have different NaN and zero rules. */
+static int wasm_ordered_extremum(PolyUOp **lanes, int n) {
+  PolyUOp *first = lanes[0];
+  PolyDType dt = first->dtype;
+  if (first->op != POLY_OP_WHERE || first->n_src != 3 || !poly_dtype_is_float(dt) ||
+      !dt_is_v128(dt, n))
+    return -1;
+  bool maximum = first->src[0]->n_src == 2 && first->src[0]->src[0] == first->src[2];
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = lanes[i], *cmp = u->src[0];
+    if (cmp->op != POLY_OP_CMPLT || cmp->n_src != 2 || !poly_dtype_is_bool(cmp->dtype) ||
+        cmp->src[0] != u->src[maximum ? 2 : 1] || cmp->src[1] != u->src[maximum ? 1 : 2])
+      return -1;
+    for (int j = 1; j <= 2; j++)
+      if (u->src[j]->dtype.priority != dt.priority || u->src[j]->dtype.bitsize != dt.bitsize)
+        return -1;
+  }
+  if (dt.bitsize == 64) return maximum ? WASM_SIMD_F64X2_PMAX : WASM_SIMD_F64X2_PMIN;
+  return maximum ? WASM_SIMD_F32X4_PMAX : WASM_SIMD_F32X4_PMIN;
+}
+
 /* A vector expression can cover a scalar definition, but any scalar use
  * keeps it live. Key by UOp so shared subtrees need no scans of LINEAR. */
 enum { WASM_COVERED, WASM_REQUIRED };
@@ -2246,10 +2279,17 @@ static void wasm_mark_structural_vec_expr(
     return;
   }
   if (lanes[0]->op == POLY_OP_LOAD) return;
+  bool extremum = wasm_ordered_extremum(lanes, n_lanes) >= 0;
   for (int src = 0; src < lanes[0]->n_src; src++) {
     PolyUOp *src_lanes[4];
     for (int lane = 0; lane < n_lanes; lane++)
       src_lanes[lane] = lanes[lane]->src[src];
+    if (extremum && src == 0) {
+      /* The arms below already account for both comparison inputs. */
+      for (int lane = 0; lane < n_lanes; lane++)
+        if (lm_find(uses, src_lanes[lane]) < 0) lm_set(uses, src_lanes[lane], WASM_COVERED);
+      continue;
+    }
     wasm_mark_structural_vec_expr(ctx, src_lanes, n_lanes, uses, v);
   }
 }
@@ -2551,9 +2591,14 @@ static bool wasm_emit_structural_vec_expr_uncached(
 
   int order[3] = {0, 1, 2};
   int n_src = first->n_src;
+  int opcode = wasm_ordered_extremum(lanes, n_lanes);
   bool shift = first->op == POLY_OP_SHL || first->op == POLY_OP_SHR;
   if (shift) n_src = 1;
-  if (first->op == POLY_OP_WHERE) {
+  if (opcode >= 0) {
+    order[0] = 2;
+    order[1] = 1;
+    n_src = 2;
+  } else if (first->op == POLY_OP_WHERE) {
     order[0] = 1;
     order[1] = 2;
     order[2] = 0;
@@ -2580,7 +2625,7 @@ static bool wasm_emit_structural_vec_expr_uncached(
     return emit_v128_cast_opcode(
         body, first->src[0]->dtype, first->dtype, first->op == POLY_OP_BITCAST
     );
-  int opcode = wasm_structural_i32_opcode(first);
+  if (opcode < 0) opcode = wasm_structural_i32_opcode(first);
   if (opcode >= 0) {
     wb_byte(body, WASM_SIMD_PREFIX);
     wb_uleb128(body, opcode);
