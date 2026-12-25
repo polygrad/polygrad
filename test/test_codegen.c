@@ -4983,28 +4983,12 @@ TEST(codegen, c_packed_dot_products) {
     PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, slice, poly_uop_stack(ctx, lanes, 4)));
     int n = 0;
     PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
-    const char *names[] = {"CC", "POLY_CPU_ORDERED_REDUCTIONS"};
-    char *old[2];
-    for (int i = 0; i < 2; i++)
-      old[i] = getenv(names[i]) ? strdup(getenv(names[i])) : NULL;
-    /* Ordered reductions force Clang even with a different CC. */
-    unsetenv("POLY_CPU_ORDERED_REDUCTIONS");
-    setenv("CC", "gcc", 1);
-    char *gcc = poly_render_c(ctx, linear, n, "packed_dots");
-    setenv("CC", "clang", 1);
     char *source = poly_render_c(ctx, linear, n, "packed_dots");
-    for (int i = 0; i < 2; i++) {
-      if (old[i])
-        setenv(names[i], old[i], 1);
-      else
-        unsetenv(names[i]);
-      free(old[i]);
-    }
-    ASSERT_NOT_NULL(gcc);
     ASSERT_NOT_NULL(source);
+    /* One kernel must support both the default compiler and its GCC fallback. */
     bool locals = strstr(source, " dot0;") != NULL;
-    bool inlined = strstr(gcc, " dot0;") == NULL;
-    free(gcc);
+    bool inlined = strstr(source, "#else\n#define dot0 dot0_expr\n") != NULL;
+    bool scoped = strstr(source, "#undef dot0_expr\n#undef dot0\n") != NULL;
     PolyProgram *prog = poly_compile_c(source, "packed_dots");
     ASSERT_NOT_NULL(prog);
     float data[] = {1, 2, 3, 4}, expected[] = {9, 8, 7, mixed ? 4 : 6};
@@ -5014,7 +4998,7 @@ TEST(codegen, c_packed_dot_products) {
     free(source);
     poly_ctx_destroy(ctx);
     ASSERT_TRUE(memcmp(data, expected, sizeof(data)) == 0);
-    ASSERT_TRUE(inlined && locals == !mixed);
+    ASSERT_TRUE(locals == !mixed && inlined == !mixed && scoped == !mixed);
   }
   PASS();
 }

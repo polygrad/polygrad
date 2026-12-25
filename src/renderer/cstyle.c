@@ -8,7 +8,6 @@
 #include "codegen/codegen.h"
 #include "bigint.h"
 #include "ctx.h"
-#include "runtime/target.h"
 #include "utils.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
@@ -1170,7 +1169,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (param_capacity && !params) goto fail;
   bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
   bool lane_memory = bitcast && c_scalar_lane_memory(ctx, uops, n);
-  bool clang = poly_cpu_clang_loops();
+  int n_dots = 0;
 
   /* function parameter entries: (type_str, name_str, sort_key) */
   int n_params = 0;
@@ -1286,7 +1285,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_printf(&vexpr, "((%s){", dtype_s);
       /* Independent dot products can vectorize together before their stores.
        * Keep inline stores for GCC, where the temporaries increase spills. */
-      bool dots = clang && u->n_src > 1 && poly_dtype_eq(u->dtype, POLY_FLOAT32);
+      bool dots = u->n_src > 1 && poly_dtype_eq(u->dtype, POLY_FLOAT32);
       if (u->n_src > 0) {
         for (int j = 0; j < u->n_src; j++) {
           if (j) sb_puts(&vexpr, ",");
@@ -1304,9 +1303,16 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_puts(&vexpr, "})");
       if (dots) {
         char name[32];
-        snprintf(name, sizeof(name), "dot%d", c_alu++);
-        sb_printf(&decls, "  %s %s;\n", dtype_s, name);
-        sb_printf(&body, "%*s%s = %s;\n", depth * 2, "", name, vexpr.buf);
+        snprintf(name, sizeof(name), "dot%d", n_dots++);
+        /* CC may be unset or a wrapper. Let the compiler that sees the
+         * kernel choose, including the native driver's GCC fallback. */
+        sb_printf(
+            &decls,
+            "#define %s_expr %s\n#ifdef __clang__\n  %s %s;\n"
+            "#else\n#define %s %s_expr\n#endif\n",
+            name, vexpr.buf, dtype_s, name, name, name
+        );
+        sb_printf(&body, "#ifdef __clang__\n%*s%s = %s_expr;\n#endif\n", depth * 2, "", name, name);
         free(vexpr.buf);
         smap_set(&names, u, strdup(name));
       } else {
@@ -1858,6 +1864,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   sb_puts(&out, ") {\n");
   if (decls.len > 0) sb_puts(&out, decls.buf);
   sb_puts(&out, body.buf);
+  for (int i = 0; i < n_dots; i++)
+    sb_printf(&out, "#undef dot%d_expr\n#undef dot%d\n", i, i);
   sb_puts(&out, "}\n");
 
   /* _call wrapper: takes void** and dispatches to the typed function */
