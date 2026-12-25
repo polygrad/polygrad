@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "../js/node_modules/playwright/index.mjs";
+import { runBrowserBenchmark } from "./wasm_checks.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -276,13 +277,8 @@ async function main() {
   page.on("console", msg => console.log(msg.text()));
   page.on("pageerror", err => console.error("PAGE ERROR:", err.message));
   try {
-    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "load" });
     const timeout = Math.max(120000, (iters + warmup) * 8000);
-    const results = await page.waitForFunction(
-      () => window.__benchResults,
-      undefined,
-      { timeout },
-    ).then(h => h.jsonValue());
+    const results = await runBrowserBenchmark(page, `http://127.0.0.1:${port}/`, timeout);
     if (results.error) {
       console.error(results.stack || results.error);
       process.exitCode = 1;

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { chromium } from "../js/node_modules/playwright/index.mjs";
-import { assessABBA, assessPagePairs, assessKernelPages, pagePairOrder, decodedWatOpcodes, structuralSnapshot } from "./wasm_checks.mjs";
+import { assessABBA, assessPagePairs, assessKernelPages, pagePairOrder, decodedWatOpcodes, structuralSnapshot, runBrowserBenchmark } from "./wasm_checks.mjs";
 const { launchOptionsFor } = createRequire(import.meta.url)("../js/test/browser/run.js");
 
 const __filename = fileURLToPath(import.meta.url);
@@ -928,10 +928,8 @@ async function main() {
       page.on("console", msg => console.log(msg.text()));
       page.on("pageerror", err => console.error("PAGE ERROR:", err.message));
       try {
-        await page.goto("http://127.0.0.1:" + port + "/", { waitUntil: "load" });
         const timeout = Math.max(180000, (args.iters + args.warmup) * args.rounds * args.cases.length * 30000);
-        const results = await page.waitForFunction(() => window.__benchResults, undefined, { timeout });
-        const value = await results.jsonValue();
+        const value = await runBrowserBenchmark(page, "http://127.0.0.1:" + port + "/", timeout);
         if (args.kernelQualify) value.kernelPage = lane.kernelPage;
         if (args.pagePairs !== null) { value.lane = lane.lane; value.pair = lane.pair; value.control = lane.control; }
         report.pages.push(value);

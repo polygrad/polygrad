@@ -1,7 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import boundaryTools from '../js/test/test_jit_boundaries.js';
-import { assessABBA, assessPagePairs, pagePairOrder, timeWorkload, measureKernelBlocks, assessKernelPages, decodedWatOpcodes, structuralSnapshot, assertClose, checkWorkload, genericReference, matmulReference, modelReference } from './wasm_checks.mjs';
+import { assessABBA, assessPagePairs, pagePairOrder, timeWorkload, measureKernelBlocks, assessKernelPages, decodedWatOpcodes, structuralSnapshot, assertClose, checkWorkload, genericReference, matmulReference, modelReference, runBrowserBenchmark } from './wasm_checks.mjs';
+
+test('browser benchmarks wait for results even when Wasm defers page load', async () => {
+  const url = 'http://127.0.0.1:1234/';
+  const value = { error: 'workload failed' };
+  let committed = false;
+  const page = {
+    async goto(target, options) {
+      assert.equal(target, url);
+      assert.equal(options.waitUntil, 'commit');
+      committed = true;
+    },
+    async waitForFunction(predicate, arg, options) {
+      assert.ok(committed);
+      assert.equal(arg, null);
+      assert.equal(options.timeout, 180000);
+      return { jsonValue: async () => value };
+    },
+  };
+  assert.equal(await runBrowserBenchmark(page, url, 180000), value);
+});
 
 test('kernel qualification executes paired real work and retains full-trace order', () => {
   let clock = 0;

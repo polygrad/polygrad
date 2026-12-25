@@ -1,4 +1,12 @@
 // Measurement contracts and independent references for the Wasm workloads.
+export async function runBrowserBenchmark(page, url, timeout) {
+  // Synchronous Wasm work can defer the load event. As in js/test/browser/run.js,
+  // let the result wait own the workload timeout once navigation commits.
+  await page.goto(url, { waitUntil: 'commit' });
+  const result = await page.waitForFunction(() => window.__benchResults, null, { timeout });
+  return result.jsonValue();
+}
+
 export async function timeWorkload(call, ready, dispose, { warmup, iters, observer = null, inject = null, burn = null }) {
   if (!Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(iters) || iters <= 0)
     throw new Error('invalid timing iteration count');
