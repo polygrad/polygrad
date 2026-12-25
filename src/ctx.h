@@ -104,7 +104,7 @@ struct PolyCtx {
   int n_tensors;
   int tensors_cap;
   uint64_t next_tensor_order;
-  PolyJit *active_jit_capture;
+  PolyJit *active_jit_capture, *jit_effects;
   struct PolyTensorCapture *tensor_capture, *optim_step;
   int32_t next_buf_tag;
   int64_t next_unique_id;

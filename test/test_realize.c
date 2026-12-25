@@ -7623,6 +7623,39 @@ TEST(realize, poly_jit_replay_uses_replaced_buffer_binding) {
   PASS();
 }
 
+TEST(realize, poly_jit_retains_only_callback_state_writes) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {1};
+  float start = 1, separate = 1, got = 0;
+  PolyUOp *buf, *other;
+  PolyTensor *state = initialized_f32_tensor(ctx, shape, 1, &start, POLY_DEVICE_CPU, &buf);
+  PolyTensor *unrelated = initialized_f32_tensor(ctx, shape, 1, &separate, POLY_DEVICE_CPU, &other);
+  PolyTensor *one = poly_tensor_const_like_float(ctx, state, 1);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_INT_EQ(poly_jit_set_prune(jit, true), 0);
+  ASSERT_NOT_NULL(
+      poly_tensor_assign(ctx, unrelated, poly_tensor_alu2(ctx, POLY_OP_ADD, unrelated, one))
+  );
+  for (int i = 0; i < 2; i++) {
+    ASSERT_INT_EQ(i ? poly_jit_begin_capture(jit, NULL, 0) : poly_jit_set_author(jit, true), 0);
+    ASSERT_NOT_NULL(poly_tensor_assign(ctx, state, poly_tensor_alu2(ctx, POLY_OP_ADD, state, one)));
+    ASSERT_INT_EQ(poly_jit_set_author(jit, false), 0);
+    ASSERT_INT_EQ(poly_jit_record_effect(ctx, unrelated, unrelated), 0);
+    ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  }
+  ASSERT_INT_EQ(poly_jit_schedule_count(jit), 1);
+  ASSERT_TRUE(poly_jit_uses_tensor(jit, state));
+  ASSERT_TRUE(!poly_jit_uses_tensor(jit, unrelated));
+  ASSERT_INT_EQ(poly_jit_run(jit, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, buf, &got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got, 4, 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, other, &got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got, 1, 0);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, poly_jit_state_only_updates_use_current_buffers) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t shape[] = {2};

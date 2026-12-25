@@ -35,10 +35,18 @@ int poly_jit_set_strict_shapes(PolyJit *jit, bool strict);
  * realization is needed. Other failures return -1. No captured writes run on
  * rejection. This permits JS to preserve capture admission before yielding. */
 int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize);
+/* Start warmup tracking, or close the synchronous author scope before
+ * suspension. poly_jit_end_capture flushes the writes in either mode. */
+int poly_jit_set_author(PolyJit *jit, bool active);
+/* Bind a frontend-owned slot such as .grad. Returns 1 for persistent
+ * owners, 0 for local temporaries, -1 on failure. */
+int poly_jit_record_effect(PolyCtx *ctx, PolyTensor *owner, PolyTensor *value);
 int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs);
 int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors);
 void poly_jit_cancel_capture(PolyJit *jit);
 bool poly_jit_is_captured(PolyJit *jit);
+/* Check an old binding on replacement, before changing the Tensor roots. */
+bool poly_jit_uses_tensor(PolyJit *jit, PolyTensor *tensor);
 int poly_jit_schedule_count(PolyJit *jit);
 int poly_jit_run(PolyJit *jit, PolyTensor **inputs, int n_inputs);
 int poly_jit_run_with_vars(

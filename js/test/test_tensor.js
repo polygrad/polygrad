@@ -2248,8 +2248,12 @@ async function runTensorTests(pg, createRuntime) {
     await test('jit holds borrowed Tensor owners across async capture completion', isolatedRuntime(async rt => {
       const ffi = rt._core.ffi, end = ffi.poly_jit_end_capture_async
       const f = rt.jitAsync(x => x.add(2))
-      let capture
+      let capture, calls = 0
       ffi.poly_jit_end_capture_async = async (jit, handles) => {
+        if (++calls === 1) {
+          assert(!rt._jitCapture && !handles.length, 'warmup borrowed capture handles')
+          return end(jit, handles)
+        }
         capture = rt._jitCapture
         await Promise.resolve()
         assert(capture && capture._captureOwners?.length === handles.length, 'owners missing during capture')
@@ -2261,6 +2265,7 @@ async function runTensorTests(pg, createRuntime) {
           const y = await f(new rt.Tensor([v], {dtype:'float32'}))
           assertClose(await y.toArrayAsync(), [v+2])
         }
+        assert(calls === 2, 'expected warmup and capture exactly once')
         assert(capture && capture._captureOwners === null, 'owners leaked after capture')
       } finally {
         ffi.poly_jit_end_capture_async = end

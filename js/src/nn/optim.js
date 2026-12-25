@@ -37,6 +37,12 @@ function createBoundOptim(runtime) {
     }
   }
 
+  function stepGradients(steps) {
+    if (!runtime._jitEffects) return []
+    runtime._jitEffects._trainingStep(steps.flatMap(s => s.effects))
+    return steps.flatMap(s => s.grads)
+  }
+
   function run(steps, realize) {
     const ctx = runtime._core.ctx
     if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
@@ -44,6 +50,7 @@ function createBoundOptim(runtime) {
     try {
       publish(ctx, steps)
       const scheduled = steps.flatMap(s => s.effects.concat(s.buffers))
+      if (realize && runtime._jitEffects) scheduled.push(...stepGradients(steps))
       if (realize && scheduled.length) scheduled[0].realize(...scheduled.slice(1))
       success = true
       if (!realize) return scheduled
@@ -53,16 +60,17 @@ function createBoundOptim(runtime) {
   async function submit(opt) {
     if (!runtime._usesAsyncHostBridge()) return runtime._withAsync(() => opt.step())
     const steps = opt._prepareSteps()
+    const grads = stepGradients(steps)
     const ctx = runtime._core.ctx
     // Asyncify admits publication and execution together. The owner lease
     // keeps submitted handles alive even if the group is closed immediately.
-    return Tensor._withTensorAsync(steps.flatMap(s => s.owners), () =>
+    return Tensor._withTensorAsync(steps.flatMap(s => s.owners).concat(grads), () =>
       ffi.poly_realize_tensors_async(ctx, async realize => {
         if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
         let success = false
         try {
           publish(ctx, steps)
-          await realize(steps.flatMap(s => s.outputs))
+          await realize(steps.flatMap(s => s.outputs).concat(grads.map(t => t._tensor)))
           success = true
         } finally { ffi.poly_optim_end_step(ctx, success) }
       }))
@@ -155,7 +163,7 @@ function createBoundOptim(runtime) {
       const args = [{...this._config(), fused:this.fused}, this.lr._tensor,
         this.params.map(raw), grads.map(raw), state.m?.map(raw) ?? null,
         state.v?.map(raw) ?? null, state.bc1?._tensor ?? null, state.bc2?._tensor ?? null]
-      return [{args, effects, buffers, owners, outputs:effects.concat(buffers).map(raw)}]
+      return [{args, effects, buffers, grads, owners, outputs:effects.concat(buffers).map(raw)}]
     }
 
     scheduleStep() { return run(this._prepareSteps(), false) }

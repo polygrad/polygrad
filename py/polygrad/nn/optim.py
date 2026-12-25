@@ -5,7 +5,7 @@ import ctypes
 import math
 from ..dtype import dtypes, least_upper_dtype, to_dtype
 from ..helpers import TRAINING
-from ..tensor import Tensor
+from ..tensor import Tensor, _jit_author
 
 
 OPTIM_SGD = 1
@@ -62,20 +62,24 @@ def _run_steps(steps, realize):
     if not steps:
         return None if realize else []
     ctx = steps[0][0][0]
-    if any(args[0] != ctx for args, _, _ in steps):
+    if any(args[0] != ctx for args, _, _, _ in steps):
         raise ValueError('optimizers must share one Runtime')
     if _ffi._lib.poly_optim_begin_step(ctx):
         raise RuntimeError('cannot begin optimizer step')
     success = False
     try:
         scheduled = []
-        for args, effects, buffers in steps:
+        for args, effects, buffers, _ in steps:
             n = len(effects)
             if _ffi._lib.poly_optim_build_step_ex(*args, (_ffi._ptr * n)(), n) != n:
                 raise _ffi.context_exception(ctx, 'optimizer step graph build failed')
             scheduled.extend(effects)
             scheduled.extend(buffers)
         if realize:
+            author = getattr(_jit_author, 'effects', None)
+            if author is not None:
+                author._training_step(scheduled)
+                scheduled.extend(g for _, _, _, grads in steps for g in grads)
             scheduled[0].realize(*scheduled[1:])
         success = True
         if not realize:
@@ -138,7 +142,7 @@ class Optimizer:
 
     def zero_grad(self):
         for p in self.params:
-            p._grad = None
+            p.grad = None
 
     def _config(self):
         raise NotImplementedError
@@ -158,9 +162,9 @@ class Optimizer:
             )
         grads = []
         for p in self.params:
-            if p.grad is None:
+            if p._grad is None:
                 raise RuntimeError("optimizer parameter has no gradient")
-            grads.append(p.grad)
+            grads.append(p._grad)
 
         m_state, v_state, bc1, bc2, state_tensors = self._state_args()
         cfg = self._config()
@@ -183,7 +187,7 @@ class Optimizer:
         args = (self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
                 m_arr, v_arr, bc1._tensor if bc1 is not None else None,
                 bc2._tensor if bc2 is not None else None)
-        return [(args, state_tensors + self.params, self.buffers)]
+        return [(args, state_tensors + self.params, self.buffers, grads)]
 
     def schedule_step(self):
         return _run_steps(self._prepare_steps(), False)

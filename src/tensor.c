@@ -7,6 +7,7 @@
 
 #define _GNU_SOURCE
 #include "tensor_internal.h"
+#include "engine/jit.h"
 #include "mixin/elementwise.h"
 #include "mixin/movement.h"
 #include "mixin/gradient.h"
@@ -1923,6 +1924,9 @@ int poly_tensor_replace_roots(
       (uop_logical && !poly_ctx_owns_ptr(ctx, uop_logical)) || has_logical != (uop_logical != NULL))
     return -1;
   if (ctx->optim_step && tensor_record_root(ctx->optim_step, tensor) != 0) return -1;
+  if (ctx->jit_effects && poly_tensor_view_base(uop_physical)->op == POLY_OP_AFTER &&
+      poly_jit_record_effect(ctx, tensor, tensor) < 0)
+    return -1;
   /* Retirement describes the current producer, not the wrapper's lifetime.
    * Mutation installs a new expression over the retired storage leaf; it does
    * not recover history discarded by earlier materialization. */
@@ -2225,8 +2229,8 @@ static int tensor_read_impl(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t 
   /* Keep the prepared Tensor alive across realization/collection and device
    * readback. In particular, UOp.buffer alone can walk through an unexecuted
    * AFTER and must never stand in for realization of pending assignments. */
-  PolyTensor *prepared = tensor->device == POLY_DEVICE_DISK ? poly_tensor_retain(tensor)
-                                                            : poly_tensor_contiguous(ctx, tensor);
+  bool direct = poly_uop_get_buffer_identity(root) || tensor->device == POLY_DEVICE_DISK;
+  PolyTensor *prepared = direct ? poly_tensor_retain(tensor) : poly_tensor_contiguous(ctx, tensor);
   if (!prepared) return -1;
   PolyUOp *device;
   if (!poly_uop_try_device(ctx, root, &device)) {

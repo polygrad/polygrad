@@ -307,6 +307,73 @@ class TinyJit:
         self._jit = None
         self.reset()
 
+    def _invoke(self, inputs, args, kwargs):
+        # Inputs are potential gradient destinations. The warmup identifies
+        # which ones are read or reset, and which an optimizer leaves unused.
+        if not self.call_count:
+            self._grads = {}
+            self._grad_inputs = {id(t): None if t._grad is None else False for t in inputs}
+        else:
+            self._grads = {id(inputs[i]): None for i, slot in self._grad_inputs.items() if slot is None}
+        _author.effects = self
+        try:
+            ret = self.fxn(*args, **kwargs)
+            if not self.call_count:
+                slots = {}
+                for i, t in enumerate(inputs):
+                    k = id(t)
+                    if k not in self._grads:
+                        continue
+                    if self._grads[k] is None and self._grad_inputs[k] is None:
+                        t._grad = slots[i] = None
+                        continue
+                    if t._grad is not None:
+                        self._record_effect(t)
+                    slots[i] = bool(self._grad_inputs[k]), t._grad is not None
+                self._grad_inputs = slots
+                self._grads.clear()
+            else:
+                offset = -1
+                for i, slot in reversed(self._grad_inputs.items()):
+                    x = inputs[i]
+                    self._grads.pop(id(x), None)
+                    if slot is None:
+                        continue
+                    clear, keep = slot
+                    if clear and keep and x._grad is not None:
+                        x._grad = inputs[offset].assign(x._grad)
+                    if x._grad is not (inputs[offset] if keep else None):
+                        raise JitError('input gradient changed during capture')
+                    offset -= 1
+                for k, (ref, _) in self._grads.items():
+                    if (t := ref()) is not None and t._grad is None:
+                        self._grads[k] = (ref, None)
+            return ret
+        finally:
+            _author.effects = None
+
+    def _record_effect(self, t):
+        status = _ffi._lib.poly_jit_record_effect(t._ctx, t._tensor, t._grad._tensor)
+        if status < 0:
+            raise JitError('failed to record gradient')
+        return status
+
+    def _record_grad(self, t):
+        k = id(t)
+        if (not self.call_count and k in self._grad_inputs) or self._record_effect(t):
+            self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
+
+    def _training_step(self, targets):
+        # Warmup declares the batch gradients needed by an update. A later
+        # read in the same callback can still request an unscheduled result.
+        if not self.call_count:
+            for t in targets:
+                if self._grad_inputs.get(id(t), False) is None:
+                    self._grad_inputs[id(t)] = False
+            for k, clear in self._grad_inputs.items():
+                if clear is None and k in self._grads:
+                    self._grads[k] = None
+
     def __copy__(self):
         return type(self)(self.fxn, prune=self.prune, _runtime=self._runtime)
 
@@ -325,6 +392,8 @@ class TinyJit:
         self._retired_calls = 0
         self.captured = False
         self.ret = None
+        self._grads = {}
+        self._grad_inputs = {}
         self._aliases = {}
         self._symbolic_outputs = ()
         self.signature = None
@@ -416,6 +485,26 @@ class TinyJit:
             _realize_return(ret, ctx)
             return ret
         explicit_var_bindings = _bound_var_items(variables, ctx) if variables else ()
+        publish = []
+        if self.call_count and self._grad_inputs:
+            slots = []
+            for index, binding in self._grad_inputs.items():
+                if index >= len(inputs):
+                    raise JitError('args mismatch in jit')
+                x = inputs[index]
+                if binding is None:
+                    if x._grad is not None:
+                        raise JitError('supply the input gradient before warmup')
+                    continue
+                clear, keep = binding
+                g = x.zeros_like() if clear or x._grad is None else x._grad
+                if self.call_count == 1 and not clear:
+                    x._grad = g
+                elif self.captured and (not keep or g is not x._grad):
+                    publish.append((x, g if keep else None))
+                slots.append(g)
+            if slots:
+                inputs = [*inputs, *slots]
         arr, n = _tensor_array(inputs)
         if self.call_count < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
@@ -424,8 +513,16 @@ class TinyJit:
             # Preserve explicit/shape Variable conflict rejection before the
             # first user callback, before a C capture owns its input signature.
             _input_info(names, inputs, explicit_var_bindings)
-            ret = self.fxn(*args, **kwargs)
-            _realize_return(ret, ctx)
+            warmup = _ffi._lib.poly_jit_new(ctx)
+            try:
+                if not warmup or _ffi._lib.poly_jit_set_author(warmup, True):
+                    raise JitError('having TinyJit inside another TinyJit is not supported')
+                ret = self._invoke(inputs, args, kwargs)
+                _realize_return(ret, ctx)
+                if _ffi._lib.poly_jit_end_capture(warmup, None, 0):
+                    raise _ffi.context_exception(ctx, 'JIT warmup failed', JitError)
+            finally:
+                _ffi._lib.poly_jit_free(warmup)
         elif self.call_count == 1:
             sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
@@ -448,7 +545,7 @@ class TinyJit:
                 if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
                     raise _ffi.context_exception(ctx, 'poly_jit_begin_capture failed', JitError)
                 _author.jit = self
-                ret = self.fxn(*args, **kwargs)
+                ret = self._invoke(inputs, args, kwargs)
                 outputs = _realize_return(ret, ctx)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
@@ -473,6 +570,12 @@ class TinyJit:
                 raise JitError('JIT has not captured')
             if bool(TRAINING.value) != self.signature[3]:
                 raise JitError('training mode changed since capture')
+            for ref, grad in self._grads.values():
+                t = ref()
+                if t is None:
+                    continue
+                if (t._grad is None) != (grad is None) or (grad is not None and t._grad is not grad()):
+                    raise JitError('captured gradient changed since capture')
             # Python owns argument names and explicit Variable arguments. C
             # validates the current Tensor views (including their variables)
             # and extracts current shape bindings. The captured keys here only
@@ -493,6 +596,10 @@ class TinyJit:
                 if status == -3:
                     self._raise_args_mismatch(names, inputs, explicit_var_bindings)
                 _check_input_status(status, self._ctx)
+            # Publish fresh destinations only after the replay checks passed.
+            if publish:
+                for x, slot in publish:
+                    x._grad = slot
             if self._symbolic_outputs:
                 _rebind_outputs(self._symbolic_outputs, inputs, explicit_var_bindings)
             ret = self.ret

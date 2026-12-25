@@ -93,6 +93,42 @@
       "close_when": "The pin computes finite, correctly normalized long rows and their gradients."
     },
     {
+      "id": "PG-DIV-113",
+      "status": "approved",
+      "stages": ["jit", "autograd", "frontend"],
+      "area": "Gradient reset and accumulation on replay",
+      "tinygrad": "Replaying a step can leave a cleared gradient empty or keep the capture-time derivative. Input gradients can miss updates.",
+      "polygrad": "Bind standalone and requested input gradients to their current batches. Weight updates keep parameter gradients and skip unused batch derivatives. Preserve gradient resets and accumulation on replay.",
+      "rationale": "Checking only updated weights can miss stale input gradients or missing derivatives after a reset.",
+      "approval": "User 2026-12-24 approved the replay correction and 2026-12-25 requested skipping unused training input gradients.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_jit_record_effect", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_jit_effects.py:test_rotating_input_gradients", "py/tests/test_jit_effects.py:test_input_gradients_publish_on_success", "py/tests/test_jit_effects.py:test_replayed_gradient_reset", "py/tests/test_jit_effects.py:test_zero_grad_on_explicit_weight", "py/tests/test_jit_effects.py:test_jit_pending_accumulators", "py/tests/test_jit_effects.py:test_jit_step_only_retains_requested_input_gradients", "py/tests/test_jit_effects.py:test_jit_step_skips_unused_batch_derivatives", "js/test/test_jit.js"],
+      "close_when": "The pin preserves resets, accumulation and held gradients through replay."
+    },
+    {
+      "id": "PG-DIV-112",
+      "status": "approved",
+      "stages": ["jit"],
+      "area": "Pruning a captured state recurrence",
+      "tinygrad": "Pruning can run an input-independent state increment only at capture time.",
+      "polygrad": "Keep updates that read and write a persistent buffer in the replay schedule. Independent one-time fills remain eligible for pruning.",
+      "rationale": "The previous iteration supplies the input to a recurrence.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_prune_linear", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_jit_effects.py:test_jit_pruning_keeps_independent_recurrence", "js/test/test_jit.js"],
+      "close_when": "The pin executes input-independent recurrences once on each call with pruning enabled."
+    },
+    {
+      "id": "PG-DIV-111",
+      "status": "approved",
+      "stages": ["jit", "frontend"],
+      "area": "Captured reads after storage replacement",
+      "tinygrad": "Replay can keep reading displaced storage after Tensor.replace or load_state_dict.",
+      "polygrad": "Invalidate dependent captures on replacement or state dictionary reload. If a lazy initializer has no buffer in LINEAR, invalidate all captures in that context.",
+      "rationale": "A state dictionary reload must update inference without using a retired buffer.",
+      "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_jit_uses_tensor", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_jit_effects.py:test_replacing_storage_recaptures_only_its_users", "py/tests/test_jit_effects.py:test_reload_linear_with_fused_initializer", "js/test/test_jit.js"],
+      "close_when": "The pin rebinds or rejects stale reads before effects."
+    },
+    {
       "id": "PG-DIV-110",
       "status": "approved",
       "stages": ["autograd", "tensor"],
@@ -117,6 +153,18 @@
       "close_when": "The pin preserves the destination and its views for these writes while still protecting other live readers."
     },
     {
+      "id": "PG-DIV-107",
+      "status": "approved",
+      "stages": ["jit", "frontend"],
+      "area": "Replaced persistent gradient accumulators",
+      "tinygrad": "Replacing a captured gradient can redirect later additions to an obsolete buffer.",
+      "polygrad": "Reject replay before writing if a captured accumulator on a persistent tensor was cleared or replaced externally.",
+      "rationale": "An obsolete gradient must never receive later writes.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_jit_record_effect", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_jit_effects.py:test_jit_replaced_accumulator_never_writes_retired_gradient", "js/test/test_jit.js"],
+      "close_when": "The pin rebinds or rejects replaced state before execution."
+    },
+    {
       "id": "PG-DIV-106",
       "status": "approved",
       "stages": ["tensor", "python-api"],
@@ -127,6 +175,18 @@
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "py/polygrad/tensor.py:__deepcopy__", "py/tests/test_tensor.py:test_execution_python_copy_has_independent_handle", "py/tests/test_correctness.py:test_deepcopy_snapshots_weights_and_preserves_ties"],
       "close_when": "Deep-copied weights are independent and preserve ties in the pin."
+    },
+    {
+      "id": "PG-DIV-104",
+      "status": "approved",
+      "stages": ["jit", "execution"],
+      "area": "Pending state updates at JIT capture",
+      "tinygrad": "Capturing only a loss can omit updates to gradients that remain live after the call.",
+      "polygrad": "Realize outstanding writes to persistent tensors at the end of warmup and capture, even if the return value is independent.",
+      "rationale": "BatchNorm and gradient accumulation must advance once per invocation.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/engine/jit.py", "src/engine/jit.c:poly_jit_end_capture_impl", "py/polygrad/jit.py", "js/src/jit.js", "py/tests/test_jit_effects.py:test_jit_pending_batchnorm_state", "py/tests/test_jit_effects.py:test_jit_accumulator_with_pending_warmup_write", "js/test/test_jit.js"],
+      "close_when": "The pin replays each persistent assignment exactly once."
     },
     {
       "id": "PG-DIV-103",

@@ -55,6 +55,165 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   for (const asyncMode of [false, true]) {
     if (!asyncMode && pg.device === 'webgpu') continue
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}loaded state replaces captured storage`, async () => {
+      const model = { weight: new Tensor(Float32Array.of(1, 2)) }
+      const x = new Tensor(Float32Array.of(1, 1))
+      const weight = new Tensor(Float32Array.of(10, 20))
+      const step = (asyncMode ? pg.jitAsync : pg.jit)(v => v.mul(model.weight).sum())
+      try {
+        for (let i = 0; i < 3; i++) assert(await (await step(x)).itemAsync() === 3)
+        await pg.nn.loadStateDictAsync(model, { weight })
+        for (let i = 0; i < 3; i++) assert(await (await step(x)).itemAsync() === 30)
+      } finally {
+        await step.dispose()
+        for (const t of [x, weight, model.weight]) t.dispose()
+      }
+    })
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}reload linear with fused initializer`, async () => {
+      const layer = new pg.nn.Linear(2, 1, { bias: false })
+      const x = new Tensor([[1, 1]], { dtype: 'float32' })
+      const weight = new Tensor([[10, 20]], { dtype: 'float32' })
+      const step = (asyncMode ? pg.jitAsync : pg.jit)(v => layer.call(v))
+      try {
+        for (let i = 0; i < 3; i++) await step(x)
+        await pg.nn.loadStateDictAsync(layer, { weight })
+        for (let i = 0; i < 3; i++) assert(await (await step(x)).itemAsync() === 30)
+      } finally {
+        await step.dispose()
+        for (const t of [x, weight, layer.weight]) t.dispose()
+      }
+    })
+    for (const clear of [false, true]) await test(`lifetime: ${asyncMode ? 'async ' : ''}input gradient publication clear=${clear}`, async () => {
+      const x = new Tensor(Float32Array.of(2)), y = new Tensor(Float32Array.of(3))
+      const bad = new Tensor(Float32Array.of(3, 4))
+      const step = (asyncMode ? pg.jitAsync : pg.jit)(v => {
+        if (clear) v.grad = null
+        const loss = v.square().sum()
+        loss.backward()
+        return loss
+      })
+      let first
+      try {
+        await step(x)
+        first = x.grad
+        await step(x)
+        await step(y)
+        assert(await y.grad.itemAsync() === 6, 'fresh input gradient')
+        await step(x)
+        assert(await x.grad.itemAsync() === (clear ? 4 : 12))
+        assert(await first.itemAsync() === (clear ? 4 : 12))
+        await assertThrowsAsync(() => step(bad), 'mismatch')
+        assert(!bad.grad, 'failed replay attached a gradient')
+      } finally {
+        await step.dispose()
+        for (const t of new Set([x, y, bad, first, x.grad, y.grad])) if (t) t.dispose()
+      }
+    })
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}clear gradients after backward`, async () => {
+      const w = new Tensor(Float32Array.of(4)), x = new Tensor(Float32Array.of(2))
+      const y = new Tensor(Float32Array.of(3)), held = new Tensor(Float32Array.of(10))
+      const step = (asyncMode ? pg.jitAsync : pg.jit)(v => {
+        const loss = v.mul(w).sum()
+        loss.backward()
+        v.grad = w.grad = null
+        return loss
+      })
+      try {
+        for (const expected of [14, 18]) {
+          assert(await (await step(x)).itemAsync() === 8)
+          assert(!x.grad && !w.grad, 'discarded gradient reattached')
+          y.grad = held
+          assert(await (await step(y)).itemAsync() === 12)
+          assert(!y.grad && !w.grad && await held.itemAsync() === expected)
+        }
+      } finally {
+        await step.dispose()
+        for (const t of [x, y, w, held]) t.dispose()
+      }
+    })
+    for (const manual of [true, false]) {
+      await test(`lifetime: ${asyncMode ? 'async ' : ''}training input gradients manual=${manual}`, async () => {
+        const w = new Tensor(Float32Array.of(2)), x = new Tensor(Float32Array.of(1)), y = new Tensor(Float32Array.of(3))
+        const opt = new pg.nn.optim.SGD([w], {lr:.125})
+        const step = (asyncMode ? pg.jitAsync : pg.jit)((v, target) => {
+          opt.zeroGrad()
+          const loss = w.mul(v).add(target).sum()
+          loss.backward()
+          if (manual) w.assign(w.sub(w.grad.mul(.125)))
+          else if (asyncMode) {
+            const result = [loss, v.grad]
+            return opt.stepAsync().then(() => result)
+          } else opt.step()
+          return [loss, v.grad]
+        })
+        try {
+          await pg.ContextAsync({TRAINING:1}, async () => {
+            let expected = 0
+            for (let i = 0; i < 4; i++) {
+              expected += 2 - .125*(manual ? i : i+1)
+              const [, grad] = await step(x, y)
+              assert(await w.itemAsync() === 2 - .125*(i+1))
+              assert(await w.grad.itemAsync() === 1 && !y.grad, 'unrequested gradient')
+              assert(await x.grad.itemAsync() === expected && await grad.itemAsync() === expected, 'requested gradient')
+            }
+            y.grad = new Tensor(Float32Array.of(11))
+            await assertThrowsAsync(() => step(x, y), 'gradient')
+            assert(await w.itemAsync() === 1.5 && await y.grad.itemAsync() === 11)
+          })
+        } finally {
+          await step.dispose()
+          await opt.dispose()
+          for (const t of [x.grad, y.grad, w.grad, w, x, y]) if (t) t.dispose()
+        }
+      })
+    }
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}rotating batches keep their own gradients`, async () => {
+      const w = new Tensor(Float32Array.of(4))
+      const batches = [1, 2, 3].map(i => new Tensor(Float32Array.of(i)))
+      const held = new Map()
+      const jit = asyncMode ? pg.jitAsync : pg.jit
+      const step = jit(x => {
+        const loss = x.mul(w).sum()
+        loss.backward()
+        return loss
+      })
+      try {
+        for (const i of [0, 0, 1, 2, 0, 1, 2]) {
+          const y = await step(batches[i])
+          assert(await y.itemAsync() === 4*(i+1))
+          if (!held.has(i)) held.set(i, batches[i].grad)
+          assert(held.get(i) && held.get(i) === batches[i].grad, 'missing or replaced accumulator')
+        }
+        for (const [i, g] of held) assert(await g.itemAsync() === (i ? 8 : 12))
+        const old = w.grad
+        assert(await old.itemAsync() === 13)
+        w.grad = null
+        await assertThrowsAsync(() => step(batches[1]), 'gradient')
+        assert(await old.itemAsync() === 13, 'retired gradient was updated')
+        old.dispose()
+      } finally {
+        await step.dispose()
+        for (const t of [w, ...batches, ...held.values()]) if (t) t.dispose()
+      }
+    })
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}pending recurrence survives pruning`, async () => {
+      const count = new Tensor(Float32Array.of(0))
+      const jit = asyncMode ? pg.jitAsync : pg.jit
+      const step = jit(x => {
+        count.assign(count.add(1))
+        return x.mul(2)
+      }, { prune: true })
+      try {
+        for (let i = 1; i <= 5; i++) {
+          const y = await step(new Tensor(Float32Array.of(i)))
+          assert(await y.itemAsync() === 2 * i)
+        }
+        assert(await count.itemAsync() === 5, 'missed a counter update')
+      } finally {
+        await step.dispose()
+        count.dispose()
+      }
+    })
     await test(`lifetime: ${asyncMode ? 'async ' : ''}training mode rejects before writes`, async () => {
       const wasTraining = Tensor.training
       const layer = new pg.nn.BatchNorm(1)

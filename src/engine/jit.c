@@ -8,6 +8,7 @@
 #include "codegen/codegen.h"
 #include "ctx.h"
 #include "device.h"
+#include "mixin/elementwise.h"
 #include "uop/upat.h"
 #include "schedule/memory.h"
 #include "tensor_internal.h"
@@ -25,6 +26,9 @@ struct PolyJit {
   PolyUOp **input_devices;
   PolyShape *input_shapes;
   int n_inputs;
+  uint64_t first_local;
+  PolyTensor **writes;
+  int n_writes, writes_cap;
   PolyUOp **linears;
   int n_linears;
   int linears_cap;
@@ -48,8 +52,47 @@ static int poly_jit_run_captured_linear(
     int n_var_bindings
 );
 
+/* Only tensors visible on entry can carry state to the next call. Keep
+ * their handles through realization, then let LINEAR own the buffers. */
+int poly_jit_record_effect(PolyCtx *ctx, PolyTensor *owner, PolyTensor *value) {
+  if (!ctx || !owner || !value || owner->owner_ctx != ctx || value->owner_ctx != ctx) return -1;
+  PolyJit *jit = ctx->jit_effects;
+  if (!jit || owner->order >= jit->first_local) return 0;
+  if (jit->n_writes && jit->writes[jit->n_writes - 1] == value) return 1;
+  if (jit->n_writes == jit->writes_cap) {
+    int cap = jit->writes_cap ? 2 * jit->writes_cap : 8;
+    PolyTensor **writes = realloc(jit->writes, (size_t)cap * sizeof(*writes));
+    if (!writes) return -1;
+    jit->writes = writes;
+    jit->writes_cap = cap;
+  }
+  /* A fresh gradient slot is already an output. Let the reduction write
+   * its final layout so the optimizer need not read a transposed buffer.
+   * Keep previously bound accumulators and the logical derivative intact. */
+  if (owner != value && value->order >= jit->first_local) {
+    PolyUOp *u = value->uop_physical, *base = poly_uop_base(u);
+    if (base && base != u && base->op == POLY_OP_REDUCE &&
+        poly_tensor_set_physical(
+            ctx, value, poly_uop_contiguous(ctx, u), value->role, value->device
+        ))
+      return -1;
+  }
+  jit->writes[jit->n_writes++] = poly_tensor_retain(value);
+  return 1;
+}
+
+static void poly_jit_drop_writes(PolyJit *jit) {
+  if (jit->ctx->jit_effects == jit) jit->ctx->jit_effects = NULL;
+  for (int i = 0; i < jit->n_writes; i++)
+    poly_tensor_release(jit->writes[i]);
+  free(jit->writes);
+  jit->writes = NULL;
+  jit->n_writes = jit->writes_cap = 0;
+}
+
 static void poly_jit_clear(PolyJit *jit) {
   if (!jit) return;
+  poly_jit_drop_writes(jit);
   if (jit->written_uops) poly_map_destroy(jit->written_uops);
   jit->written_uops = NULL;
   if (jit->captured_root_retained && jit->ctx && jit->captured_linear)
@@ -107,17 +150,7 @@ static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
   return (PolyUOp *)poly_uop_get_buffer_identity(base);
 }
 
-static int poly_jit_prepare_inputs_impl(
-    PolyCtx *ctx,
-    PolyTensor **inputs,
-    int n_inputs,
-    bool realize,
-    PolyUOp **buffers
-) {
-  if (!ctx || n_inputs < 0 || (n_inputs && !inputs)) return -1;
-  /* Check ownership before any realization can enter a foreign context. */
-  for (int i = 0; i < n_inputs; i++)
-    if (!inputs[i] || inputs[i]->owner_ctx != ctx || !poly_tensor_uop(inputs[i])) return -1;
+static int poly_jit_realize_pending(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, bool realize) {
   int n_pending = 0;
   for (int i = 0; i < n_inputs; i++) {
     PolyUOp *base = poly_jit_tensor_base(inputs[i]);
@@ -147,6 +180,22 @@ static int poly_jit_prepare_inputs_impl(
     if (pending != inline_pending) free(pending);
     if (rc != 0) return -1;
   }
+  return 0;
+}
+
+static int poly_jit_prepare_inputs_impl(
+    PolyCtx *ctx,
+    PolyTensor **inputs,
+    int n_inputs,
+    bool realize,
+    PolyUOp **buffers
+) {
+  if (!ctx || n_inputs < 0 || (n_inputs && !inputs)) return -1;
+  /* Check ownership before any realization can enter a foreign context. */
+  for (int i = 0; i < n_inputs; i++)
+    if (!inputs[i] || inputs[i]->owner_ctx != ctx || !poly_tensor_uop(inputs[i])) return -1;
+  int status = poly_jit_realize_pending(ctx, inputs, n_inputs, realize);
+  if (status) return status;
   for (int i = 0; i < n_inputs; i++) {
     PolyUOp *buf = poly_jit_tensor_buffer(inputs[i]);
     if (!buf) return -1;
@@ -607,22 +656,66 @@ static bool poly_call_collect_bufs(PolyUOp *call, PolyUOp ***buffers, int *count
   return true;
 }
 
+/* Pinned _written_uops excludes read/write arguments. The same CALL
+ * analysis distinguishes a recurrence from a one-time fill during pruning. */
+static PolyMap *jit_buffers(PolyCtx *ctx, PolyUOp *linear, bool reads) {
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, linear, &n);
+  if (!topo) return NULL;
+  PolyMap *buffers = poly_map_new(16);
+  for (int i = 0; i < n; i++) {
+    PolyUOp *call = topo[i];
+    if (call->op != POLY_OP_CALL) continue;
+    int argc = poly_call_n_buffer_args(call);
+    if (argc <= 0) continue;
+    bool *roles = calloc((size_t)argc, 2 * sizeof(*roles));
+    if (!roles) goto fail;
+    if (poly_call_get_outs_ins(ctx, call, roles, roles + argc, argc) != 0) {
+      free(roles);
+      goto fail;
+    }
+    for (int k = 0; k < argc; k++) {
+      if (reads ? !roles[argc + k] : (!roles[k] || roles[argc + k])) continue;
+      PolyUOp *u = poly_call_buffer_arg(call, k), *base;
+      PolyShape shape;
+      int64_t numel;
+      size_t offset;
+      if (poly_uop_contiguous_view_info(ctx, u, &base, &shape, &numel, &offset)) u = base;
+      if (u && u->op == POLY_OP_BUFFER) poly_map_set(buffers, poly_ptr_hash(u), u, u, poly_ptr_eq);
+    }
+    free(roles);
+  }
+  poly_uop_toposort_free(topo);
+  return buffers;
+fail:
+  poly_uop_toposort_free(topo);
+  poly_map_destroy(buffers);
+  return NULL;
+}
+
 /* Current Tinygrad engine/jit.py:prune_linear. */
 static int poly_prune_linear(
-    PolyCtx *ctx,
+    PolyJit *jit,
     PolyUOp *linear,
-    PolyUOp **needed,
-    int n_needed,
     PolyUOp **kept_out,
     PolyUOp **onetime_out
 ) {
-  if (!ctx || !linear || linear->op != POLY_OP_LINEAR || n_needed < 0 ||
-      (n_needed > 0 && !needed) || !kept_out || !onetime_out)
-    return -1;
+  PolyCtx *ctx = jit->ctx;
+  PolyMap *reads = jit->n_writes ? jit_buffers(ctx, linear, true) : NULL;
+  if (jit->n_writes && !reads) return -1;
   PolyUOp **live = NULL, **kept = NULL, **onetime = NULL;
   int n_live = 0, cap_live = 0, n_kept = 0, n_onetime = 0;
-  for (int i = 0; i < n_needed; i++)
-    if (poly_jit_append_unique_buffer(&live, &n_live, &cap_live, needed[i]) < 0) goto fail;
+  /* A recurrence also consumes the previous invocation's state, even
+   * when it is independent of every explicit argument. */
+  for (int i = 0; i < jit->n_inputs; i++)
+    if (poly_jit_append_unique_buffer(&live, &n_live, &cap_live, jit->input_buffers[i]) < 0)
+      goto fail;
+  for (int i = 0; i < jit->n_writes; i++) {
+    PolyUOp *buf = poly_jit_tensor_buffer(jit->writes[i]);
+    if (buf && poly_map_get(reads, poly_ptr_hash(buf), buf, poly_ptr_eq) &&
+        poly_jit_append_unique_buffer(&live, &n_live, &cap_live, buf) < 0)
+      goto fail;
+  }
   kept = linear->n_src > 0 ? malloc((size_t)linear->n_src * sizeof(*kept)) : NULL;
   onetime = linear->n_src > 0 ? malloc((size_t)linear->n_src * sizeof(*onetime)) : NULL;
   if (linear->n_src > 0 && (!kept || !onetime)) goto fail;
@@ -651,12 +744,14 @@ static int poly_prune_linear(
   }
   *kept_out = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, kept, n_kept, linear->arg);
   *onetime_out = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, onetime, n_onetime, linear->arg);
+  if (reads) poly_map_destroy(reads);
   free(live);
   free(kept);
   free(onetime);
   return *kept_out && *onetime_out ? 0 : -1;
 
 fail:
+  if (reads) poly_map_destroy(reads);
   free(live);
   free(kept);
   free(onetime);
@@ -784,10 +879,7 @@ static int poly_jit_build_captured_linear(
 
   if (jit->prune) {
     PolyUOp *kept = NULL, *onetime = NULL;
-    if (poly_prune_linear(
-            jit->ctx, big_linear, jit->input_buffers, jit->n_inputs, &kept, &onetime
-        ) != 0)
-      return -1;
+    if (poly_prune_linear(jit, big_linear, &kept, &onetime)) return -1;
     if (poly_run_linear(
             jit->ctx, onetime, jit->var_bindings, jit->n_var_bindings, NULL, 0, true, false, false
         ) != 0)
@@ -859,6 +951,21 @@ int poly_jit_set_strict_shapes(PolyJit *jit, bool strict) {
   return jit_set_option(jit, jit ? &jit->strict_shapes : NULL, strict, __func__);
 }
 
+int poly_jit_set_author(PolyJit *jit, bool active) {
+  if (!jit || !jit->ctx) return -1;
+  if (!active) {
+    if (jit->ctx->jit_effects != jit) return -1;
+    /* Dispatch may still be recording. No tensor written outside the
+     * callback belongs to this invocation. */
+    jit->first_local = 0;
+    return 0;
+  }
+  if (jit->captured || jit->capturing || jit->ctx->jit_effects) return -1;
+  jit->first_local = jit->ctx->next_tensor_order;
+  jit->ctx->jit_effects = jit;
+  return 0;
+}
+
 static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   if (!jit || !jit->ctx || n_inputs < 0 || (n_inputs > 0 && !inputs)) return -1;
   /* Pinned TinyJit rejects any nested capture before replacing capture state
@@ -903,16 +1010,24 @@ static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_
       return -1;
     }
   }
+  if (poly_jit_set_author(jit, true)) return -1;
   jit->capturing = true;
   jit->ctx->active_jit_capture = jit;
   return 0;
 }
 
 static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors) {
-  if (!jit || !jit->ctx || !jit->capturing || n_live_tensors < 0 ||
+  if (!jit || !jit->ctx || jit->ctx->jit_effects != jit || n_live_tensors < 0 ||
       (n_live_tensors > 0 && !live_tensors))
     return -1;
+  jit->ctx->jit_effects = NULL;
+  int rc = poly_jit_realize_pending(jit->ctx, jit->writes, jit->n_writes, true);
   if (jit->ctx->active_jit_capture == jit) jit->ctx->active_jit_capture = NULL;
+  if (!jit->capturing || rc) {
+    jit->capturing = false;
+    poly_jit_clear(jit);
+    return rc;
+  }
   jit->capturing = false;
   /* TinyJit checks for empty capture before lowering and the first execution.
    * Each fallback leaves a more specific diagnostic from that stage intact. */
@@ -928,6 +1043,7 @@ static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, in
         "first execution of captured JIT schedule failed"
     );
   } else {
+    poly_jit_drop_writes(jit);
     jit->captured = true;
     return 0;
   }
@@ -936,10 +1052,21 @@ static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, in
 }
 
 void poly_jit_cancel_capture(PolyJit *jit) {
-  if (!jit || !jit->capturing) return;
+  if (!jit || jit->ctx->jit_effects != jit) return;
   if (jit->ctx && jit->ctx->active_jit_capture == jit) jit->ctx->active_jit_capture = NULL;
   jit->capturing = false;
   poly_jit_clear(jit);
+}
+
+bool poly_jit_uses_tensor(PolyJit *jit, PolyTensor *tensor) {
+  if (!jit || !jit->captured || !tensor || tensor->owner_ctx != jit->ctx) return false;
+  PolyUOp *buf = poly_tensor_jit_view_base(tensor);
+  while (buf && buf->op == POLY_OP_AFTER && buf->n_src)
+    buf = poly_tensor_view_base(buf->src[0]);
+  /* A fused initializer can disappear into a kernel. Only an existing
+   * storage identity lets us rule out a dependency after lowering. */
+  return !buf || buf->op != POLY_OP_BUFFER ||
+         poly_uop_reachable(jit->ctx, jit->captured_linear, buf);
 }
 
 bool poly_jit_is_captured(PolyJit *jit) {
@@ -1011,43 +1138,6 @@ static int poly_jit_override_var_binding(
   return poly_jit_append_var_binding(items, n_items, cap_items, var, value);
 }
 
-/* Pinned CapturedJit._written_uops: exclude read/write arguments and PARAMs.
- * Build once, so ordinary replay only performs identity-set lookups. */
-static int poly_jit_written_uops(PolyJit *jit) {
-  int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(jit->ctx, jit->captured_linear, &n);
-  if (!topo) return -1;
-  jit->written_uops = poly_map_new(16);
-  int rc = -1;
-  for (int i = 0; i < n; i++) {
-    PolyUOp *call = topo[i];
-    if (call->op != POLY_OP_CALL) continue;
-    int argc = poly_call_n_buffer_args(call);
-    if (argc <= 0) continue;
-    bool *roles = calloc((size_t)argc, 2 * sizeof(*roles));
-    if (!roles) goto done;
-    if (poly_call_get_outs_ins(jit->ctx, call, roles, roles + argc, argc) != 0) {
-      free(roles);
-      goto done;
-    }
-    for (int k = 0; k < argc; k++) {
-      if (!roles[k] || roles[argc + k]) continue;
-      PolyUOp *u = poly_call_buffer_arg(call, k), *base;
-      PolyShape shape;
-      int64_t numel;
-      size_t offset;
-      if (poly_uop_contiguous_view_info(jit->ctx, u, &base, &shape, &numel, &offset)) u = base;
-      if (u && u->op == POLY_OP_BUFFER)
-        poly_map_set(jit->written_uops, poly_ptr_hash(u), u, u, poly_ptr_eq);
-    }
-    free(roles);
-  }
-  rc = 0;
-done:
-  poly_uop_toposort_free(topo);
-  return rc;
-}
-
 /* Pinned engine/jit.py _copy_input emits a same-device COPY CALL. The returned
  * buffer owns a retain until the enclosing replay finishes, including errors. */
 static PolyUOp *poly_jit_copy_input(PolyJit *jit, PolyUOp *u) {
@@ -1092,7 +1182,8 @@ static int poly_jit_run_captured_linear(
             &effective, &n_effective, &cap_effective, var_bindings[i].var, var_bindings[i].value
         ) != 0)
       goto fail;
-  if (!jit->written_uops && poly_jit_written_uops(jit) != 0) goto fail;
+  if (!jit->written_uops) jit->written_uops = jit_buffers(jit->ctx, jit->captured_linear, false);
+  if (!jit->written_uops) goto fail;
   for (int i = 0; i < jit->n_inputs; i++) {
     PolyUOp *u = current_inputs[i];
     if (!poly_map_get(jit->written_uops, poly_ptr_hash(u), u, poly_ptr_eq)) continue;

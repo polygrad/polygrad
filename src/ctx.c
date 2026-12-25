@@ -171,7 +171,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
   ctx->n_tensors = 0;
   ctx->tensors_cap = 0;
   ctx->next_tensor_order = 1;
-  ctx->active_jit_capture = NULL;
+  ctx->active_jit_capture = ctx->jit_effects = NULL;
   ctx->tensor_capture = ctx->optim_step = NULL;
   if (!ctx->arena || !ctx->scratch || !ctx->cse || !ctx->uop_storage || !ctx->schedule_cache ||
       !ctx->to_program_cache || !ctx->runtime_cache || !ctx->local_size_cache ||

@@ -758,11 +758,24 @@ Replay rejects a change in training mode or scalar arguments before
 running captured writes. Use separate JIT functions for training and
 evaluation. Pass values that change between calls as Tensor inputs.
 
-Replay executes the captured schedule. A pending state update can be
-missed if the function only realizes its return value. Realize state
-updates inside the function and create a fresh JIT after replacing
-captured tensors. Use ordinary execution when you need gradients to
-accumulate across different input batches.
+State updates such as BatchNorm statistics run on each call even when
+the function returns only the loss. If you clear or replace a captured
+weight gradient outside the function, call `reset()` before replay.
+
+A JIT function that only calls `backward()` accumulates gradients on
+each batch. When the function also updates weights with an optimizer
+or a manual `assign`, unused batch gradients stay unset. To keep
+`x.grad`, read or return it inside the function, supply it before
+warmup, or include `x` among the parameters. Realize it **before**
+the update if you need the derivative at the old weights. To start
+supplying a gradient after warmup, call `reset()` first.
+
+`Tensor.replace` and `load_state_dict` invalidate captures that use the
+replaced storage. If the previous weight is still a lazy expression,
+the runtime resets all its captures because the compiler can fuse
+the weight into a kernel. Assigning a new object to `model.weight`
+bypasses this check. Reset the JIT after such a change or pass the
+weight as an explicit input.
 
 Replay writes into the Tensor returned by capture. Keep it alive while
 using the function. To keep a history, copy the values before the next

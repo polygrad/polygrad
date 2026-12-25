@@ -1042,12 +1042,18 @@ class Tensor:
 
     @property
     def grad(self):
+        author = getattr(_jit_author, 'effects', None)
+        if author is not None and not author.call_count and author._grad_inputs.get(id(self), False) is None:
+            author._grad_inputs[id(self)] = False
         return self._grad
 
     @grad.setter
     def grad(self, value):
         # Like Tensor.grad in the pin, this owns a Tensor reference. Its C
         # handle already retains the gradient graph; resetting releases ours.
+        author = getattr(_jit_author, 'effects', None)
+        if value is None and author is not None and not author.call_count and id(self) in author._grad_inputs and id(self) not in author._grads:
+            author._grad_inputs[id(self)] = True
         self._grad = value
 
     @property
@@ -1241,6 +1247,10 @@ class Tensor:
         logical, physical = x.uop_logical, x.uop_physical
         if logical is None or physical is None:
             raise RuntimeError('replace source must have logical and physical roots')
+        from .jit import _live_jits
+        for jit in _live_jits.current(self._ctx):
+            if jit.captured and _ffi._lib.poly_jit_uses_tensor(jit._jit, self._tensor):
+                jit.reset()
         rc = _ffi._lib.poly_tensor_replace_roots(
             self._ctx,
             self._tensor,
@@ -1276,6 +1286,10 @@ class Tensor:
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
             raise _ffi.context_exception(self._ctx, 'poly_tensor_assign failed')
+        if self._grad is not None:
+            author = getattr(_jit_author, 'effects', None)
+            if author is not None and id(self) in author._grads:
+                author._training_step((self,))
         self._data = None
         return self
 
@@ -4292,6 +4306,9 @@ class Tensor:
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
         targets = self._live_grad_targets()
+        author = getattr(_jit_author, 'effects', None)
+        if author is not None and author.call_count:
+            targets = tuple(t for t in targets if author._grads.get(id(t), False) is not None)
         for target, grad_tensor in zip(
             targets, self.gradient(*targets, gradient=gradient)
         ):
@@ -4302,6 +4319,8 @@ class Tensor:
                 target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
             else:
                 target._grad = grad_tensor
+            if author is not None:
+                author._record_grad(target)
         return self
 
     # --- Representation ---

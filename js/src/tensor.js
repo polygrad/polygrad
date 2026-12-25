@@ -1121,10 +1121,14 @@ function createBoundTensorClass(runtime) {
     get grad() {
       // An exposed wrapper may outlive this Tensor or zeroGrad(). Only gradients
       // kept private by the frontend can be disposed eagerly on replacement.
+      const jit = this._rt._jitEffects
+      if (jit && !jit.cnt && jit._gradInputs.get(this) === null) jit._gradInputs.set(this, false)
       this._ownsGrad = false
       return this._grad
     }
     set grad(value) {
+      const jit = this._rt._jitEffects
+      if (!value && jit && !jit.cnt && jit._gradInputs.has(this) && !jit._grads.has(this)) jit._gradInputs.set(this, true)
       if (this._ownsGrad && this._grad !== value) this._grad.dispose()
       if (scope && value) trackGradient(this)
       this._grad = value
@@ -1458,6 +1462,7 @@ function createBoundTensorClass(runtime) {
       if (this._rt !== x._rt || this._ctx !== x._ctx) throw new Error('replace requires Tensors owned by the same PolyCtx')
       const logical = x._logicalUopRaw(), physical = x._physicalUopRaw()
       if (!logical || !physical) throw new Error('replace source must have logical and physical roots')
+      this._rt.jit._invalidate(this)
       if (ffi.poly_tensor_replace_roots(this._ctx, this._tensor, logical, physical,
         POLY_TENSOR_VALUE, deviceId(x._device)) !== 0) throw new Error('poly_tensor_replace_roots failed during replace')
       this._dtype = x._dtype
@@ -1484,6 +1489,8 @@ function createBoundTensorClass(runtime) {
         if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
         throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'poly_tensor_assign failed')
       }
+      const jit = this._rt._jitEffects
+      if (this._grad && jit && jit._grads.has(this)) jit._trainingStep([this])
       this._data = null
       return this
     }
@@ -3729,7 +3736,9 @@ function createBoundTensorClass(runtime) {
     }
 
     backward(gradient = null) {
-      const leaves = this._liveGradTargets()
+      const jit = this._rt._jitEffects
+      let leaves = this._liveGradTargets()
+      if (jit && jit.cnt) leaves = leaves.filter(t => jit._grads.get(t) !== null)
       if (!leaves.length) throw new Error('No leaf tensors require grad')
       const grads = this.gradient(...leaves, { gradient })
       for (let i = 0; i < leaves.length; i++) {
@@ -3746,6 +3755,8 @@ function createBoundTensorClass(runtime) {
           leaf._grad = grad
           leaf._ownsGrad = true
         }
+        if (jit && ((!jit.cnt && jit._gradInputs.has(leaf)) || jit._recordGradient(leaf)))
+          jit._grads.set(leaf, leaf._grad)
       }
       return this
     }
