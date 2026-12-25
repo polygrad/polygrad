@@ -56,32 +56,24 @@ static void stable_kernel_fn_name(
   snprintf(out, cap, "poly_k_%d_%08x", (int)device, h);
 }
 
-typedef struct PolyRuntimeCacheEntry {
-  int refcount;
-  bool in_cache;
-  PolyCtx *ctx;
-  size_t accounted_bytes;
+typedef struct {
   PolyUOp *program;
   PolyUOp *device_uop;
   PolyDevice device;
   uint32_t env_stamp;
+} ProgramKey;
+
+typedef struct {
+  ProgramKey key;
+  int refcount;
+  PolyCtx *ctx;
+  size_t accounted_bytes;
   PolyRunner runner;
   PolyEstimates estimates;
 } PolyRuntimeCacheEntry;
 
 typedef struct {
-  PolyUOp *program;
-  PolyUOp *device_uop;
-  PolyDevice device;
-  uint32_t env_stamp;
-  PolyRuntimeCacheEntry *runtime_program;
-} PolyRuntimeCacheMapEntry;
-
-typedef struct {
-  PolyUOp *program;
-  PolyUOp *device_uop;
-  PolyDevice device;
-  uint32_t env_stamp;
+  ProgramKey key;
   PolyUOp *prepared_program;
 } PolyToProgramCacheEntry;
 
@@ -99,6 +91,7 @@ typedef struct {
 typedef struct {
   PolyCompilePolicy policy;
   uint32_t stamp;
+  bool cache_enabled;
 } ProgramConfig;
 
 static ProgramConfig program_config(PolyCtx *ctx);
@@ -660,6 +653,12 @@ static int poly_call_get_outs_ins_from_body(
       valid = poly_call_mark_access_param(
           ctx, call, u->src[0], u->op == POLY_OP_STORE ? outs : ins, n_args
       );
+    /* Before lowering, a value INDEX still represents an implicit load.
+     * Skip only the STORE address, even when the value uses the same INDEX. */
+    if (body->op == POLY_OP_SINK && !globals)
+      for (int j = u->op == POLY_OP_STORE; valid && j < u->n_src; j++)
+        if (u->src[j]->op == POLY_OP_INDEX)
+          valid = poly_call_mark_access_param(ctx, call, u->src[j], ins, n_args);
   }
   poly_uop_toposort_free(topo);
   if (!valid) fprintf(stderr, "polygrad: kernel PARAMs/ProgramInfo do not match CALL arguments\n");
@@ -773,8 +772,10 @@ int poly_call_get_outs_ins(PolyCtx *ctx, PolyUOp *call, bool *outs, bool *ins, i
     if (info) return poly_call_apply_program_info(info, outs, ins, n_args);
     return -1;
   }
-  /* get_call_outs_ins classifies executable calls. The SINK walk belongs to
-   * ProgramInfo construction, not arbitrary custom-function children. */
+  /* Capture prunes before lowering. Use the same access analysis as
+   * ProgramInfo for kernels, never for opaque custom functions. */
+  if (body->op == POLY_OP_SINK && n_args > 0)
+    return poly_call_get_outs_ins_from_body(ctx, call, body, NULL, outs, ins, n_args);
   if (n_args > 0) {
     memset(outs, 0, (size_t)n_args * sizeof(*outs));
     memset(ins, 0, (size_t)n_args * sizeof(*ins));
@@ -1281,7 +1282,7 @@ static int poly_resolve_runner_launch_dims(
   memcpy(runner->grid, grid, sizeof(grid));
   memcpy(runner->block, block, sizeof(block));
   runner->cpu_serial = false;
-  if (runner->cpu_adaptive) {
+  if (runner->cpu_adaptive && runner->n_vars && grid[0] > 1) {
     const PolyEstimates *estimates = poly_program_estimates(runner->program);
     runner->cpu_serial = poly_cpu_serial_launch(
         runner->cpu_ops ? runner->cpu_ops
@@ -1404,12 +1405,10 @@ static void poly_runner_cleanup_local_mappings(PolyRunner *runner) {
 
 static PolyRuntimeCacheEntry *poly_runtime_cache_entry_new(
     PolyCtx *ctx,
-    PolyUOp *program,
-    PolyUOp *device_uop,
-    PolyDevice device,
-    uint32_t env_stamp,
+    ProgramKey key,
     PolyRunner *runner
 ) {
+  PolyUOp *program = key.program, *device_uop = key.device_uop;
   if (!runner) return NULL;
   PolyRuntimeCacheEntry *entry = calloc(1, sizeof(*entry));
   if (!entry) return NULL;
@@ -1426,10 +1425,7 @@ static PolyRuntimeCacheEntry *poly_runtime_cache_entry_new(
   entry->ctx = ctx;
   entry->accounted_bytes = sizeof(*entry);
   if (runner->handle_size > 0) entry->accounted_bytes += (size_t)runner->handle_size;
-  entry->program = program;
-  entry->device_uop = device_uop;
-  entry->device = device;
-  entry->env_stamp = env_stamp;
+  entry->key = key;
   entry->runner = *runner;
   if (!entry->runner.program) entry->runner.program = program;
   /* Reuse the estimate owner already shared by statistics and graph replay.
@@ -1461,55 +1457,40 @@ static void poly_runtime_cache_entry_release(PolyRuntimeCacheEntry *entry) {
     else
       entry->ctx->runtime_artifact_live_bytes = 0;
   }
-  poly_runner_cleanup(&entry->runner, entry->device);
+  poly_runner_cleanup(&entry->runner, entry->key.device);
   runtime_estimates_release(entry->ctx, &entry->estimates);
-  poly_uop_release(entry->ctx, entry->program);
-  poly_uop_release(entry->ctx, entry->device_uop);
+  poly_uop_release(entry->ctx, entry->key.program);
+  poly_uop_release(entry->ctx, entry->key.device_uop);
   free(entry);
 }
 
-static bool poly_engine_cache_enabled(void) {
-  return poly_getenv_flag_default("POLY_PCACHE", true);
-}
-
-static uint32_t poly_program_device_cache_hash(
-    PolyUOp *program,
-    PolyUOp *device_uop,
-    PolyDevice device,
-    uint32_t env_stamp
-) {
-  uint32_t h = poly_ptr_hash(program);
-  h ^= poly_ptr_hash(device_uop) + 0x7f4a7c15u + (h << 6) + (h >> 2);
-  h ^= (uint32_t)device + 0x9e3779b9u + (h << 6) + (h >> 2);
-  h ^= env_stamp + 0x85ebca6bu + (h << 6) + (h >> 2);
+static uint32_t program_key_hash(const ProgramKey *key) {
+  uint32_t h = poly_ptr_hash_inline(key->program);
+  h ^= poly_ptr_hash_inline(key->device_uop) + 0x7f4a7c15u + (h << 6) + (h >> 2);
+  h ^= (uint32_t)key->device + 0x9e3779b9u + (h << 6) + (h >> 2);
+  h ^= key->env_stamp + 0x85ebca6bu + (h << 6) + (h >> 2);
   return h;
 }
 
-static bool poly_runtime_cache_eq(const void *a, const void *b) {
-  const PolyRuntimeCacheMapEntry *ka = a, *kb = b;
-  return ka && kb && ka->device_uop == kb->device_uop && ka->device == kb->device &&
-         ka->env_stamp == kb->env_stamp && ka->program == kb->program;
-}
-
-static bool poly_to_program_cache_eq(const void *a, const void *b) {
-  const PolyToProgramCacheEntry *ka = a, *kb = b;
-  return ka && kb && ka->device_uop == kb->device_uop && ka->device == kb->device &&
-         ka->env_stamp == kb->env_stamp && ka->program == kb->program;
+static bool program_key_eq(const void *a, const void *b) {
+  const ProgramKey *ka = a, *kb = b;
+  return ka->program == kb->program && ka->device_uop == kb->device_uop &&
+         ka->device == kb->device && ka->env_stamp == kb->env_stamp;
 }
 
 static bool to_program_cache_store(PolyCtx *ctx, uint32_t hash, PolyToProgramCacheEntry *entry) {
-  if (!ctx || !entry || poly_uop_retain(ctx, entry->program) != 0) return false;
-  if (poly_uop_retain(ctx, entry->device_uop) != 0) goto fail_device;
+  if (!ctx || !entry || poly_uop_retain(ctx, entry->key.program) != 0) return false;
+  if (poly_uop_retain(ctx, entry->key.device_uop) != 0) goto fail_device;
   if (poly_uop_retain(ctx, entry->prepared_program) != 0) goto fail_prepared;
   /* Tinygrad's to_program functools.cache owns the key and prepared PROGRAM.
    * These retains provide the same lifetime below the C map. */
-  poly_map_set(ctx->to_program_cache, hash, entry, entry, poly_to_program_cache_eq);
+  poly_map_set(ctx->to_program_cache, hash, &entry->key, entry, program_key_eq);
   return true;
 
 fail_prepared:
-  poly_uop_release(ctx, entry->device_uop);
+  poly_uop_release(ctx, entry->key.device_uop);
 fail_device:
-  poly_uop_release(ctx, entry->program);
+  poly_uop_release(ctx, entry->key.program);
   return false;
 }
 
@@ -1519,19 +1500,15 @@ static void to_program_cache_release(const void *key, void *value, void *userdat
   PolyToProgramCacheEntry *entry = value;
   if (!ctx || !entry) return;
   poly_uop_release(ctx, entry->prepared_program);
-  poly_uop_release(ctx, entry->device_uop);
-  poly_uop_release(ctx, entry->program);
+  poly_uop_release(ctx, entry->key.device_uop);
+  poly_uop_release(ctx, entry->key.program);
   free(entry);
 }
 
 static void poly_runtime_cache_entry_free(const void *key, void *value, void *userdata) {
   (void)key;
   (void)userdata;
-  PolyRuntimeCacheMapEntry *entry = value;
-  if (!entry) return;
-  if (entry->runtime_program) entry->runtime_program->in_cache = false;
-  poly_runtime_cache_entry_release(entry->runtime_program);
-  free(entry);
+  poly_runtime_cache_entry_release(value);
 }
 
 #ifdef POLY_HAS_CUDA
@@ -1588,19 +1565,8 @@ size_t poly_runtime_cache_len(PolyCtx *ctx) {
   return ctx && ctx->runtime_cache ? poly_map_len(ctx->runtime_cache) : 0;
 }
 
-static void poly_runtime_cache_artifact_size_accum(const void *key, void *value, void *userdata) {
-  (void)key;
-  size_t *total = userdata;
-  PolyRuntimeCacheMapEntry *entry = value;
-  if (total && entry) *total += sizeof(*entry);
-}
-
 size_t poly_runtime_cache_artifact_bytes(PolyCtx *ctx) {
-  if (!ctx) return 0;
-  size_t total = ctx->runtime_artifact_live_bytes;
-  if (ctx->runtime_cache)
-    poly_map_foreach(ctx->runtime_cache, poly_runtime_cache_artifact_size_accum, &total);
-  return total;
+  return ctx ? ctx->runtime_artifact_live_bytes : 0;
 }
 
 void poly_to_program_cache_clear(PolyCtx *ctx) {
@@ -2009,14 +1975,16 @@ static bool program_call_indices_valid(const PolyProgramInfo *info, int n_args) 
   if (info->n_vars < 0 || (info->n_vars && !info->vars)) return false;
   for (int a = 0; a < 3; a++) {
     if (counts[a] < 0 || (counts[a] && !indices[a])) return false;
+    /* ProgramInfo stores sorted unique slots, so each subset check
+     * advances monotonically through globals. */
+    int g = 0;
     for (int i = 0; i < counts[a]; i++) {
       int slot = indices[a][i];
       if (slot < 0 || slot >= n_args || (i && slot <= indices[a][i - 1])) return false;
       if (a) {
-        bool found = false;
-        for (int j = 0; j < info->n_globals; j++)
-          found |= info->globals[j] == slot;
-        if (!found) return false;
+        while (g < info->n_globals && info->globals[g] < slot)
+          g++;
+        if (g == info->n_globals || info->globals[g] != slot) return false;
       }
     }
   }
@@ -2114,7 +2082,8 @@ static PolyUOp *poly_prepare_program_for_backend(
     PolyUOp *device_uop,
     PolyDevice device,
     ProgramConfig config,
-    bool cache
+    bool cache,
+    PolyRuntimeCacheEntry **runtime
 ) {
   uint32_t env_stamp = config.stamp;
   if (!ctx || !call || call->op != POLY_OP_CALL) return NULL;
@@ -2122,17 +2091,18 @@ static PolyUOp *poly_prepare_program_for_backend(
   if (!ast) return NULL;
   const PolyBackendDesc *backend = poly_backend_get(device);
   if (!backend) return NULL;
-  if (poly_program_is_complete_for_backend(ast, backend, device) && poly_program_info(ctx, ast) &&
-      cache && poly_engine_cache_enabled() && ctx->runtime_cache) {
-    PolyRuntimeCacheMapEntry runtime_key = {
-        .program = ast, .device_uop = device_uop, .device = device, .env_stamp = env_stamp};
-    uint32_t runtime_hash = poly_program_device_cache_hash(ast, device_uop, device, env_stamp);
-    /* A published runtime has already validated this immutable PROGRAM. Do
-     * not add PROGRAM->itself rows to the raw-AST compilation cache. */
-    if (poly_map_get(ctx->runtime_cache, runtime_hash, &runtime_key, poly_runtime_cache_eq))
-      return program_call_indices_valid(poly_program_info(ctx, ast), poly_call_n_buffer_args(call))
-                 ? ast
-                 : NULL;
+  ProgramKey key = {ast, device_uop, device, env_stamp};
+  if (cache && config.cache_enabled && ast->op == POLY_OP_PROGRAM) {
+    PolyRuntimeCacheEntry *hit =
+        poly_map_get(ctx->runtime_cache, program_key_hash(&key), &key, program_key_eq);
+    /* A runtime owns a complete immutable PROGRAM. Only the CALL can have
+     * changed. Pass the hit to get_runtime without looking it up twice. */
+    if (hit) {
+      if (!program_call_indices_valid(poly_program_info(ctx, ast), poly_call_n_buffer_args(call)))
+        return NULL;
+      if (runtime) *runtime = hit;
+      return ast;
+    }
   }
   /* A raw SINK hit bypasses even the disk search key. Already compiled
    * PROGRAMs are explicit inputs and never re-enter search. TC_OPT defaults
@@ -2142,23 +2112,16 @@ static PolyUOp *poly_prepare_program_for_backend(
     PolySearchLimits limits = poly_search_limits();
     uint32_t search[] = {
         limits.uops, limits.local, limits.upcast, beam > 0 ? poly_getenv_int("TC_OPT", 2) : 0};
-    env_stamp = program_stamp_extend(env_stamp, search, sizeof(search) / sizeof(*search));
+    key.env_stamp = program_stamp_extend(env_stamp, search, sizeof(search) / sizeof(*search));
   }
   /* Pinned to_program caches the raw SINK ast.key before do_to_program builds
    * ProgramInfo (codegen/__init__.py:244-250). A PROGRAM input remains a
    * supported explicit precompiled boundary, but raw scheduled SINKs use the
    * same cache key here instead of being wrapped during schedule creation. */
-  PolyToProgramCacheEntry key = {
-      .program = ast,
-      .device_uop = device_uop,
-      .device = device,
-      .env_stamp = env_stamp,
-      .prepared_program = NULL,
-  };
-  uint32_t hash = poly_program_device_cache_hash(ast, device_uop, device, env_stamp);
+  uint32_t hash = program_key_hash(&key);
   PolyToProgramCacheEntry *entry =
-      (cache && poly_engine_cache_enabled() && ctx->to_program_cache)
-          ? poly_map_get(ctx->to_program_cache, hash, &key, poly_to_program_cache_eq)
+      cache && config.cache_enabled
+          ? poly_map_get(ctx->to_program_cache, hash, &key, program_key_eq)
           : NULL;
   /* Cached immutable PROGRAMs already passed the kernel walk. A new CALL may
    * still bind fewer arguments, so retain the cheap metadata bounds check. */
@@ -2233,13 +2196,10 @@ static PolyUOp *poly_prepare_program_for_backend(
     prepared = poly_program_ensure_source(ctx, backend, prepared, device, cache ? NULL : "test");
 
   if (!prepared || !program_call_params_valid(ctx, call, prepared)) return NULL;
-  if (cache && poly_engine_cache_enabled() && ctx->to_program_cache) {
+  if (cache && config.cache_enabled) {
     entry = malloc(sizeof(*entry));
     if (entry) {
-      entry->program = ast;
-      entry->device_uop = device_uop;
-      entry->device = device;
-      entry->env_stamp = env_stamp;
+      entry->key = key;
       entry->prepared_program = prepared;
       if (!to_program_cache_store(ctx, hash, entry)) free(entry);
     }
@@ -2278,33 +2238,25 @@ static int poly_lower_compute_call_cached(
     bool cache,
     PolyRuntimeCacheEntry **runtime_entry_out
 ) {
-  uint32_t env_stamp = config.stamp;
-  if (runtime_entry_out) *runtime_entry_out = NULL;
+  *runtime_entry_out = NULL;
   const PolyBackendDesc *backend = poly_backend_get(device);
   if (!backend || !backend->lower_item) return -1;
   if (poly_backend_ensure_open_in_scope(ctx, device) != 0) return -1;
 
-  PolyUOp *program = poly_prepare_program_for_backend(ctx, call, device_uop, device, config, true);
-  PolyUOp *body = poly_program_kernel_body(program);
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:289-396 owns
-   * representation validation; engine/realize.py:263-319 executes PROGRAMs
-   * without a second spec_program pass. */
-  if (!body) return -2;
+  PolyRuntimeCacheEntry *entry = NULL;
+  PolyUOp *program =
+      poly_prepare_program_for_backend(ctx, call, device_uop, device, config, true, &entry);
+  if (!program) return -2;
+  ProgramKey key = {program, device_uop, device, config.stamp};
+  /* A raw SINK or partially lowered PROGRAM may have produced a different key. */
+  if (!entry && config.cache_enabled && program != poly_call_raw_body(call))
+    entry = poly_map_get(ctx->runtime_cache, program_key_hash(&key), &key, program_key_eq);
 
-  PolyRuntimeCacheMapEntry key = {
-      .program = program,
-      .device_uop = device_uop,
-      .device = device,
-      .env_stamp = env_stamp,
-  };
-  uint32_t hash = poly_program_device_cache_hash(program, device_uop, device, env_stamp);
-  PolyRuntimeCacheMapEntry *entry =
-      (poly_engine_cache_enabled() && ctx && ctx->runtime_cache)
-          ? poly_map_get(ctx->runtime_cache, hash, &key, poly_runtime_cache_eq)
-          : NULL;
-
-  if (!entry) {
-    if (poly_engine_cache_enabled() && ctx && ctx->runtime_cache) ctx->runtime_cache_misses++;
+  if (entry) {
+    ctx->runtime_cache_hits++;
+  } else {
+    if (!poly_program_kernel_body(program)) return -2;
+    if (config.cache_enabled) ctx->runtime_cache_misses++;
     char fn_name[64];
     stable_kernel_fn_name(ctx, fn_name, sizeof(fn_name), device, program);
 
@@ -2322,53 +2274,20 @@ static int poly_lower_compute_call_cached(
     if (backend->lower_item(ctx, program, fn_name, &lowered) != 0) return -1;
     poly_runner_apply_program_launch_info(ctx, program, &lowered);
 
-    /* get_runtime(cache=False) reuses hits above, but never publishes a miss. */
-    if (cache && poly_engine_cache_enabled() && ctx && ctx->runtime_cache) {
-      entry = calloc(1, sizeof(*entry));
-      PolyRuntimeCacheEntry *runtime_entry =
-          entry
-              ? poly_runtime_cache_entry_new(ctx, program, device_uop, device, env_stamp, &lowered)
-              : NULL;
-      if (entry && runtime_entry) {
-        entry->program = program;
-        entry->device_uop = device_uop;
-        entry->device = device;
-        entry->env_stamp = env_stamp;
-        entry->runtime_program = poly_runtime_cache_entry_retain(runtime_entry);
-        entry->runtime_program->in_cache = true;
-        /* runtime_cache owns only the compiled handle; call-specific argument
-         * and variable mappings are rebuilt by run_linear. */
-        runtime_entry->runner.n_params = 0;
-        runtime_entry->runner.var_indices = NULL;
-        runtime_entry->runner.n_vars = 0;
-        poly_map_set(ctx->runtime_cache, hash, entry, entry, poly_runtime_cache_eq);
-        if (runtime_entry_out) *runtime_entry_out = runtime_entry;
-        *out = runtime_entry->runner;
-        out->n_params = 0;
-        out->var_indices = NULL;
-        out->n_vars = 0;
-        out->borrowed_handle = true;
-        return 0;
-      } else {
-        free(entry);
-        poly_runtime_cache_entry_release(runtime_entry);
-        *out = lowered;
-        return 0;
-      }
-    } else {
+    /* get_runtime(cache=False) still reuses hits. Each cache entry owns its
+     * key and compiled handle. Calls borrow the handle and bind their own args. */
+    if (!cache || !config.cache_enabled ||
+        !(entry = poly_runtime_cache_entry_new(ctx, key, &lowered))) {
       *out = lowered;
       return 0;
     }
+    entry->runner.n_params = entry->runner.n_vars = 0;
+    entry->runner.var_indices = NULL;
+    poly_map_set(ctx->runtime_cache, program_key_hash(&key), &entry->key, entry, program_key_eq);
   }
 
-  if (!entry || !entry->runtime_program) return -1;
-  if (poly_engine_cache_enabled() && ctx && ctx->runtime_cache) ctx->runtime_cache_hits++;
-  if (runtime_entry_out)
-    *runtime_entry_out = poly_runtime_cache_entry_retain(entry->runtime_program);
-  *out = entry->runtime_program->runner;
-  out->n_params = 0;
-  out->var_indices = NULL;
-  out->n_vars = 0;
+  *runtime_entry_out = poly_runtime_cache_entry_retain(entry);
+  *out = entry->runner;
   out->borrowed_handle = true;
   return 0;
 }
@@ -2586,7 +2505,7 @@ int poly_time_call_prepare(PolyCtx *ctx, PolyUOp *call, PolyDevice device, PolyR
   if (!backend || !backend->lower_item || poly_backend_ensure_open_in_scope(ctx, device) != 0)
     return -1;
   PolyUOp *program = poly_prepare_program_for_backend(
-      ctx, call, poly_device_uop(ctx, device), device, program_config(ctx), false
+      ctx, call, poly_device_uop(ctx, device), device, program_config(ctx), false, NULL
   );
   PolyUOp *linear = poly_program_linear(program);
   int limit = poly_search_limits().uops;
@@ -3926,7 +3845,9 @@ static ProgramConfig program_config(PolyCtx *ctx) {
   /* Append tuning inputs only for opt-in schedules to preserve default keys. */
   size_t count = sizeof(values) / sizeof(values[0]);
   if (tune == 0) count -= 2;
-  return (ProgramConfig){policy, program_stamp_extend(stamp, values, count)};
+  return (ProgramConfig
+  ){policy, program_stamp_extend(stamp, values, count),
+    poly_getenv_flag_default("POLY_PCACHE", true)};
 }
 
 /* Current Tinygrad resolves `_device_num` per MULTI execution lane. */
@@ -4219,7 +4140,7 @@ PolyUOp *poly_compile_linear(PolyCtx *ctx, PolyUOp *linear, int beam) {
       break;
     }
     PolyUOp *program =
-        poly_prepare_program_for_backend(ctx, call, device_uop, item_device, config, true);
+        poly_prepare_program_for_backend(ctx, call, device_uop, item_device, config, true, NULL);
     if (!program) {
       ok = false;
       break;
@@ -4600,6 +4521,29 @@ static int poly_commit_resolved_write(PolyCtx *ctx, PolyResolvedLinearArg *arg, 
 
 /* v0.14 engine/realize.py:exec_kernel selects the runtime from the CALL's
  * exact device identity, not the PROGRAM's renderer target. */
+#ifdef POLY_TESTING
+static _Thread_local int linear_scratch_allocations, linear_scratch_fail_after = -1;
+int poly_test_linear_scratch_allocations(bool reset) {
+  int count = linear_scratch_allocations;
+  if (reset) linear_scratch_allocations = 0;
+  return count;
+}
+void poly_test_linear_scratch_fail_after(int count) {
+  linear_scratch_fail_after = count;
+}
+static void *poly_linear_scratch_calloc(size_t count, size_t size) {
+  linear_scratch_allocations++;
+  if (linear_scratch_fail_after == 0) {
+    linear_scratch_fail_after = -1;
+    return NULL;
+  }
+  if (linear_scratch_fail_after > 0) linear_scratch_fail_after--;
+  return calloc(count, size);
+}
+#else
+#define poly_linear_scratch_calloc calloc
+#endif
+
 static int poly_exec_linear_program(
     PolyCtx *ctx,
     PolyUOp *call,
@@ -4655,7 +4599,8 @@ static int poly_exec_linear_program(
 
     PolyVarBinding *lane_bindings = NULL;
     int n_lane_bindings = 0;
-    void **args = NULL;
+    /* Each entry is filled below and borrowed only for this launch. */
+    void *local[16], **args = local;
     int64_t *var_values = NULL;
     int rc = -1;
     if (poly_linear_lane_vars(
@@ -4663,7 +4608,8 @@ static int poly_exec_linear_program(
         ) != 0)
       goto lane_cleanup;
     int n_runtime_args = runner.n_params + runner.n_vars;
-    args = calloc((size_t)(n_runtime_args > 0 ? n_runtime_args : 1), sizeof(*args));
+    if ((size_t)n_runtime_args > sizeof(local) / sizeof(*local))
+      args = poly_linear_scratch_calloc((size_t)n_runtime_args, sizeof(*args));
     var_values = runner.n_vars > 0 ? calloc((size_t)runner.n_vars, sizeof(*var_values)) : NULL;
     if (!args || (runner.n_vars > 0 && !var_values)) goto lane_cleanup;
 
@@ -4739,7 +4685,7 @@ static int poly_exec_linear_program(
     rc = 0;
 
   lane_cleanup:
-    free(args);
+    if (args != local) free(args);
     free(var_values);
     free(lane_bindings);
     if (runtime_entry) {
@@ -5197,29 +5143,6 @@ fail:
 }
 #endif
 
-#ifdef POLY_TESTING
-static _Thread_local int linear_scratch_allocations, linear_scratch_fail_after = -1;
-int poly_test_linear_scratch_allocations(bool reset) {
-  int count = linear_scratch_allocations;
-  if (reset) linear_scratch_allocations = 0;
-  return count;
-}
-void poly_test_linear_scratch_fail_after(int count) {
-  linear_scratch_fail_after = count;
-}
-static void *poly_linear_scratch_calloc(size_t count, size_t size) {
-  linear_scratch_allocations++;
-  if (linear_scratch_fail_after == 0) {
-    linear_scratch_fail_after = -1;
-    return NULL;
-  }
-  if (linear_scratch_fail_after > 0) linear_scratch_fail_after--;
-  return calloc(count, size);
-}
-#else
-#define poly_linear_scratch_calloc calloc
-#endif
-
 static void linear_argument_error(PolyCtx *ctx, int call, int slot, PolyUOp *arg) {
   const char *op = arg ? poly_op_name(arg->op) : "NULL";
   char message[128];
@@ -5307,14 +5230,16 @@ static int run_linear_impl(
     bool ok = true;
     /* exec_kernel resolves every PARAM slot, but only ProgramInfo.globals
      * materialize storage. Eliminated CALL arguments must not allocate. */
-    for (int i = 0; i < n_args; i++) {
-      PolyUOp *arg = poly_call_buffer_arg(call, i);
+    for (int src = 1, i = 0; src < call->n_src; src++) {
+      PolyUOp *arg = call->src[src];
+      if (poly_call_arg_is_var(arg)) continue;
       resolved[i].uop = poly_resolve_linear_param(ctx, arg, input_uops, n_input_uops);
       if (!resolved[i].uop) {
         linear_argument_error(ctx, call_index, i, arg);
         ok = false;
         break;
       }
+      i++;
     }
     const PolyProgramInfo *info = body->op == POLY_OP_PROGRAM ? poly_program_info(ctx, body) : NULL;
     int n_buffers = info ? info->n_globals : n_args;

@@ -2402,6 +2402,48 @@ TEST(schedule_runtime, linear_scratch_reused_but_bindings_are_fresh) {
   PASS();
 }
 
+TEST(schedule_runtime, linear_scratch_program_arguments) {
+  for (int n = 16; n <= 17; n++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *buf[17];
+    for (int i = 0; i < n; i++) {
+      buf[i] = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_INTERP);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, buf[i]), 0);
+      float value = (float)i;
+      ASSERT_INT_EQ(poly_buffer_write(ctx, buf[i], &value, sizeof(value)), 0);
+    }
+    PolyUOp *sum = buf[1];
+    for (int i = 2; i < n; i++)
+      sum = poly_uop_add(ctx, sum, buf[i]);
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, buf[0], sum));
+    PolyUOp *linear = poly_compile_linear(ctx, poly_test_create_linear(ctx, sink), 0);
+    ASSERT_NOT_NULL(linear);
+    ASSERT_INT_EQ(poly_test_linear_call_n_buffers(linear, 0), n);
+    ASSERT_INT_EQ(poly_uop_retain(ctx, linear), 0);
+    /* Fail the first allocation after the three LINEAR binding arrays.
+     * Only the larger program needs a heap argument list. */
+    bool ok = true;
+    for (int pass = 0; pass < 2; pass++) {
+      float got = -1;
+      poly_test_linear_scratch_allocations(true);
+      poly_test_linear_scratch_fail_after(pass ? -1 : 3);
+      int rc = poly_run_linear(ctx, linear, NULL, 0, NULL, 0, true, true, false);
+      poly_test_linear_scratch_fail_after(-1);
+      bool failed = !pass && n > 16;
+      ok &= rc == (failed ? -1 : 0);
+      ok &= poly_test_linear_scratch_allocations(false) == (n > 16 ? 4 : 3);
+      ok &= poly_buffer_read(ctx, buf[0], &got, sizeof(got)) == 0;
+      ok &= got == (failed ? 0 : n * (n - 1) / 2);
+    }
+    poly_uop_release(ctx, linear);
+    for (int i = 0; i < n; i++)
+      poly_uop_release(ctx, buf[i]);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
 TEST(schedule_runtime, linear_scratch_growth_failure_preserves_untouched_outputs) {
   /* First COPY needs two arguments, then PROGRAM needs three. Failure while
    * growing scratch may invalidate the written prefix, never the suffix. */

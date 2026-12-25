@@ -169,7 +169,7 @@
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "8a3a876cb7df2ad75085f1230b5a3546fa96264354fa9c57e09a816297d419e3",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
-      "src/engine/schedule.c": "3cc4c53d9f2ea193706441973a9901c36e3be26ad28d1b87c8a7830814291473",
+      "src/engine/schedule.c": "31a21376d16e5bde363d33dc01a6ac286725bf3ff3e51bf2f1b3978f43af8425",
       "src/engine/schedule.h": "4890eafe25bb04560255f812afe4f55816e8423bb4794de5ffa600b6946270d7",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "0bcce9d103ed7632ac6fd123b1f2fbfd2a3c78b5ffaceb0fcf7660ef6acd575a",
@@ -429,7 +429,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 720,
+      "line": 719,
       "column": 36,
       "message": "The left operand of '==' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
@@ -438,7 +438,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 752,
+      "line": 751,
       "column": 5,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -447,7 +447,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4677,
+      "line": 4623,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5102,
+      "line": 5048,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5323,
+      "line": 5248,
       "column": 11,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
