@@ -131,9 +131,11 @@ def _uop_wrap(ctx, raw):
 
 
 def _check_buffer_access():
-    from .jit import _active_capture, JitError
+    if getattr(_jit_author, 'jit', None) is None:
+        return
     from .helpers import getenv
-    if _active_capture() is not None and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+    if not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+        from .jit import JitError
         raise JitError('cannot access tensor data during JIT capture, the value will be baked in')
 
 
@@ -1373,17 +1375,16 @@ class Tensor:
     def numpy(self):
         """Return the value of this tensor as a numpy.ndarray.
         Matches tinygrad's Tensor.numpy signature."""
-        from .dtype import _to_np_dtype
         shape = self.shape
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
             return self.cast(strong_dtype(dtype)).numpy()
-        if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+        if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().numpy()
         np_dt = _to_np_dtype(dtype)
         if 0 in shape:
             return np.empty(shape, dtype=np_dt)
-        assert _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
+        assert not shape or _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
         return self._read_array(shape, np_dt)
 
     def _read_array(self, shape, np_dt):
@@ -1427,7 +1428,7 @@ class Tensor:
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
             return self.cast(strong_dtype(dtype)).item()
-        if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+        if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().item()
         return self._buffer().item()
 
