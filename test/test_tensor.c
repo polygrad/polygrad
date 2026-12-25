@@ -217,6 +217,43 @@ TEST(tensor, jit_backward_binds_gradients_at_use) {
   PASS();
 }
 
+TEST(tensor, jit_backward_only_runs_requested_gradient) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float values[] = {2, 3}, got;
+  PolyTensor *t[2], *out[2];
+  for (int i = 0; i < 2; i++)
+    t[i] = poly_tensor_from_host(ctx, values + i, sizeof(float), POLY_FLOAT32, (int64_t[]){1}, 1);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, t, 2, out), 0);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, t, 1), 0);
+  ASSERT_INT_EQ(poly_tensor_set_grad(t[0], NULL), 0);
+  PolyTensor *p = poly_tensor_alu2(ctx, POLY_OP_MUL, t[0], t[1]);
+  PolyTensor *square = poly_tensor_alu2(ctx, POLY_OP_MUL, p, p);
+  PolyTensor *loss = poly_tensor_sum(ctx, square, (int64_t[]){0}, 1, false);
+  ASSERT_INT_EQ(poly_tensor_backward(ctx, loss, NULL, t, 2), 0);
+  ASSERT_NOT_NULL(poly_tensor_grad(t[0]));
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, t, 2), 0);
+  PolyCtxStats before, after;
+  ASSERT_INT_EQ(poly_ctx_stats(ctx, &before), 0);
+  ASSERT_INT_EQ(poly_jit_run(jit, t, 1), 0);
+  ASSERT_INT_EQ(poly_ctx_stats(ctx, &after), 0);
+  ASSERT_INT_EQ(after.kernel_count - before.kernel_count, 1);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, poly_tensor_grad(t[0]), &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 36);
+  ASSERT_PTR_EQ(poly_tensor_grad(t[1]), NULL);
+  ASSERT_TRUE(ctx->last_error_severity == 2);
+  poly_jit_free(jit);
+  poly_tensor_release(loss);
+  poly_tensor_release(square);
+  poly_tensor_release(p);
+  poly_tensor_release(t[0]);
+  poly_tensor_release(t[1]);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, backward_owns_accumulators_across_reset_and_collection) {
   PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);

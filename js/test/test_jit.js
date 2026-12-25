@@ -103,6 +103,31 @@ async function runJitTests(pg, filter = '', createRuntime) {
     }
   })
 
+  if (pg.device === 'cpu') for (const asyncMode of [false, true]) await test(`lifetime: return only requested gradient without update async=${asyncMode}`, async () => {
+    const [x, w] = [2, 3].map(n => new Tensor(Float32Array.of(n)))
+    function backward(v) {
+      v.grad = null
+      v.mul(w).square().sum().backward()
+    }
+    const step = asyncMode
+      ? pg.jitAsync(async v => { backward(v); await Promise.resolve(); return v.grad })
+      : pg.jit(v => { backward(v); return v.grad })
+    try {
+      await pg.ContextAsync({TRAINING:1}, async () => {
+        await step(x)
+        await step(x)
+        const before = pg.stats().coreStats.kernelCount
+        const result = await step(x)
+        assert(pg.stats().coreStats.kernelCount - before === 1, 'replayed an unread gradient')
+        assert(await result.itemAsync() === 36)
+        await assertThrowsAsync(async () => w.grad, 'gradient was omitted')
+      })
+    } finally {
+      await step.dispose()
+      for (const t of [x.grad, x, w]) if (t) t.dispose()
+    }
+  })
+
   if (pg.device === 'cpu') for (const previous of [false, true]) for (const count of [1, 2]) await test(`lifetime: replay skips unused derivatives previous=${previous} count=${count}`, async () => {
     const [w, x, frozen] = [2, 1, 1].map(n => new Tensor(Float32Array.of(n)))
     const opt = new pg.nn.SGD([w], {lr:.125})

@@ -165,7 +165,7 @@
       "src/diagnostic_layout.h": "e6eb16c3a2b62b5c6549a1762156841dbb55a12ad934a7af46a779e169445bc6",
       "src/dtype.c": "605e4215137911b90f4aca27aab970b34b3ddfc989f7276c1319122c4c00a655",
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
-      "src/engine/jit.c": "bf6b0c93b9e6e0ee5493e636c1393fd783934c537a10937cd24dd304850944b9",
+      "src/engine/jit.c": "18b180aac3e07d5862db679afb129ede9d0779327bd8006af0b47ae43e0c7d4d",
       "src/engine/jit.h": "d876b496dca3854d32d46cb305de2f8e4e8ed037768d1b479eb78fd68d443555",
       "src/engine/realize.c": "33e01fc6c8b6b2ed4365e9e64dccc52e407bbdbb6ab5742fb3d4bda1dbecf732",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
@@ -402,7 +402,7 @@
     },
     {
       "path": "src/engine/jit.c",
-      "line": 1025,
+      "line": 1023,
       "column": 7,
       "message": "Null pointer passed to 1st parameter expecting 'nonnull'",
       "checker": "core.NonNullParamChecker",

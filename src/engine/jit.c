@@ -38,7 +38,7 @@ struct PolyJit {
   uint64_t *arg_orders;
   JitGrad *grads;
   int n_grads, grad_cap;
-  bool updates;
+  bool reads_grad;
   uint64_t first_local;
   PolyTensor **writes;
   int n_writes, writes_cap;
@@ -71,12 +71,7 @@ int poly_jit_record_effect(PolyCtx *ctx, PolyTensor *owner, PolyTensor *value) {
   if (!ctx || !owner || !value || owner->owner_ctx != ctx || value->owner_ctx != ctx) return -1;
   PolyJit *jit = ctx->jit_effects;
   if (!jit) return 0;
-  if (owner == value) {
-    if (!jit->updates && (ctx->optim_step || owner->order < jit->first_local))
-      for (int i = 0; i < jit->n_grads; ++i)
-        if (jit->grads[i].owner == owner) jit->updates = true;
-    if (owner->order >= jit->first_local) return 0;
-  }
+  if (owner == value && owner->order >= jit->first_local) return 0;
   if (jit->n_writes && jit->writes[jit->n_writes - 1] == value) return 1;
   if (jit->n_writes == jit->writes_cap) {
     int cap = jit->writes_cap ? 2 * jit->writes_cap : 8;
@@ -132,7 +127,7 @@ static void poly_jit_clear(PolyJit *jit) {
   jit->grads = NULL;
   jit->arg_orders = NULL;
   jit->n_args = jit->n_grads = jit->grad_cap = 0;
-  jit->updates = false;
+  jit->reads_grad = false;
   if (jit->written_uops) poly_map_destroy(jit->written_uops);
   jit->written_uops = NULL;
   if (jit->captured_root_retained && jit->ctx && jit->captured_linear)
@@ -265,7 +260,7 @@ fail:
   return NULL;
 }
 
-static int jit_grad_read(PolyJit *jit, JitGrad *g) {
+static int jit_resolve_grad(PolyJit *jit, JitGrad *g, bool read) {
   PolyTensor *t = g->owner;
   if (!g->reset && !g->input && (g->n_terms || t->grad)) {
     if (!t->grad) {
@@ -284,6 +279,9 @@ static int jit_grad_read(PolyJit *jit, JitGrad *g) {
     g->add = g->n_terms != 0;
   }
   if (!g->n_terms) return 0;
+  /* Reading a backward result selects the requested derivatives. Flushing
+   * an old slot on reset or at capture end must not select anything. */
+  if (read) jit->reads_grad = true;
   for (int i = 0; i < g->n_terms; ++i)
     if (poly_tensor_add_grad(t, g->terms[i])) return -1;
   jit_drop_terms(g);
@@ -298,7 +296,7 @@ int poly_jit_grad_event(PolyTensor *owner, PolyTensor *term, bool replace) {
      * Resolve only slots authored on the initial stack. */
     if (!jit->first_local && !term && !replace)
       for (int i = 0; i < jit->n_grads; ++i)
-        if (jit->grads[i].owner == owner) return jit_grad_read(jit, jit->grads + i);
+        if (jit->grads[i].owner == owner) return jit_resolve_grad(jit, jit->grads + i, true);
     return 0;
   }
   JitGrad *g = jit_grad(jit, owner);
@@ -313,11 +311,11 @@ int poly_jit_grad_event(PolyTensor *owner, PolyTensor *term, bool replace) {
     return 1;
   }
   if (replace) {
-    if (g->n_terms && jit_grad_read(jit, g)) return -1;
+    if (g->n_terms && jit_resolve_grad(jit, g, false)) return -1;
     g->reset = true;
     return term && poly_jit_record_effect(jit->ctx, owner, term) < 0 ? -1 : 0;
   }
-  return jit_grad_read(jit, g);
+  return jit_resolve_grad(jit, g, true);
 }
 
 static int jit_finish_grads(PolyJit *jit) {
@@ -325,11 +323,11 @@ static int jit_finish_grads(PolyJit *jit) {
     JitGrad *g = jit->grads + i;
     PolyTensor *t = g->owner;
     if (g->n_terms && (t->grad_state == POLY_GRAD_INCOMPLETE ||
-                       (jit->updates && t->grad_state != POLY_GRAD_SUPPLIED))) {
+                       (jit->reads_grad && t->grad_state != POLY_GRAD_SUPPLIED))) {
       g->omit = true;
       jit_drop_terms(g);
       t->grad_state = POLY_GRAD_INCOMPLETE;
-    } else if (g->n_terms && jit_grad_read(jit, g))
+    } else if (g->n_terms && jit_resolve_grad(jit, g, false))
       return -1;
     if (g->reset && !g->omit) g->output = poly_tensor_retain(t->grad);
   }

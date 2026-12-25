@@ -460,6 +460,66 @@ def test_jit_skips_closed_data_derivatives(sample, previous):
         np.testing.assert_allclose(w.numpy(), weight - .01 * expected, rtol=2e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize('which,kernels', [('input', 16), ('weight', 9)])
+def test_jit_returns_only_requested_gradient_without_update(which, kernels):
+    from polygrad import Runtime
+
+    with Runtime(device='CPU') as rt, Context(TRAINING=1, NOOPT=0):
+        rng = np.random.default_rng(0)
+
+        def matrix():
+            return rt.Tensor((rng.standard_normal((64, 64)) * .2).astype('f')).realize()
+
+        weights = [matrix() for _ in range(8)]
+
+        @rt.jit
+        def step(x):
+            target = x if which == 'input' else weights[-1]
+            target.grad = None
+            h = x
+            for w in weights:
+                h = (h @ w).tanh()
+            h.square().mean().backward()
+            return target.grad.realize()
+
+        step(matrix())
+        step(matrix())
+        x = matrix()
+        before = rt.GlobalCounters.kernel_count
+        result = step(x)
+        assert rt.GlobalCounters.kernel_count - before == kernels
+        assert_omitted(weights[0])
+        activations = [x.numpy()]
+        for w in weights:
+            activations.append(np.tanh(activations[-1] @ w.numpy()))
+        grad = activations[-1] * (2 / activations[-1].size)
+        for w, y in reversed(list(zip(weights, activations[1:]))):
+            grad = grad * (1 - y*y)
+            if which == 'weight':
+                grad = activations[-2].T @ grad
+                break
+            grad = grad @ w.numpy().T
+        np.testing.assert_allclose(result.numpy(), grad, rtol=2e-5, atol=1e-6)
+
+
+def test_jit_read_before_backward_keeps_all_results():
+    w, x = Tensor([2.]).realize(), Tensor([3.]).realize()
+    w.grad = Tensor([1.]).realize()
+
+    @Jit
+    def step(v):
+        assert w.grad is not None
+        loss = (w*v).sum()
+        loss.backward()
+        return loss.realize()
+
+    with Context(TRAINING=1):
+        for i in range(1, 5):
+            step(x)
+            assert w.grad.item() == 1 + 3*i
+            assert x.grad.item() == 2*i
+
+
 @pytest.mark.parametrize("m,k,n", [(16, 16, 16), (32, 64, 32), (32, 128, 128)])
 @pytest.mark.parametrize("previous", [False, True])
 @pytest.mark.parametrize("contributions", [1, 2])

@@ -1131,10 +1131,11 @@ A step that accumulates into an existing gradient uses the current
 buffer on each call. Clearing the slot between calls restarts addition
 from zero. A direct read of a missing gradient still fails.
 
-A JIT function that only calls `backward()` accumulates gradients on each
-batch. When the function also updates weights, it skips unused gradients
-for inputs, frozen layers and other tensors. A previous `backward()` or
-membership in another optimizer does not request these gradients.
+If a JIT function calls `backward()` without reading any resulting gradients,
+it accumulates them all. Reading a result, including through an optimizer,
+selects the gradients the function needs. It skips unread gradients unless
+you supplied them before capture. A previous `backward()` or membership in
+another optimizer does not request a gradient.
 
 To use `x.grad` outside the step, read or return it inside the step, or
 supply an initial gradient before warmup. Realize it **before** the update
