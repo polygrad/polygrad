@@ -831,8 +831,7 @@ class Tensor:
                         _ffi._lib.poly_tensor_release(source)
             else:
                 self._tensor = self._core_create(current_uop, _POLY_TENSOR_VALUE, self._device)
-        self._grad = None
-        self._is_param = True
+        self._grad_wrapper = None
         if isinstance(_uop, UOp) and _uop._owned:
             self._root_wrappers = {'current': weakref.ref(_uop)}
         _register_tensor(self)
@@ -854,6 +853,7 @@ class Tensor:
 
     def dispose(self):
         tensor = self._take_core_tensor()
+        self._grad_wrapper = None
         if tensor:
             _ffi._lib.poly_tensor_release(tensor)
 
@@ -1029,6 +1029,34 @@ class Tensor:
         return _device_from_uop(self._ctx, self._core_uop_raw(self._tensor))
 
     @property
+    def _is_param(self):
+        return _ffi._lib.poly_tensor_is_param(self._tensor)
+
+    @_is_param.setter
+    def _is_param(self, value):
+        if _ffi._lib.poly_tensor_set_is_param(self._tensor, bool(value)):
+            raise RuntimeError('cannot set parameter status')
+
+    @property
+    def _grad(self):
+        # C owns the slot. Keep the same Python object while its handle is live.
+        handle = _ffi._lib.poly_tensor_grad(self._tensor)
+        cached = self._grad_wrapper
+        if not handle:
+            self._grad_wrapper = None
+        elif cached is None or cached._tensor != handle:
+            self._grad_wrapper = self._make_result_from_core(_ffi._lib.poly_tensor_retain(handle), None)
+        return self._grad_wrapper
+
+    @_grad.setter
+    def _grad(self, value):
+        if value is not None and (not isinstance(value, Tensor) or not value._tensor):
+            raise TypeError('gradient must be a live Tensor')
+        if _ffi._lib.poly_tensor_set_grad(self._tensor, value._tensor if value is not None else None):
+            raise RuntimeError('gradient must share the tensor context and cannot form an ownership cycle')
+        self._grad_wrapper = value
+
+    @property
     def is_param(self):
         return self._is_param
 
@@ -1148,7 +1176,7 @@ class Tensor:
 
     # --- Realization ---
 
-    def _live_grad_targets(self):
+    def _gradient_candidates(self):
         """Find gradient targets the same way tinygrad does.
 
         Current tinygrad discovers targets only through each current
@@ -1164,6 +1192,10 @@ class Tensor:
                 all_tensors.pop(tref, None)
             elif t._tensor and (t._ctx is self._ctx or _ptr_value(t._ctx) == ctx_key):
                 candidates.append(t)
+        return candidates
+
+    def _live_grad_targets(self):
+        candidates = self._gradient_candidates()
         n = len(candidates)
         handles = (_ffi._ptr * n)(*[t._tensor for t in candidates])
         selected = (ctypes.c_uint8 * n)()
@@ -1521,8 +1553,7 @@ class Tensor:
         self._data = moved._data
         self._dtype_str = moved._dtype_str
         self._device = moved._device
-        self._grad = moved._grad
-        self._is_param = moved._is_param
+        self._grad_wrapper = moved._grad_wrapper
         return self
 
     def shard_(self, devices, axis=None):
@@ -1648,8 +1679,7 @@ class Tensor:
         ret._shape_override = tuple(shape) if shape is not None else None
         ret._data = None
         ret._dtype_str = _uop_dtype_name(self._ctx, current, self._dtype_str)
-        ret._grad = None
-        ret._is_param = True
+        ret._grad_wrapper = None
         _register_tensor(ret)
         return ret
 
@@ -4101,8 +4131,7 @@ class Tensor:
 
     # --- Autograd ---
 
-    def gradient(self, *targets, gradient=None):
-        """Compute gradients of ``targets`` with respect to this Tensor."""
+    def _gradient_seed(self, gradient):
         if gradient is None:
             assert self.shape == (), (
                 'when no gradient is provided, backward must be called on a scalar tensor'
@@ -4114,7 +4143,14 @@ class Tensor:
             if _ptr_value(gradient._ctx) != _ptr_value(self._ctx):
                 raise RuntimeError('gradient must share the differentiated Tensor context')
             initial_grad = Tensor._core_uop_raw(gradient._tensor)
-        if not dtypes.is_float(self.dtype) or any(
+        if not dtypes.is_float(self.dtype):
+            raise RuntimeError('only float Tensors have gradient')
+        return initial_grad
+
+    def gradient(self, *targets, gradient=None):
+        """Compute gradients of ``targets`` with respect to this Tensor."""
+        initial_grad = self._gradient_seed(gradient)
+        if any(
             not isinstance(target, Tensor) or not dtypes.is_float(target.dtype)
             for target in targets
         ):
@@ -4313,8 +4349,19 @@ class Tensor:
 
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
-        targets = self._live_grad_targets()
         author = getattr(_jit_author, 'effects', None)
+        if author is None:
+            self._gradient_seed(gradient)
+            candidates = self._gradient_candidates()
+            handles = (_ffi._ptr * len(candidates))(*(t._tensor for t in candidates))
+            rc = _ffi._lib.poly_tensor_backward(
+                self._ctx, self._tensor, gradient._tensor if gradient is not None else None,
+                handles, len(candidates))
+            if rc == 0:
+                return self
+            if rc < 0:
+                raise _ffi.context_exception(self._ctx, 'backward failed')
+        targets = self._live_grad_targets()
         if author is not None and author.call_count:
             targets = tuple(t for t in targets if author._grads.get(id(t), False) is not None)
         for target, grad_tensor in zip(
@@ -4324,10 +4371,10 @@ class Tensor:
                 f'grad shape must match tensor shape, {grad_tensor.shape!r} != {target.shape!r}'
             )
             fresh = target._grad is None
+            if _ffi._lib.poly_tensor_accumulate_grad(target._tensor, grad_tensor._tensor):
+                raise _ffi.context_exception(self._ctx, 'gradient accumulation failed')
             if fresh:
-                target._grad = grad_tensor
-            else:
-                target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
+                target._grad_wrapper = grad_tensor
             if author is not None:
                 author._record_grad(target, fresh)
         return self

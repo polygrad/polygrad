@@ -299,8 +299,8 @@
       "src/selection.c": "a35376ea3469b8efc06a3d1d3239f81556fb9b62be6cb4b310e3256a01899bea",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "396ab459d0daa8de857cbaf315076c059b7320dd1bc1905c7c7751dea20d1729",
-      "src/tensor.h": "85322bf12361dac428341885b3d0d1f03a0ac9e6e03d89812b20446268b16655",
+      "src/tensor.c": "8026f799b339ad36c70674ffc00683b0cf0bb3333d54643abdb3f2566af193ca",
+      "src/tensor.h": "48b3d78b966937d1434590bcf0e627126a196728410a83c176bbfa2aff36edf4",
       "src/tensor_internal.h": "5cfbde2ac0168c1f927b4e5ccbcd847433215dd2d15153355e01120b13296ae3",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
@@ -996,7 +996,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9206,
+      "line": 9349,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1005,7 +1005,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9298,
+      "line": 9441,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1014,7 +1014,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9690,
+      "line": 9833,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1023,7 +1023,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9942,
+      "line": 10085,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

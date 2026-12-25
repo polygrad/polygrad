@@ -447,7 +447,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         const values = args[index]
         const doubles = values instanceof Float64Array
         if (doubles && values.byteLength > 0xffffffff) throw new RangeError('double array too large')
-        const ptr = doubles ? malloc(values.byteLength) : writeInt64Array(values)
+        const ptr = values instanceof Uint32Array ? writePtrArray(values) :
+          doubles ? malloc(values.byteLength) : writeInt64Array(values)
         if (!ptr && values.length) throw new Error('Tensor argument allocation failed')
         allocations.push(ptr)
         if (doubles) heapF64().set(values, ptr >>> 3)

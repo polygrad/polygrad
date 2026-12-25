@@ -141,7 +141,7 @@ def frontend_bindings(decls, rules):
                    "  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));",
                    f'  if (argc != {len(inputs)}) {{ napi_throw_type_error(env, NULL, "{name}: wrong argument count"); return NULL; }}']
         js_args, py_args, arrays, c_args, strings = [], [], [], [], []
-        doubles = []
+        doubles, handles = [], []
         for i, arg in enumerate(inputs):
             t = arg["type"]["qualType"]
             if optional and i == len(args) - 1:
@@ -164,6 +164,12 @@ def frontend_bindings(decls, rules):
                 js_args.append(n)
                 # Python passes flattened pairs, with the same contiguous C layout.
                 py_args.append("ctypes.POINTER(ctypes.c_int64)")
+            elif t == "PolyTensor **":
+                count_name = rule['arrays'][arg['name']]['length']
+                count = next(j for j, a in enumerate(args) if a['name'] == count_name)
+                handles.append((i, count))
+                js_args.append(f"Uint32Array.from({n})")
+                py_args.append("ctypes.POINTER(ctypes.c_void_p)")
             elif t == "const double *":
                 count_name = rule['arrays'][arg['name']]['length']
                 count = next(j for j, a in enumerate(args) if a['name'] == count_name)
@@ -226,8 +232,13 @@ def frontend_bindings(decls, rules):
             native += ["  napi_value result;", "  napi_status status = text ? napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &result) : napi_get_null(env, &result);",
                        "  free(text);", "  NAPI_CALL(env, status);", "  return result;", "}"]
         elif rule['frontend'] == 'status':
+            for i, count in handles:
+                native += [f"  PolyTensor **a{i} = NULL;",
+                           f"  int length{i};",
+                           f"  if (!napi_read_tensor_ptr_array_len(env, argv[{i}], &a{i}, &length{i})) return NULL;",
+                           f'  if (length{i} != a{count}) {{ free(a{i}); napi_throw_range_error(env, NULL, "array length mismatch"); return NULL; }}']
             native += [f"  int rc = {name}({', '.join(c_args)});"]
-            native += [f"  free(a{i});" for i in strings]
+            native += [f"  free(a{i});" for i in strings + [j for j, _ in handles]]
             native += ["  napi_value result;", "  NAPI_CALL(env, napi_create_int32(env, rc, &result));",
                        "  return result;", "}"]
         elif optional:
@@ -253,11 +264,13 @@ def frontend_bindings(decls, rules):
                 wasm.append(f"  {name}: ({', '.join(names)}) => {{ const p = {call} >>> 0; try {{ return p ? Module.UTF8ToString(p) : null }} finally {{ if (p) Module._free(p) }} }},")
             else:
                 wasm.append(f"  {name}: ({', '.join(names)}) => {call},")
-        elif arrays or doubles:
+        elif arrays or doubles or handles:
             wasm += [f"  {name}: ({', '.join(input_names)}) => {{"]
             for index, count, elements, limit in arrays:
                 wasm += [f"    if (!Array.isArray(a{index}) || !Number.isInteger(a{count}) || a{count} < 0 || a{count} > {max_dims * limit} || a{index}.length !== a{count} * {elements}) throw new RangeError('invalid dimension array')",
                          f"    for (const value of a{index}) integer64(value)"]
+            for index, count in handles:
+                wasm += [f"    if (!Array.isArray(a{index}) || a{index}.length !== a{count} || a{count} > 0x3fffffff) throw new RangeError('invalid tensor array')"]
             for index, count in doubles:
                 wasm += [f"    if (!(a{index} instanceof Float64Array) || a{index}.length !== a{count} || a{count} > 2147483647) throw new RangeError('invalid double array')"]
             if not (outputs or optional or doubles) and len(arrays) == 1 and arrays[0][0] == 2:
@@ -267,7 +280,7 @@ def frontend_bindings(decls, rules):
                 if optional or outputs:
                     slots = '2, true' if optional else str(outputs)
                     fn = f"(...args) => callTensorOutputs({fn}, args, '{name}', {slots})"
-                wasm.append(f"    return callWithArrays({fn}, [{', '.join(js_args)}], {json.dumps([a[0] for a in arrays + doubles])})")
+                wasm.append(f"    return callWithArrays({fn}, [{', '.join(js_args)}], {json.dumps([a[0] for a in arrays + doubles + handles])})")
             wasm.append("  },")
         elif outputs:
             wasm.append(f"  {name}: ({', '.join(input_names)}) => callTensorOutputs(Module._{name}, [{', '.join(js_args)}], '{name}', {outputs}),")
@@ -531,6 +544,10 @@ def validate_rules(decls, rules):
                 t, n = arg['type']['qualType'], arg['name']
                 if (t.removeprefix('const ') in OPAQUE | SCALARS
                         or (kind in {'status', 'owned_string'} and t == 'const char *')):
+                    continue
+                if (kind == 'status' and t == 'PolyTensor **' and n in arrays and len(arrays) == 1
+                        and arrays[n]['direction'] == 'in' and params.get(arrays[n]['length']) == 'int'
+                        and 'const char *' not in params.values()):
                     continue
                 if (t in {'int64_t *', 'const int64_t *', 'int64_t (*)[2]', 'const double *'}
                         and n in arrays and isinstance(arrays[n]['length'], str)

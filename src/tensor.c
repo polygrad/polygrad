@@ -772,6 +772,7 @@ void poly_tensor_release(PolyTensor *tensor) {
   tensor_capture_forget(ctx->optim_step, tensor);
   PolyTensor *source = tensor->source;
   tensor->source = NULL;
+  PolyTensor *grad = tensor->grad;
   int slot = tensor->owner_slot;
   if (slot < 0 || slot >= ctx->n_tensors || ctx->tensors[slot] != tensor) {
     slot = -1;
@@ -793,6 +794,7 @@ void poly_tensor_release(PolyTensor *tensor) {
   free(tensor);
   ctx->collection_dirty = true;
   ctx->ir_collection_dirty = true;
+  poly_tensor_release(grad);
   if (source) poly_tensor_release(source);
 }
 
@@ -885,6 +887,7 @@ PolyTensor *poly_tensor_create_with_roots(
   tensor->order = ctx->next_tensor_order++;
   tensor->provenance = POLY_TENSOR_PROVENANCE_UNKNOWN;
   tensor->owner_ctx = ctx;
+  tensor->is_param = true;
   tensor->owner_refs = 1;
   tensor->owner_slot = ctx->n_tensors;
 
@@ -2457,6 +2460,146 @@ PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const c
   /* Tensor.to preserves the whole identity, not merely its backend enum.
    * DISK paths and accelerator ordinals must survive into COPY and caches. */
   return tensor_to_device_uop(ctx, tensor, ctx ? poly_device_uop_from_name(ctx, device) : NULL);
+}
+
+bool poly_tensor_is_param(PolyTensor *tensor) {
+  return tensor && tensor->is_param;
+}
+
+int poly_tensor_set_is_param(PolyTensor *tensor, bool is_param) {
+  if (!tensor) return -1;
+  tensor->is_param = is_param;
+  return 0;
+}
+
+PolyTensor *poly_tensor_grad(PolyTensor *tensor) {
+  return tensor ? tensor->grad : NULL;
+}
+
+int poly_tensor_grad_matches(PolyTensor *tensor, PolyTensor *cached) {
+  return tensor && tensor->grad == cached;
+}
+
+/* Both .to() and .grad retain their inputs. Never close an ownership cycle. */
+static bool tensor_owns(PolyTensor *t, PolyTensor *target) {
+  for (; t; t = t->source)
+    if (t == target || (t->grad && tensor_owns(t->grad, target))) return true;
+  return false;
+}
+
+int poly_tensor_set_grad(PolyTensor *tensor, PolyTensor *grad) {
+  if (!tensor || (grad && (tensor->owner_ctx != grad->owner_ctx || tensor_owns(grad, tensor))))
+    return -1;
+  if (grad && !poly_tensor_retain(grad)) return -1;
+  PolyTensor *old = tensor->grad;
+  tensor->grad = grad;
+  poly_tensor_release(old);
+  return 0;
+}
+
+int poly_tensor_accumulate_grad(PolyTensor *tensor, PolyTensor *contribution) {
+  if (!tensor || !contribution || tensor->owner_ctx != contribution->owner_ctx) return -1;
+  PolyCtx *ctx = tensor->owner_ctx;
+  PolyTensor *grad = tensor->grad;
+  if (!grad) return poly_tensor_set_grad(tensor, contribution);
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, grad->uop_physical, &device) || !device) return -1;
+  PolyTensor *placed = tensor_to_device_uop(ctx, contribution, device);
+  PolyTensor *sum = placed ? poly_tensor_alu2(ctx, POLY_OP_ADD, grad, placed) : NULL;
+  int rc = sum && poly_tensor_assign(ctx, grad, sum) ? 0 : -1;
+  poly_tensor_release(sum);
+  poly_tensor_release(placed);
+  return rc;
+}
+
+/* Pinned Tensor.backward (tensor.py:657). Only live, reachable float wrappers
+ * are candidates. is_param controls the optimizer, not differentiation. */
+int poly_tensor_backward(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor *seed,
+    PolyTensor **candidates,
+    int n
+) {
+  if (!ctx || !loss || loss->owner_ctx != ctx || !loss->uop_physical || n < 0 ||
+      (n && !candidates) || !poly_dtype_is_float(loss->uop_physical->dtype) ||
+      (seed ? seed->owner_ctx != ctx || !seed->uop_physical
+            : poly_uop_ndim(ctx, loss->uop_physical) != 0))
+    return -1;
+  if (!n) return 0;
+  bool portable =
+      tensor_logical_requested(ctx) && loss->uop_logical && (!seed || seed->uop_logical);
+  PolyUOp *calls = poly_uop_custom_gradient_outputs(ctx, loss->uop_physical);
+  if (!calls || calls->n_src) return calls ? 1 : -1;
+  if (portable) {
+    calls = poly_uop_custom_gradient_outputs(ctx, loss->uop_logical);
+    if (!calls || calls->n_src) return calls ? 1 : -1;
+  }
+  int rc = -1, count = 0, logical_count = 0;
+  uint8_t *selected = malloc((size_t)n);
+  PolyTensor **targets = NULL, **grads = NULL;
+  PolyUOp **roots = NULL, *held = NULL, *portable_held = NULL;
+  if (!selected || poly_tensor_gradient_targets(ctx, loss, candidates, n, selected)) goto done;
+  for (int i = 0; i < n; ++i)
+    count += selected[i];
+  if (!count) {
+    rc = 0;
+    goto done;
+  }
+  targets = calloc((size_t)count, 2 * sizeof(*targets));
+  roots = calloc((size_t)count, 3 * sizeof(*roots));
+  if (!targets || !roots) goto done;
+  grads = targets + count;
+  PolyUOp **physical = roots + count, **logical = physical + count;
+  for (int i = 0, j = 0; i < n; ++i)
+    if (selected[i]) {
+      targets[j] = candidates[i];
+      roots[j++] = candidates[i]->uop_physical;
+    }
+  if (poly_uop_grad_many(
+          ctx, loss->uop_physical, seed ? seed->uop_physical : NULL, roots, count, physical
+      ))
+    goto done;
+  /* A second reverse pass can collect the first pass's pending snapshots. */
+  PolyUOp *batch = count == 1 ? physical[0] : poly_uop_sink_n(ctx, physical, count);
+  if (!batch || poly_uop_retain(ctx, batch)) goto done;
+  held = batch;
+  if (portable) {
+    for (int i = 0; i < count; ++i)
+      if (targets[i]->uop_logical) roots[logical_count++] = targets[i]->uop_logical;
+    if (logical_count) {
+      if (poly_uop_grad_many(
+              ctx, loss->uop_logical, seed ? seed->uop_logical : NULL, roots, logical_count, logical
+          ))
+        goto done;
+      batch = logical_count == 1 ? logical[0] : poly_uop_sink_n(ctx, logical, logical_count);
+      if (!batch || poly_uop_retain(ctx, batch)) goto done;
+      portable_held = batch;
+    }
+  }
+  for (int i = 0, j = 0; i < count; i++) {
+    PolyUOp *u = portable && targets[i]->uop_logical ? logical[j++] : NULL;
+    if (!physical[i] || !poly_shape_eq(
+                            poly_uop_max_shape_cached(ctx, physical[i]),
+                            poly_uop_max_shape_cached(ctx, targets[i]->uop_physical)
+                        ))
+      goto done;
+    grads[i] = poly_tensor_gradient_result(ctx, loss, seed, targets[i], u, physical[i]);
+    if (!grads[i]) goto done;
+  }
+  for (int i = 0; i < count; ++i)
+    if (poly_tensor_accumulate_grad(targets[i], grads[i])) goto done;
+  rc = 0;
+done:
+  if (grads)
+    for (int i = 0; i < count; ++i)
+      poly_tensor_release(grads[i]);
+  if (portable_held) poly_uop_release(ctx, portable_held);
+  if (held) poly_uop_release(ctx, held);
+  free(roots);
+  free(targets);
+  free(selected);
+  return rc;
 }
 
 static PolyUOp *assign_value(PolyCtx *ctx, PolyUOp *target, PolyUOp *value) {

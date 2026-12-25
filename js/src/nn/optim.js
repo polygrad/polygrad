@@ -164,8 +164,9 @@ function createBoundOptim(runtime) {
       }
       const grads = []
       for (const p of this.params) {
-        if (!p._grad) throw new Error('optimizer parameter has no gradient')
-        grads.push(p._grad)
+        const g = p._grad
+        if (!g) throw new Error('optimizer parameter has no gradient')
+        grads.push(g)
       }
       this._validateLearningRate()
       const state = this._stateArgs()

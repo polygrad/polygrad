@@ -645,9 +645,9 @@ function createBoundTensorClass(runtime) {
 
   function exitScope(frame) {
     scope = frame.parent
-    for (const t of frame.borrowed) if (t._grad) frame.retained.add(t._grad)
+    for (const t of frame.borrowed) if (t._gradWrapper) frame.retained.add(t._gradWrapper)
     // Set iteration includes additions. Preserve higher-order gradients too.
-    for (const t of frame.retained) if (t._grad) frame.retained.add(t._grad)
+    for (const t of frame.retained) if (t._gradWrapper) frame.retained.add(t._gradWrapper)
     const pending = []
     for (const t of frame.created) {
       if (frame.retained.has(t)) {
@@ -797,10 +797,8 @@ function createBoundTensorClass(runtime) {
       }
       this._rt = _runtime
       this._ctx = opts._ctx || core.ctx
-      this._grad = null
+      this._gradWrapper = null
       this._ownsGrad = false
-      this._isParam = opts.isParam ?? opts.is_param ?? opts._isParam ?? true
-      this._isParam = Boolean(this._isParam)
       this._device = normalizeDevice(opts._device || opts.device || _runtime.device || 'cpu')
       if (opts.device != null) deviceId(this._device)
       this._tensor = null
@@ -933,6 +931,7 @@ function createBoundTensorClass(runtime) {
       if (optUop instanceof UOp && optUop._owner && optUop._owner.active) {
         this._rootWrappers = { current: new WeakRef(optUop) }
       }
+      if (!(opts.isParam ?? opts.is_param ?? opts._isParam ?? true)) this._isParam = false
       registerTensor(this)
     }
 
@@ -967,11 +966,11 @@ function createBoundTensorClass(runtime) {
 
     dispose() {
       if (this._disposePromise) return this._disposePromise
-      const grad = this._ownsGrad ? this._grad : null
+      const grad = this._ownsGrad ? this._gradWrapper : null
       const owner = this._tensorOwner
       // Close public admission now. Only the captured owner survives while
       // already admitted operations drain, so new callers cannot borrow it.
-      this._grad = null
+      this._gradWrapper = null
       this._ownsGrad = false
       this._tensorOwner = null
       this._tensor = null
@@ -1110,6 +1109,28 @@ function createBoundTensorClass(runtime) {
       return device === 'WASM' && this._device === 'cpu' ? 'CPU' : device
     }
     get ndim() { return this._rt._core.ffi.poly_uop_ndim(this._ctx, this._uop) || 0 }
+    get _isParam() { return !!ffi.poly_tensor_is_param(this._tensor) }
+    set _isParam(v) {
+      if (ffi.poly_tensor_set_is_param(this._tensor, !!v)) throw new Error('cannot set parameter status')
+    }
+    get _grad() {
+      const cached = this._gradWrapper
+      if (!this._tensor) return null
+      if (ffi.poly_tensor_grad_matches(this._tensor, cached?._tensor || null)) return cached
+      const handle = ffi.poly_tensor_grad(this._tensor)
+      if (this._ownsGrad && cached) cached.dispose()
+      this._gradWrapper = handle ? this._makeResultFromCore(ffi.poly_tensor_retain(handle)) : null
+      this._ownsGrad = !!handle
+      if (scope && handle) trackGradient(this)
+      return this._gradWrapper
+    }
+    set _grad(value) {
+      if (value != null && (!value._tensor || value._rt !== this._rt)) {
+        throw new Error('gradient must be a live Tensor in the same Runtime')
+      }
+      if (ffi.poly_tensor_set_grad(this._tensor, value?._tensor || null)) throw new Error('invalid gradient ownership')
+      this._gradWrapper = value
+    }
     get isParam() { return this._isParam }
     set isParam(v) {
       this._requireLive()
@@ -1128,8 +1149,9 @@ function createBoundTensorClass(runtime) {
       const jit = this._rt._jitEffects
       if (jit && !jit.cnt && jit._gradInputs.get(this) == null) jit._gradInputs.set(this, false)
       if (jit && jit.cnt && this._grad && !jit._grads.has(this)) jit._grads.set(this, this._grad)
+      const grad = this._grad
       this._ownsGrad = false
-      return this._grad
+      return grad
     }
     set grad(value) {
       const jit = this._rt._jitEffects
@@ -1592,15 +1614,15 @@ function createBoundTensorClass(runtime) {
     to_(device) {
       const moved = this.to(device)
       if (moved === this) return this
+      if (this._ownsGrad && this._gradWrapper) this._gradWrapper.dispose()
       this._adoptCoreTensor(moved._takeCoreTensor())
       this._data = moved._data
       this._dtype = moved._dtype
       this._device = moved._device
-      this.grad = moved._grad
+      this._gradWrapper = moved._gradWrapper
       this._ownsGrad = moved._ownsGrad
-      moved._grad = null
+      moved._gradWrapper = null
       moved._ownsGrad = false
-      this._isParam = moved._isParam
       return this
     }
 
@@ -3680,18 +3702,25 @@ function createBoundTensorClass(runtime) {
       if (options && Object.prototype.hasOwnProperty.call(options, 'gradient')) {
         gradient = targets.pop().gradient
       }
+      this._validateSeed(gradient)
+      if (targets.some(t => !t?._tensor || t._rt !== this._rt || t._ctx !== this._ctx)) {
+        throw new Error('gradient targets must share the differentiated Tensor context')
+      }
+      if (targets.some(t => !isFloatDtype(t.dtype))) throw new Error('only float Tensors have gradient')
+      return this._gradientWithCallbacks(targets, gradient)
+    }
+
+    _validateSeed(gradient) {
       if (gradient == null && this.shape.length) throw new Error('gradient requires a scalar output without a seed')
       if (gradient != null) {
         if (typeof gradient._currentUopRaw !== 'function') throw new TypeError('gradient must be a Tensor')
         if (gradient._rt !== this._rt || gradient._ctx !== this._ctx) throw new Error('gradient must share the differentiated Tensor context')
         if (gradient._disposePromise || !gradient._tensor) throw new Error('Tensor has been disposed')
       }
-      if (targets.some(t => !t?._tensor || t._rt !== this._rt || t._ctx !== this._ctx)) {
-        throw new Error('gradient targets must share the differentiated Tensor context')
-      }
-      if (!isFloatDtype(this.dtype) || targets.some(t => !isFloatDtype(t.dtype))) {
-        throw new Error('only float Tensors have gradient')
-      }
+      if (!isFloatDtype(this.dtype)) throw new Error('only float Tensors have gradient')
+    }
+
+    _gradientWithCallbacks(targets, gradient) {
       // Callbacks and the logical pass can collect sibling results before
       // their Tensor handles exist. Keep both passes alive through adoption.
       const held = []
@@ -3745,6 +3774,13 @@ function createBoundTensorClass(runtime) {
 
     backward(gradient = null) {
       const jit = this._rt._jitEffects
+      if (!jit) {
+        this._validateSeed(gradient)
+        const handles = liveTensorSnapshot().filter(t => t._ctx === this._ctx).map(t => t._tensor)
+        const rc = ffi.poly_tensor_backward(this._ctx, this._tensor, gradient?._tensor || null, handles, handles.length)
+        if (!rc) return this
+        if (rc < 0) throw new Error('backward failed')
+      }
       let leaves = this._liveGradTargets()
       if (jit && jit.cnt) leaves = leaves.filter(t => jit._grads.get(t) !== null)
       if (!leaves.length) throw new Error('No leaf tensors require grad')
@@ -3753,11 +3789,7 @@ function createBoundTensorClass(runtime) {
         const leaf = leaves[i], grad = grads[i]
         if (leaf._grad) {
           if (jit && !jit.cnt && !jit._grads.has(leaf) && !jit._gradInputs.has(leaf)) jit._gradInputs.set(leaf, false)
-          const placed = grad.to(leaf._grad._device)
-          const sum = leaf._grad.add(placed)
-          leaf._grad.assign(sum)
-          sum.dispose()
-          if (placed !== grad) placed.dispose()
+          if (ffi.poly_tensor_accumulate_grad(leaf._tensor, grad._tensor)) throw new Error('gradient accumulation failed')
           grad.dispose()
         } else {
           if (scope) trackGradient(leaf)

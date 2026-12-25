@@ -79,7 +79,7 @@ def _run_steps(steps, realize):
             author = getattr(_jit_author, 'effects', None)
             if author is not None:
                 author._training_step(ctx)
-                scheduled.extend(g for _, _, _, grads in steps for g in grads)
+                scheduled.extend(p._grad for _, _, _, params in steps for p in params)
             scheduled[0].realize(*scheduled[1:])
         success = True
         if not realize:
@@ -173,11 +173,10 @@ class Optimizer:
                 f"TRAINING={TRAINING.value}, TRAINING must be enabled to use the optimizer.\n"
                 "                - help: Consider using Context(TRAINING=1) before calling Optimizer.step()."
             )
-        grads = []
-        for p in self.params:
-            if p._grad is None:
-                raise RuntimeError("optimizer parameter has no gradient")
-            grads.append(p._grad)
+        # Each parameter retains its gradient throughout the call.
+        grads = [_ffi._lib.poly_tensor_grad(p._tensor) for p in self.params]
+        if not all(grads):
+            raise RuntimeError("optimizer parameter has no gradient")
 
         m_state, v_state, bc1, bc2, state_tensors = self._state_args()
         cfg = self._config()
@@ -189,7 +188,7 @@ class Optimizer:
         if not dtypes.is_float(lr_dtype) or lr_dtype.bitsize < 32:
             raise TypeError("learning rate Tensor must have at least float32 precision")
         params_arr = _ptr_array(self.params)
-        grads_arr = _ptr_array(grads)
+        grads_arr = _ptr_type(len(grads))(*grads)
         count = 1 if self.fused else len(self.params)
         if any(state and len(state) != count for state in (m_state, v_state)):
             raise ValueError('optimizer state count does not match parameters')
@@ -200,7 +199,7 @@ class Optimizer:
         args = (self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
                 m_arr, v_arr, bc1._tensor if bc1 is not None else None,
                 bc2._tensor if bc2 is not None else None)
-        return [(args, state_tensors + self.params, self.buffers, grads)]
+        return [(args, state_tensors + self.params, self.buffers, self.params)]
 
     def schedule_step(self):
         return _run_steps(self._prepare_steps(), False)

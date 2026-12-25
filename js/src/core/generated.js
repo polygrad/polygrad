@@ -27,6 +27,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_set_transcendental: (a0) => Module._poly_set_transcendental(Number(a0)),
   poly_set_tune: (a0) => Module._poly_set_tune(Number(a0)),
   poly_tensor_abs: (a0, a1) => Module._poly_tensor_abs((a0 || 0), (a1 || 0)),
+  poly_tensor_accumulate_grad: (a0, a1) => Module._poly_tensor_accumulate_grad((a0 || 0), (a1 || 0)),
   poly_tensor_acos: (a0, a1) => Module._poly_tensor_acos((a0 || 0), (a1 || 0)),
   poly_tensor_acosh: (a0, a1) => Module._poly_tensor_acosh((a0 || 0), (a1 || 0)),
   poly_tensor_all: (a0, a1, a2, a3, a4) => {
@@ -62,6 +63,10 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     if (!Array.isArray(a6) || !Number.isInteger(a7) || a7 < 0 || a7 > 128 || a6.length !== a7 * 1) throw new RangeError('invalid dimension array')
     for (const value of a6) integer64(value)
     return callWithArrays(Module._poly_tensor_avg_pool2d, [(a0 || 0), (a1 || 0), a2, Number(a3), a4, a5, a6, Number(a7), +!!a8, +!!a9], [2, 4, 5, 6])
+  },
+  poly_tensor_backward: (a0, a1, a2, a3, a4) => {
+    if (!Array.isArray(a3) || a3.length !== a4 || a4 > 0x3fffffff) throw new RangeError('invalid tensor array')
+    return callWithArrays(Module._poly_tensor_backward, [(a0 || 0), (a1 || 0), (a2 || 0), Uint32Array.from(a3), Number(a4)], [3])
   },
   poly_tensor_batchnorm: (a0, a1, a2, a3, a4, a5, a6, a7) => {
     if (!Array.isArray(a6) || !Number.isInteger(a7) || a7 < 0 || a7 > 64 || a6.length !== a7 * 1) throw new RangeError('invalid dimension array')
@@ -148,6 +153,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_ge: (a0, a1, a2) => Module._poly_tensor_ge((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_gelu: (a0, a1) => Module._poly_tensor_gelu((a0 || 0), (a1 || 0)),
   poly_tensor_gelu_exact: (a0, a1) => Module._poly_tensor_gelu_exact((a0 || 0), (a1 || 0)),
+  poly_tensor_grad: (a0) => Module._poly_tensor_grad((a0 || 0)),
+  poly_tensor_grad_matches: (a0, a1) => Module._poly_tensor_grad_matches((a0 || 0), (a1 || 0)),
   poly_tensor_gradient: (a0, a1, a2) => Module._poly_tensor_gradient((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_gradient_result: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_gradient_result((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), (a5 || 0)),
   poly_tensor_gradient_target: (a0, a1, a2) => Module._poly_tensor_gradient_target((a0 || 0), (a1 || 0), (a2 || 0)),
@@ -157,6 +164,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_index_select: (a0, a1, a2, a3) => Module._poly_tensor_index_select((a0 || 0), (a1 || 0), Number(a2), (a3 || 0)),
   poly_tensor_instancenorm_apply: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_instancenorm_apply((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), Number(a4), a5),
   poly_tensor_inv: (a0, a1) => Module._poly_tensor_inv((a0 || 0), (a1 || 0)),
+  poly_tensor_is_param: (a0) => Module._poly_tensor_is_param((a0 || 0)),
   poly_tensor_isclose: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_isclose((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), +!!a5),
   poly_tensor_isfinite: (a0, a1) => Module._poly_tensor_isfinite((a0 || 0), (a1 || 0)),
   poly_tensor_isinf: (a0, a1) => Module._poly_tensor_isinf((a0 || 0), (a1 || 0)),
@@ -303,6 +311,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_sample_logits: (a0, a1, a2, a3, a4) => Module._poly_tensor_sample_logits((a0 || 0), (a1 || 0), (a2 || 0), Number(a3), Number(a4)),
   poly_tensor_sdpa: (a0, a1, a2, a3, a4, a5, a6, a7, a8) => Module._poly_tensor_sdpa((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), a5, Number(a6), Number(a7), Number(a8)),
   poly_tensor_selu: (a0, a1, a2, a3) => Module._poly_tensor_selu((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0)),
+  poly_tensor_set_grad: (a0, a1) => Module._poly_tensor_set_grad((a0 || 0), (a1 || 0)),
+  poly_tensor_set_is_param: (a0, a1) => Module._poly_tensor_set_is_param((a0 || 0), +!!a1),
   poly_tensor_shrink: (a0, a1, a2, a3) => {
     if (!Array.isArray(a2) || !Number.isInteger(a3) || a3 < 0 || a3 > 64 || a2.length !== a3 * 2) throw new RangeError('invalid dimension array')
     for (const value of a2) integer64(value)

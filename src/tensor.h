@@ -46,6 +46,9 @@ struct PolyTensor {
   PolyCtx *owner_ctx;
   uint32_t owner_refs;
   int owner_slot;
+  /* Tensor.grad owns a handle independently of any language wrapper. */
+  PolyTensor *grad;
+  bool is_param;
 };
 
 PolyTensor *poly_tensor_create_with_roots(
@@ -418,6 +421,23 @@ PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor);
 PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTensor *input);
 
 PolyTensor *poly_tensor_detach(PolyCtx *ctx, PolyTensor *src);
+
+bool poly_tensor_is_param(PolyTensor *tensor);
+int poly_tensor_set_is_param(PolyTensor *tensor, bool is_param);
+/* The gradient is borrowed until replacement. Retain to keep it across reset. */
+PolyTensor *poly_tensor_grad(PolyTensor *tensor);
+int poly_tensor_grad_matches(PolyTensor *tensor, PolyTensor *cached);
+int poly_tensor_set_grad(PolyTensor *tensor, PolyTensor *grad);
+int poly_tensor_accumulate_grad(PolyTensor *tensor, PolyTensor *contribution);
+/* The candidate snapshot is borrowed. Return 1 when a host CALL needs the
+ * language callback, before publishing any result. Other errors return -1. */
+int poly_tensor_backward(
+    PolyCtx *ctx,
+    PolyTensor *loss,
+    PolyTensor *seed,
+    PolyTensor **candidates,
+    int n
+);
 
 /* Scalar-output gradient. Both root domains are differentiated independently;
  * host-language custom gradient callbacks must be handled by their frontend. */

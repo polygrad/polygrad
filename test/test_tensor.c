@@ -140,6 +140,47 @@ TEST(tensor, mixed_cat_promotes_before_padding_and_arithmetic) {
   PASS();
 }
 
+TEST(tensor, backward_owns_accumulators_across_reset_and_collection) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  float v = 3, val = 0;
+  PolyTensor *x = poly_tensor_from_host(ctx, &v, sizeof(v), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *sq = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *loss = poly_tensor_sum(ctx, sq, (int64_t[]){0}, 1, false);
+  poly_tensor_release(sq);
+  ASSERT_NOT_NULL(loss);
+  PolyTensor *unused = poly_tensor_from_host(ctx, &v, sizeof(v), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *foreign =
+      poly_tensor_from_host(other, &v, sizeof(v), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *targets[] = {unused, x};
+  ASSERT_TRUE(poly_tensor_is_param(x));
+  ASSERT_INT_EQ(poly_tensor_set_is_param(x, false), 0);
+  ASSERT_TRUE(!poly_tensor_is_param(x));
+  ASSERT_INT_EQ(poly_tensor_backward(ctx, loss, NULL, targets, 2), 0);
+  ASSERT_PTR_EQ(poly_tensor_grad(unused), NULL);
+  PolyTensor *held = poly_tensor_retain(poly_tensor_grad(x));
+  ASSERT_NOT_NULL(held);
+  ASSERT_INT_EQ(poly_tensor_backward(ctx, loss, NULL, targets, 2), 0);
+  ASSERT_PTR_EQ(poly_tensor_grad(x), held);
+  ASSERT_INT_EQ(poly_tensor_set_grad(x, foreign), -1);
+  ASSERT_INT_EQ(poly_tensor_set_grad(held, x), -1);
+  ASSERT_INT_EQ(poly_tensor_set_grad(x, x), -1);
+  ASSERT_PTR_EQ(poly_tensor_grad(x), held);
+  ASSERT_INT_EQ(poly_tensor_set_grad(x, NULL), 0);
+  ASSERT_PTR_EQ(poly_tensor_grad(x), NULL);
+  poly_tensor_release(loss);
+  poly_tensor_release(x);
+  poly_tensor_release(unused);
+  poly_ctx_collect(ctx);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, held, &val, sizeof(val)), 0);
+  ASSERT_TRUE(val == 12);
+  poly_tensor_release(held);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, gradient_target_admission_is_context_and_graph_scoped) {
   PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
