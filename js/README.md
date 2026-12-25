@@ -1123,8 +1123,11 @@ running captured writes. Use separate JIT functions for training and
 evaluation. Pass values that change between calls as Tensor inputs.
 
 State updates such as BatchNorm statistics run on each call even when
-the function returns only the loss. If you clear or replace a captured
-weight gradient outside the function, call `reset()` before replay.
+the function returns only the loss. When a step clears a weight
+gradient before reading it, replay publishes the final gradient, including
+any clipping. Separate JIT functions can train the same weights this way.
+If a step instead accumulates into an existing gradient, call `reset()`
+after clearing or replacing that gradient outside the function.
 
 A JIT function that only calls `backward()` accumulates gradients on
 each batch. When the function also updates weights with an optimizer

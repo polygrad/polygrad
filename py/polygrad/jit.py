@@ -315,6 +315,7 @@ class TinyJit:
             self._grad_inputs = {id(t): None if t._grad is None else False for t in inputs}
         else:
             self._grads = {id(inputs[i]): None for i, slot in self._grad_inputs.items() if slot is None}
+            self._grad_outputs = {}
         _author.effects = self
         try:
             ret = self.fxn(*args, **kwargs)
@@ -345,6 +346,14 @@ class TinyJit:
                     if x._grad is not (inputs[offset] if keep else None):
                         raise JitError('input gradient changed during capture')
                     offset -= 1
+                # A slot cleared before its first read is an output. Publish
+                # its final value (possibly clipped) only after replay succeeds.
+                for k in tuple(self._grad_outputs):
+                    entry = self._grads.pop(k, None)
+                    if entry and (t := entry[0]()) is not None:
+                        self._grad_outputs[k] = (entry[0], t._grad)
+                    else:
+                        del self._grad_outputs[k]
                 for k, (ref, _) in self._grads.items():
                     if (t := ref()) is not None and t._grad is None:
                         self._grads[k] = (ref, None)
@@ -361,7 +370,8 @@ class TinyJit:
     def _record_grad(self, t):
         k = id(t)
         if (not self.call_count and k in self._grad_inputs) or self._record_effect(t):
-            self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
+            if not self.call_count or k not in self._grads:
+                self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
 
     def _training_step(self, targets):
         # Warmup declares the batch gradients needed by an update. A later
@@ -394,6 +404,7 @@ class TinyJit:
         self.ret = None
         self._grads = {}
         self._grad_inputs = {}
+        self._grad_outputs = {}
         self._aliases = {}
         self._symbolic_outputs = ()
         self.signature = None
@@ -597,6 +608,9 @@ class TinyJit:
                     self._raise_args_mismatch(names, inputs, explicit_var_bindings)
                 _check_input_status(status, self._ctx)
             # Publish fresh destinations only after the replay checks passed.
+            for ref, grad in self._grad_outputs.values():
+                if (t := ref()) is not None:
+                    t._grad = grad
             if publish:
                 for x, slot in publish:
                     x._grad = slot

@@ -356,3 +356,79 @@ def test_jit_step_skips_unused_batch_derivatives():
         while root.op_name == 'RESHAPE':
             root = root.src[0]
         assert root.op_name == 'BUFFER'
+
+
+@pytest.mark.parametrize('scale', [1., .5])
+def test_shared_training_steps_publish_their_final_gradient(scale):
+    from polygrad.nn.optim import SGD
+
+    w = Tensor([4.]).realize()
+    opt = SGD([w], lr=.125)
+
+    def update(x):
+        opt.zero_grad()
+        loss = (w*x).sum()
+        loss.backward()
+        if scale != 1.:
+            w.grad = w.grad * scale
+        opt.step()
+        return loss
+
+    full, last = Jit(update), Jit(update)
+    expected = 4.
+    with Context(TRAINING=1):
+        for i in range(1, 5):
+            for step, batch in [(full, [float(i), 2.]), (last, [float(i)])]:
+                step(Tensor(batch))
+                expected -= .125 * scale * sum(batch)
+                assert w.item() == expected
+                assert w.grad.item() == scale * sum(batch)
+        # Rejected input signatures must not attach another step's output.
+        held = w.grad
+        with pytest.raises(JitError):
+            full(Tensor([9., 8., 7.]))
+        assert w.grad is held and w.item() == expected
+
+
+def test_clipped_gradient_is_the_replayed_output():
+    from polygrad.nn.optim import SGD
+
+    w = Tensor([3., 1.]).realize()
+    opt = SGD([w], lr=.125)
+
+    @Jit
+    def step(x):
+        opt.zero_grad()
+        loss = (w*x).sum()
+        loss.backward()
+        w.grad = w.grad.clamp(-2, 2)
+        opt.step()
+        return loss
+
+    with Context(TRAINING=1):
+        expected = np.array([3., 1.])
+        for batch in ([4., 1.], [-1., -4.], [6., -1.], [1., 3.]):
+            step(Tensor(batch))
+            grad = np.clip(batch, -2, 2)
+            expected -= .125 * grad
+            np.testing.assert_array_equal(w.grad.numpy(), grad)
+            np.testing.assert_array_equal(w.numpy(), expected)
+
+
+def test_gradient_read_before_reset_is_still_an_input():
+    w = Tensor([2.]).realize()
+    w.grad = Tensor([1.]).realize()
+
+    @Jit
+    def step(x):
+        before = w.grad
+        w.grad = None
+        loss = (w*x).sum()
+        loss.backward()
+        return before + x
+
+    assert step(Tensor([2.])).item() == 3.
+    assert step(Tensor([3.])).item() == 5.
+    with pytest.raises(JitError, match='gradient'):
+        step(Tensor([4.]))
+    assert w.grad.item() == 3.

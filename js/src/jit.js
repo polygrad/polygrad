@@ -178,6 +178,7 @@ function createBoundJit(runtime) {
       this.signature = null
       this.inputCount = 0
       this._grads = new Map()
+      this._gradOutputs = new Map()
       this._gradInputs = new Map()
       this._jit = 0
       this.disposed = false
@@ -210,7 +211,12 @@ function createBoundJit(runtime) {
         for (const [t, g] of this._grads) {
           if (t._grad !== g || (g && !g._tensor)) throw new Error('captured gradient changed since capture')
         }
-      } else this._grads.clear()
+        for (const g of this._gradOutputs.values())
+          if (g && !g._tensor) throw new Error('captured gradient was disposed')
+      } else {
+        this._grads.clear()
+        this._gradOutputs.clear()
+      }
       if (!this.cnt) {
         this._gradInputs = new Map(inputs.map(t => [t, t._grad ? false : null]))
         return
@@ -285,7 +291,21 @@ function createBoundJit(runtime) {
           t._ownsGrad = true
         }
       }
-      if (!this.captured) for (const t of this._grads.keys()) if (!t._grad) this._grads.set(t, null)
+      if (this.captured) {
+        for (const [t, g] of this._gradOutputs) if (t._grad !== g) t.grad = g
+        return
+      }
+      // A gradient reset before its first read produces an output. Other
+      // steps can replace that slot, so keep its final wrapper alive.
+      for (const t of this._gradOutputs.keys()) {
+        if (!this._grads.delete(t)) this._gradOutputs.delete(t)
+        else {
+          t._ownsGrad = false
+          this._gradOutputs.set(t, t._grad)
+        }
+      }
+      Tensor._retainCaptured([...this._gradOutputs.values()].filter(Boolean))
+      for (const t of this._grads.keys()) if (!t._grad) this._grads.set(t, null)
     }
 
     _clear() {
@@ -302,6 +322,7 @@ function createBoundJit(runtime) {
       this.signature = null
       this.inputCount = 0
       this._grads = new Map()
+      this._gradOutputs = new Map()
       this._gradInputs = new Map()
       this.callCount = 0
       this.replayCount = 0

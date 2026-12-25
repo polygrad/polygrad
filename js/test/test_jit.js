@@ -131,6 +131,44 @@ async function runJitTests(pg, filter = '', createRuntime) {
         for (const t of [x, y, w, held]) t.dispose()
       }
     })
+    for (const clip of [false, true]) {
+      await test(`lifetime: ${asyncMode ? 'async ' : ''}shared training steps clip=${clip}`, async () => {
+        const w = new Tensor(Float32Array.of(4)), opt = new pg.nn.optim.SGD([w], {lr:.125})
+        const jit = asyncMode ? pg.jitAsync : pg.jit
+        const update = x => {
+          opt.zeroGrad()
+          const loss = w.mul(x).sum()
+          loss.backward()
+          if (clip) w.grad = w.grad.mul(.5)
+          if (asyncMode) return opt.stepAsync().then(() => loss)
+          opt.step()
+          return loss
+        }
+        const full = jit(update), last = jit(update)
+        try {
+          await pg.ContextAsync({TRAINING:1}, async () => {
+            let expected = 4
+            for (let i = 1; i <= 4; i++) {
+              for (const [step, batch] of [[full, [i, 2]], [last, [i]]]) {
+                const x = new Tensor(Float32Array.from(batch))
+                try {
+                  await step(x)
+                  const grad = (clip ? .5 : 1) * (step === full ? i+2 : i)
+                  expected -= .125 * grad
+                  assert(await w.itemAsync() === expected && await w.grad.itemAsync() === grad)
+                } finally { x.dispose() }
+              }
+            }
+          })
+        } finally {
+          await full.dispose()
+          await last.dispose()
+          await opt.dispose()
+          if (w.grad) w.grad.dispose()
+          w.dispose()
+        }
+      })
+    }
     for (const manual of [true, false]) {
       await test(`lifetime: ${asyncMode ? 'async ' : ''}training input gradients manual=${manual}`, async () => {
         const w = new Tensor(Float32Array.of(2)), x = new Tensor(Float32Array.of(1)), y = new Tensor(Float32Array.of(3))

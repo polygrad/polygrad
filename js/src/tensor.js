@@ -1123,12 +1123,16 @@ function createBoundTensorClass(runtime) {
       // kept private by the frontend can be disposed eagerly on replacement.
       const jit = this._rt._jitEffects
       if (jit && !jit.cnt && jit._gradInputs.get(this) === null) jit._gradInputs.set(this, false)
+      if (jit && jit.cnt && this._grad && !jit._grads.has(this)) jit._grads.set(this, this._grad)
       this._ownsGrad = false
       return this._grad
     }
     set grad(value) {
       const jit = this._rt._jitEffects
-      if (!value && jit && !jit.cnt && jit._gradInputs.has(this) && !jit._grads.has(this)) jit._gradInputs.set(this, true)
+      if (!value && jit && !jit._grads.has(this)) {
+        if (jit.cnt) jit._gradOutputs.set(this, null)
+        else if (jit._gradInputs.has(this)) jit._gradInputs.set(this, true)
+      }
       if (this._ownsGrad && this._grad !== value) this._grad.dispose()
       if (scope && value) trackGradient(this)
       this._grad = value
@@ -3755,8 +3759,9 @@ function createBoundTensorClass(runtime) {
           leaf._grad = grad
           leaf._ownsGrad = true
         }
-        if (jit && ((!jit.cnt && jit._gradInputs.has(leaf)) || jit._recordGradient(leaf)))
-          jit._grads.set(leaf, leaf._grad)
+        if (jit && ((!jit.cnt && jit._gradInputs.has(leaf)) || jit._recordGradient(leaf))) {
+          if (!jit.cnt || !jit._grads.has(leaf)) jit._grads.set(leaf, leaf._grad)
+        }
       }
       return this
     }

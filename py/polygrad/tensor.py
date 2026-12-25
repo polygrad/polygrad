@@ -1043,8 +1043,11 @@ class Tensor:
     @property
     def grad(self):
         author = getattr(_jit_author, 'effects', None)
-        if author is not None and not author.call_count and author._grad_inputs.get(id(self), False) is None:
-            author._grad_inputs[id(self)] = False
+        if author is not None:
+            if author.call_count and self._grad is not None and id(self) not in author._grads:
+                author._grads[id(self)] = (weakref.ref(self), weakref.ref(self._grad))
+            elif not author.call_count and author._grad_inputs.get(id(self), False) is None:
+                author._grad_inputs[id(self)] = False
         return self._grad
 
     @grad.setter
@@ -1052,8 +1055,11 @@ class Tensor:
         # Like Tensor.grad in the pin, this owns a Tensor reference. Its C
         # handle already retains the gradient graph; resetting releases ours.
         author = getattr(_jit_author, 'effects', None)
-        if value is None and author is not None and not author.call_count and id(self) in author._grad_inputs and id(self) not in author._grads:
-            author._grad_inputs[id(self)] = True
+        if value is None and author is not None and id(self) not in author._grads:
+            if author.call_count:
+                author._grad_outputs[id(self)] = None
+            elif id(self) in author._grad_inputs:
+                author._grad_inputs[id(self)] = True
         self._grad = value
 
     @property
