@@ -10,6 +10,13 @@ typedef struct {
 
 static PolyUOp *select_node(PolyCtx *ctx, PolyUOp *u, KernelSelection *s) {
   if (s->failed) return NULL;
+  /* PG-DIV-112. Select at the shared materialization, once for all of
+   * its consumers. Lowering inside each dot would allocate one output
+   * per use. Do not select arbitrary interior MULs during graph traversal. */
+  if (u->op == POLY_OP_CONTIGUOUS) {
+    if (u->n_src != 1 || u->src[0]->op != POLY_OP_MUL) return NULL;
+    u = u->src[0];
+  }
   if (u->op == POLY_OP_MUL) {
     PolySoftmaxDesc d;
     if (!poly_kernel_match_softmax(ctx, u, &d) || strcmp(d.device, "WASM")) return NULL;
@@ -83,8 +90,10 @@ PolyUOp *poly_kernel_select(PolyCtx *ctx, PolyUOp *sink) {
   KernelSelection s = {.debug = poly_getenv_int("POLY_DEBUG_KERNELS", 0) != 0};
   static _Thread_local PolyPatternMatcher *pm;
   if (!pm) {
-    PolyRule rules[] = {{poly_upat_op(POLY_OP_REDUCE, NULL, 0, "x"), select_match}};
-    pm = poly_pm_thread_cache(poly_pm_new(rules, 1));
+    PolyRule rules[] = {
+        {poly_upat_op(POLY_OP_REDUCE, NULL, 0, "x"), select_match},
+        {poly_upat_op(POLY_OP_CONTIGUOUS, NULL, 0, "x"), select_match}};
+    pm = poly_pm_thread_cache(poly_pm_new(rules, 2));
   }
   /* Authored/precompiled CALL bodies are opaque. Ordinary FUNCTION bodies
    * are selected after argument substitution by the existing resolver. */

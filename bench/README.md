@@ -111,7 +111,8 @@ For `softmax` (64 × 511) and `softmax_shift` (8 × 257), check for
 [matcher](../src/kernels/match.c) requires the exact max shift and reciprocal
 sum over the same last axis. Fixed FP32 outputs with 32 to 4,096 columns
 and 2,048 to 8,388,608 elements qualify. A view may need a separate
-contiguous copy. The `attention` case exercises a different policy below.
+contiguous copy. The [attention case](#wasm-attention) uses the same
+kernel when it already needs to store probabilities.
 
 [PG-DIV-112](../test/fixtures/parity_divergences.json) specializes
 [Tinygrad's xexp2](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/codegen/decomp/transcendental.py#L193-L218)
@@ -137,32 +138,51 @@ before and 101 ms after. Runtime creation and input realization were
 outside the timer. Measure first use separately for one-shot workloads
 and compare with `create({ kernels: false })`.
 
-Attention emitted identical Wasm kernels in both builds. Its paired
-ratios were within 1% in this run. Recheck on the target engine before
-extending the selection bounds.
-
 ## Wasm attention
 
-[PG-DIV-111](../test/fixtures/parity_divergences.json) keeps the
+[PG-DIV-111](../test/fixtures/parity_divergences.json) stores the
 [pinned softmax](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L660-L688)
-and stores its result once before the product with batched values. The
+result once before the product with batched values. The
 [Wasm provider](../src/kernels/portable.c) selects fixed FP32 products with
 at least 32 keys, 32 value columns and 4,096 to 8,388,608 probabilities.
-For the attention fixture, the extra dispatch writes a 48 KiB table. Check
-`providers`, `kernels` and `max_abs_err` with selection on and off. The
-standalone softmax case exercises its own provider.
+At this shared storage boundary, the [selector](../src/kernels/select.c)
+can use the compensated softmax kernel. Wider rows above 4,096 keys and
+normalized exponentials without the exact max shift keep the original
+arithmetic. The score producer retains its shape through materialization
+so the compiler can still tile the query rows.
 
 ```sh
-make bench-renderers RENDERER_ARGS='--output temp/attention --case attention --case softmax --backend pg-wasm --backend pg-wasm-generic --pairs 4'
+make bench-renderers RENDERER_ARGS='--output temp/attention --case attention --case softmax --backend pg-wasm --backend pg-wasm-api --backend pg-wasm-generic --warmup 80 --samples 101 --seed 25225'
 ```
 
-On one Linux x86-64 CPU core with Node 24.13.1 and Emscripten 5.0.1, the
-attention fixture went from four launches in 980 µs to five in 411 µs.
-With public API readback the times were 1,096 µs and 541 µs. These are
-medians over four alternating before/after runs against `bd7e437a`, with 40
-warmups and 41 samples per run. Both controls were within 2% on paired
-medians. Treat these numbers as local observations. Check other engines and
-shapes before widening the selection bounds.
+For `attention` the report should show both `softmax_av_materialize`
+and `softmax_simd128` on the enabled path. The 48 KiB table covers two
+batches, four heads, 32 queries and 48 keys. On one Linux x86-64 CPU core
+with Node 24.13.1 and Emscripten 5.0.1, the number of launches fell
+from five to three. Eight alternating before/after pairs against
+`c27a1702` gave these medians. Speedups use the median within-pair ratio.
+
+| Scope | Before | After | Speedup |
+|---|---:|---:|---:|
+| Wasm launches | 413.8 µs | 216.7 µs | 1.93× |
+| JIT replay with readback | 515.0 µs | 289.7 µs | 1.76× |
+
+Maximum absolute error against float64 NumPy was below 7 × 10⁻⁸.
+The paired launch ratios for generic attention and standalone softmax
+were within 1% of one. These are local warm timings. Recheck on the target
+engine before extending the bounds.
+
+## Wasm renderer
+
+The [binary renderer](../src/renderer/wasm.c) counts direct uses as in
+[Tinygrad](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/renderer/cstyle.py#L203-L242).
+It omits scalar lane extractions and addresses consumed entirely by SIMD
+packs or folded loads. Compare `artifacts` in the same benchmark with kernel
+selection on and off. For the query-key product above, `kernel0.wasm` went
+from 10,603 to 7,929 bytes, eliminating 224 lane extractions and 56 integer
+adds. The renderer change alone left the output bits identical on both
+input banks across all 17 fixtures in both modes. Smaller modules did
+not consistently improve warm replay times.
 
 ## Tinygrad Wasm export difference
 

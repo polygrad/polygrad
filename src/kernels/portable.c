@@ -162,7 +162,9 @@ PolyUOp *poly_kernel_wasm_softmax_lower(PolyCtx *c, const PolySoftmaxDesc *d) {
   PolyUOp *body = softmax_program(c, (int)d->elements / width, width);
   PolyUOp *dev = poly_uop0(c, POLY_OP_DEVICE, POLY_VOID, poly_arg_str(d->device));
   PolyUOp *out = poly_uop_new_buffer(c, dev, d->elements, POLY_FLOAT32, poly_ctx_next_unique_id(c));
-  PolyUOp *in = poly_uop_contiguous(c, poly_uop_reshape(c, d->input, &d->elements, 1));
+  /* As in poly_kernel_gemm_operand, preserve the producer's axes until
+   * materialization. Flattening first can hide the query rows from QK tiling. */
+  PolyUOp *in = poly_uop_reshape(c, poly_uop_contiguous(c, d->input), &d->elements, 1);
   if (!body || !in || !out) return NULL;
   PolyUOp *src[] = {body, out, in};
   PolyCallInfo info = {0};

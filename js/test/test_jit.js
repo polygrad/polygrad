@@ -229,6 +229,36 @@ async function runJitTests(pg, filter = '', createRuntime) {
         assert(Math.abs(result.reduce((s, x) => s + x, 0) - 1) < 3e-7, 'unnormalized row')
       } finally { await y.dispose(); await x.dispose(); await rt.dispose() }
     })
+
+    await test('lifetime: Wasm attention shares one compensated probability table', async () => {
+      const rt = await createRuntime({ kernels: true })
+      const f = rt.jitAsync((s, v, w) => {
+        const p = s.softmax(-1)
+        return p.matmul(v).add(p.matmul(w))
+      })
+      const keys = 4096, cols = 32
+      // Each projection reads only the dominant probability in each head.
+      const scores = new Float32Array(2 * keys).fill(-17)
+      scores[0] = scores[2 * keys - 1] = 0
+      const values = new Float32Array(2 * keys * cols)
+      values.fill(1, 0, cols)
+      values.fill(1, values.length - cols)
+      const s = new rt.Tensor(scores).reshape(2, 1, keys)
+      const v = new rt.Tensor(values).reshape(2, keys, cols)
+      const w = new rt.Tensor(values.map(x => x / 2)).reshape(2, keys, cols)
+      try {
+        await s.realizeAsync(v, w)
+        const expected = new Float64Array(2 * cols).fill(1.5 / (1 + (keys - 1) * Math.exp(-17)))
+        for (let step = 0; step < 4; step++) {
+          const before = rt.stats().coreStats.kernelCount
+          const y = await f(s, v, w)
+          const count = rt.stats().coreStats.kernelCount - before
+          assert(count === 2, 'expected one softmax and one combined projection, got ' + count)
+          assertClose(await y.toArrayAsync(), expected, 3e-7)
+        }
+        assert(f.stats().replayCount === 2, 'shared attention did not replay')
+      } finally { await f.dispose(); await s.dispose(); await v.dispose(); await w.dispose(); await rt.dispose() }
+    })
   }
 
   await test('lifetime: masked attention refreshes the probability table on replay', async () => {
@@ -260,7 +290,13 @@ async function runJitTests(pg, filter = '', createRuntime) {
           const v = new rt.Tensor(values).reshape(heads, keys, cols)
           try {
             await s.realizeAsync(v)
-            assertClose(await (await f(s, v)).toArrayAsync(), expected, 2e-5)
+            const before = rt.stats().coreStats.kernelCount
+            const y = await f(s, v)
+            if (pg.core === 'wasm' && (pg.device === 'wasm' || pg.device === 'cpu')) {
+              const count = rt.stats().coreStats.kernelCount - before
+              assert(kernels ? count === 2 : count > 2, 'unexpected attention launch count ' + count)
+            }
+            assertClose(await y.toArrayAsync(), expected, 2e-5)
           } finally { await s.dispose(); await v.dispose() }
         }
         assert(f.stats().replayCount === 2, 'attention did not replay')

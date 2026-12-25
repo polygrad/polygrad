@@ -324,6 +324,7 @@ TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
       {64, 32, 32, 2, 0, POLY_FLOAT32, false},    {63, 32, 32, 2, 1, POLY_FLOAT32, false},
       {80, 31, 32, 2, 1, POLY_FLOAT32, false},    {64, 32, 31, 2, 1, POLY_FLOAT32, false},
       {64, 32, 32, 2, 1, POLY_FLOAT64, false},    {512, 32, 32, 1, 1, POLY_FLOAT32, false},
+      {1, 4096, 32, 2, 1, POLY_FLOAT32, true},    {1, 4097, 32, 2, 1, POLY_FLOAT32, true},
       {2048, 2048, 32, 2, 1, POLY_FLOAT32, true}, {2048, 2049, 32, 2, 1, POLY_FLOAT32, false},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -340,16 +341,49 @@ TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
     PolyUOp *selected = poly_kernel_select(ctx, dot);
     ASSERT_NOT_NULL(selected);
     ASSERT_TRUE(poly_kernel_select(ctx, selected) == selected);
-    PolyUOp *expected = cases[i].materialize
-                            ? poly_uop_dot(ctx, poly_uop_contiguous(ctx, p), v->uop_physical)
-                            : dot;
-    ASSERT_TRUE(selected == expected);
+    ASSERT_TRUE(poly_kernel_select(ctx, p) == p);
+    PolyUOp *table = p;
+    if (cases[i].materialize && cases[i].k <= 4096) {
+      PolyGemmDesc d;
+      ASSERT_TRUE(poly_kernel_match_gemm(ctx, poly_uop_base(selected), &d));
+      ASSERT_EQ(d.a->op, POLY_OP_RESHAPE);
+      table = d.a->src[0];
+      PolyUOp *after = poly_uop_base(table);
+      ASSERT_EQ(after->op, POLY_OP_AFTER);
+      ASSERT_EQ(after->src[1]->op, POLY_OP_CALL);
+      ASSERT_TRUE(strcmp(after->src[1]->src[0]->arg.kernel_info->name, "wasm_softmax") == 0);
+    } else if (cases[i].materialize) {
+      table = poly_uop_contiguous(ctx, p);
+    }
+    ASSERT_TRUE(selected == poly_uop_dot(ctx, table, v->uop_physical));
     PolyUOp *plain = poly_uop_dot(ctx, x->uop_physical, v->uop_physical);
     ASSERT_TRUE(poly_kernel_select(ctx, plain) == plain);
     poly_tensor_release(x);
     poly_tensor_release(v);
     poly_ctx_destroy(ctx);
   }
+  PASS();
+}
+
+TEST(codegen, wasm_attention_preserves_unshifted_exponentials) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 64, 32}, 3, POLY_DEVICE_WASM);
+  PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 32, 32}, 3, POLY_DEVICE_WASM);
+  ASSERT_NOT_NULL(x);
+  ASSERT_NOT_NULL(v);
+  /* The reuse rule applies, but adding a max shift would change overflow. */
+  PolyUOp *e = poly_uop_exp(ctx, x->uop_physical);
+  PolyUOp *sum = poly_uop_sum_reduce(ctx, e, -1, 1);
+  PolyUOp *p = poly_uop_mul(ctx, e, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, sum));
+  PolyUOp *table = poly_uop_contiguous(ctx, p);
+  ASSERT_TRUE(poly_kernel_select_node(ctx, table) == table);
+  PolyUOp *dot = poly_uop_dot(ctx, p, v->uop_physical);
+  ASSERT_NOT_NULL(dot);
+  ASSERT_TRUE(poly_kernel_select(ctx, dot) == poly_uop_dot(ctx, table, v->uop_physical));
+  poly_tensor_release(x);
+  poly_tensor_release(v);
+  poly_ctx_destroy(ctx);
   PASS();
 }
 

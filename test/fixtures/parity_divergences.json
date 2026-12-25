@@ -2043,12 +2043,12 @@
       "id": "PG-DIV-112",
       "status": "pending_evidence",
       "stages": ["schedule"],
-      "area": "Wasm standalone softmax",
+      "area": "Wasm softmax materialization",
       "tinygrad": "The pinned softmax shifts by the last-axis maximum, exponentiates and multiplies by the reciprocal sum. The normal reduction order depends on scheduling.",
-      "polygrad": "A requested fixed FP32 Wasm output with 32 to 4096 columns and 2048 to 8388608 elements can use a predefined SIMD128 program. It reuses the pinned xexp2 polynomial with range reduction specialized to nonpositive inputs, stores exponentials once and uses four compensated partial sums. The reduction order can change rounding. Disabling kernels bypasses the program.",
-      "rationale": "Avoid recomputing exponentials and preserve small contributions to the denominator in rows with one dominant logit. Only match the exact shifted expression. Keep intermediate products available to the regular scheduler and attention provider.",
+      "polygrad": "A requested or explicitly materialized fixed FP32 Wasm softmax with 32 to 4096 columns and 2048 to 8388608 elements can use a predefined SIMD128 program. It reuses the pinned xexp2 polynomial with range reduction specialized to nonpositive inputs, stores exponentials once and uses four compensated partial sums. The reduction order can change rounding. Disabling kernels bypasses the program.",
+      "rationale": "Avoid recomputing exponentials and preserve small contributions to the denominator in rows with one dominant logit. Only match the exact shifted expression. Select once at an existing storage boundary, including the shared table in PG-DIV-111. Leave other intermediate products available for fusion.",
       "approval": "Local policy for review. No comparison waiver requested or granted.",
-      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:_softmax", "references/tinygrad_latest/tinygrad/codegen/decomp/transcendental.py:xexp2", "src/kernels/match.c:poly_kernel_match_softmax", "src/kernels/portable.c:softmax_program", "test/test_codegen.c:wasm_softmax_matches_only_stable_last_axis_outputs", "test/test_codegen.c:wasm_softmax_rejects_similar_normalized_exponentials", "js/test/test_jit.js", "bench/README.md"],
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:_softmax", "references/tinygrad_latest/tinygrad/codegen/decomp/transcendental.py:xexp2", "src/kernels/match.c:poly_kernel_match_softmax", "src/kernels/portable.c:softmax_program", "src/kernels/select.c:select_node", "src/engine/realize.c:callify_early", "test/test_codegen.c:wasm_softmax_matches_only_stable_last_axis_outputs", "test/test_codegen.c:wasm_softmax_rejects_similar_normalized_exponentials", "js/test/test_jit.js", "bench/README.md"],
       "close_when": "A shared lowering achieves comparable execution time and accuracy on the same fixtures, including dominant logits, tails, nonfinite rows and underflow."
     },
     {
@@ -2057,10 +2057,10 @@
       "stages": ["schedule"],
       "area": "Wasm batched attention probability reuse",
       "tinygrad": "The pinned softmax returns an exponential multiplied by its reciprocal sum. A following dot can recompute that exponential across value channels.",
-      "polygrad": "The Wasm provider reuses the existing CPU probability materialization rule for fixed FP32 batched values with at least 32 keys, 32 columns and 4096 to 8388608 probabilities. The logical graph and the softmax expression are unchanged. Disabling kernels bypasses the rule.",
-      "rationale": "One extra dispatch and at most 32 MiB of temporary storage avoid repeated exponentials. Small products can lose to the extra dispatch. Ordinary matrix multiplication and single-batch right operands retain their existing policy.",
+      "polygrad": "The Wasm provider reuses the existing CPU probability materialization rule for fixed FP32 batched values with at least 32 keys, 32 columns and 4096 to 8388608 probabilities. The logical graph is unchanged. For exact shifted softmax with at most 4096 keys, PG-DIV-112 can compute the table. Other normalized exponentials retain their original arithmetic. Disabling kernels bypasses the rule.",
+      "rationale": "A table of at most 32 MiB avoids repeated exponentials. The predefined kernel may also need a contiguous score buffer of the same size. Small products can lose to the extra dispatch. Ordinary matrix multiplication and single-batch right operands retain their existing policy.",
       "approval": "Local policy for review. No comparison waiver requested or granted.",
-      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:_softmax", "src/kernels/match.c:match_probabilities", "src/kernels/gemm.c:poly_kernel_probabilities_lower", "src/kernels/portable.c:wasm_probabilities_supported", "test/test_codegen.c:wasm_attention_materializes_only_reused_probabilities", "js/test/test_jit.js", "bench/README.md"],
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:_softmax", "src/kernels/match.c:match_probabilities", "src/kernels/gemm.c:poly_kernel_probabilities_lower", "src/kernels/portable.c:wasm_probabilities_supported", "test/test_codegen.c:wasm_attention_materializes_only_reused_probabilities", "test/test_codegen.c:wasm_attention_preserves_unshifted_exponentials", "js/test/test_jit.js", "bench/README.md"],
       "close_when": "The common scheduler or a replacement attention kernel handles this reuse with equal numerical coverage and no regression on the measured shapes."
     },
     {

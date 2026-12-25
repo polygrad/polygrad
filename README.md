@@ -1313,11 +1313,12 @@ combined as `(s0+s2)+(s1+s3)`. Contiguous output columns use serial K accumulati
 Both paths round the multiply and add separately. The striped order can
 change results under cancellation. Either order can be more accurate.
 
-For a standalone FP32 Tensor `softmax(-1)` output, Wasm selects a predefined
-SIMD128 kernel for fixed shapes with 32 to 4,096 columns and 2,048 to
-8,388,608 elements. With a contiguous input it takes one launch. The kernel
-stores each shifted exponential in the output, sums each of four lanes
-with compensation, then normalizes the output in place. This helps retain
+For an FP32 Tensor `softmax(-1)` output or an explicit `contiguous()`
+on that result, Wasm selects a predefined SIMD128 kernel for fixed shapes
+with 32 to 4,096 columns and 2,048 to 8,388,608 elements. With a contiguous
+input it takes one launch. The kernel stores each shifted exponential in
+the output, sums each of four lanes with compensation, then normalizes
+the output in place. This helps retain
 small contributions when one logit dominates. Rounding can differ from
 the generic reduction. Explicit stores, including Model output buffers,
 keep their existing scheduling. See [PG-DIV-112](test/fixtures/parity_divergences.json)
@@ -1326,9 +1327,12 @@ and the [softmax benchmark](bench/README.md#wasm-softmax).
 For fixed FP32 attention with batched values, Wasm can store the last-axis
 softmax once before multiplying by the values. This uses the existing CPU
 materialization rule when there are at least 32 keys, 32 value columns and
-4,096 to 8,388,608 probabilities. The extra table is at most 32 MiB. See
-[PG-DIV-111](test/fixtures/parity_divergences.json) and the
-[attention benchmark](bench/README.md).
+4,096 to 8,388,608 probabilities. The table occupies at most 32 MiB.
+For up to 4,096 keys the same SIMD128 kernel can compute it once for all
+value projections that share it. A noncontiguous score input can require
+another buffer of the same size. Other intermediate products remain
+available for fusion. See [PG-DIV-111](test/fixtures/parity_divergences.json)
+and the [attention benchmark](bench/README.md#wasm-attention).
 
 Use `create({ kernels: false })` or `POLY_KERNELS=0` to disable kernel
 selection. Disabled kernels and unsupported shapes use the normal optimizer
