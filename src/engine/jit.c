@@ -17,6 +17,15 @@
 #include <limits.h>
 #include <stdlib.h>
 
+/* A gradient read before reset is an input. An assignment or reset defines
+ * an output. A pure accumulation uses the same slot for both. Keep these
+ * bindings only on the captured program. */
+typedef struct {
+  PolyTensor *owner, *input, *output, **terms;
+  int arg, index, n_terms;
+  bool reset, add, omit;
+} JitGrad;
+
 struct PolyJit {
   PolyCtx *ctx;
   PolyUOp **input_buffers;
@@ -25,7 +34,11 @@ struct PolyJit {
   PolyDType *input_dtypes;
   PolyUOp **input_devices;
   PolyShape *input_shapes;
-  int n_inputs;
+  int n_inputs, n_args;
+  uint64_t *arg_orders;
+  JitGrad *grads;
+  int n_grads, grad_cap;
+  bool updates;
   uint64_t first_local;
   PolyTensor **writes;
   int n_writes, writes_cap;
@@ -57,7 +70,13 @@ static int poly_jit_run_captured_linear(
 int poly_jit_record_effect(PolyCtx *ctx, PolyTensor *owner, PolyTensor *value) {
   if (!ctx || !owner || !value || owner->owner_ctx != ctx || value->owner_ctx != ctx) return -1;
   PolyJit *jit = ctx->jit_effects;
-  if (!jit || owner->order >= jit->first_local) return 0;
+  if (!jit) return 0;
+  if (owner == value) {
+    if (!jit->updates && (ctx->optim_step || owner->order < jit->first_local))
+      for (int i = 0; i < jit->n_grads; ++i)
+        if (jit->grads[i].owner == owner) jit->updates = true;
+    if (owner->order >= jit->first_local) return 0;
+  }
   if (jit->n_writes && jit->writes[jit->n_writes - 1] == value) return 1;
   if (jit->n_writes == jit->writes_cap) {
     int cap = jit->writes_cap ? 2 * jit->writes_cap : 8;
@@ -90,9 +109,30 @@ static void poly_jit_drop_writes(PolyJit *jit) {
   jit->n_writes = jit->writes_cap = 0;
 }
 
+static void jit_drop_terms(JitGrad *g) {
+  for (int i = 0; i < g->n_terms; ++i)
+    poly_tensor_release(g->terms[i]);
+  free(g->terms);
+  g->terms = NULL;
+  g->n_terms = 0;
+}
+
 static void poly_jit_clear(PolyJit *jit) {
   if (!jit) return;
   poly_jit_drop_writes(jit);
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    poly_tensor_release(g->owner);
+    jit_drop_terms(g);
+    poly_tensor_release(g->input);
+    poly_tensor_release(g->output);
+  }
+  free(jit->grads);
+  free(jit->arg_orders);
+  jit->grads = NULL;
+  jit->arg_orders = NULL;
+  jit->n_args = jit->n_grads = jit->grad_cap = 0;
+  jit->updates = false;
   if (jit->written_uops) poly_map_destroy(jit->written_uops);
   jit->written_uops = NULL;
   if (jit->captured_root_retained && jit->ctx && jit->captured_linear)
@@ -179,6 +219,119 @@ static int poly_jit_realize_pending(PolyCtx *ctx, PolyTensor **inputs, int n_inp
     int rc = poly_realize_tensors_in_scope(ctx, pending, n, outputs, true);
     if (pending != inline_pending) free(pending);
     if (rc != 0) return -1;
+  }
+  return 0;
+}
+
+static JitGrad *jit_grad(PolyJit *jit, PolyTensor *owner) {
+  for (int i = 0; i < jit->n_grads; ++i)
+    if (jit->grads[i].owner == owner) return jit->grads + i;
+  if (jit->n_grads == jit->grad_cap) {
+    int cap = jit->grad_cap ? 2 * jit->grad_cap : 8;
+    JitGrad *slots = realloc(jit->grads, (size_t)cap * sizeof(*slots));
+    if (!slots) return NULL;
+    jit->grads = slots;
+    jit->grad_cap = cap;
+  }
+  JitGrad *g = jit->grads + jit->n_grads++;
+  *g = (JitGrad){.owner = poly_tensor_retain(owner), .arg = -1, .index = -1};
+  for (int i = 0; i < jit->n_args; ++i)
+    if (owner->order == jit->arg_orders[i]) g->arg = i;
+  return g;
+}
+
+/* A new accumulator is a replay input even when its first value is zero.
+ * Initializing its storage must never record a zeroing kernel in LINEAR. */
+static PolyTensor *jit_zero_grad(PolyTensor *t) {
+  PolyCtx *ctx = t->owner_ctx;
+  PolyShape sh = poly_uop_max_shape_cached(ctx, t->uop_physical);
+  PolyDType dtype = t->uop_physical->dtype;
+  PolyTensor *zero = poly_tensor_empty(ctx, dtype, sh.dims, sh.ndim, poly_tensor_device(t));
+  PolyUOp *buf = zero ? poly_jit_tensor_buffer(zero) : NULL;
+  int64_t n = poly_shape_numel(sh);
+  int size = poly_dtype_itemsize(dtype);
+  if (!buf || n < 0 || size <= 0 || (uint64_t)n > SIZE_MAX / size ||
+      poly_buffer_ensure_allocated(ctx, buf, poly_tensor_device(t)))
+    goto fail;
+  if (n) {
+    void *zeros = calloc(n, size);
+    int rc = zeros ? poly_buffer_copyin(ctx, buf, zeros, (size_t)n * size) : -1;
+    free(zeros);
+    if (rc) goto fail;
+  }
+  return zero;
+fail:
+  poly_tensor_release(zero);
+  return NULL;
+}
+
+static int jit_grad_read(PolyJit *jit, JitGrad *g) {
+  PolyTensor *t = g->owner;
+  if (!g->reset && !g->input && (g->n_terms || t->grad)) {
+    if (!t->grad) {
+      t->grad = jit_zero_grad(t);
+      if (!t->grad) return -1;
+    }
+    /* As with an explicit argument, its producer belongs to the caller.
+     * Recording that producer would reset the accumulator on every call. */
+    if (jit->capturing && poly_jit_realize_pending(jit->ctx, &t->grad, 1, false)) {
+      jit->ctx->active_jit_capture = NULL;
+      int rc = poly_jit_realize_pending(jit->ctx, &t->grad, 1, true);
+      jit->ctx->active_jit_capture = jit;
+      if (rc) return -1;
+    }
+    g->input = poly_tensor_retain(t->grad);
+    g->add = g->n_terms != 0;
+  }
+  if (!g->n_terms) return 0;
+  for (int i = 0; i < g->n_terms; ++i)
+    if (poly_tensor_add_grad(t, g->terms[i])) return -1;
+  jit_drop_terms(g);
+  return poly_jit_record_effect(jit->ctx, t, t->grad) < 0 ? -1 : 0;
+}
+
+int poly_jit_grad_event(PolyTensor *owner, PolyTensor *term, bool replace) {
+  PolyJit *jit = owner->owner_ctx->jit_effects;
+  if (!jit) return 0;
+  if (owner->order >= jit->first_local) {
+    /* An async callback may return a gradient after awaiting its step.
+     * Resolve only slots authored on the initial stack. */
+    if (!jit->first_local && !term && !replace)
+      for (int i = 0; i < jit->n_grads; ++i)
+        if (jit->grads[i].owner == owner) return jit_grad_read(jit, jit->grads + i);
+    return 0;
+  }
+  JitGrad *g = jit_grad(jit, owner);
+  if (!g) return -1;
+  if (term && !replace) {
+    /* Another backward is not a read. Delay the additions until the slot
+     * is consumed, preserving (old + first) + second and its rounding. */
+    PolyTensor **terms = realloc(g->terms, ((size_t)g->n_terms + 1) * sizeof(*terms));
+    if (!terms) return -1;
+    g->terms = terms;
+    g->terms[g->n_terms++] = poly_tensor_retain(term);
+    return 1;
+  }
+  if (replace) {
+    if (g->n_terms && jit_grad_read(jit, g)) return -1;
+    g->reset = true;
+    return term && poly_jit_record_effect(jit->ctx, owner, term) < 0 ? -1 : 0;
+  }
+  return jit_grad_read(jit, g);
+}
+
+static int jit_finish_grads(PolyJit *jit) {
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    PolyTensor *t = g->owner;
+    if (g->n_terms && (t->grad_state == POLY_GRAD_INCOMPLETE ||
+                       (jit->updates && t->grad_state != POLY_GRAD_SUPPLIED))) {
+      g->omit = true;
+      jit_drop_terms(g);
+      t->grad_state = POLY_GRAD_INCOMPLETE;
+    } else if (g->n_terms && jit_grad_read(jit, g))
+      return -1;
+    if (g->reset && !g->omit) g->output = poly_tensor_retain(t->grad);
   }
   return 0;
 }
@@ -891,6 +1044,15 @@ static int poly_jit_build_captured_linear(
   int n_held = 0;
   if (poly_jit_collect_held_bufs(jit->ctx, live_tensors, n_live_tensors, &held, &n_held) != 0)
     return -1;
+  /* The binding's live wrapper list need not expose C-owned gradients. */
+  int cap = n_held;
+  for (int i = 0; i < jit->n_writes; ++i) {
+    PolyUOp *buf = poly_jit_tensor_buffer(jit->writes[i]);
+    if (buf && poly_jit_append_unique_buffer(&held, &n_held, &cap, buf) < 0) {
+      free(held);
+      return -1;
+    }
+  }
   jit->captured_linear =
       poly_jit_lower(jit->ctx, big_linear, held, n_held, jit->input_buffers, jit->n_inputs);
   free(held);
@@ -966,6 +1128,98 @@ int poly_jit_set_author(PolyJit *jit, bool active) {
   return 0;
 }
 
+/* Gradient buffers use the same PARAM substitution and view checks as
+ * ordinary arguments. The public signature still counts only explicit inputs. */
+static int jit_reserve_inputs(PolyJit *jit, int n) {
+  if (n <= jit->n_inputs) return 0;
+#define GROW(field)                                                                                \
+  do {                                                                                             \
+    void *p = realloc(jit->field, (size_t)n * sizeof(*jit->field));                                \
+    if (!p) return -1;                                                                             \
+    jit->field = p;                                                                                \
+    memset(jit->field + jit->n_inputs, 0, (size_t)(n - jit->n_inputs) * sizeof(*jit->field));      \
+  } while (0)
+  GROW(input_buffers);
+  GROW(input_views);
+  GROW(validated_static_roots);
+  GROW(input_dtypes);
+  GROW(input_devices);
+  GROW(input_shapes);
+#undef GROW
+  return 0;
+}
+
+static int jit_capture_grads(PolyJit *jit) {
+  int n = 0;
+  for (int i = 0; i < jit->n_grads; ++i)
+    if (jit->grads[i].input || (jit->grads[i].arg >= 0 && jit->grads[i].output)) ++n;
+  if (n > INT_MAX - jit->n_inputs || jit_reserve_inputs(jit, jit->n_inputs + n)) return -1;
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    PolyTensor *t = g->input ? g->input : g->arg >= 0 ? g->output : NULL;
+    if (t) {
+      PolyUOp *buf = poly_jit_tensor_buffer(t);
+      g->index = poly_jit_input_index(jit, buf);
+      if (g->index < 0) {
+        g->index = jit->n_inputs++;
+        if (!poly_jit_capture_input_spec(jit, g->index, t, buf)) return -1;
+      }
+    }
+    if (g->arg >= 0) {
+      poly_tensor_release(g->owner);
+      g->owner = NULL;
+    }
+  }
+  return 0;
+}
+
+/* Prepare every argument before dispatch. Missing accumulators are local
+ * until the replay succeeds, so a failed shape check cannot publish them. */
+static int jit_bind_grads(PolyJit *jit, PolyTensor **args) {
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    if (g->index < 0) continue;
+    PolyTensor *t = g->arg < 0 ? g->owner : args[g->arg];
+    if (!t || t->owner_ctx != jit->ctx) return -1;
+    PolyTensor *input = g->input ? t->grad : NULL;
+    if (g->input && (t->grad_state == POLY_GRAD_INCOMPLETE || (!input && !g->add))) return -1;
+    if (args[g->index]) {
+      if (!input || poly_jit_tensor_buffer(input) != poly_jit_tensor_buffer(args[g->index]))
+        return -1;
+    } else {
+      args[g->index] = input ? poly_tensor_retain(input) : jit_zero_grad(t);
+      if (!args[g->index]) return -1;
+    }
+  }
+  return 0;
+}
+
+static void jit_publish_grads(PolyJit *jit, PolyTensor **args) {
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    PolyTensor *t = g->arg < 0 ? g->owner : args[g->arg];
+    if (g->index >= 0) {
+      PolyTensor **current = g->input ? &g->input : &g->output;
+      if (*current != args[g->index]) {
+        poly_tensor_release(*current);
+        *current = poly_tensor_retain(args[g->index]);
+      }
+    }
+    if (g->omit) {
+      t->grad_state = POLY_GRAD_INCOMPLETE;
+    } else if (g->reset || (g->add && !t->grad)) {
+      PolyTensor *out = g->reset ? g->output : args[g->index];
+      if (!g->input && g->index >= 0) out = args[g->index];
+      if (t->grad != out) {
+        PolyTensor *old = t->grad;
+        t->grad = poly_tensor_retain(out);
+        poly_tensor_release(old);
+      }
+      t->grad_state = POLY_GRAD_AUTO;
+    }
+  }
+}
+
 static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_inputs) {
   if (!jit || !jit->ctx || n_inputs < 0 || (n_inputs > 0 && !inputs)) return -1;
   /* Pinned TinyJit rejects any nested capture before replacing capture state
@@ -977,20 +1231,12 @@ static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_
   }
 
   poly_jit_clear(jit);
-  if (n_inputs > 0) {
-    jit->input_buffers = calloc((size_t)n_inputs, sizeof(*jit->input_buffers));
-    jit->input_views = calloc((size_t)n_inputs, sizeof(*jit->input_views));
-    jit->validated_static_roots = calloc((size_t)n_inputs, sizeof(*jit->validated_static_roots));
-    jit->input_dtypes = calloc((size_t)n_inputs, sizeof(*jit->input_dtypes));
-    jit->input_devices = calloc((size_t)n_inputs, sizeof(*jit->input_devices));
-    jit->input_shapes = calloc((size_t)n_inputs, sizeof(*jit->input_shapes));
-    if (!jit->input_buffers || !jit->input_views || !jit->validated_static_roots ||
-        !jit->input_dtypes || !jit->input_devices || !jit->input_shapes) {
-      poly_jit_clear(jit);
-      return -1;
-    }
+  if (n_inputs && (!(jit->arg_orders = malloc((size_t)n_inputs * sizeof(*jit->arg_orders))) ||
+                   jit_reserve_inputs(jit, n_inputs))) {
+    poly_jit_clear(jit);
+    return -1;
   }
-  jit->n_inputs = n_inputs;
+  jit->n_args = jit->n_inputs = n_inputs;
   for (int i = 0; i < n_inputs; i++) {
     if (!inputs[i] || inputs[i]->owner_ctx != jit->ctx) {
       poly_jit_clear(jit);
@@ -1005,6 +1251,7 @@ static int poly_jit_begin_capture_impl(PolyJit *jit, PolyTensor **inputs, int n_
       poly_jit_clear(jit);
       return -1;
     }
+    jit->arg_orders[i] = inputs[i]->order;
     if (!poly_jit_capture_input_spec(jit, i, inputs[i], buf)) {
       poly_jit_clear(jit);
       return -1;
@@ -1020,8 +1267,10 @@ static int poly_jit_end_capture_impl(PolyJit *jit, PolyTensor **live_tensors, in
   if (!jit || !jit->ctx || jit->ctx->jit_effects != jit || n_live_tensors < 0 ||
       (n_live_tensors > 0 && !live_tensors))
     return -1;
+  int rc = jit_finish_grads(jit);
   jit->ctx->jit_effects = NULL;
-  int rc = poly_jit_realize_pending(jit->ctx, jit->writes, jit->n_writes, true);
+  if (!rc) rc = poly_jit_realize_pending(jit->ctx, jit->writes, jit->n_writes, true);
+  if (!rc && jit->capturing) rc = jit_capture_grads(jit);
   if (jit->ctx->active_jit_capture == jit) jit->ctx->active_jit_capture = NULL;
   if (!jit->capturing || rc) {
     jit->capturing = false;
@@ -1056,6 +1305,17 @@ void poly_jit_cancel_capture(PolyJit *jit) {
   if (jit->ctx && jit->ctx->active_jit_capture == jit) jit->ctx->active_jit_capture = NULL;
   jit->capturing = false;
   poly_jit_clear(jit);
+}
+
+PolyTensor *poly_jit_bound_input(PolyJit *jit, PolyTensor *view) {
+  if (!jit || !jit->captured || !view || view->owner_ctx != jit->ctx) return NULL;
+  int index = poly_jit_input_index(jit, poly_tensor_jit_view_base(view));
+  if (index < jit->n_args) return NULL;
+  for (int i = 0; i < jit->n_grads; ++i) {
+    JitGrad *g = jit->grads + i;
+    if (g->index == index) return g->input ? g->input : g->output;
+  }
+  return NULL;
 }
 
 bool poly_jit_uses_tensor(PolyJit *jit, PolyTensor *tensor) {
@@ -1220,7 +1480,15 @@ static int poly_jit_run_with_vars_impl(
   if (!jit || !jit->captured || !jit->ctx || (n_inputs > 0 && !inputs) || n_var_bindings < 0 ||
       (n_var_bindings > 0 && !var_bindings))
     return -1;
-  if (n_inputs != jit->n_inputs) return jit->strict_shapes ? -3 : -1;
+  if (n_inputs != jit->n_args) return jit->strict_shapes ? -3 : -1;
+  PolyTensor *local[16], **args = inputs;
+  if (jit->n_inputs > n_inputs) {
+    args = jit->n_inputs <= 16 ? local : malloc((size_t)jit->n_inputs * sizeof(*args));
+    if (!args) return -1;
+    if (n_inputs) memcpy(args, inputs, (size_t)n_inputs * sizeof(*args));
+    memset(args + n_inputs, 0, (size_t)(jit->n_inputs - n_inputs) * sizeof(*args));
+  }
+  n_inputs = jit->n_inputs;
   bool timing = poly_debug_at_least(7);
   double t0 = timing ? poly_now_ms() : 0.0;
   int ret = -1;
@@ -1230,17 +1498,18 @@ static int poly_jit_run_with_vars_impl(
   PolyUOp **current_inputs = current_inputs_stack;
   if (n_inputs > (int)(sizeof(current_inputs_stack) / sizeof(current_inputs_stack[0]))) {
     current_inputs = calloc((size_t)n_inputs, sizeof(*current_inputs));
-    if (!current_inputs) return -1;
+    if (!current_inputs) goto cleanup;
   }
 
   /* Keep the buffer identities from duplicate admission. Input tensors own
    * these roots throughout validation and execution. */
-  ret = poly_jit_prepare_inputs_impl(jit->ctx, inputs, n_inputs, true, current_inputs);
+  if (jit->n_grads && jit_bind_grads(jit, args)) goto cleanup;
+  ret = poly_jit_prepare_inputs_impl(jit->ctx, args, n_inputs, true, current_inputs);
   if (ret != 0) goto cleanup;
   ret = -1;
   for (int i = 0; i < n_inputs; i++) {
     if (!poly_jit_input_matches_spec(
-            jit, i, inputs[i], current_inputs[i], &effective_bindings, &n_effective_bindings,
+            jit, i, args[i], current_inputs[i], &effective_bindings, &n_effective_bindings,
             &cap_effective_bindings
         )) {
       ret = jit->strict_shapes ? -3 : -1;
@@ -1257,6 +1526,7 @@ static int poly_jit_run_with_vars_impl(
   double t_inputs = timing ? poly_now_ms() : 0.0;
 
   ret = poly_jit_run_captured_linear(jit, current_inputs, effective_bindings, n_effective_bindings);
+  if (!ret && jit->n_grads) jit_publish_grads(jit, args);
   if (timing) {
     double t_done = poly_now_ms();
     fprintf(
@@ -1270,6 +1540,9 @@ static int poly_jit_run_with_vars_impl(
 
 cleanup:
   free(effective_bindings);
+  for (int i = jit->n_args; i < n_inputs; ++i)
+    poly_tensor_release(args[i]);
+  if (args != inputs && args != local) free(args);
   if (current_inputs != current_inputs_stack) free(current_inputs);
   return ret;
 }

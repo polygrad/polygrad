@@ -1116,7 +1116,9 @@ function createBoundTensorClass(runtime) {
     get _grad() {
       const cached = this._gradWrapper
       if (!this._tensor) return null
-      if (ffi.poly_tensor_grad_matches(this._tensor, cached?._tensor || null)) return cached
+      const status = ffi.poly_tensor_grad_matches(this._tensor, cached?._tensor || null)
+      if (status < 0) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'cannot read gradient')
+      if (status) return cached
       const handle = ffi.poly_tensor_grad(this._tensor)
       if (this._ownsGrad && cached) cached.dispose()
       this._gradWrapper = handle ? this._makeResultFromCore(ffi.poly_tensor_retain(handle)) : null
@@ -1146,20 +1148,12 @@ function createBoundTensorClass(runtime) {
     get grad() {
       // An exposed wrapper may outlive this Tensor or zeroGrad(). Only gradients
       // kept private by the frontend can be disposed eagerly on replacement.
-      const jit = this._rt._jitEffects
-      if (jit && !jit.cnt && jit._gradInputs.get(this) == null) jit._gradInputs.set(this, false)
-      if (jit && jit.cnt && this._grad && !jit._grads.has(this)) jit._grads.set(this, this._grad)
       const grad = this._grad
       this._ownsGrad = false
       return grad
     }
     set grad(value) {
-      const jit = this._rt._jitEffects
-      if (!value && jit && !jit._grads.has(this)) {
-        if (jit.cnt) jit._gradOutputs.set(this, null)
-        else jit._gradInputs.set(this, true)
-      }
-      if (this._ownsGrad && this._grad !== value) this._grad.dispose()
+      if (this._ownsGrad && this._gradWrapper && this._gradWrapper !== value) this._gradWrapper.dispose()
       if (scope && value) trackGradient(this)
       this._grad = value
       this._ownsGrad = false
@@ -1519,8 +1513,6 @@ function createBoundTensorClass(runtime) {
         if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
         throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'poly_tensor_assign failed')
       }
-      const jit = this._rt._jitEffects
-      if (this._grad && jit && jit._grads.has(this)) jit._trainingStep([this])
       this._data = null
       return this
     }
@@ -3773,35 +3765,20 @@ function createBoundTensorClass(runtime) {
     }
 
     backward(gradient = null) {
-      const jit = this._rt._jitEffects
-      if (!jit) {
-        this._validateSeed(gradient)
-        const handles = liveTensorSnapshot().filter(t => t._ctx === this._ctx).map(t => t._tensor)
-        const rc = ffi.poly_tensor_backward(this._ctx, this._tensor, gradient?._tensor || null, handles, handles.length)
-        if (!rc) return this
-        if (rc < 0) throw new Error('backward failed')
-      }
-      let leaves = this._liveGradTargets()
-      if (jit && jit.cnt) leaves = leaves.filter(t => jit._grads.get(t) !== null)
-      if (!leaves.length) throw new Error('No leaf tensors require grad')
+      this._validateSeed(gradient)
+      const handles = liveTensorSnapshot().filter(t => t._ctx === this._ctx).map(t => t._tensor)
+      const rc = ffi.poly_tensor_backward(this._ctx, this._tensor, gradient?._tensor || null, handles, handles.length)
+      if (!rc) return this
+      if (rc < 0) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'backward failed')
+      // Host CALLs still invoke the registered JavaScript derivatives.
+      const leaves = this._liveGradTargets()
       const grads = this.gradient(...leaves, { gradient })
-      for (let i = 0; i < leaves.length; i++) {
-        const leaf = leaves[i], grad = grads[i]
-        if (leaf._grad) {
-          if (jit && !jit.cnt && !jit._grads.has(leaf) && !jit._gradInputs.has(leaf)) jit._gradInputs.set(leaf, false)
-          if (ffi.poly_tensor_accumulate_grad(leaf._tensor, grad._tensor)) throw new Error('gradient accumulation failed')
-          grad.dispose()
-        } else {
-          if (scope) trackGradient(leaf)
-          leaf._grad = grad
-          leaf._ownsGrad = true
+      try {
+        for (let i = 0; i < leaves.length; i++) {
+          if (ffi.poly_tensor_accumulate_grad(leaves[i]._tensor, grads[i]._tensor))
+            throw new Error('gradient accumulation failed')
         }
-        if (jit && (!jit.cnt || jit._recordGradient(leaf)) && !jit._grads.has(leaf)) {
-          // Bind a requested reduction before clipping can replace it.
-          if (!jit.cnt && jit._gradInputs.get(leaf) != null) jit._recordGradient(leaf)
-          jit._grads.set(leaf, leaf._grad)
-        }
-      }
+      } finally { for (const grad of grads) grad.dispose() }
       return this
     }
 

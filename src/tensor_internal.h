@@ -8,6 +8,9 @@
 #pragma GCC visibility push(hidden)
 #endif
 
+int poly_tensor_add_grad(PolyTensor *tensor, PolyTensor *term);
+int poly_jit_grad_event(PolyTensor *tensor, PolyTensor *value, bool replace);
+
 void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first);
 
 /* A failed inline call can only undo bindings appended by that call. */

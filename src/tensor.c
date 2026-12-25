@@ -2472,12 +2472,24 @@ int poly_tensor_set_is_param(PolyTensor *tensor, bool is_param) {
   return 0;
 }
 
-PolyTensor *poly_tensor_grad(PolyTensor *tensor) {
-  return tensor ? tensor->grad : NULL;
+int poly_tensor_grad_matches(PolyTensor *tensor, PolyTensor *cached) {
+  if (!tensor) return 0;
+  if (tensor->grad_state == POLY_GRAD_INCOMPLETE) {
+    PolyErrorScope scope;
+    poly_error_begin(tensor->owner_ctx, &scope, "poly_tensor_grad");
+    poly_error_set(
+        tensor->owner_ctx, "JIT_GRADIENT_INCOMPLETE", "tensor.grad",
+        "gradient was omitted by JIT. Read it inside the step or reset it before backward"
+    );
+    poly_error_end(tensor->owner_ctx, &scope, -1);
+    return -1;
+  }
+  if (tensor->owner_ctx->jit_effects && poly_jit_grad_event(tensor, NULL, false)) return -1;
+  return tensor->grad == cached;
 }
 
-int poly_tensor_grad_matches(PolyTensor *tensor, PolyTensor *cached) {
-  return tensor && tensor->grad == cached;
+PolyTensor *poly_tensor_grad(PolyTensor *tensor) {
+  return tensor && poly_tensor_grad_matches(tensor, NULL) >= 0 ? tensor->grad : NULL;
 }
 
 /* Both .to() and .grad retain their inputs. Never close an ownership cycle. */
@@ -2487,7 +2499,7 @@ static bool tensor_owns(PolyTensor *t, PolyTensor *target) {
   return false;
 }
 
-int poly_tensor_set_grad(PolyTensor *tensor, PolyTensor *grad) {
+static int tensor_store_grad(PolyTensor *tensor, PolyTensor *grad) {
   if (!tensor || (grad && (tensor->owner_ctx != grad->owner_ctx || tensor_owns(grad, tensor))))
     return -1;
   if (grad && !poly_tensor_retain(grad)) return -1;
@@ -2497,11 +2509,32 @@ int poly_tensor_set_grad(PolyTensor *tensor, PolyTensor *grad) {
   return 0;
 }
 
+int poly_tensor_set_grad(PolyTensor *tensor, PolyTensor *grad) {
+  if (!tensor || (grad && grad->owner_ctx != tensor->owner_ctx)) return -1;
+  bool capture = tensor->owner_ctx->jit_effects != NULL;
+  if (capture && poly_jit_grad_event(tensor, grad, true)) return -1;
+  if (tensor_store_grad(tensor, grad)) return -1;
+  tensor->grad_state = grad && !capture ? POLY_GRAD_SUPPLIED : POLY_GRAD_AUTO;
+  return 0;
+}
+
 int poly_tensor_accumulate_grad(PolyTensor *tensor, PolyTensor *contribution) {
+  if (!tensor || !contribution || tensor->owner_ctx != contribution->owner_ctx) return -1;
+  /* Further additions cannot recover an omitted term. Leave the slot
+   * incomplete until reset, without blocking work on other parameters. */
+  if (tensor->owner_ctx->jit_effects) {
+    int status = poly_jit_grad_event(tensor, contribution, false);
+    if (status) return status < 0 ? -1 : 0;
+  }
+  if (tensor->grad_state == POLY_GRAD_INCOMPLETE) return 0;
+  return poly_tensor_add_grad(tensor, contribution);
+}
+
+int poly_tensor_add_grad(PolyTensor *tensor, PolyTensor *contribution) {
   if (!tensor || !contribution || tensor->owner_ctx != contribution->owner_ctx) return -1;
   PolyCtx *ctx = tensor->owner_ctx;
   PolyTensor *grad = tensor->grad;
-  if (!grad) return poly_tensor_set_grad(tensor, contribution);
+  if (!grad) return tensor_store_grad(tensor, contribution);
   PolyUOp *device;
   if (!poly_uop_try_device(ctx, grad->uop_physical, &device) || !device) return -1;
   PolyTensor *placed = tensor_to_device_uop(ctx, contribution, device);

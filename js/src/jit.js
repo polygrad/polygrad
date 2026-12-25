@@ -57,15 +57,15 @@ function sameHandle(ffi, a, b) {
   return a._tensor && ffi.poly_uop_key(a._tensor) === ffi.poly_uop_key(b._tensor)
 }
 
-function outputAliases(ffi, inputs, outputs) {
+function outputAliases(ffi, jit, inputs, outputs) {
   const base = t => ffi.poly_uop_key(ffi.poly_tensor_jit_view_base(t._tensor))
   const slots = new Map(inputs.map((t, i) => [base(t), i]))
   const aliases = new Map()
   for (const t of outputs) {
     const slot = slots.get(base(t))
-    if (slot === undefined || aliases.has(t)) continue
+    if (aliases.has(t) || (slot === undefined && !ffi.poly_jit_bound_input(jit, t._tensor))) continue
     const source = inputs[slot]
-    const owner = t !== source && sameHandle(ffi, t, source)
+    const owner = source && t !== source && sameHandle(ffi, t, source)
     // Keep an independent reference to the view until JIT reset. The caller
     // can release a returned alias as soon as the current step is complete.
     const view = t === source || owner ? null : ffi.poly_tensor_retain(t._tensor)
@@ -74,14 +74,17 @@ function outputAliases(ffi, inputs, outputs) {
   return aliases
 }
 
-function replayReturn(value, aliases, inputs, Tensor) {
+function replayReturn(jit, value, aliases, inputs, Tensor) {
   const current = new Map()
   for (const [t, {slot, owner, view}] of aliases) {
-    const source = inputs[slot]
+    const source = inputs[slot] || t
     const ffi = source._rt._core.ffi
     // An extension transfers a separate reference even on repeated inputs.
     if (owner) current.set(t, source._makeResultFromCore(ffi.poly_tensor_retain(source._tensor)))
-    else if (view) current.set(t, source._makeResultFromCore(ffi.poly_tensor_rebind_jit_view(source._ctx, view, source._tensor)))
+    else if (view) {
+      const handle = slot === undefined ? ffi.poly_jit_bound_input(jit, view) : source._tensor
+      current.set(t, source._makeResultFromCore(ffi.poly_tensor_rebind_jit_view(source._ctx, view, handle)))
+    }
     else current.set(t, source)
   }
   function visit(v) {
@@ -193,142 +196,17 @@ function createBoundJit(runtime) {
         ffi.poly_jit_free(jit)
         throw new Error('having TinyJit inside another TinyJit is not supported')
       }
-      runtime._jitEffects = this
       return jit
-    }
-
-    _bindGradients(inputs) {
-      if (this.captured) {
-        this._grads.forEach((g, t) => {
-          if (t._grad !== g || (g && !g._tensor)) throw new Error('captured gradient changed since capture')
-        })
-        this._gradOutputs.forEach(g => {
-          if (g && !g._tensor) throw new Error('captured gradient was disposed')
-        })
-      } else {
-        this._grads.clear()
-        this._gradOutputs.clear()
-      }
-      if (!this.cnt) {
-        this._gradInputs = new Map()
-        return
-      }
-      // Check unused inputs once, before writes. Only requested gradients
-      // need input slots in LINEAR and publication after the run.
-      this._gradInputs.unused.forEach(ref => {
-        const t = typeof ref === 'number' ? inputs[ref] : ref.deref()
-        if (!t && typeof ref !== 'number') return
-        if (!t) throw new Error('args mismatch in jit')
-        if (t._grad) throw new Error('supply the input gradient before warmup')
-        if (!this.captured) this._grads.set(t, null)
-      })
-      for (const {index, clear} of this._gradInputs.slots) {
-        const t = inputs[index]
-        if (!t) throw new Error('args mismatch in jit')
-        const slot = clear || !t._grad ? t.zerosLike() : t._grad
-        if (!clear && !this.captured && !t._grad) {
-          t._grad = slot
-          t._ownsGrad = true
-        }
-        inputs.push(slot)
-      }
-    }
-
-    _recordGradient(t) {
-      const status = ffi.poly_jit_record_effect(ctx, t._tensor, t._grad._tensor)
-      if (status < 0) throw new Error('failed to record gradient')
-      return status
-    }
-
-    _trainingStep(targets) {
-      if (this.cnt) return
-      for (const t of targets) if (this._gradInputs.get(t) == null) this._gradInputs.set(t, false)
-      for (const t of this._grads.keys())
-        if (!this._gradInputs.has(t)) this._gradInputs.set(t, null)
-    }
-
-    _recordWarmup() {
-      // Execution belongs to the initial callback stack. A continuation can
-      // still read a lazy gradient before we decide which slots to discard.
-      for (const t of this._grads.keys()) {
-        if (this._gradInputs.get(t) === null && !runtime.nn.Optimizer._owns(t)) this._grads.set(t, null)
-        else if (t._tensor && t._grad) this._recordGradient(t)
-      }
-    }
-
-    _finishWarmup(inputs) {
-      // Only arguments rotate. Check closed tensors for late seeds without
-      // extending their lifetime.
-      const positions = new Map(inputs.map((t, i) => [t, i])), slots = [], unused = [], late = []
-      let slot = inputs.length
-      for (const [t, g] of this._grads) {
-        if (!t._tensor) continue
-        const clear = this._gradInputs.get(t)
-        if (!g && clear === null) {
-          t.grad = null
-          unused.push(positions.get(t) ?? t._liveTensorRef)
-          continue
-        }
-        if (!g && t._grad) late.push(t._grad)
-        if (positions.has(t)) slots.push({ index: positions.get(t), clear, keep: !!t._grad, slot: slot++ })
-      }
-      runtime._jitEffects = null
-      this._gradInputs = {slots, unused}
-      this._grads.clear()
-      return late
-    }
-
-    _publishGradients(inputs) {
-      for (const {index, clear, keep, slot} of this._gradInputs.slots) {
-        const t = inputs[index]
-        const g = inputs[slot]
-        if (!this.captured) {
-          this._grads.delete(t)
-          if (keep && clear && t._grad) g.assign(t._grad)
-          else if (t._grad !== (keep ? g : null)) throw new Error('input gradient changed during capture')
-        }
-        if (!keep) {
-          // A reset in the callback already dropped the capture slot. Its
-          // wrapper can still belong to the caller.
-          if ((this.captured || clear) && t._grad !== g) g.dispose()
-          t.grad = null
-        } else if (t._grad !== g) {
-          t.grad = g
-          t._ownsGrad = true
-        }
-      }
-      if (this.captured) {
-        this._gradOutputs.forEach((g, t) => { if (t._grad !== g) t.grad = g })
-        return
-      }
-      // A gradient reset before its first read produces an output. Other
-      // steps can replace that slot, so keep its final wrapper alive.
-      for (const t of this._gradOutputs.keys()) {
-        if (!this._grads.delete(t)) this._gradOutputs.delete(t)
-        else {
-          t._ownsGrad = false
-          this._gradOutputs.set(t, t._grad)
-        }
-      }
-      Tensor._retainCaptured([...this._gradOutputs.values()].filter(Boolean))
-      for (const [t, g] of this._grads) {
-        if (!g) this._grads.delete(t)
-        else if (!t._grad) this._grads.set(t, null)
-      }
     }
 
     _finishCapture(inputs, outputs, layout, sig, ret) {
       Tensor._retainCaptured(outputs)
       this.layout = layout
-      this.aliases = outputAliases(ffi, inputs, outputs)
+      this.aliases = outputAliases(ffi, this._jit, inputs, outputs)
       this.ret = ret
       this.signature = sig
       this.inputCount = inputs.length
       this.captured = true
-      // Inference needs no gradient bindings or per-replay checks.
-      const {slots, unused} = this._gradInputs
-      if (!slots.length && !unused.length && !this._grads.size && !this._gradOutputs.size)
-        this._grads = this._gradInputs = this._gradOutputs = null
     }
 
     _clear() {
@@ -344,9 +222,6 @@ function createBoundJit(runtime) {
       this.layout = null
       this.signature = null
       this.inputCount = 0
-      this._grads = new Map()
-      this._gradOutputs = new Map()
-      this._gradInputs = null
       this.callCount = 0
       this.replayCount = 0
       this.lastCallMs = 0
@@ -439,7 +314,6 @@ function createBoundJit(runtime) {
       if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
       for (let i = 0; i < inputs.length; i++)
         if (inputs[i]._rt !== runtime || inputs[i]._ctx !== ctx) throw new Error('jit inputs must share runtime context')
-      if (this._grads) this._bindGradients(inputs)
       return {inputs, layout, handles: tensorHandles(inputs)}
     }
 
@@ -478,13 +352,10 @@ function createBoundJit(runtime) {
         const jit = this._beginWarmup(ctx)
         try {
           ret = resolveUserReturn(this.fxn(...args))
-          this._recordWarmup()
-          this._finishWarmup(inputs)
           realizeReturn(ret, Tensor)
           if (ffi.poly_jit_end_capture(jit, []))
             throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT warmup failed')
         } finally {
-          runtime._jitEffects = null
           ffi.poly_jit_free(jit)
         }
       } else if (this.cnt === 1) {
@@ -512,11 +383,10 @@ function createBoundJit(runtime) {
           throw error
         }
         let outputs
-        runtime._jitEffects = runtime._jitCapture = this
+        runtime._jitCapture = this
         this._callbackActive = true
         try {
           ret = resolveUserReturn(callCaptureAuthor(() => this.fxn(...args)))
-          this._publishGradients(inputs)
           outputs = realizeReturn(ret, Tensor)
           const liveHandles = tensorHandles(Tensor._liveTensorSnapshot().filter(t => t._ctx === ctx))
           if (ffi.poly_jit_end_capture(this._jit, liveHandles) !== 0) {
@@ -529,7 +399,7 @@ function createBoundJit(runtime) {
           throw err
         } finally {
           this._callbackActive = false
-          runtime._jitEffects = runtime._jitCapture = null
+          runtime._jitCapture = null
         }
         this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
@@ -539,8 +409,7 @@ function createBoundJit(runtime) {
         }
         const status = ffi.poly_jit_run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        if (this._grads) this._publishGradients(inputs)
-        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
+        ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 
@@ -563,16 +432,11 @@ function createBoundJit(runtime) {
       return runtime._withAsync(() => this._callAsyncBody(...args)).finally(() => this._endAsync())
     }
 
-    _invokeAsyncCallback(args, inputs, jit = this._jit) {
+    _invokeAsyncCallback(args, jit = this._jit) {
       const previous = runtime._jitCallbackActive
       runtime._jitCallbackActive = true
       try {
-        const ret = this.fxn(...args)
-        if (this.cnt) {
-          this._publishGradients(inputs)
-          runtime._jitEffects = null
-        } else this._recordWarmup()
-        return ret
+        return this.fxn(...args)
       }
       finally {
         runtime._jitCallbackActive = previous
@@ -604,15 +468,13 @@ function createBoundJit(runtime) {
       if (this.cnt === 0) {
         const jit = this._beginWarmup(ctx)
         try {
-          ret = this._invokeAsyncCallback(args, inputs, jit)
+          ret = this._invokeAsyncCallback(args, jit)
           if (ret && typeof ret.then === 'function') ret = await ret
-          const late = this._finishWarmup(inputs)
-          await realizeReturnAsync([ret, ...late], Tensor)
+          await realizeReturnAsync(ret, Tensor)
           const status = runtime._usesAsyncHostBridge()
             ? await ffi.poly_jit_end_capture_async(jit, []) : ffi.poly_jit_end_capture(jit, [])
           if (status) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT warmup failed')
         } finally {
-          runtime._jitEffects = null
           ffi.poly_jit_free(jit)
         }
       } else if (this.cnt === 1) {
@@ -641,13 +503,13 @@ function createBoundJit(runtime) {
           throw error
         }
         let outputs
-        runtime._jitEffects = runtime._jitCapture = this
+        runtime._jitCapture = this
         this._capturePending = []
         try {
           // Only the callback's initial stack may admit execution. Promise
           // continuations have no portable browser-local ownership identity.
           this._callbackActive = true
-          try { ret = callCaptureAuthor(() => this._invokeAsyncCallback(args, inputs)) } finally { this._callbackActive = false }
+          try { ret = callCaptureAuthor(() => this._invokeAsyncCallback(args)) } finally { this._callbackActive = false }
           if (ret && typeof ret.then === 'function') ret = await ret
           if (this._capturePending.length) await Promise.all(this._capturePending)
           if (runtime._usesAsyncHostBridge()) {
@@ -678,7 +540,7 @@ function createBoundJit(runtime) {
         } finally {
           this._capturePending = []
           this._captureOwners = null
-          runtime._jitEffects = runtime._jitCapture = null
+          runtime._jitCapture = null
         }
         this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
@@ -689,8 +551,7 @@ function createBoundJit(runtime) {
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
         const status = await run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        if (this._grads) this._publishGradients(inputs)
-        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
+        ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 

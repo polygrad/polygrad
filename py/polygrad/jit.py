@@ -96,7 +96,7 @@ def _input_tensors(args, kwargs):
     return names, inputs, variables
 
 
-def _output_aliases(outputs, inputs):
+def _output_aliases(jit, outputs, inputs):
     lib = _ffi._lib
     def base(t):
         return lib.poly_tensor_jit_view_base(t._tensor)
@@ -104,7 +104,11 @@ def _output_aliases(outputs, inputs):
     aliases = {}
     for t in outputs:
         slot = slots.get(base(t))
-        if slot is None or id(t) in aliases:
+        if id(t) in aliases:
+            continue
+        if slot is None:
+            if lib.poly_jit_bound_input(jit, t._tensor):
+                aliases[id(t)] = (None, False, copy.copy(t))
             continue
         # A child library may return a retained argument in a distinct wrapper.
         # The caller owns that reference and may release it between replays.
@@ -307,95 +311,6 @@ class TinyJit:
         self._jit = None
         self.reset()
 
-    def _invoke(self, inputs, args, kwargs):
-        if not self.call_count:
-            self._grad_inputs = {}
-        _author.effects = self
-        try:
-            ret = self.fxn(*args, **kwargs)
-            if not self.call_count:
-                # A batch may be passed or closed over. Only arguments need
-                # position-based rebinding as the caller rotates batches.
-                positions = {id(t): i for i, t in enumerate(inputs)}
-                slots, frozen = [], []
-                for k, ref in self._grads.items():
-                    t = ref()
-                    if t is None or not t._tensor:
-                        continue
-                    clear = self._grad_inputs.get(k, False)
-                    if clear is None:
-                        t._grad = None
-                        if k in positions:
-                            slots.append((positions[k], None))
-                        else:
-                            frozen.append(ref)
-                        continue
-                    if t._grad is not None:
-                        self._record_effect(t)
-                    if k in positions:
-                        slots.append((positions[k], (clear, t._grad is not None)))
-                self._grad_inputs = slots, frozen
-                self._grads.clear()
-            else:
-                offset = -1
-                for i, slot in reversed(self._grad_inputs[0]):
-                    if slot is None:
-                        continue
-                    x = inputs[i]
-                    self._grads.pop(id(x), None)
-                    clear, keep = slot
-                    if clear and keep and x._grad is not None:
-                        x._grad = inputs[offset].assign(x._grad)
-                    if x._grad is not (inputs[offset] if keep else None):
-                        raise JitError('input gradient changed during capture')
-                    offset -= 1
-                # A slot cleared before its first read is an output. Publish
-                # its final value (possibly clipped) only after replay succeeds.
-                for k in tuple(self._grad_outputs):
-                    entry = self._grads.pop(k, None)
-                    if entry and (t := entry[0]()) is not None:
-                        self._grad_outputs[k] = (entry[0], t._grad)
-                    else:
-                        del self._grad_outputs[k]
-                self._grads = {k: v for k, v in self._grads.items() if v is not None}
-                for k, (ref, _) in self._grads.items():
-                    if (t := ref()) is not None and t._grad is None:
-                        self._grads[k] = (ref, None)
-            return ret
-        finally:
-            _author.effects = None
-
-    def _record_effect(self, t):
-        status = _ffi._lib.poly_jit_record_effect(t._ctx, t._tensor, t._grad._tensor)
-        if status < 0:
-            raise JitError('failed to record gradient')
-        return status
-
-    def _record_grad(self, t, fresh):
-        k = id(t)
-        if not self.call_count:
-            if not fresh and k not in self._grads:
-                self._grad_inputs.setdefault(k, False)
-            # Bind a requested reduction before clipping can replace the
-            # slot. Its layout must match capture on the first step too.
-            if self._grad_inputs.get(k) is not None:
-                self._record_effect(t)
-            self._grads[k] = weakref.ref(t)
-        elif self._record_effect(t) and k not in self._grads:
-            self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
-
-    def _training_step(self, ctx, targets=()):
-        # Warmup builds lazy derivatives. None marks a candidate to drop,
-        # False a requested accumulator, True a reset before backward.
-        # Reading the slot later in the callback can still request it.
-        if not self.call_count:
-            from .nn.optim import _parameter_ids
-            keep = _parameter_ids(ctx)
-            keep.update(map(id, targets))
-            for k in self._grads:
-                if self._grad_inputs.get(k) is None:
-                    self._grad_inputs[k] = False if k in keep else None
-
     def __copy__(self):
         return type(self)(self.fxn, prune=self.prune, _runtime=self._runtime)
 
@@ -414,9 +329,6 @@ class TinyJit:
         self._retired_calls = 0
         self.captured = False
         self.ret = None
-        self._grads = {}
-        self._grad_inputs = {}
-        self._grad_outputs = {}
         self._aliases = {}
         self._symbolic_outputs = ()
         self.signature = None
@@ -509,39 +421,6 @@ class TinyJit:
             _realize_return(ret, ctx)
             return ret
         explicit_var_bindings = _bound_var_items(variables, ctx) if variables else ()
-        publish = []
-        if not self.captured:
-            self._grads.clear()
-            self._grad_outputs.clear()
-        if self.call_count:
-            bindings, frozen = self._grad_inputs
-            for ref in frozen:
-                if (x := ref()) is not None:
-                    if x._grad is not None:
-                        raise JitError('supply the input gradient before warmup')
-                    if not self.captured:
-                        self._grads[id(x)] = None
-        if self.call_count and bindings:
-            slots = []
-            for index, binding in bindings:
-                if index >= len(inputs):
-                    raise JitError('args mismatch in jit')
-                x = inputs[index]
-                if binding is None:
-                    if x._grad is not None:
-                        raise JitError('supply the input gradient before warmup')
-                    if not self.captured:
-                        self._grads[id(x)] = None
-                    continue
-                clear, keep = binding
-                g = x.zeros_like() if clear or x._grad is None else x._grad
-                if self.call_count == 1 and not clear:
-                    x._grad = g
-                elif self.captured and (not keep or g is not x._grad):
-                    publish.append((x, g if keep else None))
-                slots.append(g)
-            if slots:
-                inputs = [*inputs, *slots]
         arr, n = _tensor_array(inputs)
         if self.call_count < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
@@ -554,7 +433,7 @@ class TinyJit:
             try:
                 if not warmup or _ffi._lib.poly_jit_set_author(warmup, True):
                     raise JitError('having TinyJit inside another TinyJit is not supported')
-                ret = self._invoke(inputs, args, kwargs)
+                ret = self.fxn(*args, **kwargs)
                 _realize_return(ret, ctx)
                 if _ffi._lib.poly_jit_end_capture(warmup, None, 0):
                     raise _ffi.context_exception(ctx, 'JIT warmup failed', JitError)
@@ -582,12 +461,12 @@ class TinyJit:
                 if _ffi._lib.poly_jit_begin_capture(self._jit, arr, n) != 0:
                     raise _ffi.context_exception(ctx, 'poly_jit_begin_capture failed', JitError)
                 _author.jit = self
-                ret = self._invoke(inputs, args, kwargs)
+                ret = self.fxn(*args, **kwargs)
                 outputs = _realize_return(ret, ctx)
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
                     raise _ffi.context_exception(ctx, 'JIT capture failed', JitError)
-                self._aliases = _output_aliases(outputs, inputs)
+                self._aliases = _output_aliases(self._jit, outputs, inputs)
                 if sig[2]:
                     self._symbolic_outputs = tuple(t for t in outputs if id(t) not in self._aliases)
                 self.ret = ret
@@ -607,12 +486,6 @@ class TinyJit:
                 raise JitError('JIT has not captured')
             if bool(TRAINING.value) != self.signature[3]:
                 raise JitError('training mode changed since capture')
-            for ref, grad in self._grads.values():
-                t = ref()
-                if t is None:
-                    continue
-                if (t._grad is None) != (grad is None) or (grad is not None and t._grad is not grad()):
-                    raise JitError('captured gradient changed since capture')
             # Python owns argument names and explicit Variable arguments. C
             # validates the current Tensor views (including their variables)
             # and extracts current shape bindings. The captured keys here only
@@ -633,20 +506,13 @@ class TinyJit:
                 if status == -3:
                     self._raise_args_mismatch(names, inputs, explicit_var_bindings)
                 _check_input_status(status, self._ctx)
-            # Publish fresh destinations only after the replay checks passed.
-            for ref, grad in self._grad_outputs.values():
-                if (t := ref()) is not None:
-                    t._grad = grad
-            if publish:
-                for x, slot in publish:
-                    x._grad = slot
             if self._symbolic_outputs:
                 _rebind_outputs(self._symbolic_outputs, inputs, explicit_var_bindings)
             ret = self.ret
             if self._aliases:
                 aliases = {}
                 for key, (slot, owner, view) in self._aliases.items():
-                    source = inputs[slot]
+                    source = inputs[slot] if slot is not None else view
                     if owner:
                         # A retained extension result transfers one reference per call.
                         aliases[key] = source._make_result_from_core(_ffi._lib.poly_tensor_retain(source._tensor), None)
@@ -654,7 +520,8 @@ class TinyJit:
                     if view is None:
                         aliases[key] = source
                         continue
-                    core = _ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, source._tensor)
+                    handle = source._tensor if slot is not None else _ffi._lib.poly_jit_bound_input(self._jit, view._tensor)
+                    core = _ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, handle)
                     if not core:
                         raise JitError('cannot rebind JIT input view')
                     aliases[key] = source._make_result_from_core(core, None)

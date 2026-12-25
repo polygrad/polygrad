@@ -37,12 +37,6 @@ function createBoundOptim(runtime) {
     }
   }
 
-  function stepGradients(steps) {
-    if (!runtime._jitEffects) return []
-    runtime._jitEffects._trainingStep(steps.flatMap(s => s.effects))
-    return steps.flatMap(s => s.grads)
-  }
-
   function run(steps, realize) {
     const ctx = runtime._core.ctx
     if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
@@ -50,7 +44,6 @@ function createBoundOptim(runtime) {
     try {
       publish(ctx, steps)
       const scheduled = steps.flatMap(s => s.effects.concat(s.buffers))
-      if (realize && runtime._jitEffects) scheduled.push(...stepGradients(steps))
       if (realize && scheduled.length) scheduled[0].realize(...scheduled.slice(1))
       success = true
       if (!realize) return scheduled
@@ -60,29 +53,22 @@ function createBoundOptim(runtime) {
   async function submit(opt) {
     if (!runtime._usesAsyncHostBridge()) return runtime._withAsync(() => opt.step())
     const steps = opt._prepareSteps()
-    const grads = stepGradients(steps)
     const ctx = runtime._core.ctx
     // Asyncify admits publication and execution together. The owner lease
     // keeps submitted handles alive even if the group is closed immediately.
-    return Tensor._withTensorAsync(steps.flatMap(s => s.owners).concat(grads), () =>
+    return Tensor._withTensorAsync(steps.flatMap(s => s.owners), () =>
       ffi.poly_realize_tensors_async(ctx, async realize => {
         if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
         let success = false
         try {
           publish(ctx, steps)
-          await realize(steps.flatMap(s => s.outputs).concat(grads.map(t => t._tensor)))
+          await realize(steps.flatMap(s => s.outputs))
           success = true
         } finally { ffi.poly_optim_end_step(ctx, success) }
       }))
   }
 
-  // Another live optimizer can consume this gradient outside the JIT.
-  const owners = new WeakMap()
-  const active = ref => ref.deref()?._disposed === false
-
   class Optimizer {
-    static _owns(t) { return owners.get(t)?.some(active) }
-
     constructor(params, lr = 0.001, opts = {}) {
       const lrTensor = lr instanceof Tensor ? lr : null
       this._disposed = false
@@ -109,11 +95,6 @@ function createBoundOptim(runtime) {
         p._requireLive()
         return p._tensor
       }))) throw new Error('cannot register parameters')
-      const owner = [new WeakRef(this)]
-      for (const p of this.params) {
-        const previous = owners.get(p)
-        owners.set(p, previous ? owner.concat(previous.filter(active)) : owner)
-      }
     }
 
     _newOptimParam() {
@@ -164,9 +145,9 @@ function createBoundOptim(runtime) {
       }
       const grads = []
       for (const p of this.params) {
-        const g = p._grad
-        if (!g) throw new Error('optimizer parameter has no gradient')
-        grads.push(g)
+        const grad = p._grad
+        if (!grad) throw new Error('optimizer parameter has no gradient')
+        grads.push(grad)
       }
       this._validateLearningRate()
       const state = this._stateArgs()
@@ -180,7 +161,7 @@ function createBoundOptim(runtime) {
       const args = [{...this._config(), fused:this.fused}, this.lr._tensor,
         this.params.map(raw), grads.map(raw), state.m?.map(raw) ?? null,
         state.v?.map(raw) ?? null, state.bc1?._tensor ?? null, state.bc2?._tensor ?? null]
-      return [{args, effects, buffers, grads, owners, outputs:effects.concat(buffers).map(raw)}]
+      return [{args, effects, buffers, owners, outputs:effects.concat(buffers).map(raw)}]
     }
 
     scheduleStep() { return run(this._prepareSteps(), false) }

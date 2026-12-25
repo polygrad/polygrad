@@ -1043,6 +1043,8 @@ class Tensor:
         handle = _ffi._lib.poly_tensor_grad(self._tensor)
         cached = self._grad_wrapper
         if not handle:
+            if _ffi._lib.poly_tensor_grad_matches(self._tensor, None) < 0:
+                raise _ffi.context_exception(self._ctx, 'cannot read gradient')
             self._grad_wrapper = None
         elif cached is None or cached._tensor != handle:
             self._grad_wrapper = self._make_result_from_core(_ffi._lib.poly_tensor_retain(handle), None)
@@ -1072,24 +1074,10 @@ class Tensor:
 
     @property
     def grad(self):
-        author = getattr(_jit_author, 'effects', None)
-        if author is not None:
-            if author.call_count and self._grad is not None and id(self) not in author._grads:
-                author._grads[id(self)] = (weakref.ref(self), weakref.ref(self._grad))
-            elif not author.call_count and author._grad_inputs.get(id(self)) is None:
-                author._grad_inputs[id(self)] = False
         return self._grad
 
     @grad.setter
     def grad(self, value):
-        # Like Tensor.grad in the pin, this owns a Tensor reference. Its C
-        # handle already retains the gradient graph; resetting releases ours.
-        author = getattr(_jit_author, 'effects', None)
-        if value is None and author is not None and id(self) not in author._grads:
-            if author.call_count:
-                author._grad_outputs[id(self)] = None
-            else:
-                author._grad_inputs[id(self)] = True
         self._grad = value
 
     @property
@@ -1326,10 +1314,6 @@ class Tensor:
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
             raise _ffi.context_exception(self._ctx, 'poly_tensor_assign failed')
-        if self._grad is not None:
-            author = getattr(_jit_author, 'effects', None)
-            if author is not None and id(self) in author._grads:
-                author._training_step(self._ctx, (self,))
         self._data = None
         return self
 
@@ -4349,34 +4333,26 @@ class Tensor:
 
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
-        author = getattr(_jit_author, 'effects', None)
-        if author is None:
-            self._gradient_seed(gradient)
-            candidates = self._gradient_candidates()
-            handles = (_ffi._ptr * len(candidates))(*(t._tensor for t in candidates))
-            rc = _ffi._lib.poly_tensor_backward(
-                self._ctx, self._tensor, gradient._tensor if gradient is not None else None,
-                handles, len(candidates))
-            if rc == 0:
-                return self
-            if rc < 0:
-                raise _ffi.context_exception(self._ctx, 'backward failed')
+        self._gradient_seed(gradient)
+        candidates = self._gradient_candidates()
+        handles = (_ffi._ptr * len(candidates))(*(t._tensor for t in candidates))
+        rc = _ffi._lib.poly_tensor_backward(
+            self._ctx, self._tensor, gradient._tensor if gradient is not None else None,
+            handles, len(candidates))
+        if rc == 0:
+            return self
+        if rc < 0:
+            raise _ffi.context_exception(self._ctx, 'backward failed')
+        # Host CALLs invoke their Python derivatives before publishing any slot.
         targets = self._live_grad_targets()
-        if author is not None and author.call_count:
-            targets = tuple(t for t in targets if author._grads.get(id(t), False) is not None)
         for target, grad_tensor in zip(
             targets, self.gradient(*targets, gradient=gradient)
         ):
             assert grad_tensor.shape == target.shape, (
                 f'grad shape must match tensor shape, {grad_tensor.shape!r} != {target.shape!r}'
             )
-            fresh = target._grad is None
             if _ffi._lib.poly_tensor_accumulate_grad(target._tensor, grad_tensor._tensor):
                 raise _ffi.context_exception(self._ctx, 'gradient accumulation failed')
-            if fresh:
-                target._grad_wrapper = grad_tensor
-            if author is not None:
-                author._record_grad(target, fresh)
         return self
 
     # --- Representation ---

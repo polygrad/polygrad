@@ -103,26 +103,28 @@ async function runJitTests(pg, filter = '', createRuntime) {
     }
   })
 
-  if (pg.device === 'cpu') await test('lifetime: replay skips unused warmup derivatives', async () => {
+  if (pg.device === 'cpu') for (const previous of [false, true]) for (const count of [1, 2]) await test(`lifetime: replay skips unused derivatives previous=${previous} count=${count}`, async () => {
     const [w, x, frozen] = [2, 1, 1].map(n => new Tensor(Float32Array.of(n)))
     const opt = new pg.nn.SGD([w], {lr:.125})
     const step = pg.jit(v => {
       opt.zeroGrad()
       const loss = v.mul(frozen).mul(w).square().sum()
-      loss.backward()
+      for (let i = 0; i < count; ++i) loss.backward()
       opt.step()
       return loss.realize()
     })
     try {
       pg.Context({TRAINING:1}, () => {
+        if (previous) x.mul(frozen).mul(w).square().sum().backward()
         // Reusing the batch also makes warmup intermediates reachable.
         step(x)
         step(x)
         const before = pg.stats().coreStats.kernelCount
         step(x)
         assert(pg.stats().coreStats.kernelCount - before === 3, 'redundant gradient kernels')
-        assert(!frozen.grad && !x.grad && w.item() === .84375)
+        assert(w.item() === 2 * (1 - count / 4) ** 3)
       })
+      for (const t of [frozen, x]) await assertThrowsAsync(async () => t.grad, 'gradient was omitted')
     } finally {
       await step.dispose()
       await opt.dispose()
@@ -268,17 +270,21 @@ async function runJitTests(pg, filter = '', createRuntime) {
               expected += 2 - .125*(manual ? i : i+1)
               const [, grad] = await step(x, y)
               assert(await w.itemAsync() === 2 - .125*(i+1))
-              assert(await w.grad.itemAsync() === 1 && !y.grad, 'unrequested gradient')
+              assert(await w.grad.itemAsync() === 1)
+              await assertThrowsAsync(async () => y.grad, 'gradient was omitted')
               assert(await x.grad.itemAsync() === expected && await grad.itemAsync() === expected, 'requested gradient')
             }
-            y.grad = new Tensor(Float32Array.of(11))
-            await assertThrowsAsync(() => step(x, y), 'gradient')
-            assert(await w.itemAsync() === 1.5 && await y.grad.itemAsync() === 11)
+            const held = y.grad = new Tensor(Float32Array.of(11))
+            await step(x, y)
+            assert(await w.itemAsync() === 1.375 && await held.itemAsync() === 11)
+            await assertThrowsAsync(async () => y.grad, 'gradient was omitted')
+            y.grad = null
+            held.dispose()
           })
         } finally {
           await step.dispose()
           await opt.dispose()
-          for (const t of [x.grad, y.grad, w.grad, w, x, y]) if (t) t.dispose()
+          for (const t of [x.grad, w.grad, w, x, y]) if (t) t.dispose()
         }
       })
     }
@@ -293,6 +299,7 @@ async function runJitTests(pg, filter = '', createRuntime) {
         const loss = v.mul(w.mul(2).add(y).add(p).add(frozen).add(seeded)).sum()
         loss.backward()
         if (y.grad) w.grad = w.grad.add(y.grad)
+        void p.grad // Needed by the other optimizer after this call.
         if (asyncMode) return opt.stepAsync().then(() => loss)
         opt.step()
         return loss
@@ -307,10 +314,15 @@ async function runJitTests(pg, filter = '', createRuntime) {
           assert(seeded.grad === seed && await seed.itemAsync() === 20, 'supplied gradient')
           await other.stepAsync()
           assert(await p.itemAsync() === -.25, 'second optimizer')
-          assert(!frozen.grad && !x.grad, 'unused gradient')
-          frozen.grad = new Tensor(Float32Array.of(11))
-          await assertThrowsAsync(() => step(x), 'gradient')
-          assert(await w.itemAsync() === 5 && await frozen.grad.itemAsync() === 11)
+          await assertThrowsAsync(async () => frozen.grad, 'gradient was omitted')
+          await assertThrowsAsync(async () => x.grad, 'gradient was omitted')
+          const held = frozen.grad = new Tensor(Float32Array.of(11))
+          await step(x)
+          assert(await w.itemAsync() === 2.25 && await held.itemAsync() === 11)
+          await assertThrowsAsync(async () => frozen.grad, 'gradient was omitted')
+          frozen.grad = null
+          x.grad = null
+          held.dispose()
         })
       } finally {
         await step.dispose()
@@ -320,6 +332,37 @@ async function runJitTests(pg, filter = '', createRuntime) {
           if (t.grad) t.grad.dispose()
           t.dispose()
         }
+      }
+    })
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}interleaved optimizers bind current gradients`, async () => {
+      const [a, b, x] = [2, 3, 1].map(n => new Tensor(Float32Array.of(n)))
+      const opts = [a, b].map(t => new pg.nn.SGD([t], {lr:.125}))
+      const steps = opts.map(opt => (asyncMode ? pg.jitAsync : pg.jit)(v => {
+        opt.zeroGrad()
+        const loss = a.mul(b).mul(v).sum()
+        loss.backward()
+        if (asyncMode) return opt.stepAsync().then(() => loss)
+        opt.step()
+        return loss
+      }))
+      try {
+        await pg.ContextAsync({TRAINING:1}, async () => {
+          let wa = 2, wb = 3
+          for (let i = 0; i < 5; i++) {
+            await steps[0](x)
+            wa -= .125 * wb
+            assertClose(await a.toArrayAsync(), [wa])
+            await assertThrowsAsync(async () => b.grad, 'gradient was omitted')
+            await steps[1](x)
+            wb -= .125 * wa
+            assertClose(await b.toArrayAsync(), [wb])
+            assertClose(await b.grad.toArrayAsync(), [wa])
+          }
+        })
+      } finally {
+        for (const step of steps) await step.dispose()
+        for (const opt of opts) await opt.dispose()
+        for (const t of [a, b, x]) t.dispose()
       }
     })
     await test(`lifetime: ${asyncMode ? 'async ' : ''}rotating batches keep their own gradients`, async () => {
@@ -343,7 +386,8 @@ async function runJitTests(pg, filter = '', createRuntime) {
         const old = w.grad
         assert(await old.itemAsync() === 13)
         w.grad = null
-        await assertThrowsAsync(() => step(batches[1]), 'gradient')
+        await step(batches[1])
+        assert(await w.grad.itemAsync() === 2 && await batches[1].grad.itemAsync() === 12)
         assert(await old.itemAsync() === 13, 'retired gradient was updated')
         old.dispose()
       } finally {

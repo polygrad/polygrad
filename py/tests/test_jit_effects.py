@@ -20,6 +20,11 @@ def test_jit_pending_batchnorm_state():
             assert layer.running_mean.item() == pytest.approx(mean)
 
 
+def assert_omitted(t):
+    with pytest.raises(RuntimeError, match='gradient was omitted'):
+        _ = t.grad
+
+
 @pytest.mark.parametrize('square', [False, True])
 @pytest.mark.parametrize('read', [False, True])
 @pytest.mark.parametrize('param', [True, False])
@@ -74,11 +79,12 @@ def test_jit_replaced_accumulator_never_writes_retired_gradient(replace):
     old = w.grad
     assert old.item() == 6
     w.grad = None if replace == 'none' else Tensor([100.]).realize()
-    with pytest.raises(JitError, match='gradient'):
-        step(Tensor([4.]).realize())
+    replacement = w.grad
+    step(Tensor([4.]).realize())
     assert old.item() == 6
-    if replace == 'tensor':
-        assert w.grad.item() == 100
+    assert w.grad.item() == (4 if replace == 'none' else 104)
+    if replacement is not None:
+        assert w.grad is replacement
 
 
 @pytest.mark.parametrize('bound', [True, False])
@@ -312,21 +318,22 @@ def test_jit_step_only_retains_requested_input_gradients(closed, manual, mode):
             result = step(*args)
             assert w.item() == 2 - .125*(i+1)
             assert w.grad.item() == 1
-            assert y.grad is None
+            assert_omitted(y)
             if mode == 'none':
-                assert x.grad is None
+                assert_omitted(x)
             else:
                 assert x.grad.item() == expected
                 if mode == 'return':
                     assert result[1].item() == expected
-        # A new accumulator cannot silently become an unbound batch slot.
-        y.grad = Tensor([11.]).realize()
-        with pytest.raises(JitError, match='gradient'):
-            step(*args)
-        assert w.item() == 1.5 and y.grad.item() == 11.
+        held = y.grad = Tensor([11.]).realize()
+        step(*args)
+        assert w.item() == 1.375 and held.item() == 11.
+        assert_omitted(y)
+        y.grad = None
+        assert y.grad is None
 
 
-@pytest.mark.parametrize('use', ['read', 'other_optimizer', 'disposed', 'expired'])
+@pytest.mark.parametrize('use', ['read', 'other_optimizer', 'unrequested', 'disposed', 'expired'])
 def test_jit_frozen_layer_and_external_gradient(use):
     from polygrad.nn.optim import SGD
 
@@ -348,6 +355,8 @@ def test_jit_frozen_layer_and_external_gradient(use):
         loss.backward()
         if use == 'read' and y.grad is not None:
             w.grad = w.grad + y.grad
+        elif use == 'other_optimizer':
+            y.grad.realize()
         opt.step()
         return loss.realize()
 
@@ -356,8 +365,12 @@ def test_jit_frozen_layer_and_external_gradient(use):
             step(Tensor([float(i)]).realize())
         # dL/dw = 2*x. Reading the other accumulator adds 1, 3, 6, 10.
         assert w.item() == (5. if use == 'read' else 7.5)
-        if use in ('disposed', 'expired'):
-            assert y.grad is None
+        if use in ('disposed', 'expired', 'unrequested'):
+            assert_omitted(y)
+            if use == 'unrequested':
+                with pytest.raises(RuntimeError, match='gradient was omitted'):
+                    other.step()
+                assert y.item() == 1
         else:
             assert y.grad.item() == 10.
         if use == 'other_optimizer':
@@ -393,7 +406,8 @@ def test_jit_only_consults_optimizers_in_its_runtime():
 
 
 @pytest.mark.parametrize('sample', [True, False])
-def test_jit_skips_closed_data_derivatives(sample):
+@pytest.mark.parametrize('previous', [False, True])
+def test_jit_skips_closed_data_derivatives(sample, previous):
     from polygrad import Runtime
 
     with Runtime(device='CPU') as rt, Context(TRAINING=1, NOOPT=0):
@@ -407,15 +421,22 @@ def test_jit_skips_closed_data_derivatives(sample):
         x = rt.Tensor(rng.integers(0, 256, 32, dtype=np.int32)).realize() if sample else matrix(32, 128)
         opt = rt.nn.optim.SGD([w], lr=.01)
 
-        @rt.jit
-        def step(v):
-            opt.zero_grad()
+        def forward(v):
             if sample:
                 v = data[0][v]
             else:
                 for layer in data:
                     v = (v @ layer).tanh()
-            loss = (v @ w).square().mean()
+            return (v @ w).square().mean()
+
+        if previous:
+            forward(x).backward()
+            assert all(t.grad is not None for t in data)
+
+        @rt.jit
+        def step(v):
+            opt.zero_grad()
+            loss = forward(v)
             loss.backward()
             opt.step()
             return loss.realize()
@@ -426,7 +447,8 @@ def test_jit_skips_closed_data_derivatives(sample):
         before = rt.GlobalCounters.kernel_count
         step(x)
         assert rt.GlobalCounters.kernel_count - before == (6 if sample else 12)
-        assert all(t.grad is None for t in data)
+        for t in data:
+            assert_omitted(t)
         v = x.numpy()
         if sample:
             v = data[0].numpy()[v]
@@ -439,7 +461,9 @@ def test_jit_skips_closed_data_derivatives(sample):
 
 
 @pytest.mark.parametrize("m,k,n", [(16, 16, 16), (32, 64, 32), (32, 128, 128)])
-def test_jit_step_skips_unused_batch_derivatives(m, k, n):
+@pytest.mark.parametrize("previous", [False, True])
+@pytest.mark.parametrize("contributions", [1, 2])
+def test_jit_step_skips_unused_batch_derivatives(m, k, n, previous, contributions):
     from polygrad import Runtime
 
     # This CPU schedule has a forward matmul, one weight gradient,
@@ -453,11 +477,15 @@ def test_jit_step_skips_unused_batch_derivatives(m, k, n):
         x, y, w = matrix(m, k), matrix(m, n), matrix(k, n)
         opt = rt.nn.optim.SGD([w], lr=.01)
 
+        if previous:
+            (x @ w - y).square().mean().backward()
+
         @rt.jit
         def step(x, y):
             opt.zero_grad()
             loss = (x @ w - y).square().mean()
-            loss.backward()
+            for _ in range(contributions):
+                loss.backward()
             opt.step()
             return loss.realize()
 
@@ -465,13 +493,14 @@ def test_jit_step_skips_unused_batch_derivatives(m, k, n):
         step(x, y)
         for x, y in ((x, y), (matrix(m, k), matrix(m, n))):
             weight = w.numpy().copy()
-            expected = x.numpy().T @ ((x.numpy() @ weight - y.numpy()) * (2. / (m * n)))
+            expected = contributions * (x.numpy().T @ ((x.numpy() @ weight - y.numpy()) * (2. / (m * n))))
             before = rt.GlobalCounters.kernel_count
             step(x, y)
             assert rt.GlobalCounters.kernel_count - before == 4
             np.testing.assert_allclose(w.grad.numpy(), expected, rtol=2e-5, atol=1e-6)
             np.testing.assert_allclose(w.numpy(), weight - .01 * expected, rtol=2e-5, atol=1e-6)
-            assert x.grad is y.grad is None
+            assert_omitted(x)
+            assert_omitted(y)
             root = w.grad.uop_physical
             while root.op_name == 'RESHAPE':
                 root = root.src[0]
@@ -576,6 +605,172 @@ def test_gradient_read_before_reset_is_still_an_input():
 
     assert step(Tensor([2.])).item() == 3.
     assert step(Tensor([3.])).item() == 5.
-    with pytest.raises(JitError, match='gradient'):
+    assert step(Tensor([4.])).item() == 7.
+    assert w.grad.item() == 4.
+    w.grad = Tensor([20.]).realize()
+    assert step(Tensor([5.])).item() == 25.
+    assert w.grad.item() == 5.
+    w.grad = None
+    with pytest.raises(JitError):
+        step(Tensor([6.]))
+    assert w.grad is None
+
+
+@pytest.mark.parametrize('alternate', ['eager', 'jit'])
+def test_frozen_weight_can_change_roles_between_replays(alternate):
+    from polygrad.nn.optim import SGD
+    a, b = Tensor([2.]).realize(), Tensor([3.]).realize()
+    first, second = SGD([a], lr=.125), SGD([b], lr=.125)
+
+    def update(opt, x):
+        opt.zero_grad()
+        loss = (a*b*x).sum()
+        loss.backward()
+        opt.step()
+        return loss.realize()
+
+    step_a = Jit(lambda x: update(first, x))
+    step_b = lambda x: update(second, x)
+    if alternate == 'jit':
+        step_b = Jit(step_b)
+
+    with Context(TRAINING=1):
+        wa, wb = 2., 3.
+        for _ in range(5):
+            step_a(Tensor([1.]))
+            wa -= .125 * wb
+            assert a.item() == pytest.approx(wa)
+            assert_omitted(b)
+            step_b(Tensor([2.]))
+            wb -= .25 * wa
+            assert b.item() == pytest.approx(wb)
+            assert b.grad.item() == pytest.approx(2*wa)
+    assert step_a.replay_count == 3
+
+
+def test_jit_returned_gradients_rebind_views_and_preserve_held_storage():
+    w = Tensor([2., 3.]).realize()
+
+    @Jit
+    def step(v):
+        (w*v).sum().backward()
+        return w.grad, w.grad[1:]
+
+    for _ in range(2):
+        step(Tensor([1., 2.]))
+    old = w.grad
+    w.grad = Tensor([20., 30.]).realize()
+    full, view = step(Tensor([3., 4.]))
+    np.testing.assert_array_equal(old.numpy(), [2., 4.])
+    np.testing.assert_array_equal(full.numpy(), [23., 34.])
+    np.testing.assert_array_equal(view.numpy(), [34.])
+    np.testing.assert_array_equal(w.grad.numpy(), [23., 34.])
+
+
+def test_late_gradient_read_requires_a_reset_before_reuse():
+    from polygrad.nn.optim import SGD
+    w, u = Tensor([2.]).realize(), Tensor([1.]).realize()
+    opt = SGD([w], lr=.125)
+
+    @Jit
+    def step(x):
+        opt.zero_grad()
+        loss = ((w + u)*x).sum()
+        loss.backward()
+        opt.step()
+        return loss
+
+    with Context(TRAINING=1):
+        for i in [1., 2., 3.]:
+            step(Tensor([i]))
+        u.grad = None
+        (u*10).sum().backward()
+        held = u.grad.realize()
         step(Tensor([4.]))
-    assert w.grad.item() == 3.
+        assert w.item() == .75 and held.item() == 10.
+        assert_omitted(u)
+        u.grad = None
+        (u*5).sum().backward()
+        assert u.grad.item() == 5.
+
+
+@pytest.mark.parametrize('outside_step', [False, True])
+def test_accumulate_three_then_clear_outside_capture(outside_step):
+    from polygrad.nn.optim import SGD
+    w = Tensor([2.]).realize()
+    opt = SGD([w], lr=.125)
+
+    @Jit
+    def step(v):
+        loss = (w*v).sum()
+        loss.backward()
+        if outside_step:
+            w.grad.realize()
+        else:
+            opt.step()
+        return loss.realize()
+
+    with Context(TRAINING=1):
+        expected = 2.
+        for i in range(1, 10):
+            if i % 3 == 1:
+                opt.zero_grad()
+                total = 0
+            step(Tensor([float(i)]))
+            total += i
+            assert w.grad.item() == total
+            if outside_step and i % 3 == 0:
+                opt.step()
+            if not outside_step or i % 3 == 0:
+                expected -= .125 * total
+            assert w.item() == expected
+
+
+def test_capture_treats_a_lazy_supplied_accumulator_as_an_input():
+    w = Tensor([2.]).realize()
+
+    @Jit
+    def step(v):
+        (w*v).sum().backward()
+        return w.grad
+
+    assert step(Tensor([1.])).item() == 1
+    w.grad = Tensor([5.]) * 2.
+    assert step(Tensor([2.])).item() == 12
+    assert step(Tensor([3.])).item() == 15
+    assert w.grad.item() == 15
+
+
+@pytest.mark.parametrize('outside_step', [False, True])
+def test_weight_dependent_gradient_with_external_reset_matches_numpy(outside_step):
+    from polygrad.nn.optim import SGD
+    rng = np.random.default_rng(3)
+    sample = lambda *shape: (rng.standard_normal(shape) * .5).astype('f')
+    expected = sample(4, 3)
+    w = Tensor(expected.copy()).realize()
+    opt = SGD([w], lr=.1)
+
+    @Jit
+    def step(v):
+        loss = (v @ w).square().mean()
+        loss.backward()
+        if outside_step:
+            w.grad.realize()
+        else:
+            opt.step()
+        return loss.realize()
+
+    with Context(TRAINING=1):
+        for i in range(9):
+            if i % 3 == 0:
+                opt.zero_grad()
+                total = 0.
+            x = sample(8, 4)
+            total = total + x.T @ ((x @ expected) * np.float32(2 / 24))
+            step(Tensor(x).realize())
+            np.testing.assert_allclose(w.grad.numpy(), total, rtol=2e-5, atol=1e-6)
+            if outside_step and i % 3 == 2:
+                opt.step()
+            if not outside_step or i % 3 == 2:
+                expected -= np.float32(.1) * total
+            np.testing.assert_allclose(w.numpy(), expected, rtol=2e-5, atol=1e-6)

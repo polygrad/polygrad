@@ -38,12 +38,15 @@ int poly_jit_prepare_inputs(PolyCtx *ctx, PolyTensor **inputs, int n_inputs, boo
 /* Start warmup tracking, or close the synchronous author scope before
  * suspension. poly_jit_end_capture flushes the writes in either mode. */
 int poly_jit_set_author(PolyJit *jit, bool active);
-/* Bind a frontend-owned slot such as .grad. Returns 1 for persistent
+/* Record a persistent write during authoring. Returns 1 for persistent
  * owners, 0 for local temporaries, -1 on failure. */
 int poly_jit_record_effect(PolyCtx *ctx, PolyTensor *owner, PolyTensor *value);
 int poly_jit_begin_capture(PolyJit *jit, PolyTensor **inputs, int n_inputs);
 int poly_jit_end_capture(PolyJit *jit, PolyTensor **live_tensors, int n_live_tensors);
 void poly_jit_cancel_capture(PolyJit *jit);
+/* Resolve an output view of an implicit argument. The handle is borrowed
+ * until the next successful invocation or reset. */
+PolyTensor *poly_jit_bound_input(PolyJit *jit, PolyTensor *view);
 bool poly_jit_is_captured(PolyJit *jit);
 /* Check an old binding on replacement, before changing the Tensor roots. */
 bool poly_jit_uses_tensor(PolyJit *jit, PolyTensor *tensor);

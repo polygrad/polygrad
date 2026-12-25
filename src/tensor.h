@@ -49,6 +49,7 @@ struct PolyTensor {
   /* Tensor.grad owns a handle independently of any language wrapper. */
   PolyTensor *grad;
   bool is_param;
+  enum { POLY_GRAD_AUTO, POLY_GRAD_SUPPLIED, POLY_GRAD_INCOMPLETE } grad_state;
 };
 
 PolyTensor *poly_tensor_create_with_roots(

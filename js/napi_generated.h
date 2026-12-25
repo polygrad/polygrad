@@ -139,21 +139,17 @@ static napi_value napi_poly_get_tune(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
-static napi_value napi_poly_jit_record_effect(napi_env env, napi_callback_info info) {
-  napi_value argv[3];
-  size_t argc = 3;
+static napi_value napi_poly_jit_bound_input(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
-  if (argc != 3) {
-    napi_throw_type_error(env, NULL, "poly_jit_record_effect: wrong argument count");
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_jit_bound_input: wrong argument count");
     return NULL;
   }
-  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyJit *a0 = get_external_nullable(env, argv[0]);
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
-  PolyTensor *a2 = get_external_nullable(env, argv[2]);
-  int rc = poly_jit_record_effect(a0, a1, a2);
-  napi_value result;
-  NAPI_CALL(env, napi_create_int32(env, rc, &result));
-  return result;
+  return make_external(env, poly_jit_bound_input(a0, a1));
 }
 static napi_value napi_poly_jit_set_author(napi_env env, napi_callback_info info) {
   napi_value argv[2];

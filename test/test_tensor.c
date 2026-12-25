@@ -25,6 +25,7 @@
 #include "../src/model.h"
 #include "../src/device.h"
 #include "../src/error.h"
+#include "../src/engine/jit.h"
 #include "../src/engine/schedule.h"
 #include "../src/schedule/rangeify.h"
 #include "../src/nn/nn.h"
@@ -137,6 +138,82 @@ TEST(tensor, mixed_cat_promotes_before_padding_and_arithmetic) {
   for (int i = 0; i < n; i++)
     ASSERT_TRUE(topo[i]->op != POLY_OP_OR);
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+/* No language wrappers. The step uses dw and may also request du, the
+ * gradient consumed by a second optimizer outside the captured program. */
+TEST(tensor, jit_backward_binds_gradients_at_use) {
+  enum { RESET, ACCUMULATE, OUTSIDE, OMIT, REPLACE };
+  for (int mode = RESET; mode <= REPLACE; ++mode) {
+    PolyCtx *ctx = poly_ctx_new();
+    poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+    int64_t shape[] = {1};
+    float data[] = {0, 0, 1, 2, 3, 4, 5, 10}, got;
+    PolyTensor *t[8], *out[8];
+    for (int i = 0; i < 8; ++i)
+      t[i] = poly_tensor_from_host(ctx, data + i, sizeof(float), POLY_FLOAT32, shape, 1);
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, t, 8, out), 0);
+    PolyTensor *w = t[0], *u = t[1], *held = NULL;
+    PolyJit *jit = poly_jit_new(ctx);
+    float weight = 0, dw = 0;
+    for (int i = 1; i <= 5; ++i) {
+      PolyTensor *x = t[i + 1];
+      if (i == 4 && (mode == REPLACE || mode == OMIT)) {
+        PolyTensor *target = mode == REPLACE ? w : u;
+        if (mode == REPLACE) held = poly_tensor_retain(poly_tensor_grad(target));
+        ASSERT_INT_EQ(poly_tensor_set_grad(target, t[7]), 0);
+        if (mode == REPLACE) dw = 10;
+      }
+      if (i <= 2) {
+        ASSERT_INT_EQ(
+            i == 1 ? poly_jit_set_author(jit, true) : poly_jit_begin_capture(jit, &x, 1), 0
+        );
+        if (mode != ACCUMULATE && mode != REPLACE) ASSERT_INT_EQ(poly_tensor_set_grad(w, NULL), 0);
+        PolyTensor *both = poly_tensor_alu2(ctx, POLY_OP_ADD, w, u);
+        PolyTensor *product = poly_tensor_alu2(ctx, POLY_OP_MUL, both, x);
+        PolyTensor *loss = poly_tensor_sum(ctx, product, (int64_t[]){0}, 1, false);
+        ASSERT_INT_EQ(poly_tensor_backward(ctx, loss, NULL, t, 2), 0);
+        if (mode == OUTSIDE) ASSERT_NOT_NULL(poly_tensor_grad(u));
+        PolyTensor *update = poly_tensor_alu2(ctx, POLY_OP_SUB, w, poly_tensor_grad(w));
+        ASSERT_NOT_NULL(poly_tensor_assign(ctx, w, update));
+        ASSERT_INT_EQ(poly_jit_end_capture(jit, t, 2), 0);
+        poly_tensor_release(update);
+        poly_tensor_release(loss);
+        poly_tensor_release(product);
+        poly_tensor_release(both);
+      } else {
+        ASSERT_INT_EQ(poly_jit_run(jit, &x, 1), 0);
+      }
+      dw = mode == ACCUMULATE || mode == REPLACE ? dw + i : i;
+      weight -= dw;
+      ASSERT_INT_EQ(poly_tensor_read(ctx, w, &got, sizeof(got)), 0);
+      ASSERT_TRUE(got == weight);
+      ASSERT_INT_EQ(poly_tensor_read(ctx, poly_tensor_grad(w), &got, sizeof(got)), 0);
+      ASSERT_TRUE(got == dw);
+      if (mode == OUTSIDE) {
+        ASSERT_INT_EQ(poly_tensor_read(ctx, poly_tensor_grad(u), &got, sizeof(got)), 0);
+        ASSERT_TRUE(got == i);
+        ASSERT_INT_EQ(poly_tensor_set_grad(u, NULL), 0);
+      } else if (mode == OMIT && i == 4) {
+        ASSERT_PTR_EQ(poly_tensor_grad(u), NULL);
+        ASSERT_TRUE(ctx->last_error_severity == 2);
+        ASSERT_INT_EQ(poly_tensor_read(ctx, t[7], &got, sizeof(got)), 0);
+        ASSERT_TRUE(got == 10);
+      }
+      poly_ctx_collect(ctx);
+    }
+    if (mode == REPLACE) {
+      ASSERT_INT_EQ(poly_tensor_read(ctx, held, &got, sizeof(got)), 0);
+      ASSERT_TRUE(got == 6);
+    }
+    poly_tensor_release(held);
+    poly_jit_free(jit);
+    for (int i = 0; i < 8; ++i)
+      poly_tensor_release(t[i]);
+    ASSERT_INT_EQ(ctx->n_tensors, 0);
+    poly_ctx_destroy(ctx);
+  }
   PASS();
 }
 

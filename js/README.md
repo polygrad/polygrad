@@ -1127,18 +1127,21 @@ State updates such as BatchNorm statistics run on each call even when
 the function returns only the loss. When a step clears a weight
 gradient before reading it, replay publishes the final gradient, including
 any clipping. Separate JIT functions can train the same weights this way.
-If a step instead accumulates into an existing gradient, call `reset()`
-after clearing or replacing that gradient outside the function.
+A step that accumulates into an existing gradient uses the current
+buffer on each call. Clearing the slot between calls restarts addition
+from zero. A direct read of a missing gradient still fails.
 
-A JIT function that only calls `backward()` accumulates gradients on
-each batch. When the function also updates weights with an optimizer
-or a manual `assign`, unused gradients stay unset. This applies to
-arguments and to tensors captured from the surrounding scope, such as a
-dataset, targets or frozen layers. To keep `x.grad`, read or return it
-inside the function, supply it before warmup, or register `x` with a
-live optimizer before warmup. Realize it **before** the update if you
-need the derivative at the old weights. Call `reset()` before changing
-which gradients the step needs.
+A JIT function that only calls `backward()` accumulates gradients on each
+batch. When the function also updates weights, it skips unused gradients
+for inputs, frozen layers and other tensors. A previous `backward()` or
+membership in another optimizer does not request these gradients.
+
+To use `x.grad` outside the step, read or return it inside the step, or
+supply an initial gradient before warmup. Realize it **before** the update
+if you need the derivative at the old weights. Reading a gradient with
+a skipped contribution raises an error, including when a second optimizer
+reads it. Set `x.grad = null` to start a new accumulation. Use `reset()`
+to recapture a step that needs different gradients.
 
 `Tensor.replace` and `loadStateDict` invalidate captures that use the
 replaced storage. If the previous weight is still a lazy expression,

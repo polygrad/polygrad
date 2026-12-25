@@ -2285,7 +2285,24 @@ int poly_realize_tensors_in_scope(
   if (!ctx) return -1;
   if (!poly_tensor_capture_allows_realize(ctx, inputs, n)) return -1;
   if (!update_stats) ctx->stats_suppression_depth++;
-  int rc = poly_realize_tensors_impl(ctx, inputs, n, outputs);
+  /* Capture the optimizer's gradients together with its effects. This
+   * keeps them observable without recomputing them after the update. */
+  int rc;
+  if (ctx->jit_effects && ctx->optim_step && n > 0 && inputs && outputs) {
+    PolyTensor **batch = calloc((size_t)n, 4 * sizeof(*batch));
+    if (!batch)
+      rc = -1;
+    else {
+      int count = n;
+      memcpy(batch, inputs, (size_t)n * sizeof(*batch));
+      for (int i = 0; i < n; ++i)
+        if (inputs[i] && inputs[i]->grad) batch[count++] = inputs[i]->grad;
+      rc = poly_realize_tensors_impl(ctx, batch, count, batch + count);
+      if (!rc) memcpy(outputs, batch + count, (size_t)n * sizeof(*batch));
+      free(batch);
+    }
+  } else
+    rc = poly_realize_tensors_impl(ctx, inputs, n, outputs);
   if (!update_stats) ctx->stats_suppression_depth--;
   return rc;
 }
