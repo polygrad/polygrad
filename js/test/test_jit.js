@@ -142,7 +142,7 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   if (pg.core === 'wasm' && (pg.device === 'wasm' || pg.device === 'cpu')) {
     await test('lifetime: standalone Wasm softmax handles tails and nonfinite rows', async () => {
-      // PG-DIV-097. Check direct readback, capture and alternating JIT replays.
+      // PG-DIV-112. Check direct readback, capture and alternating JIT replays.
       for (const kernels of [false, true]) {
         const rt = await createRuntime({ kernels })
         const f = rt.jitAsync(x => x.softmax(-1))
@@ -232,7 +232,7 @@ async function runJitTests(pg, filter = '', createRuntime) {
   }
 
   await test('lifetime: masked attention refreshes the probability table on replay', async () => {
-    // PG-DIV-096. Odd sizes force a tail on each axis and cross the Wasm reuse threshold.
+    // PG-DIV-111. Odd sizes force a tail on each axis and cross the Wasm reuse threshold.
     const heads = 2, rows = 33, keys = 63, cols = 47
     for (const kernels of [false, true]) {
       const rt = await createRuntime({ kernels })

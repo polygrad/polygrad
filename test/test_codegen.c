@@ -235,7 +235,7 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
 }
 
 TEST(codegen, wasm_softmax_matches_only_stable_last_axis_outputs) {
-  /* PG-DIV-097. Large bounds here only construct graphs. */
+  /* PG-DIV-112. Large bounds here only construct graphs. */
   const struct {
     int rows, width, axis, enabled;
     PolyDevice device;
@@ -313,7 +313,7 @@ TEST(codegen, wasm_softmax_rejects_similar_normalized_exponentials) {
 }
 
 TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
-  /* PG-DIV-096. Check the physical rewrite, its fixed point and both
+  /* PG-DIV-111. Check the physical rewrite, its fixed point and both
    * memory bounds without executing or allocating the large test tables. */
   const struct {
     int rows, k, n, batches, enabled;
@@ -4914,7 +4914,7 @@ TEST(codegen, render_vecadd) {
 
   /* Pinned cstyle.py:194,232-237 inlines a single-consumer ALU unless
    * EXPAND_SSA is enabled. */
-  /* PG-DIV-095 keeps the optimization boundary on the typed function. */
+  /* PG-DIV-110 keeps the optimization boundary on the typed function. */
   ASSERT_NOT_NULL(strstr(src, "__attribute__((noinline))\n#endif\nvoid vecadd("));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data0"));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data1"));

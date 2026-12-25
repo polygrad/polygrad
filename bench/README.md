@@ -113,7 +113,7 @@ sum over the same last axis. Fixed FP32 outputs with 32 to 4,096 columns
 and 2,048 to 8,388,608 elements qualify. A view may need a separate
 contiguous copy. The `attention` case exercises a different policy below.
 
-[PG-DIV-097](../test/fixtures/parity_divergences.json) specializes
+[PG-DIV-112](../test/fixtures/parity_divergences.json) specializes
 [Tinygrad's xexp2](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/codegen/decomp/transcendental.py#L193-L218)
 for nonpositive arguments and reuses its polynomial. Each SIMD lane
 accumulates a compensated sum. A scalar tail handles up to three remaining
@@ -143,7 +143,7 @@ extending the selection bounds.
 
 ## Wasm attention
 
-[PG-DIV-096](../test/fixtures/parity_divergences.json) keeps the
+[PG-DIV-111](../test/fixtures/parity_divergences.json) keeps the
 [pinned softmax](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L660-L688)
 and stores its result once before the product with batched values. The
 [Wasm provider](../src/kernels/portable.c) selects fixed FP32 products with

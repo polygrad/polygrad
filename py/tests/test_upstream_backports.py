@@ -520,7 +520,7 @@ def test_interpolate_single_aligned_output():
     (np.int32, 'ADD', 3), (np.float32, 'ADD', 3),
 ])
 def test_x86_spilled_reduction_accumulators(dtype, op, depth):
-    """PG-DIV-094. More live accumulators than registers, including nested loops."""
+    """PG-DIV-109. More live accumulators than registers, including nested loops."""
     from polygrad.uop.ops import AxisType, KernelInfo, Ops, UOp
     with Runtime(device='X86') as rt:
         rows, width = 25, 17

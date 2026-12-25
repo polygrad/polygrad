@@ -185,7 +185,7 @@
       "src/kernels/gemm.c": "c09920b57984e703a1de79d012b3bcfb907f7447db67198bc09474d113a304fb",
       "src/kernels/kernels.h": "5d9eaa57597e00a3b524087ff055717ad164fb4328d8ebe802c73b71be5ccb95",
       "src/kernels/match.c": "5b3c5a7debd13548ae776bacad1d3ebad586b7060a4a9e3843024288a3b8d0ef",
-      "src/kernels/portable.c": "5e5fd549a2656e52f0dfa6032535749ef6d0cfd0f76cf0b51ec6c6e464729654",
+      "src/kernels/portable.c": "a8a6bacd08931549e9df0cf52f30e81214855f284889b78e63b640f8feae6daf",
       "src/kernels/segment.c": "cf97a206187ecc7137791d5439d576d31f091af6338c948c8596e12719d9eb0d",
       "src/kernels/select.c": "09020ef0fa2fb30920742d94708ce535d69ca2d35d1d6ce079ef1df397ee287e",
       "src/kernels/webgpu.c": "38a3b450cfbb1c73d03e9c4bb272f8c36359437a96030a105fdf5b58de2ff5ec",
@@ -260,7 +260,7 @@
       "src/placer.c": "9fedf1851b32908bfc67bced629ae1039de86c98cb92f589e771102da227710a",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
-      "src/renderer/cstyle.c": "d229165999d78d309166f3a712a80a03b5ac667ecbee71253e929a5ea36803ac",
+      "src/renderer/cstyle.c": "e782c30559aacbae6ed6a57e5271adc65f15a1d89e9b2c51dbae8619a8239a4a",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "22e246f28287fcae55d5ccea4478a84a9ae5b44980867b89fe025c2cc2938f28",
       "src/renderer/isa/x86.c": "fb98c165e4e49759f071c4066bc05434b6ca82867ca67f093c734a77a3c0af5d",
@@ -875,7 +875,7 @@
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
       "disposition": "false_positive",
-      "rationale": "label_pos_add only increments n_labels after successful allocation and assignment. label_pos_find returns -1 for an empty table, and the caller rejects negative lookup results before labels[li]. Thus a null label table cannot yield the successful lookup needed for this read. Clang 14 reports the same read as at line 5325 before PG-DIV-094. The entire label lookup, allocation and fixup code is unchanged."
+      "rationale": "label_pos_add only increments n_labels after successful allocation and assignment. label_pos_find returns -1 for an empty table, and the caller rejects negative lookup results before labels[li]. Thus a null label table cannot yield the successful lookup needed for this read. Clang 14 reports the same read as at line 5325 before PG-DIV-109. The entire label lookup, allocation and fixup code is unchanged."
     },
     {
       "path": "src/renderer/wasm.c",
