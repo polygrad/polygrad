@@ -440,22 +440,14 @@ static PolyUOp *poly_transform_to_call_fail(
   return NULL;
 }
 
-static bool poly_transform_to_call_after_store_assign(
-    PolyUOp *u,
-    PolyUOp **out_target,
-    PolyUOp **out_store
-) {
-  if (!u || u->op != POLY_OP_AFTER || u->n_src < 2 || !u->src[0]) return false;
-  PolyUOp *target = u->src[0];
-  for (int i = 1; i < u->n_src; i++) {
-    PolyUOp *store = u->src[i];
-    if (!store || store->op != POLY_OP_STORE || store->n_src < 2) continue;
-    if (store->src[0] != target) continue;
-    if (out_target) *out_target = target;
-    if (out_store) *out_store = store;
-    return true;
-  }
-  return false;
+/* Only AFTER(target, STORE(target, ...)) is a single assignment. */
+static PolyUOp *callify_assignment(PolyUOp *u) {
+  if (u->op != POLY_OP_AFTER || u->n_src != 2 || poly_uop_is_bound_var(u)) return NULL;
+  PolyUOp *store = u->src[1];
+  return store && u->src[0] && store->op == POLY_OP_STORE && store->n_src >= 2 &&
+                 store->src[0] == u->src[0]
+             ? store
+             : NULL;
 }
 
 static bool collect_ordered_buffers(PolyCtx *ctx, PolyUOp *sink, CallifyUOps *ordered);
@@ -603,16 +595,6 @@ static PolyUOp *poly_callify_rebuild_without_tag(PolyCtx *ctx, PolyUOp *u, PolyU
   return poly_uop(ctx, u->op, u->dtype, src ? src : u->src, u->n_src, u->arg);
 }
 
-static bool poly_callify_append_tag_original(
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *original,
-    int64_t *out_id
-) {
-  if (!tctx || !original || !out_id) return false;
-  *out_id = tctx->tag_orig.n;
-  return callify_uops_push(&tctx->tag_orig, original);
-}
-
 static bool poly_callify_publish_tagged_originals(
     PolyTransformToCallCtx *tctx,
     PolyUOp *tagged,
@@ -630,23 +612,6 @@ static bool poly_callify_publish_tagged_originals(
       return false;
   }
   return true;
-}
-
-/* Pinned callify.py:14-17 tags only previously untagged UOps and stores the
- * original in AllocCtx.uop_list. Polygrad's existing tag/tag_arg CSE metadata
- * represents the one-element tuple for this pass; it is stripped before
- * scheduling and never becomes Tensor or context state. */
-static PolyUOp *poly_callify_tag_uop(
-    PolyCtx *ctx,
-    PolyTransformToCallCtx *tctx,
-    PolyUOp *original,
-    PolyUOp *u
-) {
-  if (!ctx || !tctx || !original || !u) return NULL;
-  if (u->tag != 0 || u->tag_arg.kind != POLY_ARG_NONE) return u;
-  int64_t id = -1;
-  if (!poly_callify_append_tag_original(tctx, original, &id)) return NULL;
-  return poly_callify_rebuild_with_tag_ids(ctx, u, NULL, &id, 1);
 }
 
 static PolyUOp *poly_callify_merge_tagged_uops(
@@ -675,43 +640,39 @@ static PolyUOp *poly_callify_merge_tagged_uops(
   return ret;
 }
 
-static bool poly_callify_copy_from_creation(PolyUOp *copy) {
-  if (!copy || copy->op != POLY_OP_COPY || copy->n_src < 1) return false;
-  PolyDevice source_device = poly_uop_device(copy->src[0]);
-  return source_device == POLY_DEVICE_HOST || source_device == POLY_DEVICE_DISK;
+static bool callify_needs_tag(PolyTransformToCallCtx *tctx, PolyUOp *u) {
+  if (u->tag || u->tag_arg.kind != POLY_ARG_NONE) return false;
+  if (u->op == POLY_OP_COPY && u->n_src) {
+    PolyDevice source = poly_uop_device(u->src[0]);
+    if (source == POLY_DEVICE_HOST || source == POLY_DEVICE_DISK) return true;
+  }
+  return u->op == POLY_OP_CONTIGUOUS || callify_assignment(u) ||
+         poly_map_get(tctx->requested_bases, poly_ptr_hash(u), u, poly_ptr_eq);
 }
 
-static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *u, PolyUOp *ret) {
-  /* tensor.py:disk_copy_is_buffer publishes an independent file BUFFER;
-   * the COPY remains an effect, with an empty tag to prevent materialization
-   * as a compute kernel. The allocator makes both identities see the file. */
-  if (ret->op == POLY_OP_COPY && poly_uop_device(ret) == POLY_DEVICE_DISK && ret->tag == 0) {
+/* add_tags changes only metadata. Rebuild the parent with its new sources
+ * and tag together so a nested write never interns a throwaway parent. */
+static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *u, PolyUOp **src) {
+  PolyUOp *ret;
+  /* disk_copy_is_buffer keeps an empty tag. PG-DIV-094 keeps a creation
+   * COPY independent of any assignment that consumes it. */
+  if (u->op == POLY_OP_COPY && poly_uop_device(u) == POLY_DEVICE_DISK && !u->tag) {
     PolyUOp *buffer = poly_transform_to_call_empty_buffer_like(
-        ctx, tctx, ret->dtype, poly_uop_max_shape_cached(ctx, ret), ret
+        ctx, tctx, u->dtype, poly_uop_max_shape_cached(ctx, u), u
     );
     if (!buffer || !poly_transform_to_call_cache_replacement(tctx, u, buffer)) return NULL;
-    ret = poly_callify_rebuild_with_tag_ids(ctx, ret, NULL, NULL, 0);
-    if (!ret) return NULL;
-  } else if (ret->op == POLY_OP_COPY && poly_callify_copy_from_creation(ret)) {
-    ret = poly_callify_tag_uop(ctx, tctx, u, ret);
-    if (!ret) return NULL;
+    ret = poly_callify_rebuild_with_tag_ids(ctx, u, src, NULL, 0);
+  } else if (callify_needs_tag(tctx, u)) {
+    int64_t id = tctx->tag_orig.n;
+    if (!callify_uops_push(&tctx->tag_orig, u)) return NULL;
+    ret = poly_callify_rebuild_with_tag_ids(ctx, u, src, &id, 1);
+  } else {
+    ret = src ? poly_rebuild_with_sources(ctx, u, src) : u;
   }
+  if (!ret) return NULL;
 
-  PolyUOp *assign_store = NULL;
-  bool has_assignment_effect = !poly_uop_is_bound_var(ret) &&
-                               poly_transform_to_call_after_store_assign(ret, NULL, &assign_store);
-  bool assignment = has_assignment_effect && ret->n_src == 2 && ret->src[1] == assign_store;
-  if (assignment) {
-    ret = poly_callify_tag_uop(ctx, tctx, u, ret);
-    if (!ret) return NULL;
-
-    /* PG-DIV-094: a creation COPY on the RHS can have other readers.
-     * Its tag must resolve to its own buffer, independently of the STORE. */
-  }
-
-  /* Pinned apply_after records the original untagged AFTER immediately, even
-   * when bottom-up child tagging rebuilt the pass-local occurrence. Tagged
-   * assignment candidates publish only if their provenance reaches finalize. */
+  /* Untagged AFTERs publish immediately. Tagged writes publish only if
+   * they survive the early rewrite and reach finalize_after. */
   if (ret->op == POLY_OP_AFTER && !poly_uop_is_bound_var(ret)) {
     PolyUOp *base = ret->n_src >= 1 ? ret->src[0] : NULL;
     while (base && base->op == POLY_OP_AFTER && base->n_src >= 1)
@@ -724,17 +685,6 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
     }
   }
 
-  if (ret->op == POLY_OP_CONTIGUOUS) {
-    ret = poly_callify_tag_uop(ctx, tctx, u, ret);
-    if (!ret) return NULL;
-  }
-
-  if (tctx->requested_bases &&
-      poly_map_get(tctx->requested_bases, poly_ptr_hash(u), u, poly_ptr_eq)) {
-    ret = poly_callify_tag_uop(ctx, tctx, u, ret);
-    if (!ret) return NULL;
-  }
-
   return ret;
 }
 
@@ -742,17 +692,22 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
  * already visits arguments before callers and skips CALL/FUNCTION bodies.
  * Keep whole AFTERs, deduplicating identities that coincide after untagging
  * (tinygrad tensor.py:178-207). */
-static PolyUOp *callify_finalize(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *ret) {
-  if (ret->op == POLY_OP_AFTER && !poly_uop_is_bound_var(ret)) {
-    if (poly_callify_tag_ids(ret, NULL, NULL)) {
-      PolyUOp *replacement = poly_transform_to_call_after_result_buffer(ctx, ret);
-      if (!replacement || !poly_callify_publish_tagged_originals(tctx, ret, replacement))
-        return NULL;
-      ret = poly_callify_rebuild_without_tag(ctx, ret, NULL);
-      if (!ret) return NULL;
-    }
-  } else if (ret->op != POLY_OP_COPY || poly_uop_device(ret) != POLY_DEVICE_DISK) {
-    return ret;
+static PolyUOp *callify_finalize(
+    PolyCtx *ctx,
+    PolyTransformToCallCtx *tctx,
+    PolyUOp *u,
+    PolyUOp **src
+) {
+  bool after = u->op == POLY_OP_AFTER && !poly_uop_is_bound_var(u);
+  PolyUOp *ret;
+  if (after && poly_callify_tag_ids(u, NULL, NULL)) {
+    ret = poly_callify_rebuild_without_tag(ctx, u, src);
+    PolyUOp *replacement = ret ? poly_transform_to_call_after_result_buffer(ctx, ret) : NULL;
+    if (!replacement || !poly_callify_publish_tagged_originals(tctx, u, replacement)) return NULL;
+  } else {
+    ret = src ? poly_rebuild_with_sources(ctx, u, src) : u;
+    if (!ret || (!after && (ret->op != POLY_OP_COPY || poly_uop_device(ret) != POLY_DEVICE_DISK)))
+      return ret;
   }
   return poly_transform_to_call_append_store(tctx, ret) ? ret : NULL;
 }
@@ -1316,11 +1271,8 @@ static PolyUOp *callify_early(
    * to that final buffer. This is required for placement targets such as a
    * creation-device COPY: leaving AFTER -> COPY in the live-Tensor map keeps
    * the old imported bytes current after the assignment has executed. */
-  PolyUOp *assign_target = NULL;
-  PolyUOp *assign_store = NULL;
-  if (!poly_uop_is_bound_var(ret) && ret->n_src == 2 &&
-      poly_transform_to_call_after_store_assign(ret, &assign_target, &assign_store) &&
-      ret->src[1] == assign_store && assign_store->n_src == 2 &&
+  PolyUOp *assign_store = callify_assignment(ret);
+  if (assign_store && assign_store->n_src == 2 &&
       !poly_transform_to_call_after_result_buffer(ctx, ret)) {
     /* PG-DIV-023: a realized RHS still needs independent destination storage
      * and publication of the assignment's tag. Eliding this materialization
@@ -1534,14 +1486,16 @@ static PolyUOp *callify_rewrite(
           break;
         }
         args.n -= node->n_src;
-        ret = f->changed ? poly_rebuild_with_sources(ctx, node, args.items + args.n) : node;
-        if (!ret) goto fail;
+        PolyUOp **src = f->changed ? args.items + args.n : NULL;
         if (pass == CALLIFY_TAG)
-          ret = callify_tag(ctx, tctx, node, ret);
+          ret = callify_tag(ctx, tctx, node, src);
         else if (pass == CALLIFY_FINALIZE)
-          ret = callify_finalize(ctx, tctx, ret);
-        else
+          ret = callify_finalize(ctx, tctx, node, src);
+        else {
+          ret = src ? poly_rebuild_with_sources(ctx, node, src) : node;
+          if (!ret) goto fail;
           ret = callify_early(ctx, tctx, node, ret, &f->action);
+        }
         if (!ret) goto fail;
         if (f->action != COMPLETE) {
           u = ret;

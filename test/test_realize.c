@@ -3760,6 +3760,35 @@ TEST(realize, transform_to_call_deep_assignment_views) {
   PASS();
 }
 
+static void count_buffer_writes(const void *key, void *value, void *count) {
+  (void)value;
+  const PolyUOp *u = key;
+  if (u->op == POLY_OP_AFTER && u->src[0]->op == POLY_OP_BUFFER) (*(int *)count)++;
+}
+
+TEST(realize, nested_stores_rebuild_sources_and_tags_together) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *inner = poly_uop_after(
+      ctx, a,
+      poly_uop_store_val(ctx, a, poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, a, poly_arg_none()))
+  );
+  PolyUOp *outer = poly_uop_after(ctx, b, poly_uop_store_val(ctx, b, inner));
+  PolyUOp *out = NULL;
+  PolyUOp *call = poly_transform_to_call(ctx, &outer, 1, &out);
+  ASSERT_NOT_NULL(call);
+  ASSERT_PTR_EQ(out, b);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_STORE), 2);
+  /* Each write needs at most its original and tagged form. A parent with
+   * only its children retagged would stay interned until collection. */
+  int writes = 0;
+  poly_map_foreach(ctx->uop_storage, count_buffer_writes, &writes);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(writes <= 4);
+  PASS();
+}
+
 TEST(realize, transform_to_call_nested_view_effects) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);

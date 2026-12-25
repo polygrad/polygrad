@@ -167,7 +167,7 @@
       "src/engine/capability.c": "0e1a3a77e2eaadae6124d908cbcdd203a0f0f325a4e6105e9ee5b3fc98e37e21",
       "src/engine/jit.c": "d5b65c23333b859bd8f0efb3829824f6c3bf2390b25d0c0c6bbd8de047bae8ee",
       "src/engine/jit.h": "812bc0f783c03c06c4d024f08d0ac16dcd3080d8f070c10bb7c9d6bbeed408e6",
-      "src/engine/realize.c": "8a3a876cb7df2ad75085f1230b5a3546fa96264354fa9c57e09a816297d419e3",
+      "src/engine/realize.c": "e33254669db34a8625240922841cc23b67078a5aa09efc1b2b2760cd69d2b034",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
       "src/engine/schedule.c": "31a21376d16e5bde363d33dc01a6ac286725bf3ff3e51bf2f1b3978f43af8425",
       "src/engine/schedule.h": "4890eafe25bb04560255f812afe4f55816e8423bb4794de5ffa600b6946270d7",
@@ -411,7 +411,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 910,
+      "line": 865,
       "column": 23,
       "message": "Array access (from variable 'deps') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -420,7 +420,7 @@
     },
     {
       "path": "src/engine/realize.c",
-      "line": 960,
+      "line": 915,
       "column": 46,
       "message": "Access to field 'dtype' results in a dereference of a null pointer (loaded from variable 'source')",
       "checker": "core.NullDereference",
