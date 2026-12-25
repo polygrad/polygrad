@@ -4,6 +4,7 @@ from .. import _ffi
 import ctypes
 import functools
 import math
+from weakref import WeakValueDictionary
 from ..dtype import dtypes, least_upper_dtype, to_dtype
 from ..helpers import TRAINING
 from ..tensor import Tensor, _jit_author
@@ -77,7 +78,7 @@ def _run_steps(steps, realize):
         if realize:
             author = getattr(_jit_author, 'effects', None)
             if author is not None:
-                author._training_step(scheduled)
+                author._training_step(ctx)
                 scheduled.extend(g for _, _, _, grads in steps for g in grads)
             scheduled[0].realize(*scheduled[1:])
         success = True
@@ -85,6 +86,16 @@ def _run_steps(steps, realize):
             return scheduled
     finally:
         _ffi._lib.poly_optim_end_step(ctx, success)
+
+
+# An optimizer outside the JIT can consume an accumulated gradient.
+_live_optimizers = WeakValueDictionary()
+
+
+def _parameter_ids(ctx):
+    # Other runtimes can create or dispose optimizers concurrently.
+    return {id(p) for ref in _live_optimizers.valuerefs()
+            if (opt := ref()) is not None and opt._ctx == ctx for p in opt.params}
 
 
 class Optimizer:
@@ -135,6 +146,7 @@ class Optimizer:
             raise RuntimeError("cannot prepare optimizer parameters")
         # lr is replaceable; ownership stays with the Tensor we allocated.
         self._owned_lr = self.lr if lr_tensor is None else None
+        _live_optimizers[id(self)] = self
 
     def _new_optim_param(self):
         shapes = [(self.pos_params[-1],)] if self.fused else [p.shape for p in self.params]
@@ -201,6 +213,7 @@ class Optimizer:
         if self._disposed:
             return
         self._disposed = True
+        _live_optimizers.pop(id(self), None)
         for tensor in self._state_args()[4]:
             tensor.dispose()
         if self._owned_lr is not None:

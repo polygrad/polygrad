@@ -1048,7 +1048,7 @@ class Tensor:
         if author is not None:
             if author.call_count and self._grad is not None and id(self) not in author._grads:
                 author._grads[id(self)] = (weakref.ref(self), weakref.ref(self._grad))
-            elif not author.call_count and author._grad_inputs.get(id(self), False) is None:
+            elif not author.call_count and author._grad_inputs.get(id(self)) is None:
                 author._grad_inputs[id(self)] = False
         return self._grad
 
@@ -1060,7 +1060,7 @@ class Tensor:
         if value is None and author is not None and id(self) not in author._grads:
             if author.call_count:
                 author._grad_outputs[id(self)] = None
-            elif id(self) in author._grad_inputs:
+            else:
                 author._grad_inputs[id(self)] = True
         self._grad = value
 
@@ -1297,7 +1297,7 @@ class Tensor:
         if self._grad is not None:
             author = getattr(_jit_author, 'effects', None)
             if author is not None and id(self) in author._grads:
-                author._training_step((self,))
+                author._training_step(self._ctx, (self,))
         self._data = None
         return self
 
@@ -4323,12 +4323,13 @@ class Tensor:
             assert grad_tensor.shape == target.shape, (
                 f'grad shape must match tensor shape, {grad_tensor.shape!r} != {target.shape!r}'
             )
-            if target._grad is not None:
-                target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
-            else:
+            fresh = target._grad is None
+            if fresh:
                 target._grad = grad_tensor
+            else:
+                target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
             if author is not None:
-                author._record_grad(target)
+                author._record_grad(target, fresh)
         return self
 
     # --- Representation ---

@@ -767,11 +767,13 @@ after clearing or replacing that gradient outside the function.
 
 A JIT function that only calls `backward()` accumulates gradients on
 each batch. When the function also updates weights with an optimizer
-or a manual `assign`, unused batch gradients stay unset. To keep
-`x.grad`, read or return it inside the function, supply it before
-warmup, or include `x` among the parameters. Realize it **before**
-the update if you need the derivative at the old weights. To start
-supplying a gradient after warmup, call `reset()` first.
+or a manual `assign`, unused gradients stay unset. This applies to
+arguments and to tensors captured from the surrounding scope, such as a
+dataset, targets or frozen layers. To keep `x.grad`, read or return it
+inside the function, supply it before warmup, or register `x` with a
+live optimizer before warmup. Realize it **before** the update if you
+need the derivative at the old weights. Call `reset()` before changing
+which gradients the step needs.
 
 `Tensor.replace` and `load_state_dict` invalidate captures that use the
 replaced storage. If the previous weight is still a lazy expression,

@@ -76,7 +76,13 @@ function createBoundOptim(runtime) {
       }))
   }
 
+  // Another live optimizer can consume this gradient outside the JIT.
+  const owners = new WeakMap()
+  const active = ref => ref.deref()?._disposed === false
+
   class Optimizer {
+    static _owns(t) { return owners.get(t)?.some(active) }
+
     constructor(params, lr = 0.001, opts = {}) {
       const lrTensor = lr instanceof Tensor ? lr : null
       this._disposed = false
@@ -103,6 +109,11 @@ function createBoundOptim(runtime) {
         p._requireLive()
         return p._tensor
       }))) throw new Error('cannot register parameters')
+      const owner = [new WeakRef(this)]
+      for (const p of this.params) {
+        const previous = owners.get(p)
+        owners.set(p, previous ? owner.concat(previous.filter(active)) : owner)
+      }
     }
 
     _newOptimParam() {

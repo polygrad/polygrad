@@ -264,7 +264,7 @@ def _input_info(names, inputs, explicit_var_bindings):
 
 def _tensor_array(inputs):
     n = len(inputs)
-    arr = (_ffi._ptr * max(1, n))()
+    arr = (_ffi._ptr * n)()
     for i, t in enumerate(inputs):
         if not t._tensor:
             raise JitError('JIT input Tensor has been disposed')
@@ -308,38 +308,41 @@ class TinyJit:
         self.reset()
 
     def _invoke(self, inputs, args, kwargs):
-        # Inputs are potential gradient destinations. The warmup identifies
-        # which ones are read or reset, and which an optimizer leaves unused.
         if not self.call_count:
-            self._grads = {}
-            self._grad_inputs = {id(t): None if t._grad is None else False for t in inputs}
-        else:
-            self._grads = {id(inputs[i]): None for i, slot in self._grad_inputs.items() if slot is None}
-            self._grad_outputs = {}
+            self._grad_inputs = {}
         _author.effects = self
         try:
             ret = self.fxn(*args, **kwargs)
             if not self.call_count:
-                slots = {}
-                for i, t in enumerate(inputs):
-                    k = id(t)
-                    if k not in self._grads:
+                # A batch may be passed or closed over. Only arguments need
+                # position-based rebinding as the caller rotates batches.
+                positions = {id(t): i for i, t in enumerate(inputs)}
+                slots, frozen = [], []
+                for k, ref in self._grads.items():
+                    t = ref()
+                    if t is None or not t._tensor:
                         continue
-                    if self._grads[k] is None and self._grad_inputs[k] is None:
-                        t._grad = slots[i] = None
+                    clear = self._grad_inputs.get(k, False)
+                    if clear is None:
+                        t._grad = None
+                        if k in positions:
+                            slots.append((positions[k], None))
+                        else:
+                            frozen.append(ref)
                         continue
                     if t._grad is not None:
                         self._record_effect(t)
-                    slots[i] = bool(self._grad_inputs[k]), t._grad is not None
-                self._grad_inputs = slots
+                    if k in positions:
+                        slots.append((positions[k], (clear, t._grad is not None)))
+                self._grad_inputs = slots, frozen
                 self._grads.clear()
             else:
                 offset = -1
-                for i, slot in reversed(self._grad_inputs.items()):
-                    x = inputs[i]
-                    self._grads.pop(id(x), None)
+                for i, slot in reversed(self._grad_inputs[0]):
                     if slot is None:
                         continue
+                    x = inputs[i]
+                    self._grads.pop(id(x), None)
                     clear, keep = slot
                     if clear and keep and x._grad is not None:
                         x._grad = inputs[offset].assign(x._grad)
@@ -354,6 +357,7 @@ class TinyJit:
                         self._grad_outputs[k] = (entry[0], t._grad)
                     else:
                         del self._grad_outputs[k]
+                self._grads = {k: v for k, v in self._grads.items() if v is not None}
                 for k, (ref, _) in self._grads.items():
                     if (t := ref()) is not None and t._grad is None:
                         self._grads[k] = (ref, None)
@@ -367,22 +371,30 @@ class TinyJit:
             raise JitError('failed to record gradient')
         return status
 
-    def _record_grad(self, t):
+    def _record_grad(self, t, fresh):
         k = id(t)
-        if (not self.call_count and k in self._grad_inputs) or self._record_effect(t):
-            if not self.call_count or k not in self._grads:
-                self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
-
-    def _training_step(self, targets):
-        # Warmup declares the batch gradients needed by an update. A later
-        # read in the same callback can still request an unscheduled result.
         if not self.call_count:
-            for t in targets:
-                if self._grad_inputs.get(id(t), False) is None:
-                    self._grad_inputs[id(t)] = False
-            for k, clear in self._grad_inputs.items():
-                if clear is None and k in self._grads:
-                    self._grads[k] = None
+            if not fresh and k not in self._grads:
+                self._grad_inputs.setdefault(k, False)
+            # Bind a requested reduction before clipping can replace the
+            # slot. Its layout must match capture on the first step too.
+            if self._grad_inputs.get(k) is not None:
+                self._record_effect(t)
+            self._grads[k] = weakref.ref(t)
+        elif self._record_effect(t) and k not in self._grads:
+            self._grads[k] = (weakref.ref(t), weakref.ref(t._grad))
+
+    def _training_step(self, ctx, targets=()):
+        # Warmup builds lazy derivatives. None marks a candidate to drop,
+        # False a requested accumulator, True a reset before backward.
+        # Reading the slot later in the callback can still request it.
+        if not self.call_count:
+            from .nn.optim import _parameter_ids
+            keep = _parameter_ids(ctx)
+            keep.update(map(id, targets))
+            for k in self._grads:
+                if self._grad_inputs.get(k) is None:
+                    self._grad_inputs[k] = False if k in keep else None
 
     def __copy__(self):
         return type(self)(self.fxn, prune=self.prune, _runtime=self._runtime)
@@ -480,12 +492,13 @@ class TinyJit:
                     positional = False
                     break
         names, inputs, variables = (range(len(args)), args, ()) if positional else _input_tensors(args, kwargs)
-        if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
-            raise JitError('JIT inputs must share the bound Runtime')
         # Zero-input programs use the ordinary Tensor factory's context.
         # An isolated context must own the JIT explicitly via Runtime.jit.
         if self._runtime is not None:
             ctx = self._runtime._ctx
+            for t in inputs:
+                if t._ctx != ctx:
+                    raise JitError('JIT inputs must share the bound Runtime')
         elif inputs:
             ctx = inputs[0]._ctx
         else:
@@ -497,15 +510,28 @@ class TinyJit:
             return ret
         explicit_var_bindings = _bound_var_items(variables, ctx) if variables else ()
         publish = []
-        if self.call_count and self._grad_inputs:
+        if not self.captured:
+            self._grads.clear()
+            self._grad_outputs.clear()
+        if self.call_count:
+            bindings, frozen = self._grad_inputs
+            for ref in frozen:
+                if (x := ref()) is not None:
+                    if x._grad is not None:
+                        raise JitError('supply the input gradient before warmup')
+                    if not self.captured:
+                        self._grads[id(x)] = None
+        if self.call_count and bindings:
             slots = []
-            for index, binding in self._grad_inputs.items():
+            for index, binding in bindings:
                 if index >= len(inputs):
                     raise JitError('args mismatch in jit')
                 x = inputs[index]
                 if binding is None:
                     if x._grad is not None:
                         raise JitError('supply the input gradient before warmup')
+                    if not self.captured:
+                        self._grads[id(x)] = None
                     continue
                 clear, keep = binding
                 g = x.zeros_like() if clear or x._grad is None else x._grad

@@ -22,8 +22,11 @@ def test_jit_pending_batchnorm_state():
 
 @pytest.mark.parametrize('square', [False, True])
 @pytest.mark.parametrize('read', [False, True])
-def test_jit_pending_accumulators(square, read):
+@pytest.mark.parametrize('param', [True, False])
+def test_jit_pending_accumulators(square, read, param):
     a, b = Tensor([1., 2.]).realize(), Tensor([3., 4.]).realize()
+
+    b.is_param_(param)
 
     @Jit
     def step(x):
@@ -271,9 +274,10 @@ def test_clear_input_after_backward():
     assert y.grad is None and held.item() == 16
 
 
+@pytest.mark.parametrize('closed', [False, True])
 @pytest.mark.parametrize('manual', [False, True])
 @pytest.mark.parametrize('mode', ['none', 'read', 'return', 'seed'])
-def test_jit_step_only_retains_requested_input_gradients(manual, mode):
+def test_jit_step_only_retains_requested_input_gradients(closed, manual, mode):
     from polygrad.nn.optim import SGD
 
     w = Tensor([2.]).realize()
@@ -283,7 +287,8 @@ def test_jit_step_only_retains_requested_input_gradients(manual, mode):
         x.grad = Tensor([10.]).realize()
 
     @Jit
-    def step(v, target):
+    def step(*args):
+        v, target = (x, y) if closed else args
         opt.zero_grad()
         loss = (w * v + target).sum()
         loss.backward()
@@ -295,6 +300,7 @@ def test_jit_step_only_retains_requested_input_gradients(manual, mode):
             opt.step()
         return (loss, v.grad) if mode == 'return' else loss
 
+    args = () if closed else (x, y)
     with Context(TRAINING=1):
         expected = 10. if mode == 'seed' else 0.
         for i in range(4):
@@ -303,7 +309,7 @@ def test_jit_step_only_retains_requested_input_gradients(manual, mode):
             # has not run yet when the JIT realizes its results.
             late = not manual and mode in ('return', 'seed')
             expected += 2 - .125*(i + late)
-            result = step(x, y)
+            result = step(*args)
             assert w.item() == 2 - .125*(i+1)
             assert w.grad.item() == 1
             assert y.grad is None
@@ -316,8 +322,120 @@ def test_jit_step_only_retains_requested_input_gradients(manual, mode):
         # A new accumulator cannot silently become an unbound batch slot.
         y.grad = Tensor([11.]).realize()
         with pytest.raises(JitError, match='gradient'):
-            step(x, y)
+            step(*args)
         assert w.item() == 1.5 and y.grad.item() == 11.
+
+
+@pytest.mark.parametrize('use', ['read', 'other_optimizer', 'disposed', 'expired'])
+def test_jit_frozen_layer_and_external_gradient(use):
+    from polygrad.nn.optim import SGD
+
+    w, y = Tensor([10.]).realize(), Tensor([1.]).realize()
+    opt = SGD([w], lr=.125)
+    if use == 'read':
+        y.is_param_(False)
+    else:
+        other = SGD([y], lr=.125)
+        if use == 'disposed':
+            other.dispose()
+        if use == 'expired':
+            del other
+
+    @Jit
+    def step(x):
+        opt.zero_grad()
+        loss = (x * (2*w + y)).sum()
+        loss.backward()
+        if use == 'read' and y.grad is not None:
+            w.grad = w.grad + y.grad
+        opt.step()
+        return loss.realize()
+
+    with Context(TRAINING=1):
+        for i in range(1, 5):
+            step(Tensor([float(i)]).realize())
+        # dL/dw = 2*x. Reading the other accumulator adds 1, 3, 6, 10.
+        assert w.item() == (5. if use == 'read' else 7.5)
+        if use in ('disposed', 'expired'):
+            assert y.grad is None
+        else:
+            assert y.grad.item() == 10.
+        if use == 'other_optimizer':
+            other.step()
+            assert y.item() == -.25
+
+
+def test_jit_only_consults_optimizers_in_its_runtime():
+    from polygrad import Runtime
+    from polygrad.nn.optim import SGD
+
+    class PrivateParams(list):
+        def __iter__(self):
+            raise AssertionError('read parameters from another runtime')
+
+    with Runtime(device='CPU') as a, Runtime(device='CPU') as b, Context(TRAINING=1):
+        outside = SGD([a.Tensor([1.])])
+        outside.params = PrivateParams(outside.params)
+        w = b.Tensor([2.]).realize()
+        opt = SGD([w], lr=.125)
+
+        @b.jit
+        def step(x):
+            opt.zero_grad()
+            loss = (w*x).sum()
+            loss.backward()
+            opt.step()
+            return loss
+
+        for _ in range(3):
+            step(b.Tensor([1.]))
+        assert w.item() == 1.625
+
+
+@pytest.mark.parametrize('sample', [True, False])
+def test_jit_skips_closed_data_derivatives(sample):
+    from polygrad import Runtime
+
+    with Runtime(device='CPU') as rt, Context(TRAINING=1, NOOPT=0):
+        rng = np.random.default_rng(42)
+
+        def matrix(*shape):
+            return rt.Tensor((rng.standard_normal(shape)*.1).astype('f')).realize()
+
+        w = matrix(128, 10)
+        data = [matrix(256, 128)] if sample else [matrix(128, 128) for _ in range(4)]
+        x = rt.Tensor(rng.integers(0, 256, 32, dtype=np.int32)).realize() if sample else matrix(32, 128)
+        opt = rt.nn.optim.SGD([w], lr=.01)
+
+        @rt.jit
+        def step(v):
+            opt.zero_grad()
+            if sample:
+                v = data[0][v]
+            else:
+                for layer in data:
+                    v = (v @ layer).tanh()
+            loss = (v @ w).square().mean()
+            loss.backward()
+            opt.step()
+            return loss.realize()
+
+        step(x)
+        step(x)
+        weight = w.numpy().copy()
+        before = rt.GlobalCounters.kernel_count
+        step(x)
+        assert rt.GlobalCounters.kernel_count - before == (6 if sample else 12)
+        assert all(t.grad is None for t in data)
+        v = x.numpy()
+        if sample:
+            v = data[0].numpy()[v]
+        else:
+            for layer in data:
+                v = np.tanh(v @ layer.numpy())
+        expected = v.T @ ((v @ weight) * (2./320))
+        np.testing.assert_allclose(w.grad.numpy(), expected, rtol=2e-5, atol=1e-6)
+        np.testing.assert_allclose(w.numpy(), weight - .01 * expected, rtol=2e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("m,k,n", [(16, 16, 16), (32, 64, 32), (32, 128, 128)])
@@ -390,6 +508,33 @@ def test_shared_training_steps_publish_their_final_gradient(scale):
         with pytest.raises(JitError):
             full(Tensor([9., 8., 7.]))
         assert w.grad is held and w.item() == expected
+
+
+def test_jit_clipping_norm_on_warmup_and_replay():
+    from polygrad.nn.optim import SGD
+
+    rng = np.random.default_rng(42)
+    weights = rng.standard_normal((3, 2)).astype(np.float32) * .5
+    w = Tensor(weights.copy()).realize()
+    opt = SGD([w], lr=.5)
+
+    @Jit
+    def step(x):
+        opt.zero_grad()
+        (x @ w).square().mean().backward()
+        norm = w.grad.square().sum().sqrt()
+        w.grad = w.grad * (.1 / (norm + 1e-6)).minimum(1.)
+        opt.step()
+        return norm.realize()
+
+    with Context(TRAINING=1):
+        for _ in range(4):
+            x = rng.standard_normal((4, 3)).astype(np.float32) * .5
+            grad = x.T @ (x @ weights) / 4
+            norm = np.linalg.norm(grad)
+            weights -= .5 * grad * min(.1 / (norm + 1e-6), 1.)
+            assert step(Tensor(x)).item() == pytest.approx(norm, rel=2e-5, abs=1e-6)
+            np.testing.assert_allclose(w.numpy(), weights, rtol=2e-5, atol=1e-6)
 
 
 def test_clipped_gradient_is_the_replayed_output():

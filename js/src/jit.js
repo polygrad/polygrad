@@ -30,7 +30,7 @@ function assertJitBufferAccess(runtime) {
   }
 }
 
-function inputLayout(args, Tensor) {
+function inputLayout(args, Tensor, training) {
   const inputs = [], active = new Set()
   function visit(value) {
     if (value instanceof Tensor) {
@@ -48,8 +48,7 @@ function inputLayout(args, Tensor) {
     active.delete(value)
     return result
   }
-  if (args.every(t => t instanceof Tensor)) return {inputs: args, layout: Tensor.training}
-  return {inputs, layout: JSON.stringify([Tensor.training, args.map(visit)])}
+  return {inputs, layout: JSON.stringify([training, args.map(visit)])}
 }
 
 function sameHandle(ffi, a, b) {
@@ -134,7 +133,12 @@ function checkInputStatus(status) {
 }
 
 function tensorHandles(inputs) {
-  return inputs.map(t => { t._requireLive(); return t._tensor })
+  const handles = new Array(inputs.length)
+  for (let i = 0; i < inputs.length; i++) {
+    inputs[i]._requireLive()
+    handles[i] = inputs[i]._tensor
+  }
+  return handles
 }
 
 function nowMs() {
@@ -170,17 +174,7 @@ function createBoundJit(runtime) {
       opts = opts || {}
       this.fxn = fxn
       this.prune = Boolean(opts.prune)
-      this.cnt = 0
-      this.captured = false
-      this.ret = null
-      this.aliases = null
-      this.layout = null
-      this.signature = null
-      this.inputCount = 0
-      this._grads = new Map()
-      this._gradOutputs = new Map()
-      this._gradInputs = new Map()
-      this._jit = 0
+      this._clear()
       this.disposed = false
       this._resetting = false
       this._activeAsync = 0
@@ -189,9 +183,6 @@ function createBoundJit(runtime) {
       this._resetPromise = null
       this._callbackActive = false
       this._capturePending = []
-      this.callCount = 0
-      this.replayCount = 0
-      this.lastCallMs = 0
       live.add(this)
     }
 
@@ -208,30 +199,34 @@ function createBoundJit(runtime) {
 
     _bindGradients(inputs) {
       if (this.captured) {
-        for (const [t, g] of this._grads) {
+        this._grads.forEach((g, t) => {
           if (t._grad !== g || (g && !g._tensor)) throw new Error('captured gradient changed since capture')
-        }
-        for (const g of this._gradOutputs.values())
+        })
+        this._gradOutputs.forEach(g => {
           if (g && !g._tensor) throw new Error('captured gradient was disposed')
+        })
       } else {
         this._grads.clear()
         this._gradOutputs.clear()
       }
       if (!this.cnt) {
-        this._gradInputs = new Map(inputs.map(t => [t, t._grad ? false : null]))
+        this._gradInputs = new Map()
         return
       }
-      // Only a requested accumulator is an argument of the captured LINEAR.
-      for (const [i, binding] of this._gradInputs) {
-        const t = inputs[i]
+      // Check unused inputs once, before writes. Only requested gradients
+      // need input slots in LINEAR and publication after the run.
+      this._gradInputs.unused.forEach(ref => {
+        const t = typeof ref === 'number' ? inputs[ref] : ref.deref()
+        if (!t && typeof ref !== 'number') return
         if (!t) throw new Error('args mismatch in jit')
-        if (!binding) {
-          if (t._grad) throw new Error('supply the input gradient before warmup')
-          if (!this.captured) this._grads.set(t, null)
-          continue
-        }
-        const slot = binding.clear || !t._grad ? t.zerosLike() : t._grad
-        if (!binding.clear && !this.captured && !t._grad) {
+        if (t._grad) throw new Error('supply the input gradient before warmup')
+        if (!this.captured) this._grads.set(t, null)
+      })
+      for (const {index, clear} of this._gradInputs.slots) {
+        const t = inputs[index]
+        if (!t) throw new Error('args mismatch in jit')
+        const slot = clear || !t._grad ? t.zerosLike() : t._grad
+        if (!clear && !this.captured && !t._grad) {
           t._grad = slot
           t._ownsGrad = true
         }
@@ -247,37 +242,48 @@ function createBoundJit(runtime) {
 
     _trainingStep(targets) {
       if (this.cnt) return
-      for (const t of targets) if (this._gradInputs.get(t) === null) this._gradInputs.set(t, false)
-      for (const [t, clear] of this._gradInputs)
-        if (clear === null && this._grads.has(t)) this._grads.set(t, null)
+      for (const t of targets) if (this._gradInputs.get(t) == null) this._gradInputs.set(t, false)
+      for (const t of this._grads.keys())
+        if (!this._gradInputs.has(t)) this._gradInputs.set(t, null)
+    }
+
+    _recordWarmup() {
+      // Execution belongs to the initial callback stack. A continuation can
+      // still read a lazy gradient before we decide which slots to discard.
+      for (const t of this._grads.keys()) {
+        if (this._gradInputs.get(t) === null && !runtime.nn.Optimizer._owns(t)) this._grads.set(t, null)
+        else if (t._tensor && t._grad) this._recordGradient(t)
+      }
     }
 
     _finishWarmup(inputs) {
-      const slots = new Map()
+      // Only arguments rotate. Check closed tensors for late seeds without
+      // extending their lifetime.
+      const positions = new Map(inputs.map((t, i) => [t, i])), slots = [], unused = [], late = []
       let slot = inputs.length
-      inputs.forEach((t, i) => {
-        if (!this._grads.has(t)) return
+      for (const [t, g] of this._grads) {
+        if (!t._tensor) continue
         const clear = this._gradInputs.get(t)
-        if (this._grads.get(t) === null && clear === null) {
+        if (!g && clear === null) {
           t.grad = null
-          slots.set(i, null)
-          return
+          unused.push(positions.get(t) ?? t._liveTensorRef)
+          continue
         }
-        if (t._grad) this._recordGradient(t)
-        slots.set(i, { clear, keep: !!t._grad, slot: slot++ })
-      })
-      this._gradInputs = slots
+        if (!g && t._grad) late.push(t._grad)
+        if (positions.has(t)) slots.push({ index: positions.get(t), clear, keep: !!t._grad, slot: slot++ })
+      }
+      runtime._jitEffects = null
+      this._gradInputs = {slots, unused}
       this._grads.clear()
+      return late
     }
 
     _publishGradients(inputs) {
-      for (const [i, binding] of this._gradInputs) {
-        const t = inputs[i]
-        if (!this.captured) this._grads.delete(t)
-        if (!binding) continue
-        const { clear, keep, slot } = binding
+      for (const {index, clear, keep, slot} of this._gradInputs.slots) {
+        const t = inputs[index]
         const g = inputs[slot]
         if (!this.captured) {
+          this._grads.delete(t)
           if (keep && clear && t._grad) g.assign(t._grad)
           else if (t._grad !== (keep ? g : null)) throw new Error('input gradient changed during capture')
         }
@@ -292,7 +298,7 @@ function createBoundJit(runtime) {
         }
       }
       if (this.captured) {
-        for (const [t, g] of this._gradOutputs) if (t._grad !== g) t.grad = g
+        this._gradOutputs.forEach((g, t) => { if (t._grad !== g) t.grad = g })
         return
       }
       // A gradient reset before its first read produces an output. Other
@@ -305,7 +311,24 @@ function createBoundJit(runtime) {
         }
       }
       Tensor._retainCaptured([...this._gradOutputs.values()].filter(Boolean))
-      for (const t of this._grads.keys()) if (!t._grad) this._grads.set(t, null)
+      for (const [t, g] of this._grads) {
+        if (!g) this._grads.delete(t)
+        else if (!t._grad) this._grads.set(t, null)
+      }
+    }
+
+    _finishCapture(inputs, outputs, layout, sig, ret) {
+      Tensor._retainCaptured(outputs)
+      this.layout = layout
+      this.aliases = outputAliases(ffi, inputs, outputs)
+      this.ret = ret
+      this.signature = sig
+      this.inputCount = inputs.length
+      this.captured = true
+      // Inference needs no gradient bindings or per-replay checks.
+      const {slots, unused} = this._gradInputs
+      if (!slots.length && !unused.length && !this._grads.size && !this._gradOutputs.size)
+        this._grads = this._gradInputs = this._gradOutputs = null
     }
 
     _clear() {
@@ -323,7 +346,7 @@ function createBoundJit(runtime) {
       this.inputCount = 0
       this._grads = new Map()
       this._gradOutputs = new Map()
-      this._gradInputs = new Map()
+      this._gradInputs = null
       this.callCount = 0
       this.replayCount = 0
       this.lastCallMs = 0
@@ -407,6 +430,19 @@ function createBoundJit(runtime) {
       }
     }
 
+    _inputs(args) {
+      let inputs = args, layout = runtime._training
+      for (let i = 0; i < args.length; i++) if (!(args[i] instanceof Tensor)) {
+        ({inputs, layout} = inputLayout(args, Tensor, layout))
+        break
+      }
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
+      for (let i = 0; i < inputs.length; i++)
+        if (inputs[i]._rt !== runtime || inputs[i]._ctx !== ctx) throw new Error('jit inputs must share runtime context')
+      if (this._grads) this._bindGradients(inputs)
+      return {inputs, layout, handles: tensorHandles(inputs)}
+    }
+
     _throwReplayError(inputs, status) {
       if (status === -2) checkInputStatus(status)
       // Device strings and the full signature are only needed for diagnostics.
@@ -427,11 +463,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
-      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      this._bindGradients(inputs)
-      const handles = tensorHandles(inputs)
+      const {inputs, layout, handles} = this._inputs(args)
       if (this.cnt < 2) {
         const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
         if (status === 1) {
@@ -446,6 +478,7 @@ function createBoundJit(runtime) {
         const jit = this._beginWarmup(ctx)
         try {
           ret = resolveUserReturn(this.fxn(...args))
+          this._recordWarmup()
           this._finishWarmup(inputs)
           realizeReturn(ret, Tensor)
           if (ffi.poly_jit_end_capture(jit, []))
@@ -498,13 +531,7 @@ function createBoundJit(runtime) {
           this._callbackActive = false
           runtime._jitEffects = runtime._jitCapture = null
         }
-        Tensor._retainCaptured(outputs)
-        this.layout = layout
-        this.aliases = outputAliases(ffi, inputs, outputs)
-        this.ret = ret
-        this.signature = sig
-        this.inputCount = inputs.length
-        this.captured = true
+        this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
         if (!this.captured || !this._jit) throw new Error('jit has not captured')
         if (inputs.length !== this.inputCount) {
@@ -512,7 +539,7 @@ function createBoundJit(runtime) {
         }
         const status = ffi.poly_jit_run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        this._publishGradients(inputs)
+        if (this._grads) this._publishGradients(inputs)
         ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
@@ -541,8 +568,10 @@ function createBoundJit(runtime) {
       runtime._jitCallbackActive = true
       try {
         const ret = this.fxn(...args)
-        if (this.cnt) this._publishGradients(inputs)
-        else this._finishWarmup(inputs)
+        if (this.cnt) {
+          this._publishGradients(inputs)
+          runtime._jitEffects = null
+        } else this._recordWarmup()
         return ret
       }
       finally {
@@ -556,11 +585,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
-      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      this._bindGradients(inputs)
-      const handles = tensorHandles(inputs)
+      const {inputs, layout, handles} = this._inputs(args)
       if (this.cnt < 2) {
         // Even on WebGPU, allocated inputs need no await before capture
         // admission. A false preparation only inspects C metadata and cannot
@@ -581,7 +606,8 @@ function createBoundJit(runtime) {
         try {
           ret = this._invokeAsyncCallback(args, inputs, jit)
           if (ret && typeof ret.then === 'function') ret = await ret
-          await realizeReturnAsync(ret, Tensor)
+          const late = this._finishWarmup(inputs)
+          await realizeReturnAsync([ret, ...late], Tensor)
           const status = runtime._usesAsyncHostBridge()
             ? await ffi.poly_jit_end_capture_async(jit, []) : ffi.poly_jit_end_capture(jit, [])
           if (status) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT warmup failed')
@@ -654,13 +680,7 @@ function createBoundJit(runtime) {
           this._captureOwners = null
           runtime._jitEffects = runtime._jitCapture = null
         }
-        Tensor._retainCaptured(outputs)
-        this.layout = layout
-        this.aliases = outputAliases(ffi, inputs, outputs)
-        this.ret = ret
-        this.signature = sig
-        this.inputCount = inputs.length
-        this.captured = true
+        this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
         if (!this.captured || !this._jit) throw new Error('jit has not captured')
         if (inputs.length !== this.inputCount) {
@@ -669,7 +689,7 @@ function createBoundJit(runtime) {
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
         const status = await run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        this._publishGradients(inputs)
+        if (this._grads) this._publishGradients(inputs)
         ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
