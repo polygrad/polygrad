@@ -1549,6 +1549,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_schedule_cache_clear: (ctx) => Module._poly_schedule_cache_clear(ctx),
     poly_ctx_stats: readCtxStats,
     poly_ctx_reset_counters: (ctx) => Module._poly_ctx_reset_counters(ctx),
+    poly_tensor_prepare_parameters: (ctx, params) => {
+      const ptr = writePtrArray(params)
+      try { return Module._poly_tensor_prepare_parameters(ctx, ptr, params.length) }
+      finally { Module._free(ptr) }
+    },
     poly_tensor_gradient_targets: (ctx, loss, candidates) => {
       const n = candidates.length
       if (!n) return new Uint8Array()

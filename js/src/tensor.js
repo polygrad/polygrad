@@ -1111,11 +1111,15 @@ function createBoundTensorClass(runtime) {
     }
     get ndim() { return this._rt._core.ffi.poly_uop_ndim(this._ctx, this._uop) || 0 }
     get isParam() { return this._isParam }
-    set isParam(v) { this._isParam = Boolean(v) }
+    set isParam(v) {
+      this._requireLive()
+      if (v && ffi.poly_tensor_prepare_parameters(this._ctx, [this._tensor])) throw new Error('cannot register parameter')
+      this._isParam = Boolean(v)
+    }
     get is_param() { return this._isParam }
-    set is_param(v) { this._isParam = Boolean(v) }
+    set is_param(v) { this.isParam = v }
     is_param_(isParam = true) {
-      this._isParam = Boolean(isParam)
+      this.isParam = isParam
       return this
     }
     get grad() {

@@ -156,6 +156,9 @@ PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const c
 
 PolyTensor *poly_tensor_assign(PolyCtx *ctx, PolyTensor *target, PolyTensor *value);
 
+/* Declare independent gradient targets before constructing the loss. */
+int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n);
+
 PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor *source);
 
 PolyTensor *poly_tensor_clone(PolyCtx *ctx, PolyTensor *source, PolyDevice device);

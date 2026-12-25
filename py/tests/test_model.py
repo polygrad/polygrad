@@ -132,6 +132,22 @@ def test_training_diagnostic_is_separate_from_execution_status(target):
             model.dispose()
 
 
+@pytest.mark.parametrize('logical', ['always', 'until_realize'])
+def test_equal_registered_parameters_roundtrip_before_realization(logical):
+    from polygrad import create
+    with create(device='cpu', logical=logical) as rt:
+        x = rt.Tensor([2., 4.]).realize()
+        a, b = x * .5, x * .5
+        rt.nn.optim.SGD([a, b])
+        model = rt.Model.from_tensors(params={'a': a, 'b': b}, outputs={'z': a + 3*b})
+        restored = rt.Model.load(model.save())
+        restored.place('cpu')
+        np.testing.assert_array_equal(restored.forward()['z'], [4., 8.])
+        restored.write_buffer('a', np.array([10., 20.], dtype=np.float32))
+        np.testing.assert_array_equal(restored.read_buffer('b'), [1., 2.])
+        np.testing.assert_array_equal(restored.forward()['z'], [13., 26.])
+
+
 def test_rejected_model_preserves_realized_named_state_and_its_alias():
     from polygrad import Runtime
     with Runtime(device='CPU', logical='always') as rt:

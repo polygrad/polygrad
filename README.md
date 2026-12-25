@@ -371,12 +371,12 @@ the loss for a training step, build its gradients first and read the loss
 before updating the parameters. Realize a clone before changing its source
 if you need a snapshot.
 
-Initialize independent weights before building the loss. Two identical
-pending expressions such as `a, b = base * .5, base * .5` can share a graph
-node. Then `(a + 3*b).sum()` gives both weights a gradient of 4 instead of
-1 and 3. For this example, call `Tensor.realize(a, b)` first. For a shared
-initializer, create each weight with `seed.clone().realize()`. To tie
-weights, reuse the same Tensor.
+When two weights start from the same calculation, register them before
+building the loss. For example, after `a, b = base * .5, base * .5`, pass
+both to an optimizer or call `is_param_()` on each. Then `(a + 3*b).sum()`
+gives gradients 1 and 3. Once the loss uses a shared graph node, registering
+the weights cannot separate those contributions. To tie weights, reuse the
+same Tensor.
 
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first

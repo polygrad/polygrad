@@ -98,6 +98,11 @@ function createBoundOptim(runtime) {
       // lr is replaceable; ownership stays with the Tensor we allocated.
       this._ownedLR = lrTensor ? null : this.lr
       this._validateLearningRate()
+      if (ffi.poly_tensor_prepare_parameters(this._ctx, this.params.map(p => {
+        if (p._rt !== runtime) throw new Error('Tensor belongs to another Runtime')
+        p._requireLive()
+        return p._tensor
+      }))) throw new Error('cannot register parameters')
     }
 
     _newOptimParam() {

@@ -169,6 +169,19 @@ def _normalize_expand_shape(current_shape, requested_shape):
     return tuple(c if r == -1 or r is None else r for c, r in zip(cur, req))
 
 
+def _device_from_uop(ctx, raw):
+    if ctx is None or not raw:
+        raise RuntimeError('polygrad UOp has been disposed')
+    names = ctypes.POINTER(ctypes.c_char_p)()
+    is_tuple = ctypes.c_bool()
+    count = _ffi._lib.poly_uop_device_names(ctx, raw, ctypes.byref(names), ctypes.byref(is_tuple))
+    if count < 0:
+        raise RuntimeError('poly_uop_device_names failed')
+    # Copy borrowed metadata before any collection safe point.
+    values = tuple(names[i].decode('utf-8') for i in range(count))
+    return values if is_tuple.value else values[0] if count else None
+
+
 def _ptr_value(ptr):
     if isinstance(ptr, ctypes.c_void_p):
         return 0 if ptr.value is None else int(ptr.value)
@@ -466,16 +479,7 @@ class UOp:
 
     @property
     def device(self):
-        if self.ctx is None or not self.raw:
-            raise RuntimeError('polygrad UOp has been disposed')
-        names = ctypes.POINTER(ctypes.c_char_p)()
-        is_tuple = ctypes.c_bool()
-        count = _ffi._lib.poly_uop_device_names(self.ctx, self.raw, ctypes.byref(names), ctypes.byref(is_tuple))
-        if count < 0:
-            raise RuntimeError('poly_uop_device_names failed')
-        # Copy borrowed metadata before any collection safe point.
-        values = tuple(names[i].decode('utf-8') for i in range(count))
-        return values if is_tuple.value else values[0] if count else None
+        return _device_from_uop(self.ctx, self.raw)
 
     # --- Factories ---
 

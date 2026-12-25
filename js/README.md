@@ -368,11 +368,12 @@ the learning rate. With a rate of 0.1, the first update moves the slope
 to 1.2 and the intercept to 0.4. The quickstart's `fit` repeats the
 calculation with the updated parameters.
 
-Initialize independent weights before building the loss. Two calls to
-`base.mul(0.5)` can share a graph node, so `a.add(b.mul(3)).sum()` gives
-both weights a gradient of 4 instead of 1 and 3. For this example, call
-`await a.realizeAsync(b)` first. For a shared initializer, clone it twice
-and realize both clones. To tie weights, reuse the same Tensor.
+When two weights start from the same calculation, register them before
+building the loss. For example, after `const a = base.mul(.5), b = base.mul(.5)`, pass
+both to an optimizer or call `is_param_()` on each. Then `a.add(b.mul(3)).sum()`
+gives gradients 1 and 3. Once the loss uses a shared graph node, registering
+the weights cannot separate those contributions. To tie weights, reuse the
+same Tensor.
 
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first

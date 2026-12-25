@@ -41,6 +41,26 @@ async function runOptimTests(pg, filter = '') {
 
   console.log('\n== Optimizers ==')
 
+  await test('lifetime: equal initializers have independent gradient targets', async () => {
+    const x = new Tensor(Float32Array.of(2, 4))
+    await x.realizeAsync()
+    const a = x.mul(.5), b = x.mul(.5)
+    const opt = new pg.nn.optim.SGD([a, b, a], {lr:.125})
+    try {
+      assert(opt.params.length === 2)
+      a.add(b.mul(3)).sum().backward()
+      assertClose(await a.grad.toArrayAsync(), [1, 1])
+      assertClose(await b.grad.toArrayAsync(), [3, 3])
+      assertClose(await x.grad.toArrayAsync(), [2, 2])
+      await opt.stepAsync()
+      assertClose(await a.toArrayAsync(), [.875, 1.875])
+      assertClose(await b.toArrayAsync(), [.625, 1.625])
+    } finally {
+      await opt.dispose()
+      for (const t of [a, b, x]) t.dispose()
+    }
+  })
+
   await test('lifetime: failed optimizer group leaves no update for retry', async () => {
     const t = v => new Tensor(Float32Array.of(v))
     const a = t(1), b = t(3)

@@ -177,6 +177,18 @@
       "close_when": "Deep-copied weights are independent and preserve ties in the pin."
     },
     {
+      "id": "PG-DIV-105",
+      "status": "approved",
+      "stages": ["tensor", "autograd"],
+      "area": "Gradient targets for independent parameters initialized by equal expressions",
+      "tinygrad": "Reverse mode sums both derivatives for distinct parameters with the same initializer root.",
+      "polygrad": "Give independently registered computed parameters distinct roots before the first forward pass. Repeated references to the same weight remain tied.",
+      "rationale": "For sum(a + 3*b), the two derivatives are 1 and 3. A tied parameter receives 4.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.backward", "src/tensor.c:poly_tensor_prepare_parameters", "py/tests/test_optim_recovery.py:test_equal_initializers_have_independent_gradients", "py/tests/test_optim_recovery.py:test_register_after_forward_keeps_unique_roots", "js/test/test_optim.js"],
+      "close_when": "The pin distinguishes separate parameters from repeated use of a single parameter."
+    },
+    {
       "id": "PG-DIV-104",
       "status": "approved",
       "stages": ["jit", "execution"],

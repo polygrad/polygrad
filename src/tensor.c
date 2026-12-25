@@ -2505,6 +2505,52 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   return *p && (!logical || *l);
 }
 
+/* Backward accumulates by UOp. Give equal parameter initializers distinct
+ * lazy STOREs before the forward pass, without changing unrelated roots. */
+static bool tensor_parameter_store(PolyCtx *ctx, PolyTensor *t) {
+  PolyUOp *l = t->uop_logical, *p = t->uop_physical;
+  return tensor_assign_clone(ctx, t->device, &l, &p) &&
+         !poly_tensor_replace_roots(ctx, t, l, p, t->role, t->device);
+}
+
+int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n) {
+  if (!ctx || n < 0 || (n && !params)) return -1;
+  for (int i = 0; i < n; i++)
+    if (!params[i] || params[i]->owner_ctx != ctx || !params[i]->uop_physical) return -1;
+  PolyMap *seen = NULL;
+  int rc = -1;
+  for (int i = 0; i < n; i++) {
+    PolyTensor *t = params[i];
+    PolyUOp *base = poly_tensor_jit_view_base(t);
+    if (!poly_dtype_is_float(t->uop_physical->dtype) || poly_uop_has_buffer_identity(base) ||
+        base->op == POLY_OP_AFTER || base->op == POLY_OP_COPY)
+      continue;
+    if (!seen && !(seen = poly_map_try_new((size_t)n * 2))) return -1;
+    t->provenance = POLY_TENSOR_PROVENANCE_PARAM_INIT;
+  }
+  if (!seen) return 0;
+  /* Include earlier registrations, even through a different optimizer.
+   * A previous split still differentiates its initializer. */
+  for (int i = 0; i < ctx->n_tensors; ++i) {
+    PolyTensor *t = ctx->tensors[i];
+    if (t->provenance != POLY_TENSOR_PROVENANCE_PARAM_INIT) continue;
+    PolyUOp *u = t->uop_physical;
+    if (u->op == POLY_OP_AFTER && u->n_src == 2 && u->src[1]->op == POLY_OP_STORE &&
+        u->src[1]->n_src == 2 && u->src[1]->src[0] == u->src[0])
+      u = u->src[1]->src[1];
+    if (poly_uop_has_buffer_identity(u)) continue;
+    uint32_t h = poly_ptr_hash(u);
+    PolyTensor *first = poly_map_get(seen, h, u, poly_ptr_eq);
+    if (!first && !poly_map_try_set(seen, h, u, t, poly_ptr_eq)) goto done;
+    if (first && first->uop_physical == u && !tensor_parameter_store(ctx, first)) goto done;
+    if (first && t->uop_physical == u && !tensor_parameter_store(ctx, t)) goto done;
+  }
+  rc = 0;
+done:
+  poly_map_destroy(seen);
+  return rc;
+}
+
 /* A SHRINK can select one coordinate of a broadcast axis. Follow the
  * selected extents through permutations. A reshape loses that proof. */
 static bool tensor_assign_repeats(PolyCtx *ctx, PolyUOp *u) {

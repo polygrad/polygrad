@@ -18,7 +18,7 @@ import numpy as np
 
 from . import _ffi
 from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
-from polygrad.uop.ops import (UOp, _argfix, _int64_array, _kernel_context, _normalize_expand_shape,
+from polygrad.uop.ops import (UOp, _argfix, _device_from_uop, _int64_array, _kernel_context, _normalize_expand_shape,
                               _pair_array, _shape_from_uop)
 from polygrad.device import Buffer
 from polygrad.helpers import TRAINING, _required_arg, _logical_policy_name, _logical_state_name, _normalize_logical_policy
@@ -1026,7 +1026,7 @@ class Tensor:
             raise RuntimeError('polygrad runtime has been disposed')
         if self._tensor is None:
             raise RuntimeError("Tensor has no core PolyTensor")
-        return self.uop.device
+        return _device_from_uop(self._ctx, self._core_uop_raw(self._tensor))
 
     @property
     def is_param(self):
@@ -1034,10 +1034,12 @@ class Tensor:
 
     @is_param.setter
     def is_param(self, val):
+        if val and _ffi._lib.poly_tensor_prepare_parameters(self._ctx, (_ffi._ptr * 1)(self._tensor), 1):
+            raise RuntimeError('cannot register parameter')
         self._is_param = bool(val)
 
     def is_param_(self, is_param=True):
-        self._is_param = bool(is_param)
+        self.is_param = is_param
         return self
 
     @property

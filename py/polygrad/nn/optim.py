@@ -2,6 +2,7 @@
 
 from .. import _ffi
 import ctypes
+import functools
 import math
 from ..dtype import dtypes, least_upper_dtype, to_dtype
 from ..helpers import TRAINING
@@ -17,25 +18,23 @@ OPTIM_RMSPROP = 6
 
 
 def _dedup(items):
-    out = []
-    seen = set()
-    for x in items:
-        k = id(x)
-        if k in seen:
-            continue
-        seen.add(k)
-        out.append(x)
-    return out
+    return {id(x): x for x in items}.values()
+
+
+@functools.lru_cache(maxsize=32)
+def _ptr_type(n):
+    return _ffi._ptr * n
 
 
 def _ptr_array(items):
     if not items:
         return None
-    return (_ffi._ptr * len(items))(*[x._tensor for x in items])
+    array = _ptr_type(len(items))()
+    array[:] = [x._tensor for x in items]
+    return array
 
 
 def _bind_runtime(runtime):
-    import functools
     from types import SimpleNamespace
 
     def bind(constructor):
@@ -71,7 +70,7 @@ def _run_steps(steps, realize):
         scheduled = []
         for args, effects, buffers, _ in steps:
             n = len(effects)
-            if _ffi._lib.poly_optim_build_step_ex(*args, (_ffi._ptr * n)(), n) != n:
+            if _ffi._lib.poly_optim_build_step_ex(*args, _ptr_type(n)(), n) != n:
                 raise _ffi.context_exception(ctx, 'optimizer step graph build failed')
             scheduled.extend(effects)
             scheduled.extend(buffers)
@@ -103,15 +102,15 @@ class Optimizer:
         lr_value = None if lr_tensor is not None else float(lr)
         if lr_value is not None and lr_value < 0:
             raise ValueError(f"Invalid learning rate: {lr_value}")
-        params = list(params)
-        self.params = _dedup([p for p in params if p.is_param])
+        self.params, self.buffers = [], []
+        for p in _dedup(params):
+            (self.params if p.is_param else self.buffers).append(p)
         if not self.params:
             raise AssertionError("optimizer must have at least one param")
         if self.fused:
             self.pos_params = [0]
             for p in self.params:
                 self.pos_params.append(self.pos_params[-1] + p.numel())
-        self.buffers = _dedup([p for p in params if not p.is_param])
         self.device = device or self.params[0].device
         self._ctx = self.params[0]._ctx
         if lr_tensor is not None:
@@ -132,6 +131,8 @@ class Optimizer:
                 device=self.device,
                 _ctx=self._ctx,
             )
+        if _ffi._lib.poly_tensor_prepare_parameters(self._ctx, _ptr_array(self.params), len(self.params)):
+            raise RuntimeError("cannot prepare optimizer parameters")
         # lr is replaceable; ownership stays with the Tensor we allocated.
         self._owned_lr = self.lr if lr_tensor is None else None
 

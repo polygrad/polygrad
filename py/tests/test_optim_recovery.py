@@ -131,3 +131,63 @@ def test_rejected_adam_cancels_pending_state(reverse, field):
         b.grad = rt.Tensor([1., 1.]).realize()
         with pytest.raises(RuntimeError):
             opt.step()
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('registration', ['joint', 'separate', 'explicit', 'tied'])
+def test_equal_initializers_have_independent_gradients(logical, registration):
+    with create(device='cpu', logical=logical) as rt, Context(TRAINING=1):
+        x = rt.Tensor([2., 4.]).realize()
+        a = x * .5
+        tied = registration == 'tied'
+        if registration == 'separate':
+            first = SGD([a], lr=.125)
+        if registration == 'explicit':
+            a.is_param_()
+        b = a if tied else x * .5
+        if registration == 'separate':
+            opt = OptimizerGroup(first, SGD([b], lr=.125))
+        elif registration == 'explicit':
+            b.is_param_()
+        else:
+            opt = SGD([a, b], lr=.125)
+            assert len(opt.params) == (1 if tied else 2)
+        assert (a.uop_physical.raw == b.uop_physical.raw) == tied
+        (a + b*3).sum().backward()
+        ga, gb = (4, 4) if tied else (1, 3)
+        Tensor.realize(a.grad, b.grad, x.grad)
+        np.testing.assert_array_equal(a.grad.numpy(), [ga, ga])
+        np.testing.assert_array_equal(b.grad.numpy(), [gb, gb])
+        np.testing.assert_array_equal(x.grad.numpy(), [2., 2.])
+        if registration == 'explicit':
+            opt = SGD([a, b], lr=.125)
+        opt.step()
+        for w, g in ((a, ga), (b, gb)):
+            np.testing.assert_array_equal(w.numpy(), [1 - .125*g, 2 - .125*g])
+
+
+def test_register_after_forward_keeps_unique_roots():
+    x = Tensor([2., 4.]).realize()
+    a, b = x * .5, x * .25
+    roots = [p.uop_physical.raw for p in (a, b)]
+    loss = (a + 3*b).sum()
+    SGD([a, b], lr=.125)
+    assert [p.uop_physical.raw for p in (a, b)] == roots
+    loss.backward()
+    np.testing.assert_array_equal(a.grad.numpy(), [1., 1.])
+    np.testing.assert_array_equal(b.grad.numpy(), [3., 3.])
+
+
+def test_registration_includes_later_parameters_but_excludes_foreign_contexts():
+    with create(device='cpu') as rt, create(device='cpu') as other, Context(TRAINING=1):
+        x = rt.Tensor([2., 4.]).realize()
+        a, b = x * .5, x * .5
+        with pytest.raises(RuntimeError, match='prepare optimizer parameters'):
+            SGD([a, b, other.Tensor([1., 1.])])
+        assert a.uop_physical.raw == b.uop_physical.raw
+        SGD([a, b])
+        c = x * .5
+        SGD([b, c])
+        (a + 2*b + 3*c).sum().backward()
+        for p, expected in zip((a, b, c, x), (1., 2., 3., 3.)):
+            np.testing.assert_array_equal(p.grad.numpy(), [expected, expected])
