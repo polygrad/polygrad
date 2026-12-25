@@ -4983,16 +4983,23 @@ TEST(codegen, c_packed_dot_products) {
     PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, slice, poly_uop_stack(ctx, lanes, 4)));
     int n = 0;
     PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
-    char *cc = getenv("CC") ? strdup(getenv("CC")) : NULL;
+    const char *names[] = {"CC", "POLY_CPU_ORDERED_REDUCTIONS"};
+    char *old[2];
+    for (int i = 0; i < 2; i++)
+      old[i] = getenv(names[i]) ? strdup(getenv(names[i])) : NULL;
+    /* Ordered reductions force Clang even with a different CC. */
+    unsetenv("POLY_CPU_ORDERED_REDUCTIONS");
     setenv("CC", "gcc", 1);
     char *gcc = poly_render_c(ctx, linear, n, "packed_dots");
     setenv("CC", "clang", 1);
     char *source = poly_render_c(ctx, linear, n, "packed_dots");
-    if (cc)
-      setenv("CC", cc, 1);
-    else
-      unsetenv("CC");
-    free(cc);
+    for (int i = 0; i < 2; i++) {
+      if (old[i])
+        setenv(names[i], old[i], 1);
+      else
+        unsetenv(names[i]);
+      free(old[i]);
+    }
     ASSERT_NOT_NULL(gcc);
     ASSERT_NOT_NULL(source);
     bool locals = strstr(source, " dot0;") != NULL;

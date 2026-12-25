@@ -320,7 +320,8 @@ def test_jit_step_only_retains_requested_input_gradients(manual, mode):
         assert w.item() == 1.5 and y.grad.item() == 11.
 
 
-def test_jit_step_skips_unused_batch_derivatives():
+@pytest.mark.parametrize("m,k,n", [(16, 16, 16), (32, 64, 32), (32, 128, 128)])
+def test_jit_step_skips_unused_batch_derivatives(m, k, n):
     from polygrad import Runtime
 
     # This CPU schedule has a forward matmul, one weight gradient,
@@ -328,10 +329,10 @@ def test_jit_step_skips_unused_batch_derivatives():
     with Runtime(device='CPU') as rt, Context(TRAINING=1, NOOPT=0):
         rng = np.random.default_rng(42)
 
-        def matrix():
-            return rt.Tensor(rng.standard_normal((16, 16)).astype(np.float32)).realize()
+        def matrix(rows, cols):
+            return rt.Tensor(rng.standard_normal((rows, cols)).astype(np.float32)).realize()
 
-        x, y, w = matrix(), matrix(), matrix()
+        x, y, w = matrix(m, k), matrix(m, n), matrix(k, n)
         opt = rt.nn.optim.SGD([w], lr=.01)
 
         @rt.jit
@@ -344,18 +345,19 @@ def test_jit_step_skips_unused_batch_derivatives():
 
         step(x, y)
         step(x, y)
-        weight = w.numpy().copy()
-        expected = x.numpy().T @ ((x.numpy() @ weight - y.numpy()) * (2. / 256))
-        before = rt.GlobalCounters.kernel_count
-        step(x, y)
-        assert rt.GlobalCounters.kernel_count - before == 4
-        assert x.grad is y.grad is None
-        np.testing.assert_allclose(w.grad.numpy(), expected, rtol=2e-5, atol=1e-6)
-        np.testing.assert_allclose(w.numpy(), weight - .01 * expected, rtol=2e-5, atol=1e-6)
-        root = w.grad.uop_physical
-        while root.op_name == 'RESHAPE':
-            root = root.src[0]
-        assert root.op_name == 'BUFFER'
+        for x, y in ((x, y), (matrix(m, k), matrix(m, n))):
+            weight = w.numpy().copy()
+            expected = x.numpy().T @ ((x.numpy() @ weight - y.numpy()) * (2. / (m * n)))
+            before = rt.GlobalCounters.kernel_count
+            step(x, y)
+            assert rt.GlobalCounters.kernel_count - before == 4
+            np.testing.assert_allclose(w.grad.numpy(), expected, rtol=2e-5, atol=1e-6)
+            np.testing.assert_allclose(w.numpy(), weight - .01 * expected, rtol=2e-5, atol=1e-6)
+            assert x.grad is y.grad is None
+            root = w.grad.uop_physical
+            while root.op_name == 'RESHAPE':
+                root = root.src[0]
+            assert root.op_name == 'BUFFER'
 
 
 @pytest.mark.parametrize('scale', [1., .5])
