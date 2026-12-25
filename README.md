@@ -1332,8 +1332,10 @@ materialization rule when there are at least 32 keys, 32 value columns and
 
 Use `create({ kernels: false })` or `POLY_KERNELS=0` to disable kernel
 selection. Disabled kernels and unsupported shapes use the normal optimizer
-and Wasm renderer. The renderer itself does not substitute specialized
-kernels for matmuls or row reductions.
+and Wasm renderer. For both generated and predefined kernels, the renderer
+omits scalar locals when every use can read the original SIMD vector or
+use a folded load address. Shared scalar operands and store addresses
+remain live. This preserves the order of scalar reductions.
 
 The CPU provider uses complete tiles with 1, 2 or 4 rows and 8, 16 or
 24 columns. Beyond the original 4×24 tiles, the reduction length must be

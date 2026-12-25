@@ -2190,14 +2190,15 @@ static WasmLaneEntry *wasm_transpose_pair(WasmRegVectors *v, PolyUOp **lanes, in
   return wasm_lane_entry(v, &key);
 }
 
+/* A vector expression can cover a scalar definition, but any scalar use
+ * keeps it live. Key by UOp so shared subtrees need no scans of LINEAR. */
+enum { WASM_COVERED, WASM_REQUIRED };
+
 static void wasm_mark_structural_vec_expr(
     PolyCtx *ctx,
-    PolyUOp **uops,
-    int n,
     PolyUOp **lanes,
     int n_lanes,
-    bool *covered,
-    bool *required,
+    LocalMap *uses,
     WasmRegVectors *v
 ) {
   bool same = true;
@@ -2206,8 +2207,7 @@ static void wasm_mark_structural_vec_expr(
   if (same) {
     /* A broadcast scalar may also be covered by another vector expression.
      * Its scalar local and dependencies must remain available to the emitter. */
-    for (int i = 0; i < n; i++)
-      if (uops[i] == lanes[0]) required[i] = true;
+    lm_set(uses, lanes[0], WASM_REQUIRED);
     return;
   }
   if (lanes[0]->op != POLY_OP_INDEX && lanes[0]->op != POLY_OP_LOAD) {
@@ -2225,16 +2225,14 @@ static void wasm_mark_structural_vec_expr(
    * core load vectorization without preventing lane-wise SIMD arithmetic. */
   if (wasm_scalar_load_lanes(ctx, lanes, n_lanes)) {
     for (int lane = 0; lane < n_lanes; lane++)
-      for (int i = 0; i < n; i++)
-        if (uops[i] == lanes[lane]) required[i] = true;
+      lm_set(uses, lanes[lane], WASM_REQUIRED);
     WasmLaneEntry *entry = wasm_lane_tuple(v, lanes, n_lanes);
     if (entry->gather < 0) entry->gather = v->n_gathers++;
     return;
   }
 
   for (int lane = 0; lane < n_lanes; lane++)
-    for (int i = 0; i < n; i++)
-      if (uops[i] == lanes[lane]) covered[i] = true;
+    if (lm_find(uses, lanes[lane]) < 0) lm_set(uses, lanes[lane], WASM_COVERED);
 
   if (lanes[0]->op == POLY_OP_INDEX) {
     if (!wasm_identity_indices(lanes, n_lanes)) {
@@ -2252,7 +2250,7 @@ static void wasm_mark_structural_vec_expr(
     PolyUOp *src_lanes[4];
     for (int lane = 0; lane < n_lanes; lane++)
       src_lanes[lane] = lanes[lane]->src[src];
-    wasm_mark_structural_vec_expr(ctx, uops, n, src_lanes, n_lanes, covered, required, v);
+    wasm_mark_structural_vec_expr(ctx, src_lanes, n_lanes, uses, v);
   }
 }
 
@@ -2264,37 +2262,35 @@ static void wasm_plan_structural_vecs(
     bool *skip,
     WasmRegVectors *v
 ) {
-  bool *covered = calloc((size_t)n, sizeof(*covered));
-  bool *required = calloc((size_t)n, sizeof(*required));
-  if (!covered || !required) {
-    free(covered);
-    free(required);
-    return;
-  }
-
+  LocalMap uses = {0};
   for (int i = 0; i < n; i++) {
     PolyUOp *u = uops[i];
     if (!wasm_stack_native_vec(u, NULL, NULL) ||
         !wasm_structural_vec_expr(ctx, u->src, u->n_src, v))
       continue;
+    if (!uses.cap) {
+      lm_init(&uses, n * 2);
+      if (!uses.keys || !uses.vals) {
+        lm_destroy(&uses);
+        return;
+      }
+    }
     fused_stack[i] = true;
-    covered[i] = true;
-    wasm_mark_structural_vec_expr(ctx, uops, n, u->src, u->n_src, covered, required, v);
+    wasm_mark_structural_vec_expr(ctx, u->src, u->n_src, &uses, v);
   }
 
-  for (int i = 0; i < n; i++)
-    skip[i] = covered[i] && !fused_stack[i] && !required[i];
+  if (!uses.cap) return;
   /* A shared scalar consumer needs its whole dependency chain, even when
    * those nodes also belong to a fused STACK. LINEAR is definition-first. */
   for (int i = n - 1; i >= 0; i--) {
-    if (skip[i] || fused_stack[i]) continue;
-    for (int j = 0; j < i; j++)
-      if (skip[j])
-        for (int src = 0; src < uops[i]->n_src; src++)
-          if (uops[i]->src[src] == uops[j]) skip[j] = false;
+    if (fused_stack[i]) continue;
+    PolyUOp *u = uops[i];
+    skip[i] = lm_find(&uses, u) == WASM_COVERED;
+    if (skip[i]) continue;
+    for (int j = 0; j < u->n_src; j++)
+      if (lm_find(&uses, u->src[j]) == WASM_COVERED) lm_set(&uses, u->src[j], WASM_REQUIRED);
   }
-  free(covered);
-  free(required);
+  lm_destroy(&uses);
 }
 
 typedef struct {
@@ -3041,6 +3037,46 @@ static uint32_t wasm_emit_load_address(
   return plan.offset;
 }
 
+/* Count direct edges as in CStyleLanguage._render, including repeated
+ * operands of a REG LOAD. Two renderer plans bypass an intermediate local:
+ * folded loads consume the base and index directly, and packed arithmetic
+ * consumes the original vector. A single ordinary use (STORE, gated load,
+ * scalar addend of MULACC, etc.) still needs the definition. */
+static void wasm_plan_local_uses(
+    PolyCtx *ctx,
+    PolyUOp **uops,
+    int n,
+    const WasmScalarPack *packs,
+    const WasmLoadAddress *addresses,
+    LocalMap *child_count,
+    bool *skip
+) {
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = uops[i];
+    if (u->op == POLY_OP_LOAD || u->op == POLY_OP_INDEX || u->op == POLY_OP_SHRINK)
+      lm_set(child_count, u, 0);
+  }
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = uops[i];
+    int packed = packs && packs[i].owner ? wasm_scalar_pack_n_src(u) : 0;
+    for (int j = 0; j < u->n_src; j++) {
+      PolyUOp *src = u->src[j];
+      if (src->op != POLY_OP_LOAD && src->op != POLY_OP_INDEX && src->op != POLY_OP_SHRINK)
+        continue;
+      if (j == 0 && addresses && addresses[i].address) continue;
+      if (j < packed && src->op == POLY_OP_INDEX && wasm_uop_value_is_v128(ctx, src->src[0]))
+        continue;
+      lm_set(child_count, src, lm_get(child_count, src) + 1);
+    }
+  }
+  if (!skip) return;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = uops[i];
+    if ((u->op == POLY_OP_INDEX || u->op == POLY_OP_SHRINK) && lm_get(child_count, u) == 0)
+      skip[i] = true;
+  }
+}
+
 static void build_code_scalar(
     PolyCtx *ctx,
     WasmBuf *mod,
@@ -3067,17 +3103,9 @@ static void build_code_scalar(
     for (int i = 0; i < n; i++)
       load_addresses[i] = wasm_plan_load_address(ctx, uops[i]);
 
-  /* Same direct-edge count as pinned CStyleLanguage._render, including
-   * repeated operands. Keep counting and emission on the same alias rule. */
   LocalMap child_count;
   lm_init(&child_count, n * 2);
-  for (int i = 0; i < n; i++)
-    if (uops[i]->op == POLY_OP_LOAD) lm_set(&child_count, uops[i], 0);
-  for (int i = 0; i < n; i++)
-    for (int j = 0; j < uops[i]->n_src; j++) {
-      PolyUOp *src = uops[i]->src[j];
-      if (src->op == POLY_OP_LOAD) lm_set(&child_count, src, lm_get(&child_count, src) + 1);
-    }
+  wasm_plan_local_uses(ctx, uops, n, packs, load_addresses, &child_count, skip);
 
   /* --- Count locals needed (beyond function params) --- */
   int n_locals_i32 = 0, n_locals_i64 = 0, n_locals_f32 = 0, n_locals_f64 = 0;

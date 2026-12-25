@@ -1770,6 +1770,7 @@ TEST(wasm, scalar_lane_products_preserve_reduction_tree) {
     PolyUOp **linear = poly_uop_toposort_alloc(ctx, sink, &n);
     uint8_t *wasm = poly_render_wasm(ctx, linear, n, &size, true);
     bool packed = wasm_count_simd_opcode(wasm, size, WASM_SIMD_F32X4_MUL) == 1;
+    int extracts = wasm_count_simd_opcode(wasm, size, WASM_SIMD_F32X4_EXTRACT);
     const char *path = "temp/polygrad_test_scalar_lane_products.wasm";
     int written = wasm ? wasm_write_module(path, wasm, size) : -1;
     free(wasm);
@@ -1777,6 +1778,9 @@ TEST(wasm, scalar_lane_products_preserve_reduction_tree) {
     poly_ctx_destroy(ctx);
     ASSERT_INT_EQ(written, 0);
     ASSERT_TRUE(packed);
+    /* Only the four products feed the scalar reduction. The original
+     * eight input lanes are read directly from the two vector locals. */
+    ASSERT_INT_EQ(extracts, 4);
     const char *node = poly_test_node_cmd_for_wasm(path);
     ASSERT_NOT_NULL(node);
     char cmd[2048];
@@ -4105,6 +4109,50 @@ TEST(wasm, memory_structural_vector_keeps_shared_scalar_dependencies) {
   );
   poly_ctx_destroy(ctx);
   ASSERT_INT_EQ(rc, 0);
+  PASS();
+}
+
+TEST(wasm, packed_products_preserve_shared_addend_and_store_addresses) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_program_param(ctx, POLY_FLOAT32, 8, 0);
+  PolyUOp *ops[40] = {buf->src[0], buf}, *idx[8], *lanes[4], *dst[4], *values[4];
+  int n = 2;
+  for (int i = 0; i < 8; i++)
+    ops[n++] = idx[i] = poly_uop_const_int(ctx, i);
+  PolyUOp *slice =
+      poly_uop3(ctx, POLY_OP_SHRINK, POLY_FLOAT32, buf, idx[0], idx[4], poly_arg_none());
+  ops[n++] = slice;
+  PolyUOp *vec = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, slice, poly_arg_none());
+  ops[n++] = vec;
+  for (int i = 0; i < 4; i++) {
+    ops[n++] = lanes[i] = poly_uop_index(ctx, vec, &idx[i], 1);
+    ops[n++] = dst[i] = poly_uop_index(ctx, buf, &idx[4 + i], 1);
+  }
+  PolyUOp *seed = poly_uop_load(ctx, dst[0]);
+  ops[n++] = seed;
+  for (int i = 0; i < 4; i++)
+    ops[n++] = values[i] =
+        poly_uop3(ctx, POLY_OP_MULACC, POLY_FLOAT32, lanes[i], lanes[i], lanes[2], poly_arg_none());
+  /* Both folded load addresses are also destinations. The broadcast
+   * overwrites the original vector before the products are stored. */
+  PolyUOp *fill = poly_uop_stack(ctx, (PolyUOp *[]){seed, seed, seed, seed}, 4);
+  ops[n++] = fill;
+  ops[n++] = poly_uop_store(ctx, slice, fill);
+  for (int i = 0; i < 4; i++)
+    ops[n++] = poly_uop_store(ctx, dst[i], values[i]);
+  int size = 0;
+  uint8_t *bytes = poly_render_wasm(ctx, ops, n, &size, true);
+  int products = wasm_count_simd_opcode(bytes, size, WASM_SIMD_F32X4_MUL);
+  int extracts = wasm_count_simd_opcode(bytes, size, WASM_SIMD_F32X4_EXTRACT);
+  free(bytes);
+  int status = wasm_check_memory_module(
+      ctx, ops, n, true, "Float32Array", "[10,10,10,10,4,7,12,19]",
+      "new Float32Array(mem.buffer,64,8).set([1,2,3,4,10])", "64"
+  );
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(status, 0);
+  ASSERT_INT_EQ(products, 1);
+  ASSERT_INT_EQ(extracts, 5); /* Four product lanes and the one shared scalar addend. */
   PASS();
 }
 
