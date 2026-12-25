@@ -1161,6 +1161,8 @@ function createBoundTensorClass(runtime) {
       return this
     }
 
+    static _withTensorAsync = withTensorAsync
+
     static async _coreRealizeBatchAsync(ctx, handles) {
       const run = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
       if (!run) throw new Error('poly_realize_tensors is required')

@@ -284,8 +284,10 @@ Later gradients can read weights that the loop already changed. Use
 If two gradients read each other's parameters, as in `(a * b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
 call `Tensor.realize(a.grad, b.grad)` before the first update attempt.
-A failed step can leave pending writes that run on a later read. Restore
-parameters and optimizer state from a saved checkpoint before retrying.
+A rejected step cancels pending updates across the group. You can retry
+after fixing a validation or scheduling error. If execution fails after
+writes begin, restore parameters and optimizer state from a checkpoint.
+Cancellation cannot undo writes already sent to a device.
 
 For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
 Reading `w.grad` again after the step can recompute it using the updated

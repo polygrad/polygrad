@@ -17,6 +17,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_model_get_metadata_key: (a0, a1) => { const p = Module.ccall('poly_model_get_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]) >>> 0; try { return p ? Module.UTF8ToString(p) : null } finally { if (p) Module._free(p) } },
   poly_model_set_metadata_key: (a0, a1, a2) => Module.ccall('poly_model_set_metadata_key', 'number', ["number", "string", "string"], [(a0 || 0), a1, a2]),
   poly_model_set_optimizer_groups: (a0, a1) => Module.ccall('poly_model_set_optimizer_groups', 'number', ["number", "string"], [(a0 || 0), a1]),
+  poly_optim_begin_step: (a0) => Module._poly_optim_begin_step((a0 || 0)),
+  poly_optim_end_step: (a0, a1) => Module._poly_optim_end_step((a0 || 0), +!!a1),
   poly_set_debug_level: (a0) => Module._poly_set_debug_level(Number(a0)),
   poly_set_max_kernel_buffers: (a0) => Module._poly_set_max_kernel_buffers(Number(a0)),
   poly_set_transcendental: (a0) => Module._poly_set_transcendental(Number(a0)),

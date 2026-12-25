@@ -10,8 +10,11 @@
 #include "mixin/elementwise.h"
 #include "mixin/movement.h"
 #include "mixin/gradient.h"
+#include "nn/optim.h"
+#include "engine/schedule.h"
 #include "bigint.h"
 #include "ctx.h"
+#include "hashmap.h"
 #include "device.h"
 #include "uop/ops.h"
 #include "uop/symbolic.h"
@@ -195,44 +198,40 @@ struct PolyTensorCapture {
 
 /* Weak Tensor identities, strongly retained old roots: retaining all temporary
  * Tensor handles would interfere with composite-call temporary retirement. */
-static int tensor_capture_record(PolyCtx *ctx) {
-  PolyTensorCapture *capture = ctx->tensor_capture;
-  if (!capture) return 0;
+static int tensor_record_root(PolyTensorCapture *capture, PolyTensor *tensor) {
+  PolyCtx *ctx = capture->ctx;
   if (capture->failed) return -1;
-  for (int i = 0; i < ctx->n_tensors; i++) {
-    PolyTensor *tensor = ctx->tensors[i];
-    if (poly_map_get(capture->indices, poly_ptr_hash(tensor), tensor, poly_ptr_eq)) continue;
-    if (capture->n_roots == capture->cap_roots) {
-      if (capture->cap_roots > INT_MAX / 2) goto fail;
-      int capacity = capture->cap_roots ? capture->cap_roots * 2 : 64;
-      TensorCaptureRoot *roots = realloc(capture->roots, (size_t)capacity * sizeof(*roots));
-      if (!roots) goto fail;
-      capture->roots = roots;
-      capture->cap_roots = capacity;
-    }
-    if (tensor->uop_logical && poly_uop_retain(ctx, tensor->uop_logical) != 0) goto fail;
-    if (tensor->uop_physical && poly_uop_retain(ctx, tensor->uop_physical) != 0) {
-      poly_uop_release(ctx, tensor->uop_logical);
-      goto fail;
-    }
-    PolyTensor *source = poly_tensor_retain(tensor->source);
-    if (tensor->source && !source) {
-      poly_uop_release(ctx, tensor->uop_logical);
-      poly_uop_release(ctx, tensor->uop_physical);
-      goto fail;
-    }
-    int index = capture->n_roots++;
-    capture->roots[index] = (TensorCaptureRoot
-    ){tensor,       source,        tensor->uop_logical, tensor->uop_physical, tensor->logical_state,
-      tensor->role, tensor->device};
-    poly_map_set(
-        capture->indices, poly_ptr_hash(tensor), tensor, (void *)(uintptr_t)(index + 1), poly_ptr_eq
-    );
-    if ((uintptr_t)poly_map_get(capture->indices, poly_ptr_hash(tensor), tensor, poly_ptr_eq) !=
-        (uintptr_t)(index + 1)) {
-      capture->roots[index].tensor = NULL;
-      goto fail;
-    }
+  if (poly_map_get(capture->indices, poly_ptr_hash(tensor), tensor, poly_ptr_eq)) return 0;
+  if (capture->n_roots == capture->cap_roots) {
+    if (capture->cap_roots > INT_MAX / 2) goto fail;
+    int capacity = capture->cap_roots ? capture->cap_roots * 2 : 64;
+    TensorCaptureRoot *roots = realloc(capture->roots, (size_t)capacity * sizeof(*roots));
+    if (!roots) goto fail;
+    capture->roots = roots;
+    capture->cap_roots = capacity;
+  }
+  if (tensor->uop_logical && poly_uop_retain(ctx, tensor->uop_logical) != 0) goto fail;
+  if (tensor->uop_physical && poly_uop_retain(ctx, tensor->uop_physical) != 0) {
+    poly_uop_release(ctx, tensor->uop_logical);
+    goto fail;
+  }
+  PolyTensor *source = poly_tensor_retain(tensor->source);
+  if (tensor->source && !source) {
+    poly_uop_release(ctx, tensor->uop_logical);
+    poly_uop_release(ctx, tensor->uop_physical);
+    goto fail;
+  }
+  int index = capture->n_roots++;
+  capture->roots[index] = (TensorCaptureRoot
+  ){tensor,       source,        tensor->uop_logical, tensor->uop_physical, tensor->logical_state,
+    tensor->role, tensor->device};
+  poly_map_set(
+      capture->indices, poly_ptr_hash(tensor), tensor, (void *)(uintptr_t)(index + 1), poly_ptr_eq
+  );
+  if ((uintptr_t)poly_map_get(capture->indices, poly_ptr_hash(tensor), tensor, poly_ptr_eq) !=
+      (uintptr_t)(index + 1)) {
+    capture->roots[index].tensor = NULL;
+    goto fail;
   }
   return 0;
 fail:
@@ -240,8 +239,14 @@ fail:
   return -1;
 }
 
-static void tensor_capture_forget(PolyCtx *ctx, PolyTensor *tensor) {
-  PolyTensorCapture *capture = ctx->tensor_capture;
+static int tensor_capture_record(PolyCtx *ctx) {
+  if (!ctx->tensor_capture) return 0;
+  for (int i = 0; i < ctx->n_tensors; ++i)
+    if (tensor_record_root(ctx->tensor_capture, ctx->tensors[i]) != 0) return -1;
+  return 0;
+}
+
+static void tensor_capture_forget(PolyTensorCapture *capture, PolyTensor *tensor) {
   if (!capture) return;
   uintptr_t index =
       (uintptr_t)poly_map_get(capture->indices, poly_ptr_hash(tensor), tensor, poly_ptr_eq);
@@ -269,6 +274,46 @@ static void tensor_capture_restore(PolyTensorCapture *capture) {
     }
   }
   capture->ctx->collection_dirty = capture->ctx->ir_collection_dirty = true;
+}
+
+static void tensor_drop_saved_roots(PolyTensorCapture *capture) {
+  PolyCtx *ctx = capture->ctx;
+  for (int i = 0; i < capture->n_roots; i++) {
+    poly_uop_release(ctx, capture->roots[i].logical);
+    poly_uop_release(ctx, capture->roots[i].physical);
+    poly_tensor_release(capture->roots[i].source);
+  }
+  poly_map_destroy(capture->indices);
+  free(capture->roots);
+  free(capture);
+}
+
+/* Realization snapshots start after assignment. Save the original roots of
+ * just the optimizer's destinations, including any retargeted views. */
+int poly_optim_begin_step(PolyCtx *ctx) {
+  if (!ctx || ctx->optim_step) return -1;
+  PolyTensorCapture *step = calloc(1, sizeof(*step));
+  if (!step) return -1;
+  step->ctx = ctx;
+  step->indices = poly_map_try_new(32);
+  if (!step->indices) {
+    free(step);
+    return -1;
+  }
+  ctx->optim_step = step;
+  return 0;
+}
+
+int poly_optim_end_step(PolyCtx *ctx, bool success) {
+  if (!ctx) return -1;
+  PolyTensorCapture *step = ctx->optim_step;
+  if (!step) return 0;
+  ctx->optim_step = NULL;
+  /* Restoring roots cancels pending STOREs. Buffers that LINEAR invalidated
+   * after an attempted write stay invalid, including through their views. */
+  if (!success) tensor_capture_restore(step);
+  tensor_drop_saved_roots(step);
+  return 0;
 }
 
 static void tensor_replace_roots_commit(
@@ -326,6 +371,60 @@ static PolyUOp *tensor_storage_base(PolyUOp *u) {
          (tensor_assign_anchor_op(u->op) || u->op == POLY_OP_AFTER || u->op == POLY_OP_UNSHARD))
     u = u->src[0];
   return u;
+}
+
+/* A checked derivative can fail in a temporary before its destination is
+ * touched. Preserve that error on the dependent result, without invalidating
+ * the original bytes seen by untouched views or executing another STORE. */
+void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first) {
+  PolyTensorCapture *step = ctx->optim_step;
+  PolyMap *failed = poly_map_try_new(16);
+  if (!failed) return;
+  for (int i = first; i < linear->n_src; i++) {
+    PolyUOp *call = linear->src[i];
+    int n = poly_call_n_buffer_args(call);
+    if (n <= 0) continue;
+    bool *out = calloc(n, 2 * sizeof(bool));
+    if (!out || poly_call_get_outs_ins(ctx, call, out, out + n, n)) {
+      free(out);
+      break;
+    }
+    bool depends = i == first;
+    for (int j = 0; j < n && !depends; j++)
+      if (out[n + j]) {
+        PolyUOp *u = tensor_storage_base(poly_call_buffer_arg(call, j));
+        depends = u && poly_map_get(failed, poly_ptr_hash(u), u, poly_ptr_eq);
+      }
+    for (int j = 0; j < n; j++)
+      if (out[j]) {
+        PolyUOp *u = tensor_storage_base(poly_call_buffer_arg(call, j));
+        if (!u) continue;
+        if (depends)
+          poly_map_set(failed, poly_ptr_hash(u), u, u, poly_ptr_eq);
+        else
+          poly_map_remove(failed, poly_ptr_hash(u), u, poly_ptr_eq);
+      }
+    free(out);
+  }
+  for (int i = 0; i < step->n_roots; i++) {
+    TensorCaptureRoot *r = &step->roots[i];
+    if (!r->tensor) continue;
+    PolyUOp *dest = tensor_storage_base(r->tensor->uop_physical);
+    if (!dest || !poly_map_get(failed, poly_ptr_hash(dest), dest, poly_ptr_eq)) continue;
+    PolyUOp *old = tensor_storage_base(r->physical);
+    if (!old || old->op != POLY_OP_BUFFER) continue;
+    PolyUOp *buf = poly_uop_new_buffer(
+        ctx, poly_uop_device_uop_cached(ctx, old, NULL), poly_uop_max_numel(ctx, old), old->dtype,
+        poly_ctx_next_unique_id(ctx)
+    );
+    PolyUOp *bad = buf ? poly_uop_substitute(ctx, r->physical, &old, &buf, 1) : NULL;
+    PolyBuffer *storage = bad ? poly_uop_buffer_handle(ctx, buf) : NULL;
+    if (!storage || poly_uop_retain(ctx, bad)) continue;
+    poly_buffer_fail(storage);
+    poly_uop_release(ctx, r->physical);
+    r->physical = bad;
+  }
+  poly_map_destroy(failed);
 }
 
 static bool tensor_assign_has_view_owner(PolyCtx *ctx, PolyUOp *u) {
@@ -599,6 +698,7 @@ int poly_tensor_finish_realize_map(
     int n,
     bool success
 ) {
+  if (success && ctx->optim_step) poly_optim_end_step(ctx, true);
   int rc = 0;
   for (int i = 0; i < n; i++) {
     PolyTensorRealizeSnapshot *s = &snapshots[i];
@@ -649,6 +749,7 @@ PolyTensor *poly_tensor_find_storage_identity(PolyCtx *ctx, const PolyUOp *stora
 
 void poly_tensor_ctx_cleanup(PolyCtx *ctx) {
   if (!ctx) return;
+  if (ctx->optim_step) poly_optim_end_step(ctx, false);
   if (ctx->tensors) {
     for (int i = 0; i < ctx->n_tensors; i++)
       free(ctx->tensors[i]);
@@ -666,7 +767,8 @@ void poly_tensor_release(PolyTensor *tensor) {
   if (--tensor->owner_refs > 0) return;
   PolyCtx *ctx = tensor->owner_ctx;
   poly_ctx_root_released(ctx, tensor->uop_physical);
-  tensor_capture_forget(ctx, tensor);
+  tensor_capture_forget(ctx->tensor_capture, tensor);
+  tensor_capture_forget(ctx->optim_step, tensor);
   PolyTensor *source = tensor->source;
   tensor->source = NULL;
   int slot = tensor->owner_slot;
@@ -1820,6 +1922,7 @@ int poly_tensor_replace_roots(
   if (!poly_tensor_roots_owned_by_ctx(ctx, tensor) || !poly_ctx_owns_ptr(ctx, uop_physical) ||
       (uop_logical && !poly_ctx_owns_ptr(ctx, uop_logical)) || has_logical != (uop_logical != NULL))
     return -1;
+  if (ctx->optim_step && tensor_record_root(ctx->optim_step, tensor) != 0) return -1;
   /* Retirement describes the current producer, not the wrapper's lifetime.
    * Mutation installs a new expression over the retired storage leaf; it does
    * not recover history discarded by earlier materialization. */
@@ -6561,14 +6664,7 @@ void poly_tensor_capture_end(PolyTensorCapture *capture) {
   poly_map_destroy(ctx->rng_states);
   ctx->rng_states = capture->saved_rng;
   ctx->rng_device_count = capture->saved_device_count;
-  for (int i = 0; i < capture->n_roots; i++) {
-    poly_uop_release(ctx, capture->roots[i].logical);
-    poly_uop_release(ctx, capture->roots[i].physical);
-    poly_tensor_release(capture->roots[i].source);
-  }
-  poly_map_destroy(capture->indices);
-  free(capture->roots);
-  free(capture);
+  tensor_drop_saved_roots(capture);
 }
 
 /* C argument validation for current RandMixin._rand

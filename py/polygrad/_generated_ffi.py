@@ -30,6 +30,10 @@ def bind(lib):
     lib.poly_model_set_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
     lib.poly_model_set_optimizer_groups.restype = ctypes.c_int
     lib.poly_model_set_optimizer_groups.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.poly_optim_begin_step.restype = ctypes.c_int
+    lib.poly_optim_begin_step.argtypes = [ctypes.c_void_p]
+    lib.poly_optim_end_step.restype = ctypes.c_int
+    lib.poly_optim_end_step.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     lib.poly_set_debug_level.restype = ctypes.c_int
     lib.poly_set_debug_level.argtypes = [ctypes.c_int]
     lib.poly_set_max_kernel_buffers.restype = ctypes.c_int

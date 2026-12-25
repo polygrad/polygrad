@@ -22,6 +22,11 @@ extern "C" {
 #define POLY_OPTIM_ADAMW 3
 #endif
 
+/* Bracket a group of builders through one realization, or until publication
+ * for schedule-only use. A successful dispatch commits even if cleanup fails. */
+int poly_optim_begin_step(PolyCtx *ctx);
+int poly_optim_end_step(PolyCtx *ctx, bool success);
+
 #define POLY_OPTIM_LARS 4
 #define POLY_OPTIM_LAMB 5
 #define POLY_OPTIM_RMSPROP 6

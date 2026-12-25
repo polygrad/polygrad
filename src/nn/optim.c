@@ -592,10 +592,16 @@ static int optim_build_step(
    * assign (nn/optim.py:41-57; tensor.py:230-257). Preserve that exact program
    * on the executable side, and apply it independently to the retained
    * logical operands so export/re-placement never inherits physical storage. */
+  bool standalone = !ctx->optim_step;
+  if (standalone && poly_optim_begin_step(ctx) != 0) goto done;
   for (int i = 0; i < needed; i++) {
     PolyUOp *logical_effect = optim_tensor_has_logical(targets[i]) ? logical_effects[i] : NULL;
-    if (!poly_tensor_assign_after(ctx, targets[i], logical_effect, physical_effects[i])) goto done;
+    if (!poly_tensor_assign_after(ctx, targets[i], logical_effect, physical_effects[i])) {
+      if (standalone) poly_optim_end_step(ctx, false);
+      goto done;
+    }
   }
+  if (standalone) poly_optim_end_step(ctx, true);
   memcpy(out_tensors, targets, (size_t)needed * sizeof(PolyTensor *));
   rc = needed;
 

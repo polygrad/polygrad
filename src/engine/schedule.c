@@ -8,6 +8,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 #include "engine/schedule.h"
+#include "tensor_internal.h"
 #include "bigint.h"
 #include "ctx.h"
 #include "error.h"
@@ -5361,6 +5362,8 @@ static int run_linear_impl(
     }
     if (ctx->execution_write_epoch != before) attempted_calls = call_index + 1;
     poly_resolved_linear_args_release_items(resolved, n_args);
+    if (rc && ctx->optim_step && attempted_calls == call_index + 1)
+      poly_tensor_fail_step(ctx, executable, call_index);
     if (rc != 0) {
       if (debug)
         fprintf(

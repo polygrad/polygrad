@@ -8,6 +8,8 @@
 #pragma GCC visibility push(hidden)
 #endif
 
+void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first);
+
 /* A failed inline call can only undo bindings appended by that call. */
 int poly_tensor_capture_binding_count(const PolyTensorCapture *capture);
 void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count);

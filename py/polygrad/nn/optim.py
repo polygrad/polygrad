@@ -5,7 +5,7 @@ import ctypes
 import math
 from ..dtype import dtypes, least_upper_dtype, to_dtype
 from ..helpers import TRAINING
-from ..tensor import Tensor, _ptr_value
+from ..tensor import Tensor
 
 
 OPTIM_SGD = 1
@@ -58,9 +58,30 @@ def _bind_runtime(runtime):
         ('Optimizer', 'SGD', 'Adam', 'AdamW', 'LARS', 'LAMB', 'Muon', 'RMSprop')}, OptimizerGroup=group)
 
 
-def _realize_all(items):
-    if items:
-        items[0].realize(*items[1:])
+def _run_steps(steps, realize):
+    if not steps:
+        return None if realize else []
+    ctx = steps[0][0][0]
+    if any(args[0] != ctx for args, _, _ in steps):
+        raise ValueError('optimizers must share one Runtime')
+    if _ffi._lib.poly_optim_begin_step(ctx):
+        raise RuntimeError('cannot begin optimizer step')
+    success = False
+    try:
+        scheduled = []
+        for args, effects, buffers in steps:
+            n = len(effects)
+            if _ffi._lib.poly_optim_build_step_ex(*args, (_ffi._ptr * n)(), n) != n:
+                raise _ffi.context_exception(ctx, 'optimizer step graph build failed')
+            scheduled.extend(effects)
+            scheduled.extend(buffers)
+        if realize:
+            scheduled[0].realize(*scheduled[1:])
+        success = True
+        if not realize:
+            return scheduled
+    finally:
+        _ffi._lib.poly_optim_end_step(ctx, success)
 
 
 class Optimizer:
@@ -125,7 +146,7 @@ class Optimizer:
     def _state_args(self):
         return None, None, None, None, []
 
-    def schedule_step(self):
+    def _prepare_steps(self):
         if self._disposed:
             raise RuntimeError('optimizer has been disposed')
         # Current tinygrad/nn/optim.py:41-47. Optimizer effects are only valid
@@ -158,34 +179,17 @@ class Optimizer:
         m_arr = _ptr_array(m_state)
         v_arr = _ptr_array(v_state)
 
-        needed = _ffi._lib.poly_optim_build_step_ex(
-            self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
-            m_arr, v_arr, bc1._tensor if bc1 is not None else None,
-            bc2._tensor if bc2 is not None else None, None, 0,
-        )
-        if needed < 0:
-            raise _ffi.context_exception(self._ctx, "optimizer step graph build failed")
+        # C publishes bias powers, moments and parameters in this order.
+        args = (self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
+                m_arr, v_arr, bc1._tensor if bc1 is not None else None,
+                bc2._tensor if bc2 is not None else None)
+        return [(args, state_tensors + self.params, self.buffers)]
 
-        out_arr = (_ffi._ptr * needed)()
-        rc = _ffi._lib.poly_optim_build_step_ex(
-            self._ctx, self.fused, cfg, self.lr._tensor, params_arr, grads_arr, len(self.params),
-            m_arr, v_arr, bc1._tensor if bc1 is not None else None,
-            bc2._tensor if bc2 is not None else None, out_arr, needed,
-        )
-        if rc < 0:
-            raise _ffi.context_exception(self._ctx, "optimizer step graph build failed")
-
-        by_ptr = {_ptr_value(t._tensor): t for t in self.params + state_tensors}
-        scheduled = []
-        for i in range(rc):
-            t = by_ptr.get(_ptr_value(out_arr[i]))
-            if t is None:
-                raise RuntimeError("optimizer step graph returned an unknown tensor")
-            scheduled.append(t)
-        return scheduled + self.buffers
+    def schedule_step(self):
+        return _run_steps(self._prepare_steps(), False)
 
     def step(self):
-        _realize_all(self.schedule_step())
+        _run_steps(self._prepare_steps(), True)
 
     def dispose(self):
         """Release owned state, preserving parameters, gradients and supplied LRs."""
@@ -198,7 +202,7 @@ class Optimizer:
             self._owned_lr.dispose()
 
 
-class OptimizerGroup:
+class OptimizerGroup(Optimizer):
     """Combine multiple optimizers behind tinygrad's OptimizerGroup API."""
 
     def __init__(self, *optimizers):
@@ -214,13 +218,10 @@ class OptimizerGroup:
         for opt in self.optimizers:
             opt.zero_grad()
 
-    def schedule_step(self):
+    def _prepare_steps(self):
         if self._disposed:
             raise RuntimeError('optimizer group has been disposed')
-        return [x for opt in self.optimizers for x in opt.schedule_step()]
-
-    def step(self):
-        _realize_all(self.schedule_step())
+        return [step for opt in self.optimizers for step in opt._prepare_steps()]
 
     def dispose(self):
         """Close each contained optimizer without changing parameter gradients."""
@@ -346,7 +347,7 @@ class Adam(Optimizer):
         )
 
     def _state_args(self):
-        return self.m, self.v, self.b1_t, self.b2_t, self.m + self.v + [self.b1_t, self.b2_t]
+        return self.m, self.v, self.b1_t, self.b2_t, [self.b1_t, self.b2_t] + self.m + self.v
 
 
 class AdamW(Adam):

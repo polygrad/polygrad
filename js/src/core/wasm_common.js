@@ -811,30 +811,37 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     if (deviceName !== 'webgpu' || !Module.ccall) return realizeTensorsSync(ctx, tensors)
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
-      const n = tensors.length
-      if (n === 0) return []
-      let inPtr = 0, outPtr = 0
-      try {
-        inPtr = malloc(n * 4)
-        outPtr = malloc(n * 4)
-        if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
-        const h32 = heap32()
-        for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
-        for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
-        const rc = await callDevice('poly_realize_tensors', [ctx, inPtr, n, outPtr])
-        // Snapshot inside admission, before cleanup or the next queued operation.
-        if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
-        const out = new Array(n)
-        if (rc === 0) {
-          const h32b = heap32()
-          for (let i = 0; i < n; i++) out[i] = h32b[(outPtr >>> 2) + i]
-        }
-        return rc === 0 ? out : null
-      } finally {
-        Module._free(inPtr)
-        Module._free(outPtr)
-      }
+      // A prepared batch may need to publish its assignments within the
+      // same admission as realization. Never enqueue recursively.
+      const realize = batch => realizeAdmitted(ctx, batch)
+      return typeof tensors === 'function' ? tensors(realize) : realize(tensors)
     })
+  }
+
+  async function realizeAdmitted(ctx, tensors) {
+    const n = tensors.length
+    if (n === 0) return []
+    let inPtr = 0, outPtr = 0
+    try {
+      inPtr = malloc(n * 4)
+      outPtr = malloc(n * 4)
+      if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
+      const h32 = heap32()
+      for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
+      for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
+      const rc = await callDevice('poly_realize_tensors', [ctx, inPtr, n, outPtr])
+      // Snapshot inside admission, before cleanup or the next queued operation.
+      if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
+      const out = new Array(n)
+      if (rc === 0) {
+        const h32b = heap32()
+        for (let i = 0; i < n; i++) out[i] = h32b[(outPtr >>> 2) + i]
+      }
+      return rc === 0 ? out : null
+    } finally {
+      Module._free(inPtr)
+      Module._free(outPtr)
+    }
   }
 
   function jitRunSync(jit, tensors) {

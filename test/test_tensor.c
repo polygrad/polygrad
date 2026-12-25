@@ -3162,6 +3162,18 @@ TEST(tensor, optimizer_mixed_logical_policies_update_each_physical_target) {
       .classic = false,
   };
   PolyTensor *params[2] = {p0, p1}, *grads[2] = {g0, g1}, *outputs[2] = {NULL, NULL};
+  PolyUOp *l0 = p0->uop_logical, *u0 = p0->uop_physical, *u1 = p1->uop_physical;
+  ASSERT_INT_EQ(poly_optim_begin_step(ctx), 0);
+  ASSERT_INT_EQ(poly_optim_begin_step(ctx), -1);
+  ASSERT_INT_EQ(
+      poly_optim_build_step(ctx, &cfg, lr, params, grads, 2, NULL, NULL, NULL, NULL, outputs, 2), 2
+  );
+  ASSERT_INT_EQ(p0->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(poly_optim_end_step(ctx, false), 0);
+  ASSERT_PTR_EQ(p0->uop_physical, u0);
+  ASSERT_PTR_EQ(p0->uop_logical, l0);
+  ASSERT_PTR_EQ(p1->uop_physical, u1);
+  ASSERT_PTR_EQ(p1->uop_logical, NULL);
   ASSERT_INT_EQ(
       poly_optim_build_step(ctx, &cfg, lr, params, grads, 2, NULL, NULL, NULL, NULL, outputs, 2), 2
   );

@@ -189,6 +189,18 @@
       "close_when": "The pin rebinds the current storage and all implicit and explicit variables on returned views."
     },
     {
+      "id": "PG-DIV-098",
+      "status": "approved",
+      "stages": ["tensor", "execution"],
+      "area": "Optimizer failure isolation",
+      "tinygrad": "A later group member can reject a step after earlier updates are already observable.",
+      "polygrad": "Prepare the group before publication and cancel pending assignments on failure. Preserve failed derivative results and invalidation of attempted writes. A successful schedule_step remains lazy.",
+      "rationale": "Reading a parameter or moment must not execute a rejected update. A clean retry must apply exactly one step.",
+      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
+      "evidence": ["references/tinygrad_latest/tinygrad/nn/optim.py", "src/nn/optim.c", "src/tensor.c:poly_optim_begin_step", "js/test/test_optim.js", "py/tests/test_optim_recovery.py:test_group_rejects_before_assignment", "py/tests/test_optim_recovery.py:test_rejected_step"],
+      "close_when": "The pin validates all group members before committing any update."
+    },
+    {
       "id": "PG-DIV-097",
       "status": "approved",
       "stages": ["autograd", "frontend"],

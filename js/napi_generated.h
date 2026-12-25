@@ -254,6 +254,38 @@ static napi_value napi_poly_model_set_optimizer_groups(napi_env env, napi_callba
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_optim_begin_step(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_optim_begin_step: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  int rc = poly_optim_begin_step(a0);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
+static napi_value napi_poly_optim_end_step(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_optim_end_step: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  bool a1;
+  napi_value b1;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[1], &b1));
+  NAPI_CALL(env, napi_get_value_bool(env, b1, &a1));
+  int rc = poly_optim_end_step(a0, a1);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_set_debug_level(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 1;

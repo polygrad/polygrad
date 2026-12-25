@@ -477,6 +477,8 @@
   "poly_op_count": {"manual":["python","native","wasm"]},
   "poly_op_name": {"manual":["python","native"]},
   "poly_op_value": {"exclude":"C-only"},
+  "poly_optim_begin_step": {"frontend":"status"},
+  "poly_optim_end_step": {"frontend":"status"},
   "poly_optim_build_step_ex": {"manual":["python","wasm"],"python":{"pointers":{"cfg":"record"}}},
   "poly_optim_build_step": {"manual":["python","native","wasm"],"python":{"pointers":{"cfg":"record"}}},
   "poly_optim_build_update": {"exclude":"C-only"},

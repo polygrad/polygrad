@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-24",
+  "reviewed_on": "2026-12-25",
   "basis": "Clang 14 text paths for 107 units. The seven findings in realization, Tensor and gradient code retain the same statements, surrounding code, checkers and messages.",
   "context": {
     "sources": [
@@ -157,8 +157,8 @@
       "src/codegen/simplify.h": "c0f1f8e598801557b7d50c66b007c8b12d614529348dd77de5f86dd8e79edaf7",
       "src/compiler_query.h": "5167412ea240f419b5d33c711e45b36451fa054f8ff1981009087efbdac478dc",
       "src/core.h": "3d9954117a3c6f2488ed5c4b28b4917084d5d3b9364c8aca61b43f0a9604839f",
-      "src/ctx.c": "dd03d77f9d12aea44e8916a801e3684173b87dff738f025a095f7093465ae619",
-      "src/ctx.h": "e798e493928fa5d1298fdf7ef14aedf6f321bbb23ef43e2134465099d1a712f7",
+      "src/ctx.c": "ed6ac4013c543dfc3b5e140dbb6a17bc39876ec3ae24291a88017fcf23df3738",
+      "src/ctx.h": "17c31e43302cef800ed9b53daf3e23c41a0c624ac11fe5a15a7d65c347723f21",
       "src/device.c": "ca1f0a02f058eda66cd9002358cbcbb6e2dabd6fbe94c960f88a4fb1a432764d",
       "src/device.h": "62fabd80713de838cbb0e7390534d526cbbe115a7a8f780dbe8b423607e0ee5c",
       "src/diagnostic.c": "da40f816f16f6062fc9c6bf213bfe1626e701bf9f11f67fa2ccebb690cf1ef25",
@@ -169,7 +169,7 @@
       "src/engine/jit.h": "de21375eecd413c9125d2784cd0eac3fd144c20337c61882da6079dd9d4fab19",
       "src/engine/realize.c": "8a3a876cb7df2ad75085f1230b5a3546fa96264354fa9c57e09a816297d419e3",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
-      "src/engine/schedule.c": "6add2784f7ec4b12fac86d88ddbfff69918df6771538e2b3b615b7bc5253da2a",
+      "src/engine/schedule.c": "3cc4c53d9f2ea193706441973a9901c36e3be26ad28d1b87c8a7830814291473",
       "src/engine/schedule.h": "4890eafe25bb04560255f812afe4f55816e8423bb4794de5ffa600b6946270d7",
       "src/error.h": "e435181f38ec94b0c09eac7aec77eaa1e1f9c36e86e66150691bb5a132011a3f",
       "src/frontend.c": "0bcce9d103ed7632ac6fd123b1f2fbfd2a3c78b5ffaceb0fcf7660ef6acd575a",
@@ -254,8 +254,8 @@
       "src/models/whisper.c": "97d244585221bb7592fa274658da600c16a6779a9e1deba6cf2a94654c797d37",
       "src/nn/nn.c": "84a10eaab86f15174adc9e6b5d17c64b4a1b002e4b700529ba58afb60b7871a7",
       "src/nn/nn.h": "12701960799679f0fa3df6bba246f50f9db9f98cbec3bc89b06352e8d7af5351",
-      "src/nn/optim.c": "34e2f2f41962f57f9f55be7d1d65a33fca8dbe6e17a07ff1e139a15bd4c304d7",
-      "src/nn/optim.h": "e74c60e6b3fb18523c4802a265e8d51e0fe6287bebb552cd5179a279da2510bb",
+      "src/nn/optim.c": "6a02bd818e812c210c752f605176ad6ad6345531ae81d0da2381fdd2283009c3",
+      "src/nn/optim.h": "ee3d1e7fddea9e8e31e817817e234f95b268fc4e9bfc40510d690fb6e3457350",
       "src/ops.c": "843a98f8dc4ffc67f3b23db1b9ee94f161fd099977edeff88012852674fa37ae",
       "src/placer.c": "9fedf1851b32908bfc67bced629ae1039de86c98cb92f589e771102da227710a",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
@@ -299,9 +299,9 @@
       "src/selection.c": "a35376ea3469b8efc06a3d1d3239f81556fb9b62be6cb4b310e3256a01899bea",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "f2fcb517abc51090107f651da9742902371f7ce22b143bdcdf8033bd710be257",
-      "src/tensor.c": "a8fd0e5e22363529f2d2c99cef3d7fe97f1168770a6cbb8b20d3b0dd65b144ae",
+      "src/tensor.c": "cdfe68574396836043282a84b045c4f368e6a151b95a7c59808e4e3d10b9230b",
       "src/tensor.h": "a0a0b89cc8f4bef839422662c166a7a0760c7a1792badaaa71c25115b87dffc8",
-      "src/tensor_internal.h": "5e9649ff21c10d1ee9d6f769644037a778848188ba2c5b29a3d401de81e8cee8",
+      "src/tensor_internal.h": "5cfbde2ac0168c1f927b4e5ccbcd847433215dd2d15153355e01120b13296ae3",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
       "src/tokenizer.h": "ac424df6d36558b2ef5a33a781e5c9200589d3aa6aef6bdb378038e17d8d53fa",
       "src/tokenizer_unicode.h": "85de7153a678ba06b70a1848a1a220269fae21e4b20360d0f732474fb37f10c5",
@@ -429,7 +429,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 719,
+      "line": 720,
       "column": 36,
       "message": "The left operand of '==' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
@@ -438,7 +438,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 751,
+      "line": 752,
       "column": 5,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -447,7 +447,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4676,
+      "line": 4677,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5101,
+      "line": 5102,
       "column": 28,
       "message": "Array access (via field 'items') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -465,7 +465,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 5322,
+      "line": 5323,
       "column": 11,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
@@ -996,7 +996,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9060,
+      "line": 9156,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1005,7 +1005,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9152,
+      "line": 9248,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1014,7 +1014,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9544,
+      "line": 9640,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -1023,7 +1023,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9796,
+      "line": 9892,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
