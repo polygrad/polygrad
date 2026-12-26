@@ -1416,31 +1416,28 @@ class Tensor:
         dev = Device.canonicalize(device)
         core_tensor = _ffi._lib.poly_tensor_to(self._ctx, self._tensor, dev.encode(), force)
         if not core_tensor:
-            raise RuntimeError(f'cannot create storage for {self.dtype} on {dev}')
-        if _ptr_value(core_tensor) == _ptr_value(self._tensor):
+            raise _ffi.context_exception(self._ctx, f'cannot create storage for {self.dtype} on {dev}')
+        if core_tensor == self._tensor:
             _ffi._lib.poly_tensor_release(core_tensor)
             return self
-
-        out = Tensor(
-            _ctx=self._ctx,
-            _tensor=core_tensor,
-            _data=self._data,
-            _dtype=self._dtype_str,
-            _device=dev,
-        )
-        out._grad = self._grad.to(dev, force=force) if self._grad is not None else None
-        out._is_param = self._is_param
+        out = self._wrap_core_tensor(core_tensor, dev, self._dtype_str, None, self._data)
+        # A gradient already on the destination keeps its Python identity.
+        cached = self._grad_wrapper
+        if cached is not None and _ffi._lib.poly_tensor_grad_matches(core_tensor, cached._tensor) == 1:
+            out._grad_wrapper = cached
         return out
 
     def to_(self, device):
-        moved = self.to(device)
-        if moved is self:
-            return self
-        self._replace_core_tensor(moved._take_core_tensor())
-        self._data = moved._data
-        self._dtype_str = moved._dtype_str
-        self._device = moved._device
-        self._grad_wrapper = moved._grad_wrapper
+        from .device import Device
+
+        dev = Device.canonicalize(device)
+        if _ffi._lib.poly_tensor_to_inplace(self._ctx, self._tensor, dev.encode()):
+            raise _ffi.context_exception(self._ctx, f'cannot move tensor to {dev}')
+        if self.device is not None:
+            self._device = dev
+            cached = self._grad_wrapper
+            if cached is not None and _ffi._lib.poly_tensor_grad_matches(self._tensor, cached._tensor) == 1:
+                cached._device = dev
         return self
 
     def shard_(self, devices, axis=None):
@@ -1557,13 +1554,16 @@ class Tensor:
         dev = _device_name_from_id(_ffi._lib.poly_tensor_device(core_tensor))
         if dev in ('AUTO', 'DISK'):
             dev = self._device
+        return self._wrap_core_tensor(core_tensor, dev, _uop_dtype_name(self._ctx, current, self._dtype_str), shape)
+
+    def _wrap_core_tensor(self, core_tensor, dev, dtype, shape, data=None):
         ret = Tensor.__new__(Tensor)
         ret._ctx = self._ctx
         ret._device = dev
         ret._tensor = core_tensor
         ret._shape_override = tuple(shape) if shape is not None else None
-        ret._data = None
-        ret._dtype_str = _uop_dtype_name(self._ctx, current, self._dtype_str)
+        ret._data = data
+        ret._dtype_str = dtype
         ret._grad_wrapper = None
         _register_tensor(ret)
         return ret

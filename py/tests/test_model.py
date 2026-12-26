@@ -322,7 +322,7 @@ def test_probability_methods_capture_and_roundtrip():
 
 def test_portable_sort_preserves_materialization_boundaries():
     from polygrad import create
-    def barriers(root):
+    def barriers(root, op):
         seen, pending = {}, [root]
         while pending:
             u = pending.pop()
@@ -330,13 +330,14 @@ def test_portable_sort_preserves_materialization_boundaries():
                 continue
             seen[u.raw] = u
             pending.extend(u.src)
-        return sum(u.op_name == 'CONTIGUOUS' for u in seen.values())
+        return sum(u.op_name == op for u in seen.values())
     with create(device='CPU', logical='always') as rt:
         x = rt.Tensor.empty(448, dtype='int32')
         values, indices = x.sort()
         model = restored = None
         try:
-            assert barriers(values.uop_logical) == barriers(values.uop_physical) == 53
+            assert barriers(values.uop_logical, 'CONTIGUOUS') == 53
+            assert barriers(values.uop_physical, 'STAGE') == 53
             model = rt.Model.from_tensors(inputs={'x': x}, outputs={'y': values})
             restored = rt.Model.load(model.save())
             data = np.random.default_rng(42).permutation(448).astype(np.int32)

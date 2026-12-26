@@ -57,6 +57,8 @@ PolyUOp *poly_uop_full_float_uop(
 /* 0..n-1 with n a CONST, BIND, or unbound Variable. */
 PolyUOp *poly_uop_arange_extent(PolyCtx *ctx, PolyUOp *n);
 
+PolyUOp *poly_uop_const_dtype(PolyCtx *ctx, PolyArg value, PolyDType supplied_dtype);
+
 PolyUOp *poly_uop_const_int_dtype(PolyCtx *ctx, int64_t value, PolyDType supplied_dtype);
 
 PolyUOp *poly_uop_const_uint_dtype(PolyCtx *ctx, uint64_t value, PolyDType supplied_dtype);

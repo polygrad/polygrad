@@ -4745,6 +4745,21 @@ class TestMovement:
         assert operation(t) is t
         assert t.tolist() == [[0, 1, 2], [3, 4, 5]]
 
+    @pytest.mark.parametrize("size", [0, 1])
+    def test_flip_noop_preserves_tensor_identity(self, size):
+        t = Tensor.empty(3, size)
+        assert t.flip(-1) is t
+        with pytest.raises(RuntimeError):
+            t.flip(1, -1)
+
+    def test_flip_view_write_and_gradient(self):
+        x = Tensor([1., 2., 3.]).realize()
+        y = x.flip(0)
+        grad, = (y * Tensor([2., 5., 7.])).sum().gradient(x)
+        assert grad.tolist() == [7., 5., 2.]
+        y.assign(Tensor([9., 7., 4.])).realize()
+        assert x.tolist() == [4., 7., 9.]
+
     def test_movement_pad_shrink_to_values_and_graphs(self):
         t = Tensor([[0, 1, 2], [3, 4, 5]])
         for value in (0, -1, True, 1.5):
@@ -5800,6 +5815,14 @@ class TestIndexedOwners:
         x = Tensor([0., 1., 2., 3.])
         x[Tensor([1, 1, 3])] = Tensor([7., 8., 9.])
         np.testing.assert_array_equal(x.numpy(), [0, 8, 2, 9])
+
+    def test_setitem_preserves_other_users_of_pending_storage(self):
+        x = Tensor.empty(4) + 1
+        other = x * 2
+        before = x.uop
+        with pytest.raises(RuntimeError, match='other uses'):
+            x[0] = 5.
+        assert x.uop == before and before in other.uop.toposort()
 
     def test_setitem_rejects_other_live_uses(self):
         x = Tensor([1., 2.])
@@ -6969,6 +6992,22 @@ class TestDevice:
         a = Tensor([1.0])
         assert not hasattr(a, 'requires_grad')
         assert not hasattr(a, 'requires_grad_')
+
+    @pytest.mark.parametrize("already_moved", [False, True])
+    def test_transfer_gradient_identity(self, already_moved, tmp_path):
+        x = Tensor([1., 2.], device="CPU").realize().is_param_(False)
+        g = Tensor([3., 4.], device="CPU:1" if already_moved else "CPU").realize().is_param_(False)
+        x.grad = g
+        y = x.to("CPU:1")
+        assert (y.grad is g) == already_moved
+        assert not y.is_param and not y.grad.is_param
+        assert y.device == y.grad.device == "CPU:1"
+        assert y.grad.tolist() == [3., 4.]
+        with pytest.raises(RuntimeError, match="separate DISK destinations"):
+            x.to(f"DISK:{tmp_path}/weight")
+        assert x.to_("CPU:1") is x and x.grad is g
+        assert x.device == g.device == "CPU:1"
+        assert g.tolist() == [3., 4.]
 
     def test_to_device_roundtrip(self):
         a = Tensor([1.0, 2.0, 3.0], dtype='float64')

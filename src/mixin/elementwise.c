@@ -713,16 +713,6 @@ PolyUOp *poly_uop_acosh(PolyCtx *ctx, PolyUOp *x) {
   );
 }
 
-/* helpers.polyN starts at 0.0, including the first multiply/add in the graph. */
-static PolyUOp *pointwise_polyn(PolyCtx *ctx, PolyUOp *x, const double *coefficients, int n) {
-  PolyUOp *p = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.0);
-  for (int i = 0; p && i < n; i++)
-    p = poly_uop_elementwise_scalar_binop(
-        ctx, POLY_OP_ADD, poly_uop_mul(ctx, p, x), POLY_FLOAT32, coefficients[i], false
-    );
-  return p;
-}
-
 PolyUOp *poly_uop_asin(PolyCtx *ctx, PolyUOp *x) {
   const double coefficients[] = {-0.0012624911, 0.0066700901, -0.0170881256, 0.0308918810,
                                  -0.0501743046, 0.0889789874, -0.2145988016, M_PI / 2};
@@ -735,7 +725,12 @@ PolyUOp *poly_uop_asin(PolyCtx *ctx, PolyUOp *x) {
       ctx, POLY_OP_SQRT,
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_SUB, ax, POLY_FLOAT32, 1.0, true)
   );
-  PolyUOp *p = poly_uop_mul(ctx, root, pointwise_polyn(ctx, ax, coefficients, 8));
+  PolyUOp *p = poly_uop_const_float(ctx, coefficients[0]);
+  for (int i = 1; p && i < 8; i++)
+    p = poly_uop_elementwise_scalar_binop(
+        ctx, POLY_OP_ADD, poly_uop_mul(ctx, p, ax), POLY_FLOAT32, coefficients[i], false
+    );
+  p = poly_uop_mul(ctx, root, p);
   return poly_uop_mul(
       ctx, sign,
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_SUB, p, POLY_FLOAT32, M_PI / 2, true)

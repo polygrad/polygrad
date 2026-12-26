@@ -369,6 +369,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_tanh: (a0, a1) => Module._poly_tensor_tanh((a0 || 0), (a1 || 0)),
   poly_tensor_to: (a0, a1, a2, a3) => Module.ccall('poly_tensor_to', 'number', ["number", "number", "string", "number"], [(a0 || 0), (a1 || 0), a2, +!!a3]),
   poly_tensor_to_device: (a0, a1, a2) => Module._poly_tensor_to_device((a0 || 0), (a1 || 0), Number(a2)),
+  poly_tensor_to_inplace: (a0, a1, a2) => Module.ccall('poly_tensor_to_inplace', 'number', ["number", "number", "string"], [(a0 || 0), (a1 || 0), a2]),
   poly_tensor_topk: (a0, a1, a2, a3, a4, a5) => callTensorOutputs(Module._poly_tensor_topk, [(a0 || 0), (a1 || 0), integer64(a2, false), Number(a3), Number(a4), Number(a5)], 'poly_tensor_topk', 2),
   poly_tensor_triangular_solve: (a0, a1, a2, a3, a4, a5) => Module._poly_tensor_triangular_solve((a0 || 0), (a1 || 0), (a2 || 0), Number(a3), Number(a4), Number(a5)),
   poly_tensor_tril: (a0, a1, a2) => Module._poly_tensor_tril((a0 || 0), (a1 || 0), Number(a2)),

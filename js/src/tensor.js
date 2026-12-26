@@ -1541,7 +1541,7 @@ function createBoundTensorClass(runtime) {
       const current = this.device
       if (current == null ? !force : normalizeDevice(current) === dev) return this
       const coreTensor = this._coreToDevice(dev, force)
-      if (!coreTensor) throw new Error(`cannot create storage for ${this.dtype} on ${dev}`)
+      if (!coreTensor) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), `cannot create storage for ${this.dtype} on ${dev}`)
       const t = new Tensor(null, {
         _ctx: this._ctx,
         _tensor: coreTensor,
@@ -1549,25 +1549,31 @@ function createBoundTensorClass(runtime) {
         _dtype: this._dtype,
         _device: dev
       })
-      t._grad = this._grad ? this._grad.to(dev, force) : null
-      t._ownsGrad = !!t._grad && t._grad !== this._grad
-      if (t._grad === this._grad) this._ownsGrad = false
-      t._isParam = this._isParam
+      const cached = this._gradWrapper
+      if (cached?._tensor && ffi.poly_tensor_grad_matches(coreTensor, cached._tensor) === 1) {
+        t._gradWrapper = cached
+        this._ownsGrad = false
+      }
       return t
     }
 
     to_(device) {
-      const moved = this.to(device)
-      if (moved === this) return this
-      if (this._ownsGrad && this._gradWrapper) this._gradWrapper.dispose()
-      this._adoptCoreTensor(moved._takeCoreTensor())
-      this._data = moved._data
-      this._dtype = moved._dtype
-      this._device = moved._device
-      this._gradWrapper = moved._gradWrapper
-      this._ownsGrad = moved._ownsGrad
-      moved._gradWrapper = null
-      moved._ownsGrad = false
+      this._requireLive()
+      const dev = normalizeDevice(device)
+      deviceId(dev)
+      if (this.device == null || normalizeDevice(this.device) === dev) return this
+      if (ffi.poly_tensor_to_inplace(this._ctx, this._tensor, dev)) {
+        throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'cannot move tensor')
+      }
+      this._device = dev
+      const cached = this._gradWrapper
+      if (this._ownsGrad && cached) {
+        cached.dispose()
+        this._gradWrapper = null
+        this._ownsGrad = false
+      } else if (cached?._tensor && ffi.poly_tensor_grad_matches(this._tensor, cached._tensor) === 1) {
+        cached._device = dev
+      }
       return this
     }
 
@@ -2507,7 +2513,7 @@ function createBoundTensorClass(runtime) {
       const core = this._rt._core.ffi.poly_tensor_flip(
         this._ctx, this._tensor, axes, axes.length
       )
-      return this._makeResultFromCore(core)
+      return this._movementResult(core)
     }
 
     transpose(dim0 = 1, dim1 = 0) {

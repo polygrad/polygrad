@@ -474,6 +474,8 @@ def bind(lib):
     lib.poly_tensor_to.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_bool]
     lib.poly_tensor_to_device.restype = ctypes.c_void_p
     lib.poly_tensor_to_device.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    lib.poly_tensor_to_inplace.restype = ctypes.c_int
+    lib.poly_tensor_to_inplace.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_tensor_topk.restype = ctypes.c_int
     lib.poly_tensor_topk.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_triangular_solve.restype = ctypes.c_void_p

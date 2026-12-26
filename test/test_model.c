@@ -1596,6 +1596,34 @@ TEST(optim, build_step_sgd_uses_current_lr_tensor_with_after_store) {
   PASS();
 }
 
+TEST(optim, pending_transfer_keeps_scheduled_learning_rate_live) {
+  for (int host = 0; host <= 1; host++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float initial = 1, gradient = 2, rate = .1f, updated = .2f, actual;
+    PolyTensor *p = test_cpu_f32_tensor(ctx, 1, &initial, NULL);
+    PolyTensor *g = test_cpu_f32_tensor(ctx, 1, &gradient, NULL);
+    PolyTensor *source =
+        poly_tensor_from_host(ctx, &rate, sizeof(rate), POLY_FLOAT32, (int64_t[]){1}, 1);
+    if (!host) source = poly_tensor_to_device(ctx, source, POLY_DEVICE_INTERP);
+    PolyTensor *lr = poly_tensor_to_device(ctx, source, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(lr);
+    ASSERT_INT_EQ(lr->uop_physical->op, POLY_OP_COPY);
+    PolyOptimConfig cfg = {.kind = POLY_OPTIM_SGD};
+    PolyTensor *pending;
+    ASSERT_INT_EQ(
+        poly_optim_build_step(ctx, &cfg, lr, &p, &g, 1, NULL, NULL, NULL, NULL, &pending, 1), 1
+    );
+    PolyTensor *value = test_cpu_f32_tensor(ctx, 1, &updated, NULL);
+    ASSERT_PTR_EQ(poly_tensor_assign(ctx, lr, value), lr);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, lr, &actual, sizeof(actual)), 0);
+    ASSERT_FLOAT_EQ(actual, updated, 1e-6f);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, pending, &actual, sizeof(actual)), 0);
+    ASSERT_FLOAT_EQ(actual, .6f, 1e-6f);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(optim, build_step_sgd_realizes_lazy_state_and_gradient_effects) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
@@ -7766,47 +7794,57 @@ TEST(model, portable_activation_starts_from_logical_and_drops_readonly_copy_hist
 }
 
 TEST(model, moved_mutation_portable_activation_fails_without_resource_identity) {
-  PolyCtx *ctx = poly_ctx_new();
-  ASSERT_NOT_NULL(ctx);
-  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  for (int reader = 0; reader <= 1; reader++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_NOT_NULL(ctx);
+    poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
 
-  int64_t shape[] = {2};
-  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
-  PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
-  PolyTensor *moved = poly_tensor_to_device(ctx, x, POLY_DEVICE_INTERP);
-  PolyTensor *moved_v = poly_tensor_to_device(ctx, v, POLY_DEVICE_INTERP);
-  ASSERT_NOT_NULL(x);
-  ASSERT_NOT_NULL(v);
-  ASSERT_NOT_NULL(moved);
-  ASSERT_NOT_NULL(moved_v);
-  ASSERT_PTR_EQ(poly_tensor_assign(ctx, moved, moved_v), moved);
-  PolyTensor *moved_back = poly_tensor_to_device(ctx, moved, POLY_DEVICE_CPU);
-  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, x, moved_back);
-  ASSERT_NOT_NULL(moved_back);
-  ASSERT_NOT_NULL(out);
+    int64_t shape[] = {2};
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+    PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+    PolyTensor *moved = poly_tensor_to_device(ctx, x, POLY_DEVICE_INTERP);
+    PolyTensor *moved_v = poly_tensor_to_device(ctx, v, POLY_DEVICE_INTERP);
+    ASSERT_NOT_NULL(x);
+    ASSERT_NOT_NULL(v);
+    ASSERT_NOT_NULL(moved);
+    ASSERT_NOT_NULL(moved_v);
+    PolyUOp *original = moved->uop_physical;
+    if (reader) ASSERT_INT_EQ(poly_uop_retain(ctx, original), 0);
+    ASSERT_PTR_EQ(poly_tensor_assign(ctx, moved, moved_v), moved);
+    PolyTensor *moved_back = poly_tensor_to_device(ctx, moved, POLY_DEVICE_CPU);
+    PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, x, moved_back);
+    ASSERT_NOT_NULL(moved_back);
+    ASSERT_NOT_NULL(out);
 
-  PolyBindingSpec bindings[] = {
-      {.name = "x", .role = POLY_ROLE_INPUT, .tensor = x},
-      {.name = "v", .role = POLY_ROLE_INPUT, .tensor = v},
-      {.name = "output", .role = POLY_ROLE_OUTPUT, .tensor = out},
-  };
-  const char *inputs[] = {"x", "v"};
-  const char *outputs[] = {"output"};
-  PolyEntrypointSpec entries[] = {{
-      .name = "forward",
-      .inputs = inputs,
-      .n_inputs = 2,
-      .outputs = outputs,
-      .n_outputs = 1,
-  }};
-  PolyDiagnostic error = {0};
-  PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entries, 1, NULL, &error);
-  /* The portable graph aliases the moved occurrence with x. Until logical
-   * storage/effect identity is approved, activation must fail before exposing
-   * a runnable Model. Pinned assign topology is tensor.py:230-257. */
-  ASSERT_EQ(inst, NULL);
-  ASSERT_TRUE(strstr(error.message, "default placement failed") != NULL);
-  poly_ctx_destroy(ctx);
+    PolyBindingSpec bindings[] = {
+        {.name = "x", .role = POLY_ROLE_INPUT, .tensor = x},
+        {.name = "v", .role = POLY_ROLE_INPUT, .tensor = v},
+        {.name = "output", .role = POLY_ROLE_OUTPUT, .tensor = out},
+    };
+    const char *inputs[] = {"x", "v"};
+    const char *outputs[] = {"output"};
+    PolyEntrypointSpec entries[] = {{
+        .name = "forward",
+        .inputs = inputs,
+        .n_inputs = 2,
+        .outputs = outputs,
+        .n_outputs = 1,
+    }};
+    PolyDiagnostic error = {0};
+    PolyModel *inst = poly_model_from_bindings(ctx, bindings, 3, entries, 1, NULL, &error);
+    /* An observed transfer aliases the moved occurrence with x, while a
+     * fresh destination has no named binding. Neither can be activated. */
+    ASSERT_EQ(inst, NULL);
+    ASSERT_TRUE((moved->uop_logical->src[0] == x->uop_logical) == reader);
+    ASSERT_TRUE(
+        strstr(
+            error.message, reader ? "default placement failed"
+                                  : "output 'output' references unbound storage BUFFER"
+        ) != NULL
+    );
+    if (reader) poly_uop_release(ctx, original);
+    poly_ctx_destroy(ctx);
+  }
   PASS();
 }
 

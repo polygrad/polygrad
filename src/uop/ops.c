@@ -3475,7 +3475,7 @@ PolyUOp *poly_uop_const_typed(PolyCtx *ctx, PolyDType dt, double value) {
 /* v0.15 UOp.const: round the argument before interning it. Width
  * belongs to the CAST, so e.g. i8(257) and i32(1) share weakint(1).
  * Compiler folds use poly_uop_const to produce an already typed leaf. */
-static PolyUOp *const_dtype(PolyCtx *ctx, PolyArg val, PolyDType dt) {
+PolyUOp *poly_uop_const_dtype(PolyCtx *ctx, PolyArg val, PolyDType dt) {
   if (!ctx) return NULL;
   if (poly_dtype_is_weak(dt) || poly_dtype_is_bool(dt) || val.kind == POLY_ARG_INVALID)
     return poly_uop_const(ctx, val, dt);
@@ -3501,7 +3501,7 @@ static PolyUOp *const_dtype(PolyCtx *ctx, PolyArg val, PolyDType dt) {
 }
 
 PolyUOp *poly_uop_ccast(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
-  return x && x->op == POLY_OP_CONST ? const_dtype(ctx, x->arg, target)
+  return x && x->op == POLY_OP_CONST ? poly_uop_const_dtype(ctx, x->arg, target)
                                      : poly_uop_cast(ctx, x, target);
 }
 
@@ -3511,17 +3511,17 @@ PolyUOp *poly_uop_cconst(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
 }
 
 PolyUOp *poly_uop_const_int_dtype(PolyCtx *ctx, int64_t value, PolyDType dt) {
-  return const_dtype(ctx, poly_arg_int(value), dt);
+  return poly_uop_const_dtype(ctx, poly_arg_int(value), dt);
 }
 
 PolyUOp *poly_uop_const_uint_dtype(PolyCtx *ctx, uint64_t value, PolyDType dt) {
   if (value <= INT64_MAX) return poly_uop_const_int_dtype(ctx, (int64_t)value, dt);
   uint32_t limbs[] = {(uint32_t)value, (uint32_t)(value >> 32)};
-  return const_dtype(ctx, poly_arg_bigint(1, limbs, 2), dt);
+  return poly_uop_const_dtype(ctx, poly_arg_bigint(1, limbs, 2), dt);
 }
 
 PolyUOp *poly_uop_const_float_dtype(PolyCtx *ctx, double value, PolyDType dt) {
-  return const_dtype(ctx, poly_arg_float(value), dt);
+  return poly_uop_const_dtype(ctx, poly_arg_float(value), dt);
 }
 
 static PolyUOp *expand_like(PolyCtx *ctx, PolyUOp *ref, PolyUOp *scalar) {
@@ -3538,7 +3538,7 @@ static PolyUOp *expand_like(PolyCtx *ctx, PolyUOp *ref, PolyUOp *scalar) {
 }
 
 PolyUOp *poly_uop_const_like_dtype(PolyCtx *ctx, PolyUOp *ref, PolyArg val, PolyDType dtype) {
-  return ref ? expand_like(ctx, ref, const_dtype(ctx, val, dtype)) : NULL;
+  return ref ? expand_like(ctx, ref, poly_uop_const_dtype(ctx, val, dtype)) : NULL;
 }
 
 /* Rewriting CAST(CONST) needs the folded leaf. Reconstructing the

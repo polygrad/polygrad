@@ -165,6 +165,7 @@ int poly_tensor_replace_roots(
 );
 
 PolyTensor *poly_tensor_to(PolyCtx *ctx, PolyTensor *tensor, const char *device, bool force);
+int poly_tensor_to_inplace(PolyCtx *ctx, PolyTensor *tensor, const char *device);
 PolyTensor *poly_tensor_to_device(PolyCtx *ctx, PolyTensor *tensor, PolyDevice device);
 
 PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const char *device);

@@ -38,7 +38,7 @@ static PolyUOp *masked_select_root(
   PolyUOp *positions = poly_arange_default_int(ctx, 0, size, 1);
   PolyUOp *valid = poly_uop_gt(ctx, length, positions);
   /* Cast only the fill. Promoting selected integers to float loses low bits. */
-  PolyUOp *padding = poly_uop_const(ctx, fill, x->dtype);
+  PolyUOp *padding = poly_uop_const_dtype(ctx, fill, x->dtype);
   return padding ? poly_uop_where(ctx, valid, out, padding) : NULL;
 }
 

@@ -4936,6 +4936,8 @@ async function runTensorTests(pg, createRuntime) {
     for (const run of [t => t.shrink([[0, 2], [0, 3]]), t => t.shrink([null, null]),
       t => t.shrinkTo(null, 3), t => t.padTo(null, 3, {value: 5}),
       t => t.flip([]), t => t.getitem(), t => t.getitem({step: 1})]) assert(run(t) === t)
+    const row = new Tensor([[1, 2, 3]])
+    assert(row.flip(0) === row)
     assertClose(await t.toArrayAsync(), [0, 1, 2, 3, 4, 5])
   })
 
@@ -7089,6 +7091,21 @@ async function runTensorTests(pg, createRuntime) {
         assertClose(await z.toArrayAsync(), [1, 2], 0)
       } finally { x.dispose(); host.dispose(); y.dispose(); z.dispose() }
     }
+  })
+
+  await test('to_ preserves exposed gradient identity across devices', async () => {
+    const x = new Tensor([1, 2], {device: 'cpu'}).is_param_(false)
+    const g = new Tensor([3, 4], {device: 'cpu'}).is_param_(false)
+    x.grad = g
+    const y = x.to('interp')
+    const copy = y.grad
+    try {
+      assert(!y.isParam && !copy.isParam && g !== copy)
+      assert(x.to_('interp') === x && x.grad === g)
+      assert(g.device === 'INTERP' && copy.device === 'INTERP')
+      assertClose(await g.toArrayAsync(), [3, 4], 0)
+      assertClose(await copy.toArrayAsync(), [3, 4], 0)
+    } finally { x.dispose(); y.dispose(); copy.dispose(); g.dispose() }
   })
 
   await test('clone and assign preserve CPU ordinals', async () => {

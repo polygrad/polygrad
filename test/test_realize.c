@@ -2396,42 +2396,49 @@ TEST(realize, eager_operation_preserves_nested_copy_from_realized_source) {
 }
 
 TEST(realize, tensor_assign_targets_exact_moved_physical_occurrence) {
-  PolyCtx *ctx = poly_ctx_new();
+  for (int reader = 0; reader <= 1; reader++) {
+    PolyCtx *ctx = poly_ctx_new();
 
-  float da[] = {1.0f, 2.0f, 3.0f};
-  PolyTensor *a_cpu = initialized_f32_tensor(ctx, (int64_t[]){3}, 1, da, POLY_DEVICE_CPU, NULL);
-  PolyTensor *a_cuda = poly_tensor_to_device(ctx, a_cpu, POLY_DEVICE_CUDA);
-  ASSERT_NOT_NULL(a_cpu);
-  ASSERT_NOT_NULL(a_cuda);
+    float da[] = {1.0f, 2.0f, 3.0f};
+    PolyTensor *a_cpu = initialized_f32_tensor(ctx, (int64_t[]){3}, 1, da, POLY_DEVICE_CPU, NULL);
+    PolyTensor *a_cuda = poly_tensor_to_device(ctx, a_cpu, POLY_DEVICE_CUDA);
+    ASSERT_NOT_NULL(a_cpu);
+    ASSERT_NOT_NULL(a_cuda);
 
-  float dv[] = {5.0f, 5.0f, 5.0f};
-  PolyTensor *v_cpu = initialized_f32_tensor(ctx, (int64_t[]){3}, 1, dv, POLY_DEVICE_CPU, NULL);
-  PolyTensor *v_cuda = poly_tensor_to_device(ctx, v_cpu, POLY_DEVICE_CUDA);
-  ASSERT_NOT_NULL(v_cpu);
-  ASSERT_NOT_NULL(v_cuda);
+    float dv[] = {5.0f, 5.0f, 5.0f};
+    PolyTensor *v_cpu = initialized_f32_tensor(ctx, (int64_t[]){3}, 1, dv, POLY_DEVICE_CPU, NULL);
+    PolyTensor *v_cuda = poly_tensor_to_device(ctx, v_cpu, POLY_DEVICE_CUDA);
+    ASSERT_NOT_NULL(v_cpu);
+    ASSERT_NOT_NULL(v_cuda);
 
-  PolyUOp *target_occurrence = poly_tensor_uop_physical(a_cuda);
-  PolyUOp *value_occurrence = poly_tensor_uop_physical(v_cuda);
-  PolyTensor *assigned = poly_tensor_assign(ctx, a_cuda, v_cuda);
-  ASSERT_PTR_EQ(assigned, a_cuda);
-  PolyUOp *physical = poly_tensor_uop_physical(assigned);
-  ASSERT_NOT_NULL(physical);
-  ASSERT_INT_EQ(physical->op, POLY_OP_AFTER);
+    PolyUOp *original = poly_tensor_uop_physical(a_cuda);
+    if (reader) ASSERT_INT_EQ(poly_uop_retain(ctx, original), 0);
+    PolyUOp *value_occurrence = poly_tensor_uop_physical(v_cuda);
+    PolyTensor *assigned = poly_tensor_assign(ctx, a_cuda, v_cuda);
+    ASSERT_PTR_EQ(assigned, a_cuda);
+    PolyUOp *physical = poly_tensor_uop_physical(assigned);
+    ASSERT_NOT_NULL(physical);
+    ASSERT_INT_EQ(physical->op, POLY_OP_AFTER);
 
-  PolyUOp *target_copy = physical->src[0];
-  PolyUOp *store = physical->src[1];
-  ASSERT_NOT_NULL(target_copy);
-  ASSERT_NOT_NULL(store);
-  ASSERT_INT_EQ(target_copy->op, POLY_OP_COPY);
-  ASSERT_PTR_EQ(target_copy, target_occurrence);
-  ASSERT_INT_EQ(poly_uop_device(target_copy), POLY_DEVICE_CUDA);
-  ASSERT_INT_EQ(store->op, POLY_OP_STORE);
-  ASSERT_PTR_EQ(store->src[0], target_copy);
-  ASSERT_PTR_EQ(store->src[1], value_occurrence);
-  ASSERT_INT_EQ(store->src[1]->op, POLY_OP_COPY);
-  ASSERT_INT_EQ(poly_uop_device(store->src[1]), POLY_DEVICE_CUDA);
+    PolyUOp *target_copy = physical->src[0];
+    PolyUOp *store = physical->src[1];
+    ASSERT_NOT_NULL(target_copy);
+    ASSERT_NOT_NULL(store);
+    ASSERT_INT_EQ(target_copy->op, reader ? POLY_OP_COPY : POLY_OP_ALLOC);
+    if (reader)
+      ASSERT_PTR_EQ(target_copy, original);
+    else
+      ASSERT_FALSE(poly_uop_reachable(ctx, physical, original));
+    ASSERT_INT_EQ(poly_uop_device(target_copy), POLY_DEVICE_CUDA);
+    ASSERT_INT_EQ(store->op, POLY_OP_STORE);
+    ASSERT_PTR_EQ(store->src[0], target_copy);
+    ASSERT_PTR_EQ(store->src[1], value_occurrence);
+    ASSERT_INT_EQ(store->src[1]->op, POLY_OP_COPY);
+    ASSERT_INT_EQ(poly_uop_device(store->src[1]), POLY_DEVICE_CUDA);
 
-  poly_ctx_destroy(ctx);
+    if (reader) poly_uop_release(ctx, original);
+    poly_ctx_destroy(ctx);
+  }
   PASS();
 }
 
@@ -3791,6 +3798,41 @@ TEST(realize, nested_stores_rebuild_sources_and_tags_together) {
   poly_map_foreach(ctx->uop_storage, count_buffer_writes, &writes);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(writes <= 4);
+  PASS();
+}
+
+TEST(realize, effect_sink_preserves_overlapping_store_target_state) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[4] = {0}, out[4], input[2] = {2, 3};
+  PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, buf, data, sizeof(data)), 0);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, x, input, sizeof(input)), 0);
+  PolyUOp *left = poly_uop_shrink(ctx, buf, (int64_t[][2]){{0, 2}}, 1);
+  PolyUOp *first = poly_uop_after(ctx, buf, poly_uop_store_val(ctx, left, x));
+  PolyUOp *mid = poly_uop_shrink(ctx, first, (int64_t[][2]){{1, 3}}, 1);
+  PolyUOp *store =
+      poly_uop_store_val(ctx, mid, poly_uop_add(ctx, x, poly_uop_const_float(ctx, 10)));
+  /* Model capture exposes the same STORE via the returned value and as
+   * a named state update. Both paths must consume the first write. */
+  PolyUOp *final = poly_uop_after(ctx, first, store);
+  PolyUOp *sink =
+      poly_uop_sink_n(ctx, (PolyUOp *[]){poly_uop_store_val(ctx, dst, final), store}, 2);
+  PolyVarBinding *vars = NULL;
+  int nvars = 0;
+  PolyUOp *linear = poly_linear_effect_sink(ctx, sink, &vars, &nvars);
+  int n = linear ? linear->n_src : -1;
+  int rc = linear ? poly_run_linear(ctx, linear, vars, nvars, NULL, 0, true, false, false) : -1;
+  free(vars);
+  if (!rc)
+    rc = poly_buffer_read(ctx, buf, data, sizeof(data)) ||
+         poly_buffer_read(ctx, dst, out, sizeof(out));
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(n, 3);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_TRUE(!memcmp(data, (float[]){2, 12, 13, 0}, sizeof(data)));
+  ASSERT_TRUE(!memcmp(out, data, sizeof(out)));
   PASS();
 }
 

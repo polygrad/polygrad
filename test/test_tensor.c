@@ -1059,6 +1059,9 @@ TEST(tensor, masked_select_preserves_integer_with_float_fill) {
   PolyTensor *mask = poly_tensor_from_host(ctx, &valid, sizeof(valid), POLY_BOOL, shape, 1);
   PolyTensor *y = poly_tensor_masked_select(ctx, x, mask, 2, true, poly_arg_float(0.0));
   ASSERT_NOT_NULL(y);
+  ASSERT_INT_EQ(y->uop_physical->op, POLY_OP_WHERE);
+  ASSERT_INT_EQ(y->uop_physical->src[2]->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(y->uop_physical->src[2]->src[0]->dtype, POLY_WEAKINT));
   ASSERT_INT_EQ(poly_tensor_read(ctx, y, got, sizeof(got)), 0);
   ASSERT_INT_EQ(got[0], value);
   ASSERT_INT_EQ(got[1], 0);
@@ -2512,6 +2515,67 @@ TEST(tensor, as_param_uses_flat_storage_with_the_exact_device) {
   ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, p)[0], 2);
   ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, p)[1], 3);
   poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, assign_discards_overwritten_transfer) {
+  PolyCtx *ctx = poly_ctx_new();
+  float src[] = {1, 2}, rhs[] = {7, 9}, got[2];
+  PolyTensor *x = poly_tensor_from_host(ctx, src, sizeof(src), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *v = poly_tensor_from_host(ctx, rhs, sizeof(rhs), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *dst = poly_tensor_to_device_name(ctx, x, "CPU:1");
+  ASSERT_NOT_NULL(dst);
+  ASSERT_INT_EQ(dst->uop_physical->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, dst, v), dst);
+  ASSERT_INT_EQ(dst->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(dst->uop_physical->src[0]->op, POLY_OP_ALLOC);
+  ASSERT_INT_EQ(count_op_in_root(ctx, dst->uop_physical, POLY_OP_COPY), 1);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, dst, got, sizeof(got)), 0);
+  ASSERT_TRUE(!memcmp(got, rhs, sizeof(rhs)));
+  ASSERT_INT_EQ(poly_tensor_read(ctx, x, got, sizeof(got)), 0);
+  ASSERT_TRUE(!memcmp(got, src, sizeof(src)));
+  poly_tensor_release(dst);
+  poly_tensor_release(v);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, to_device_retains_gradient_and_parameter_status) {
+  PolyCtx *ctx = poly_ctx_new();
+  float values[] = {2, 4}, actual[2];
+  int64_t shape[] = {2};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  PolyTensor *grad = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(
+      poly_buffer_write(ctx, poly_uop_base(grad->uop_physical), values, sizeof(values)), 0
+  );
+  ASSERT_INT_EQ(poly_tensor_set_is_param(x, false), 0);
+  ASSERT_INT_EQ(poly_tensor_set_grad(x, grad), 0);
+  PolyTensor *moved = poly_tensor_to(ctx, x, "CPU:1", false);
+  ASSERT_NOT_NULL(moved);
+  ASSERT_TRUE(!poly_tensor_is_param(moved));
+  PolyTensor *g = poly_tensor_grad(moved);
+  ASSERT_TRUE(g && g != grad);
+  ASSERT_PTR_EQ(
+      poly_uop_device_uop_cached(ctx, g->uop_physical, NULL),
+      poly_device_uop_from_name(ctx, "CPU:1")
+  );
+  ASSERT_TRUE(!poly_tensor_to(ctx, x, "DISK:unused", false));
+  ASSERT_PTR_EQ(poly_tensor_grad(x), grad);
+  poly_ctx_set_logical_policy(ctx, POLY_LOGICAL_NEVER);
+  ASSERT_INT_EQ(poly_tensor_to_inplace(ctx, x, "CPU:1"), 0);
+  ASSERT_PTR_EQ(poly_tensor_grad(x), grad);
+  ASSERT_PTR_EQ(grad->uop_physical, g->uop_physical);
+  ASSERT_PTR_EQ(x->uop_physical, moved->uop_physical);
+  poly_tensor_release(grad);
+  poly_tensor_release(x);
+  poly_ctx_collect(ctx);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, g, actual, sizeof(actual)), 0);
+  ASSERT_TRUE(!memcmp(values, actual, sizeof(values)));
+  poly_tensor_release(moved);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -6626,6 +6690,8 @@ TEST(tensor, surface_owners_lifetime_and_domains) {
     ASSERT_NOT_NULL(product);
     ASSERT_NOT_NULL(scan);
     ASSERT_NOT_NULL(stack);
+    /* _tri(..., 1).logical_not() is the mask itself, with no WHERE on ones. */
+    ASSERT_INT_EQ(count_op_in_root(ctx, scan->uop_physical, POLY_OP_WHERE), 3);
     ASSERT_INT_EQ(scan->uop_logical != NULL, logical);
     ASSERT_PTR_EQ(poly_tensor_prod(other, x, &axis, 1, false), NULL);
     ASSERT_PTR_EQ(poly_tensor_unfold(ctx, x, 1, 2, 0), NULL);
@@ -6817,6 +6883,60 @@ TEST(tensor, advanced_write_broadcasts_into_selected_shape) {
   PASS();
 }
 
+TEST(tensor, indexed_write_replaces_uninitialized_value) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {4};
+  float got[4];
+  PolyTensor *x = poly_tensor_full_invalid_by_id(
+      ctx, shape, 1, poly_dtype_id_by_name("float32"), POLY_DEVICE_CPU, true
+  );
+  PolyTensor *v = poly_tensor_full_float_by_id(
+      ctx, shape, 1, 2, poly_dtype_id_by_name("float32"), POLY_DEVICE_CPU, true, false
+  );
+  ASSERT_NOT_NULL(x);
+  ASSERT_NOT_NULL(v);
+  ASSERT_INT_EQ(
+      poly_tensor_setitem(
+          ctx, x, (int[]){POLY_INDEX_SLICE}, (PolyUOp *[]){poly_uop_const_int(ctx, 0)},
+          (PolyUOp *[]){poly_uop_const_int(ctx, 4)}, (int64_t[]){1}, (PolyTensor *[]){NULL}, 1, v
+      ),
+      0
+  );
+  ASSERT_INT_EQ(x->uop_physical->op, POLY_OP_WHERE);
+  bool ok = poly_tensor_read(ctx, x, got, sizeof(got)) == 0;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  for (int i = 0; i < 4; i++)
+    ASSERT_FLOAT_EQ(got[i], 2, 0);
+  PASS();
+}
+
+TEST(tensor, indexed_write_uses_empty_destination) {
+  PolyCtx *ctx = poly_ctx_new();
+  float values[] = {7, 9}, got[4];
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){4}, 1, POLY_DEVICE_CPU);
+  PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2}, 1, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, v->uop_physical, values, sizeof(values)), 0);
+  PolyUOp *dst = x->uop_physical;
+  PolyUOp *start[] = {poly_uop_const_int(ctx, 1)}, *size[] = {poly_uop_const_int(ctx, 2)};
+  ASSERT_INT_EQ(
+      poly_tensor_setitem(
+          ctx, x, (int[]){POLY_INDEX_SLICE}, start, size, (int64_t[]){1}, (PolyTensor *[]){NULL}, 1,
+          v
+      ),
+      0
+  );
+  ASSERT_INT_EQ(x->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_PTR_EQ(x->uop_physical->src[0], dst);
+  ASSERT_INT_EQ(x->uop_physical->src[1]->op, POLY_OP_STORE);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, x, got, sizeof(got)), 0);
+  ASSERT_TRUE(!memcmp(got + 1, values, sizeof(values)));
+  poly_tensor_release(v);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, indexed_owners_lifetime_and_admission) {
   for (int logical = 0; logical < 2; logical++) {
     PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
@@ -6860,6 +6980,8 @@ TEST(pe, pointwise_owners_sign_dtype_and_graph) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_test_buffer(ctx, POLY_INT32, 4);
   PolyUOp *out = poly_uop_sign(ctx, x);
+  /* polyN starts with the leading coefficient, without a zero x term. */
+  ASSERT_INT_EQ(count_op_in_root(ctx, poly_uop_asin(ctx, x), POLY_OP_MUL), 12);
   bool correct = out && out->op == POLY_OP_WHERE && poly_dtype_eq(out->dtype, POLY_INT32);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(correct);
@@ -9366,6 +9488,12 @@ TEST(shape_uop, flip_uses_rank_sized_boolean_mask) {
   ASSERT_INT_EQ(f->arg.int_tuple.vals[0], 0);
   ASSERT_INT_EQ(f->arg.int_tuple.vals[1], 1);
   ASSERT_PTR_EQ(poly_uop_flip(ctx, b, NULL, 0), b);
+  PolyUOp *row = make_buf(ctx, (int64_t[]){1, 3}, 2);
+  ASSERT_PTR_EQ(poly_uop_flip(ctx, row, (int64_t[]){0}, 1), row);
+  ASSERT_PTR_EQ(poly_uop_flip(ctx, row, (int64_t[]){0, 0}, 2), NULL);
+  ASSERT_PTR_EQ(
+      poly_uop_flip(ctx, row, (int64_t[]){0, 1}, 2), poly_uop_flip(ctx, row, (int64_t[]){1}, 1)
+  );
   poly_ctx_destroy(ctx);
   PASS();
 }

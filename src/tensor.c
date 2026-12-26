@@ -2449,21 +2449,43 @@ static PolyTensor *tensor_to_device_uop(
   PolyTensor *inputs[1] = {tensor};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);
   if (build_logical < 0) return NULL;
-  /* Tensor.to (tensor.py:543-551) compares exact identities. A tuple can
+  /* Tensor.to compares exact identities. A tuple can
    * have no single backend while still requiring a COPY to a scalar device. */
   PolyUOp *source_physical = tensor->uop_physical, *source_device;
   if (!poly_uop_try_device(ctx, source_physical, &source_device)) return NULL;
   if ((!force && !source_device) || source_device == target_device)
     return poly_tensor_retain(tensor);
+  int empty = poly_tensor_grad_matches(tensor, NULL);
+  if (empty < 0) {
+    if (ctx->error_scope && tensor->grad_state == POLY_GRAD_INCOMPLETE)
+      poly_error_import(ctx, &ctx->last_error);
+    return NULL;
+  }
+  if (!empty && device == POLY_DEVICE_DISK) {
+    if (ctx->error_scope)
+      poly_error_set(
+          ctx, "TO_DISK_GRAD", "tensor.to", "tensor and gradient need separate DISK destinations"
+      );
+    return NULL;
+  }
   PolyUOp *physical = poly_uop_copy_to_device(ctx, source_physical, target_device);
   if (!physical) return NULL;
   PolyTensor *placed = poly_tensor_create_result(
       ctx, inputs, 1, build_logical ? tensor->uop_logical : NULL, physical, POLY_TENSOR_PLACE,
       device
   );
-  if (placed) {
-    placed->source = poly_tensor_retain(tensor);
-    placed->provenance = tensor->provenance;
+  if (!placed) return NULL;
+  placed->source = poly_tensor_retain(tensor);
+  placed->provenance = tensor->provenance;
+  placed->is_param = tensor->is_param;
+  if (!empty) {
+    PolyTensor *grad = tensor_to_device_uop(ctx, tensor->grad, target_device, force);
+    int rc = grad ? poly_tensor_set_grad(placed, grad) : -1;
+    poly_tensor_release(grad);
+    if (rc) {
+      poly_tensor_release(placed);
+      return NULL;
+    }
   }
   return placed;
 }
@@ -2477,7 +2499,34 @@ PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const c
 }
 
 PolyTensor *poly_tensor_to(PolyCtx *ctx, PolyTensor *tensor, const char *device, bool force) {
-  return tensor_to_device_uop(ctx, tensor, poly_device_uop_from_name(ctx, device), force);
+  if (!ctx) return NULL;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_tensor_to");
+  PolyTensor *out =
+      tensor_to_device_uop(ctx, tensor, poly_device_uop_from_name(ctx, device), force);
+  poly_error_end(ctx, &scope, out ? 0 : -1);
+  return out;
+}
+
+int poly_tensor_to_inplace(PolyCtx *ctx, PolyTensor *tensor, const char *device) {
+  PolyTensor *moved = poly_tensor_to(ctx, tensor, device, false);
+  if (!moved) return -1;
+  /* Tensor.to_ replaces both existing values. Only the physical device
+   * changes, even when the current context no longer builds logical roots. */
+  int rc = 0;
+  if (moved != tensor) {
+    if (moved->grad != tensor->grad)
+      rc = poly_tensor_replace_roots(
+          ctx, tensor->grad, tensor->grad->uop_logical, moved->grad->uop_physical,
+          POLY_TENSOR_VALUE, moved->grad->device
+      );
+    if (!rc)
+      rc = poly_tensor_replace_roots(
+          ctx, tensor, tensor->uop_logical, moved->uop_physical, POLY_TENSOR_VALUE, moved->device
+      );
+  }
+  poly_tensor_release(moved);
+  return rc;
 }
 
 bool poly_tensor_is_param(PolyTensor *tensor) {
@@ -2840,10 +2889,15 @@ static PolyTensor *tensor_assign_publish(
     return rc == 0 ? target : NULL;
   }
 
-  /* PG-DIV-116. A first full write to a pending expression initializes
-   * fresh storage. Model effects target the original binding. A pending transfer also
-   * has a destination that callify will publish to existing readers. */
-  if (whole && !ctx->tensor_capture && assigned_to->op != POLY_OP_COPY) {
+  /* PG-DIV-116. A pending transfer can be discarded only when this
+   * Tensor is its sole live user. An already scheduled STORE or reader
+   * still names the original destination. */
+  if (whole && assigned_to->op == POLY_OP_COPY)
+    whole = !physical_after && assigned_to == target_physical && ctx->residency_refs_valid &&
+            (uintptr_t)poly_map_get(
+                ctx->residency_refs, poly_ptr_hash(assigned_to), assigned_to, poly_ptr_eq
+            ) == 1;
+  if (whole && !ctx->tensor_capture) {
     if (!tensor_assign_clone(ctx, target->device, &logical, &physical)) return NULL;
     physical_after = physical;
     logical_after = logical;
@@ -4537,27 +4591,34 @@ PolyTensor *poly_tensor_cubic_sample_axis(
   return poly_tensor_composite_result(ctx, l, p, inputs, 2);
 }
 
-/* OpMixin.interpolate (mixin/op.py:1046-1085): coordinates stay integer until
- * the linear fraction; never read host indices or substitute max dimensions. */
-static PolyUOp *interpolate_root(
+/* OpMixin.interpolate. Coordinates depend only on extents and mode.
+ * Build them once, then gather independently from each retained root. */
+PolyTensor *poly_tensor_interpolate(
     PolyCtx *ctx,
-    PolyUOp *x,
+    PolyTensor *src,
     const int64_t *size,
     int n_size,
     const char *mode,
     bool align_corners
 ) {
+  int logical = poly_tensor_unary_builds_logical(ctx, src);
+  if (logical < 0) return NULL;
+  PolyUOp *roots[] = {src->uop_physical, logical ? src->uop_logical : NULL};
+  PolyDType dtype = roots[0]->dtype;
   int64_t shape[POLY_MAX_DIMS], expand[POLY_MAX_DIMS];
-  int ndim = poly_tensor_static_shape(ctx, x, shape);
+  int ndim = poly_tensor_static_shape(ctx, roots[0], shape);
   if (!size || !mode || n_size <= 0 || n_size > ndim) return NULL;
+  if (logical &&
+      (!poly_dtype_eq(dtype, roots[1]->dtype) ||
+       !poly_shape_equal(shape, ndim, expand, poly_tensor_static_shape(ctx, roots[1], expand))))
+    return NULL;
   bool linear = strcmp(mode, "linear") == 0, exact = strcmp(mode, "nearest-exact") == 0;
   bool cubic = strcmp(mode, "bicubic") == 0;
   if ((!linear && !exact && !cubic && strcmp(mode, "nearest")) ||
       (align_corners && !linear && !cubic) ||
-      (cubic && (n_size != 2 || !poly_dtype_is_float(x->dtype))))
+      (cubic && (n_size != 2 || !poly_dtype_is_float(dtype))))
     return NULL;
   memcpy(expand, shape, ndim * sizeof(int64_t));
-  PolyDType dtype = x->dtype;
   for (int j = n_size - 1; j >= 0; j--) {
     int axis = ndim - n_size + j;
     int64_t in = shape[axis], out = size[j], reshape[POLY_MAX_DIMS];
@@ -4566,14 +4627,15 @@ static PolyUOp *interpolate_root(
       reshape[i] = 1;
     reshape[axis] = expand[axis] = out;
     if (cubic) {
-      PolyDType calc = poly_dtype_eq(x->dtype, POLY_FLOAT64) ? POLY_FLOAT64 : POLY_FLOAT32;
+      PolyDType calc = poly_dtype_eq(dtype, POLY_FLOAT64) ? POLY_FLOAT64 : POLY_FLOAT32;
       double scale =
           align_corners ? (out > 1 ? (double)(in - 1) / (out - 1) : 0) : (double)in / out;
       PolyUOp *p = poly_uop_arange_float_dtype(ctx, 0, (double)out, 1, calc);
       if (!align_corners) p = poly_uop_add(ctx, p, poly_uop_const_typed(ctx, calc, 0.5));
       p = poly_uop_mul(ctx, p, poly_uop_const_typed(ctx, calc, scale));
       if (!align_corners) p = poly_uop_sub(ctx, p, poly_uop_const_typed(ctx, calc, 0.5));
-      x = cubic_sample_axis_root(ctx, x, p, axis, -.75, false);
+      for (int i = 0; i <= logical; i++)
+        roots[i] = cubic_sample_axis_root(ctx, roots[i], p, axis, -.75, false);
     } else if (linear) {
       int64_t den = align_corners ? (out > 1 ? out - 1 : 1) : out * 2;
       int64_t upper_value;
@@ -4623,13 +4685,17 @@ static PolyUOp *interpolate_root(
           fraction
               ? poly_uop_expand(ctx, poly_uop_reshape(ctx, fraction, reshape, ndim), expand, ndim)
               : NULL;
-      PolyUOp *a = low ? poly_uop_gather_dim(ctx, x, axis, low) : NULL;
-      PolyUOp *b = high ? poly_uop_gather_dim(ctx, x, axis, high) : NULL;
-      x = a && b && fraction ? poly_uop_lerp(ctx, a, b, fraction, false) : NULL;
+      if (!low || !high || !fraction) return NULL;
+      for (int i = 0; i <= logical; i++) {
+        PolyUOp *a = poly_uop_gather_dim(ctx, roots[i], axis, low);
+        PolyUOp *b = poly_uop_gather_dim(ctx, roots[i], axis, high);
+        roots[i] = a && b ? poly_uop_lerp(ctx, a, b, fraction, false) : NULL;
+      }
     } else {
-      PolyUOp *arr = poly_uop_arange_float_dtype(ctx, 0, (double)out, 1, POLY_FLOAT32);
-      if (exact)
-        arr = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_ADD, arr, POLY_FLOAT32, 0.5, false);
+      PolyUOp *arr = poly_uop_arange_float_dtype(ctx, 1, (double)out + 1, 1, POLY_FLOAT32);
+      arr = poly_uop_sub(
+          ctx, arr, exact ? poly_uop_const_float(ctx, 0.5) : poly_uop_const_int(ctx, 1)
+      );
       PolyUOp *index = poly_uop_elementwise_scalar_binop(
           ctx, POLY_OP_MUL, arr, POLY_FLOAT32, (double)in / out, true
       );
@@ -4637,27 +4703,14 @@ static PolyUOp *interpolate_root(
       index = index
                   ? poly_uop_expand(ctx, poly_uop_reshape(ctx, index, reshape, ndim), expand, ndim)
                   : NULL;
-      x = index ? poly_uop_gather_dim(ctx, x, axis, index) : NULL;
+      for (int i = 0; i <= logical; i++)
+        roots[i] = poly_uop_gather_dim(ctx, roots[i], axis, index);
     }
-    if (!x) return NULL;
+    if (!roots[0] || (logical && !roots[1])) return NULL;
   }
-  return poly_uop_cast(ctx, x, dtype);
-}
-
-PolyTensor *poly_tensor_interpolate(
-    PolyCtx *ctx,
-    PolyTensor *src,
-    const int64_t *size,
-    int n_size,
-    const char *mode,
-    bool align_corners
-) {
-  int logical = poly_tensor_unary_builds_logical(ctx, src);
-  if (logical < 0) return NULL;
-  PolyUOp *p = interpolate_root(ctx, src->uop_physical, size, n_size, mode, align_corners);
-  PolyUOp *l =
-      logical ? interpolate_root(ctx, src->uop_logical, size, n_size, mode, align_corners) : NULL;
-  return poly_tensor_unary_result(ctx, src, l, p);
+  for (int i = 0; i <= logical; i++)
+    roots[i] = poly_uop_cast(ctx, roots[i], dtype);
+  return poly_tensor_unary_result(ctx, src, roots[1], roots[0]);
 }
 
 /* OpMixin._masked_merge: fold each duplicate axis in reverse order, preserving
@@ -4752,8 +4805,7 @@ static PolyUOp *index_advanced(
           )
       );
       linear = linear ? poly_uop_add(ctx, linear, term) : term;
-      /* ElementwiseMixin.uprod uses AND, not MUL, for boolean masks. */
-      valid = valid ? poly_uop_alu2(ctx, POLY_OP_AND, valid, ok) : ok;
+      valid = valid ? poly_uop_mul(ctx, valid, ok) : ok;
       if (!linear || !valid) return NULL;
     }
     int64_t flattened[POLY_MAX_DIMS], valid_shape[POLY_MAX_DIMS];
@@ -4797,7 +4849,7 @@ static PolyUOp *index_advanced(
     PolyUOp *idx = poly_uop_reshape(ctx, indices[i], is, in + ndim - dims[0]);
     idx = idx ? poly_uop_expand(ctx, idx, pre, pn) : NULL;
     PolyUOp *m = idx ? one_hot_along_dim(ctx, idx, shape[dims[i]], dims[i] - ndim) : NULL;
-    mask = mask ? poly_uop_alu2(ctx, POLY_OP_AND, mask, m) : m;
+    mask = mask ? poly_uop_mul(ctx, mask, m) : m;
     if (!mask) return NULL;
     sum_axes[i] = dims[i] + bn;
   }
@@ -5013,7 +5065,7 @@ static PolyUOp *getitem_root(
         ),
         poly_uop_eq(ctx, mod, poly_broadcast_shape_const(ctx, 0))
     );
-    mask = mask ? poly_uop_alu2(ctx, POLY_OP_AND, mask, part) : part;
+    mask = mask ? poly_uop_mul(ctx, mask, part) : part;
     if (!mask) return NULL;
   }
   vb = vb ? poly_uop_flip(ctx, vb, flip, nf) : NULL;
@@ -5095,7 +5147,14 @@ PolyTensor *poly_tensor_indexed_update(
   return tensor_getitem_impl(ctx, self, kinds, starts, sizes, steps, indices, n, value);
 }
 
-/* Tensor.__setitem__ admission is a live-owner property, not a renderer fix. */
+/* Search src_without_body as in UOp.op_in_backward_slice_with_self.
+ * Stop on the first storage declaration, before allocation or after it. */
+static int stop_at_storage(PolyUOp *u, void *unused) {
+  (void)unused;
+  if (poly_uop_is_buffer(u)) return -1;
+  return u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION;
+}
+
 static int tensor_setitem(
     PolyCtx *ctx,
     PolyTensor *self,
@@ -5114,19 +5173,15 @@ static int tensor_setitem(
   if (!poly_dtype_eq(u->dtype, v->dtype)) return -3;
   PolyUOp *base = poly_uop_base(u);
   PolyUOp *storage = poly_uop_storage_base(base);
-  bool resource = poly_uop_is_buffer(storage);
-  bool pending = resource && base->op == POLY_OP_AFTER;
-  bool buffered = resource && base == storage;
-  /* A pending STORE still targets its allocated buffer. Replacing the next
-   * indexed write with a value expression loses the input mutation on replay. */
-  bool inplace = (buffered || pending) && poly_buffer_is_allocated(ctx, storage);
-  if (resource || poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
+  /* A bare ALLOC declares a destination. An AFTER on unallocated
+   * storage is still a value unless a live view shares its pending write. */
+  bool dest = poly_uop_is_buffer(storage) && (base == storage || base->op == POLY_OP_AFTER);
+  bool inplace = dest && (base == storage || poly_buffer_is_allocated(ctx, storage));
+  if (dest || !poly_uop_walk(&u, 1, stop_at_storage, NULL)) {
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
       if (!t || t == self || !t->uop_physical || t->uop_physical == v) continue;
-      /* A live alias needs the STORE even before Tensor.empty allocates
-       * its BUFFER. A lone unallocated result can still use _getitem. */
-      if ((buffered || pending) && poly_uop_base(t->uop_physical) == base) {
+      if (dest && poly_uop_base(t->uop_physical) == base) {
         inplace = true;
         continue;
       }
@@ -5148,8 +5203,8 @@ static int tensor_setitem(
   /* _getitem distinguishes incompatible index shapes from RHS broadcast errors. */
   if (nt && poly_uop_broadcast_shape(ctx, index_roots, nt, index_shape, POLY_MAX_DIMS) < 0)
     return -6;
-  bool realized = self->device == POLY_DEVICE_DISK || buffered || inplace;
-  bool replace = (!inplace && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
+  bool realized = self->device == POLY_DEVICE_DISK || inplace;
+  bool replace = !realized && (poly_dtype_is_float(u->dtype) || !advanced);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;
   /* Indexed augmented assignment writes through the view, then assigns
    * that same view back. Repeating the write would embed the previous
@@ -6052,6 +6107,10 @@ PolyUOp *poly_tri_mask(PolyCtx *ctx, int64_t r, int64_t c, PolyUOp *diagonal, bo
   PolyUOp *cols = poly_arange_default_int(ctx, 0, c, 1);
   /* Even diagonal zero is an ADD at construction, not an eager rewrite. */
   return tri_compare(ctx, rows, cols, diagonal, r, strict);
+}
+
+static PolyUOp *lower_triangle(PolyCtx *ctx, int64_t n) {
+  return poly_uop_logical_not(ctx, poly_tri_mask(ctx, n, n, poly_uop_const_int(ctx, 1), false));
 }
 
 bool poly_uop_extent_concrete(PolyUOp *u, int64_t *out) {
@@ -9002,9 +9061,7 @@ int poly_uop_sort(
   mask_shape[mask_ndim++] = orig_len;
   for (int i = 0; i < orig_ndim - dim - 1; i++)
     mask_shape[mask_ndim++] = 1;
-  PolyUOp *mask = poly_uop_full_int_dtype(ctx, mask_shape, 2, 1, POLY_BOOL);
-  if (!mask) return -1;
-  mask = poly_uop_tril(ctx, mask, 0);
+  PolyUOp *mask = lower_triangle(ctx, orig_len);
   if (mask_ndim > 2) mask = poly_uop_reshape(ctx, mask, mask_shape, mask_ndim);
   if (!mask) return -1;
 
@@ -10337,8 +10394,7 @@ static PolyUOp *logcumsumexp_root(PolyCtx *ctx, PolyUOp *x, int axis) {
   m = m ? poly_uop_where(ctx, poly_uop_isfinite(ctx, m), m, poly_uop_const_int(ctx, 0)) : NULL;
   PolyUOp *xu = poly_unsqueeze_axis(ctx, xt, ndim - 1);
   PolyUOp *mu = m ? poly_unsqueeze_axis(ctx, m, ndim) : NULL;
-  PolyUOp *ones = poly_uop_full_int_dtype(ctx, (int64_t[]){n, n}, 2, 1, POLY_BOOL);
-  PolyUOp *mask = ones ? poly_uop_tril(ctx, ones, 0) : NULL;
+  PolyUOp *mask = lower_triangle(ctx, n);
   PolyUOp *lower = NULL;
   if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, xt, POLY_VOID), true, &lower)) return NULL;
   lower = poly_uop_const(

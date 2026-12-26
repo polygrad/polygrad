@@ -4385,6 +4385,32 @@ static napi_value napi_poly_tensor_to_device(napi_env env, napi_callback_info in
   NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
   return make_external(env, poly_tensor_to_device(a0, a1, a2));
 }
+static napi_value napi_poly_tensor_to_inplace(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_tensor_to_inplace: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  char *a2 = NULL;
+  size_t bytes2;
+  napi_status status2 = napi_get_value_string_utf8(env, argv[2], NULL, 0, &bytes2);
+  if (status2 == napi_ok && (a2 = malloc(bytes2 + 1)))
+    status2 = napi_get_value_string_utf8(env, argv[2], a2, bytes2 + 1, NULL);
+  if (status2 != napi_ok || !a2) {
+    free(a2);
+    napi_throw_type_error(env, NULL, "expected a UTF-8 string");
+    return NULL;
+  }
+  int rc = poly_tensor_to_inplace(a0, a1, a2);
+  free(a2);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_tensor_topk(napi_env env, napi_callback_info info) {
   napi_value argv[6];
   size_t argc = 6;

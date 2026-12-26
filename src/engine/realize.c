@@ -486,7 +486,10 @@ static PolyUOp *poly_transform_to_call_wrap_call(PolyCtx *ctx, PolyUOp *sink) {
       if (!effects) goto done;
       memcpy(effects, function->src, size);
     }
-    PolyUOp *target = poly_uop_buf_uop(ctx, effect->src[0]);
+    /* Keep an earlier write beneath a view. Stripping its AFTER would
+     * make the same STORE a sibling write on the output and effect paths. */
+    PolyUOp *target = poly_uop_base(effect->src[0]);
+    if (target->op != POLY_OP_AFTER) target = poly_uop_buf_uop(ctx, effect->src[0]);
     if (!target) goto done;
     PolyUOp *after_src[] = {target, effect};
     effects[i] = poly_uop(ctx, POLY_OP_AFTER, target->dtype, after_src, 2, poly_arg_none());
@@ -647,6 +650,9 @@ static bool callify_needs_tag(
 ) {
   if (u->tag || u->tag_arg.kind != POLY_ARG_NONE) return false;
   if (u->op == POLY_OP_COPY && u->n_src) {
+    /* Publish a transfer used as a destination to its existing readers
+     * even if its own source is another device transfer. */
+    if (parent && parent->op == POLY_OP_AFTER && parent->src[0] == u) return true;
     PolyDevice source = poly_uop_device(u->src[0]);
     if (source == POLY_DEVICE_DISK) return true;
     if (source == POLY_DEVICE_HOST) {

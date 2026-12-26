@@ -341,6 +341,16 @@ PolyUOp *poly_uop_flip(PolyCtx *ctx, PolyUOp *src, int64_t *axes, int n_axes) {
     if (axis < 0 || axis >= shape.ndim || mask[axis]) return NULL;
     mask[axis] = 1;
   }
+  /* Validate duplicates even for axes where reversing is an identity. */
+  int active = 0;
+  for (int i = 0; i < n_axes; i++) {
+    int64_t n = shape.dims[axes[i]];
+    if (n == 0 || n == 1)
+      mask[axes[i]] = 0;
+    else
+      active++;
+  }
+  if (!active) return src;
   PolyArg arg;
   arg.kind = POLY_ARG_INT_TUPLE;
   arg.int_tuple.vals = mask;

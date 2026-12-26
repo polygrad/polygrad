@@ -25,6 +25,34 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-128",
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Nontrivial axis reversal",
+      "tinygrad": "v0.15 reverses each nontrivial axis with padding, reshapes, permutation and shrinking.",
+      "polygrad": "Retain FLIP for the same axes and skip axes with constant extent zero or one.",
+      "rationale": "The composite reversal increases intermediate shape extents and measured CPU build and execution time. Only the exact graph pairs reproduced by substituting the upstream reversal are covered.",
+      "approval": "User approved keeping native FLIP with scoped comparisons on 2026-12-26.",
+      "evidence": ["src/mixin/movement.c:poly_uop_flip", "test/test_tensor.c:flip_uses_rank_sized_boolean_mask", "py/tests/test_tensor.py:test_flip_noop_preserves_tensor_identity", "py/tests/test_tensor.py:test_flip_view_write_and_gradient"],
+      "graph_pairs": {
+        "default_dtype_float16_indexed_write": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
+        "default_dtype_float16_sort": {"tinygrad": "c6eec77cd0801c4c28bcc058d7a87d89c4edc15d4201d620a87a9a372e8d8d56", "polygrad": "02e48a44525ff90c6285a9580fb9d8acc08b82816a7d964e6846e98f093f8191"},
+        "default_dtype_float64_indexed_write": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
+        "default_dtype_float64_sort": {"tinygrad": "592547e2ab4c494c4c615afe97df3a8b908fcbf5978fc09e493407e43a4db338", "polygrad": "131bb5de284d650ec656ec0bf444331a4707db7a3b96d3f3e1f3dbf2c0fc6243"},
+        "flip": {"tinygrad": "0083648c46d198dc8fa7774a442ed407a8ee81817de1bca8a607d4e41dc7a005", "polygrad": "8e13b7f90d9eb69f89ab654ed84e13bf0ce9159440d6714250037983423d7953"},
+        "indexed_owner_write_lazy": {"tinygrad": "bb363542ce9b29882fd958e505ac55389e9c4564ee7e104c40bbe5dd4e0c6219", "polygrad": "7057dfad9984b4c8ba48cefe201aaa8f33179254fe44afe8fd66e3e7c085eb7e"},
+        "indexed_owner_write_strided": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
+        "sort_integral_first_axis": {"tinygrad": "bda1d626076bf326c3e6e8e39dadfcbb42686f92a790db1805f5c56a9053f1e0", "polygrad": "2d966f7f1d9ec8673ef9624c8b8835b98890e344f60395de612d0440ccecb626"},
+        "spatial_owner_transpose": {"tinygrad": "3692314df5eb71df641effe31640a42e4eed4ecb540933066dbb3afe04c815fb", "polygrad": "f2bd95c259540914d537674a8044f5ac436bec7144ee314503114245ed728054"},
+        "spatial_owner_transpose_extra": {"tinygrad": "3692314df5eb71df641effe31640a42e4eed4ecb540933066dbb3afe04c815fb", "polygrad": "f2bd95c259540914d537674a8044f5ac436bec7144ee314503114245ed728054"},
+        "spatial_owner_transpose_float16": {"tinygrad": "a0912526f8c0dd9bdf0f87e918fd5bac888be918de18008825187b2829227da1", "polygrad": "78c9a2567d38b6699ffba8c12e91fa69c2484d36ad72e881fb9da32510379d0e"},
+        "spatial_owner_transpose_int32": {"tinygrad": "decdc836b15742699072b0a8da7703f74ed355e32c63beb24a73d640e1996117", "polygrad": "70d70f5dfc4075df428ad38a23483bb991216015270a9d6202f7838f7afe0324"},
+        "spatial_owner_transpose_short": {"tinygrad": "5e72657458e04cefc4bf8d0c6ff4f595cdcfe274d211700c0421b5357f518a77", "polygrad": "3f992eecaa6a6024a5d6e59603c1c9a5e314c2ec1b9f0a1a8575126c370a1f9a"},
+        "spatial_owner_transpose_unused_stride": {"tinygrad": "043fae3827b19f86c0f5f5d7c1e81226ed459ae362b7c8cffed6e476b6895771", "polygrad": "7a83e4aa0e47682a7151a846ddc40969986a9656235a6e45b3e37ea90c50310a"}
+      },
+      "close_when": "The pinned reversal matches native FLIP or the composite implementation preserves view semantics and performance."
+    },
+    {
       "id": "PG-DIV-127",
       "status": "approved",
       "stages": ["tensor"],
