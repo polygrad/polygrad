@@ -630,7 +630,6 @@ class Tensor:
                 current_raw = self._core_uop_physical_raw(self._tensor)
                 if not current_raw:
                     raise RuntimeError('scalar Tensor has no physical root')
-                current_uop = UOp(self._ctx, current_raw)
                 self._data = None
                 self._dtype_str = dt
             else:
@@ -675,66 +674,27 @@ class Tensor:
                                           dtype=np_dt, count=values.size).reshape(values.shape)
                 self._data = arr.ravel()
                 self._dtype_str = dt
-                # UOp.from_host creates the BUFFER UOp, registers a PolyBuffer
-                # wrapping the NumPy host bytes in ctx->buffers, and wraps in
-                # RESHAPE when ndim>1.
-                # The frontend keeps a second strong owner entry keyed by the
-                # C-side PolyBuffer* address value, not by the BUFFER UOp.
-                dtype_id = _dtype_id(import_dt)
-                if len(arr.shape) > 0:
-                    dims, ndim = _int64_array(arr.shape)
-                else:
-                    dims, ndim = None, 0
-                owner_uop = None
-                if arr.ndim > 0:
-                    # Pinned UOp._frompy builds a deviceful PYTHON source before
-                    # casting BF16/FP8 staging bytes and adding COPY to the
-                    # requested device (uop/ops.py:752-764). Keep the byte owner
-                    # on that exact C-owned physical source.
-                    self._tensor = _ffi._lib.poly_tensor_from_host_by_id(
-                        self._ctx, self._data.ctypes.data, self._data.nbytes,
-                        dtype_id, dims, ndim,
-                    )
-                    if not self._tensor:
-                        raise RuntimeError('poly_tensor_from_host_by_id failed')
-                    current_raw = self._core_uop_physical_raw(self._tensor)
-                    if not current_raw:
-                        raise RuntimeError('host Tensor source has no physical root')
-                    current_uop = UOp(self._ctx, current_raw)
-                    owner_uop = current_uop
-                    if post_cast_dt is not None:
-                        cast_tensor = _ffi._lib.poly_tensor_cast_by_id(
-                            self._ctx, self._tensor, _dtype_id(post_cast_dt)
-                        )
-                        if not cast_tensor:
-                            raise RuntimeError(
-                                f'poly_tensor_cast_by_id failed for dtype {post_cast_dt}'
-                            )
-                        self._replace_core_tensor(cast_tensor)
-                        current_raw = self._core_uop_physical_raw(self._tensor)
-                        if not current_raw:
-                            raise RuntimeError('cast host Tensor has no physical root')
-                        current_uop = UOp(self._ctx, current_raw)
-                    imported_tensor_from_host = True
-                else:
-                    imported = UOp.from_host(
-                        self._ctx, self._data.ctypes.data, self._data.nbytes,
-                        dtype_id, dims, ndim,
-                    )
-                    current_uop = imported
-                    if post_cast_dt is not None:
-                        cast_uop = _ffi._lib.poly_uop_cast_by_id(
-                            self._ctx, imported.raw, _dtype_id(post_cast_dt)
-                        )
-                        if not cast_uop:
-                            raise RuntimeError(f'poly_uop_cast_by_id failed for dtype {post_cast_dt}')
-                        current_uop = UOp(self._ctx, cast_uop)
-                    owner_uop = imported
-                buffer = owner_uop.buffer
-                key_uop = buffer if buffer is not None else owner_uop
-                key = _buffer_key(self._ctx, key_uop)
+                # Every host array has rank >= 1. NumPy scalars use the
+                # scalar constructor above. The Tensor owns the UOp throughout
+                # this lookup, so the buffer key needs no Python UOp handles.
+                dims, ndim = _int64_array(arr.shape)
+                lib = _ffi._lib
+                self._tensor = lib.poly_tensor_from_host_by_id(
+                    self._ctx, self._data.ctypes.data, self._data.nbytes,
+                    _dtype_id(import_dt), dims, ndim,
+                )
+                if not self._tensor:
+                    raise RuntimeError('poly_tensor_from_host_by_id failed')
+                source = lib.poly_tensor_uop_physical(self._tensor)
+                key = _buffer_key(self._ctx, lib.poly_uop_buffer(self._ctx, source))
                 if key:
                     _host_buffers[key] = self._data
+                if post_cast_dt is not None:
+                    cast = lib.poly_tensor_cast_by_id(self._ctx, self._tensor, _dtype_id(post_cast_dt))
+                    if not cast:
+                        raise RuntimeError(f'poly_tensor_cast_by_id failed for dtype {post_cast_dt}')
+                    self._replace_core_tensor(cast)
+                imported_tensor_from_host = True
 
         if imported_tensor_from_host:
             source_device_id = int(_ffi._lib.poly_tensor_device(self._tensor))
