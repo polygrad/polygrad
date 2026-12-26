@@ -40,7 +40,7 @@ bool poly_uop_addrspace(const PolyUOp *u, PolyAddrSpace *out) {
 static void cache_uop_addrspace(PolyUOp *u) {
   if (!u) return;
   u->addrspace_cached = false;
-  if (u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) {
+  if (poly_opset_has(POLY_GROUP_DEFINES, u->op)) {
     if (u->arg.kind != POLY_ARG_PARAM || !u->arg.param) return;
     u->addrspace_cache = u->arg.param->addrspace;
     u->addrspace_cached = true;
@@ -559,7 +559,8 @@ bool poly_arg_eq(PolyArg a, PolyArg b) {
         a.param->addrspace != b.param->addrspace || a.param->axis != b.param->axis ||
         a.param->has_axis != b.param->has_axis ||
         a.param->device_is_tuple != b.param->device_is_tuple ||
-        a.param->n_devices != b.param->n_devices || a.param->volatile_ != b.param->volatile_)
+        a.param->n_devices != b.param->n_devices || a.param->volatile_ != b.param->volatile_ ||
+        a.param->bind_on_realize != b.param->bind_on_realize)
       return false;
     if (a.param->device != b.param->device &&
         (!a.param->device || !b.param->device || strcmp(a.param->device, b.param->device) != 0))
@@ -757,7 +758,7 @@ uint32_t poly_arg_hash(PolyArg a) {
       }
       h = hash_mix(h, a.param->has_multiple_of ? 1u : 0u);
       h = hash_mix(h, (uint32_t)(a.param->multiple_of ^ (a.param->multiple_of >> 32)));
-      h = hash_mix(h, a.param->volatile_ ? 1u : 0u);
+      h = hash_mix(h, a.param->volatile_ + 2u * a.param->bind_on_realize);
       if (a.param->name) {
         for (const char *p = a.param->name; *p; p++)
           h = hash_mix(h, (uint32_t)*p);
@@ -1053,10 +1054,12 @@ static bool uop_rank_arg_valid(PolyOps op, PolyUOp **src, int n_src, PolyArg arg
            (arg.kind == POLY_ARG_STRING_TUPLE &&
             string_tuple_valid(arg.string_tuple.vals, arg.string_tuple.n));
   case POLY_OP_BUFFER:
-    /* tinygrad@2026-08-22/a9069c177a9d UOp.new_buffer stores shape as the
-     * sole source and device in ParamArg. Polygrad's portable BUFFER keeps
-     * one UNIQUE source; the retired BUFFER(UNIQUE, DEVICE) form is invalid. */
+    /* Portable BUFFER(UNIQUE) is the device-free logical form. */
     if (arg.kind != POLY_ARG_PARAM) return n_src == 1 && src;
+    /* fall through */
+  case POLY_OP_ALLOC:
+  case POLY_OP_EXTERN:
+    if (arg.kind != POLY_ARG_PARAM) return false;
     if (!arg.param || n_src != 1 || !src || arg.param->n_devices < 0) return false;
     if (arg.param->device_is_tuple)
       return !arg.param->device && string_tuple_valid(arg.param->devices, arg.param->n_devices);
@@ -1419,6 +1422,7 @@ static PolyUOp *poly_uop_internal(
   PolyParamArg normalized_param;
   if (arg.kind == POLY_ARG_PARAM && arg.param) {
     normalized_param = *arg.param;
+    if (op != POLY_OP_ALLOC) normalized_param.bind_on_realize = false;
     if (normalized_param.dtype.bitsize == 0) normalized_param.dtype = dtype;
     if (normalized_param.has_minmax) {
       if (!poly_arg_canonicalize_bigint(&normalized_param.min_val) ||
@@ -2484,9 +2488,7 @@ const PolyUOp *poly_uop_get_buffer_identity(const PolyUOp *u) {
       u = u->src[0];
       continue;
     }
-    if (u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM) {
-      return u;
-    }
+    if (poly_opset_has(POLY_GROUP_DEFINES, u->op)) return u;
     return NULL;
   }
   return NULL;
@@ -2533,7 +2535,7 @@ bool poly_uop_op_in_backward_slice_with_self(PolyCtx *ctx, PolyUOp *u, PolyOps o
 /* Current Tinygrad uop/ops.py:UOp.buf_uop. */
 PolyUOp *poly_uop_buf_uop(PolyCtx *ctx, PolyUOp *u) {
   if (!ctx || !u) return NULL;
-  if (u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM) return u;
+  if (poly_opset_has(POLY_GROUP_DEFINES, u->op)) return u;
   if (u->op == POLY_OP_MSELECT) {
     PolyUOp *src = u->n_src == 1 ? poly_uop_buf_uop(ctx, u->src[0]) : NULL;
     return src ? poly_uop1(ctx, POLY_OP_MSELECT, u->dtype, src, u->arg) : NULL;
@@ -2558,7 +2560,7 @@ PolyUOp *poly_uop_buf_uop(PolyCtx *ctx, PolyUOp *u) {
     return poly_uop_base(target);
   }
   PolyUOp *s = u;
-  while (s && s->n_src > 0 && s->op != POLY_OP_BUFFER && s->op != POLY_OP_PARAM &&
+  while (s && s->n_src > 0 && !poly_opset_has(POLY_GROUP_DEFINES, s->op) &&
          s->op != POLY_OP_STAGE && s->op != POLY_OP_MSTACK)
     s = s->src[0];
   return s;
@@ -2570,7 +2572,7 @@ bool poly_uop_has_buffer_identity(const PolyUOp *u) {
   while (u && u->n_src > 0 &&
          (u->op == POLY_OP_RESHAPE || u->op == POLY_OP_UNSHARD || u->op == POLY_OP_MSELECT))
     u = u->src[0];
-  return u && (u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM);
+  return u && poly_opset_has(POLY_GROUP_DEFINES, u->op);
 }
 
 bool poly_uop_reachable(PolyCtx *ctx, PolyUOp *root, PolyUOp *target) {
@@ -2941,6 +2943,11 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
     }
     if (u->arg.param->volatile_) {
       written = uop_snprintf(buf, *pos, cap, ", volatile=True");
+      if (written < 0) return false;
+      *pos += (size_t)written;
+    }
+    if (u->arg.param->bind_on_realize) {
+      written = uop_snprintf(buf, *pos, cap, ", bind_on_realize=True");
       if (written < 0) return false;
       *pos += (size_t)written;
     }
@@ -3854,10 +3861,11 @@ PolyUOp *poly_uop_new_logical_buffer(PolyCtx *ctx, PolyDType dtype, int64_t size
              : NULL;
 }
 
-/* Current tinygrad uop/ops.py:UOp.new_buffer.  The DEVICE UOp is C-only
- * transport for the same str/tuple ParamArg.device value. */
-PolyUOp *poly_uop_new_buffer(
+/* BUFFER has bound storage. Tensor.empty and clone declare ALLOC with
+ * the same flat shape and device but defer binding until export. */
+static PolyUOp *storage(
     PolyCtx *ctx,
+    PolyOps op,
     PolyUOp *device,
     int64_t size,
     PolyDType dtype,
@@ -3877,7 +3885,28 @@ PolyUOp *poly_uop_new_buffer(
       .n_devices = device->arg.kind == POLY_ARG_STRING_TUPLE ? device->arg.string_tuple.n : 0,
       .device_is_tuple = device->arg.kind == POLY_ARG_STRING_TUPLE,
   };
-  return shape ? poly_uop1(ctx, POLY_OP_BUFFER, dtype, shape, poly_arg_param(&param)) : NULL;
+  param.bind_on_realize = op == POLY_OP_ALLOC;
+  return shape ? poly_uop1(ctx, op, dtype, shape, poly_arg_param(&param)) : NULL;
+}
+
+PolyUOp *poly_uop_new_buffer(
+    PolyCtx *ctx,
+    PolyUOp *device,
+    int64_t size,
+    PolyDType dtype,
+    int64_t slot
+) {
+  return storage(ctx, POLY_OP_BUFFER, device, size, dtype, slot);
+}
+
+PolyUOp *poly_uop_alloc(
+    PolyCtx *ctx,
+    PolyUOp *device,
+    int64_t size,
+    PolyDType dtype,
+    int64_t slot
+) {
+  return storage(ctx, POLY_OP_ALLOC, device, size, dtype, slot);
 }
 
 const char *poly_uop_expr(const PolyUOp *u) {

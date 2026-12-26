@@ -3980,7 +3980,8 @@ TEST(ops, op_value_matches_tinygrad_sort_order) {
     PolyOps op;
     int value;
   } expected[] = {
-      {POLY_OP_SPECIAL, 1},      {POLY_OP_BUFFER, 2},       {POLY_OP_NOOP, 5},
+      {POLY_OP_SPECIAL, 1},      {POLY_OP_BUFFER, 2},       {POLY_OP_ALLOC, 3},
+      {POLY_OP_EXTERN, 4},       {POLY_OP_NOOP, 5},
       {POLY_OP_REWRITE_ERROR, 6},{POLY_OP_PARAM, 7},        {POLY_OP_CALL, 9},
       {POLY_OP_PROGRAM, 10},     {POLY_OP_LINEAR, 11},      {POLY_OP_SOURCE, 12},
       {POLY_OP_BINARY, 13},      {POLY_OP_SINK, 14},        {POLY_OP_AFTER, 15},

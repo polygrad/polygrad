@@ -49,10 +49,11 @@ class ParamArg:
     axis: int | None = None
     device: str | None = None
     volatile: bool = False
+    bind_on_realize: bool = False
 
     def __repr__(self):
         args = [repr(self.slot), repr(self.dtype)]
-        for field in ('vmin_vmax', 'multiple_of', 'name', 'addrspace', 'axis', 'device', 'volatile'):
+        for field in ('vmin_vmax', 'multiple_of', 'name', 'addrspace', 'axis', 'device', 'volatile', 'bind_on_realize'):
             if (value := getattr(self, field)) != getattr(type(self), field):
                 args.append(f'{field}={value!r}')
         return f"ParamArg({', '.join(args)})"
@@ -390,7 +391,7 @@ class UOp:
         if kind == b'reduce': return Ops(a), b
         if kind == b'range': return a, AxisType(b)
         if kind in (b'storage', b'volatile'):
-            return AddrSpace(a + 1), None if b == -1 else b, ctypes.string_at(data).decode() if data.value else None, kind == b'volatile'
+            return AddrSpace(a + 1), None if b == -1 else b, ctypes.string_at(data).decode() if data.value else None, kind == b'volatile', bool(f.value)
         if kind == b'param':
             minimum, maximum = self._read_arg(1), self._read_arg(2)
             bounds = None if minimum is None else (minimum, maximum)

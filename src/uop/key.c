@@ -193,8 +193,8 @@ static bool key_arg(KeyBytes *b, PolyMap *nodes, PolyArg a) {
       return false;
     return p && key_int(b, p->slot) && key_dtype(b, p->dtype) && key_string(b, p->name) &&
            key_int(b, p->addrspace) && key_int(b, p->has_axis) &&
-           (!p->has_axis || key_int(b, p->axis)) && key_int(b, p->volatile_) &&
-           key_int(b, p->device_is_tuple) &&
+           (!p->has_axis || key_int(b, p->axis)) &&
+           key_int(b, p->volatile_ + 2 * p->bind_on_realize) && key_int(b, p->device_is_tuple) &&
            (p->device_is_tuple ? key_strings(b, p->devices, p->n_devices) : key_string(b, p->device)
            ) &&
            key_int(b, p->has_minmax) &&

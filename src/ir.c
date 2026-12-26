@@ -723,7 +723,7 @@ static bool export_identities(NodeMapEntry *nodes, int n, bool executable) {
      * First occurrence in the ordered graph defines artifact-local numbering;
      * never mutate live UOps or the context's identity counters. */
     if ((u->op == POLY_OP_UNIQUE && u->arg.kind == POLY_ARG_INT) ||
-        (u->op == POLY_OP_BUFFER && u->arg.kind == POLY_ARG_PARAM && row->identity >= 0)) {
+        (poly_uop_is_buffer(u) && u->arg.kind == POLY_ARG_PARAM && row->identity >= 0)) {
       uint32_t hash = poly_arg_hash(poly_arg_int(row->identity));
       int64_t *found = poly_map_get(ids, hash, &row->identity, identity_eq);
       if (found)
@@ -1317,7 +1317,8 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
       bb_param_bound(&buf, u->arg.param->max_val);
       bb_u8(&buf, u->arg.param->has_multiple_of ? 1 : 0);
       bb_i64(&buf, u->arg.param->multiple_of);
-      bb_u8(&buf, u->arg.param->volatile_ ? 1 : 0);
+      /* Only ALLOC uses bit 1. Older opcodes keep their original byte. */
+      bb_u8(&buf, u->arg.param->volatile_ | (u->arg.param->bind_on_realize << 1));
       break;
     case POLY_ARG_CALL_INFO:
       if (!u->arg.call_info || u->arg.call_info->has_grad_fxn || u->arg.call_info->has_aux) {
@@ -2141,10 +2142,11 @@ static int poly_graph_import(
       if (br_remaining(&r) < 10) goto cleanup_node_arg;
       uint8_t has_multiple = br_u8(&r);
       param_arg_tmp.multiple_of = br_i64(&r);
-      uint8_t is_volatile = br_u8(&r);
-      if (has_multiple > 1 || is_volatile > 1) goto cleanup_node_arg;
+      uint8_t flags = br_u8(&r);
+      if (has_multiple > 1 || flags > (op_val == POLY_OP_ALLOC ? 3 : 1)) goto cleanup_node_arg;
       param_arg_tmp.has_multiple_of = has_multiple != 0;
-      param_arg_tmp.volatile_ = is_volatile != 0;
+      param_arg_tmp.volatile_ = flags & 1;
+      param_arg_tmp.bind_on_realize = (flags & 2) != 0;
       break;
     }
     case POLY_ARG_CALL_INFO: {
@@ -2181,7 +2183,7 @@ static int poly_graph_import(
       if (op_val == POLY_OP_UNIQUE && arg.kind == POLY_ARG_INT) {
         if (!import_identity(ctx, id_map, ids, &n_ids, arg.i, false, &fresh)) goto cleanup_node_arg;
         arg.i = fresh;
-      } else if (op_val == POLY_OP_BUFFER && arg.kind == POLY_ARG_PARAM && param_arg_tmp.slot >= 0) {
+      } else if ((op_val == POLY_OP_BUFFER || op_val == POLY_OP_ALLOC) && arg.kind == POLY_ARG_PARAM && param_arg_tmp.slot >= 0) {
         /* UOp.variable uses BUFFER too, but its -1 slot is a symbolic
          * sentinel, not a storage identity or a positional CALL argument. */
         if (!import_identity(ctx, id_map, ids, &n_ids, param_arg_tmp.slot, false, &fresh))

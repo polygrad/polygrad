@@ -194,8 +194,7 @@ PolyPatternMatcher *poly_pm_lower_weak(void) {
   if (g_pm_lower_weak) return g_pm_lower_weak;
   PolyDType weaks[] = {POLY_WEAKINT, POLY_WEAKFLOAT};
   PolyDType weakint[] = {POLY_WEAKINT};
-  PolyOpSet resources =
-      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_PARAM), POLY_OP_BUFFER);
+  PolyOpSet resources = POLY_GROUP_DEFINES;
   PolyOpSet lower_weak_ops = poly_opset_union(POLY_GROUP_BINARY, POLY_GROUP_UNARY);
   lower_weak_ops = poly_opset_add(lower_weak_ops, POLY_OP_WHERE);
   lower_weak_ops = poly_opset_add(lower_weak_ops, POLY_OP_RANGE);

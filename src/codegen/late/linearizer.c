@@ -617,6 +617,7 @@ static int param_arg_cmp(const PolyParamArg *a, const PolyParamArg *b) {
   } else if ((ret = nullable_string_cmp(a->device, b->device))) {
     return ret;
   }
+  if (a->bind_on_realize != b->bind_on_realize) return a->bind_on_realize ? 1 : -1;
   return a->volatile_ == b->volatile_ ? 0 : a->volatile_ ? 1 : -1;
 }
 

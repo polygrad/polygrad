@@ -121,8 +121,7 @@ static bool resolve_device(PolyCtx *ctx, PolyUOp *u) {
       result = u;
     else
       known = true;
-  } else if ((u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) &&
-             u->arg.kind == POLY_ARG_PARAM && u->arg.param) {
+  } else if (poly_opset_has(POLY_GROUP_DEFINES, u->op) && u->arg.kind == POLY_ARG_PARAM && u->arg.param) {
     if (u->arg.param->device_is_tuple)
       result = poly_uop0(
           ctx, POLY_OP_DEVICE, POLY_VOID,
@@ -263,7 +262,7 @@ bool poly_uop_explicit_devices_supported(PolyCtx *ctx, PolyUOp *root) {
       supported = false;
       break;
     }
-    if (u && (u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) && u->arg.kind == POLY_ARG_PARAM &&
+    if (u && poly_opset_has(POLY_GROUP_DEFINES, u->op) && u->arg.kind == POLY_ARG_PARAM &&
         u->arg.param && u->arg.param->device_is_tuple) {
       if (u->arg.param->n_devices <= 0 || !u->arg.param->devices) {
         supported = false;
@@ -276,7 +275,7 @@ bool poly_uop_explicit_devices_supported(PolyCtx *ctx, PolyUOp *root) {
         }
       }
       if (!supported) break;
-    } else if (u && (u->op == POLY_OP_PARAM || u->op == POLY_OP_BUFFER) &&
+    } else if (u && poly_opset_has(POLY_GROUP_DEFINES, u->op) &&
                u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
                !device_identity_name_supported(u->arg.param->device)) {
       supported = false;
@@ -325,7 +324,7 @@ static bool resolve_backend(PolyCtx *ctx, PolyUOp *u) {
     result = poly_uop_device_from_device_uop(u);
   } else if (u->op == POLY_OP_COPY && u->arg.kind == POLY_ARG_STRING) {
     result = device_from_string_arg(u->arg.str);
-  } else if ((u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM) &&
+  } else if (poly_opset_has(POLY_GROUP_DEFINES, u->op) &&
              u->arg.kind == POLY_ARG_PARAM && u->arg.param &&
              (u->arg.param->device || (u->op == POLY_OP_PARAM && u->arg.param->device_is_tuple))) {
     result = device_from_string_arg(u->arg.param->device);
@@ -392,7 +391,7 @@ static bool place_exact_buffer_identity(PolyUOp *u) {
 }
 
 static bool place_direct_buffer_binding(PolyUOp *u) {
-  return place_exact_buffer_identity(u) && u->op == POLY_OP_BUFFER;
+  return place_exact_buffer_identity(u) && poly_uop_is_buffer(u);
 }
 
 static int place_binding_index(PolyUOp **bindings, int n, PolyUOp *u) {

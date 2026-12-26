@@ -791,7 +791,7 @@ static size_t poly_buffer_nbytes_for_uop(PolyUOp *buf);
  * access (uop/ops.py:922-947). C keeps the equivalent metadata in ctx. */
 static PolyBuffer *poly_buffer_metadata(PolyCtx *ctx, PolyUOp *buffer) {
   PolyBuffer *cached = poly_buffer_get(ctx, buffer);
-  if (cached || !ctx || !buffer || buffer->op != POLY_OP_BUFFER) return cached;
+  if (cached || !ctx || !buffer || !poly_uop_is_buffer(buffer)) return cached;
   PolyUOp *device_uop = poly_uop_device_uop_cached(ctx, buffer, NULL);
   PolyDevice device = poly_uop_device_from_device_uop(device_uop);
   if (!device_uop || device == POLY_DEVICE_AUTO || device_uop->arg.kind == POLY_ARG_STRING_TUPLE)
@@ -1487,7 +1487,7 @@ static size_t poly_buffer_nbytes_for_uop(PolyUOp *buf) {
   int64_t numel = 0;
   if (buf->arg.kind == POLY_ARG_INT)
     numel = buf->arg.i;
-  else if (buf->op == POLY_OP_BUFFER && buf->arg.kind == POLY_ARG_PARAM &&
+  else if (poly_uop_is_buffer(buf) && buf->arg.kind == POLY_ARG_PARAM &&
            buf->n_src == 1 && buf->src[0] && buf->src[0]->op == POLY_OP_CONST &&
            buf->src[0]->arg.kind == POLY_ARG_INT)
     numel = buf->src[0]->arg.i;

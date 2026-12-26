@@ -643,7 +643,7 @@ TEST(tensor, construction_empty_preserves_named_storage) {
   PolyUOp *root = t ? poly_tensor_uop_physical(t) : NULL;
   PolyUOp *dev = root ? poly_uop_device_uop_cached(ctx, root, NULL) : NULL;
   bool valid = t && dev && dev->arg.kind == POLY_ARG_STRING &&
-               !strcmp(dev->arg.str, "DISK:CaseSensitive.bin") && root->op == POLY_OP_BUFFER &&
+               !strcmp(dev->arg.str, "DISK:CaseSensitive.bin") && root->op == POLY_OP_ALLOC &&
                root->n_src == 1 && poly_dtype_eq(root->dtype, POLY_FLOAT32) &&
                !poly_buffer_is_allocated(ctx, root);
   /* Rejection must not substitute a different device or accept foreign dims. */
@@ -1944,7 +1944,7 @@ TEST(tensor, logical_never_clone_after_scope_keeps_exact_physical_clone) {
   ASSERT_PTR_EQ(cloned->uop_logical, NULL);
   ASSERT_INT_EQ(cloned->uop_physical->op, POLY_OP_AFTER);
   ASSERT_INT_EQ(cloned->uop_physical->n_src, 2);
-  ASSERT_INT_EQ(cloned->uop_physical->src[0]->op, POLY_OP_BUFFER);
+  ASSERT_INT_EQ(cloned->uop_physical->src[0]->op, POLY_OP_ALLOC);
   ASSERT_INT_EQ(cloned->uop_physical->src[1]->op, POLY_OP_STORE);
   ASSERT_PTR_EQ(cloned->uop_physical->src[1]->src[0], cloned->uop_physical->src[0]);
   ASSERT_PTR_EQ(cloned->uop_physical->src[1]->src[1], source->uop_physical);
@@ -4283,6 +4283,13 @@ TEST(tensor, function_uses_pre_body_input_occurrences) {
   PASS();
 }
 
+TEST(tensor, invalid_unary_input_stops_composition) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_TRUE(poly_tensor_gelu_exact(ctx, NULL) == NULL);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, static_empty_shares_unique_with_deviceful_physical_root) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t shape[2] = {2, 3};
@@ -4311,6 +4318,29 @@ TEST(tensor, static_empty_shares_unique_with_deviceful_physical_root) {
   ASSERT_INT_EQ(physical_buffer->arg.kind, POLY_ARG_PARAM);
   ASSERT_INT_EQ(physical_buffer->arg.param->slot, logical_buffer->src[0]->arg.i);
   ASSERT_STR_EQ(physical_buffer->arg.param->device, "CPU");
+
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, alloc_binds_live_views_on_realization) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *tensor = poly_tensor_alloc(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(tensor);
+  PolyUOp *decl = base_buf(tensor->uop_physical);
+  ASSERT_INT_EQ(decl->op, POLY_OP_ALLOC);
+  ASSERT_TRUE(decl->arg.param->bind_on_realize);
+  ASSERT_INT_EQ(decl->arg.param->slot, base_buf(tensor->uop_logical)->src[0]->arg.i);
+  ASSERT_TRUE(poly_uop_has_buffer_identity(decl));
+  ASSERT_TRUE(!poly_buffer_get(ctx, decl));
+  PolyTensor *view = poly_tensor_reshape(ctx, tensor, (int64_t[]){3, 2}, 2);
+  ASSERT_NOT_NULL(view);
+  PolyTensor *result = NULL;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &tensor, 1, &result), 0);
+  PolyUOp *bound = base_buf(result->uop_physical);
+  ASSERT_INT_EQ(bound->op, POLY_OP_BUFFER);
+  ASSERT_PTR_EQ(base_buf(view->uop_physical), bound);
+  ASSERT_PTR_EQ(base_buf(tensor->uop_physical), bound);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -4707,7 +4737,7 @@ TEST(tensor, current_full_commits_weak_value_only_at_storage_boundary) {
   ASSERT_EQ(root->op, POLY_OP_AFTER);
   ASSERT_INT_EQ(root->n_src, 2);
   ASSERT_TRUE(poly_dtype_eq(root->dtype, POLY_FLOAT32));
-  ASSERT_EQ(root->src[0]->op, POLY_OP_BUFFER);
+  ASSERT_EQ(root->src[0]->op, POLY_OP_ALLOC);
   ASSERT_TRUE(poly_dtype_eq(root->src[0]->dtype, POLY_FLOAT32));
   ASSERT_EQ(root->src[1]->op, POLY_OP_STORE);
   ASSERT_INT_EQ(root->src[1]->n_src, 2);

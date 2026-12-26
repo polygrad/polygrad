@@ -299,6 +299,8 @@ static bool verify_tensor_uop(PolyCtx *ctx, PolyUOp *u) {
     return u->n_src == 1 &&
            (poly_dtype_is_float(u->dtype) ||
             (poly_uop_base(u->src[0]) && poly_uop_base(u->src[0])->arg.kind == POLY_ARG_INVALID));
+  case POLY_OP_ALLOC:
+  case POLY_OP_EXTERN:
   case POLY_OP_BUFFER:
     if (u->arg.kind != POLY_ARG_PARAM || !u->arg.param) return false;
     if (u->arg.param->addrspace == POLY_ADDR_GLOBAL)

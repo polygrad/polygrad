@@ -671,6 +671,28 @@ TEST(ir, round_trip_exact_bigint_arg_current_format) {
   PASS();
 }
 
+TEST(ir, allocation_identity_and_binding_survive_roundtrip) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_uop_alloc(ctx, poly_device_uop(ctx, POLY_DEVICE_CPU), 4, POLY_FLOAT32, 99);
+  ASSERT_NOT_NULL(buf);
+  PolyIrEntrypoint ep = {.name = "forward", .sink = poly_uop_sink1(ctx, buf)};
+  PolyIrSpec spec = {.ctx = ctx, .entrypoints = &ep, .n_entrypoints = 1}, imported = {0};
+  int len = 0;
+  uint8_t *bytes = poly_ir_export(&spec, &len);
+  ASSERT_NOT_NULL(bytes);
+  ASSERT_INT_EQ(poly_ir_import(bytes, len, &imported), 0);
+  PolyUOp *other = imported.entrypoints[0].sink->src[0];
+  ASSERT_INT_EQ(other->op, POLY_OP_ALLOC);
+  ASSERT_TRUE(other->arg.param->bind_on_realize);
+  ASSERT_TRUE(other->arg.param->slot != 99);
+  PolyCtx *loaded_ctx = imported.ctx;
+  poly_ir_spec_free(&imported);
+  poly_ctx_destroy(loaded_ctx);
+  free(bytes);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(ir, typed_param_bounds_roundtrip) {
   uint32_t limbs[] = {UINT32_MAX, UINT32_MAX};
   uint32_t lower_limbs[] = {0, 0x80000000};

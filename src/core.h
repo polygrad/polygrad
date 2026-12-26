@@ -134,6 +134,10 @@ typedef enum {
   POLY_OP_REDUCE,
   POLY_OP_ALLREDUCE,
 
+  /* Appended to preserve C and PGIR op numbers. */
+  POLY_OP_ALLOC,
+  POLY_OP_EXTERN,
+
   POLY_OP_COUNT /* sentinel — total number of ops */
 } PolyOps;
 
@@ -502,6 +506,7 @@ struct PolyParamArg {
   int32_t n_devices;
   bool device_is_tuple;
   bool volatile_;
+  bool bind_on_realize; /* ALLOC is a live Tensor resource, not a local temporary. */
 };
 
 static inline PolyArg poly_arg_none(void) {

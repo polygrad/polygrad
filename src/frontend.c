@@ -239,7 +239,7 @@ PolyTensor *poly_tensor_empty_by_id(
 ) {
   PolyDType dt;
   if (!poly_dtype_by_id(dtype_id, &dt)) return NULL;
-  return poly_tensor_empty(ctx, dt, dims, ndim, (PolyDevice)device_id);
+  return poly_tensor_alloc(ctx, dt, dims, ndim, (PolyDevice)device_id);
 }
 
 PolyTensor *poly_tensor_empty_uop_by_id(
@@ -450,6 +450,7 @@ const char *poly_uop_read_arg(
       *a = arg->param->addrspace;
       *b = arg->param->has_axis ? arg->param->axis : -1;
       *data = arg->param->device;
+      *f = arg->param->bind_on_realize;
       return arg->param->volatile_ ? "volatile" : "storage";
     }
     if (!arg->param->has_minmax) return "none";

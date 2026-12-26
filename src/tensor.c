@@ -150,6 +150,7 @@ int poly_tensor_result_builds_logical(PolyCtx *ctx, PolyTensor *const *inputs, i
 }
 
 int poly_tensor_unary_builds_logical(PolyCtx *ctx, PolyTensor *src) {
+  if (!src) return -1;
   PolyTensor *inputs[1] = {src};
   return poly_tensor_result_builds_logical(ctx, inputs, 1);
 }
@@ -1691,6 +1692,29 @@ done:
   return rc;
 }
 
+static PolyUOp *tensor_storage_roots(
+    PolyCtx *ctx,
+    PolyDType dtype,
+    const int64_t *shape,
+    PolyUOp **dims,
+    int ndim,
+    PolyUOp *dev,
+    bool allocate,
+    PolyUOp **logical
+) {
+  int64_t size = poly_shape_numel_checked(shape, ndim);
+  if (!ctx || size < 0 || !dev || poly_dtype_is_weak(dtype)) return NULL;
+  int64_t slot = poly_ctx_next_unique_id(ctx);
+  PolyUOp *base = allocate ? poly_uop_alloc(ctx, dev, size, dtype, slot)
+                           : poly_uop_new_buffer(ctx, dev, size, dtype, slot);
+  if (!base) return NULL;
+  if (logical) {
+    PolyUOp *resource = poly_uop_new_logical_buffer_with_slot(ctx, dtype, size, slot);
+    if (!resource || !(*logical = poly_uop_view_as(ctx, resource, shape, dims, ndim))) return NULL;
+  }
+  return poly_uop_view_as(ctx, base, shape, dims, ndim);
+}
+
 /* Build both storage roots with one slot. The caller publishes or wraps
  * them before the next collection point. */
 static PolyUOp *tensor_empty_roots(
@@ -1702,10 +1726,8 @@ static PolyUOp *tensor_empty_roots(
     PolyUOp **logical,
     PolyDevice *backend
 ) {
-  /* tinygrad@2026-08-22/a9069c177a9d CreationMixin.empty uses every symbolic
-   * dimension's vmax for storage, then RESHAPE(max_shape).shrink_to(shape)
-   * (mixin/creation.py:23-40, uop/ops.py:1752). Polygrad constructs that exact
-   * physical graph and its approved deviceless logical peer with one slot. */
+  /* UOp.alloc uses maximum storage with an exact view of the requested shape.
+   * Keep the portable resource on the same slot as the physical ALLOC. */
   /* Backend extraction permits symbolic accelerator ordinals for placement;
    * construction admission must use the strict supported-name lookup. */
   PolyDevice device = device_uop && device_uop->arg.kind == POLY_ARG_STRING
@@ -1720,31 +1742,17 @@ static PolyUOp *tensor_empty_roots(
 
   bool symbolic = false;
   int64_t max_shape[POLY_MAX_DIMS];
-  int64_t numel = 1;
   for (int i = 0; i < ndim; i++) {
     if (!dims[i] || !poly_ctx_owns_ptr(ctx, dims[i])) return NULL;
-    int64_t lo = 0, hi = 0;
-    poly_uop_minmax(ctx, dims[i], &lo, &hi);
+    int64_t lo = 0;
+    poly_uop_minmax(ctx, dims[i], &lo, &max_shape[i]);
+    if (lo < 0) return NULL;
     symbolic |= dims[i]->op != POLY_OP_CONST || dims[i]->arg.kind != POLY_ARG_INT;
-    if (lo < 0 || hi < 0 || (hi != 0 && numel > INT64_MAX / hi)) return NULL;
-    max_shape[i] = hi;
-    numel *= hi;
-  }
-
-  int64_t slot = poly_ctx_next_unique_id(ctx);
-  PolyUOp *physical = poly_uop_new_buffer(ctx, device_uop, numel, scalar_dtype, slot);
-  if (!physical) return NULL;
-
-  if (logical) {
-    *logical = poly_uop_new_logical_buffer_with_slot(ctx, scalar_dtype, numel, slot);
-    if (!*logical) return NULL;
   }
   /* A symbolic size can carry effects even when its bounds agree. */
-  if (logical) {
-    *logical = poly_uop_view_as(ctx, *logical, max_shape, symbolic ? dims : NULL, ndim);
-    if (!*logical) return NULL;
-  }
-  return poly_uop_view_as(ctx, physical, max_shape, symbolic ? dims : NULL, ndim);
+  return tensor_storage_roots(
+      ctx, scalar_dtype, max_shape, symbolic ? dims : NULL, ndim, device_uop, true, logical
+  );
 }
 
 static PolyTensor *tensor_empty_uop_result(
@@ -1803,27 +1811,49 @@ PolyTensor *poly_tensor_from_blob(
   if (!out) return NULL;
   PolyUOp *base = poly_uop_base(out->uop_physical);
   PolyBuffer view = {.ptr = ptr, .nbytes = bytes, .device = POLY_DEVICE_CPU};
-  if (!base || base->op != POLY_OP_BUFFER || poly_buffer_attach(ctx, base, &view) != 0) {
+  if (!base || poly_buffer_attach(ctx, base, &view) != 0) {
     poly_tensor_release(out);
     return NULL;
   }
   return out;
 }
 
+static PolyTensor *tensor_storage(
+    PolyCtx *ctx,
+    PolyDType dtype,
+    const int64_t *dims,
+    int ndim,
+    PolyDevice device,
+    bool declared
+) {
+  if (!ctx || !poly_device_can_execute(device)) return NULL;
+  PolyUOp *logical = NULL;
+  PolyUOp *physical = tensor_storage_roots(
+      ctx, dtype, dims, NULL, ndim, poly_device_uop(ctx, device), declared,
+      tensor_logical_requested(ctx) ? &logical : NULL
+  );
+  return physical ? poly_tensor_create_with_roots(ctx, logical, physical, POLY_TENSOR_VALUE, device)
+                  : NULL;
+}
+
 PolyTensor *poly_tensor_empty(
     PolyCtx *ctx,
-    PolyDType scalar_dtype,
+    PolyDType dtype,
     const int64_t *dims,
     int ndim,
     PolyDevice device
 ) {
-  if (!ctx || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim > 0 && !dims)) return NULL;
-  PolyUOp *shape[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++) {
-    shape[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(dims[i]));
-    if (!shape[i]) return NULL;
-  }
-  return poly_tensor_empty_uop(ctx, scalar_dtype, shape, ndim, device);
+  return tensor_storage(ctx, dtype, dims, ndim, device, false);
+}
+
+PolyTensor *poly_tensor_alloc(
+    PolyCtx *ctx,
+    PolyDType dtype,
+    const int64_t *dims,
+    int ndim,
+    PolyDevice device
+) {
+  return tensor_storage(ctx, dtype, dims, ndim, device, true);
 }
 
 PolyTensor *poly_tensor_empty_uop_name(
@@ -3012,7 +3042,7 @@ PolyLogicalState poly_tensor_logical_state(const PolyTensor *tensor) {
 
 static PolyUOp *tensor_exact_logical_resource_from_physical(PolyCtx *ctx, PolyUOp *physical) {
   if (!ctx || !physical) return NULL;
-  if (physical->op == POLY_OP_BUFFER && physical->n_src == 1 && physical->src[0] &&
+  if (poly_uop_is_buffer(physical) && physical->n_src == 1 && physical->src[0] &&
       physical->arg.kind == POLY_ARG_PARAM && physical->arg.param) {
     int64_t size = 0;
     if (poly_uop_const_i64(physical->src[0], &size) != 0 || size < 0) return NULL;
@@ -5092,12 +5122,13 @@ static int tensor_setitem(
   if (!poly_dtype_eq(u->dtype, v->dtype)) return -3;
   PolyUOp *base = poly_uop_base(u);
   PolyUOp *storage = poly_uop_storage_base(base);
-  bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
-  bool buffered = base && base->op == POLY_OP_BUFFER;
+  bool resource = poly_uop_is_buffer(storage);
+  bool pending = resource && base->op == POLY_OP_AFTER;
+  bool buffered = resource && base == storage;
   /* A pending STORE still targets its allocated buffer. Replacing the next
    * indexed write with a value expression loses the input mutation on replay. */
   bool inplace = (buffered || pending) && poly_buffer_is_allocated(ctx, storage);
-  if (poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
+  if (resource || poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
       if (!t || t == self || !t->uop_physical || t->uop_physical == v) continue;
@@ -10966,7 +10997,7 @@ PolyTensor *poly_tensor_full_from_value(
   (void)dtype_explicit;
   PolyDType storage_dtype = poly_dtype_is_weak(dtype)
                                 ? poly_uop_commit_dtype(ctx, value_uop, POLY_VOID) : dtype;
-  PolyTensor *out = poly_tensor_empty(ctx, storage_dtype, dims, ndim, device);
+  PolyTensor *out = poly_tensor_alloc(ctx, storage_dtype, dims, ndim, device);
   if (!out) return NULL;
   bool build_logical = poly_ctx_get_logical_policy(ctx) != POLY_LOGICAL_NEVER;
   PolyUOp *physical_store = poly_uop_store_val(ctx, out->uop_physical, value_uop);

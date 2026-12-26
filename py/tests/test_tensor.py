@@ -2916,7 +2916,8 @@ print('leaving_live_instance')
         assert x.uop_logical.base.src[0].op_name == 'UNIQUE'
 
         physical = UOp(x._ctx, _ffi._lib.poly_tensor_uop_physical(x._tensor))
-        assert physical.base.op_name == 'BUFFER'
+        assert physical.base.op_name == 'ALLOC'
+        assert physical.base.arg.bind_on_realize
         assert physical.base.src[0].op_name == 'CONST'
         alloc = ctypes.c_int64()
         assert _ffi._lib.poly_uop_const_i64(physical.base.src[0].raw, ctypes.byref(alloc)) == 0
@@ -3254,7 +3255,8 @@ print('leaving_live_instance')
         t = Tensor.full((2,), 3.0)
         assert t.dtype is dtypes.float32
         assert t.uop.op_name == 'AFTER'
-        assert t.uop.src[0].op_name == 'BUFFER'
+        assert t.uop.src[0].op_name == 'ALLOC'
+        assert t.uop.src[0].arg.bind_on_realize
         assert t.uop.src[0].dtype == dtypes.float32
         assert t.uop.src[1].op_name == 'STORE'
         assert t.uop.src[1].src[0] == t.uop.src[0]

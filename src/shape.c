@@ -923,7 +923,7 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
 
   /* Current BUFFER shape is src[0].as_shape. Retain the approved logical
    * BUFFER forms below because they encode Polygrad's portable storage. */
-  if (op == POLY_OP_BUFFER) {
+  if (op == POLY_OP_BUFFER || op == POLY_OP_ALLOC || op == POLY_OP_EXTERN) {
     if (u->n_src == 1 && u->src[0] && poly_dtype_is_int(u->src[0]->dtype)) {
       int64_t dims[POLY_MAX_DIMS];
       PolyUOp *dim_uops[POLY_MAX_DIMS];

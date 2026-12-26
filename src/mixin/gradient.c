@@ -458,7 +458,7 @@ static bool save_write_operands(
     PolyUOp *buf = poly_uop_base(dest);
     while (buf && buf->op == POLY_OP_AFTER && buf->n_src)
       buf = poly_uop_base(buf->src[0]);
-    bool resident = buf && buf->op == POLY_OP_BUFFER && poly_buffer_is_allocated(ctx, buf);
+    bool resident = poly_uop_is_buffer(buf) && poly_buffer_is_allocated(ctx, buf);
     if (resident && poly_uop_buf_uop(ctx, view) != buf) continue;
     /* Callify can map an assignment and its pending destination to the
      * same storage. A derivative can read through CONTIGUOUS directly.
@@ -558,7 +558,7 @@ static bool stored_extremum_input(PolyUOp *values) {
     }
   }
   return base &&
-         (base->op == POLY_OP_BUFFER || base->op == POLY_OP_CONTIGUOUS || base->op == POLY_OP_COPY);
+         (poly_uop_is_buffer(base) || base->op == POLY_OP_CONTIGUOUS || base->op == POLY_OP_COPY);
 }
 
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
@@ -632,6 +632,8 @@ static PolyMap *compute_gradient(
     /* leaf / no-parent cases */
     case POLY_OP_CONST:
     case POLY_OP_BUFFER:
+    case POLY_OP_ALLOC:
+    case POLY_OP_EXTERN:
     case POLY_OP_PARAM:
     case POLY_OP_UNIQUE:
     case POLY_OP_DEVICE:

@@ -192,7 +192,7 @@ def canonical_graph(root, argument=None):
             continue
         ids[key] = len(records)
         op = op_name(node)
-        if not argument and ENGINE == 'tinygrad' and op == 'ALLOC' and node.arg.bind_on_realize:
+        if not argument and op == 'ALLOC' and node.arg.bind_on_realize:
             # Tensor.empty uses a process-wide counter. Preserve slot equality within this graph.
             slot = slots.setdefault(node.arg.slot, len(slots))
             arg = normalize_arg(node, repr(replace(node.arg, slot=slot)))

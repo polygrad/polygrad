@@ -106,6 +106,16 @@ PolyTensor *poly_tensor_from_blob(
     int ndim
 );
 
+/* Tensor.empty declares an ALLOC and binds it on export. */
+PolyTensor *poly_tensor_alloc(
+    PolyCtx *ctx,
+    PolyDType dtype,
+    const int64_t *dims,
+    int ndim,
+    PolyDevice device
+);
+
+/* Low-level C users attach memory and capture calls with a stable BUFFER. */
 PolyTensor *poly_tensor_empty(
     PolyCtx *ctx,
     PolyDType scalar_dtype,

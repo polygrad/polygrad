@@ -207,7 +207,13 @@ void poly_uop_cache_destroy(PolyUOpCache *c);
  * Every helper has a public entry point and an `_ex` variant that takes a
  * caller-owned PolyUOpCache for batch queries. Use the `_ex` form in hot loops
  * that need a pass-local cache distinct from UOp-local cached properties. */
-/* Returns the terminal buffer-identity UOp (BUFFER / PARAM)
+/* A direct C caller can supply bytes for an ALLOC before export. Like
+ * BUFFER it then has storage, unlike the positional PARAM and EXTERN. */
+static inline bool poly_uop_is_buffer(const PolyUOp *u) {
+  return u && (u->op == POLY_OP_BUFFER || u->op == POLY_OP_ALLOC);
+}
+
+/* Returns the terminal storage declaration (including an unbound ALLOC)
  * after unwrapping RESHAPE/UNSHARD, or NULL for other forms. This does not
  * resolve MSELECT lanes; use the buffer APIs for their runtime storage. */
 const PolyUOp *poly_uop_get_buffer_identity(const PolyUOp *u);
@@ -623,6 +629,8 @@ PolyUOp *poly_uop_new_buffer(
     PolyDType dtype,
     int64_t slot
 );
+
+PolyUOp *poly_uop_alloc(PolyCtx *ctx, PolyUOp *device, int64_t size, PolyDType dtype, int64_t slot);
 
 /* Current tinygrad UOp.copy_to_device: COPY has one value source and carries
  * the exact scalar/tuple target device in arg. */

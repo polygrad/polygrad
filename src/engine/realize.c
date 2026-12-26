@@ -673,6 +673,14 @@ static PolyUOp *callify_tag(
     PolyUOp *parent
 ) {
   PolyUOp *ret;
+  /* Tensor.export binds one ALLOC per declaration in the shared postorder.
+   * Publish through the same map as stores, so live views follow the binding
+   * and failed realization can undo it. */
+  if (u->op == POLY_OP_ALLOC && u->arg.param->bind_on_realize &&
+      !poly_buffer_is_allocated(ctx, u)) {
+    ret = poly_uop(ctx, POLY_OP_BUFFER, u->dtype, src ? src : u->src, u->n_src, u->arg);
+    return ret && poly_transform_to_call_publish_replacement(tctx, u, ret) ? ret : NULL;
+  }
   /* disk_copy_is_buffer keeps an empty tag. PG-DIV-094 keeps a creation
    * COPY independent of any assignment that consumes it. */
   if (u->op == POLY_OP_COPY && poly_uop_device(u) == POLY_DEVICE_DISK && !u->tag) {
@@ -1666,7 +1674,7 @@ static PolyUOp *callify_sink(
              (poly_opset_has(POLY_GROUP_MOVEMENT, original_base->op) ||
               original_base->op == POLY_OP_BITCAST))
         original_base = original_base->src[0];
-      out_uops[i] = poly_uop_has_buffer_identity(original_base) ? uops[i] : u;
+      out_uops[i] = original_base == pure_view_base ? uops[i] : u;
       continue;
     }
 
@@ -2040,8 +2048,8 @@ bool poly_tensor_root_has_unplaced_buffer(PolyCtx *ctx, PolyUOp *root) {
   PolyUOp **topo = poly_toposort_ex_user_scratch(ctx, root, &n, placement_pending, NULL, false);
   for (int i = 0; topo && i < n; i++) {
     PolyUOp *u = topo[i];
-    bool unplaced = u->op == POLY_OP_BUFFER && !poly_uop_is_variable(u) &&
-                    poly_uop_device(u) == POLY_DEVICE_AUTO;
+    bool unplaced =
+        poly_uop_is_buffer(u) && !poly_uop_is_variable(u) && poly_uop_device(u) == POLY_DEVICE_AUTO;
     bool precompiled = u->op == POLY_OP_FUNCTION && u->arg.kind == POLY_ARG_CALL_INFO &&
                        u->arg.call_info && u->arg.call_info->precompile;
     int first = u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION;
@@ -2181,7 +2189,8 @@ static int poly_realize_tensors_impl(
         continue;
     }
     const PolyUOp *identity = poly_uop_get_buffer_identity(physical);
-    if (identity) {
+    if (identity &&
+        (identity->op != POLY_OP_ALLOC || poly_buffer_is_allocated(ctx, (PolyUOp *)identity))) {
       /* tinygrad uop/ops.py:825-829 passes BUFFER/SLICE/PARAM identities
        * through without callify. Reconcile only an existing valid Polygrad
        * residency: creating a valid row for an absent mapped BUFFER would
@@ -2371,7 +2380,7 @@ static int collect_buffer(PolyUOp *u, void *data) {
   /* A contiguous-view proof may also cache SHRINK(RESHAPE(BUFFER)).
    * That indexing expression must stay inside the call. */
   PolyUOp *base = poly_call_storage_base(u);
-  bool view = base != u && base->op == POLY_OP_BUFFER && poly_buffer_get(collector->ctx, u);
+  bool view = base != u && poly_uop_is_buffer(base) && poly_buffer_get(collector->ctx, u);
   if (view) {
     /* As in v0.15 contiguous_mops_to_view, a separate argument hides writes
      * to the same storage from the scheduler. Check even previously cached
@@ -2385,7 +2394,7 @@ static int collect_buffer(PolyUOp *u, void *data) {
     PolyUOp *dest = poly_map_get(collector->written, poly_ptr_hash(base), base, poly_ptr_eq);
     if (dest && dest != u) return 0;
   }
-  if (u->op != POLY_OP_BUFFER && !view && !poly_uop_is_bound_var(u)) return 0;
+  if (!poly_uop_is_buffer(u) && !view && !poly_uop_is_bound_var(u)) return 0;
   if (!poly_uop_is_variable(u) && !callify_uops_push(collector->ordered, u)) return -1;
   return u->n_src;
 }
@@ -2397,7 +2406,7 @@ static bool collect_ordered_buffers(PolyCtx *ctx, PolyUOp *sink, CallifyUOps *or
   bool ok = true;
   for (int i = 0; i < sink->n_src && ok; i++) {
     PolyUOp *store = sink->src[i];
-    if (store && store->op == POLY_OP_STORE && store->n_src && store->src[0]->op == POLY_OP_BUFFER)
+    if (store && store->op == POLY_OP_STORE && store->n_src && poly_uop_is_buffer(store->src[0]))
       ok = callify_uops_push(&roots, store->src[0]);
   }
   BufferCollector collector = {.ctx = ctx, .ordered = ordered, .sink = sink};
