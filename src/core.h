@@ -69,6 +69,7 @@ typedef enum {
   POLY_OP_SIN,
   POLY_OP_SQRT,
   POLY_OP_RECIPROCAL,
+  POLY_OP_RECIP = POLY_OP_RECIPROCAL,
   POLY_OP_NEG,
   POLY_OP_TRUNC,
   /* binary */
@@ -77,10 +78,12 @@ typedef enum {
   POLY_OP_SHL,
   POLY_OP_SHR,
   POLY_OP_CDIV,
-  POLY_OP_IDIV = POLY_OP_CDIV, /* compatibility alias: tinygrad name is CDIV */
+  POLY_OP_IDIV = POLY_OP_CDIV,
+  POLY_OP_TRUNCDIV = POLY_OP_CDIV,
   POLY_OP_MAX,
   POLY_OP_CMOD,
-  POLY_OP_MOD = POLY_OP_CMOD, /* compatibility alias: tinygrad name is CMOD */
+  POLY_OP_MOD = POLY_OP_CMOD, /* existing C name for truncated remainder */
+  POLY_OP_TRUNCMOD = POLY_OP_CMOD,
   POLY_OP_CMPLT,
   POLY_OP_CMPNE,
   POLY_OP_CMPEQ,
@@ -92,7 +95,8 @@ typedef enum {
   POLY_OP_FDIV,
   POLY_OP_POW,
   POLY_OP_FLOORDIV,
-  POLY_OP_FLOORMOD,
+  POLY_OP_DIV = POLY_OP_FLOORDIV,
+  POLY_OP_FLOORMOD, /* Ops.MOD in Tinygrad */
   /* ternary */
   POLY_OP_WHERE,
   POLY_OP_MULACC,

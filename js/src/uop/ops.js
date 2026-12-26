@@ -382,10 +382,10 @@ class UOp {
     const raw = this.ffi.poly_uop_div(this.ctx, this.raw, b.raw)
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
-  cdiv(other) { return this._alu2('CDIV', other) }
-  cmod(other) { return this._alu2('CMOD', other) }
-  floordiv(other) { return this._alu2('FLOORDIV', other) }
-  floormod(other) { return this._alu2('FLOORMOD', other) }
+  cdiv(other) { return this._alu2('TRUNCDIV', other) }
+  cmod(other) { return this._alu2('TRUNCMOD', other) }
+  floordiv(other) { return this._alu2('DIV', other) }
+  floormod(other) { return this._alu2('MOD', other) }
   mod(other) { return this.floormod(other) }
   max(other) { return this._alu2('MAX', other) }
   and(other) { return this._alu2('AND', other) }
@@ -419,7 +419,7 @@ class UOp {
   exp2() { return this._alu1('EXP2') }
   log2() { return this._alu1('LOG2') }
   sin() { return this._alu1('SIN') }
-  reciprocal() { return this._alu1('RECIPROCAL') }
+  reciprocal() { return this._alu1('RECIP') }
   trunc() { return this._alu1('TRUNC') }
   cast(dtype) {
     // Pinned tinygrad uop/ops.py:509-513: UOp.cast constructs CAST unless the

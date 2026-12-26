@@ -1861,7 +1861,7 @@ class Tensor:
         other = _required_arg(x, other, 'x', 'other')
         a, b, shape = self._broadcasted(other, reverse)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
-            core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['FLOORMOD'], a._tensor, b._tensor)
+            core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['MOD'], a._tensor, b._tensor)
             return self._make_result_from_core(core, shape)
         return a - a.div(b, rounding_mode='floor') * b
 
@@ -1875,7 +1875,7 @@ class Tensor:
         other = _required_arg(x, other, 'x', 'other')
         a, b, shape = self._broadcasted(other)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
-            core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['CMOD'], a._tensor, b._tensor)
+            core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['TRUNCMOD'], a._tensor, b._tensor)
             return self._make_result_from_core(core, shape)
         return a - a.div(b, rounding_mode='trunc') * b
 
@@ -1886,7 +1886,7 @@ class Tensor:
         return self.div(other, reverse=True)
 
     def div(self, x=..., reverse=False, rounding_mode=None, *, other=...):
-        # Pinned ElementwiseMixin.div selects integer CDIV/FLOORDIV after
+        # Pinned ElementwiseMixin.div selects integer TRUNCDIV/DIV after
         # broadcasting and promotion, otherwise rounds true division
         # (mixin/elementwise.py:219-247).
         other = _required_arg(x, other, 'x', 'other')
@@ -2027,7 +2027,7 @@ class Tensor:
 
     def reciprocal(self):
         core = _ffi._lib.poly_tensor_alu1(
-            self._ctx, _ffi.OPS['RECIPROCAL'], self._tensor
+            self._ctx, _ffi.OPS['RECIP'], self._tensor
         )
         return self._make_result_from_core(core, self.shape)
 

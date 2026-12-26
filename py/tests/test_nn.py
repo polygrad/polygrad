@@ -546,7 +546,7 @@ class TestLayerNorm:
             "COPY": 1,
             "MUL": 6,
             "PERMUTE": 4,
-            "RECIPROCAL": 2,
+            "RECIP": 2,
             "REDUCE": 2,
             "RESHAPE": 3,
             "SQRT": 1,

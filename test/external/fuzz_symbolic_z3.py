@@ -6,7 +6,7 @@ build bounded symbolic UOp expressions, rewrite them with poly_symbolic(), and
 ask z3 whether the original and rewritten expressions can differ.
 
 The general mode models unbounded symbolic integers, the div mode models
-tinygrad's weak-index FLOORDIV/FLOORMOD domain, and the fixed mode uses z3
+tinygrad's weak-index DIV/MOD domain, and the fixed mode uses z3
 bit-vectors for typed signed/unsigned wraparound. It is an external/nightly
 proof check, not a replacement for sanitizer-backed libFuzzer or structural
 tinygrad parity probes.
@@ -569,20 +569,20 @@ class Z3Translator:
                 out = src[0] - src[1]
             elif op == "MUL":
                 out = src[0] * src[1]
-            elif op in ("CDIV", "IDIV"):
+            elif op == "TRUNCDIV":
                 self.solver.add(src[1] != 0)
                 out = bv_cdiv(src[0], src[1], node.dtype) if self.fixed_width else z3_cdiv(src[0], src[1])
-            elif op in ("CMOD", "MOD"):
+            elif op == "TRUNCMOD":
                 self.solver.add(src[1] != 0)
                 out = bv_cmod(src[0], src[1], node.dtype) if self.fixed_width else z3_cmod(src[0], src[1])
-            elif op == "FLOORDIV":
+            elif op == "DIV":
                 self.solver.add(src[1] != 0)
                 out = (
                     bv_floordiv(src[0], src[1], node.dtype)
                     if self.fixed_width
                     else z3_floordiv(src[0], src[1])
                 )
-            elif op == "FLOORMOD":
+            elif op == "MOD":
                 self.solver.add(src[1] != 0)
                 out = (
                     bv_floormod(src[0], src[1], node.dtype)
@@ -645,9 +645,9 @@ def random_int_expr(poly: Poly, rng: random.Random, leaves: list[PolyUOpPtr], de
     if choice == 0:
         return poly.alu1("NEG", a)
     if choice == 1:
-        return poly.alu2("CDIV", a, poly.const(rng.choice([-9, -7, -3, -2, -1, 1, 2, 3, 7, 9])))
+        return poly.alu2("TRUNCDIV", a, poly.const(rng.choice([-9, -7, -3, -2, -1, 1, 2, 3, 7, 9])))
     if choice == 2:
-        return poly.alu2("CMOD", a, poly.const(rng.choice([1, 2, 3, 4, 7, 9])))
+        return poly.alu2("TRUNCMOD", a, poly.const(rng.choice([1, 2, 3, 4, 7, 9])))
     if choice == 3:
         return poly.alu3("WHERE", random_bool_expr(poly, rng, leaves, 2), a, random_int_expr(poly, rng, leaves, depth - 1))
 
@@ -696,7 +696,7 @@ def random_div_expr(poly: Poly, rng: random.Random, variables: list[PolyUOpPtr])
     den = random_factor(poly, rng, factors, poly.weakint)
     if rng.randrange(4) == 0:
         den = poly.alu1("NEG", den)
-    return poly.alu2(rng.choice(["FLOORDIV", "FLOORMOD"]), expr, den)
+    return poly.alu2(rng.choice(["DIV", "MOD"]), expr, den)
 
 
 FIXED_RANGES = {
@@ -738,8 +738,8 @@ def fixed_regressions(poly: Poly) -> list[tuple[str, PolyUOpPtr]]:
         x = poly.var_typed(dtype, f"{name}_all_ones", 2, 3)
         numerator = poly.alu2("SHR", x, poly.const_typed(dtype, 1))
         all_ones = poly.const_typed(dtype, -1)
-        cases.append((f"{name}_cdiv_all_ones", poly.alu2("CDIV", numerator, all_ones)))
-        cases.append((f"{name}_cmod_all_ones", poly.alu2("CMOD", numerator, all_ones)))
+        cases.append((f"{name}_cdiv_all_ones", poly.alu2("TRUNCDIV", numerator, all_ones)))
+        cases.append((f"{name}_cmod_all_ones", poly.alu2("TRUNCMOD", numerator, all_ones)))
     return cases
 
 
@@ -774,7 +774,7 @@ def random_fixed_expr(poly: Poly, rng: random.Random, iteration: int, depth: int
             return poly.alu2("SHL", a, poly.const_typed(dtype, rng.choice([1, 2, 3])))
         if choice in (2, 3, 4, 5):
             den = poly.const_typed(dtype, rng.choice(denominator_values))
-            return poly.alu2(("CDIV", "CMOD", "FLOORDIV", "FLOORMOD")[choice - 2], a, den)
+            return poly.alu2(("TRUNCDIV", "TRUNCMOD", "DIV", "MOD")[choice - 2], a, den)
         b = integer(level - 1)
         return poly.alu2(("ADD", "SUB", "MUL")[choice - 6], a, b)
 

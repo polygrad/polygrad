@@ -1785,10 +1785,10 @@ function createBoundTensorClass(runtime) {
       return this._makeResultFromCore(core)
     }
     mod(other, reverse = false) {
-      return this._remainder(other, 'floor', 'FLOORMOD', reverse)
+      return this._remainder(other, 'floor', 'MOD', reverse)
     }
     fmod(other) {
-      return this._remainder(other, 'trunc', 'CMOD')
+      return this._remainder(other, 'trunc', 'TRUNCMOD')
     }
     _remainder(other, rounding, op, reverse = false) {
       return this._withTensorOperands([other], rhs => {
@@ -1806,7 +1806,7 @@ function createBoundTensorClass(runtime) {
       return this._withTensorOperands([mask], condition => condition.where(value, this))
     }
     div(other, roundingMode = null, reverse = false) {
-      // Pinned mixin/elementwise.py:219-247 selects integer CDIV/FLOORDIV
+      // Pinned mixin/elementwise.py:219-247 selects integer TRUNCDIV/DIV
       // after promotion; floating rounding composes over true division.
       const rounding = [null, 'trunc', 'floor'].indexOf(roundingMode)
       if (rounding < 0) throw new Error(`rounding_mode='${roundingMode}' is not supported`)
@@ -1991,7 +1991,7 @@ function createBoundTensorClass(runtime) {
 
     reciprocal() {
       const { ffi, ops } = this._rt._core
-      const core = ffi.poly_tensor_alu1(this._ctx, ops.RECIPROCAL, this._tensor)
+      const core = ffi.poly_tensor_alu1(this._ctx, ops.RECIP, this._tensor)
       return this._makeResultFromCore(core)
     }
 

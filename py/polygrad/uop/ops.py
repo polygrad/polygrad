@@ -872,31 +872,31 @@ class UOp:
         return UOp(self.ctx, raw) if raw else None
 
     def cdiv(self, other):
-        return self._alu2('CDIV', other)
+        return self._alu2('TRUNCDIV', other)
 
     def cmod(self, other):
-        return self._alu2('CMOD', other)
+        return self._alu2('TRUNCMOD', other)
 
     def floordiv(self, other):
-        return self._alu2('FLOORDIV', other)
+        return self._alu2('DIV', other)
 
     def __floordiv__(self, other):
         return self.floordiv(other)
 
     def __rfloordiv__(self, other):
         other = self._coerce(other)
-        raw = _ffi._lib.poly_uop_binop(self.ctx, _ffi.OPS['FLOORDIV'], other.raw, self.raw)
+        raw = _ffi._lib.poly_uop_binop(self.ctx, _ffi.OPS['DIV'], other.raw, self.raw)
         return UOp(self.ctx, raw) if raw else None
 
     def floormod(self, other):
-        return self._alu2('FLOORMOD', other)
+        return self._alu2('MOD', other)
 
     def __mod__(self, other):
         return self.floormod(other)
 
     def __rmod__(self, other):
         other = self._coerce(other)
-        raw = _ffi._lib.poly_uop_binop(self.ctx, _ffi.OPS['FLOORMOD'], other.raw, self.raw)
+        raw = _ffi._lib.poly_uop_binop(self.ctx, _ffi.OPS['MOD'], other.raw, self.raw)
         return UOp(self.ctx, raw) if raw else None
 
     def mod(self, other):
@@ -1037,7 +1037,7 @@ class UOp:
         return self._alu1('SIN')
 
     def reciprocal(self):
-        return self._alu1('RECIPROCAL')
+        return self._alu1('RECIP')
 
     def trunc(self):
         return self._alu1('TRUNC')

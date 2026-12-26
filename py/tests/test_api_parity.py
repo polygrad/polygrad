@@ -328,23 +328,20 @@ finally:
     assert result.returncode == 0, result.stderr
 
 
-def test_release014_op_values_after_removed_wait():
-    # Ops.value is reference sort order, not Polygrad's stable C/codec enum.
+def test_release015_alu_and_movement_order():
+    # The ordering is independent of the C ABI and PGIR enum.
     import ctypes
     op_value = _ffi._lib.poly_op_value
     op_value.argtypes = [ctypes.c_int]
     op_value.restype = ctypes.c_int
-    names = (
-        "CONST CUSTOM CUSTOMI INS CONTIGUOUS CONTIGUOUS_BACKWARD DETACH STAGE "
-        "COPY MSELECT MSTACK CUSTOM_FUNCTION RESHAPE PERMUTE EXPAND PAD FLIP "
-        "UNSHARD REDUCE ALLREDUCE"
-    ).split()
-    actual = {
-        _ffi._lib.poly_op_name(i).decode(): op_value(i)
-        for i in range(1, _ffi._lib.poly_op_count())
-    }
-    assert {name: actual[name] for name in names} == dict(zip(names, range(59, 79)))
-    assert actual["UNIQUE"] == 80 and actual["DEVICE"] == 81
+    actual = {name: op_value(op) for name, op in _ffi.OPS.items()}
+    assert len(set(actual.values())) == len(actual)
+    assert {name: actual[name] for name in ('TRUNCDIV', 'TRUNCMOD', 'DIV', 'MOD', 'RECIP')} == {
+        'TRUNCDIV': 36, 'TRUNCMOD': 38, 'DIV': 49, 'MOD': 50, 'RECIP': 29}
+    for start, names in [(59, 'CONST CONTIGUOUS_BACKWARD DETACH STAGE COPY MSELECT MSTACK'),
+                         (67, 'RESHAPE PERMUTE EXPAND PAD'), (72, 'REDUCE ALLREDUCE')]:
+        assert all(actual[name] == i for i, name in enumerate(names.split(), start))
+    assert all(actual[name] > 74 for name in 'CUSTOM CUSTOMI INS CONTIGUOUS CUSTOM_FUNCTION FLIP UNSHARD UNIQUE DEVICE'.split())
 
 
 def test_dtype_has_no_pointer_or_image_subclasses():

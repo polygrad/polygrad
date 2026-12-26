@@ -4060,8 +4060,8 @@ async function runTensorTests(pg, createRuntime) {
     const intDivisors = new Tensor([3, -3, 3, -3], { dtype: 'int32' })
     const truncInt = ints.div(intDivisors, 'trunc')
     const floorInt = ints.div(intDivisors, 'floor')
-    assert(truncInt.uop.op === pg._core.ops.CDIV, 'integer trunc division must be CDIV')
-    assert(floorInt.uop.op === pg._core.ops.FLOORDIV, 'integer floor division must be FLOORDIV')
+    assert(truncInt.uop.op === pg._core.ops.TRUNCDIV, 'integer trunc division must be TRUNCDIV')
+    assert(floorInt.uop.op === pg._core.ops.DIV, 'integer floor division must be DIV')
     assertClose(await truncInt.toArray(), [-2, 1, 1, -2])
     assertClose(await floorInt.toArray(), [-3, 1, 1, -3])
 

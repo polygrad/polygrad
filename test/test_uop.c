@@ -3882,42 +3882,49 @@ TEST(ops, op_name) {
   ASSERT_STR_EQ(poly_op_name(POLY_OP_RESHAPE), "RESHAPE");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_STAGE), "STAGE");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_UNSHARD), "UNSHARD");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_RECIPROCAL), "RECIP");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_CDIV), "TRUNCDIV");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_CMOD), "TRUNCMOD");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_FLOORDIV), "DIV");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_FLOORMOD), "MOD");
   PASS();
 }
 
 TEST(ops, op_value_matches_tinygrad_sort_order) {
-  /* Current tinygrad uop/__init__.py:Ops. Shared values define toposort order. */
-  const struct {
+  /* Tinygrad v0.15.0 Ops.value determines the order of common ops. */
+  static const struct {
     PolyOps op;
     int value;
   } expected[] = {
-      {POLY_OP_SPECIAL, 1},       {POLY_OP_BUFFER, 2},      {POLY_OP_NOOP, 3},
-      {POLY_OP_REWRITE_ERROR, 4}, {POLY_OP_PARAM, 5},       {POLY_OP_FUNCTION, 6},
-      {POLY_OP_CALL, 7},          {POLY_OP_PROGRAM, 8},     {POLY_OP_LINEAR, 9},
-      {POLY_OP_SOURCE, 10},       {POLY_OP_BINARY, 11},     {POLY_OP_SINK, 12},
-      {POLY_OP_AFTER, 13},        {POLY_OP_GROUP, 14},      {POLY_OP_STACK, 15},
-      {POLY_OP_TUPLE, 16},        {POLY_OP_GETTUPLE, 17},   {POLY_OP_INDEX, 19},
-      {POLY_OP_SHRINK, 20},       {POLY_OP_LOAD, 21},       {POLY_OP_STORE, 22},
-      {POLY_OP_WMMA, 23},         {POLY_OP_CAST, 24},       {POLY_OP_BITCAST, 25},
-      {POLY_OP_EXP2, 26},         {POLY_OP_LOG2, 27},       {POLY_OP_SIN, 28},
-      {POLY_OP_SQRT, 29},         {POLY_OP_RECIPROCAL, 30}, {POLY_OP_NEG, 31},
-      {POLY_OP_TRUNC, 32},        {POLY_OP_ADD, 33},        {POLY_OP_MUL, 34},
-      {POLY_OP_SHL, 35},          {POLY_OP_SHR, 36},        {POLY_OP_CDIV, 37},
-      {POLY_OP_MAX, 38},          {POLY_OP_CMOD, 39},       {POLY_OP_CMPLT, 40},
-      {POLY_OP_CMPNE, 41},        {POLY_OP_CMPEQ, 42},      {POLY_OP_XOR, 43},
-      {POLY_OP_OR, 44},           {POLY_OP_AND, 45},        {POLY_OP_THREEFRY, 46},
-      {POLY_OP_SUB, 47},          {POLY_OP_FDIV, 48},       {POLY_OP_POW, 49},
-      {POLY_OP_FLOORDIV, 50},     {POLY_OP_FLOORMOD, 51},   {POLY_OP_WHERE, 52},
-      {POLY_OP_MULACC, 53},       {POLY_OP_BARRIER, 54},    {POLY_OP_RANGE, 55},
-      {POLY_OP_IF, 56},           {POLY_OP_END, 57},        {POLY_OP_ENDIF, 58},
-      {POLY_OP_CONST, 59},        {POLY_OP_CUSTOM, 60},     {POLY_OP_CUSTOMI, 61},
-      {POLY_OP_INS, 62},          {POLY_OP_CONTIGUOUS, 63}, {POLY_OP_CONTIGUOUS_BACKWARD, 64},
-      {POLY_OP_DETACH, 65},       {POLY_OP_STAGE, 66},      {POLY_OP_COPY, 67},
-      {POLY_OP_MSELECT, 68},      {POLY_OP_MSTACK, 69},     {POLY_OP_CUSTOM_FUNCTION, 70},
-      {POLY_OP_RESHAPE, 71},      {POLY_OP_PERMUTE, 72},    {POLY_OP_EXPAND, 73},
-      {POLY_OP_PAD, 74},          {POLY_OP_FLIP, 75},       {POLY_OP_UNSHARD, 76},
-      {POLY_OP_REDUCE, 77},       {POLY_OP_ALLREDUCE, 78},
+      {POLY_OP_SPECIAL, 1},      {POLY_OP_BUFFER, 2},       {POLY_OP_NOOP, 5},
+      {POLY_OP_REWRITE_ERROR, 6},{POLY_OP_PARAM, 7},        {POLY_OP_CALL, 9},
+      {POLY_OP_PROGRAM, 10},     {POLY_OP_LINEAR, 11},      {POLY_OP_SOURCE, 12},
+      {POLY_OP_BINARY, 13},      {POLY_OP_SINK, 14},        {POLY_OP_AFTER, 15},
+      {POLY_OP_STACK, 16},       {POLY_OP_INDEX, 18},       {POLY_OP_SHRINK, 19},
+      {POLY_OP_LOAD, 20},        {POLY_OP_STORE, 21},       {POLY_OP_WMMA, 22},
+      {POLY_OP_CAST, 23},        {POLY_OP_BITCAST, 24},     {POLY_OP_EXP2, 25},
+      {POLY_OP_LOG2, 26},        {POLY_OP_SIN, 27},         {POLY_OP_SQRT, 28},
+      {POLY_OP_RECIPROCAL, 29},  {POLY_OP_NEG, 30},         {POLY_OP_TRUNC, 31},
+      {POLY_OP_ADD, 32},         {POLY_OP_MUL, 33},         {POLY_OP_SHL, 34},
+      {POLY_OP_SHR, 35},         {POLY_OP_CDIV, 36},        {POLY_OP_MAX, 37},
+      {POLY_OP_CMOD, 38},        {POLY_OP_CMPLT, 39},       {POLY_OP_CMPNE, 40},
+      {POLY_OP_CMPEQ, 41},       {POLY_OP_XOR, 42},         {POLY_OP_OR, 43},
+      {POLY_OP_AND, 44},         {POLY_OP_THREEFRY, 45},    {POLY_OP_SUB, 46},
+      {POLY_OP_FDIV, 47},        {POLY_OP_POW, 48},         {POLY_OP_FLOORDIV, 49},
+      {POLY_OP_FLOORMOD, 50},    {POLY_OP_WHERE, 51},       {POLY_OP_MULACC, 52},
+      {POLY_OP_BARRIER, 53},     {POLY_OP_RANGE, 54},       {POLY_OP_IF, 55},
+      {POLY_OP_END, 56},         {POLY_OP_ENDIF, 57},       {POLY_OP_CONST, 59},
+      {POLY_OP_CONTIGUOUS_BACKWARD, 60},{POLY_OP_DETACH, 61},      {POLY_OP_STAGE, 62},
+      {POLY_OP_COPY, 63},        {POLY_OP_MSELECT, 64},     {POLY_OP_MSTACK, 65},
+      {POLY_OP_RESHAPE, 67},     {POLY_OP_PERMUTE, 68},     {POLY_OP_EXPAND, 69},
+      {POLY_OP_PAD, 70},         {POLY_OP_REDUCE, 72},      {POLY_OP_ALLREDUCE, 73},
+      {POLY_OP_FUNCTION, 75},    {POLY_OP_GROUP, 76},       {POLY_OP_TUPLE, 77},
+      {POLY_OP_GETTUPLE, 78},    {POLY_OP_CUSTOM, 79},      {POLY_OP_CUSTOMI, 80},
+      {POLY_OP_INS, 81},         {POLY_OP_CONTIGUOUS, 82},  {POLY_OP_CUSTOM_FUNCTION, 83},
+      {POLY_OP_FLIP, 84},        {POLY_OP_UNSHARD, 85},     {POLY_OP_UNIQUE, 86},
+      {POLY_OP_DEVICE, 87},
   };
+  ASSERT_INT_EQ(sizeof(expected) / sizeof(expected[0]), POLY_OP_COUNT - 1);
   for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++)
     ASSERT_INT_EQ(poly_op_value(expected[i].op), expected[i].value);
   PASS();

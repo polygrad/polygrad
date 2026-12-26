@@ -3234,7 +3234,7 @@ print('leaving_live_instance')
         n = Variable('n_bitcast', 4, 8).bind(4)
         wide = Tensor.empty(n, dtype='uint8').bitcast('uint32')
         assert wide.uop_physical.op_name == 'BITCAST'
-        assert wide.shape[0].op_name == 'FLOORDIV'
+        assert wide.shape[0].op_name == 'DIV'
         last_source = wide.shape[0].src[0]
         assert last_source.is_bound_var
         assert last_source == n.uop
@@ -4312,8 +4312,8 @@ class TestElementwise:
         int_divisors = Tensor([3, -3, 3, -3], dtype=dtypes.int32)
         trunc_int = ints.div(int_divisors, rounding_mode='trunc')
         floor_int = ints.div(int_divisors, rounding_mode='floor')
-        assert trunc_int.uop.op_name == 'CDIV'
-        assert floor_int.uop.op_name == 'FLOORDIV'
+        assert trunc_int.uop.op_name == 'TRUNCDIV'
+        assert floor_int.uop.op_name == 'DIV'
         np.testing.assert_array_equal(trunc_int.numpy(), [-2, 1, 1, -2])
         np.testing.assert_array_equal(floor_int.numpy(), [-3, 1, 1, -3])
 
