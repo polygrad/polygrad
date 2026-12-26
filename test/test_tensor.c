@@ -338,6 +338,31 @@ TEST(tensor, jit_backward_only_runs_requested_gradient) {
   PASS();
 }
 
+TEST(tensor, parameter_scan_skips_unplaced_imports) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {2};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, dims, 1, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(x);
+  PolyTensor *imported = poly_tensor_create_with_roots(
+      ctx, x->uop_logical, NULL, POLY_TENSOR_VALUE, POLY_DEVICE_AUTO
+  );
+  ASSERT_NOT_NULL(imported);
+  poly_tensor_set_provenance(imported, POLY_TENSOR_PROVENANCE_PARAM_INIT);
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, &imported, 1), -1);
+
+  PolyTensor *a = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *b = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  ASSERT_NOT_NULL(a);
+  ASSERT_NOT_NULL(b);
+  ASSERT_PTR_EQ(a->uop_physical, b->uop_physical);
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, (PolyTensor *[]){a, b}, 2), 0);
+  ASSERT_PTR_NEQ(a->uop_physical, b->uop_physical);
+  ASSERT_PTR_EQ(imported->uop_physical, NULL);
+  ASSERT_PTR_EQ(imported->uop_logical, x->uop_logical);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, backward_owns_accumulators_across_reset_and_collection) {
   PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);

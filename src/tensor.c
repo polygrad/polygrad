@@ -2710,7 +2710,8 @@ int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n) {
    * A previous split still differentiates its initializer. */
   for (int i = 0; i < ctx->n_tensors; ++i) {
     PolyTensor *t = ctx->tensors[i];
-    if (t->provenance != POLY_TENSOR_PROVENANCE_PARAM_INIT) continue;
+    /* A logical-only import has no physical gradient target until placement. */
+    if (t->provenance != POLY_TENSOR_PROVENANCE_PARAM_INIT || !t->uop_physical) continue;
     PolyUOp *u = t->uop_physical;
     if (u->op == POLY_OP_AFTER && u->n_src == 2 && u->src[1]->op == POLY_OP_STORE &&
         u->src[1]->n_src == 2 && u->src[1]->src[0] == u->src[0])
