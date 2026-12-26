@@ -213,6 +213,7 @@ void poly_uop_cache_destroy(PolyUOpCache *c);
 const PolyUOp *poly_uop_get_buffer_identity(const PolyUOp *u);
 
 PolyUOp *poly_uop_base(PolyUOp *u);
+PolyUOp *poly_uop_storage_base(PolyUOp *u);
 PolyUOp *poly_uop_unsharded_base(PolyUOp *u);
 bool poly_uop_op_in_backward_slice_with_self(PolyCtx *ctx, PolyUOp *u, PolyOps op);
 

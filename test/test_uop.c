@@ -3815,6 +3815,11 @@ TEST(uop, ordered_buffers_keep_shaped_slice_inside_call) {
   bool ok = n == 1 && ordered[0] == buffer;
   n = poly_collect_ordered_buffers(ctx, poly_uop_sink1(ctx, slice), ordered, 4);
   ok = ok && n == 1 && ordered[0] == slice;
+  /* A cached slice ceases to be a separate argument when the function writes its base. */
+  PolyUOp *store = poly_uop_store_val(ctx, buffer, poly_uop_const_float(ctx, 3));
+  PolyUOp *sink = poly_uop2(ctx, POLY_OP_SINK, POLY_VOID, slice, store, poly_arg_none());
+  n = poly_collect_ordered_buffers(ctx, sink, ordered, 4);
+  ok = ok && n == 1 && ordered[0] == buffer;
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();

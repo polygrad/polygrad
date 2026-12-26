@@ -6915,6 +6915,19 @@ class TestDevice:
             np.testing.assert_array_equal(a.numpy(), [5.0])
             np.testing.assert_array_equal(v.numpy(), [5.0])
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_joint_realization_copies_before_source_overwrite(self, reverse):
+        x = Tensor([1, 2, 3, 4], device='CPU').realize()
+        v = x[:-1]
+        assert v.uop.storage_base == x.uop.buf_uop
+        _ = v.uop.buffer  # Cache the view before the write.
+        old = v.to('CPU:1')
+        x.assign(x + 10)
+        assert x.uop.storage_base == v.uop.storage_base
+        Tensor.realize(*([old, x] if reverse else [x, old]))
+        assert old.tolist() == [1, 2, 3]
+        assert x.tolist() == [11, 12, 13, 14]
+
     def test_creation_clone_and_force_preserve_cpu_ordinal(self):
         a = Tensor([1., 2.], device='cpu:1').realize()
         b = a.clone()

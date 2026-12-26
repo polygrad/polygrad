@@ -2326,7 +2326,21 @@ int poly_realize_tensors(PolyCtx *ctx, PolyTensor **inputs, int n, PolyTensor **
 typedef struct {
   PolyCtx *ctx;
   CallifyUOps *ordered;
+  PolyUOp *sink;
+  PolyMap *written;
 } BufferCollector;
+
+static int collect_written(PolyUOp *u, void *data) {
+  if (u->op == POLY_OP_STORE && u->n_src) {
+    PolyUOp *dest = u->src[0], *base = poly_uop_storage_base(dest);
+    if (!base) return -1;
+    uint32_t hash = poly_ptr_hash(base);
+    PolyUOp *prev = poly_map_get(data, hash, base, poly_ptr_eq);
+    if (!poly_map_try_set(data, hash, base, prev && prev != dest ? base : dest, poly_ptr_eq))
+      return -1;
+  }
+  return u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION;
+}
 
 static int collect_buffer(PolyUOp *u, void *data) {
   BufferCollector *collector = data;
@@ -2334,6 +2348,19 @@ static int collect_buffer(PolyUOp *u, void *data) {
    * That indexing expression must stay inside the call. */
   PolyUOp *base = poly_call_storage_base(u);
   bool view = base != u && base->op == POLY_OP_BUFFER && poly_buffer_get(collector->ctx, u);
+  if (view) {
+    /* As in v0.15 contiguous_mops_to_view, a separate argument hides writes
+     * to the same storage from the scheduler. Check even previously cached
+     * views. A typed STORE destination still needs its exact storage view. */
+    if (!collector->written) {
+      collector->written = poly_map_try_new(16);
+      if (!collector->written ||
+          !poly_uop_walk(&collector->sink, 1, collect_written, collector->written))
+        return -1;
+    }
+    PolyUOp *dest = poly_map_get(collector->written, poly_ptr_hash(base), base, poly_ptr_eq);
+    if (dest && dest != u) return 0;
+  }
   if (u->op != POLY_OP_BUFFER && !view && !poly_uop_is_bound_var(u)) return 0;
   if (!poly_uop_is_variable(u) && !callify_uops_push(collector->ordered, u)) return -1;
   return u->n_src;
@@ -2349,9 +2376,10 @@ static bool collect_ordered_buffers(PolyCtx *ctx, PolyUOp *sink, CallifyUOps *or
     if (store && store->op == POLY_OP_STORE && store->n_src && store->src[0]->op == POLY_OP_BUFFER)
       ok = callify_uops_push(&roots, store->src[0]);
   }
-  BufferCollector collector = {ctx, ordered};
+  BufferCollector collector = {.ctx = ctx, .ordered = ordered, .sink = sink};
   ok = ok && callify_uops_push(&roots, sink) &&
        poly_uop_walk(roots.items, roots.n, collect_buffer, &collector);
+  poly_map_destroy(collector.written);
   callify_uops_free(&roots);
   return ok;
 }

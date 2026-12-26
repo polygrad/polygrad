@@ -7004,6 +7004,17 @@ static napi_value napi_poly_uop_src(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_get_value_int32(env, v1, &a1));
   return make_external(env, poly_uop_src(a0, a1));
 }
+static napi_value napi_poly_uop_storage_base(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_uop_storage_base: wrong argument count");
+    return NULL;
+  }
+  PolyUOp *a0 = get_external_nullable(env, argv[0]);
+  return make_external(env, poly_uop_storage_base(a0));
+}
 static napi_value napi_poly_uop_store(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;

@@ -84,10 +84,6 @@ POLY_AXIS_UNROLL = int(AxisType.UNROLL)
 POLY_AXIS_THREAD = int(AxisType.THREAD)
 POLY_AXIS_PLACEHOLDER = int(AxisType.PLACEHOLDER)
 
-_BASE_OPS = frozenset(
-    _ffi.OPS[name]
-    for name in ('RESHAPE', 'EXPAND', 'PERMUTE', 'PAD', 'SHRINK', 'FLIP', 'UNSHARD', 'DETACH')
-)
 _DIRECT_REALIZED_OPS = frozenset((_ffi.OPS['BUFFER'],))
 
 
@@ -1125,11 +1121,23 @@ class UOp:
 
     @property
     def base(self):
-        """Recursive storage base, matching tinygrad UOp.base."""
-        if self.op in _BASE_OPS:
-            sources = self.src
-            return sources[0].base if sources else self
-        return self
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_base(self.raw))
+
+    @property
+    def unsharded_base(self):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_unsharded_base(self.raw))
+
+    @property
+    def storage_base(self):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_storage_base(self.raw))
+
+    @property
+    def buf_uop(self):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_buf_uop(self.ctx, self.raw))
 
     @property
     def buffer(self):

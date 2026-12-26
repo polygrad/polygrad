@@ -550,6 +550,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_split_cumalu: (a0, a1, a2, a3) => Module._poly_uop_split_cumalu((a0 || 0), (a1 || 0), Number(a2), Number(a3)),
   poly_uop_square: (a0, a1) => Module._poly_uop_square((a0 || 0), (a1 || 0)),
   poly_uop_src: (a0, a1) => Module._poly_uop_src((a0 || 0), Number(a1)),
+  poly_uop_storage_base: (a0) => Module._poly_uop_storage_base((a0 || 0)),
   poly_uop_store: (a0, a1, a2) => Module._poly_uop_store((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_uop_store_buffer_update: (a0, a1, a2) => Module._poly_uop_store_buffer_update((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_uop_store_val: (a0, a1, a2) => Module._poly_uop_store_val((a0 || 0), (a1 || 0), (a2 || 0)),

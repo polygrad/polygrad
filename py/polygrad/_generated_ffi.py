@@ -828,6 +828,8 @@ def bind(lib):
     lib.poly_uop_square.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_src.restype = ctypes.c_void_p
     lib.poly_uop_src.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.poly_uop_storage_base.restype = ctypes.c_void_p
+    lib.poly_uop_storage_base.argtypes = [ctypes.c_void_p]
     lib.poly_uop_store.restype = ctypes.c_void_p
     lib.poly_uop_store.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_store_buffer_update.restype = ctypes.c_void_p

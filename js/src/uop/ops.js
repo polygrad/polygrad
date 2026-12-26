@@ -137,6 +137,14 @@ class UOp {
     return raw === this.raw ? this : new UOp(this.ctx, this.ffi, raw)
   }
 
+  get storageBase() {
+    if (!this.raw) throw new Error('polygrad UOp has been disposed')
+    const raw = this.ffi.poly_uop_storage_base(this.raw)
+    return raw === this.raw ? this : new UOp(this.ctx, this.ffi, raw)
+  }
+
+  get storage_base() { return this.storageBase }
+
   hasBufferIdentity() {
     if (!this.raw) return false
     return !!this.ffi.poly_uop_has_buffer_identity(this.raw)

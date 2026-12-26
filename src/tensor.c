@@ -365,14 +365,6 @@ PolyUOp *poly_tensor_view_base(PolyUOp *u) {
   return u;
 }
 
-/* Upstream storage_base strips views and pending writes, not computations. */
-static PolyUOp *tensor_storage_base(PolyUOp *u) {
-  while (u && u->n_src &&
-         (tensor_assign_anchor_op(u->op) || u->op == POLY_OP_AFTER || u->op == POLY_OP_UNSHARD))
-    u = u->src[0];
-  return u;
-}
-
 /* A checked derivative can fail in a temporary before its destination is
  * touched. Preserve that error on the dependent result, without invalidating
  * the original bytes seen by untouched views or executing another STORE. */
@@ -392,12 +384,12 @@ void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first) {
     bool depends = i == first;
     for (int j = 0; j < n && !depends; j++)
       if (out[n + j]) {
-        PolyUOp *u = tensor_storage_base(poly_call_buffer_arg(call, j));
+        PolyUOp *u = poly_uop_storage_base(poly_call_buffer_arg(call, j));
         depends = u && poly_map_get(failed, poly_ptr_hash(u), u, poly_ptr_eq);
       }
     for (int j = 0; j < n; j++)
       if (out[j]) {
-        PolyUOp *u = tensor_storage_base(poly_call_buffer_arg(call, j));
+        PolyUOp *u = poly_uop_storage_base(poly_call_buffer_arg(call, j));
         if (!u) continue;
         if (depends)
           poly_map_set(failed, poly_ptr_hash(u), u, u, poly_ptr_eq);
@@ -409,9 +401,9 @@ void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first) {
   for (int i = 0; i < step->n_roots; i++) {
     TensorCaptureRoot *r = &step->roots[i];
     if (!r->tensor) continue;
-    PolyUOp *dest = tensor_storage_base(r->tensor->uop_physical);
+    PolyUOp *dest = poly_uop_storage_base(r->tensor->uop_physical);
     if (!dest || !poly_map_get(failed, poly_ptr_hash(dest), dest, poly_ptr_eq)) continue;
-    PolyUOp *old = tensor_storage_base(r->physical);
+    PolyUOp *old = poly_uop_storage_base(r->physical);
     if (!old || old->op != POLY_OP_BUFFER) continue;
     PolyUOp *buf = poly_uop_new_buffer(
         ctx, poly_uop_device_uop_cached(ctx, old, NULL), poly_uop_max_numel(ctx, old), old->dtype,
@@ -516,7 +508,7 @@ static int tensor_retarget_view_assign_roots(
      * the assigned storage; pre-existing computations retain their old roots.
      * The physical map is mandatory; target-local NEVER
      * deliberately supplies no logical map. */
-    if (!t->uop_physical || tensor_storage_base(t->uop_physical) != assigned_to) continue;
+    if (!t->uop_physical || poly_uop_storage_base(t->uop_physical) != assigned_to) continue;
     PolyUOp *new_logical = t->uop_logical;
     if (new_logical && logical_from)
       new_logical =
@@ -1096,9 +1088,9 @@ PolyTensor *poly_tensor_gradient_result(
   /* A derivative can be an input view or have broadcast or masked coordinates.
    * Give these results a lazy writable destination before adopting the root.
    * Keep the logical derivative intact for export and higher derivatives. */
-  PolyUOp *base = tensor_storage_base(physical);
+  PolyUOp *base = poly_uop_storage_base(physical);
   bool copy = poly_uop_has_buffer_identity(base) || base->op == POLY_OP_COPY ||
-              (seed && base == tensor_storage_base(seed->uop_physical)) ||
+              (seed && base == poly_uop_storage_base(seed->uop_physical)) ||
               poly_uop_device(physical) == POLY_DEVICE_AUTO;
   for (PolyUOp *u = physical; !copy && u != base; u = u->src[0])
     copy = u->op == POLY_OP_EXPAND || u->op == POLY_OP_PAD;
@@ -2787,7 +2779,7 @@ static PolyTensor *tensor_assign_publish(
 ) {
   if (tensor_capture_record(ctx) != 0) return NULL;
   PolyUOp *target_physical = target->uop_physical, *target_logical = target->uop_logical;
-  PolyUOp *assigned_to = tensor_storage_base(target_physical);
+  PolyUOp *assigned_to = poly_uop_storage_base(target_physical);
   bool whole = !poly_uop_has_buffer_identity(assigned_to) &&
                !tensor_assign_has_view_owner(ctx, target_physical);
   if (!whole && tensor_assign_repeats(ctx, target_physical)) {
@@ -5159,7 +5151,7 @@ static int tensor_setitem(
   if (poly_dtype_is_weak(u->dtype)) return -4;
   if (!poly_dtype_eq(u->dtype, v->dtype)) return -3;
   PolyUOp *base = poly_uop_base(u);
-  PolyUOp *storage = tensor_storage_base(base);
+  PolyUOp *storage = poly_uop_storage_base(base);
   bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
   bool buffered = base && base->op == POLY_OP_BUFFER;
   /* A pending STORE still targets its allocated buffer. Replacing the next

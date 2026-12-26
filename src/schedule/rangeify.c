@@ -1705,6 +1705,32 @@ static PolyUOp *earliest_remove_nested_store(
              : NULL;
 }
 
+static PolyUOp *reshape_like(PolyCtx *ctx, PolyUOp *u, PolyUOp *source) {
+  int ndim = poly_uop_ndim(ctx, source);
+  if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
+  PolyShape target = poly_uop_max_shape_cached(ctx, source);
+  PolyUOp *dims[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++) {
+    dims[i] = poly_uop_shape_dim(ctx, source, i);
+    if (!dims[i] && target.dims)
+      dims[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(target.dims[i]));
+    if (!dims[i]) return NULL;
+  }
+  return poly_uop_reshape_symbolic(ctx, u, dims, ndim);
+}
+
+/* v0.15 prepare.py moves the reshape before the inverse bitcast. Otherwise
+ * indexing a shape-changing BITCAST as a destination loses the byte lanes. */
+static PolyUOp *earliest_reshape_bitcast(
+    PolyCtx *ctx, PolyUOp *store, const PolyBindings *bindings
+) {
+  (void)bindings;
+  PolyUOp *dst = store->src[0];
+  if (!dst->n_src || poly_uop_base(dst)->op != POLY_OP_BITCAST) return NULL;
+  PolyUOp *value = reshape_like(ctx, store->src[1], dst->src[0]);
+  return value ? poly_uop_store_val(ctx, dst->src[0], value) : NULL;
+}
+
 static PolyUOp *earliest_store_bitcast(PolyCtx *ctx, PolyUOp *store, const PolyBindings *bindings) {
   (void)bindings;
   if (!store || store->op != POLY_OP_STORE || store->n_src != 2 ||
@@ -1779,6 +1805,11 @@ static PolyPatternMatcher *earliest_rewrites(void) {
       POLY_RULE(poly_upat_op(POLY_OP_AFTER, NULL, 0, "after"), earliest_dedup_store),
       POLY_RULE(poly_upat_op(POLY_OP_AFTER, NULL, 0, "after"), earliest_remove_nested_store),
       POLY_RULE(poly_upat_op(POLY_OP_STORE, NULL, 0, "store"), earliest_store_bitcast),
+      POLY_RULE(
+          poly_upat_op(POLY_OP_STORE, (PolyUPat *[]){
+              poly_upat_op(POLY_OP_RESHAPE, NULL, 0, NULL), poly_upat_any("value")
+          }, 2, NULL), earliest_reshape_bitcast
+      ),
       POLY_RULE(poly_upat_op(POLY_OP_BITCAST, NULL, 0, "bc"), earliest_expand_bitcast),
       POLY_RULE(poly_upat_op(POLY_OP_REDUCE, NULL, 0, "reduce"), earliest_zero_reduce),
       POLY_RULE(poly_upat_any("x"), earliest_zero_shape),
@@ -3486,22 +3517,6 @@ static PolyUOp *copy_flatten(PolyCtx *ctx, PolyUOp *u) {
   return poly_uop_reshape(ctx, u, &numel, 1);
 }
 
-static PolyUOp *copy_reshape_to_source(PolyCtx *ctx, PolyUOp *u, PolyUOp *source) {
-  int ndim = poly_uop_ndim(ctx, source);
-  if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
-  PolyShape current = poly_uop_max_shape_cached(ctx, u);
-  PolyShape target = poly_uop_max_shape_cached(ctx, source);
-  if (poly_shape_eq(current, target)) return u;
-  PolyUOp *dims[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++) {
-    dims[i] = poly_uop_shape_dim(ctx, source, i);
-    if (!dims[i] && target.dims)
-      dims[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(target.dims[i]));
-    if (!dims[i]) return NULL;
-  }
-  return poly_uop_reshape_symbolic(ctx, u, dims, ndim);
-}
-
 /* Current tinygrad schedule/rangeify.py:565-581. COPY is Tensor IR only: it
  * becomes a destination BUFFER plus a plain STORE before rangeification.  A
  * later schedule pass can then identify exact parameter-to-parameter stores
@@ -3538,7 +3553,11 @@ static PolyUOp *convert_copy_to_store(
   PolyUOp *store = buf ? poly_uop_store_val(ctx, buf, input_src) : NULL;
   PolyUOp *after =
       store ? poly_uop2(ctx, POLY_OP_AFTER, copy->dtype, buf, store, poly_arg_none()) : NULL;
-  return after ? copy_reshape_to_source(ctx, after, copy) : NULL;
+  /* COPY transfers the whole maximum allocation. A symbolic length bounds
+   * the consumer, not a reshape of that flat allocation to a smaller size. */
+  if (!after || poly_shape_eq(poly_uop_max_shape_cached(ctx, after), poly_uop_max_shape_cached(ctx, copy)))
+    return after;
+  return reshape_like(ctx, after, copy);
 }
 
 static PolyUOp *convert_store_copy(PolyCtx *ctx, PolyUOp *root, const PolyBindings *bindings) {

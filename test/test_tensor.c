@@ -2356,6 +2356,93 @@ TEST(tensor, to_device_copies_from_mixed_backend_stack) {
   PASS();
 }
 
+TEST(tensor, symbolic_copy_store_observes_bound_extent) {
+  for (int k = 1; k <= 3; k++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float data[8] = {0, 1, 2, 3, 4, 5, 6, 7}, zeros[8] = {0}, actual[8];
+    PolyTensor *x =
+        poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){8}, 1);
+    PolyTensor *z =
+        poly_tensor_from_host(ctx, zeros, sizeof(zeros), POLY_FLOAT32, (int64_t[]){8}, 1);
+    PolyTensor *y = poly_tensor_to_device_name(ctx, z, "CPU:1"), *out;
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, &y, 1, &out), 0);
+    PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(3), POLY_WEAKINT, 1, false);
+    PolyUOp *size = poly_uop_bind(ctx, n, k);
+    PolyUOp *start = poly_uop_const_int(ctx, 5), *zero = poly_uop_const_int(ctx, 0);
+    PolyTensor *src = poly_tensor_shrink_uop(ctx, x, &start, &size, 1);
+    PolyTensor *dst = poly_tensor_shrink_uop(ctx, y, &zero, &size, 1);
+    ASSERT_NOT_NULL(dst);
+    ASSERT_PTR_EQ(poly_tensor_assign(ctx, dst, src), dst);
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, &dst, 1, &out), 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, y, actual, sizeof(actual)), 0);
+    for (int j = 0; j < 8; j++)
+      ASSERT_TRUE(actual[j] == (j < k ? j + 5 : 0));
+    poly_tensor_release(dst);
+    poly_tensor_release(src);
+    poly_tensor_release(y);
+    poly_tensor_release(z);
+    poly_tensor_release(x);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
+TEST(tensor, assign_reshaped_bitcast_writes_original_bytes) {
+  PolyCtx *ctx = poly_ctx_new();
+  uint8_t bytes[8] = {0}, actual[8], want[8] = {0};
+  int32_t n = 7, twice = n * 2;
+  memcpy(want + 4, &twice, sizeof(twice));
+  PolyTensor *x =
+      poly_tensor_from_host(ctx, bytes, sizeof(bytes), POLY_UINT8, (int64_t[]){8}, 1), *out;
+  PolyTensor *rhs = poly_tensor_from_host(ctx, &n, sizeof(n), POLY_INT32, (int64_t[]){1, 1}, 2);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, &out), 0);
+  PolyTensor *v = poly_tensor_shrink(ctx, x, (int64_t[][2]){{4, 8}}, 1);
+  PolyTensor *bits = poly_tensor_bitcast(ctx, v, POLY_INT32);
+  PolyTensor *mat = poly_tensor_reshape(ctx, bits, (int64_t[]){1, 1}, 2);
+  ASSERT_NOT_NULL(mat);
+  poly_tensor_release(bits);
+  poly_tensor_release(v);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, rhs, rhs);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, mat, sum), mat);
+  poly_tensor_release(sum);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &mat, 1, &out), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, x, actual, sizeof(actual)), 0);
+  ASSERT_TRUE(!memcmp(actual, want, sizeof(actual)));
+  poly_tensor_release(mat);
+  poly_tensor_release(rhs);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, joint_realization_copies_before_source_overwrite) {
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float values[] = {1, 2, 3, 4}, before[3], after[4];
+    PolyTensor *x =
+        poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, (int64_t[]){4}, 1);
+    PolyTensor *out[2];
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, out), 0);
+    PolyTensor *view = poly_tensor_shrink(ctx, x, (int64_t[][2]){{0, 3}}, 1);
+    PolyTensor *read = poly_tensor_to_device_name(ctx, view, "CPU:1");
+    PolyTensor *update = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+    ASSERT_NOT_NULL(read);
+    ASSERT_PTR_EQ(poly_tensor_assign(ctx, x, update), x);
+    PolyTensor *roots[] = {reverse ? read : x, reverse ? x : read};
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, roots, 2, out), 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, read, before, sizeof(before)), 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, x, after, sizeof(after)), 0);
+    ASSERT_TRUE(!memcmp(before, (float[]){1, 2, 3}, sizeof(before)));
+    ASSERT_TRUE(!memcmp(after, (float[]){2, 4, 6, 8}, sizeof(after)));
+    poly_tensor_release(update);
+    poly_tensor_release(read);
+    poly_tensor_release(view);
+    poly_tensor_release(x);
+    poly_ctx_destroy(ctx);
+  }
+  PASS();
+}
+
 TEST(tensor, assign_moves_value_to_exact_destination) {
   PolyCtx *ctx = poly_ctx_new();
   float values[2] = {5, 6}, actual[2];

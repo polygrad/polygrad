@@ -1232,6 +1232,7 @@
   "poly_uop_static_shape_arg": {"exclude":"C-only"},
   "poly_uop_storage_contains": {"exclude":"C-only"},
   "poly_uop_storage_destroy_all": {"exclude":"C-only"},
+  "poly_uop_storage_base": {"frontend":"direct"},
   "poly_uop_store": {"frontend":"direct"},
   "poly_uop_store_buffer_update": {"frontend":"direct"},
   "poly_uop_store_val": {"frontend":"direct"},

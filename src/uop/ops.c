@@ -2500,6 +2500,15 @@ PolyUOp *poly_uop_base(PolyUOp *u) {
   return u;
 }
 
+/* Upstream storage_base strips views and pending writes, not computations. */
+PolyUOp *poly_uop_storage_base(PolyUOp *u) {
+  while (u && u->n_src &&
+         (poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || u->op == POLY_OP_DETACH ||
+          u->op == POLY_OP_BITCAST || u->op == POLY_OP_AFTER || u->op == POLY_OP_UNSHARD))
+    u = u->src[0];
+  return u;
+}
+
 /* Current Tinygrad uop/ops.py:UOp.unsharded_base. */
 PolyUOp *poly_uop_unsharded_base(PolyUOp *u) {
   if (u && u->n_src > 0 &&
