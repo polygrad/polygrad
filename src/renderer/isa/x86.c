@@ -304,6 +304,8 @@ static const char *x86_op_name(PolyX86Op op) {
     return "JMP";
   case POLY_X86_VINSERTPS:
     return "VINSERTPS";
+  case POLY_X86_VPSHUFD:
+    return "VPSHUFD";
   case POLY_X86_VPSRLDQ:
     return "VPSRLDQ";
   case POLY_X86_IDIV:
@@ -563,7 +565,7 @@ static bool x86_readmem1st(PolyX86Op op) {
       POLY_X86_VCVTTPD2DQ, POLY_X86_VCVTTSS2SI, POLY_X86_VCVTTSD2SI, POLY_X86_VCVTPH2PS,
       POLY_X86_VCVTPS2PD,  POLY_X86_VCVTPD2PS,  POLY_X86_VROUNDPS,   POLY_X86_VROUNDPD,
       POLY_X86_VSQRTPS,    POLY_X86_VSQRTPD,    POLY_X86_CMPi,       POLY_X86_IMULi,
-      POLY_X86_LEA,
+      POLY_X86_LEA,        POLY_X86_VPSHUFD,
   };
   return x86_op_in(ops, (int)(sizeof(ops) / sizeof(ops[0])), op);
 }
@@ -1881,25 +1883,59 @@ static bool x86_graph_stack_base_lane(PolyUOp *u, PolyUOp **base, int *lane) {
   return true;
 }
 
+/* PG-DIV-123. Restore elementwise SIMD only across four independent uses.
+ * Selection visits each new operand STACK next, including nested arithmetic. */
+static PolyUOp *x86_pack_f32x4(PolyCtx *ctx, PolyUOp *u) {
+  PolyUOp *first = u->src[0], *src[2], *lanes[4];
+  int n = first->n_src;
+  if (!(n == 2 && x86_float_bin_op(first->op, first->dtype, true)) &&
+      !(n == 1 && (first->op == POLY_OP_SQRT || first->op == POLY_OP_TRUNC)))
+    return NULL;
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *v = u->src[i];
+    if (v->op != first->op || v->n_src != n || !x86_dtype_is_float_bits(v->dtype, 32) ||
+        x86_isel_use_count(poly_graph_rewrite_userctx(), v) != 1)
+      return NULL;
+  }
+  for (int j = 0; j < n; j++) {
+    for (int i = 0; i < 4; i++) {
+      lanes[i] = u->src[i]->src[j];
+      if (!x86_dtype_is_float_bits(lanes[i]->dtype, 32) || poly_uop_ndim(ctx, lanes[i]) != 0)
+        return NULL;
+    }
+    if (!(src[j] = poly_uop_stack(ctx, lanes, 4))) return NULL;
+  }
+  return poly_uop_replace_src(ctx, first, src);
+}
+
 static PolyUOp *rule_x86_isel_stack_graph(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (!u || u->op != POLY_OP_STACK || u->n_src <= 1) return NULL;
   int ns = u->n_src;
 
-  if (x86_is_float_dtype(u->dtype) && x86_dtype_is_float_bits(u->dtype, 32)) {
-    /* tinygrad@2026-08-22/a9069c177a9d renderer/isa/x86.py:245-251
-     * builds STACK(float32) only by ordered VINSERTPS operations. */
+  if (x86_dtype_is_float_bits(u->dtype, 32)) {
+    PolyUOp *packed = ns == 4 ? x86_pack_f32x4(ctx, u) : NULL;
+    if (packed) return packed;
+    /* Four lanes from a single XMM are a permutation or a broadcast. */
+    PolyUOp *bases[4];
+    int lanes[4], mask = 0;
+    if (ns > 4) return NULL;
+    for (int i = 0; i < ns; i++) {
+      if (!x86_graph_stack_base_lane(u->src[i], &bases[i], &lanes[i]) || lanes[i] < 0 ||
+          lanes[i] > 3)
+        return NULL;
+      mask |= lanes[i] << (2 * i);
+    }
+    if (ns == 4 && bases[0] == bases[1] && bases[0] == bases[2] && bases[0] == bases[3]) {
+      if (mask == 0xe4) return x86_pre_isel_noop(ctx, u->dtype, bases[0]);
+      PolyUOp *srcs[] = {bases[0], x86_const_i(ctx, POLY_UINT8, mask)};
+      return x86_ins(ctx, POLY_X86_VPSHUFD, u->dtype, srcs, 2, x86_graph_vreg(u->dtype, false));
+    }
+    /* Pinned renderer/isa/x86.py:vinsertps handles mixed-source stacks. */
     PolyUOp *cur =
         x86_define_reg(ctx, u->dtype, x86_graph_vreg_for_op(u->dtype, POLY_X86_VINSERTPS, false));
     for (int i = 0; i < ns; i++) {
-      PolyUOp *base = NULL;
-      int lane = 0;
-      if (!x86_graph_stack_base_lane(u->src[i], &base, &lane) || lane < 0 || lane > 3) return NULL;
-      PolyUOp *srcs[3] = {
-          cur,
-          base,
-          x86_const_i(ctx, POLY_UINT8, ((int64_t)lane << 6) | ((int64_t)i << 4)),
-      };
+      PolyUOp *srcs[3] = {cur, bases[i], x86_const_i(ctx, POLY_UINT8, lanes[i] << 6 | i << 4)};
       cur = x86_ins(
           ctx, POLY_X86_VINSERTPS, u->dtype, srcs, 3,
           x86_graph_vreg_for_op(u->dtype, POLY_X86_VINSERTPS, false)
@@ -5197,6 +5233,8 @@ static int x86_encode_instruction(X86Buf *b, PolyUOp *u, PolyX86Op op) {
     return x86_encode_op(b, u, op, 0x4B, -1, 1, 3, 0);
   case POLY_X86_VPBLENDVB:
     return x86_encode_op(b, u, op, 0x4C, -1, 1, 3, 0);
+  case POLY_X86_VPSHUFD:
+    return x86_encode_op(b, u, op, 0x70, -1, 1, 1, 0);
   case POLY_X86_VPSRLDQ:
     return x86_encode_op(b, u, op, 0x73, 3, 1, 1, 0);
   case POLY_X86_VPINSRB:

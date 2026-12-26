@@ -1564,6 +1564,7 @@ symbolic verification, including unsigned constant negation and division.
 | CPU scheduling | Use bounded maximum sizes for native CPU tiling and threading. Small runtime batches avoid worker wake-ups |
 | Wasm scheduling | Use a [predefined kernel](#optional-kernels) with compensated summation for eligible standalone softmax outputs (PG-DIV-122). Store reused attention probabilities separately (PG-DIV-121). |
 | Clang on x86-64 | Polygrad's two C runtime entry points share one typed kernel body. Keeping it out of line avoids duplicating the loop and changing strided loads into gathers in each wrapper (PG-DIV-120). |
+| X86 arithmetic | The pinned renderer assembles FP32 results one lane at a time. Polygrad keeps four independent operations packed and uses at most one shuffle for lanes from the same register. Each operation still rounds separately (PG-DIV-123). |
 | X86 reductions | Scalar accumulators use register copies and preserve spill state across loops, following [Tinygrad #18542](https://github.com/tinygrad/tinygrad/commit/dc6ee9be36965252880d785e06bbc182d742e869) ahead of the pinned version (PG-DIV-119). Multi-element buffers retain stack storage. |
 | Assignment | Assigning realized data to an unrealized expression produces readable, independent destination storage. The pinned reference can lose that assignment |
 

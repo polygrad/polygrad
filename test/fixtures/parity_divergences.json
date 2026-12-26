@@ -2354,6 +2354,18 @@
       "close_when": "Re-evaluate numerical error, selection and matched performance before expanding supported shapes or enabling other providers by default. This allowance covers physical matmul selection/materialization and documented accumulation order, not authoring, differentiation or portable-export mismatches."
     },
     {
+      "id": "PG-DIV-123",
+      "status": "pending_evidence",
+      "stages": ["renderer"],
+      "area": "X86 packed FP32 arithmetic",
+      "tinygrad": "The pinned X86 selector builds FP32 stacks with VINSERTPS, even for four independent scalar operations on lanes of the same vectors.",
+      "polygrad": "Select packed add, subtract, multiply, divide, square root and truncation for four matching single-use scalar operations. Reuse an ordered XMM source directly or shuffle it once with VPSHUFD. Mixed sources retain VINSERTPS.",
+      "rationale": "Avoid extracting and reinserting lanes after coalesced loads while preserving the original per-lane operations and rounding.",
+      "approval": "Local policy for review. No comparison waiver requested or granted.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/isa/x86.py:vinsertps", "src/renderer/isa/x86.c:x86_pack_f32x4", "test/test_x86.c:packed_f32_arithmetic_and_shuffles", "bench/bench_renderers.py"],
+      "close_when": "The pinned lowering preserves these packed operations with comparable code size and performance and passes the same lane and rounding checks."
+    },
+    {
       "id": "PG-DIV-122",
       "status": "pending_evidence",
       "stages": ["schedule"],

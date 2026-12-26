@@ -784,6 +784,50 @@ TEST_BACKEND(x86, isel_stack_lanes_use_current_vinsertps) {
   PASS();
 }
 
+TEST_BACKEND(x86, packed_f32_arithmetic_and_shuffles) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 4, 0);
+  PolyUOp *x = poly_uop_load(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 4, 1));
+  PolyUOp *y = poly_uop_load(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 4, 2));
+  for (int mask = 0; mask < 256; mask++) {
+    PolyUOp *lanes[4];
+    for (int i = 0; i < 4; i++) {
+      PolyUOp *a = x86_lane(ctx, x, i), *b = x86_lane(ctx, y, (mask >> (2 * i)) & 3);
+      lanes[i] = poly_uop_add(ctx, poly_uop_mul(ctx, a, b), a);
+    }
+    PolyUOp *store = poly_uop_store_val(ctx, out, poly_uop_stack(ctx, lanes, 4));
+    int n_lin = 0, n_code = 0, packed = 0, shuffles = 0;
+    PolyUOp **lin = poly_linearize_x86_rewritten(ctx, poly_uop_sink1(ctx, store), &n_lin);
+    ASSERT_NOT_NULL(lin);
+    for (int i = 0; i < n_lin; i++) {
+      if (lin[i]->op != POLY_OP_INS) continue;
+      PolyX86Op op = lin[i]->arg.i;
+      packed += op == POLY_X86_VMULPS || op == POLY_X86_VADDPS;
+      shuffles += op == POLY_X86_VPSHUFD;
+      ASSERT_TRUE(op != POLY_X86_VINSERTPS && op != POLY_X86_VPSRLDQ);
+    }
+    ASSERT_INT_EQ(packed, 2);
+    ASSERT_INT_EQ(shuffles, mask != 0xe4);
+    uint8_t *code = poly_render_x86(lin, n_lin, &n_code);
+    ASSERT_NOT_NULL(code);
+    PolyX86Program *prog = poly_compile_x86(code, n_code);
+    ASSERT_NOT_NULL(prog);
+    float a[4] = {-0.0f, 1.0f + 0x1p-23f, -2, 7}, b[4] = {-1.0f + 0x1p-23f, 0.5f, -3, 5}, res[4];
+    void *args[] = {res, a, b};
+    ASSERT_INT_EQ(poly_x86_program_call(prog, args, 3), 0);
+    for (int i = 0; i < 4; i++) {
+      volatile float product = a[i] * b[(mask >> (2 * i)) & 3];
+      float want = product + a[i];
+      ASSERT_TRUE(!memcmp(res + i, &want, sizeof(want)));
+    }
+    poly_x86_program_destroy(prog);
+    free(code);
+    free(lin);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, isel_complex_address_scales_current_index) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = poly_uop_variable(ctx, "a", poly_arg_int(0), poly_arg_int(0), POLY_INT32, 1, false);

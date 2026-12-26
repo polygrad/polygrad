@@ -161,6 +161,7 @@ typedef enum {
   POLY_X86_VPSRLVQ,
   POLY_X86_VPSRAVD,
   POLY_X86_RET,
+  POLY_X86_VPSHUFD,
 } PolyX86Op;
 
 PolyUOp *poly_rewrite_x86(PolyCtx *ctx, PolyUOp *sink);
