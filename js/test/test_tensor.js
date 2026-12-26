@@ -6844,11 +6844,11 @@ async function runTensorTests(pg, createRuntime) {
             logits.shape[classesDim], classesDim
           )
         }
-        // Tinygrad spells (1 - smoothing) * Y, with Python float scalars even
-        // when smoothing is zero. JS Number inference alone produces weakint.
-        target = new Tensor(1 - labelSmoothing, { dtype: 'weakfloat' }).mul(target).add(
-          new Tensor(labelSmoothing / target.shape[classesDim], { dtype: 'weakfloat' })
-        )
+        if (labelSmoothing > 0) {
+          target = new Tensor(1 - labelSmoothing, { dtype: 'weakfloat' }).mul(target).add(
+            new Tensor(labelSmoothing / target.shape[classesDim], { dtype: 'weakfloat' })
+          )
+        }
         const reduced = logits.logSoftmax(classesDim).mul(target).sum(classesDim)
         if (reduction === 'none') return reduced.neg()
         if (reduction === 'sum') return reduced.sum().neg()
@@ -9755,6 +9755,8 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await x.gelu('none').toArray(), [-0.158655, 0, 0.841345], 1e-5)
     const logits = new Tensor([[1, 2, 3], [3, 2, 1]], { dtype: 'float32' })
     const labels = new Tensor([2, 99], { dtype: 'int32' })
+    const ignored = new Tensor([2, -1], { dtype: 'int32' })
+    assertClose(await logits.sparseCategoricalCrossentropy(ignored).reshape(1).toArray(), [0.40760596], 1e-5)
     assertClose(await logits.sparseCategoricalCrossentropy(labels, { ignoreIndex: 99, labelSmoothing: 0.2, reduction: 'none' }).toArray(), [0.60760596, 0])
   })
   await test('frontend parity Tensor integer operations and reverse arithmetic', async () => {

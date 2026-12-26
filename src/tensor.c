@@ -8564,19 +8564,19 @@ static PolyUOp *cross_entropy(
   bool dense = poly_shape_equal(logits_shape, ndim, target_shape, target_ndim);
   if (!dense && !shape_equal_except_axis(logits_shape, ndim, target_shape, target_ndim, axis))
     return NULL;
-  /* Tensor.cross_entropy (mixin/op.py:1771-1776), with the existing C class-axis
-   * argument. Zero smoothing still promotes bool labels through weak float
-   * arithmetic; do not replace this with a float32 mask or raw ALU multiply. */
   PolyUOp *weights = dense
                          ? target
                          : one_hot_along_dim(
                                ctx, poly_unsqueeze_axis(ctx, target, axis), logits_shape[axis], axis
                            );
-  weights = poly_uop_mul(ctx, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, 1.0 - smoothing), weights);
-  weights = poly_uop_add(
-      ctx, weights,
-      poly_uop_const_typed(ctx, POLY_WEAKFLOAT, smoothing / (double)logits_shape[axis])
-  );
+  if (smoothing > 0) {
+    weights =
+        poly_uop_mul(ctx, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, 1.0 - smoothing), weights);
+    weights = poly_uop_add(
+        ctx, weights,
+        poly_uop_const_typed(ctx, POLY_WEAKFLOAT, smoothing / (double)logits_shape[axis])
+    );
+  }
   PolyUOp *weighted = poly_uop_mul(ctx, poly_uop_log_softmax(ctx, logits, axis), weights);
   PolyUOp *per_sample = poly_uop_sum_reduce(ctx, weighted, axis, 0);
   return poly_uop_elementwise_neg(ctx, pointwise_loss_reduce(ctx, per_sample, reduction));
@@ -9173,90 +9173,12 @@ int poly_tensor_topk(
 
 static const char einsum_letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 static int einsum_letter(char c) {
-  const char *p = c ? strchr(einsum_letters, c) : NULL;
-  return p ? (int)(p - einsum_letters) : -1;
+  if ('A' <= c && c <= 'Z') return c - 'A';
+  return 'a' <= c && c <= 'z' ? c - 'a' + 26 : -1;
 }
 
-/* OpMixin.einsum expands ellipses with unused ascii_letters, right-aligned
- * across operands. This is formula normalization only; all math stays in UOps. */
-static bool einsum_expand_ellipsis(char *formula, size_t capacity, const int *ranks, int count) {
-  if (!strstr(formula, "...")) return true;
-  char unused[53], input[256], expanded[256];
-  int nu = 0;
-  const char *ascii_letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  for (const char *p = ascii_letters; *p; p++)
-    if (!strchr(formula, *p)) unused[nu++] = *p;
-  unused[nu] = 0;
-  size_t formula_len = strlen(formula);
-  if (formula_len >= sizeof(input)) return false;
-  memcpy(input, formula, formula_len + 1);
-  char *arrow = strstr(input, "->"), *rhs = arrow ? arrow + 2 : NULL;
-  if (arrow) *arrow = 0;
-  char *specs[MAX_EINSUM_TENSORS];
-  int widths[MAX_EINSUM_TENSORS], n = 0, max_width = 0;
-  char *part = input;
-  for (;;) {
-    if (n >= count) return false;
-    char *comma = strchr(part, ',');
-    if (comma) *comma = 0;
-    specs[n] = part;
-    char *ell = strstr(part, "...");
-    if (ell && strstr(ell + 3, "...")) return false;
-    int width = ell ? ranks[n] - (int)strlen(part) + 3 : 0;
-    if (width < 0 || width > nu) return false;
-    widths[n++] = width;
-    if (width > max_width) max_width = width;
-    if (!comma) break;
-    part = comma + 1;
-  }
-  if (n != count) return false;
-  int used[52] = {0};
-  size_t pos = 0;
-#define EINSUM_CHAR(c)                                                                             \
-  do {                                                                                             \
-    if (pos + 1 >= sizeof(expanded)) return false;                                                 \
-    expanded[pos++] = (c);                                                                         \
-  } while (0)
-  for (int i = 0; i < count; i++) {
-    if (i) EINSUM_CHAR(',');
-    for (char *p = specs[i]; *p;) {
-      if (strncmp(p, "...", 3) == 0) {
-        for (int j = max_width - widths[i]; j < max_width; j++)
-          EINSUM_CHAR(unused[j]);
-        p += 3;
-      } else {
-        int letter = einsum_letter(*p);
-        if (letter < 0) return false;
-        used[letter]++;
-        EINSUM_CHAR(*p++);
-      }
-    }
-  }
-  EINSUM_CHAR('-');
-  EINSUM_CHAR('>');
-  if (rhs) {
-    for (char *p = rhs; *p;) {
-      if (strncmp(p, "...", 3) == 0) {
-        for (int j = 0; j < max_width; j++)
-          EINSUM_CHAR(unused[j]);
-        p += 3;
-      } else {
-        EINSUM_CHAR(*p++);
-      }
-    }
-  } else {
-    for (int j = 0; j < max_width; j++)
-      EINSUM_CHAR(unused[j]);
-    for (int j = 0; j < 52; j++)
-      if (used[j] == 1) EINSUM_CHAR(einsum_letters[j]);
-  }
-#undef EINSUM_CHAR
-  if (pos >= capacity) return false;
-  expanded[pos] = 0;
-  memcpy(formula, expanded, pos + 1);
-  return true;
-}
-
+/* OpMixin.einsum expands ellipses to right-aligned suffixes of the unused
+ * letters. Keep input letters in their original order for repeated traces. */
 static PolyUOp *einsum_root(
     PolyCtx *ctx,
     const char *formula,
@@ -9264,323 +9186,136 @@ static PolyUOp *einsum_root(
     int n_tensors,
     const PolyDType *dtype
 ) {
-  if (!ctx || !formula || !tensors || n_tensors <= 0 || n_tensors > MAX_EINSUM_TENSORS) return NULL;
-
-  /* Read shapes from UOps */
-  int64_t shape_store[MAX_EINSUM_TENSORS][POLY_MAX_DIMS];
-  const int64_t *shapes[MAX_EINSUM_TENSORS];
-  int ndims[MAX_EINSUM_TENSORS];
-  for (int t = 0; t < n_tensors; t++) {
-    if (!tensors[t] || !poly_ctx_owns_ptr(ctx, tensors[t])) return NULL;
-    ndims[t] = poly_uop_shape(ctx, tensors[t], shape_store[t]);
-    shapes[t] = shape_store[t];
-    if (ndims[t] < 0) return NULL;
-  }
-
   char clean[256];
-  int ci = 0;
-  for (const char *p = formula; *p; p++) {
-    if (*p == ' ') continue;
-    if (ci >= (int)sizeof(clean) - 1) return NULL;
-    clean[ci++] = *p;
+  size_t len = 0;
+  for (; *formula; formula++) {
+    if (*formula == ' ') continue;
+    if (len + 1 >= sizeof(clean)) return NULL;
+    clean[len++] = *formula;
   }
-  clean[ci] = '\0';
-  if (!einsum_expand_ellipsis(clean, sizeof(clean), ndims, n_tensors)) return NULL;
-
-  char lhs_buf[256], rhs_buf[POLY_MAX_DIMS + 1];
-  char *arrow = strstr(clean, "->");
-  if (arrow) {
-    int lhs_len = (int)(arrow - clean);
-    size_t rhs_len = strlen(arrow + 2);
-    if (lhs_len >= (int)sizeof(lhs_buf) || rhs_len >= sizeof(rhs_buf)) return NULL;
-    memcpy(lhs_buf, clean, lhs_len);
-    lhs_buf[lhs_len] = '\0';
-    memcpy(rhs_buf, arrow + 2, rhs_len + 1);
-  } else {
-    if (strlen(clean) >= sizeof(lhs_buf)) return NULL;
-    memcpy(lhs_buf, clean, strlen(clean) + 1);
-    int count[52] = {0};
-    for (char *p2 = lhs_buf; *p2; p2++) {
-      int letter = einsum_letter(*p2);
-      if (letter >= 0) count[letter]++;
-    }
-    int ri = 0;
-    for (int i = 0; i < 52; i++)
-      if (count[i] == 1) rhs_buf[ri++] = einsum_letters[i];
-    rhs_buf[ri] = '\0';
+  clean[len] = 0;
+  char unused[53];
+  int nu = 0;
+  if (strstr(clean, "..."))
+    for (const char *p = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"; *p; p++)
+      if (!strchr(clean, *p)) unused[nu++] = *p;
+  char *rhs = strstr(clean, "->");
+  if (rhs) {
+    *rhs = 0;
+    rhs += 2;
   }
-
-  char *input_specs[MAX_EINSUM_TENSORS];
-  int n_inputs = 0;
-  char *pp = lhs_buf;
-  for (;;) {
-    if (n_inputs >= MAX_EINSUM_TENSORS) return NULL;
-    input_specs[n_inputs++] = pp;
-    while (*pp && *pp != ',')
-      pp++;
-    if (!*pp) break;
-    *pp++ = '\0';
-  }
-  if (n_inputs != n_tensors) return NULL;
-
-  int64_t sz[52];
-  bool has_letter[52];
-  memset(has_letter, 0, sizeof(has_letter));
+  char specs[MAX_EINSUM_TENSORS][POLY_MAX_DIMS + 1];
+  PolyUOp *sizes[52] = {0};
+  int counts[52] = {0}, max_width = 0;
+  char *part = clean;
   for (int t = 0; t < n_tensors; t++) {
-    const char *spec = input_specs[t];
-    int spec_len = (int)strlen(spec);
-    if (spec_len != ndims[t]) return NULL;
-    for (int d = 0; d < spec_len; d++) {
-      int li = einsum_letter(spec[d]);
-      if (li < 0) return NULL;
-      if (has_letter[li]) {
-        if (sz[li] != shapes[t][d]) return NULL;
+    if (!part) return NULL;
+    int rank = poly_uop_ndim(ctx, tensors[t]);
+    if (rank < 0 || rank > POLY_MAX_DIMS) return NULL;
+    char *next = strchr(part, ',');
+    if (next) *next++ = 0;
+    char *ell = strstr(part, "...");
+    int width = ell ? rank - (int)strlen(part) + 3 : 0;
+    if (width < 0 || width > nu || (!ell && strlen(part) != (size_t)rank)) return NULL;
+    if (width > max_width) max_width = width;
+    char *s = specs[t];
+    if (ell) {
+      size_t prefix = (size_t)(ell - part);
+      memcpy(s, part, prefix);
+      memcpy(s + prefix, unused + nu - width, width);
+      memcpy(s + prefix + width, ell + 3, strlen(ell + 3) + 1);
+    } else
+      memcpy(s, part, rank + 1);
+    for (int i = 0; i < rank; i++) {
+      int k = einsum_letter(s[i]);
+      PolyUOp *dim = poly_uop_shape_dim(ctx, tensors[t], i);
+      if (k < 0 || !dim || (sizes[k] && sizes[k] != dim)) return NULL;
+      sizes[k] = dim;
+      if (!ell || i < ell - part || i >= ell - part + width) counts[k]++;
+    }
+    part = next;
+  }
+  if (part) return NULL;
+
+  /* Place output axes first, then the contracted axes in ASCII order. */
+  char alpha[53];
+  int n = 0;
+  if (rhs) {
+    for (; *rhs; rhs++) {
+      if (!strncmp(rhs, "...", 3)) {
+        if (n + max_width > 52) return NULL;
+        memcpy(alpha + n, unused + nu - max_width, max_width);
+        n += max_width;
+        rhs += 2;
       } else {
-        sz[li] = shapes[t][d];
-        has_letter[li] = true;
+        if (n == 52) return NULL;
+        alpha[n++] = *rhs;
       }
     }
+  } else {
+    memcpy(alpha, unused + nu - max_width, max_width);
+    n = max_width;
+    for (int k = 0; k < 52; k++)
+      if (counts[k] == 1) alpha[n++] = einsum_letters[k];
   }
-
-  /* Trace: extract diagonal when a letter repeats in a single input. */
-  char trace_specs[MAX_EINSUM_TENSORS][POLY_MAX_DIMS + 1];
-  PolyUOp *trace_tensors[MAX_EINSUM_TENSORS];
-  int trace_ndims[MAX_EINSUM_TENSORS];
-  int64_t trace_shapes[MAX_EINSUM_TENSORS][POLY_MAX_DIMS];
-
-  for (int t = 0; t < n_tensors; t++) {
-    size_t spec_len = strlen(input_specs[t]);
-    if (spec_len > POLY_MAX_DIMS) return NULL;
-    memcpy(trace_specs[t], input_specs[t], spec_len + 1);
-    trace_tensors[t] = tensors[t];
-    trace_ndims[t] = ndims[t];
-    for (int d = 0; d < ndims[t]; d++)
-      trace_shapes[t][d] = shapes[t][d];
+  for (int i = 0; i < n; i++) {
+    int k = einsum_letter(alpha[i]);
+    if (k < 0 || !sizes[k] || memchr(alpha, alpha[i], i)) return NULL;
   }
+  int output = n;
+  for (int k = 0; k < 52; k++)
+    if (sizes[k] && !memchr(alpha, einsum_letters[k], output)) alpha[n++] = einsum_letters[k];
 
+  PolyUOp *result = NULL;
   for (int t = 0; t < n_tensors; t++) {
-    char *s = trace_specs[t];
-    int slen = (int)strlen(s);
-    PolyUOp *x = trace_tensors[t];
-    int x_ndim = trace_ndims[t];
-    int64_t *x_shape = trace_shapes[t];
-
-    for (int ci2 = 0; ci2 < slen; ci2++) {
-      char c = s[ci2];
-      int ki = -1;
-      for (int k = ci2 + 1; k < slen; k++)
-        if (s[k] == c) {
-          ki = k;
-          break;
-        }
-      if (ki < 0) continue;
-
-      int64_t n = x_shape[ci2];
-      if (n == INT64_MAX || (n > 0 && n > INT64_MAX / (n + 1))) return NULL;
-
-      if (x_ndim == 2) {
-        x = poly_diagonal_root(ctx, x, 0, 0, 1);
+    PolyUOp *x = tensors[t];
+    char s[POLY_MAX_DIMS + 1];
+    size_t rank = strlen(specs[t]);
+    memcpy(s, specs[t], rank + 1);
+    /* diagonal removes both axes and appends their common label. */
+    for (const char *p = specs[t]; *p; p++) {
+      if (!strchr(p + 1, *p)) continue;
+      for (;;) {
+        char *a = strchr(s, *p), *b = strchr(a + 1, *p);
+        if (!b) break;
+        x = poly_diagonal_root(ctx, x, 0, (int)(a - s), (int)(b - s));
         if (!x) return NULL;
-        memmove(s + ki, s + ki + 1, (size_t)(slen - ki));
-        slen--;
-        x_ndim = 1;
-        x_shape[0] = n;
-        ci2--;
-        continue;
-      }
-
-      int64_t perm[POLY_MAX_DIMS];
-      int pi = 0;
-      for (int d = 0; d < x_ndim; d++)
-        if (d != ci2 && d != ki) perm[pi++] = d;
-      perm[pi++] = ci2;
-      perm[pi++] = ki;
-      x = poly_uop_permute(ctx, x, perm, x_ndim);
-
-      int64_t pshape[POLY_MAX_DIMS];
-      for (int d = 0; d < x_ndim; d++)
-        pshape[d] = x_shape[perm[d]];
-      memcpy(x_shape, pshape, x_ndim * sizeof(int64_t));
-
-      int64_t flat_shape[POLY_MAX_DIMS];
-      int flat_ndim = x_ndim - 1;
-      for (int d = 0; d < flat_ndim - 1; d++)
-        flat_shape[d] = x_shape[d];
-      flat_shape[flat_ndim - 1] = n * n;
-      x = poly_uop_reshape(ctx, x, flat_shape, flat_ndim);
-
-      int64_t pad_pairs[POLY_MAX_DIMS][2];
-      for (int d = 0; d < flat_ndim; d++) {
-        pad_pairs[d][0] = 0;
-        pad_pairs[d][1] = 0;
-      }
-      pad_pairs[flat_ndim - 1][1] = n;
-      x = poly_uop_pad(ctx, x, pad_pairs, flat_ndim);
-
-      int64_t uf_shape[POLY_MAX_DIMS];
-      int uf_ndim = flat_ndim + 1;
-      for (int d = 0; d < flat_ndim - 1; d++)
-        uf_shape[d] = flat_shape[d];
-      uf_shape[flat_ndim - 1] = n;
-      uf_shape[flat_ndim] = n + 1;
-      x = poly_uop_reshape(ctx, x, uf_shape, uf_ndim);
-
-      int64_t shrink_pairs[POLY_MAX_DIMS][2];
-      for (int d = 0; d < uf_ndim; d++) {
-        shrink_pairs[d][0] = 0;
-        shrink_pairs[d][1] = uf_shape[d];
-      }
-      shrink_pairs[uf_ndim - 1][0] = 0;
-      shrink_pairs[uf_ndim - 1][1] = 1;
-      x = poly_uop_shrink(ctx, x, shrink_pairs, uf_ndim);
-
-      int64_t final_shape[POLY_MAX_DIMS];
-      int final_ndim = uf_ndim - 1;
-      for (int d = 0; d < final_ndim; d++)
-        final_shape[d] = uf_shape[d];
-      x = poly_uop_reshape(ctx, x, final_shape, final_ndim);
-
-      /* Diagonal extraction moves the surviving repeated axis to the end. */
-      int dst = 0;
-      for (int k = 0; k < slen; k++)
-        if (k != ci2 && k != ki) s[dst++] = s[k];
-      s[dst++] = c;
-      s[dst] = '\0';
-      slen = dst;
-
-      x_ndim = final_ndim;
-      memcpy(x_shape, final_shape, final_ndim * sizeof(int64_t));
-
-      ci2 = -1;
-    }
-
-    trace_tensors[t] = x;
-    trace_ndims[t] = x_ndim;
-    input_specs[t] = trace_specs[t];
-  }
-
-  /* Rebuild size dict after trace reduction */
-  memset(has_letter, 0, sizeof(has_letter));
-  for (int t = 0; t < n_tensors; t++) {
-    const char *spec = input_specs[t];
-    int spec_len = (int)strlen(spec);
-    for (int d = 0; d < spec_len; d++) {
-      int li = einsum_letter(spec[d]);
-      if (!has_letter[li]) {
-        sz[li] = trace_shapes[t][d];
-        has_letter[li] = true;
+        memmove(b, b + 1, strlen(b));
+        memmove(a, a + 1, strlen(a));
+        rank--;
+        s[rank - 1] = *p;
+        s[rank] = 0;
       }
     }
-  }
-
-  char alpha[52];
-  int n_alpha = 0;
-  for (int i = 0; i < 52; i++)
-    if (has_letter[i]) alpha[n_alpha++] = einsum_letters[i];
-  if (n_alpha > POLY_MAX_DIMS) return NULL;
-
-  PolyUOp *aligned[MAX_EINSUM_TENSORS];
-  for (int t = 0; t < n_tensors; t++) {
-    const char *spec = input_specs[t];
-    int spec_len = (int)strlen(spec);
-    PolyUOp *x = trace_tensors[t];
-    if (spec_len == 0) {
-      aligned[t] = x;
-      continue;
-    }
-
-    char sorted_spec[POLY_MAX_DIMS + 1];
-    memcpy(sorted_spec, spec, spec_len);
-    sorted_spec[spec_len] = '\0';
-    for (int i = 0; i < spec_len - 1; i++)
-      for (int j = i + 1; j < spec_len; j++)
-        if (sorted_spec[i] > sorted_spec[j]) {
-          char tmp = sorted_spec[i];
-          sorted_spec[i] = sorted_spec[j];
-          sorted_spec[j] = tmp;
-        }
-
     int64_t perm[POLY_MAX_DIMS];
-    bool needs_perm = false;
-    for (int i = 0; i < spec_len; i++) {
-      for (int j = 0; j < spec_len; j++)
-        if (spec[j] == sorted_spec[i]) {
-          perm[i] = j;
-          break;
-        }
-      if (perm[i] != i) needs_perm = true;
+    PolyUOp *shape[POLY_MAX_DIMS];
+    int d = 0;
+    bool ordered = true;
+    for (int i = 0; i < n; i++) {
+      char *axis = strchr(s, alpha[i]);
+      if (axis) {
+        ordered &= axis - s == d;
+        perm[d++] = axis - s;
+      }
+      if (rank != (size_t)n)
+        shape[i] = axis ? sizes[einsum_letter(alpha[i])] : poly_uop_const_int(ctx, 1);
     }
-    if (needs_perm) x = poly_uop_permute(ctx, x, perm, spec_len);
-
-    int64_t rshape[POLY_MAX_DIMS];
-    for (int i = 0; i < n_alpha; i++) {
-      bool found = false;
-      for (int j = 0; j < spec_len; j++)
-        if (sorted_spec[j] == alpha[i]) {
-          found = true;
-          break;
-        }
-      rshape[i] = found ? sz[einsum_letter(alpha[i])] : 1;
-    }
-    x = poly_uop_reshape(ctx, x, rshape, n_alpha);
-
-    aligned[t] = x;
+    if (!ordered) x = poly_uop_permute(ctx, x, perm, d);
+    if (rank != (size_t)n) x = poly_uop_reshape_symbolic(ctx, x, shape, n);
+    if (!x) return NULL;
+    result = t ? poly_uop_mul(ctx, result, x) : x;
+    if (!result) return NULL;
   }
-
-  PolyUOp *result = aligned[0];
-  for (int t = 1; t < n_tensors; t++)
-    result = poly_uop_mul(ctx, result, aligned[t]);
-
-  int64_t sum_axes[POLY_MAX_DIMS];
-  int n_sum = 0;
-  for (int i = 0; i < n_alpha; i++) {
-    bool in_rhs = false;
-    for (const char *r = rhs_buf; *r; r++)
-      if (*r == alpha[i]) {
-        in_rhs = true;
-        break;
-      }
-    if (!in_rhs) sum_axes[n_sum++] = i;
-  }
-  /* OpMixin.einsum always calls Tensor.sum, including a scalar or no axes:
-   * accumulation dtype and weak commitment still apply in those cases. */
-  result = poly_sum_axes_root_dtype(ctx, result, sum_axes, n_sum, false, dtype);
-
-  char remaining[52];
-  int n_remaining = 0;
-  for (int i = 0; i < n_alpha; i++) {
-    bool summed = false;
-    for (int j = 0; j < n_sum; j++)
-      if (sum_axes[j] == i) {
-        summed = true;
-        break;
-      }
-    if (!summed) remaining[n_remaining++] = alpha[i];
-  }
-
-  int rhs_len = (int)strlen(rhs_buf);
-  if (rhs_len != n_remaining) return NULL;
-
-  int64_t out_perm[POLY_MAX_DIMS];
-  bool needs_final_perm = false;
-  bool output_seen[52] = {0};
-  for (int i = 0; i < rhs_len; i++) {
-    int letter = einsum_letter(rhs_buf[i]);
-    if (letter < 0 || !has_letter[letter] || output_seen[letter]) return NULL;
-    output_seen[letter] = true;
-    for (int j = 0; j < n_remaining; j++)
-      if (remaining[j] == rhs_buf[i]) {
-        out_perm[i] = j;
-        if (j != i) needs_final_perm = true;
-        break;
-      }
-  }
-  if (needs_final_perm) result = poly_uop_permute(ctx, result, out_perm, rhs_len);
-
-  return result;
+  int64_t axes[POLY_MAX_DIMS];
+  for (int i = output; i < n; i++)
+    axes[i - output] = i;
+  return poly_sum_axes_root_dtype(ctx, result, axes, n - output, false, dtype);
 }
 
 PolyUOp *poly_uop_einsum(PolyCtx *ctx, const char *formula, PolyUOp **tensors, int n_tensors) {
+  if (!ctx || !formula || !tensors || n_tensors <= 0 || n_tensors > MAX_EINSUM_TENSORS) return NULL;
+  for (int i = 0; i < n_tensors; ++i)
+    if (!poly_ctx_owns_ptr(ctx, tensors[i])) return NULL;
   return einsum_root(ctx, formula, tensors, n_tensors, NULL);
 }
 
@@ -9607,15 +9342,13 @@ PolyTensor *poly_tensor_einsum_dtype(
   PolyUOp *logical[MAX_EINSUM_TENSORS];
   PolyUOp *physical[MAX_EINSUM_TENSORS];
   for (int i = 0; i < n_tensors; i++) {
-    if (!poly_tensor_roots_owned_by_ctx(ctx, tensors[i])) return NULL;
+    if (!tensors[i]) return NULL;
     if (build_logical) logical[i] = tensors[i]->uop_logical;
     physical[i] = tensors[i]->uop_physical;
   }
 
-  /* Pinned Tensor.einsum applies one formula to its ordered Tensor.uop
-   * operands (mixin/op.py:413-452). The Tensor boundary applies the unchanged raw
-   * program independently to retained logical roots and mandatory physical
-   * occurrences; it never recovers physical output by logical substitution. */
+  /* poly_tensor_result_builds_logical has validated both sets of roots.
+   * Apply the formula independently to each graph. */
   PolyUOp *physical_result = einsum_root(ctx, formula, physical, n_tensors, dtype);
   PolyUOp *logical_result =
       build_logical ? einsum_root(ctx, formula, logical, n_tensors, dtype) : NULL;
@@ -10650,9 +10383,8 @@ static PolyUOp *diag_root(PolyCtx *ctx, PolyUOp *x) {
  * square by d+1 via reshape/pad/shrink. No gather or new indexing dialect. */
 PolyUOp *poly_diagonal_root(PolyCtx *ctx, PolyUOp *x, int64_t offset, int dim1, int dim2) {
   int64_t sh[POLY_MAX_DIMS], perm[POLY_MAX_DIMS], crop[POLY_MAX_DIMS][2];
-  int ndim;
-  ndim = poly_tensor_static_shape(ctx, x, sh);
-  if (ndim < 2 || offset == INT64_MIN) return NULL;
+  int ndim = x ? poly_uop_ndim(ctx, x) : -1;
+  if (ndim < 2 || ndim > POLY_MAX_DIMS || offset == INT64_MIN) return NULL;
   if (dim1 < 0) dim1 += ndim;
   if (dim2 < 0) dim2 += ndim;
   if (dim1 < 0 || dim2 < 0 || dim1 >= ndim || dim2 >= ndim || dim1 == dim2) return NULL;
@@ -10667,20 +10399,22 @@ PolyUOp *poly_diagonal_root(PolyCtx *ctx, PolyUOp *x, int64_t offset, int dim1, 
     crop[i][0] = 0;
     crop[i][1] = sh[i];
   }
-  crop[offset >= 0 ? ndim - 1 : ndim - 2][0] = offset >= 0 ? offset : -(int64_t)offset;
-  x = poly_uop_shrink(ctx, x, crop, ndim);
-  if (!x || poly_tensor_static_shape(ctx, x, sh) < 0) return NULL;
+  if (offset) {
+    int axis = offset > 0 ? ndim - 1 : ndim - 2;
+    crop[axis][0] = offset > 0 ? offset : -offset;
+    x = poly_uop_shrink(ctx, x, crop, ndim);
+    if (!x) return NULL;
+    sh[axis] -= crop[axis][0];
+    crop[axis][0] = 0;
+  }
   int64_t d = sh[ndim - 1] < sh[ndim - 2] ? sh[ndim - 1] : sh[ndim - 2];
   if (!d) {
     sh[ndim - 2] = 0;
     return poly_uop_reshape(ctx, x, sh, ndim - 1);
   }
   if (d == INT64_MAX || d > INT64_MAX / (d + 1)) return NULL;
-  for (int i = 0; i < ndim; i++) {
-    crop[i][0] = 0;
-    crop[i][1] = i >= ndim - 2 ? d : sh[i];
-  }
-  x = poly_uop_shrink(ctx, x, crop, ndim);
+  crop[ndim - 1][1] = crop[ndim - 2][1] = d;
+  if (sh[ndim - 1] != sh[ndim - 2]) x = poly_uop_shrink(ctx, x, crop, ndim);
   sh[ndim - 2] = d * d;
   x = x ? poly_uop_reshape(ctx, x, sh, ndim - 1) : NULL;
   int64_t pads[POLY_MAX_DIMS][2] = {{0}};
@@ -10880,51 +10614,28 @@ static PolyUOp *sparse_categorical_crossentropy_root(
     double smoothing,
     int reduction
 ) {
-  /* Pinned OpMixin.sparse_categorical_crossentropy: classes are last, and
-   * ignore_index=-1 means no mask, not "ignore negative labels". */
-  int64_t shape[POLY_MAX_DIMS], axes[POLY_MAX_DIMS], last = -1;
+  int64_t shape[POLY_MAX_DIMS];
   int ndim = poly_tensor_static_shape(ctx, x, shape);
-  if (ndim < 1 || smoothing < 0 || smoothing > 1 || reduction < 0 || reduction > 2) return NULL;
+  if (ndim < 1 || !isfinite(smoothing) || smoothing < 0 || smoothing > 1 || reduction < 0 ||
+      reduction > 2)
+    return NULL;
   PolyUOp *lp = poly_uop_log_softmax(ctx, x, -1);
   PolyUOp *mask =
-      ignore_index == -1
-          ? poly_uop_const_like_dtype(ctx, target, poly_arg_bool(true), POLY_BOOL)
-          : poly_uop_ne(ctx, target, poly_uop_const_exact_int(ctx, POLY_WEAKINT, ignore_index));
-  PolyUOp *index = poly_unsqueeze_axis(ctx, target, -1);
-  PolyUOp *y = index ? one_hot_along_dim(ctx, index, shape[ndim - 1], -1) : NULL;
-  y = mask && y ? poly_uop_mul(ctx, y, poly_unsqueeze_axis(ctx, mask, -1)) : NULL;
-  if (!lp || !y) return NULL;
-  PolyDType acc;
-  if (!poly_sum_acc_dtype(lp->dtype, &acc)) return NULL;
-  PolyUOp *mean = poly_sum_axes_root(ctx, poly_uop_cast(ctx, lp, acc), &last, 1, false);
-  mean = mean
-             ? poly_uop_div(ctx, mean, poly_uop_const_exact_int(ctx, POLY_WEAKINT, shape[ndim - 1]))
-             : NULL;
-  mean = mean ? poly_uop_cast(ctx, mean, poly_dtype_is_float(lp->dtype) ? lp->dtype : POLY_FLOAT32)
-              : NULL;
-  PolyUOp *smooth =
-      mean ? poly_uop_elementwise_scalar_binop(
-                 ctx, POLY_OP_MUL, poly_uop_mul(ctx, mean, mask), POLY_FLOAT32, smoothing, true
-             )
-           : NULL;
-  PolyUOp *loss = poly_sum_axes_root(ctx, poly_uop_mul(ctx, lp, y), &last, 1, false);
-  loss = loss ? poly_uop_elementwise_scalar_binop(
-                    ctx, POLY_OP_MUL, loss, POLY_FLOAT32, 1 - smoothing, true
-                )
-              : NULL;
-  loss = loss && smooth ? poly_uop_add(ctx, loss, smooth) : NULL;
-  if (!loss) return NULL;
-  if (reduction == 0) return poly_uop_elementwise_neg(ctx, loss);
-  int rank = poly_uop_ndim(ctx, loss);
-  for (int i = 0; i < rank; i++)
-    axes[i] = i;
-  loss = poly_uop_elementwise_neg(ctx, poly_sum_axes_root(ctx, loss, axes, rank, false));
-  if (reduction == 1) return loss;
-  int mask_rank = poly_uop_ndim(ctx, mask);
-  for (int i = 0; i < mask_rank; i++)
-    axes[i] = i;
-  PolyUOp *count = poly_sum_axes_root(ctx, mask, axes, mask_rank, false);
-  return loss && count ? poly_uop_div(ctx, loss, count) : NULL;
+      poly_uop_ne(ctx, target, poly_uop_const_exact_int(ctx, POLY_WEAKINT, ignore_index));
+  PolyUOp *y = one_hot_along_dim(ctx, poly_unsqueeze_axis(ctx, target, -1), shape[ndim - 1], -1);
+  if (!lp || !mask || !y) return NULL;
+  PolyUOp *loss = poly_uop_sum_reduce(ctx, poly_uop_mul(ctx, lp, y), -1, false);
+  if (smoothing > 0) {
+    PolyUOp *mean = poly_uop_mean_reduce(ctx, lp, -1, false);
+    loss = poly_uop_add(
+        ctx, poly_uop_mul(ctx, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, 1.0 - smoothing), loss),
+        poly_uop_mul(ctx, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, smoothing), mean)
+    );
+  }
+  /* Ignore whole rows after smoothing. Multiplication by zero would retain NaNs. */
+  loss = poly_uop_where(ctx, mask, loss, poly_uop_const_int(ctx, 0));
+  loss = poly_uop_elementwise_neg(ctx, reduction ? pointwise_sum(ctx, loss) : loss);
+  return reduction == 2 ? poly_uop_div(ctx, loss, pointwise_sum(ctx, mask)) : loss;
 }
 
 PolyTensor *poly_tensor_sparse_categorical_crossentropy(

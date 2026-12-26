@@ -5473,8 +5473,7 @@ TEST(tensor, einsum_rank64_last_row_boundary) {
   ASSERT_NOT_NULL(rank64);
   ASSERT_INT_EQ(poly_uop_ndim(ctx, rank64), POLY_MAX_DIMS);
 
-  /* Place the rank-64 operand in the final row (index 7 of MAX_EINSUM_TENSORS=8)
-   * so any 1-byte NUL overflow past trace_specs[7] hits the ASan redzone. */
+  /* Exercise the terminator of the last operand at the maximum rank. */
   PolyUOp *inputs[8] = {scalar1, scalar1, scalar1, scalar1, scalar1, scalar1, scalar1, rank64};
   char formula[128];
   size_t pos = 0;
@@ -5535,6 +5534,21 @@ TEST(tensor, sequential_rand_realizations_keep_distinct_storage) {
     if (realized[i] != weights[i]) poly_tensor_release(realized[i]);
     poly_tensor_release(weights[i]);
   }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, einsum_output_axes_precede_contraction) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = make_buf(ctx, (int64_t[]){2, 3}, 2);
+  PolyUOp *b = make_buf(ctx, (int64_t[]){3, 4}, 2);
+  PolyUOp *out = poly_uop_einsum(ctx, "ab,bc->ca", (PolyUOp *[]){a, b}, 2);
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, out)[0], 4);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, out)[1], 2);
+  ASSERT_INT_EQ(out->op, POLY_OP_REDUCE);
+  ASSERT_INT_EQ(out->src[0]->op, POLY_OP_PERMUTE);
+  ASSERT_INT_EQ(out->src[0]->src[0]->op, POLY_OP_MUL);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -9531,6 +9545,30 @@ TEST(shape_uop, parity_softmax) {
   PolyUOp *x = make_buf(ctx, (int64_t[]){3, 4}, 2);
   PolyUOp *sm = poly_uop_softmax(ctx, x, -1);
   ASSERT_INT_EQ(check_shape_parity(ctx, sm), 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, sparse_loss_masks_ignored_rows_before_reduction) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  float values[] = {1, 2, 3, NAN, 0, 0};
+  int32_t labels[] = {2, -1};
+  PolyTensor *x =
+      poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, (int64_t[]){2, 3}, 2);
+  PolyTensor *y = poly_tensor_from_host(ctx, labels, sizeof(labels), POLY_INT32, (int64_t[]){2}, 1);
+  for (int smooth = 0; smooth <= 1; smooth++) {
+    PolyTensor *loss = poly_tensor_sparse_categorical_crossentropy(ctx, x, y, -1, 0.2 * smooth, 2);
+    ASSERT_NOT_NULL(loss);
+    ASSERT_INT_EQ(count_op_in_root(ctx, loss->uop_physical, POLY_OP_WHERE), 1);
+    float got;
+    ASSERT_INT_EQ(poly_tensor_read(ctx, loss, &got, sizeof(got)), 0);
+    ASSERT_TRUE(isfinite(got));
+    ASSERT_FLOAT_EQ(got, log(1.0 + exp(-1.0) + exp(-2.0)) + 0.2 * smooth, 1e-5);
+    poly_tensor_release(loss);
+  }
+  poly_tensor_release(y);
+  poly_tensor_release(x);
   poly_ctx_destroy(ctx);
   PASS();
 }

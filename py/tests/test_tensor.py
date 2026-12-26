@@ -1986,6 +1986,8 @@ def test_execution_virtual_one_hot_realize_preserves_roots():
     ('i...j,ji...->...', [(2, 3, 4, 5), (5, 2, 4)]),
     ('...ii->...i', [(2, 3, 3)]), ('...ii->...', [(2, 3, 3)]),
     ('IJ,JK->IK', [(2, 3), (3, 4)]),
+    ('ab,bc->ca', [(2, 3), (3, 4)]),
+    ('iijj->ji', [(2, 2, 3, 3)]), ('iii->', [(3, 3, 3)]),
 ])
 def test_execution_einsum_shapes_and_gradients(formula, shapes):
     arrays = [(np.arange(math.prod(s), dtype=np.float32) + 1).reshape(s) for s in shapes]
@@ -5417,6 +5419,23 @@ class TestSurfaceOwners:
         with pytest.raises(RuntimeError):
             x.gelu(approximate='invalid')
 
+    @pytest.mark.parametrize("smooth", [0.0, 0.2])
+    def test_sparse_loss_ignores_negative_one(self, smooth):
+        expected = np.log(1 + np.exp(-1) + np.exp(-2)) + smooth
+        x = Tensor([[1., 2., 3.], [3., 2., 1.]])
+        y = Tensor([2, -1])
+        loss = x.sparse_categorical_crossentropy(y, label_smoothing=smooth)
+        np.testing.assert_allclose(loss.item(), expected, rtol=1e-5)
+        (grad,) = loss.gradient(x)
+        row = np.exp([-2., -1., 0.])
+        row = row / row.sum() - [smooth / 3, smooth / 3, 1 - 2 * smooth / 3]
+        np.testing.assert_allclose(grad.numpy(), [row, [0., 0., 0.]], atol=1e-6)
+        bad = Tensor([[1., 2., 3.], [float('nan'), 0., 0.]])
+        np.testing.assert_allclose(
+            bad.sparse_categorical_crossentropy(y, label_smoothing=smooth, reduction='none').numpy(),
+            [expected, 0.], rtol=1e-5,
+        )
+
     def test_sparse_loss_options(self):
         x = Tensor([[1., 2., 3.], [3., 2., 1.]])
         y = Tensor([2, 99])
@@ -6752,10 +6771,8 @@ class TestMatmulAndLoss:
                 target = target.unsqueeze(classes_dim)._one_hot_along_dim(
                     logits.shape[classes_dim], classes_dim
                 )
-            target = (
-                (1 - label_smoothing) * target
-                + label_smoothing / int(target.shape[classes_dim])
-            )
+            if label_smoothing > 0:
+                target = (1 - label_smoothing) * target + label_smoothing / int(target.shape[classes_dim])
             reduced = logits.log_softmax(classes_dim).mul(target).sum(classes_dim)
             if reduction == 'none':
                 return -reduced
