@@ -76,19 +76,19 @@ static bool match_dot(PolyCtx *ctx, PolyUOp *u, PolyGemmDesc *d) {
       u->src[0]->op != POLY_OP_PERMUTE)
     return false;
   PolyUOp *order = u->src[0];
-  if (order->n_src != 1 || order->arg.kind != POLY_ARG_INT_TUPLE ||
-      order->src[0]->op != POLY_OP_MUL || order->src[0]->n_src != 2)
-    return false;
+  int64_t axes[POLY_MAX_DIMS];
+  int n = poly_uop_permute_order(order, axes, NULL);
+  if (n < 0 || order->src[0]->op != POLY_OP_MUL || order->src[0]->n_src != 2) return false;
   d->root = u;
   d->a = order->src[0]->src[0];
   d->b = order->src[0]->src[1];
   d->ad = poly_uop_ndim(ctx, d->a);
   d->bd = poly_uop_ndim(ctx, d->b);
   if (d->ad < 3 || d->ad > POLY_MAX_DIMS || d->bd < 2 || d->bd > d->ad ||
-      order->arg.int_tuple.n != d->ad || order->arg.int_tuple.vals[0] != d->ad - 1)
+      n != d->ad || axes[0] != d->ad - 1)
     return false;
   for (int i = 1; i < d->ad; i++)
-    if (order->arg.int_tuple.vals[i] != i - 1) return false;
+    if (axes[i] != i - 1) return false;
   if (!fixed_shape(ctx, d->a, d->ad, d->as) || !fixed_shape(ctx, d->b, d->bd, d->bs)) return false;
   d->K = d->as[d->ad - 1];
   d->N = d->bs[d->bd - 2];
@@ -115,8 +115,11 @@ static bool broadcast_axis(PolyCtx *ctx, PolyUOp *u, int axis) {
   PolyUOp *dim = poly_uop_shape_dim(ctx, u, axis);
   if (!dim || dim->op != POLY_OP_CONST || dim->arg.kind != POLY_ARG_INT) return false;
   if (dim->arg.i == 1) return true;
-  if (u->op == POLY_OP_PERMUTE && u->arg.kind == POLY_ARG_INT_TUPLE)
-    return broadcast_axis(ctx, u->src[0], u->arg.int_tuple.vals[axis]);
+  if (u->op == POLY_OP_PERMUTE) {
+    int64_t order[POLY_MAX_DIMS];
+    return axis < poly_uop_permute_order(u, order, NULL) &&
+           broadcast_axis(ctx, u->src[0], (int)order[axis]);
+  }
   if (u->op == POLY_OP_EXPAND)
     return broadcast_axis(
         ctx, u->src[0], axis - poly_uop_ndim(ctx, u) + poly_uop_ndim(ctx, u->src[0])
@@ -132,11 +135,10 @@ static bool match_contraction(PolyCtx *ctx, PolyUOp *u, PolyGemmDesc *d) {
       u->arg.reduce.op != POLY_OP_ADD || u->arg.reduce.num_axes != 1 || u->n_src != 1)
     return false;
   PolyUOp *product = u->src[0];
-  int64_t order[] = {0, 1, 2}, shape[3];
+  int64_t order[POLY_MAX_DIMS] = {0, 1, 2}, shape[3];
   if (poly_uop_ndim(ctx, product) != 3 || !fixed_shape(ctx, product, 3, shape)) return false;
-  if (product->op == POLY_OP_PERMUTE && product->arg.kind == POLY_ARG_INT_TUPLE &&
-      product->arg.int_tuple.n == 3) {
-    memcpy(order, product->arg.int_tuple.vals, sizeof(order));
+  if (product->op == POLY_OP_PERMUTE) {
+    if (poly_uop_permute_order(product, order, NULL) != 3) return false;
     product = product->src[0];
   }
   if (product->op != POLY_OP_MUL || product->n_src != 2) return false;

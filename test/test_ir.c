@@ -1666,3 +1666,34 @@ TEST(ir, round_trip_reshape) {
   free(bytes);
   PASS();
 }
+
+TEST(ir, permute_wire_tuple_restores_shape_operand) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_uop_reshape(ctx, poly_uop_buffer_f32(ctx, 6), (int64_t[]){2, 3}, 2);
+  PolyUOp *view = poly_uop_permute(ctx, x, (int64_t[]){1, 0}, 2);
+  PolyIrEntrypoint ep = {.name = "transpose", .sink = poly_uop_sink1(ctx, view)};
+  PolyIrSpec spec = {.ctx = ctx, .entrypoints = &ep, .n_entrypoints = 1}, copy = {0};
+  int len = 0, len2 = 0;
+  uint8_t *bytes = poly_ir_export(&spec, &len);
+  ASSERT_NOT_NULL(bytes);
+  /* PGIR's node count excludes the inline order STACK and both constants. */
+  ASSERT_TRUE(len >= 32);
+  ASSERT_INT_EQ(memcmp(bytes + 12, (uint8_t[]){8, 0, 0, 0}, 4), 0);
+  ASSERT_INT_EQ(poly_ir_import(bytes, len, &copy), 0);
+  PolyUOp *p = copy.entrypoints[0].sink->src[0];
+  ASSERT_INT_EQ(p->op, POLY_OP_PERMUTE);
+  ASSERT_INT_EQ(p->n_src, 2);
+  ASSERT_PTR_EQ(p, poly_uop_permute(copy.ctx, p->src[0], (int64_t[]){1, 0}, 2));
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(copy.ctx, p)[0], 3);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(copy.ctx, p)[1], 2);
+  uint8_t *again = poly_ir_export(&copy, &len2);
+  ASSERT_NOT_NULL(again);
+  ASSERT_INT_EQ(len2, len);
+  ASSERT_INT_EQ(memcmp(bytes, again, len), 0);
+  free(again);
+  free(bytes);
+  poly_ir_spec_free(&copy);
+  poly_ctx_destroy(copy.ctx);
+  poly_ctx_destroy(ctx);
+  PASS();
+}

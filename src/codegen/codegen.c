@@ -6263,22 +6263,6 @@ static PolyUOp *wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   return poly_uop(ctx, POLY_OP_WMMA, wmma->dtype, src, 3, wmma->arg);
 }
 
-static bool argsort_permutation(PolyUOp *permute, int64_t *inverse, int *ndim) {
-  if (!permute || permute->op != POLY_OP_PERMUTE || permute->arg.kind != POLY_ARG_INT_TUPLE ||
-      permute->arg.int_tuple.n < 0 || permute->arg.int_tuple.n > POLY_MAX_DIMS)
-    return false;
-  int n = permute->arg.int_tuple.n;
-  bool seen[POLY_MAX_DIMS] = {0};
-  for (int i = 0; i < n; i++) {
-    int64_t axis = permute->arg.int_tuple.vals[i];
-    if (axis < 0 || axis >= n || seen[axis]) return false;
-    seen[axis] = true;
-    inverse[axis] = i;
-  }
-  *ndim = n;
-  return true;
-}
-
 static PolyUOp *reshape_like(PolyCtx *ctx, PolyUOp *value, PolyUOp *shape_owner) {
   int ndim = poly_uop_ndim(ctx, shape_owner);
   if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
@@ -6295,12 +6279,12 @@ static PolyUOp *permute_wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings
   PolyUOp *wmma = poly_bind(b, "wmma"), *permute = poly_bind(b, "permute");
   PolyUOp *add = poly_bind(b, "add");
   int64_t inverse[POLY_MAX_DIMS];
-  int ndim = 0;
-  if (!wmma || !permute || !add || !argsort_permutation(permute, inverse, &ndim)) return NULL;
+  int ndim = poly_uop_permute_order(permute, NULL, inverse);
+  if (!wmma || !add || ndim < 0) return NULL;
   PolyUOp *moved_add = poly_uop_permute(ctx, add, inverse, ndim);
   PolyUOp *sum =
       moved_add ? poly_uop2(ctx, POLY_OP_ADD, wmma->dtype, wmma, moved_add, poly_arg_none()) : NULL;
-  return sum ? poly_uop_permute(ctx, sum, permute->arg.int_tuple.vals, ndim) : NULL;
+  return poly_uop_replace_src0(ctx, permute, sum);
 }
 
 static PolyUOp *permute_reshape_wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -6308,31 +6292,31 @@ static PolyUOp *permute_reshape_wmma_add(PolyCtx *ctx, PolyUOp *root, const Poly
   PolyUOp *wmma = poly_bind(b, "wmma"), *reshape = poly_bind(b, "reshape");
   PolyUOp *permute = poly_bind(b, "permute"), *add = poly_bind(b, "add");
   int64_t inverse[POLY_MAX_DIMS];
-  int ndim = 0;
-  if (!wmma || !reshape || !permute || !add || !argsort_permutation(permute, inverse, &ndim))
-    return NULL;
+  int ndim = poly_uop_permute_order(permute, NULL, inverse);
+  if (!wmma || !reshape || !add || ndim < 0) return NULL;
   PolyUOp *moved_add = poly_uop_permute(ctx, add, inverse, ndim);
   moved_add = moved_add ? reshape_like(ctx, moved_add, wmma) : NULL;
   PolyUOp *sum =
       moved_add ? poly_uop2(ctx, POLY_OP_ADD, wmma->dtype, wmma, moved_add, poly_arg_none()) : NULL;
   PolyUOp *reshaped = sum ? reshape_like(ctx, sum, reshape) : NULL;
-  return reshaped ? poly_uop_permute(ctx, reshaped, permute->arg.int_tuple.vals, ndim) : NULL;
+  return poly_uop_replace_src0(ctx, permute, reshaped);
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_wmma_add = NULL;
 static PolyPatternMatcher *poly_pm_wmma_add(void) {
   if (g_pm_wmma_add) return g_pm_wmma_add;
   PolyUPat *wmma = poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma"));
-  PolyUPat *permuted_wmma = poly_upat_op1(
+  PolyUPat *permuted_wmma = poly_upat_op2(
       POLY_OP_PERMUTE, poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma")),
-      "permute"
+      poly_upat_any(NULL), "permute"
   );
   PolyUPat *reshape_src[2] = {
       poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma")),
       poly_upat_any(NULL),
   };
-  PolyUPat *permuted_reshape_wmma = poly_upat_op1(
-      POLY_OP_PERMUTE, poly_upat_op(POLY_OP_RESHAPE, reshape_src, 2, "reshape"), "permute"
+  PolyUPat *permuted_reshape_wmma = poly_upat_op2(
+      POLY_OP_PERMUTE, poly_upat_op(POLY_OP_RESHAPE, reshape_src, 2, "reshape"),
+      poly_upat_any(NULL), "permute"
   );
   PolyRule rules[] = {
       {poly_upat_op2c(POLY_OP_ADD, wmma, poly_upat_any("add"), NULL), wmma_add},

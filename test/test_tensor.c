@@ -8906,9 +8906,12 @@ TEST(shape_uop, reduce_axis) {
   ASSERT_INT_EQ(r->n_src, 1);
   ASSERT_EQ(r->src[0]->op, POLY_OP_PERMUTE);
   ASSERT_PTR_EQ(r->src[0]->src[0], b);
-  ASSERT_INT_EQ(r->src[0]->arg.int_tuple.vals[0], 1);
-  ASSERT_INT_EQ(r->src[0]->arg.int_tuple.vals[1], 0);
-  ASSERT_INT_EQ(r->src[0]->arg.int_tuple.vals[2], 2);
+  ASSERT_INT_EQ(r->src[0]->n_src, 2);
+  ASSERT_INT_EQ(r->src[0]->src[1]->op, POLY_OP_STACK);
+  ASSERT_INT_EQ(r->src[0]->src[1]->n_src, 3);
+  ASSERT_INT_EQ(r->src[0]->src[1]->src[0]->arg.i, 1);
+  ASSERT_INT_EQ(r->src[0]->src[1]->src[1]->arg.i, 0);
+  ASSERT_INT_EQ(r->src[0]->src[1]->src[2]->arg.i, 2);
   ASSERT_INT_EQ(poly_uop_ndim(ctx, r), 2);
   ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, r)[0], 2);
   ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, r)[1], 4);
@@ -9929,7 +9932,8 @@ TEST(pe, cat_equal_width_uses_stack_flatten) {
   ASSERT_INT_EQ(out_val->op, POLY_OP_RESHAPE);
   ASSERT_INT_EQ(out_val->n_src, 2);
   ASSERT_INT_EQ(out_val->src[0]->op, POLY_OP_PERMUTE);
-  ASSERT_INT_EQ(out_val->src[0]->n_src, 1);
+  ASSERT_INT_EQ(out_val->src[0]->n_src, 2);
+  ASSERT_PTR_EQ(out_val->src[0]->src[1], poly_uop_static_shape_arg(ctx, (int64_t[]){1, 0, 2}, 3));
   ASSERT_INT_EQ(out_val->src[0]->src[0]->op, POLY_OP_STACK);
   ASSERT_INT_EQ(out_val->src[0]->src[0]->n_src, 2);
   ASSERT_TRUE(out_val->src[0]->src[0]->src[0] == a);

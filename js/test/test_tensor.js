@@ -5731,6 +5731,8 @@ async function runTensorTests(pg, createRuntime) {
     const direct = x.permute(0, 2, 1)
     const negative = x.permute(0, -1, 1)
     assert(direct.uop.key === negative.uop.key, 'negative permute graph differs')
+    const axes = direct.uop.src[1].src
+    assert(axes.length === 3 && axes.every(axis => axis.op === pg._core.ops.CONST))
     assertShape(direct.shape, [2, 4, 3])
     assert(x.permute(0, 1, 2) === x, 'identity permute must return self')
     let invalid = false

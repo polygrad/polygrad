@@ -995,19 +995,17 @@ static PolyUOp *multi_pm_movement(
     return ret;
   }
 
-  if (root->op == POLY_OP_PERMUTE && root->n_src == 1 && root->arg.kind == POLY_ARG_INT_TUPLE) {
-    int64_t new_axes[POLY_MAX_DIMS];
+  if (root->op == POLY_OP_PERMUTE) {
+    int64_t new_axes[POLY_MAX_DIMS], inverse[POLY_MAX_DIMS];
+    int n = poly_uop_permute_order(root, NULL, inverse);
     for (int i = 0; i < n_sharding; i++) {
-      new_axes[i] = -1;
-      for (int j = 0; j < root->arg.int_tuple.n; j++)
-        if (root->arg.int_tuple.vals[j] == axes[i]) new_axes[i] = j;
-      if (new_axes[i] < 0) {
+      if (axes[i] < 0 || axes[i] >= n) {
         *failed = true;
         return NULL;
       }
+      new_axes[i] = inverse[axes[i]];
     }
-    PolyUOp *local =
-        poly_uop_permute(ctx, multi->src[0], root->arg.int_tuple.vals, root->arg.int_tuple.n);
+    PolyUOp *local = poly_uop_replace_src0(ctx, root, multi->src[0]);
     PolyUOp *ret = local ? poly_uop_unshard(ctx, local, new_axes, ranges, n_sharding) : NULL;
     if (!ret) *failed = true;
     return ret;

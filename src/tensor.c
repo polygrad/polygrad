@@ -2747,12 +2747,10 @@ static bool tensor_assign_repeats(PolyCtx *ctx, PolyUOp *u) {
   for (; u && u->n_src && tensor_assign_anchor_op(u->op); u = u->src[0]) {
     if (u->op == POLY_OP_DETACH || u->op == POLY_OP_FLIP) continue;
     if (u->op == POLY_OP_PERMUTE && rank >= 0) {
-      if (u->arg.kind != POLY_ARG_INT_TUPLE || u->arg.int_tuple.n != rank) return true;
-      for (int i = 0; i < rank; i++) {
-        int64_t axis = u->arg.int_tuple.vals[i];
-        if (axis < 0 || axis >= rank) return true;
-        axes[axis] = selected[i];
-      }
+      int64_t order[POLY_MAX_DIMS];
+      if (poly_uop_permute_order(u, order, NULL) != rank) return true;
+      for (int i = 0; i < rank; i++)
+        axes[order[i]] = selected[i];
       memcpy(selected, axes, (size_t)rank * sizeof(*axes));
     } else if (u->op == POLY_OP_SHRINK || u->op == POLY_OP_EXPAND) {
       if (rank < 0) rank = poly_tensor_static_shape(ctx, u, selected);

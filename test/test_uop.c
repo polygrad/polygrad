@@ -18,6 +18,7 @@
 #include "../src/nn/optim.h"
 #include "../src/uop/movement.h"
 #include "../src/uop/ops.h"
+#include "../src/uop/spec.h"
 #include "../src/utils.h"
 #include "../src/bigint.h"
 #include "../src/uop/symbolic.h"
@@ -823,12 +824,16 @@ TEST(uop, graph_owner_permute_shape_rejects_partial_and_duplicate_axes) {
   PolyUOp *x = poly_uop_expand(ctx, poly_uop_const_float(ctx, 1.0), dims, 2);
   int64_t axes[] = {0, 0};
   for (int n = 1; n <= 2; n++) {
-    PolyUOp *bad = poly_uop1(ctx, POLY_OP_PERMUTE, x->dtype, x, poly_arg_int_tuple(axes, n));
+    PolyUOp *order = poly_uop_static_shape_arg(ctx, axes, n);
+    PolyUOp *bad = poly_uop2(ctx, POLY_OP_PERMUTE, x->dtype, x, order, poly_arg_none());
+    ASSERT_NOT_NULL(bad);
+    ASSERT_FALSE(poly_type_verify_tensor(ctx, bad));
     ASSERT_INT_EQ(poly_uop_ndim(ctx, bad), -1);
   }
   PolyUOp *scalar = poly_uop_const_float(ctx, 1.0);
   PolyUOp *empty =
-      poly_uop1(ctx, POLY_OP_PERMUTE, scalar->dtype, scalar, poly_arg_int_tuple(NULL, 0));
+      poly_uop2(ctx, POLY_OP_PERMUTE, scalar->dtype, scalar,
+                poly_uop_static_shape_arg(ctx, NULL, 0), poly_arg_none());
   ASSERT_INT_EQ(poly_uop_ndim(ctx, empty), 0);
   poly_ctx_destroy(ctx);
   PASS();
@@ -2068,21 +2073,14 @@ TEST(uop, mop_cleanup_matches_current_tinygrad_topology) {
   PolyUOp *nested = poly_uop2(ctx, POLY_OP_RESHAPE, POLY_FLOAT32, base, shape6, poly_arg_none());
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, nested, poly_mop_cleanup()), stack6);
 
-  int64_t identity_vals[] = {0, 1};
-  PolyArg identity = {
-      .kind = POLY_ARG_INT_TUPLE,
-      .int_tuple = {.vals = identity_vals, .n = 2},
-  };
-  PolyUOp *noop_permute = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, base, identity);
+  PolyUOp *identity = poly_uop_static_shape_arg(ctx, (int64_t[]){0, 1}, 2);
+  PolyUOp *noop_permute =
+      poly_uop2(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, base, identity, poly_arg_none());
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, noop_permute, poly_mop_cleanup()), base);
 
   int64_t swap_vals[] = {1, 0};
-  PolyArg swap = {
-      .kind = POLY_ARG_INT_TUPLE,
-      .int_tuple = {.vals = swap_vals, .n = 2},
-  };
-  PolyUOp *swap_once = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, base, swap);
-  PolyUOp *swap_twice = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, swap_once, swap);
+  PolyUOp *swap_once = poly_uop_permute(ctx, base, swap_vals, 2);
+  PolyUOp *swap_twice = poly_uop_permute(ctx, swap_once, swap_vals, 2);
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, swap_twice, poly_mop_cleanup()), base);
 
   PolyUOp *stack3_src[3] = {lanes[0], lanes[1], lanes[2]};
@@ -2167,11 +2165,18 @@ TEST(uop, permute_mixin_identity_and_negative_axes) {
   PolyUOp *swap = poly_uop_permute(ctx, base, (int64_t[]){1, 0}, 2);
   ASSERT_NOT_NULL(swap);
   ASSERT_INT_EQ(swap->op, POLY_OP_PERMUTE);
-  ASSERT_INT_EQ(swap->n_src, 1);
+  ASSERT_INT_EQ(swap->n_src, 2);
   ASSERT_PTR_EQ(swap->src[0], base);
-  ASSERT_INT_EQ(swap->arg.int_tuple.n, 2);
-  ASSERT_INT_EQ(swap->arg.int_tuple.vals[0], 1);
-  ASSERT_INT_EQ(swap->arg.int_tuple.vals[1], 0);
+  ASSERT_INT_EQ(swap->arg.kind, POLY_ARG_NONE);
+  PolyUOp *axes = swap->src[1];
+  ASSERT_INT_EQ(axes->op, POLY_OP_STACK);
+  ASSERT_INT_EQ(axes->n_src, 2);
+  for (int i = 0; i < 2; i++) {
+    ASSERT_INT_EQ(axes->src[i]->op, POLY_OP_CONST);
+    ASSERT_TRUE(poly_dtype_eq(axes->src[i]->dtype, POLY_WEAKINT));
+    ASSERT_INT_EQ(axes->src[i]->arg.i, 1 - i);
+  }
+  ASSERT_TRUE(poly_type_verify_tensor(ctx, swap));
   ASSERT_PTR_EQ(poly_uop_permute(ctx, base, (int64_t[]){-1, -2}, 2), swap);
   PolyUOp *scalar = poly_uop_const_float(ctx, 1.0);
   ASSERT_PTR_EQ(poly_uop_permute(ctx, scalar, NULL, 0), scalar);
@@ -2807,15 +2812,15 @@ TEST(uop, device_property_collection_preserves_tuple_and_replacement) {
 
 TEST(uop, create_int_tuple_arg) {
   PolyCtx *ctx = poly_ctx_new();
-  int64_t perm[] = {1, 0, 2};
+  int64_t perm[] = {1, 0, 1};
   PolyArg arg = {.kind = POLY_ARG_INT_TUPLE, .int_tuple = {perm, 3}};
   PolyUOp *a = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(1.0));
-  PolyUOp *u = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, a, arg);
+  PolyUOp *u = poly_uop1(ctx, POLY_OP_FLIP, POLY_FLOAT32, a, arg);
   ASSERT_EQ(u->arg.kind, POLY_ARG_INT_TUPLE);
   ASSERT_INT_EQ(u->arg.int_tuple.n, 3);
   ASSERT_INT_EQ(u->arg.int_tuple.vals[0], 1);
   ASSERT_INT_EQ(u->arg.int_tuple.vals[1], 0);
-  ASSERT_INT_EQ(u->arg.int_tuple.vals[2], 2);
+  ASSERT_INT_EQ(u->arg.int_tuple.vals[2], 1);
   /* should be arena-copied */
   ASSERT_PTR_NEQ(u->arg.int_tuple.vals, perm);
   poly_ctx_destroy(ctx);
@@ -2933,8 +2938,8 @@ TEST(uop, cse_int_tuple) {
   int64_t perm2[] = {1, 0};
   PolyArg arg1 = {.kind = POLY_ARG_INT_TUPLE, .int_tuple = {perm1, 2}};
   PolyArg arg2 = {.kind = POLY_ARG_INT_TUPLE, .int_tuple = {perm2, 2}};
-  PolyUOp *u1 = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, a, arg1);
-  PolyUOp *u2 = poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, a, arg2);
+  PolyUOp *u1 = poly_uop1(ctx, POLY_OP_FLIP, POLY_FLOAT32, a, arg1);
+  PolyUOp *u2 = poly_uop1(ctx, POLY_OP_FLIP, POLY_FLOAT32, a, arg2);
   ASSERT_PTR_EQ(u1, u2);
   poly_ctx_destroy(ctx);
   PASS();

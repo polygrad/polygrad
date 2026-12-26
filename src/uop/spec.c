@@ -338,6 +338,7 @@ static bool verify_tensor_uop(PolyCtx *ctx, PolyUOp *u) {
   case POLY_OP_SHRINK:
     return u->n_src == 3 && same_shape(ctx, u->src[1], u->src[2]);
   case POLY_OP_PERMUTE:
+    return poly_uop_permute_order(u, NULL, NULL) >= 2;
   case POLY_OP_FLIP:
     return u->n_src == 1 && u->arg.kind == POLY_ARG_INT_TUPLE;
   case POLY_OP_REDUCE:

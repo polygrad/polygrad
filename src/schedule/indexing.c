@@ -391,16 +391,11 @@ bool poly_apply_movement_op(
 
   /* PERMUTE: reorder ranges by inverse permutation */
   case POLY_OP_PERMUTE: {
-    if (arg.kind != POLY_ARG_INT_TUPLE) return false;
-    int n = arg.int_tuple.n;
-    if (n < 0 || n > POLY_MAX_DIMS || n_out < n) return false;
-    bool seen[POLY_MAX_DIMS] = {false};
-    for (int i = 0; i < n; i++) {
-      int64_t p = arg.int_tuple.vals[i];
-      if (p < 0 || p >= n || seen[p]) return false;
-      seen[p] = true;
-      in_rngs[p] = out_rngs[i];
-    }
+    int64_t order[POLY_MAX_DIMS];
+    int n = poly_uop_permute_order(movement, order, NULL);
+    if (n < 0 || n_out < n) return false;
+    for (int i = 0; i < n; i++)
+      in_rngs[order[i]] = out_rngs[i];
     *n_in_out = n;
     return true;
   }

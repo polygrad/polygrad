@@ -321,6 +321,9 @@ const int64_t *poly_uop_max_shape_dims(PolyCtx *ctx, const PolyUOp *u);
 PolyUOp *poly_uop_shape_dim(PolyCtx *ctx, const PolyUOp *u, int dim);
 /* Current tinygrad uop/ops.py:shape_to_shape_arg. */
 PolyUOp *poly_shape_to_shape_arg(PolyCtx *ctx, PolyUOp **items, int n_items);
+PolyUOp *poly_uop_static_shape_arg(PolyCtx *ctx, const int64_t *dims, int ndim);
+/* Decode PERMUTE.marg. Each optional output must have POLY_MAX_DIMS entries. */
+int poly_uop_permute_order(const PolyUOp *u, int64_t *order, int64_t *inverse);
 /* Current tinygrad uop/ops.py:_broadcast_shape over UOp source shapes. */
 int poly_uop_broadcast_shape(
     PolyCtx *ctx,
@@ -406,6 +409,15 @@ uint8_t *poly_uop_key(PolyCtx *ctx, PolyUOp *root, size_t *size);
 int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live);
 bool poly_uop_storage_contains(PolyCtx *ctx, const void *ptr);
 void poly_uop_storage_destroy_all(PolyCtx *ctx);
+
+/* Rebuild a movement or arithmetic node with a new first operand.
+ * Keep shape, axis and other operands intact even if their count changes. */
+static inline PolyUOp *poly_uop_replace_src0(PolyCtx *ctx, PolyUOp *u, PolyUOp *value) {
+  if (!u || !value || !u->n_src || u->n_src > 3) return NULL;
+  PolyUOp *src[3] = {value};
+  for (int i = 1; i < u->n_src; i++) src[i] = u->src[i];
+  return poly_uop_replace_src(ctx, u, src);
+}
 
 /* Extract !x from the value graph (x == false) or a lowered/raw UOp
  * (x != true). A comparison against numeric zero need not be a negation. */

@@ -1,6 +1,7 @@
 /* UOp movement cleanup (tinygrad/uop/movement.py). */
 
 #include "uop/movement.h"
+#include "mixin/movement.h"
 #include <stdlib.h>
 
 static PolyUOp *replace_srcs(PolyCtx *ctx, PolyUOp *u, PolyUOp **src, int n_src) {
@@ -45,36 +46,23 @@ static PolyUOp *remove_noop_reshape(PolyCtx *ctx, PolyUOp *reshape, const PolyBi
 
 static PolyUOp *merge_permute(PolyCtx *ctx, PolyUOp *permute, const PolyBindings *bindings) {
   (void)bindings;
-  if (!permute || permute->op != POLY_OP_PERMUTE || permute->n_src != 1 ||
-      permute->arg.kind != POLY_ARG_INT_TUPLE)
-    return NULL;
+  if (!permute || permute->n_src != 2) return NULL;
   PolyUOp *inner = permute->src[0];
-  if (!inner || inner->op != POLY_OP_PERMUTE || inner->n_src != 1 ||
-      inner->arg.kind != POLY_ARG_INT_TUPLE || permute->arg.int_tuple.n != inner->arg.int_tuple.n)
-    return NULL;
-  int n = permute->arg.int_tuple.n;
-  int64_t composed[POLY_MAX_DIMS];
-  if (n < 0 || n > POLY_MAX_DIMS) return NULL;
-  for (int i = 0; i < n; i++) {
-    int64_t axis = permute->arg.int_tuple.vals[i];
-    if (axis < 0 || axis >= n) return NULL;
-    composed[i] = inner->arg.int_tuple.vals[axis];
-  }
-  PolyArg arg = {.kind = POLY_ARG_INT_TUPLE, .int_tuple = {.vals = composed, .n = n}};
-  return poly_uop_tagged_arg(
-      ctx, inner->op, inner->dtype, inner->src, inner->n_src, arg, inner->tag, inner->tag_arg
-  );
+  if (inner->op != POLY_OP_PERMUTE) return NULL;
+  int64_t outer[POLY_MAX_DIMS], order[POLY_MAX_DIMS];
+  int n = poly_uop_permute_order(permute, outer, NULL);
+  if (n < 0 || n != poly_uop_permute_order(inner, order, NULL)) return NULL;
+  for (int i = 0; i < n; i++)
+    outer[i] = order[outer[i]];
+  return poly_uop_permute(ctx, inner->src[0], outer, n);
 }
 
 static PolyUOp *remove_noop_permute(PolyCtx *ctx, PolyUOp *permute, const PolyBindings *bindings) {
-  (void)ctx;
-  (void)bindings;
-  if (!permute || permute->op != POLY_OP_PERMUTE || permute->n_src != 1 ||
-      permute->arg.kind != POLY_ARG_INT_TUPLE)
-    return NULL;
-  for (int i = 0; i < permute->arg.int_tuple.n; i++)
-    if (permute->arg.int_tuple.vals[i] != i) return NULL;
-  return permute->src[0];
+  int64_t order[POLY_MAX_DIMS];
+  int n = poly_uop_permute_order(permute, order, NULL);
+  for (int i = 0; i < n; i++)
+    if (order[i] != i) return NULL;
+  return n >= 0 ? permute->src[0] : NULL;
 }
 
 static PolyUOp *stack_of_ordered_indexes(

@@ -25,9 +25,8 @@ bool poly_kernel_match_segment(PolyCtx *ctx, PolyUOp *u, PolySegmentDesc *d) {
       !poly_dtype_eq(u->dtype, POLY_FLOAT32))
     return false;
   PolyUOp *p = u->src[0];
-  if (p->op != POLY_OP_PERMUTE || p->arg.kind != POLY_ARG_INT_TUPLE || p->arg.int_tuple.n != 3 ||
-      p->arg.int_tuple.vals[0] != 1 || p->arg.int_tuple.vals[1] != 0 ||
-      p->arg.int_tuple.vals[2] != 2)
+  int64_t order[POLY_MAX_DIMS];
+  if (poly_uop_permute_order(p, order, NULL) != 3 || order[0] != 1 || order[1] != 0 || order[2] != 2)
     return false;
   PolyUOp *w = p->src[0];
   if (w->op != POLY_OP_WHERE || w->n_src != 3 || w->src[2]->op != POLY_OP_CONST) return false;

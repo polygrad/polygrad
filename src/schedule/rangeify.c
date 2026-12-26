@@ -2778,11 +2778,12 @@ static bool gather_axis_candidate(
   if (stage == GATHER_UNIFORM && u->op == POLY_OP_CONST) return true;
   if (!u->n_src) return false;
   /* A freshly constructed permutation can precede shape caching. Its
-   * tuple already describes the rank and the source axis exactly. */
-  if (u->op == POLY_OP_PERMUTE && u->arg.kind == POLY_ARG_INT_TUPLE) {
-    int rank = u->arg.int_tuple.n;
-    if (rank > POLY_MAX_DIMS || trailing < 0 || trailing >= rank) return false;
-    int64_t mapped = u->arg.int_tuple.vals[rank - 1 - trailing];
+   * order already describes the rank and the source axis exactly. */
+  if (u->op == POLY_OP_PERMUTE) {
+    int64_t order[POLY_MAX_DIMS];
+    int rank = poly_uop_permute_order(u, order, NULL);
+    if (trailing < 0 || trailing >= rank) return false;
+    int64_t mapped = order[rank - 1 - trailing];
     return mapped >= 0 && mapped < rank &&
            gather_axis_candidate(ctx, u->src[0], rank - 1 - (int)mapped, stage, budget, depth + 1);
   }
@@ -2990,8 +2991,8 @@ static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce) {
   int budget = GATHER_QUERY_INPUTS;
   PolyUOp *body = reduce->src[0];
   if (!body) return false;
-  int rank = body->op == POLY_OP_PERMUTE && body->arg.kind == POLY_ARG_INT_TUPLE
-                 ? body->arg.int_tuple.n
+  int rank = body->op == POLY_OP_PERMUTE
+                 ? poly_uop_permute_order(body, NULL, NULL)
                  : poly_ctx_peek_shape(owner, body).ndim;
   return rank > 0 && gather_axis_candidate(owner, body, rank - 1, GATHER_VALUE, &budget, 0);
 }

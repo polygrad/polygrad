@@ -263,17 +263,11 @@ bool poly_uop_axis_cached(PolyCtx *ctx, const PolyUOp *u, PolyMap *cache, int *o
           axis = new_axis;
         }
       }
-    } else if (has_axis && u->op == POLY_OP_PERMUTE && u->arg.kind == POLY_ARG_INT_TUPLE) {
-      int new_axis = -1;
-      for (int i = 0; i < u->arg.int_tuple.n; i++)
-        if (u->arg.int_tuple.vals[i] == axis) {
-          new_axis = i;
-          break;
-        }
-      if (new_axis < 0)
-        has_axis = false;
-      else
-        axis = new_axis;
+    } else if (has_axis && u->op == POLY_OP_PERMUTE) {
+      int64_t inverse[POLY_MAX_DIMS];
+      int n = poly_uop_permute_order(u, NULL, inverse);
+      has_axis = axis >= 0 && axis < n;
+      if (has_axis) axis = (int)inverse[axis];
     }
   }
 
@@ -1171,26 +1165,15 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
   }
 
   /* PERMUTE: reorder src[0] shape */
-  if (op == POLY_OP_PERMUTE && u->n_src >= 1 && u->arg.kind == POLY_ARG_INT_TUPLE) {
-    int8_t in_ndim = SRC_NDIM(0);
-    if (in_ndim < 0) {
-      return make_entry_none(ctx);
-    }
-    int n = u->arg.int_tuple.n;
-    if (!rank_tuple_valid(u->arg.int_tuple.vals, n) || n != in_ndim) return make_entry_none(ctx);
-    int64_t dims[POLY_MAX_DIMS];
-    bool seen[POLY_MAX_DIMS] = {false};
-    for (int i = 0; i < n; i++) {
-      int64_t idx = u->arg.int_tuple.vals[i];
-      if (idx < 0 || idx >= in_ndim || seen[idx]) return make_entry_none(ctx);
-      seen[idx] = true;
-      dims[i] = SRC_DIMS(0)[idx];
-    }
+  if (op == POLY_OP_PERMUTE) {
+    int64_t order[POLY_MAX_DIMS], dims[POLY_MAX_DIMS];
+    int n = poly_uop_permute_order(u, order, NULL);
+    if (n < 0 || n != SRC_NDIM(0)) return make_entry_none(ctx);
     PolyUOp *dim_uops[POLY_MAX_DIMS];
     PolyUOp *const *in_dim_uops = SRC_DIM_UOPS(0);
     for (int i = 0; i < n; i++) {
-      int64_t idx = u->arg.int_tuple.vals[i];
-      dim_uops[i] = in_dim_uops ? in_dim_uops[idx] : NULL;
+      dims[i] = SRC_DIMS(0)[order[i]];
+      dim_uops[i] = in_dim_uops ? in_dim_uops[order[i]] : NULL;
     }
     return make_entry_dims_uops(ctx, dims, dim_uops, n);
   }

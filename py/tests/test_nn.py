@@ -542,7 +542,7 @@ class TestLayerNorm:
         assert graph_op_counts(out.uop) == {
             "ADD": 3,
             "BUFFER": 3,
-            "CONST": 7,
+            "CONST": 8,
             "COPY": 1,
             "MUL": 6,
             "PERMUTE": 4,
@@ -550,7 +550,7 @@ class TestLayerNorm:
             "REDUCE": 2,
             "RESHAPE": 3,
             "SQRT": 1,
-            "STACK": 2,
+            "STACK": 5,
         }
         nhwc = xv.transpose(0, 2, 3, 1)
         centered = nhwc - nhwc.mean(axis=-1, keepdims=True)

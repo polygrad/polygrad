@@ -52,14 +52,6 @@ static bool movement_shape_is_identity(
   return true;
 }
 
-static PolyUOp *static_shape_arg(PolyCtx *ctx, const int64_t *dims, int ndim) {
-  if (!ctx || !rank_tuple_valid(dims, ndim)) return NULL;
-  PolyUOp *vals[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++)
-    vals[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(dims[i]));
-  return poly_shape_to_shape_arg(ctx, vals, ndim);
-}
-
 PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, const int64_t *dims, int ndim) {
   if (!ctx || !src || !rank_tuple_valid(dims, ndim)) return NULL;
   if (poly_uop_ndim(ctx, src) == ndim) {
@@ -68,7 +60,7 @@ PolyUOp *poly_uop_reshape(PolyCtx *ctx, PolyUOp *src, const int64_t *dims, int n
       if (!shape_value_is_const(poly_uop_shape_dim(ctx, src, i), dims[i])) same = false;
     if (same) return src;
   }
-  PolyUOp *shape = static_shape_arg(ctx, dims, ndim);
+  PolyUOp *shape = poly_uop_static_shape_arg(ctx, dims, ndim);
   if (!shape) return NULL;
   PolyUOp *srcs[2] = {src, shape};
   return poly_uop(ctx, POLY_OP_RESHAPE, src->dtype, srcs, 2, poly_arg_none());
@@ -228,11 +220,8 @@ PolyUOp *poly_uop_permute(PolyCtx *ctx, PolyUOp *src, int64_t *perm, int ndim) {
     if (axis != i) identity = false;
   }
   if (identity) return src;
-  PolyArg arg;
-  arg.kind = POLY_ARG_INT_TUPLE;
-  arg.int_tuple.vals = order;
-  arg.int_tuple.n = ndim;
-  return poly_uop1(ctx, POLY_OP_PERMUTE, src->dtype, src, arg);
+  PolyUOp *axes = poly_uop_static_shape_arg(ctx, order, ndim);
+  return axes ? poly_uop2(ctx, POLY_OP_PERMUTE, src->dtype, src, axes, poly_arg_none()) : NULL;
 }
 
 PolyUOp *poly_uop_stack_axis(PolyCtx *ctx, PolyUOp **src, int n_src, int dim) {

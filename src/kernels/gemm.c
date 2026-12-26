@@ -210,9 +210,8 @@ PolyUOp *poly_kernel_probabilities_lower(PolyCtx *ctx, const PolyGemmDesc *d) {
   PolyUOp *stored = poly_uop_contiguous(ctx, p);
   /* Rebuild the matched dot spine; recursive substitution of p -> contiguous(p)
    * would follow the replacement into itself. */
-  PolyUOp *left = stored ? poly_uop_replace_src(ctx, a, (PolyUOp *[]){stored, a->src[1]}) : NULL;
-  PolyUOp *product = dot->src[0]->src[0];
-  product = left ? poly_uop_replace_src(ctx, product, (PolyUOp *[]){left, product->src[1]}) : NULL;
-  PolyUOp *order = product ? poly_uop_replace_src(ctx, dot->src[0], &product) : NULL;
-  return order ? poly_uop_replace_src(ctx, dot, &order) : NULL;
+  PolyUOp *left = poly_uop_replace_src0(ctx, a, stored);
+  PolyUOp *product = poly_uop_replace_src0(ctx, dot->src[0]->src[0], left);
+  PolyUOp *order = poly_uop_replace_src0(ctx, dot->src[0], product);
+  return poly_uop_replace_src0(ctx, dot, order);
 }

@@ -8674,7 +8674,9 @@ TEST(codegen, program_spec_rejects_movement_ops_like_tinygrad) {
   ASSERT_TRUE(poly_type_verify_program(ctx, valid));
 
   PolyUOp *permute =
-      poly_uop1(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, param, poly_arg_int_tuple((int64_t[]){0}, 1));
+      poly_uop2(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, param,
+                poly_uop_static_shape_arg(ctx, (int64_t[]){1, 0}, 2), poly_arg_none());
+  ASSERT_NOT_NULL(permute);
   PolyUOp *invalid = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, permute, poly_arg_none());
   ASSERT_FALSE(poly_type_verify_program(ctx, invalid));
 

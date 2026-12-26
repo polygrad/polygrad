@@ -219,10 +219,7 @@ static PolyUOp *poly_transform_to_call_rebuild_view(
   for (int i = views ? views->n : 0; i && view;) {
     PolyUOp *step = views->items[--i];
     if (step->op == POLY_OP_CONTIGUOUS) continue;
-    if (step->n_src < 1 || step->n_src > 3) return NULL;
-    PolyUOp *src[] = {
-        view, step->n_src > 1 ? step->src[1] : NULL, step->n_src > 2 ? step->src[2] : NULL};
-    view = poly_uop_replace_src(ctx, step, src);
+    view = poly_uop_replace_src0(ctx, step, view);
   }
   return view;
 }
@@ -1125,13 +1122,9 @@ static PolyUOp *copy_disk_view(PolyCtx *ctx, PolyUOp *copy, PolyDevice target) {
   /* Replace only the data operand. PAD and SHRINK have two additional
    * shape operands. A BITCAST can change item size, so copy its input dtype.
    * The original COPY tag must not publish the untransformed storage. */
-  PolyUOp *src[3];
-  if (copy->n_src != 1 || view->n_src < 1 || view->n_src > 3) return NULL;
-  src[0] = poly_uop1(ctx, POLY_OP_COPY, view->src[0]->dtype, view->src[0], copy->arg);
-  if (!src[0]) return NULL;
-  for (int i = 1; i < view->n_src; i++)
-    src[i] = view->src[i];
-  return poly_uop_replace_src(ctx, view, src);
+  if (copy->n_src != 1 || !view->n_src) return NULL;
+  PolyUOp *base = poly_uop1(ctx, POLY_OP_COPY, view->src[0]->dtype, view->src[0], copy->arg);
+  return poly_uop_replace_src0(ctx, view, base);
 }
 
 typedef enum { CALLIFY_TAG, CALLIFY_EARLY, CALLIFY_FINALIZE } CallifyPass;

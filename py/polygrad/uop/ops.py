@@ -312,6 +312,20 @@ class UOp:
         return _shape_from_uop(self.ctx, self.raw)
 
     @property
+    def as_shape(self):
+        lanes = self.src if self.op == Ops.STACK else (self,)
+        return tuple(v.val if v.op == Ops.CONST else v.ssimplify() for v in lanes)
+
+    @property
+    def marg(self):
+        if self.op in (Ops.RESHAPE, Ops.EXPAND, Ops.PERMUTE):
+            return self.src[1].as_shape
+        if self.op in (Ops.PAD, Ops.SHRINK):
+            _, offsets, sizes = self.src
+            return tuple(zip(offsets.as_shape, sizes.as_shape))
+        raise RuntimeError(f'{self.op} is not a MovementOp')
+
+    @property
     def ndim(self):
         return len(self.shape)
 

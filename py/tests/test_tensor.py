@@ -5903,6 +5903,12 @@ class TestMatmulAndLoss:
         keyword = x.permute(order=(0, 2, 1))
         negative = x.permute(0, -1, 1)
         assert keyword.uop.raw == negative.uop.raw
+        assert keyword.uop.arg is None
+        assert keyword.uop.src[1].as_shape == keyword.uop.marg == (0, 2, 1)
+        assert x.reshape(2, 12).uop.marg == (2, 12)
+        assert x[:, 1:, :].uop.marg == ((0, 2), (1, 2), (0, 4))
+        with pytest.raises(RuntimeError, match='not a MovementOp'):
+            _ = (x + 1).uop.marg
         assert keyword.shape == (2, 4, 3)
         assert x.permute(0, 1, 2) is x
         with pytest.raises(RuntimeError, match='not a valid permutation'):

@@ -1067,19 +1067,15 @@ static bool uop_rank_arg_valid(PolyOps op, PolyUOp **src, int n_src, PolyArg arg
             (arg.kind == POLY_ARG_STRING_TUPLE &&
              string_tuple_valid(arg.string_tuple.vals, arg.string_tuple.n)));
   case POLY_OP_RESHAPE:
-    /* Pinned spec.py accepts any shape-value UOp in src[1]. UOp.as_shape
-     * decodes CONST, STACK, and scalar symbolic expressions (ops.py:697-700). */
-    return arg.kind == POLY_ARG_NONE && n_src == 2 && src && shape_value_rank_valid(src[1]);
+  case POLY_OP_EXPAND:
   case POLY_OP_PERMUTE:
-    return arg.kind == POLY_ARG_INT_TUPLE && rank_tuple_valid(arg.int_tuple.vals, arg.int_tuple.n);
+    return arg.kind == POLY_ARG_NONE && n_src == 2 && src && shape_value_rank_valid(src[1]);
   case POLY_OP_FLIP:
     if (arg.kind != POLY_ARG_INT_TUPLE || !rank_tuple_valid(arg.int_tuple.vals, arg.int_tuple.n))
       return false;
     for (int i = 0; i < arg.int_tuple.n; i++)
       if (arg.int_tuple.vals[i] != 0 && arg.int_tuple.vals[i] != 1) return false;
     return true;
-  case POLY_OP_EXPAND:
-    return arg.kind == POLY_ARG_NONE && n_src == 2 && src && shape_value_rank_valid(src[1]);
   case POLY_OP_SHRINK:
     return arg.kind == POLY_ARG_NONE && n_src == 3 && src && shape_value_rank_valid(src[1]) &&
            shape_value_rank_valid(src[2]);
@@ -1621,6 +1617,34 @@ PolyUOp *poly_shape_to_shape_arg(PolyCtx *ctx, PolyUOp **items, int n_items) {
   return poly_uop(
       ctx, POLY_OP_STACK, n_items == 0 ? POLY_VOID : POLY_WEAKINT, items, n_items, poly_arg_none()
   );
+}
+
+PolyUOp *poly_uop_static_shape_arg(PolyCtx *ctx, const int64_t *dims, int ndim) {
+  if (!ctx || !rank_tuple_valid(dims, ndim)) return NULL;
+  PolyUOp *vals[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++)
+    vals[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(dims[i]));
+  return poly_shape_to_shape_arg(ctx, vals, ndim);
+}
+
+/* Every nontrivial order is a STACK of constant weak integers. Shape,
+ * indexing and the gradient must agree on the same bijection. */
+int poly_uop_permute_order(const PolyUOp *u, int64_t *order, int64_t *inverse) {
+  if (!u || u->op != POLY_OP_PERMUTE || u->n_src != 2 || u->arg.kind != POLY_ARG_NONE) return -1;
+  PolyUOp *axes = u->src[1];
+  if (axes->op != POLY_OP_STACK || axes->n_src > POLY_MAX_DIMS) return -1;
+  bool seen[POLY_MAX_DIMS] = {false};
+  for (int i = 0; i < axes->n_src; i++) {
+    PolyUOp *a = axes->src[i];
+    if (a->op != POLY_OP_CONST || a->arg.kind != POLY_ARG_INT ||
+        !poly_dtype_eq(a->dtype, POLY_WEAKINT)) return -1;
+    int64_t k = a->arg.i;
+    if (k < 0 || k >= axes->n_src || seen[k]) return -1;
+    seen[k] = true;
+    if (order) order[i] = k;
+    if (inverse) inverse[k] = i;
+  }
+  return axes->n_src;
 }
 
 int poly_uop_broadcast_shape(

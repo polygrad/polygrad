@@ -13,6 +13,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ir.h"
 #include "ctx.h"
+#include "hashmap.h"
+#include "utils.h"
 #include "engine/schedule.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -48,8 +50,40 @@ static PolyUOp **ir_toposort(PolyCtx *ctx, PolyUOp *root, int *count, bool scrat
   }
   if (ir_topo_fail_after > 0) ir_topo_fail_after--;
 #endif
-  return scratch ? poly_toposort_scratch(ctx, root, count)
-                 : poly_uop_toposort_alloc(ctx, root, count);
+  PolyUOp **nodes = scratch ? poly_toposort_scratch(ctx, root, count)
+                            : poly_uop_toposort_alloc(ctx, root, count);
+  if (!nodes) return NULL;
+  int i = 0;
+  while (i < *count && nodes[i]->op != POLY_OP_PERMUTE) i++;
+  if (i == *count) return nodes;
+
+  /* PGIR encodes the order inline. Drop only the nodes that become
+   * unreachable on the wire. An axis can also occur in another shape. */
+  PolyMap *live = poly_map_try_new((size_t)*count);
+  if (!live) goto fail;
+  for (i = *count - 1; i >= 0; i--) {
+    PolyUOp *u = nodes[i];
+    if (u != root && !poly_map_get(live, poly_ptr_hash(u), u, poly_ptr_eq)) {
+      nodes[i] = NULL;
+      continue;
+    }
+    int ns = u->op == POLY_OP_PERMUTE ? 1 : u->n_src;
+    for (int j = 0; j < ns; j++) {
+      PolyUOp *v = u->src[j];
+      if (!poly_map_try_set(live, poly_ptr_hash(v), v, v, poly_ptr_eq)) goto fail;
+    }
+  }
+  int n = 0;
+  for (i = 0; i < *count; i++)
+    if (nodes[i]) nodes[n++] = nodes[i];
+  *count = n;
+  poly_map_destroy(live);
+  return nodes;
+fail:
+  poly_map_destroy(live);
+  if (!scratch) poly_uop_toposort_free(nodes);
+  *count = 0;
+  return NULL;
 }
 
 typedef struct {
@@ -1045,14 +1079,31 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
   /* Node table */
   for (int i = 0; i < n_nodes; i++) {
     PolyUOp *u = topo[i];
+    /* PGIR stores the axis tuple inline. Keep files readable by older
+     * readers even though PERMUTE now carries a second graph input. */
+    PolyArg arg = u->arg;
+    int64_t axes[POLY_MAX_DIMS];
+    int n_src = u->n_src;
+    if (u->op == POLY_OP_PERMUTE) {
+      int n = poly_uop_permute_order(u, axes, NULL);
+      if (n < 0) {
+        free(node_map);
+        if (topo_is_heap) free(topo);
+        st_free(&strings);
+        free(buf.data);
+        return NULL;
+      }
+      arg = poly_arg_int_tuple(axes, n);
+      n_src = 1;
+    }
     bb_u16(&buf, (uint16_t)u->op);
     bb_u8(&buf, (uint8_t)dtype_to_index(u->dtype));
     bb_i32(&buf, (int32_t)node_map[i].canonical_tag);
-    bb_u16(&buf, u->n_src);
-    bb_u8(&buf, (uint8_t)u->arg.kind);
+    bb_u16(&buf, n_src);
+    bb_u8(&buf, (uint8_t)arg.kind);
     bb_u8(&buf, executable ? (uint8_t)u->tag_arg.kind : 0);
     /* Sources */
-    for (int s = 0; s < u->n_src; s++) {
+    for (int s = 0; s < n_src; s++) {
       uint32_t idx = FIND_IDX(u->src[s]);
       if (idx == UINT32_MAX) {
         fprintf(stderr, "poly_ir_export: src not found in toposort\n");
@@ -1066,7 +1117,7 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
     }
 
     /* Arg data */
-    switch (u->arg.kind) {
+    switch (arg.kind) {
     case POLY_ARG_NONE:
       break;
     case POLY_ARG_INT:
@@ -1085,9 +1136,9 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
       bb_u8(&buf, u->arg.b ? 1 : 0);
       break;
     case POLY_ARG_INT_TUPLE:
-      bb_u16(&buf, (uint16_t)u->arg.int_tuple.n);
-      for (int t = 0; t < u->arg.int_tuple.n; t++)
-        bb_i64(&buf, u->arg.int_tuple.vals[t]);
+      bb_u16(&buf, (uint16_t)arg.int_tuple.n);
+      for (int t = 0; t < arg.int_tuple.n; t++)
+        bb_i64(&buf, arg.int_tuple.vals[t]);
       break;
     case POLY_ARG_STRING:
       bb_u32(&buf, st_add(&strings, u->arg.str));
@@ -2145,9 +2196,15 @@ static int poly_graph_import(
     /* Bound-program metadata is restored verbatim in its private context. */
     PolyDType dtype = *dtype_table[dtype_idx];
     if (arg.kind == POLY_ARG_DTYPE) arg.dtype = dtype;
-    u = (tag != 0 || tag_arg.kind != POLY_ARG_NONE)
-            ? poly_uop_tagged_arg(ctx, (PolyOps)op_val, dtype, srcs, n_src, arg, tag, tag_arg)
-            : poly_uop(ctx, (PolyOps)op_val, dtype, srcs, n_src, arg);
+    if (op_val == POLY_OP_PERMUTE) {
+      if (n_src != 1 || arg.kind != POLY_ARG_INT_TUPLE) goto cleanup_node_arg;
+      PolyUOp *axes = poly_uop_static_shape_arg(ctx, arg.int_tuple.vals, arg.int_tuple.n);
+      if (!axes) goto cleanup_node_arg;
+      u = poly_uop_tagged_arg(ctx, POLY_OP_PERMUTE, dtype, (PolyUOp *[]){srcs[0], axes}, 2,
+                              poly_arg_none(), tag, tag_arg);
+      if (poly_uop_permute_order(u, NULL, NULL) < 0) u = NULL;
+    } else
+      u = poly_uop_tagged_arg(ctx, (PolyOps)op_val, dtype, srcs, n_src, arg, tag, tag_arg);
 
   cleanup_node_arg:
     /* UOp construction copies metadata; failed partial reads have no arena

@@ -3888,7 +3888,7 @@ TEST(rangeify, multi_pm_alu_reduce_collective_match_pinned_topology) {
   ASSERT_INT_EQ(reduce_other_result->src[0]->op, POLY_OP_REDUCE);
   ASSERT_INT_EQ(reduce_other_result->src[0]->src[0]->op, POLY_OP_PERMUTE);
   ASSERT_INT_EQ(reduce_other_result->src[0]->src[0]->src[0]->op, POLY_OP_MSTACK);
-  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, reduce_other_result), 19);
+  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, reduce_other_result), 21);
 
   PolyUOp *explicit_allreduce =
       poly_uop_allreduce(ctx, multi_pm_test_shard(ctx, 909, POLY_FLOAT32, 0), POLY_OP_ADD, tuple);
@@ -4303,7 +4303,7 @@ TEST(rangeify, multi_pm_multi_axis_sharding_matches_current_tinygrad) {
   ASSERT_INT_EQ(copy_shape.ndim, 2);
   ASSERT_INT_EQ(copy_shape.dims[0], 4);
   ASSERT_INT_EQ(copy_shape.dims[1], 4);
-  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, copy), 25);
+  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, copy), 28);
 
   PolyUOp *permute = poly_apply_multi_pm(ctx, poly_uop_permute(ctx, a, (int64_t[]){1, 0}, 2));
   ASSERT_NOT_NULL(permute);
@@ -4312,7 +4312,7 @@ TEST(rangeify, multi_pm_multi_axis_sharding_matches_current_tinygrad) {
   ASSERT_PTR_EQ(permute->src[1], ranges[1]);
   ASSERT_PTR_EQ(permute->src[2], ranges[0]);
   ASSERT_INT_EQ(permute->src[0]->op, POLY_OP_PERMUTE);
-  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, permute), 17);
+  ASSERT_INT_EQ(multi_pm_test_node_count(ctx, permute), 20);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -5886,7 +5886,8 @@ TEST(rangeify, earliest_expand_bitcast_matches_current_lane_topology) {
   ASSERT_INT_EQ(narrow_rewritten->op, POLY_OP_BITCAST);
   ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_BITCAST), 1);
   ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_SHR), 4);
-  ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_STACK), 1);
+  ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_STACK), 2);
+  ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_PERMUTE), 1);
   ASSERT_INT_EQ(count_ops(ctx, narrow_rewritten, POLY_OP_CAST), 1);
   ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, narrow_rewritten)[0], 8);
 
@@ -6208,10 +6209,12 @@ TEST(rangeify, earliest_split_reduceop_static_threshold_topology) {
   ASSERT_INT_EQ(first_reduce->arg.reduce.num_axes, 1);
   PolyUOp *permuted = first_reduce->src[0];
   ASSERT_EQ(permuted->op, POLY_OP_PERMUTE);
-  ASSERT_EQ(permuted->arg.kind, POLY_ARG_INT_TUPLE);
-  ASSERT_INT_EQ(permuted->arg.int_tuple.n, 2);
-  ASSERT_INT_EQ(permuted->arg.int_tuple.vals[0], 1);
-  ASSERT_INT_EQ(permuted->arg.int_tuple.vals[1], 0);
+  ASSERT_EQ(permuted->arg.kind, POLY_ARG_NONE);
+  ASSERT_INT_EQ(permuted->n_src, 2);
+  ASSERT_INT_EQ(permuted->src[1]->op, POLY_OP_STACK);
+  ASSERT_INT_EQ(permuted->src[1]->n_src, 2);
+  ASSERT_INT_EQ(permuted->src[1]->src[0]->arg.i, 1);
+  ASSERT_INT_EQ(permuted->src[1]->src[1]->arg.i, 0);
   PolyUOp *reshaped = permuted->src[0];
   ASSERT_EQ(reshaped->op, POLY_OP_RESHAPE);
   ASSERT_EQ(reshaped->arg.kind, POLY_ARG_NONE);

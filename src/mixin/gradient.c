@@ -941,12 +941,8 @@ static PolyMap *compute_gradient(
           for (int j = 0; j < n; j++, base = base->src[0])
             path[j] = base;
           PolyUOp *gv = g;
-          for (int j = n - 1; gv && j >= 0; j--) {
-            PolyUOp *op = path[j];
-            PolyUOp *src[] = {
-                gv, op->n_src > 1 ? op->src[1] : NULL, op->n_src > 2 ? op->src[2] : NULL};
-            gv = op->n_src <= 3 ? poly_uop_replace_src(ctx, op, src) : NULL;
-          }
+          for (int j = n - 1; gv && j >= 0; j--)
+            gv = poly_uop_replace_src0(ctx, path[j], gv);
           free(path);
           PolyUOp *mask = NULL, *seed = gv ? const_like(ctx, gv, 1) : NULL;
           if (!seed || grad_many_in_scope(ctx, view, seed, &dest, 1, &mask, NULL) != 0)
@@ -1228,20 +1224,9 @@ static PolyMap *compute_gradient(
       break;
 
     case POLY_OP_PERMUTE: {
-      if (u->arg.kind != POLY_ARG_INT_TUPLE) {
-        fprintf(stderr, "polygrad: autograd: PERMUTE missing int tuple arg\n");
-        GRAD_REVERSE_FAIL();
-      }
-      int n = u->arg.int_tuple.n;
-      if (n < 0 || n > POLY_MAX_DIMS || poly_uop_ndim(ctx, u) != n) {
-        fprintf(stderr, "polygrad: autograd: PERMUTE rank %d out of bounds\n", n);
-        GRAD_REVERSE_FAIL();
-      }
       int64_t inv[POLY_MAX_DIMS];
-      for (int i = 0; i < n; i++)
-        inv[i] = i;
-      for (int i = 0; i < n; i++)
-        inv[u->arg.int_tuple.vals[i]] = i;
+      int n = poly_uop_permute_order(u, NULL, inv);
+      if (n < 0 || poly_uop_ndim(ctx, u) != n) GRAD_REVERSE_FAIL();
       PolyUOp *gx = poly_uop_permute(ctx, g, inv, n);
       GRAD_ADD(u->src[0], gx);
     } break;
@@ -1336,7 +1321,7 @@ static PolyMap *compute_gradient(
         if (u->n_src == 1 && poly_dtype_is_float(values->dtype) && !stored_extremum_input(values))
           values = poly_uop_contiguous(ctx, values);
         if (!values) GRAD_REVERSE_FAIL();
-        PolyUOp *top = values == u->src[0] ? u : poly_uop_replace_src(ctx, u, &values);
+        PolyUOp *top = values == u->src[0] ? u : poly_uop_replace_src0(ctx, u, values);
         PolyUOp *mask = top ? poly_uop_eq(ctx, values, top) : NULL;
         PolyDType acc;
         if (!poly_sum_acc_dtype(g->dtype, &acc)) GRAD_REVERSE_FAIL();
