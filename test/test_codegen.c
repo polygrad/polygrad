@@ -5277,7 +5277,13 @@ TEST(codegen, render_vecmul) {
    * 8 elements become a 2-iteration loop with vec4 loads/stores. */
   ASSERT_NOT_NULL(strstr(src, "void vecmul("));
   ASSERT_NOT_NULL(strstr(src, "Lidx0 < 2"));
-  ASSERT_NOT_NULL(strstr(src, "__attribute__((vector_size(16)))"));
+  /* Both inputs and the output share one vector type and one scalar-aligned memory type. */
+  const char *vec = strstr(src, "__attribute__((vector_size(16)))");
+  const char *mem = strstr(src, "aligned(4)");
+  ASSERT_NOT_NULL(vec);
+  ASSERT_NOT_NULL(mem);
+  ASSERT_TRUE(!strstr(vec + 1, "__attribute__((vector_size("));
+  ASSERT_TRUE(!strstr(mem + 1, "aligned("));
   ASSERT_NOT_NULL(strstr(src, "val0[0]"));
   ASSERT_NOT_NULL(strstr(src, "*"));
 

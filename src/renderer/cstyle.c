@@ -76,9 +76,16 @@ static void sb_puts(StrBuf *sb, const char *s) {
   sb_printf(sb, "%s", s);
 }
 
-/* Pointer → string hash map (for renderer) */
+/* Per-kernel names for vector types and UOp expressions. */
+typedef struct CVector {
+  struct CVector *next;
+  PolyDType dtype;
+  int lanes;
+  char name[64], memory[68];
+} CVector;
 
 typedef struct {
+  CVector *vectors;
   PolyUOp **keys;
   char **vals;
   int cap;
@@ -86,6 +93,7 @@ typedef struct {
 } StrMap;
 
 static void smap_init(StrMap *m, int n) {
+  m->vectors = NULL;
   m->failed = false;
   m->cap = (n < 4) ? 16 : n * 3;
   m->keys = calloc(m->cap, sizeof(PolyUOp *));
@@ -120,6 +128,11 @@ static char *smap_get(StrMap *m, PolyUOp *key) {
 static void smap_destroy(StrMap *m) {
   for (int i = 0; i < m->cap; i++)
     if (m->vals[i]) free(m->vals[i]);
+  while (m->vectors) {
+    CVector *type = m->vectors;
+    m->vectors = type->next;
+    free(type);
+  }
   free(m->keys);
   free(m->vals);
 }
@@ -634,8 +647,6 @@ static char *render_float_const(double v, PolyDType dt, char *buf, int cap) {
   return buf;
 }
 
-static void render_ctype_nonptr(PolyDType dt, int lanes, char *buf, int cap);
-
 /* Current tinygrad renderer/cstyle.py:26-47 renders both a direct CONST and
  * CAST(strong, CONST(weak/bool)) from the value using the destination dtype.
  * Return one owned scalar literal so the CONST and CAST paths cannot drift. */
@@ -670,15 +681,13 @@ static char *render_const_literal(PolyUOp *c, PolyDType dtype, bool vector_bool)
   } else if (poly_dtype_eq(scalar, POLY_UINT32)) {
     snprintf(val, sizeof(val), "%uu", (unsigned)(uint32_t)poly_arg_integer_to_u64_mod(c->arg));
   } else if (poly_dtype_eq(scalar, POLY_UINT8) || poly_dtype_eq(scalar, POLY_UINT16)) {
-    char type[64];
-    render_ctype_nonptr(scalar, 1, type, sizeof(type));
+    const char *type = scalar.name;
     snprintf(
         val, sizeof(val), "((%s)(%uu))", type,
         (unsigned)(uint32_t)poly_arg_integer_to_u64_mod(c->arg)
     );
   } else if (poly_dtype_eq(scalar, POLY_INT8) || poly_dtype_eq(scalar, POLY_INT16)) {
-    char type[64];
-    render_ctype_nonptr(scalar, 1, type, sizeof(type));
+    const char *type = scalar.name;
     if (c->arg.kind == POLY_ARG_BIGINT) {
       char *decimal = poly_arg_integer_to_decimal(c->arg);
       if (!decimal) return NULL;
@@ -748,57 +757,51 @@ static bool render_is_bf16(PolyDType dt) {
   return s.priority == POLY_BFLOAT16.priority && s.bitsize == 16;
 }
 
-static void render_ctype_nonptr(PolyDType dt, int lanes, char *buf, int cap) {
-  if (render_is_bf16(dt)) {
-    /* CPU C follows tinygrad's non-native bf16 lowering: arithmetic is
-     * promoted to f32 and bf16 storage is addressed as raw 16-bit lanes. */
-    if (lanes > 1)
-      snprintf(
-          buf, cap, "unsigned short __attribute__((vector_size(%d)))",
-          poly_dtype_itemsize(dt) * lanes
-      );
-    else
-      snprintf(buf, cap, "unsigned short");
-    return;
-  }
-  if (lanes <= 1) {
-    snprintf(buf, cap, "%s", dt.name);
-    return;
-  }
-  PolyDType s = dt;
-  /* Clang/GCC vector bool is problematic; model vector masks as int vectors. */
-  if (poly_dtype_is_bool(s)) {
-    int vec_sz = (int)sizeof(int) * lanes;
-    snprintf(buf, cap, "int __attribute__((vector_size(%d)))", vec_sz);
-  } else {
-    int vec_sz = poly_dtype_itemsize(s) * lanes;
-    snprintf(buf, cap, "%s __attribute__((vector_size(%d)))", s.name, vec_sz);
-  }
+static const char *scalar_ctype(PolyDType dt) {
+  return render_is_bf16(dt) ? "unsigned short" : dt.name;
 }
 
-static void render_ctype(PolyDType dt, int lanes, char *buf, int cap) {
-  render_ctype_nonptr(dt, lanes, buf, cap);
+/* ClangRenderer._render_defines collects one typedef per dtype and width.
+ * Include vector types introduced by the C renderer itself, e.g. comparison masks. */
+static const char *render_ctype(StrMap *names, PolyDType dt, int lanes, bool memory) {
+  if (lanes <= 1) return scalar_ctype(dt);
+  CVector *v = names->vectors;
+  while (v && !(v->lanes == lanes && poly_dtype_eq(v->dtype, dt)))
+    v = v->next;
+  if (!v) {
+    v = calloc(1, sizeof(*v));
+    if (!v) {
+      names->failed = true;
+      return "";
+    }
+    v->next = names->vectors;
+    names->vectors = v;
+    v->dtype = dt;
+    v->lanes = lanes;
+    int n = snprintf(v->name, sizeof(v->name), "v%s%d", dt.name, lanes);
+    if (n < 0 || (size_t)n >= sizeof(v->name)) names->failed = true;
+    for (char *p = v->name; *p; p++)
+      if (*p == ' ') *p = '_';
+  }
+  if (!memory) return v->name;
+  if (!v->memory[0]) snprintf(v->memory, sizeof(v->memory), "mem_%s", v->name);
+  return v->memory;
 }
 
-static void render_memory_ctype(
-    StrBuf *decls,
-    PolyDType dt,
-    int lanes,
-    int id,
-    char *buf,
-    int cap
-) {
-  render_ctype(dt, lanes, buf, cap);
-  if (lanes <= 1) return;
-  /* fbdf00b6c: CPU views promise scalar alignment, not vector alignment.
-   * Clang ignores aligned on an inline cast type; it must qualify a typedef.
-   * GCC 11 ignores the reduced alignment if vector_size is on the same
-   * declaration. Complete the vector type before qualifying the typedef. */
-  int alignment = poly_dtype_itemsize(dt);
+static void render_memory_ctype(StrBuf *out, CVector *v) {
+  /* Bool masks use int lanes, BF16 storage uses raw unsigned shorts. */
+  PolyDType dt = poly_dtype_is_bool(v->dtype) ? POLY_INT32 : v->dtype;
   sb_printf(
-      decls, "  typedef __typeof__(%s) mem%d __attribute__((aligned(%d)));\n", buf, id, alignment
+      out, "  typedef %s %s __attribute__((vector_size(%d)));\n", scalar_ctype(dt), v->name,
+      poly_dtype_itemsize(dt) * v->lanes
   );
-  snprintf(buf, cap, "mem%d", id);
+  /* PG-DIV-042. Clang needs a named type for scalar-aligned memory casts.
+   * GCC 11 needs alignment on a separate typedef from vector_size. */
+  if (v->memory[0])
+    sb_printf(
+        out, "  typedef %s %s __attribute__((aligned(%d)));\n", v->name, v->memory,
+        poly_dtype_itemsize(v->dtype)
+    );
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d renderer/cstyle.py:187 render_type uses
@@ -873,6 +876,7 @@ static bool c_scalar_lane_memory(PolyCtx *ctx, PolyUOp **uops, int n) {
  * For vec4 types, GCC vector extensions handle +, -, *, /, <<, >>, &, |, ^,
  * <, !=, == natively. WHERE/MAX need special handling. */
 static char *render_alu(
+    StrMap *names,
     PolyOps op,
     PolyDType dtype,
     int lanes,
@@ -891,8 +895,7 @@ static char *render_alu(
   case POLY_OP_SQRT:
     if (is_vec) {
       /* Vec SQRT: per-element via initializer (no vec builtin) */
-      char vt[128];
-      render_ctype(dtype, lanes, vt, sizeof(vt));
+      const char *vt = render_ctype(names, dtype, lanes, false);
       const char *fn = poly_dtype_eq(sdt, POLY_FLOAT64) ? "__builtin_sqrt" : "__builtin_sqrtf";
       return poly_strfmt(
           "((%s){%s(%s[0]),%s(%s[1]),%s(%s[2]),%s(%s[3])})", vt, fn, s0, fn, s0, fn, s0, fn, s0
@@ -915,10 +918,7 @@ static char *render_alu(
   case POLY_OP_RECIPROCAL:
     if (is_vec) {
       /* Vec RECIPROCAL: (type){1.0f,...} / x */
-      char vt[128];
-      render_ctype(dtype, lanes, vt, sizeof(vt));
-      char one[128];
-      render_ctype(dtype, lanes, one, sizeof(one));
+      const char *vt = render_ctype(names, dtype, lanes, false);
       return poly_strfmt("((%s){1.0f,1.0f,1.0f,1.0f}/%s)", vt, s0);
     } else {
       return poly_strfmt("(1/%s)", s0);
@@ -956,11 +956,9 @@ static char *render_alu(
     if (is_vec) {
       /* vec MAX: bitwise select using comparison mask.
        * GCC vec comparison returns -1 (all bits set) or 0 per lane. */
-      char int_type[128];
       PolyDType idt = poly_dtype_is_float(sdt) ? POLY_INT32 : sdt;
-      render_ctype(idt, lanes, int_type, sizeof(int_type));
-      char dst_type[128];
-      render_ctype(dtype, lanes, dst_type, sizeof(dst_type));
+      const char *int_type = render_ctype(names, idt, lanes, false);
+      const char *dst_type = render_ctype(names, dtype, lanes, false);
       return poly_strfmt(
           "((%s)(((%s)(%s>%s) & (%s)%s) | (~(%s)(%s>%s) & (%s)%s)))", dst_type, int_type, s0, s1,
           int_type, s0, int_type, s0, s1, int_type, s1
@@ -975,11 +973,9 @@ static char *render_alu(
     if (is_vec) {
       /* vec WHERE(mask, a, b): bitwise select.
        * mask is int-typed (from CMPLT: -1 or 0 per lane). */
-      char int_type[128];
       PolyDType idt = poly_dtype_is_float(sdt) ? POLY_INT32 : sdt;
-      render_ctype(idt, lanes, int_type, sizeof(int_type));
-      char dst_type[128];
-      render_ctype(dtype, lanes, dst_type, sizeof(dst_type));
+      const char *int_type = render_ctype(names, idt, lanes, false);
+      const char *dst_type = render_ctype(names, dtype, lanes, false);
       return poly_strfmt(
           "((%s)((%s & (%s)%s) | (~%s & (%s)%s)))", dst_type, s0, int_type, s1, s0, int_type, s2
       );
@@ -1229,8 +1225,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       smap_set(&names, u, strdup(name));
 
       PolyDType base = u->dtype;
-      char base_type[128];
-      render_ctype_nonptr(base, 1, base_type, sizeof(base_type));
+      const char *base_type = scalar_ctype(base);
       snprintf(
           params[n_params].type, sizeof(params[n_params].type),
           is_alu ? "const %s" : "%s* restrict", base_type
@@ -1255,8 +1250,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char *literal = render_const_literal(u, sdt, lanes > 1);
       if (!literal) goto fail;
       if (lanes > 1) {
-        char dtype_s[128];
-        render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
+        const char *dtype_s = render_ctype(&names, u->dtype, lanes, false);
         StrBuf vexpr;
         sb_init(&vexpr);
         sb_printf(&vexpr, "((%s){", dtype_s);
@@ -1278,8 +1272,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         smap_set(&names, u, strdup(s));
         continue;
       }
-      char dtype_s[128];
-      render_ctype(u->dtype, render_uop_lanes(ctx, u), dtype_s, sizeof(dtype_s));
+      const char *dtype_s = render_ctype(&names, u->dtype, render_uop_lanes(ctx, u), false);
       StrBuf vexpr;
       sb_init(&vexpr);
       sb_printf(&vexpr, "((%s){", dtype_s);
@@ -1429,8 +1422,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char name[32];
       snprintf(name, sizeof(name), "smem%lld", (long long)poly_program_buffer_slot(u));
       smap_set(&names, u, strdup(name));
-      char dtype_s[128];
-      render_ctype(poly_program_buffer_dtype(u), 1, dtype_s, sizeof(dtype_s));
+      const char *dtype_s = scalar_ctype(poly_program_buffer_dtype(u));
       sb_printf(&decls, "  %s %s[%lld];\n", dtype_s, name, (long long)poly_program_buffer_size(u));
       continue;
     }
@@ -1445,8 +1437,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
        * UOp shape determines their length (renderer/cstyle.py:169-173). */
       PolyDType base = poly_program_buffer_dtype(u);
       int64_t reg_size = poly_program_buffer_size(u);
-      char base_type[128];
-      render_ctype(base, 1, base_type, sizeof(base_type));
+      const char *base_type = scalar_ctype(base);
       sb_printf(&decls, "  %s %s[%lld];\n", base_type, name, (long long)reg_size);
       continue;
     }
@@ -1482,8 +1473,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         sb_puts(&body, "#else\n");
       }
       int lanes = render_uop_lanes(ctx, u);
-      char dtype_s[128];
-      render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
+      const char *dtype_s = render_ctype(&names, u->dtype, lanes, false);
       sb_printf(&decls, "  %s %s;\n", dtype_s, name);
       for (int d = 0; d < depth; d++)
         sb_puts(&body, "  ");
@@ -1492,8 +1482,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       PolyUOp *idx_uop = poly_as_index(u->src[0]);
       bool is_lane_load =
           idx_uop && idx_uop->n_src >= 1 && !poly_is_program_memory_base(idx_uop->src[0]);
-      if (!is_lane_load && lanes > 1)
-        render_memory_ctype(&decls, u->dtype, lanes, i, dtype_s, sizeof(dtype_s));
+      if (!is_lane_load && lanes > 1) dtype_s = render_ctype(&names, u->dtype, lanes, true);
       PolyUOp *gate_uop =
           (u->n_src >= 3 && poly_dtype_is_bool(u->src[2]->dtype)) ? u->src[2] : NULL;
       if (gate_uop && u->n_src >= 2) {
@@ -1577,8 +1566,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       else if (poly_as_memory_slice(u->src[0]) &&
                (lanes > 1 || (u->src[0]->n_src > 0 &&
                               !poly_dtype_eq(u->src[0]->dtype, u->src[0]->src[0]->dtype)))) {
-        char dtype_s[128];
-        render_memory_ctype(&decls, u->src[0]->dtype, lanes, i, dtype_s, sizeof(dtype_s));
+        const char *dtype_s = render_ctype(&names, u->src[0]->dtype, lanes, true);
         sb_printf(&body, "*((%s*)(%s)) = %s;\n", dtype_s, target, val);
       } else
         sb_printf(&body, "*%s = %s;\n", target, val);
@@ -1605,8 +1593,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char *src_s = smap_get(&names, u->src[0]);
       int lanes = render_uop_lanes(ctx, u);
       int src_lanes = render_uop_lanes(ctx, u->src[0]);
-      char dtype_s[128];
-      render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
+      const char *dtype_s = render_ctype(&names, u->dtype, lanes, false);
       sb_printf(&decls, "  %s %s;\n", dtype_s, name);
       for (int d = 0; d < depth; d++)
         sb_puts(&body, "  ");
@@ -1617,8 +1604,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       }
       /* Scalar → vector CAST (non-pointer): broadcast via initializer */
       else if (lanes > 1 && src_lanes <= 1) {
-        char scalar_type[128];
-        render_ctype(u->dtype, 1, scalar_type, sizeof(scalar_type));
+        const char *scalar_type = scalar_ctype(u->dtype);
         sb_printf(&body, "{ %s _sc = (%s)(%s); ", scalar_type, scalar_type, src_s);
         sb_printf(&body, "%s = (%s){", name, dtype_s);
         for (int vi = 0; vi < lanes; vi++)
@@ -1643,16 +1629,14 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char *src_s = smap_get(&names, u->src[0]);
       int lanes = render_uop_lanes(ctx, u);
       int src_lanes = render_uop_lanes(ctx, u->src[0]);
-      char src_type[128], dst_type[128];
-      render_ctype(u->src[0]->dtype, src_lanes, src_type, sizeof(src_type));
-      render_ctype(u->dtype, lanes, dst_type, sizeof(dst_type));
+      const char *src_type = render_ctype(&names, u->src[0]->dtype, src_lanes, false);
+      const char *dst_type = render_ctype(&names, u->dtype, lanes, false);
       sb_printf(&decls, "  %s %s;\n", dst_type, name);
       for (int d = 0; d < depth; d++)
         sb_puts(&body, "  ");
       /* Vector → scalar bitcast: extract element 0, then reinterpret */
       if (lanes <= 1 && src_lanes > 1) {
-        char elem_type[128];
-        render_ctype(u->src[0]->dtype, 1, elem_type, sizeof(elem_type));
+        const char *elem_type = scalar_ctype(u->src[0]->dtype);
         sb_printf(
             &body, "{ %s _bc = (%s)[0]; memcpy(&%s, &_bc, sizeof(%s)); }\n", elem_type, src_s, name,
             name
@@ -1676,9 +1660,9 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         if (poly_dtype_eq(u->dtype, POLY_VOID)) {
           sb_printf(&body, "%s\n", expr);
         } else {
-          char name[32], dtype_s[128];
+          char name[32];
           snprintf(name, sizeof(name), "alu%d", c_alu++);
-          render_ctype(u->dtype, render_uop_lanes(ctx, u), dtype_s, sizeof(dtype_s));
+          const char *dtype_s = render_ctype(&names, u->dtype, render_uop_lanes(ctx, u), false);
           sb_printf(&decls, "  %s %s;\n", dtype_s, name);
           sb_printf(&body, "%s = %s;\n", name, expr);
           smap_set(&names, u, strdup(name));
@@ -1705,8 +1689,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         StrBuf checked;
         sb_init(&checked);
         if (lanes > 1) {
-          char dtype_s[128];
-          render_ctype(u->dtype, lanes, dtype_s, sizeof(dtype_s));
+          const char *dtype_s = render_ctype(&names, u->dtype, lanes, false);
           sb_printf(&checked, "((%s){", dtype_s);
         }
         for (int lane = 0; lane < lanes; lane++) {
@@ -1725,7 +1708,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         if (lanes > 1) sb_puts(&checked, "})");
         expr = checked.buf;
       } else {
-        expr = render_alu(u->op, u->dtype, render_uop_lanes(ctx, u), s0, s1, s2);
+        expr = render_alu(&names, u->op, u->dtype, render_uop_lanes(ctx, u), s0, s1, s2);
       }
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
@@ -1743,8 +1726,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       snprintf(name, sizeof(name), "alu%d", c_alu++);
       smap_set(&names, u, strdup(name));
 
-      char dtype_s[128];
-      render_ctype(u->dtype, render_uop_lanes(ctx, u), dtype_s, sizeof(dtype_s));
+      const char *dtype_s = render_ctype(&names, u->dtype, render_uop_lanes(ctx, u), false);
       sb_printf(&decls, "  %s %s;\n", dtype_s, name);
       for (int d = 0; d < depth; d++)
         sb_puts(&body, "  ");
@@ -1869,6 +1851,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (arithmetic_checks)
     sb_printf(&out, "%suint32_t *poly_arithmetic_status", n_params ? ", " : "");
   sb_puts(&out, ") {\n");
+  for (CVector *v = names.vectors; v; v = v->next)
+    render_memory_ctype(&out, v);
   if (decls.len > 0) sb_puts(&out, decls.buf);
   sb_puts(&out, body.buf);
   for (int i = 0; i < n_dots; i++)

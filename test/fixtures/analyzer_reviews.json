@@ -260,7 +260,7 @@
       "src/placer.c": "9fedf1851b32908bfc67bced629ae1039de86c98cb92f589e771102da227710a",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
-      "src/renderer/cstyle.c": "53b090e2dd9c283ce90b3ee6a9ae1efb8b7078a0d7ff1c3988fc82bc86cf0fd6",
+      "src/renderer/cstyle.c": "b70d94c825765f0fae56bc17dd70272578cade908e8d1413f479f71f9dff7edb",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "22e246f28287fcae55d5ccea4478a84a9ae5b44980867b89fe025c2cc2938f28",
       "src/renderer/isa/x86.c": "eb163626af6d38e13fc5d8394929617b551fa250f33608c50d1a5a2b9c50dc49",
