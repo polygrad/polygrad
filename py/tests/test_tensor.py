@@ -4793,6 +4793,14 @@ class TestMovement:
         assert bool_fill.dtype is dtypes.int32
         np.testing.assert_array_equal(bool_fill.numpy(), [1, 1, 2, 1])
 
+    def test_multiple_squeeze_axes_and_accumulated_roll(self):
+        data = np.arange(8).reshape(1, 2, 4, 1)
+        x = Tensor(data)
+        assert x.squeeze(()) is x
+        assert x.squeeze((0, -1, 2, 0)).shape == (2, 4)
+        for shifts in ((1, 2), (-5, 1), (2**62, 2**62), (0, 0)):
+            np.testing.assert_array_equal(x.roll(shifts, (2, -2)).numpy(), np.roll(data, sum(shifts) % 4, axis=2))
+
     def test_roll_1d(self):
         a = Tensor.arange(5)
         np.testing.assert_allclose(a.roll(2, 0).numpy(), np.roll(np.arange(5, dtype=np.float32), 2))

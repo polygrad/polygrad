@@ -2609,16 +2609,9 @@ class Tensor:
         return self._make_result_from_core(_ffi._lib.poly_tensor_tril_tensor(self._ctx, self._tensor, diagonal._tensor), None)
 
     def squeeze(self, dim=None):
-        if dim is not None:
-            dim = self._resolve_dim(dim)
-            if not self.ndim or self.shape[dim] != 1:
-                return self
-            new_shape = tuple(s for i, s in enumerate(self.shape) if i != dim)
-            return self.reshape(new_shape)
-        new_shape = tuple(s for s in self.shape if s != 1)
-        if new_shape == self.shape:
-            return self
-        return self.reshape(new_shape)
+        axes = range(self.ndim) if dim is None else tuple(self._resolve_dim(d) for d in _argfix(dim))
+        arr, n = _int64_array(axes)
+        return self._movement_result(_ffi._lib.poly_tensor_squeeze(self._ctx, self._tensor, arr, n), None)
 
     def unsqueeze(self, dim):
         dim = self._resolve_dim(dim, extra=True)
@@ -2670,16 +2663,8 @@ class Tensor:
         if len(dims) != len(shifts):
             raise RuntimeError(f"len(dims)={len(dims)} != len(shifts)={len(shifts)}")
 
-        if 0 in self.shape:
-            return self
-
-        shrink_arg = [(0, s) for s in self.shape]
-        for d, s in zip(dims, shifts):
-            size = self.shape[d]
-            delta = size - int(s) % size
-            shrink_arg[d] = (delta, delta + size)
-        repeats = tuple(2 if i in dims else 1 for i in range(self.ndim))
-        return self.repeat(repeats).shrink(tuple(shrink_arg))
+        pairs, n = _pair_array(tuple(zip(dims, shifts)))
+        return self._movement_result(_ffi._lib.poly_tensor_roll(self._ctx, self._tensor, pairs, n), None)
 
     # --- Reduction ops (C core) ---
 

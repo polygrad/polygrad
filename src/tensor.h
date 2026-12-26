@@ -710,6 +710,9 @@ PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, const int64_t *di
 PolyTensor *poly_tensor_reshape_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim);
 
 /* Insert a singleton axis without resolving symbolic extents to integers. */
+PolyTensor *poly_tensor_squeeze(PolyCtx *ctx, PolyTensor *src, const int64_t *axes, int n_axes);
+/* Each pair contains (axis, shift). Repeated axes contribute to one offset. */
+PolyTensor *poly_tensor_roll(PolyCtx *ctx, PolyTensor *src, int64_t (*pairs)[2], int count);
 PolyTensor *poly_tensor_unsqueeze(PolyCtx *ctx, PolyTensor *src, int axis);
 
 PolyTensor *poly_tensor_expand(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim);

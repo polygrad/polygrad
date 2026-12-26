@@ -4288,6 +4288,38 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_roll": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "int64_t (*)[2]",
+        "pairs"
+      ],
+      [
+        "int",
+        "count"
+      ]
+    ],
+    "arrays": [
+      [
+        2,
+        3,
+        16,
+        "in"
+      ]
+    ],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_rope": {
     "return": "PolyTensor *",
     "args": [
@@ -4850,6 +4882,38 @@
       ]
     ],
     "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
+  "poly_tensor_squeeze": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "src"
+      ],
+      [
+        "const int64_t *",
+        "axes"
+      ],
+      [
+        "int",
+        "n_axes"
+      ]
+    ],
+    "arrays": [
+      [
+        2,
+        3,
+        8,
+        "in"
+      ]
+    ],
     "failure": 0,
     "ownership": "owned",
     "cleanup": false

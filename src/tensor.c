@@ -8644,6 +8644,61 @@ PolyUOp *poly_unsqueeze_axis(PolyCtx *ctx, PolyUOp *x, int axis) {
   return poly_uop_reshape_symbolic(ctx, x, out, ndim + 1);
 }
 
+PolyTensor *poly_tensor_squeeze(PolyCtx *ctx, PolyTensor *src, const int64_t *axes, int n_axes) {
+  if (!poly_tensor_roots_owned_by_ctx(ctx, src) || n_axes < 0 || (n_axes && !axes)) return NULL;
+  int ndim = poly_uop_ndim(ctx, src->uop_physical), n = 0;
+  if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
+  bool selected[POLY_MAX_DIMS] = {0};
+  for (int i = 0; i < n_axes; i++) {
+    int rank = ndim ? ndim : 1;
+    if (axes[i] < -rank || axes[i] >= rank) return NULL;
+    selected[axes[i] < 0 ? axes[i] + rank : axes[i]] = true;
+  }
+  PolyUOp *dims[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++) {
+    PolyUOp *d = poly_uop_shape_dim(ctx, src->uop_physical, i);
+    int64_t size;
+    if (!selected[i] || poly_uop_const_i64(d, &size) || size != 1) dims[n++] = d;
+  }
+  return n == ndim ? poly_tensor_retain(src) : poly_tensor_reshape_uop(ctx, src, dims, n);
+}
+
+/* MovementMixin.roll sums shifts before taking a single slice of the
+ * repeated axes. Shape arithmetic also keeps runtime extents symbolic. */
+static PolyUOp *roll_root(PolyCtx *ctx, PolyUOp *x, int64_t (*pairs)[2], int count) {
+  int ndim = poly_uop_ndim(ctx, x);
+  if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *offset[POLY_MAX_DIMS] = {0}, *sizes[POLY_MAX_DIMS];
+  int64_t repeats[POLY_MAX_DIMS];
+  for (int i = 0; i < count; i++) {
+    int64_t d = pairs[i][0];
+    if (d < -ndim || d >= ndim) return NULL;
+    if (d < 0) d += ndim;
+    PolyUOp *shift = poly_uop_const_int(ctx, pairs[i][1]);
+    offset[d] = offset[d] ? poly_uop_add(ctx, offset[d], shift) : shift;
+    if (!offset[d]) return NULL;
+  }
+  for (int i = 0; i < ndim; i++) {
+    PolyUOp *n = sizes[i] = poly_uop_shape_dim(ctx, x, i);
+    int64_t size;
+    if (poly_uop_const_i64(n, &size) == 0 && !size) return x;
+    repeats[i] = offset[i] ? 2 : 1;
+    offset[i] = offset[i] ? poly_uop_sub(ctx, n, poly_uop_binop(ctx, POLY_OP_FLOORMOD, offset[i], n))
+                          : poly_uop_const_int(ctx, 0);
+    if (!offset[i]) return NULL;
+  }
+  PolyUOp *repeated = poly_uop_repeat(ctx, x, repeats, ndim);
+  return repeated ? poly_uop_shrink_symbolic(ctx, repeated, offset, sizes, ndim) : NULL;
+}
+
+PolyTensor *poly_tensor_roll(PolyCtx *ctx, PolyTensor *src, int64_t (*pairs)[2], int count) {
+  int logical = poly_tensor_unary_builds_logical(ctx, src);
+  if (logical < 0 || !tensor_current_uop(src) || count < 0 || (count && !pairs)) return NULL;
+  PolyUOp *p = roll_root(ctx, src->uop_physical, pairs, count);
+  PolyUOp *l = logical ? roll_root(ctx, src->uop_logical, pairs, count) : NULL;
+  return movement_result(ctx, src, l, p);
+}
+
 PolyTensor *poly_tensor_unsqueeze(PolyCtx *ctx, PolyTensor *src, int axis) {
   if (!ctx || !src || src->owner_ctx != ctx) return NULL;
   int build_logical = poly_tensor_unary_builds_logical(ctx, src);

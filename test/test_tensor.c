@@ -6840,6 +6840,35 @@ TEST(pe, scan_owners_nested_gradient_executes) {
   PASS();
 }
 
+TEST(tensor, squeeze_and_roll_combine_repeated_axes) {
+  PolyCtx *ctx = poly_ctx_new();
+  int32_t data[] = {0, 1, 2, 3}, got[4];
+  int64_t shape[] = {1, 4, 1}, axes[] = {0, -1, 0}, pairs[][2] = {{1, 1}, {-2, 2}};
+  PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_INT32, shape, 3);
+  ASSERT_NOT_NULL(x);
+  PolyTensor *s = poly_tensor_squeeze(ctx, x, axes, 3);
+  ASSERT_NOT_NULL(s);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, s->uop_physical), 1);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, s->uop_physical)[0], 4);
+  PolyTensor *same = poly_tensor_squeeze(ctx, x, NULL, 0);
+  ASSERT_PTR_EQ(same, x);
+  poly_tensor_release(same);
+  PolyTensor *r = poly_tensor_roll(ctx, x, pairs, 2);
+  ASSERT_NOT_NULL(r);
+  ASSERT_INT_EQ(r->uop_physical->op, POLY_OP_SHRINK);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, r, got, sizeof(got)), 0);
+  for (int i = 0; i < 4; i++)
+    ASSERT_INT_EQ(got[i], (i + 1) % 4);
+  axes[0] = pairs[0][0] = 3;
+  ASSERT_TRUE(!poly_tensor_squeeze(ctx, x, axes, 1));
+  ASSERT_TRUE(!poly_tensor_roll(ctx, x, pairs, 1));
+  poly_tensor_release(r);
+  poly_tensor_release(s);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, cumulative_extrema_indices_choose_latest_tie) {
   PolyCtx *ctx = poly_ctx_new();
   float data[] = {1, 2, 1, 2, 2};

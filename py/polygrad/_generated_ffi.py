@@ -408,6 +408,8 @@ def bind(lib):
     lib.poly_tensor_rmsnorm.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_double]
     lib.poly_tensor_rmsnorm_apply.restype = ctypes.c_void_p
     lib.poly_tensor_rmsnorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
+    lib.poly_tensor_roll.restype = ctypes.c_void_p
+    lib.poly_tensor_roll.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_tensor_rope.restype = ctypes.c_void_p
     lib.poly_tensor_rope.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_round.restype = ctypes.c_void_p
@@ -454,6 +456,8 @@ def bind(lib):
     lib.poly_tensor_sparse_categorical_crossentropy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_double, ctypes.c_int]
     lib.poly_tensor_square.restype = ctypes.c_void_p
     lib.poly_tensor_square.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_squeeze.restype = ctypes.c_void_p
+    lib.poly_tensor_squeeze.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_tensor_sum.restype = ctypes.c_void_p
     lib.poly_tensor_sum.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
     lib.poly_tensor_sum_dtype_by_id.restype = ctypes.c_void_p

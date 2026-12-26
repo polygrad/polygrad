@@ -2522,15 +2522,9 @@ function createBoundTensorClass(runtime) {
     }
 
     squeeze(dim) {
-      if (dim !== undefined && dim !== null) {
-        dim = this._resolveDim(dim)
-        if (!this.ndim || this.shape[dim] !== 1) return this
-        const newShape = this.shape.filter((_, i) => i !== dim)
-        return this.reshape(newShape)
-      }
-      const newShape = this.shape.filter(s => s !== 1)
-      if (arraysEqual(newShape, this.shape)) return this
-      return this.reshape(newShape)
+      const axes = dim == null ? this.shape.map((_, i) => i)
+        : (Array.isArray(dim) ? dim : [dim]).map(d => this._resolveDim(d))
+      return this._movementResult(this._rt._core.ffi.poly_tensor_squeeze(this._ctx, this._tensor, axes, axes.length))
     }
 
     unsqueeze(dim) {
@@ -2733,10 +2727,8 @@ function createBoundTensorClass(runtime) {
       dims = (Array.isArray(dims) ? dims : [dims]).map(d => this._resolveDim(d))
       shifts = Array.isArray(shifts) ? shifts : [shifts]
       if (dims.length !== shifts.length) throw new Error('shifts and dims length mismatch')
-      if (this.shape.includes(0)) return this
-      const crop = this.shape.map(s => [0, s])
-      dims.forEach((d, i) => { const n = this.shape[d], delta = n - ((shifts[i] % n) + n) % n; crop[d] = [delta, delta+n] })
-      return this.repeat(this.shape.map((_, i) => dims.includes(i) ? 2 : 1)).shrink(crop)
+      const pairs = dims.flatMap((d, i) => [d, shifts[i]])
+      return this._movementResult(this._rt._core.ffi.poly_tensor_roll(this._ctx, this._tensor, pairs, dims.length))
     }
 
     argmax(axis, keepdim) {

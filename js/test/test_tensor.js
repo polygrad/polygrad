@@ -4627,6 +4627,13 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await half.tanh().cast('float32').toArray(), values.map(Math.tanh), 2e-3)
   })
 
+  await test('multiple squeeze axes and accumulated roll', async () => {
+    const x = new Tensor([[[0], [1], [2], [3]]])
+    assert(x.squeeze([]) === x)
+    assertShape(x.squeeze([0, -1, 0]).shape, [4])
+    assertClose(await x.roll([1, 2], [1, -2]).flatten().toArray(), [1, 2, 3, 0])
+  })
+
   await test('unbatched NLL and normalization with infinite orders', async () => {
     const x = new Tensor([-4, -2], { dtype: 'float32' })
     assert((await x.nllLoss(new Tensor(1, { dtype: 'int32' })).item()) === 2)
