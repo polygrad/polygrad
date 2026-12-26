@@ -14,6 +14,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_get_transcendental: () => Module._poly_get_transcendental(),
   poly_get_tune: () => Module._poly_get_tune(),
   poly_jit_bound_input: (a0, a1) => Module._poly_jit_bound_input((a0 || 0), (a1 || 0)),
+  poly_jit_rebind_grad_view: (a0, a1) => Module._poly_jit_rebind_grad_view((a0 || 0), (a1 || 0)),
   poly_jit_set_author: (a0, a1) => Module._poly_jit_set_author((a0 || 0), +!!a1),
   poly_jit_uses_tensor: (a0, a1) => Module._poly_jit_uses_tensor((a0 || 0), (a1 || 0)),
   poly_model_delete_metadata_key: (a0, a1) => Module.ccall('poly_model_delete_metadata_key', 'number', ["number", "string"], [(a0 || 0), a1]),

@@ -47,6 +47,8 @@ void poly_jit_cancel_capture(PolyJit *jit);
 /* Resolve an output view of an implicit argument. The handle is borrowed
  * until the next successful invocation or reset. */
 PolyTensor *poly_jit_bound_input(PolyJit *jit, PolyTensor *view);
+/* Return an owned view relative to the current gradient accumulator. */
+PolyTensor *poly_jit_rebind_grad_view(PolyJit *jit, PolyTensor *view);
 bool poly_jit_is_captured(PolyJit *jit);
 /* Check an old binding on replacement, before changing the Tensor roots. */
 bool poly_jit_uses_tensor(PolyJit *jit, PolyTensor *tensor);

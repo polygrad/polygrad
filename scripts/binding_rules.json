@@ -334,6 +334,7 @@
   "poly_jit_schedule_count": {"manual":["python","native","wasm"]},
   "poly_jit_set_prune": {"manual":["python","native","wasm"]},
   "poly_jit_bound_input": {"frontend":"direct"},
+  "poly_jit_rebind_grad_view": {"frontend":"direct"},
   "poly_jit_uses_tensor": {"frontend":"status"},
   "poly_jit_set_strict_shapes": {"manual":["python","native","wasm"]},
   "poly_kernel_info_eq": {"exclude":"C-only"},

@@ -520,8 +520,8 @@ class TinyJit:
                     if view is None:
                         aliases[key] = source
                         continue
-                    handle = source._tensor if slot is not None else _ffi._lib.poly_jit_bound_input(self._jit, view._tensor)
-                    core = _ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, handle)
+                    core = (_ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, source._tensor)
+                            if slot is not None else _ffi._lib.poly_jit_rebind_grad_view(self._jit, view._tensor))
                     if not core:
                         raise JitError('cannot rebind JIT input view')
                     aliases[key] = source._make_result_from_core(core, None)

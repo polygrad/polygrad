@@ -762,9 +762,12 @@ State updates such as BatchNorm statistics run on each call even when
 the function returns only the loss. When a step clears a weight
 gradient before reading it, replay publishes the final gradient, including
 any clipping. Separate JIT functions can train the same weights this way.
-A step that accumulates into an existing gradient uses the current
-buffer on each call. Clearing the slot between calls restarts addition
-from zero. A direct read of a missing gradient still fails.
+
+A reset at the start of a step discards pending gradients from earlier
+calls. With `zero_grad()` at the end, a `backward()` between calls
+contributes to the next update. Replay accumulates into the current
+gradient buffer. A different slice or transpose can require a temporary
+copy. A direct read of a missing gradient still fails.
 
 If a JIT function calls `backward()` without reading any resulting gradients,
 it accumulates them all. Reading a result, including through an optimizer,

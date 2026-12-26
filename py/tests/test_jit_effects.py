@@ -262,6 +262,112 @@ def test_zero_grad_after_update():
     assert step.replay_count == 2
 
 
+@pytest.mark.parametrize('operation', ['reset', 'replace', 'inplace'])
+def test_jit_pending_gradient_between_steps(operation):
+    from polygrad.nn.optim import SGD
+
+    w = Tensor([1.]).realize()
+    opt = SGD([w], lr=.125)
+
+    @Jit
+    def step(x):
+        if operation == 'reset':
+            opt.zero_grad()
+        loss = (w*x).sum()
+        loss.backward()
+        if operation == 'replace':
+            w.grad = w.grad * .5
+        elif operation == 'inplace':
+            w.grad *= .5
+        w.grad.realize()
+        return loss
+
+    with Context(TRAINING=1):
+        weight, grad = 1., 0.
+        for i in range(1, 6):
+            if operation != 'reset' and i % 2:
+                opt.zero_grad()
+                grad = 0.
+            step(Tensor([float(i)]))
+            grad = i if operation == 'reset' else (grad + i) * .5
+            opt.step()
+            weight -= grad * .125
+            assert w.item() == weight
+            assert w.grad.item() == grad
+            if i == 2:
+                (w*100.).sum().backward()
+
+
+@pytest.mark.parametrize('extra', [1, 2])
+def test_jit_zero_grad_after_matrix_update(extra):
+    from polygrad.nn.optim import SGD
+
+    expected = np.arange(1, 7, dtype='f').reshape(2, 3)
+    w = Tensor(expected.copy()).realize()
+    opt = SGD([w], lr=.125)
+
+    @Jit
+    def step(x):
+        loss = (x @ w).square().sum()
+        loss.backward()
+        opt.step()
+        opt.zero_grad()
+        return loss
+
+    x = Tensor(np.eye(2, dtype='f')).realize()
+    with Context(TRAINING=1):
+        for i in range(1, 5):
+            step(x)
+            expected *= .5 if i == extra + 1 else .75
+            np.testing.assert_array_equal(w.numpy(), expected)
+            assert w.grad is None
+            if i == extra:
+                (x @ w).square().sum().backward()
+
+
+@pytest.mark.parametrize('layout', ['transpose', 'offset'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_jit_supplied_gradient_layout(layout, reverse):
+    w, u = (Tensor(np.ones((2, 3), dtype='f')).realize() for _ in range(2))
+
+    @Jit
+    def step(x):
+        loss = ((w+u)*x).sum()
+        loss.backward()
+        w.assign(w-w.grad).realize()
+        return w.grad, w.grad[:1], u.grad
+
+    values = np.arange(6, dtype='f').reshape(2, 3)
+    base = Tensor(np.vstack([values, values])).realize()
+    view = Tensor(values.T.copy()).realize().transpose() if layout == 'transpose' else base[2:]
+    x = Tensor(np.full((2, 3), 3., dtype='f')).realize()
+    step(x)
+    w.grad = view if reverse else None
+    step(x)
+    held = Tensor(values.copy()).realize() if reverse else view
+    before = w.numpy().copy()
+    w.grad, u.grad = held, Tensor.ones(5).contiguous().realize()
+    with pytest.raises(JitError):
+        step(x)
+    assert w.grad is held
+    np.testing.assert_array_equal(held.numpy(), values)
+    u.grad = None
+    w.grad = Tensor([1., 2., 3.]).realize().expand(2, 3)
+    with pytest.raises(JitError):
+        step(x)
+    np.testing.assert_array_equal(w.numpy(), before)
+    assert u.grad is None
+    w.grad = held
+    for i in (1, 2):
+        result, row, _ = step(x)
+        assert w.grad is held
+        np.testing.assert_array_equal(result.numpy(), values + 3*i)
+        np.testing.assert_array_equal(held.numpy(), values + 3*i)
+    row.assign(row + 7).realize()
+    np.testing.assert_array_equal(held.numpy(), values + [[13], [6]])
+    np.testing.assert_array_equal(base[:2].numpy(), values)
+
+
 def test_clear_input_after_backward():
     @Jit
     def step(x):

@@ -82,8 +82,9 @@ function replayReturn(jit, value, aliases, inputs, Tensor) {
     // An extension transfers a separate reference even on repeated inputs.
     if (owner) current.set(t, source._makeResultFromCore(ffi.poly_tensor_retain(source._tensor)))
     else if (view) {
-      const handle = slot === undefined ? ffi.poly_jit_bound_input(jit, view) : source._tensor
-      current.set(t, source._makeResultFromCore(ffi.poly_tensor_rebind_jit_view(source._ctx, view, handle)))
+      const core = slot === undefined ? ffi.poly_jit_rebind_grad_view(jit, view)
+        : ffi.poly_tensor_rebind_jit_view(source._ctx, view, source._tensor)
+      current.set(t, source._makeResultFromCore(core))
     }
     else current.set(t, source)
   }

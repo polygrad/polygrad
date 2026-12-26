@@ -151,6 +151,18 @@ static napi_value napi_poly_jit_bound_input(napi_env env, napi_callback_info inf
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_jit_bound_input(a0, a1));
 }
+static napi_value napi_poly_jit_rebind_grad_view(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_jit_rebind_grad_view: wrong argument count");
+    return NULL;
+  }
+  PolyJit *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  return make_external(env, poly_jit_rebind_grad_view(a0, a1));
+}
 static napi_value napi_poly_jit_set_author(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;

@@ -78,6 +78,73 @@ async function runJitTests(pg, filter = '', createRuntime) {
     }
   })
 
+  if (pg.device === 'cpu') for (const reset of ['before', 'after', 'external']) await test(`lifetime: mixed gradient reset ${reset}`, async () => {
+    const w = new Tensor([[1,2,3],[4,5,6]], {dtype:'float32'}).realize()
+    const x = new Tensor([[1,0],[0,1]], {dtype:'float32'}).realize()
+    const opt = new pg.nn.SGD([w], {lr:.125})
+    const loss = v => v.matmul(w).square().sum()
+    const step = pg.jit(v => {
+      if (reset === 'before') opt.zeroGrad()
+      const l = loss(v)
+      l.backward()
+      if (reset === 'external') {
+        const g = w.grad
+        g.assign(g.mul(.5))
+        w.grad = g
+      }
+      opt.step()
+      if (reset === 'after') opt.zeroGrad()
+      return l
+    })
+    try {
+      pg.Context({TRAINING:1}, () => {
+        let weight = 1, grad = 0
+        for (let i = 1; i <= 4; i++) {
+          if (reset === 'external' && i % 2) opt.zeroGrad()
+          if (reset === 'before' || (reset === 'external' && i % 2)) grad = 0
+          grad += 2 * weight
+          if (reset === 'external') grad *= .5
+          weight -= .125 * grad
+          step(x)
+          assertClose(Array.from(w.toArray()).flat(), [1,2,3,4,5,6].map(k => k * weight))
+          if (reset === 'after') grad = 0
+          else assertClose(Array.from(w.grad.toArray()).flat(), [1,2,3,4,5,6].map(k => k * grad))
+          if (i === 2) {
+            loss(x).backward()
+            grad += 2 * weight
+          }
+        }
+      })
+    } finally {
+      await step.dispose()
+      await opt.dispose()
+      for (const t of [w.grad, w, x]) if (t) t.dispose()
+    }
+  })
+
+  if (pg.device === 'cpu') await test('lifetime: mixed gradient reset keeps returned slices live', async () => {
+    const w = new Tensor(Float32Array.of(1, 2)).realize()
+    const x = new Tensor(Float32Array.of(3, 4)).realize()
+    const base = new Tensor(Float32Array.of(-1, 10, 20)).realize()
+    const held = base.shrink([[1, 3]])
+    const step = pg.jit(v => {
+      v.mul(w).sum().backward()
+      return w.grad.shrink([[0, 1]])
+    })
+    try {
+      step(x)
+      step(x)
+      w.grad = held
+      const first = step(x)
+      assert(w.grad === held)
+      first.assign(first.add(1)).realize()
+      assertClose(base.toArray(), [-1, 14, 24])
+    } finally {
+      await step.dispose()
+      for (const t of [held, base, w, x]) t.dispose()
+    }
+  })
+
   if (pg.device === 'cpu') await test('lifetime: clipping uses the same norm on warmup and replay', async () => {
     const w = new Tensor([[1,2],[3,4],[1,1]], {dtype:'float32'})
     const x = new Tensor([[1,0,0],[1,1,1],[0,1,0],[0,0,1]], {dtype:'float32'})

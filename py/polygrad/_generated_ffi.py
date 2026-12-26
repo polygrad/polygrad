@@ -24,6 +24,8 @@ def bind(lib):
     lib.poly_get_tune.argtypes = []
     lib.poly_jit_bound_input.restype = ctypes.c_void_p
     lib.poly_jit_bound_input.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_jit_rebind_grad_view.restype = ctypes.c_void_p
+    lib.poly_jit_rebind_grad_view.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_jit_set_author.restype = ctypes.c_int
     lib.poly_jit_set_author.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     lib.poly_jit_uses_tensor.restype = ctypes.c_bool
