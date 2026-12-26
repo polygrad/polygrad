@@ -1492,10 +1492,7 @@ class Tensor:
             raise RuntimeError('unsupported size in bitcast')
         # Unequal-width BITCAST changes the final dimension. Derive the
         # wrapper shape from the returned UOp instead of copying source shape.
-        result_raw = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, result_raw)
-        )
+        return self._make_result_from_core(core)
 
     def nbytes(self):
         return int(self.numel()) * self.element_size()
@@ -1543,12 +1540,16 @@ class Tensor:
 
     # --- Internal helpers ---
 
-    def _make_result_from_core(self, core_tensor, shape):
+    def _make_result_from_core(self, core_tensor, shape=...):
         if not core_tensor:
             raise RuntimeError('core Tensor operation failed')
         current = self._core_uop_raw(core_tensor)
         if not current:
             raise RuntimeError('core Tensor operation returned no current UOp')
+        # Explicit None keeps shape lazy. Otherwise use the supplied shape
+        # or read it from the same root as dtype.
+        if shape is ...:
+            shape = _shape_from_uop(self._ctx, current)
         # The core owns result backend selection. Keep the source spelling
         # only for a path-bearing device or an unresolved backend preference.
         dev = _device_name_from_id(_ffi._lib.poly_tensor_device(core_tensor))
@@ -2333,7 +2334,7 @@ class Tensor:
 
     # --- Movement ops ---
 
-    def _movement_result(self, core, shape):
+    def _movement_result(self, core, shape=...):
         if core and core == self._tensor:
             _ffi._lib.poly_tensor_release(core)
             return self
@@ -2362,10 +2363,7 @@ class Tensor:
             )
             if not core:
                 raise ValueError(f"size mismatch, can't reshape ({self.shape}) -> ({shape})")
-            current = self._core_uop_raw(core)
-            return self._movement_result(
-                core, _shape_from_uop(self._ctx, current)
-            )
+            return self._movement_result(core)
         arr, n = _int64_array(shape)
         core = _ffi._lib.poly_tensor_reshape(self._ctx, self._tensor, arr, n)
         return self._movement_result(core, shape)
@@ -2395,10 +2393,7 @@ class Tensor:
             )
             if not core:
                 raise ValueError(f'cannot broadcast {self.shape} to {shape}')
-            current = self._core_uop_raw(core)
-            return self._movement_result(
-                core, _shape_from_uop(self._ctx, current)
-            )
+            return self._movement_result(core)
         dims, n = _int64_array(shape)
         core = _ffi._lib.poly_tensor_expand(self._ctx, self._tensor, dims, n)
         if not core:
@@ -2519,10 +2514,7 @@ class Tensor:
         )
         if not core:
             raise RuntimeError(f'poly_uop_pool failed for shape={self.shape}, kernel={k}, stride={s}, dilation={d}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def transpose(self, dim0=1, dim1=0):
         order = list(range(self.ndim))
@@ -2868,10 +2860,7 @@ class Tensor:
         )
         if not core:
             raise RuntimeError('poly_tensor_gather_dim failed')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def take_along_axis(self, index, axis):
         return self.gather(axis, index)
@@ -2884,10 +2873,7 @@ class Tensor:
         )
         if not core:
             raise RuntimeError('poly_tensor_one_hot failed')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def _one_hot_along_dim(self, num_classes, dim=-1):
         # Pinned tinygrad compares the integer index directly with a
@@ -2945,10 +2931,7 @@ class Tensor:
         )
         if not core:
             raise RuntimeError('poly_tensor_scatter_reduce failed')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def scatter(self, dim, index, src, reduce=None):
         if reduce not in {None, 'add', 'multiply'}:
@@ -2966,10 +2949,7 @@ class Tensor:
         )
         if not core:
             raise RuntimeError('poly_tensor_scatter failed')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     # --- Matmul (C core dot) ---
 
@@ -3149,20 +3129,8 @@ class Tensor:
         if rc != 0 or not r or (mode_id != 2 and not q):
             raise RuntimeError('poly_tensor_qr_stable failed' if stable else 'poly_tensor_qr_ex failed')
         if mode_id == 2:
-            r_current = self._core_uop_raw(r)
-            return self._make_result_from_core(
-                r, _shape_from_uop(self._ctx, r_current)
-            )
-        q_current = self._core_uop_raw(q)
-        r_current = self._core_uop_raw(r)
-        return (
-            self._make_result_from_core(
-                q, _shape_from_uop(self._ctx, q_current)
-            ),
-            self._make_result_from_core(
-                r, _shape_from_uop(self._ctx, r_current)
-            ),
-        )
+            return self._make_result_from_core(r)
+        return self._make_result_from_core(q), self._make_result_from_core(r)
 
     def triangular_solve(self, b, upper=False, transpose_a=False, unit_diagonal=False):
         b = self.ufix(b)
@@ -3174,10 +3142,7 @@ class Tensor:
             raise ValueError(
                 f'cannot triangular_solve A.shape={self.shape} and b.shape={b.shape}'
             )
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def solve_triangular(self, b, upper=False, transpose_a=False, unit_diagonal=False):
         return self.triangular_solve(b, upper, transpose_a, unit_diagonal)
@@ -3188,10 +3153,7 @@ class Tensor:
         )
         if not core:
             raise ValueError(f'cannot cholesky shape={self.shape}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def cholesky_solve(self, b, upper=False):
         b = self.ufix(b)
@@ -3202,20 +3164,14 @@ class Tensor:
             raise ValueError(
                 f'cannot cholesky_solve factor.shape={self.shape} and b.shape={b.shape}'
             )
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def solve(self, b):
         b = self.ufix(b)
         core = _ffi._lib.poly_tensor_solve(self._ctx, self._tensor, b._tensor)
         if not core:
             raise ValueError(f'cannot solve A.shape={self.shape} and b.shape={b.shape}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def pinv(self, rcond=None):
         """Moore-Penrose inverse, retaining singular values above rcond * max(s).
@@ -3239,10 +3195,7 @@ class Tensor:
             core = _ffi._lib.poly_tensor_lstsq_rcond(self._ctx, self._tensor, b._tensor, _checked_rcond(rcond))
         if not core:
             raise ValueError(f'cannot lstsq A.shape={self.shape} and b.shape={b.shape}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def __matmul__(self, other):
         return self.matmul(other)
@@ -3285,10 +3238,8 @@ class Tensor:
             bool(ceil_mode), ctypes.byref(indices) if return_indices else None)
         if not core:
             raise RuntimeError('poly_uop_max_pool2d failed')
-        current = self._core_uop_raw(core)
-        shape = _shape_from_uop(self._ctx, current)
-        out = self._make_result_from_core(core, shape)
-        return (out, self._make_result_from_core(indices.value, shape)) if return_indices else out
+        out = self._make_result_from_core(core)
+        return (out, self._make_result_from_core(indices.value, out.shape)) if return_indices else out
 
     def avg_pool2d(self, kernel_size=(2, 2), stride=None, dilation=1, padding=0,
                    ceil_mode=False, count_include_pad=True):
@@ -3296,7 +3247,7 @@ class Tensor:
             *self._pool2d_args(kernel_size, stride, dilation, padding), bool(ceil_mode), bool(count_include_pad))
         if not core:
             raise RuntimeError('poly_avg_pool2d failed')
-        return self._make_result_from_core(core, _shape_from_uop(self._ctx, self._core_uop_raw(core)))
+        return self._make_result_from_core(core)
 
     def interpolate(self, size, mode='linear', align_corners=False):
         assert isinstance(size, (tuple, list)) and all(isinstance(x, int) for x in size) and 0 < len(size) <= self.ndim, f'invalid size={size}'
@@ -3306,14 +3257,14 @@ class Tensor:
         core = _ffi._lib.poly_tensor_interpolate(self._ctx, self._tensor, sizes, n, mode.encode(), bool(align_corners))
         if not core:
             raise RuntimeError('poly_interpolate failed')
-        return self._make_result_from_core(core, _shape_from_uop(self._ctx, self._core_uop_raw(core)))
+        return self._make_result_from_core(core)
 
     def max_unpool2d(self, indices, kernel_size=(2, 2), stride=None, dilation=1, padding=0, output_size=None):
         ctx, tensor, k, nk, s, d, p, npad = self._pool2d_args(kernel_size, stride, dilation, padding)
         output, n = _int64_array(()) if output_size is None else _int64_array(output_size)
         core = _ffi._lib.poly_tensor_max_unpool2d(ctx, tensor, indices._tensor, k, nk, s, d, p, npad, output, n)
         if not core: raise RuntimeError('poly_max_unpool2d failed')
-        return self._make_result_from_core(core, _shape_from_uop(self._ctx, self._core_uop_raw(core)))
+        return self._make_result_from_core(core)
 
     def conv_transpose2d(self, weight, bias=None, groups=1, stride=1, dilation=1, padding=0, output_padding=0):
         if not isinstance(weight, Tensor): weight = self.ufix(weight)
@@ -3335,7 +3286,7 @@ class Tensor:
         core = _ffi._lib.poly_tensor_conv_transpose2d(self._ctx, self._tensor, weight._tensor,
                 bias._tensor if bias is not None else None, int(groups), s, d, p, npad, op, nop)
         if not core: raise RuntimeError('poly_conv_transpose2d failed')
-        return self._make_result_from_core(core, _shape_from_uop(self._ctx, self._core_uop_raw(core)))
+        return self._make_result_from_core(core)
 
     def conv2d(self, weight, bias=None, groups=1, stride=1, dilation=1, padding=0, dtype=None):
         if not isinstance(weight, Tensor):
@@ -3362,10 +3313,7 @@ class Tensor:
         if not core:
             raise RuntimeError('poly_uop_conv2d failed')
         inputs = [self, weight] + ([bias] if bias is not None else [])
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     def batchnorm(self, weight, bias, mean, invstd, axis=1):
         axis_ = tuple(axis) if isinstance(axis, (tuple, list)) else (axis,)
@@ -3384,10 +3332,7 @@ class Tensor:
             inputs.append(weight)
         if bias is not None:
             inputs.append(bias)
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     # --- Loss functions ---
 
@@ -3576,23 +3521,21 @@ class Tensor:
             operands = tuple(operands[0])
         if not operands:
             raise ValueError('einsum requires at least one operand')
-        if any(not isinstance(t, Tensor) for t in operands):
-            raise TypeError('einsum operands must be Tensors')
-        ctx = operands[0]._ctx
-        if any(t._ctx != ctx for t in operands):
-            raise ValueError('einsum operands must belong to the same Polygrad context')
         n = len(operands)
-
-        tensor_arr = (_ffi._ptr * n)(*[t._tensor for t in operands])
+        tensor_arr = (_ffi._ptr * n)()
+        for i, t in enumerate(operands):
+            if not isinstance(t, Tensor):
+                raise TypeError('einsum operands must be Tensors')
+            if t._ctx != operands[0]._ctx:
+                raise ValueError('einsum operands must belong to the same Polygrad context')
+            tensor_arr[i] = t._tensor
+        ctx = operands[0]._ctx
         args = ctx, formula.encode('utf-8'), tensor_arr, n
         core = (_ffi._lib.poly_tensor_einsum(*args) if dtype is None else
                 _ffi._lib.poly_tensor_einsum_dtype_by_id(*args, _dtype_id(dtype)))
         if not core:
             raise RuntimeError(f'poly_uop_einsum failed for formula: {formula}')
-        current = operands[0]._core_uop_raw(core)
-        return operands[0]._make_result_from_core(
-            core, _shape_from_uop(ctx, current)
-        )
+        return operands[0]._make_result_from_core(core)
 
     # --- Rearrange (C core, einops-style) ---
 
@@ -3611,10 +3554,7 @@ class Tensor:
             axis_names, axis_values, n)
         if not core:
             raise ValueError(f'poly_uop_rearrange failed for formula: {formula}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core)
 
     # --- Static constructors ---
 
