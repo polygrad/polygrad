@@ -291,32 +291,6 @@ function hasRuntimePtr(ptr) {
   return ptr !== null && ptr !== undefined && ptr !== 0 && ptr !== 0n
 }
 
-function decodeFloat16Bits(h) {
-  const s = (h & 0x8000) ? -1 : 1
-  const e = (h >> 10) & 0x1F
-  const f = h & 0x03FF
-  if (e === 0) return f ? s * Math.pow(2, -14) * (f / 1024) : s * 0
-  if (e === 0x1F) return f ? NaN : s * Infinity
-  return s * Math.pow(2, e - 15) * (1 + f / 1024)
-}
-
-function decodeFloat16Array(bits) {
-  const out = new Float32Array(bits.length)
-  for (let i = 0; i < bits.length; i++) out[i] = decodeFloat16Bits(bits[i])
-  return out
-}
-
-function decodeBfloat16Array(bits) {
-  const out = new Float32Array(bits.length)
-  const tmp = new Uint32Array(1)
-  const f32 = new Float32Array(tmp.buffer)
-  for (let i = 0; i < bits.length; i++) {
-    tmp[0] = bits[i] << 16
-    out[i] = f32[0]
-  }
-  return out
-}
-
 function _buildNested(data, shape, dim, offset) {
   if (dim === shape.length - 1) {
     const arr = []
@@ -1207,85 +1181,39 @@ function createBoundTensorClass(runtime) {
       return withTensorAsync([this, ...lst], () => this._realizeAsyncUnleased(...lst))
     }
 
-    _readBufferBytesWith(readBuffer) {
+    _readRawBuffer(readBuffer, numel) {
       assertJitBufferAccess(this._rt)
-      const { ffi, ctx } = this._rt._core
-      const numel = this.numel()
-      const AT = TA_BY_DTYPE[this._dtype] || Float32Array
-      const itemsize = AT.BYTES_PER_ELEMENT
+      const ctx = this._ctx
       const current = this._currentUopRaw()
-      const bufRaw = current ? ffi.poly_uop_buffer(this._ctx, current) : null
-      if (!bufRaw) throw new Error('toArray: tensor has no buffer identity')
-      // Tensor._buffer explicitly allocates terminal empty storage after
-      // realization; this is not execution-time placement or a host copy.
-      ffi.poly_buffer_ensure_allocated(this._ctx, bufRaw, tensorDevice(this._tensor))
-      let raw
-      const bufferKey = ffi.poly_buffer_get_key ? ffi.poly_buffer_get_key(ctx, bufRaw) : 0
-      const normKey = bufferKey ? normalizeBufferKey(bufferKey) : null
-      const ptr = ffi.poly_buffer_get_ptr ? ffi.poly_buffer_get_ptr(ctx, bufRaw) : null
-      if (!hasRuntimePtr(ptr) && normKey && hostBuffers.has(normKey)) {
-        /* JS-owned HOST bytes are only authoritative when the core has no
-         * current runtime pointer, which happens for zero-copy browser imports.
-         * Once WASM/native kernels have a pointer, read through C so in-place
-         * STORE/assign updates are visible instead of returning stale TypedArray
-         * contents captured at tensor construction. */
-        raw = hostBuffers.get(normKey)
-      } else {
-        const nbytes = numel * itemsize
-        raw = readBuffer(ctx, bufRaw, nbytes)
+      const buf = current ? ffi.poly_uop_buffer(ctx, current) : null
+      if (!buf) throw new Error('toArray: tensor has no buffer identity')
+      // Tensor._buffer allocates terminal empty storage after realization.
+      ffi.poly_buffer_ensure_allocated(ctx, buf, tensorDevice(this._tensor))
+      // Once a runtime pointer exists, STORE/assign can make imported bytes stale.
+      if (hostBuffers.size && !hasRuntimePtr(ffi.poly_buffer_get_ptr?.(ctx, buf))) {
+        const key = ffi.poly_buffer_get_key?.(ctx, buf)
+        const host = key && hostBuffers.get(normalizeBufferKey(key))
+        if (host) return host
       }
-      if (this._dtype === 'float16') {
-        const bits = raw instanceof Uint16Array ? raw :
-          new Uint16Array(raw.buffer, raw.byteOffset, numel)
-        return decodeFloat16Array(bits)
-      }
-      if (this._dtype === 'bfloat16') {
-        const bits = raw instanceof Uint16Array ? raw :
-          new Uint16Array(raw.buffer, raw.byteOffset, numel)
-        return decodeBfloat16Array(bits)
-      }
-      if (raw instanceof AT) return raw
-      return new AT(raw.buffer, raw.byteOffset, numel)
+      const AT = TA_BY_DTYPE[this._dtype] || Float32Array
+      return readBuffer(ctx, buf, numel * AT.BYTES_PER_ELEMENT)
+    }
+
+    _readbackView(raw, numel) {
+      const AT = TA_BY_DTYPE[this._dtype] || Float32Array
+      return raw instanceof AT ? raw : new AT(raw.buffer, raw.byteOffset, numel)
     }
 
     _readBufferBytes() {
       requireSyncHostBridge('toArray()', 'toArrayAsync()')
-      return this._readBufferBytesWith(ffi.poly_buffer_read)
+      const numel = this.numel()
+      return this._readbackView(this._readRawBuffer(ffi.poly_buffer_read, numel), numel)
     }
 
     async _readBufferBytesAsync() {
-      assertJitBufferAccess(this._rt)
-      const { ffi, ctx } = this._rt._core
       const numel = this.numel()
-      const AT = TA_BY_DTYPE[this._dtype] || Float32Array
-      const itemsize = AT.BYTES_PER_ELEMENT
-      const current = this._currentUopRaw()
-      const bufRaw = current ? ffi.poly_uop_buffer(this._ctx, current) : null
-      if (!bufRaw) throw new Error('toArray: tensor has no buffer identity')
-      ffi.poly_buffer_ensure_allocated(this._ctx, bufRaw, tensorDevice(this._tensor))
-      let raw
-      const bufferKey = ffi.poly_buffer_get_key ? ffi.poly_buffer_get_key(ctx, bufRaw) : 0
-      const normKey = bufferKey ? normalizeBufferKey(bufferKey) : null
-      const ptr = ffi.poly_buffer_get_ptr ? ffi.poly_buffer_get_ptr(ctx, bufRaw) : null
-      if (!hasRuntimePtr(ptr) && normKey && hostBuffers.has(normKey)) {
-        raw = hostBuffers.get(normKey)
-      } else {
-        const nbytes = numel * itemsize
-        const readBuffer = ffi.poly_buffer_read_async || ffi.poly_buffer_read
-        raw = await readBuffer(ctx, bufRaw, nbytes)
-      }
-      if (this._dtype === 'float16') {
-        const bits = raw instanceof Uint16Array ? raw :
-          new Uint16Array(raw.buffer, raw.byteOffset, numel)
-        return decodeFloat16Array(bits)
-      }
-      if (this._dtype === 'bfloat16') {
-        const bits = raw instanceof Uint16Array ? raw :
-          new Uint16Array(raw.buffer, raw.byteOffset, numel)
-        return decodeBfloat16Array(bits)
-      }
-      if (raw instanceof AT) return raw
-      return new AT(raw.buffer, raw.byteOffset, numel)
+      const read = ffi.poly_buffer_read_async || ffi.poly_buffer_read
+      return this._readbackView(await this._readRawBuffer(read, numel), numel)
     }
 
     _prepareReadback(owned, canBorrow = false) {
@@ -1296,6 +1224,7 @@ function createBoundTensorClass(runtime) {
         return t
       }
       let t = this
+      // Convert weak and low precision values once in the graph before copying bytes.
       if (this._dtype === 'weakint') t = own(t.cast('int32'))
       if (this._dtype === 'weakfloat' || this._dtype === 'float16' ||
           this._dtype === 'bfloat16' || isFp8Dtype(this._dtype)) t = own(t.cast('float32'))

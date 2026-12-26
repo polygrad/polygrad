@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 #ifdef __EMSCRIPTEN__
+/* Borrow for one synchronous JS copy. NULL requests the ordinary checked read. */
+const void *poly_wasm_buffer_read_ptr(PolyCtx *ctx, PolyUOp *buf, size_t nbytes);
 int poly_browser_host_copy_out(uintptr_t src_buffer_key, void *dst_ptr, size_t nbytes);
 int poly_browser_host_copy_in(uintptr_t dst_buffer_key, const void *src_ptr, size_t nbytes);
 

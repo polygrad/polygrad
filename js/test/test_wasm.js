@@ -403,6 +403,34 @@ async function runWasmOwnershipTests() {
     }
   })
 
+  await test('Wasm view readback owns its bytes without staging', async () => {
+    const pg = await polygrad.createAsync({core:'wasm', device:'cpu'})
+    const { Module, ctx, ffi } = pg._core
+    const read = Module._poly_buffer_read
+    let staged = 0
+    try {
+      const x = new pg.Tensor(Float32Array.of(1, 2, 3, 4)).add(1).realize()
+      const view = x.shrink([[1, 3]]).realize()
+      Module._poly_buffer_read = (...args) => { staged++; return read(...args) }
+      const before = pg.stats().coreStats
+      const saved = view.toArray()
+      x.copyFrom(Float32Array.of(5, 6, 7, 8))
+      assertClose(await view.toArrayAsync(), [6, 7])
+      assertClose(saved, [3, 4])
+      const after = pg.stats().coreStats
+      if (staged || after.bufferReadCount !== before.bufferReadCount + 2 ||
+          after.bufferReadBytes !== before.bufferReadBytes + 16) throw new Error('unexpected readback traffic')
+
+      const buf = ffi.poly_uop_buffer(ctx, view._currentUopRaw())
+      let error
+      try { ffi.poly_buffer_read(ctx, buf, saved.byteLength + 1) } catch (e) { error = e }
+      if (error?.code !== 'BUFFER_READ_FAILED') throw new Error('read past the view was not rejected')
+    } finally {
+      Module._poly_buffer_read = read
+      await pg.dispose()
+    }
+  })
+
   await test('host write allocation failure does not write through address zero', async () => {
     const pg = await polygrad.create({ core: 'wasm' })
     const core = pg._core

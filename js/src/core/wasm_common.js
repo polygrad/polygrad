@@ -902,6 +902,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
   function bufferReadSync(ctx, buf, nbytes) {
     requireSyncBackend('poly_buffer_read', 'poly_buffer_read_async')
     if (nbytes <= 0) return new Uint8Array(0)
+    if (nbytes !== (nbytes >>> 0)) throw new RangeError('buffer read exceeds wasm32')
+    // Take an owned copy before the next Wasm call can reuse the storage.
+    const src = Module._poly_wasm_buffer_read_ptr?.(ctx, buf, nbytes) >>> 0
+    if (src) return heapU8().slice(src, src + nbytes)
     const dst = malloc(nbytes)
     try {
       const rc = Module._poly_buffer_read(ctx, buf, dst, nbytes)

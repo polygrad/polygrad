@@ -1956,6 +1956,29 @@ static const PolyBuffer *buffer_read_source(PolyCtx *ctx, PolyUOp *buf, size_t n
   return source && source->nbytes >= nbytes ? source : NULL;
 }
 
+static void buffer_record_read(PolyCtx *ctx, size_t nbytes) {
+  ctx->buffer_read_count++;
+  ctx->buffer_read_bytes += nbytes;
+}
+
+#ifdef __EMSCRIPTEN__
+/* Buffer.as_memoryview copies directly from accessible storage. JS takes
+ * the owned slice immediately, before any other call into the runtime. */
+const void *poly_wasm_buffer_read_ptr(PolyCtx *ctx, PolyUOp *buf, size_t nbytes) {
+  if (!ctx || !buf || !nbytes) return NULL;
+  PolyErrorScope scope;
+  poly_error_begin(ctx, &scope, "poly_buffer_read");
+  const PolyBuffer *source = buffer_read_source(ctx, buf, nbytes);
+  if (!source || !source->ptr || !poly_device_is_host_addressable(source->device)) {
+    poly_error_finish_attempt(ctx, &scope, false);
+    return NULL;
+  }
+  buffer_record_read(ctx, nbytes);
+  poly_error_end(ctx, &scope, 0);
+  return source->ptr;
+}
+#endif
+
 static int buffer_read_source_into(
     PolyCtx *ctx,
     const PolyBuffer *source,
@@ -1972,8 +1995,7 @@ static int buffer_read_source_into(
     if (poly_buffer_copy_in_scope(ctx, &output, source) != 0) return -1;
     poly_ctx_record_buffer_copy(ctx, nbytes);
   }
-  ctx->buffer_read_count++;
-  ctx->buffer_read_bytes += nbytes;
+  buffer_record_read(ctx, nbytes);
   return 0;
 }
 
@@ -2029,8 +2051,7 @@ int poly_buffer_read_many_checked(
       for (int i = 0; i < n; i++)
         if (sizes[i]) {
           poly_ctx_record_buffer_copy(ctx, sizes[i]);
-          ctx->buffer_read_count++;
-          ctx->buffer_read_bytes += sizes[i];
+          buffer_record_read(ctx, sizes[i]);
         }
     goto done;
   }
