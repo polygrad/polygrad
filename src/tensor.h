@@ -154,6 +154,7 @@ int poly_tensor_replace_roots(
     PolyDevice device
 );
 
+PolyTensor *poly_tensor_to(PolyCtx *ctx, PolyTensor *tensor, const char *device, bool force);
 PolyTensor *poly_tensor_to_device(PolyCtx *ctx, PolyTensor *tensor, PolyDevice device);
 
 PolyTensor *poly_tensor_to_device_name(PolyCtx *ctx, PolyTensor *tensor, const char *device);
@@ -166,6 +167,7 @@ int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n);
 PolyTensor *poly_tensor_clone_into(PolyCtx *ctx, PolyTensor *target, PolyTensor *source);
 
 PolyTensor *poly_tensor_clone(PolyCtx *ctx, PolyTensor *source, PolyDevice device);
+PolyTensor *poly_tensor_clone_name(PolyCtx *ctx, PolyTensor *source, const char *device);
 
 int poly_tensor_custom_kernel(
     PolyCtx *ctx,

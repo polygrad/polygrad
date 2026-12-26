@@ -144,6 +144,8 @@ class _Device:
             if ':' not in value or not value.split(':', 1)[1]:
                 raise ValueError(f'Unsupported device: {value!r}')
             return f"DISK:{value.split(':', 1)[1]}"
+        if not device_id and lib.poly_device_identity_backend(value.upper().encode()):
+            return value.upper()
         if not lib.poly_device_can_execute(device_id):
             raise ValueError(f'Unsupported device: {value!r}')
         return canonical

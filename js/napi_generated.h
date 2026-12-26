@@ -65,6 +65,30 @@ static napi_value napi_poly_debug_level(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_create_int32(env, rc, &result));
   return result;
 }
+static napi_value napi_poly_device_identity_backend(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 1) {
+    napi_throw_type_error(env, NULL, "poly_device_identity_backend: wrong argument count");
+    return NULL;
+  }
+  char *a0 = NULL;
+  size_t bytes0;
+  napi_status status0 = napi_get_value_string_utf8(env, argv[0], NULL, 0, &bytes0);
+  if (status0 == napi_ok && (a0 = malloc(bytes0 + 1)))
+    status0 = napi_get_value_string_utf8(env, argv[0], a0, bytes0 + 1, NULL);
+  if (status0 != napi_ok || !a0) {
+    free(a0);
+    napi_throw_type_error(env, NULL, "expected a UTF-8 string");
+    return NULL;
+  }
+  int rc = poly_device_identity_backend(a0);
+  free(a0);
+  napi_value result;
+  NAPI_CALL(env, napi_create_int32(env, rc, &result));
+  return result;
+}
 static napi_value napi_poly_diagnostics_version(napi_env env, napi_callback_info info) {
   napi_value argv[1];
   size_t argc = 0;
@@ -1219,6 +1243,30 @@ static napi_value napi_poly_tensor_clone_into(napi_env env, napi_callback_info i
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   PolyTensor *a2 = get_external_nullable(env, argv[2]);
   return make_external(env, poly_tensor_clone_into(a0, a1, a2));
+}
+static napi_value napi_poly_tensor_clone_name(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_tensor_clone_name: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  char *a2 = NULL;
+  size_t bytes2;
+  napi_status status2 = napi_get_value_string_utf8(env, argv[2], NULL, 0, &bytes2);
+  if (status2 == napi_ok && (a2 = malloc(bytes2 + 1)))
+    status2 = napi_get_value_string_utf8(env, argv[2], a2, bytes2 + 1, NULL);
+  if (status2 != napi_ok || !a2) {
+    free(a2);
+    napi_throw_type_error(env, NULL, "expected a UTF-8 string");
+    return NULL;
+  }
+  void *result = poly_tensor_clone_name(a0, a1, a2);
+  free(a2);
+  return make_external(env, result);
 }
 static napi_value napi_poly_tensor_cond(napi_env env, napi_callback_info info) {
   napi_value argv[3];
@@ -4230,6 +4278,34 @@ static napi_value napi_poly_tensor_tanh(napi_env env, napi_callback_info info) {
   PolyCtx *a0 = get_external_nullable(env, argv[0]);
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_tensor_tanh(a0, a1));
+}
+static napi_value napi_poly_tensor_to(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_tensor_to: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  bool a3;
+  napi_value b3;
+  NAPI_CALL(env, napi_coerce_to_bool(env, argv[3], &b3));
+  NAPI_CALL(env, napi_get_value_bool(env, b3, &a3));
+  char *a2 = NULL;
+  size_t bytes2;
+  napi_status status2 = napi_get_value_string_utf8(env, argv[2], NULL, 0, &bytes2);
+  if (status2 == napi_ok && (a2 = malloc(bytes2 + 1)))
+    status2 = napi_get_value_string_utf8(env, argv[2], a2, bytes2 + 1, NULL);
+  if (status2 != napi_ok || !a2) {
+    free(a2);
+    napi_throw_type_error(env, NULL, "expected a UTF-8 string");
+    return NULL;
+  }
+  void *result = poly_tensor_to(a0, a1, a2, a3);
+  free(a2);
+  return make_external(env, result);
 }
 static napi_value napi_poly_tensor_to_device(napi_env env, napi_callback_info info) {
   napi_value argv[3];

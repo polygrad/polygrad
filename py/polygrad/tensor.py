@@ -157,7 +157,7 @@ def _device_name_from_id(device_id):
 def _device_id(device):
     from .device import Device
 
-    dev = Device.canonicalize(device).lower().encode('utf-8')
+    dev = Device.canonicalize(device).encode('utf-8')
     return _device_id_from_name(dev)
 
 
@@ -165,7 +165,7 @@ def _device_id(device):
 def _device_id_from_name(dev):
     # Cache only the immutable name-to-enum mapping, not the current default
     # device. Bound the cache because DISK names contain arbitrary paths.
-    return int(_ffi._lib.poly_device_by_name(dev))
+    return int(_ffi._lib.poly_device_identity_backend(dev))
 
 
 def _device_mismatch(left, right):
@@ -760,7 +760,7 @@ class Tensor:
         if imported_tensor_from_host:
             source_device_id = int(_ffi._lib.poly_tensor_device(self._tensor))
             target_device_id = _device_id(self._device)
-            if target_device_id != source_device_id:
+            if target_device_id != source_device_id or ':' in self._device:
                 moved_tensor = _ffi._lib.poly_tensor_to_device_name(
                     self._ctx, self._tensor, self._device.encode()
                 )
@@ -874,11 +874,6 @@ class Tensor:
     @staticmethod
     def _core_uop_physical_raw(tensor):
         return _ffi._lib.poly_tensor_uop_physical(tensor) if tensor else None
-
-    def _core_to_device(self, device):
-        if self._tensor is None:
-            raise RuntimeError("Tensor has no core PolyTensor")
-        return _ffi._lib.poly_tensor_to_device_name(self._ctx, self._tensor, str(device).encode())
 
     def _core_assign(self, value):
         if self._tensor is None or value._tensor is None:
@@ -1459,7 +1454,8 @@ class Tensor:
         from .device import Device
 
         dev = self._device if device is None else Device.canonicalize(device)
-        cloned = _ffi._lib.poly_tensor_clone(self._ctx, self._tensor, _device_id(dev))
+        cloned = (_ffi._lib.poly_tensor_clone_name(self._ctx, self._tensor, dev.encode()) if ':' in dev else
+                  _ffi._lib.poly_tensor_clone(self._ctx, self._tensor, _device_id(dev)))
         if not cloned:
             raise RuntimeError('poly_tensor_clone failed')
         ret = Tensor(_ctx=self._ctx, _tensor=cloned, _device=dev)
@@ -1472,15 +1468,15 @@ class Tensor:
             ret._grad = self._grad.clone(device=ret._device)
         return ret
 
-    def to(self, device):
+    def to(self, device, force=False):
         from .device import Device
 
         dev = Device.canonicalize(device)
-        if dev == self._device:
-            return self
-
-        core_tensor = self._core_to_device(dev)
+        core_tensor = _ffi._lib.poly_tensor_to(self._ctx, self._tensor, dev.encode(), force)
+        if not core_tensor:
+            raise RuntimeError(f'cannot create storage for {self.dtype} on {dev}')
         if _ptr_value(core_tensor) == _ptr_value(self._tensor):
+            _ffi._lib.poly_tensor_release(core_tensor)
             return self
 
         out = Tensor(
@@ -1490,7 +1486,7 @@ class Tensor:
             _dtype=self._dtype_str,
             _device=dev,
         )
-        out._grad = self._grad.to(dev) if self._grad is not None else None
+        out._grad = self._grad.to(dev, force=force) if self._grad is not None else None
         out._is_param = self._is_param
         return out
 
@@ -3721,9 +3717,7 @@ class Tensor:
         dtype_explicit = dtype is not None
         inferred = dtype if dtype_explicit else dtypes.from_py(fill_value)
         dtype_name = _dtype_name(inferred, default='float32')
-        if any(_is_symbolic_dim(s) for s in shape):
-            if buffer:
-                raise TypeError('buffered Tensor.full does not yet accept symbolic dimensions')
+        if any(_is_symbolic_dim(s) for s in shape) or (buffer and ':' in dev):
             t = Tensor.const(
                 fill_value, dtype=inferred if dtype_explicit else None, _ctx=ctx
             )
@@ -3731,7 +3725,7 @@ class Tensor:
                 t._device = dev
             if shape:
                 t = t.reshape((1,) * len(shape)).expand(shape)
-            return t
+            return t._clone_value(dev) if buffer else t
         dtype_id = _dtype_id(dtype_name)
         dims, ndim, _ = _shape_arg(shape)
 
@@ -4006,7 +4000,7 @@ class Tensor:
         dtype_name = _dtype_name(kwargs.get('dtype', dtypes.default_float), default='float32')
         shape = _shape_tuple(*shape)
         shape = tuple(_py_scalar(x) for x in shape)
-        if dev.startswith('DISK:'):
+        if ':' in dev:
             if not any(_is_symbolic_dim(x) for x in shape):
                 shape = tuple(_require_i64(x, 'shape') for x in shape)
             tensor = _ffi._lib.poly_tensor_empty_uop_name_by_id(

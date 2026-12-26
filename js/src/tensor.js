@@ -415,7 +415,7 @@ function createBoundTensorClass(runtime) {
   }
   const deviceId = (device) => {
     const name = normalizeDevice(device)
-    const id = ffi.poly_device_by_name(name)
+    const id = ffi.poly_device_identity_backend(name.includes(':') ? name.toUpperCase() : name)
     // The C lookup also returns AUTO for unknown names. Only an explicit
     // AUTO request may select the default; never discard a requested ordinal.
     if (Number(id) === 0 && name !== 'auto') throw new Error(`Unsupported device: ${name}`)
@@ -898,7 +898,7 @@ function createBoundTensorClass(runtime) {
       if (importedTensorFromHost) {
         const targetDeviceId = deviceId(this._device)
         const sourceDeviceId = tensorDevice(this._tensor)
-        if (targetDeviceId !== sourceDeviceId) {
+        if (targetDeviceId !== sourceDeviceId || this._device.includes(':')) {
           const movedTensor = ffi.poly_tensor_to_device_name(this._ctx, this._tensor, this._device)
           if (!movedTensor) throw new Error(`poly_tensor_to_device failed for ${this._device}`)
           this._adoptCoreTensor(movedTensor)
@@ -1002,9 +1002,9 @@ function createBoundTensorClass(runtime) {
       this._requireLive()
       return this._tensor ? tensorUopPhysical(this._tensor) : null
     }
-    _coreToDevice(device) {
+    _coreToDevice(device, force = false) {
       if (!this._tensor) throw new Error('Tensor has no core PolyTensor')
-      return ffi.poly_tensor_to_device_name(this._ctx, this._tensor, String(device))
+      return ffi.poly_tensor_to(this._ctx, this._tensor, String(device), force)
     }
     get _uop() { return this._currentUopRaw() }
     get _buffer() {
@@ -1404,7 +1404,9 @@ function createBoundTensorClass(runtime) {
     clone(device) {
       this._requireLive()
       const dev = normalizeDevice(device == null ? this._device : device)
-      const cloned = ffi.poly_tensor_clone(this._ctx, this._tensor, deviceId(dev))
+      const id = deviceId(dev)
+      const cloned = dev.includes(':') ? ffi.poly_tensor_clone_name(this._ctx, this._tensor, dev)
+        : ffi.poly_tensor_clone(this._ctx, this._tensor, id)
       if (!cloned) throw new Error('poly_tensor_clone failed')
       const t = new Tensor(undefined, {
         _ctx: this._ctx, _tensor: cloned, _dtype: this._dtype, _device: dev
@@ -1447,9 +1449,6 @@ function createBoundTensorClass(runtime) {
         if (!leadingOk || !arraysEqual(outShape, this.shape)) {
           throw new Error(`assign shape mismatch [${this.shape}] != [${x.shape}]`)
         }
-      }
-      if (deviceMismatch(this.device, x.device) && !String(this.device).startsWith('DISK:')) {
-        throw new Error(`assign device mismatch ${this.device} != ${x.device}`)
       }
       const assigned = ffi.poly_tensor_assign(this._ctx, this._tensor, x._tensor)
       if (!assigned) {
@@ -1525,13 +1524,14 @@ function createBoundTensorClass(runtime) {
       return this.copyFrom(data)
     }
 
-    to(device) {
+    to(device, force = false) {
       this._requireLive()
       const dev = normalizeDevice(device)
       deviceId(dev)
-      if (dev === this._device) return this
-      if (Number(ffi.poly_uop_device(this._currentUopRaw())) === deviceId('auto')) return this
-      const coreTensor = this._coreToDevice(dev)
+      const current = this.device
+      if (current == null ? !force : normalizeDevice(current) === dev) return this
+      const coreTensor = this._coreToDevice(dev, force)
+      if (!coreTensor) throw new Error(`cannot create storage for ${this.dtype} on ${dev}`)
       const t = new Tensor(null, {
         _ctx: this._ctx,
         _tensor: coreTensor,
@@ -1539,7 +1539,7 @@ function createBoundTensorClass(runtime) {
         _dtype: this._dtype,
         _device: dev
       })
-      t._grad = this._grad ? this._grad.to(dev) : null
+      t._grad = this._grad ? this._grad.to(dev, force) : null
       t._ownsGrad = !!t._grad && t._grad !== this._grad
       if (t._grad === this._grad) this._ownsGrad = false
       t._isParam = this._isParam
@@ -3897,7 +3897,8 @@ function createBoundTensorClass(runtime) {
       const ctx = opts._ctx || liveCore().ctx
       const device = normalizeDevice(opts._device || opts.device || _runtime.device || 'cpu')
       const dtypeExplicit = Object.prototype.hasOwnProperty.call(opts, 'dtype')
-      const buffer = opts.buffer !== false
+      const named = opts.buffer !== false && device.includes(':')
+      const buffer = opts.buffer !== false && !named
       const dtype = opts.dtype || opts._inferredDtype || (
         typeof fillValue === 'boolean' ? 'bool' : (typeof fillValue === 'bigint' || Number.isInteger(fillValue)) ? 'weakint' : 'weakfloat'
       )
@@ -3918,7 +3919,9 @@ function createBoundTensorClass(runtime) {
             dtypeExplicit, buffer
           )
       if (!tensor) throw new Error('C-owned Tensor.full construction failed')
-      return new Tensor(null, {_ctx: ctx, _tensor: tensor, _dtype: dtype, _device: device})
+      const value = new Tensor(null, {_ctx: ctx, _tensor: tensor, _dtype: dtype, _device: device})
+      if (!named) return value
+      try { return value.clone(device) } finally { value.dispose() }
     }
 
     static arange(start, stop, step, opts) {
@@ -4232,10 +4235,11 @@ function createBoundTensorClass(runtime) {
       const tensorDevice = normalizeDevice(
         (opts && (opts._device || opts.device)) || _runtime.device || 'cpu'
       )
-      const tensor = tensorDevice.startsWith('disk:') || shape.some(x => x instanceof UOp)
+      const targetDevice = deviceId(tensorDevice)
+      const tensor = tensorDevice.includes(':') || shape.some(x => x instanceof UOp)
         ? ffi.poly_tensor_empty_uop_name_by_id(
           ctx, dtypeId, shape.map(x => x instanceof UOp ? rawUop(x) : ffi.poly_uop_const_int(ctx, x)), shape.length, tensorDevice)
-        : ffi.poly_tensor_empty_by_id(ctx, dtypeId, shape, shape.length, deviceId(tensorDevice))
+        : ffi.poly_tensor_empty_by_id(ctx, dtypeId, shape, shape.length, targetDevice)
       if (!tensor) throw new Error('poly_tensor_empty_by_id failed')
       return new Tensor(null, {
         _ctx: ctx,

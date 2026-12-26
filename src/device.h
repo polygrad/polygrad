@@ -25,6 +25,9 @@ PolyUOp *poly_device_uop_from_name(PolyCtx *ctx, const char *name);
 PolyUOp *poly_device_uop_from_names(PolyCtx *ctx, const char **names, int n);
 PolyUOp *poly_device_uop(PolyCtx *ctx, PolyDevice device);
 
+/* Executable backend for a supported identity. Keep the exact name on the DEVICE. */
+int poly_device_identity_backend(const char *name);
+
 /* Exact device metadata is memoized on each node. The cache parameter may be NULL. */
 PolyUOp *poly_uop_device_uop_cached(PolyCtx *ctx, PolyUOp *u, PolyMap *cache);
 

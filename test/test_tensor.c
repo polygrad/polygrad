@@ -2356,6 +2356,56 @@ TEST(tensor, to_device_copies_from_mixed_backend_stack) {
   PASS();
 }
 
+TEST(tensor, assign_moves_value_to_exact_destination) {
+  PolyCtx *ctx = poly_ctx_new();
+  float values[2] = {5, 6}, actual[2];
+  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyUOp *shape[] = {poly_uop_const_int(ctx, 2)};
+  PolyTensor *a = poly_tensor_empty_uop_name(ctx, POLY_FLOAT32, shape, 1, "CPU:1");
+  ASSERT_NOT_NULL(a);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, a, x), a);
+  PolyUOp *dst = a->uop_physical->src[0], *copy = a->uop_physical->src[1]->src[1];
+  ASSERT_INT_EQ(copy->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(copy->src[0], x->uop_physical);
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_device_uop_from_name(ctx, "CPU:1"));
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_uop_device_uop_cached(ctx, dst, NULL));
+  ASSERT_INT_EQ(poly_tensor_read(ctx, a, actual, sizeof(actual)), 0);
+  ASSERT_TRUE(!memcmp(actual, values, sizeof(values)));
+  poly_tensor_release(x);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, weak_value_cannot_back_copy_or_param) {
+  PolyCtx *ctx = poly_ctx_new();
+  float v = 2;
+  PolyTensor *x = poly_tensor_from_host(ctx, &v, sizeof(v), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *w = poly_tensor_cast(ctx, x, POLY_WEAKINT);
+  ASSERT_NOT_NULL(w);
+  PolyTensor *scalar = poly_tensor_full_float_by_id(
+      ctx, NULL, 0, 3.25, poly_dtype_id(POLY_FLOAT32), POLY_DEVICE_CPU, true, false
+  );
+  ASSERT_NOT_NULL(scalar);
+  PolyTensor *same = poly_tensor_to(ctx, scalar, "CPU:1", false);
+  ASSERT_PTR_EQ(same, scalar);
+  PolyTensor *moved = poly_tensor_to(ctx, scalar, "CPU:1", true);
+  ASSERT_NOT_NULL(moved);
+  ASSERT_INT_EQ(moved->uop_physical->op, POLY_OP_COPY);
+  float actual = 0;
+  ASSERT_INT_EQ(poly_tensor_read(ctx, moved, &actual, sizeof(actual)), 0);
+  ASSERT_TRUE(actual == 3.25f);
+  poly_tensor_release(moved);
+  poly_tensor_release(same);
+  poly_tensor_release(scalar);
+  ASSERT_TRUE(!poly_tensor_to_device_name(ctx, w, "CPU:1"));
+  ASSERT_TRUE(!poly_uop_param(ctx, 1, w->uop_physical));
+  poly_tensor_release(w);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, clone_preserves_exact_cpu_ordinal_boundary) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *dev = poly_device_uop_from_name(ctx, "CPU:1");

@@ -10,6 +10,8 @@ def bind(lib):
     lib.poly_ctx_set_partition_policy.argtypes = [ctypes.c_void_p, ctypes.c_int]
     lib.poly_debug_level.restype = ctypes.c_int
     lib.poly_debug_level.argtypes = []
+    lib.poly_device_identity_backend.restype = ctypes.c_int
+    lib.poly_device_identity_backend.argtypes = [ctypes.c_char_p]
     lib.poly_diagnostics_version.restype = ctypes.c_int
     lib.poly_diagnostics_version.argtypes = []
     lib.poly_extension_abi_version.restype = ctypes.c_int
@@ -134,6 +136,8 @@ def bind(lib):
     lib.poly_tensor_clone.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_clone_into.restype = ctypes.c_void_p
     lib.poly_tensor_clone_into.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_clone_name.restype = ctypes.c_void_p
+    lib.poly_tensor_clone_name.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_tensor_cond.restype = ctypes.c_void_p
     lib.poly_tensor_cond.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_const_float_by_id.restype = ctypes.c_void_p
@@ -462,6 +466,8 @@ def bind(lib):
     lib.poly_tensor_tan.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_tanh.restype = ctypes.c_void_p
     lib.poly_tensor_tanh.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_to.restype = ctypes.c_void_p
+    lib.poly_tensor_to.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_bool]
     lib.poly_tensor_to_device.restype = ctypes.c_void_p
     lib.poly_tensor_to_device.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_topk.restype = ctypes.c_int

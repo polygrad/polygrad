@@ -6904,11 +6904,32 @@ class TestDevice:
             with pytest.raises(RuntimeError, match='CUDA'):
                 b.numpy()
 
-    def test_assign_rejects_device_mismatch_like_tinygrad(self):
+    @pytest.mark.parametrize("device", ["CPU:1", "CUDA"])
+    def test_assign_moves_value_to_exact_destination(self, device):
         a = Tensor([1.0], device='cpu')
-        v = Tensor([5.0], device='cpu').to('cuda')
-        with pytest.raises(RuntimeError, match='assign device mismatch CPU != CUDA'):
-            a.assign(v)
+        v = Tensor([5.0], device='cpu').to(device)
+        a.assign(v)
+        copy = a.uop.src[1].src[1]
+        assert (copy.op_name, copy.device, copy.src[0].device) == ('COPY', 'CPU', device)
+        if device == 'CPU:1' or Device.cuda_available():
+            np.testing.assert_array_equal(a.numpy(), [5.0])
+            np.testing.assert_array_equal(v.numpy(), [5.0])
+
+    def test_creation_clone_and_force_preserve_cpu_ordinal(self):
+        a = Tensor([1., 2.], device='cpu:1').realize()
+        b = a.clone()
+        c = Tensor.empty(2, device='CPU:1')
+        d = Tensor.ones(2, device='CPU:1')
+        assert [x.device for x in (a, b, c, d)] == ['CPU:1'] * 4
+        np.testing.assert_array_equal(c.assign(b + d).numpy(), [2., 3.])
+        scalar = Tensor(4, dtype=dtypes.int)
+        assert scalar.to('CPU:1') is scalar
+        moved = scalar.to('CPU:1', force=True)
+        assert (moved.device, moved.item()) == ('CPU:1', 4)
+        with pytest.raises(RuntimeError, match='storage'):
+            Tensor(4).to('CPU:1', force=True)
+        with pytest.raises(ValueError, match='Unsupported device'):
+            Tensor.ones(1, device='CUDA:1')
 
     def test_assign_broadcasts_rhs_in_core(self):
         target = Tensor.zeros(2, 3)

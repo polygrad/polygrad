@@ -254,6 +254,10 @@ def frontend_bindings(decls, rules):
                        f"  int rc = {name}({', '.join(c_args)}, {slots});",
                        f'  return generated_tensor_outputs(env, rc, out, {outputs}, "{name}");', "}"]
             py_args += ["ctypes.POINTER(ctypes.c_void_p)"] * outputs
+        elif strings:
+            native += [f"  void *result = {name}({', '.join(c_args)});"]
+            native += [f"  free(a{i});" for i in strings]
+            native += ["  return make_external(env, result);", "}"]
         else:
             native += [f"  return make_external(env, {name}({', '.join(c_args)}));", "}"]
         exports.append(f'DECLARE_NAPI_METHOD("{name}", napi_{name}),')
@@ -543,7 +547,7 @@ def validate_rules(decls, rules):
             for arg in inputs:
                 t, n = arg['type']['qualType'], arg['name']
                 if (t.removeprefix('const ') in OPAQUE | SCALARS
-                        or (kind in {'status', 'owned_string'} and t == 'const char *')):
+                        or (kind in {'status', 'owned_string', 'direct'} and not arrays and t == 'const char *')):
                     continue
                 if (kind == 'status' and t == 'PolyTensor **' and n in arrays and len(arrays) == 1
                         and arrays[n]['direction'] == 'in' and params.get(arrays[n]['length']) == 'int'

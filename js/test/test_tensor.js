@@ -6994,16 +6994,25 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await target.toArray(), [4, 5, 6, 4, 5, 6])
   })
 
-  await test('assign rejects device mismatch', async () => {
+  await test('assign moves values to the exact destination', async () => {
     const a = new Tensor([1], { device: 'cpu' })
     const v = new Tensor([5], { device: 'cpu' }).to('cuda')
-    let ok = false
     try {
       a.assign(v)
-    } catch (e) {
-      ok = /assign device mismatch CPU != CUDA/.test(String(e && e.message ? e.message : e))
-    }
-    assert(ok, 'expected assign device mismatch CPU != CUDA')
+      assert(a.device === 'CPU' && v.device === 'CUDA', 'lost assign device')
+    } finally { a.dispose(); v.dispose() }
+  })
+
+  await test('clone and assign preserve CPU ordinals', async () => {
+    const a = new Tensor([1, 2], {device: 'cpu:1'})
+    const b = a.clone()
+    const c = Tensor.empty(2, {device: 'cpu:1', dtype: a.dtype})
+    const d = new Tensor([4, 5], {device: 'cpu'})
+    try {
+      assert([a, b, c].every(t => t.device === 'CPU:1'), 'lost CPU ordinal')
+      assertClose(await c.assign(d).toArray(), [4, 5], 0)
+      assertClose(await b.toArray(), [1, 2], 0)
+    } finally { a.dispose(); b.dispose(); c.dispose(); d.dispose() }
   })
 
   await test('assign rejects dtype mismatch', async () => {

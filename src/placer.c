@@ -55,18 +55,20 @@ static PolyDevice device_from_string_arg(const char *s) {
   return POLY_DEVICE_AUTO;
 }
 
-static bool device_identity_name_supported(const char *name) {
-  if (!name) return true;
-  PolyDevice backend = device_from_string_arg(name);
-  if (backend == POLY_DEVICE_AUTO) return false;
+int poly_device_identity_backend(const char *name) {
+  PolyDevice backend = poly_device_by_name(name);
 
   /* Existing ordinal-zero and named DISK/CPU:X86 identities remain supported.
    * CPU numeric identities are safe to admit because the CPU implementation
    * is stateless per execution and all identity-bearing state is keyed by the
    * exact DEVICE UOp.  Accelerator ordinals stay fail-closed until their
    * contexts/allocators are per identity. */
-  if (poly_device_by_name(name) != POLY_DEVICE_AUTO) return true;
-  return backend == POLY_DEVICE_CPU;
+  if (backend != POLY_DEVICE_AUTO || !name) return backend;
+  return device_from_string_arg(name) == POLY_DEVICE_CPU ? POLY_DEVICE_CPU : POLY_DEVICE_AUTO;
+}
+
+static bool device_identity_name_supported(const char *name) {
+  return !name || poly_device_identity_backend(name) != POLY_DEVICE_AUTO;
 }
 
 static bool device_uop_identity_supported(PolyUOp *device) {
@@ -370,7 +372,8 @@ PolyDevice poly_uop_device_cached(PolyUOp *u, PolyMap *cache) {
 }
 
 PolyUOp *poly_uop_copy_to_device(PolyCtx *ctx, PolyUOp *value, PolyUOp *device) {
-  if (!ctx || !value || !device || device->op != POLY_OP_DEVICE) return NULL;
+  if (!ctx || !value || !device || device->op != POLY_OP_DEVICE || poly_dtype_is_weak(value->dtype))
+    return NULL;
   PolyArg arg;
   if (device->arg.kind == POLY_ARG_STRING)
     arg = poly_arg_str(device->arg.str);

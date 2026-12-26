@@ -2432,7 +2432,7 @@ TEST(realize, tensor_assign_targets_exact_moved_physical_occurrence) {
   PASS();
 }
 
-TEST(realize, tensor_assign_rejects_device_and_dtype_mismatch) {
+TEST(realize, tensor_assign_copies_between_devices_and_rejects_dtype_mismatch) {
   PolyCtx *ctx = poly_ctx_new();
 
   PolyUOp *target_buf = poly_uop_buffer_f32(ctx, 1);
@@ -2451,9 +2451,11 @@ TEST(realize, tensor_assign_rejects_device_and_dtype_mismatch) {
   ASSERT_NOT_NULL(value_cpu);
   ASSERT_NOT_NULL(value_cuda);
 
-  /* tinygrad rejects CPU.assign(CUDA) before scheduling. Polygrad must not
-   * silently lower the CUDA placement request back into a CPU STORE value. */
-  ASSERT_TRUE(poly_tensor_assign(ctx, target_cpu, value_cuda) == NULL);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, target_cpu, value_cuda), target_cpu);
+  PolyUOp *copy = target_cpu->uop_physical->src[1]->src[1];
+  ASSERT_INT_EQ(copy->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(copy->src[0], value_cuda->uop_physical);
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_device_uop(ctx, POLY_DEVICE_CPU));
 
   PolyUOp *value64_buf = poly_test_buffer(ctx, POLY_FLOAT64, 1);
   double value64_data[] = {5.0};
