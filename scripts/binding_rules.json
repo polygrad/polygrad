@@ -805,6 +805,7 @@
   "poly_tensor_result_builds_logical": {"exclude":"C-only"},
   "poly_tensor_retain": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_retire_logical_resources": {"exclude":"C-only"},
+  "poly_tensor_rmsnorm": {"arrays":{"axes":{"direction":"in","length":"n_axes","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_rmsnorm_apply": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_root_has_unplaced_buffer": {"exclude":"C-only"},
   "poly_tensor_rope": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},

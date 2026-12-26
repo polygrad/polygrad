@@ -403,6 +403,31 @@ PolyTensor *poly_tensor_linear_apply(PolyCtx *ctx, PolyTensor *x, PolyTensor *w,
   return nn_tensor_result(ctx, logical, physical, inputs, b ? 3 : 2);
 }
 
+/* Tensor.rmsnorm preserves the input calculation dtype. nn.RMSNorm
+ * explicitly supplies x.float() and casts after the affine multiply. */
+static PolyUOp *rmsnorm(
+    PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_axes, double eps
+) {
+  if (!x) return NULL;
+  PolyUOp *mean = poly_uop_mean_axes(ctx, poly_uop_square(ctx, x), axes, n_axes, true);
+  if (!mean) return NULL;
+  return poly_uop_mul(
+      ctx, x,
+      poly_uop_rsqrt(ctx, poly_uop_add(ctx, mean, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, eps)))
+  );
+}
+
+PolyTensor *poly_tensor_rmsnorm(
+    PolyCtx *ctx, PolyTensor *x, int64_t *axes, int n_axes, double eps
+) {
+  if (!ctx || !x) return NULL;
+  int logical = poly_tensor_result_builds_logical(ctx, &x, 1);
+  if (logical < 0) return NULL;
+  PolyUOp *p = rmsnorm(ctx, x->uop_physical, axes, n_axes, eps);
+  PolyUOp *l = logical ? rmsnorm(ctx, x->uop_logical, axes, n_axes, eps) : NULL;
+  return nn_tensor_result(ctx, l, p, &x, 1);
+}
+
 /* LayerNorm */
 
 PolyUOp *poly_uop_layernorm_apply(
@@ -433,12 +458,7 @@ PolyUOp *poly_uop_layernorm_axes_apply(
    * preserving the centered value and the input accumulation/cast rules. */
   PolyUOp *mean = poly_uop_mean_axes(ctx, x, reduce_axes, n_axes, true);
   PolyUOp *centered = poly_uop_sub(ctx, x, mean);
-  PolyUOp *sq = poly_uop_alu2(ctx, POLY_OP_MUL, centered, centered);
-  PolyUOp *var = poly_uop_mean_axes(ctx, sq, reduce_axes, n_axes, true);
-  PolyUOp *normed = poly_uop_mul(
-      ctx, centered,
-      poly_uop_rsqrt(ctx, poly_uop_add(ctx, var, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, eps)))
-  );
+  PolyUOp *normed = rmsnorm(ctx, centered, reduce_axes, n_axes, eps);
 
   if (w) normed = poly_uop_mul(ctx, normed, w);
   if (b) normed = poly_uop_add(ctx, normed, b);
@@ -485,7 +505,7 @@ PolyTensor *poly_tensor_layernorm_axes_apply(
   return nn_tensor_result(ctx, logical, physical, inputs, w ? 3 : 1);
 }
 
-/* RMSNorm */
+/* GroupNorm */
 
 PolyUOp *poly_uop_groupnorm_apply(
     PolyCtx *ctx,
@@ -673,6 +693,8 @@ PolyTensor *poly_tensor_batchnorm_apply(
               poly_uop_detach(ctx, v)
           )
       );
+      r[1] = poly_uop_cast(ctx, r[1], roots[3]->dtype);
+      r[2] = poly_uop_cast(ctx, r[2], roots[4]->dtype);
       r[3] = poly_uop_add(ctx, roots[5], poly_uop_const_int(ctx, 1));
     }
   }
@@ -703,14 +725,10 @@ done:
 
 PolyUOp *poly_uop_rmsnorm_apply(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, double eps) {
   if (!ctx || !x) return NULL;
-  /* nn.RMSNorm._norm/__call__: normalize in float32 even for half/double,
-   * cast back before affine multiplication, and let UOp infer broadcasting. */
-  PolyUOp *xf = poly_uop_cast(ctx, x, POLY_FLOAT32);
-  PolyUOp *mean = poly_uop_mean_reduce(ctx, poly_uop_mul(ctx, xf, xf), -1, 1);
-  PolyUOp *scale =
-      poly_uop_rsqrt(ctx, poly_uop_add(ctx, mean, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, eps)));
-  PolyUOp *normed = poly_uop_cast(ctx, poly_uop_mul(ctx, xf, scale), x->dtype);
-  return w ? poly_uop_mul(ctx, normed, w) : normed;
+  int64_t axis = -1;
+  PolyUOp *r = rmsnorm(ctx, poly_uop_cast(ctx, x, POLY_FLOAT32), &axis,
+                       poly_uop_ndim(ctx, x) == 0 ? 0 : 1, eps);
+  return r ? poly_uop_cast(ctx, w ? poly_uop_mul(ctx, r, w) : r, x->dtype) : NULL;
 }
 
 PolyTensor *poly_tensor_rmsnorm_apply(PolyCtx *ctx, PolyTensor *x, PolyTensor *w, double eps) {
@@ -718,9 +736,6 @@ PolyTensor *poly_tensor_rmsnorm_apply(PolyCtx *ctx, PolyTensor *x, PolyTensor *w
   PolyTensor *inputs[2] = {x, w};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, w ? 2 : 1);
   if (build_logical < 0) return NULL;
-  /* Pinned RMSNorm normalizes x.float(), casts back, and applies the optional
-   * affine weight (nn/__init__.py:281-304). The existing raw program is run
-   * over both retained occurrences without correspondence. */
   PolyUOp *physical = poly_uop_rmsnorm_apply(ctx, x->uop_physical, w ? w->uop_physical : NULL, eps);
   PolyUOp *logical =
       build_logical ? poly_uop_rmsnorm_apply(ctx, x->uop_logical, w ? w->uop_logical : NULL, eps)

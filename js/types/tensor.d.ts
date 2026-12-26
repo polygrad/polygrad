@@ -338,6 +338,7 @@ export interface Tensor extends UnaryMethods<Tensor> {
          stride?: number | Shape, dilation?: number | Shape, padding?: number | Shape, dtype?: DType): Tensor
   convTranspose2d(weight: Tensor, bias?: Tensor | null, options?: ConvOptions): Tensor
   batchnorm(weight: Tensor | null, bias: Tensor | null, mean: Tensor, invstd: Tensor, axis?: Axes): Tensor
+  rmsnorm(axis?: Axes, eps?: number): Tensor
   layernorm(axis?: Axes, eps?: number): Tensor
   dropout(p?: number): Tensor
   scaledDotProductAttention(key: Tensor, value: Tensor, options?: {attnMask?: Tensor, dropoutP?: number, isCausal?: boolean, enableGqa?: boolean}): Tensor

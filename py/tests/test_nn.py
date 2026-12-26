@@ -178,7 +178,7 @@ def test_zip_extract_runtime_storage(device):
             assert tensor._ctx == rt._ctx
             assert tensor.tolist() == [97, 98, 99]
 
-@pytest.mark.parametrize('symbol', ['poly_tensor_layernorm_axes_apply', 'poly_tensor_groupnorm_apply',
+@pytest.mark.parametrize('symbol', ['poly_tensor_rmsnorm', 'poly_tensor_layernorm_axes_apply', 'poly_tensor_groupnorm_apply',
                                    'poly_tensor_batchnorm_stats', 'poly_tensor_batchnorm_apply'])
 def test_shared_normalization_entrypoints(symbol):
     assert getattr(_ffi._lib, symbol)
@@ -192,6 +192,15 @@ def test_nn_dtype_context_accepts_dtype_objects():
     from polygrad import dtypes
     with Context(DEFAULT_FLOAT=dtypes.half):
         assert Tensor.ones(2).dtype == dtypes.half
+
+
+def test_batchnorm_mixed_running_dtypes():
+    with Context(DEFAULT_FLOAT="float16", TRAINING=1):
+        layer = BatchNorm(1, momentum=0.5)
+        layer(Tensor([[1.], [3.]], dtype="float32"))
+        assert layer.running_mean.item() == 1
+        assert layer.running_var.item() == 1.5
+        assert layer.num_batches_tracked.item() == 1
 
 
 def test_nn_empty_input_readback_after_normalization():
@@ -554,13 +563,32 @@ class TestLayerNorm:
 
 
 class TestRMSNorm:
+    def test_mixed_precision_affine_rounds_last(self):
+        x = Tensor([[1., 2.], [3., 4.]], dtype="float16")
+        rn = RMSNorm(2)
+        y = rn(x)
+        assert y.dtype == x.dtype
+        assert y.uop.op_name == 'CAST' and y.uop.src[0].op_name == 'MUL'
+        expected = np.array([[1., 2.], [3., 4.]], dtype=np.float32)
+        expected = expected / np.sqrt((expected**2).mean(-1, keepdims=True) + 1e-6)
+        np.testing.assert_array_equal(y.numpy(), expected.astype(np.float16))
+
+    def test_tensor_rmsnorm_axes_and_gradient(self):
+        a = np.arange(1, 13, dtype=np.float32).reshape(2, 2, 3)
+        x = Tensor(a)
+        y = x.rmsnorm((1, -1), eps=1e-3)
+        inv = ((a*a).mean((1, 2), keepdims=True) + 1e-3) ** -0.5
+        grad, = y.sum().gradient(x)
+        np.testing.assert_allclose(y.numpy(), a * inv, rtol=1e-6)
+        np.testing.assert_allclose(grad.numpy(), inv - a*a.mean((1, 2), keepdims=True)*inv**3, atol=1e-6)
+
     def test_exact_pinned_expression_and_optional_affine(self):
         x = (Tensor.arange(8).float().reshape(2, 4) - 3.0) / 5.0
         rn = RMSNorm(4, eps=1e-5)
         expected = (
             x.float() *
-            (x.float().square().mean(axis=-1, keepdim=True) + 1e-5).rsqrt()
-        ).cast(x.dtype) * rn.weight
+            (x.float().square().mean(axis=-1, keepdim=True) + 1e-5).rsqrt() * rn.weight
+        ).cast(x.dtype)
         assert rn(x).uop.raw == expected.uop.raw
 
         no_affine = RMSNorm(4, elementwise_affine=False)

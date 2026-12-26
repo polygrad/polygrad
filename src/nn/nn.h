@@ -92,8 +92,10 @@ PolyTensor *poly_tensor_batchnorm_apply(
     double momentum
 );
 
-/* RMSNorm: x * rsqrt(mean(x^2) + eps) * w */
-
+/* Tensor.rmsnorm and nn.RMSNorm with optional affine weight. */
+PolyTensor *poly_tensor_rmsnorm(
+    PolyCtx *ctx, PolyTensor *x, int64_t *axes, int n_axes, double eps
+);
 PolyUOp *poly_uop_rmsnorm_apply(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, double eps);
 PolyTensor *poly_tensor_rmsnorm_apply(PolyCtx *ctx, PolyTensor *x, PolyTensor *w, double eps);
 PolyUOp *poly_uop_instancenorm_apply(

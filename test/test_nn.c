@@ -15,6 +15,7 @@
 #include "../src/schedule/rangeify.h"
 #include "../src/engine/realize.h"
 #include "../src/tensor.h"
+#include "../src/device.h"
 #include "../src/frontend.h"
 #include "../src/codegen/codegen.h"
 #include "../src/engine/schedule.h"
@@ -327,6 +328,44 @@ TEST(nn, rope_preserves_bounded_batch) {
   poly_tensor_release(freq);
   poly_tensor_release(x);
   poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(nn, mixed_precision_rmsnorm_applies_weight_before_cast) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2, 1};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT16, shape, 2, POLY_DEVICE_INTERP);
+  PolyTensor *w = poly_tensor_empty(ctx, POLY_FLOAT32, shape + 1, 1, POLY_DEVICE_INTERP);
+  PolyTensor *out = poly_tensor_rmsnorm_apply(ctx, x, w, 1e-6);
+  bool ok = out && out->uop_physical->op == POLY_OP_CAST &&
+            out->uop_physical->src[0]->op == POLY_OP_MUL &&
+            poly_dtype_eq(out->uop_physical->dtype, POLY_FLOAT16) && out->uop_logical &&
+            out->uop_logical->op == POLY_OP_CAST && out->uop_logical->src[0]->op == POLY_OP_MUL;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(nn, mixed_precision_batchnorm_casts_running_statistics) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2, 1};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 2, POLY_DEVICE_INTERP);
+  PolyTensor *m = poly_tensor_empty(ctx, POLY_FLOAT16, shape + 1, 1, POLY_DEVICE_INTERP);
+  PolyTensor *v = poly_tensor_empty(ctx, POLY_FLOAT16, shape + 1, 1, POLY_DEVICE_INTERP);
+  PolyTensor *n = poly_tensor_empty(ctx, POLY_INT32, NULL, 0, POLY_DEVICE_INTERP);
+  uint16_t mean = 0, var = poly_float_to_f16(1);
+  int32_t count = 0;
+  bool ok = x && m && v && n &&
+      !poly_buffer_write(ctx, poly_uop_buffer(ctx, x->uop_physical), (float[]){1, 3}, 8) &&
+      !poly_buffer_write(ctx, poly_uop_buffer(ctx, m->uop_physical), &mean, sizeof(mean)) &&
+      !poly_buffer_write(ctx, poly_uop_buffer(ctx, v->uop_physical), &var, sizeof(var)) &&
+      !poly_buffer_write(ctx, poly_uop_buffer(ctx, n->uop_physical), &count, sizeof(count)) &&
+      poly_tensor_batchnorm_apply(ctx, x, NULL, NULL, m, v, n, true, 1e-5, .5) &&
+      !poly_tensor_read(ctx, m, &mean, sizeof(mean)) && poly_f16_to_float(mean) == 1 &&
+      !poly_tensor_read(ctx, v, &var, sizeof(var)) && poly_f16_to_float(var) == 1.5 &&
+      !poly_tensor_read(ctx, n, &count, sizeof(count)) && count == 1;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
   PASS();
 }
 

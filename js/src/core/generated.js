@@ -305,6 +305,11 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     return callWithInt64(Module._poly_tensor_reshape, (a0 || 0), (a1 || 0), a2, Number(a3))
   },
   poly_tensor_retain: (a0) => Module._poly_tensor_retain((a0 || 0)),
+  poly_tensor_rmsnorm: (a0, a1, a2, a3, a4) => {
+    if (!Array.isArray(a2) || !Number.isInteger(a3) || a3 < 0 || a3 > 64 || a2.length !== a3 * 1) throw new RangeError('invalid dimension array')
+    for (const value of a2) integer64(value)
+    return callWithInt64(Module._poly_tensor_rmsnorm, (a0 || 0), (a1 || 0), a2, Number(a3), a4)
+  },
   poly_tensor_rmsnorm_apply: (a0, a1, a2, a3) => Module._poly_tensor_rmsnorm_apply((a0 || 0), (a1 || 0), (a2 || 0), a3),
   poly_tensor_rope: (a0, a1, a2, a3) => Module._poly_tensor_rope((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0)),
   poly_tensor_round: (a0, a1) => Module._poly_tensor_round((a0 || 0), (a1 || 0)),

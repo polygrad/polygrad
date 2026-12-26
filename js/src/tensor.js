@@ -3494,10 +3494,21 @@ function createBoundTensorClass(runtime) {
       ))
     }
 
-    layernorm(axis = -1, eps = 1e-5) {
+    _normAxes(axis) {
       const axes = axis === null ? this.shape.map((_, i) => i) : Array.isArray(axis) ? axis : [axis]
+      return axes.map(a => this._resolveDim(a))
+    }
+
+    rmsnorm(axis = -1, eps = 1e-6) {
+      const axes = this._normAxes(axis)
+      return this._makeResultFromCore(this._rt._core.ffi.poly_tensor_rmsnorm(
+        this._ctx, this._tensor, axes, axes.length, eps))
+    }
+
+    layernorm(axis = -1, eps = 1e-5) {
+      const axes = this._normAxes(axis)
       return this._makeResultFromCore(this._rt._core.ffi.poly_tensor_layernorm_axes_apply(
-        this._ctx, this._tensor, null, null, axes.map(a => this._resolveDim(a)), axes.length, eps))
+        this._ctx, this._tensor, null, null, axes, axes.length, eps))
     }
 
     // --- Indexing ---

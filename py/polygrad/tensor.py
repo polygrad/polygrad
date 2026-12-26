@@ -3489,11 +3489,17 @@ class Tensor:
         core = _ffi._lib.poly_tensor_binary_crossentropy(self._ctx, self._tensor, target._tensor, reduction_id)
         return self._make_result_from_core(core, None)
 
-    def layernorm(self, axis=-1, eps=1e-5):
+    def _norm_axes(self, axis):
         axes = tuple(range(self.ndim)) if axis is None else (axis,) if isinstance(axis, int) else tuple(axis)
-        axes = tuple(self._resolve_dim(a) for a in axes)
+        return _int64_array(tuple(self._resolve_dim(a) for a in axes))
+
+    def rmsnorm(self, axis=-1, eps=1e-6):
+        return self._make_result_from_core(_ffi._lib.poly_tensor_rmsnorm(
+            self._ctx, self._tensor, *self._norm_axes(axis), eps), self.shape)
+
+    def layernorm(self, axis=-1, eps=1e-5):
         return self._make_result_from_core(_ffi._lib.poly_tensor_layernorm_axes_apply(
-            self._ctx, self._tensor, None, None, (ctypes.c_int64 * len(axes))(*axes), len(axes), eps), self.shape)
+            self._ctx, self._tensor, None, None, *self._norm_axes(axis), eps), self.shape)
 
     # --- Indexing ---
 

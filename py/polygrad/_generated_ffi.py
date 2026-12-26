@@ -394,6 +394,8 @@ def bind(lib):
     lib.poly_tensor_reshape.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_tensor_retain.restype = ctypes.c_void_p
     lib.poly_tensor_retain.argtypes = [ctypes.c_void_p]
+    lib.poly_tensor_rmsnorm.restype = ctypes.c_void_p
+    lib.poly_tensor_rmsnorm.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_double]
     lib.poly_tensor_rmsnorm_apply.restype = ctypes.c_void_p
     lib.poly_tensor_rmsnorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double]
     lib.poly_tensor_rope.restype = ctypes.c_void_p

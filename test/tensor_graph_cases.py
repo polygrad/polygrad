@@ -812,9 +812,9 @@ def case_nn_layernorm_apply():
 
 def case_nn_rmsnorm_apply():
     x = Tensor.empty(2, 4, device="CPU").realize()
-    weight = Tensor.empty(4, device="CPU").realize()
-    xf = x.float()
-    out = (xf * (xf.square().mean(-1, keepdim=True) + 1e-6).rsqrt()).cast(x.dtype) * weight
+    norm = nn.RMSNorm(4)
+    norm.weight = Tensor.empty(4, device="CPU").realize()
+    out = norm(x)
     return {"physical": out.uop, "logical": logical(out)}
 
 

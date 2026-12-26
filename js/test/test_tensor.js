@@ -8626,6 +8626,10 @@ async function runTensorTests(pg, createRuntime) {
     const norm = new pg.nn.RMSNorm(2, {elementwiseAffine: false})
     const x = new Tensor([1, 2, 3, 4], {dtype: 'float32'}).reshape(2, 2)
     assertClose(await norm.call(x).toArray(), [0.6324554, 1.2649108, 0.8485281, 1.1313708], 1e-5)
+    const scale = 1 / Math.sqrt(7.5 + 1e-3)
+    assertClose(await x.rmsnorm([0, -1], 1e-3).toArray(), [1, 2, 3, 4].map(v => v * scale), 1e-6)
+    const half = new pg.nn.RMSNorm(2).call(x.cast('float16'))
+    assert(half.dtype === 'float16', 'RMSNorm must cast after applying its weight')
     const embedding = new pg.nn.Embedding(3, 2)
     embedding.weight = new Tensor([1, 2, 3, 4, 5, 6], {dtype: 'float32'}).reshape(3, 2)
     const out = embedding.call(new Tensor([2, 0], {dtype: 'int32'}))
@@ -8695,6 +8699,19 @@ async function runTensorTests(pg, createRuntime) {
       assertClose(Array.from(await layer.numBatchesTracked.toArray(), Number), [1])
       Tensor.training = false
       assertClose(await layer.call(x).toArray(), [0, 0.4082469, 1.6329877, 2.0412346], 1e-5)
+    } finally { Tensor.training = previous }
+  })
+
+  await test('nn BatchNorm updates half statistics with float inputs', async () => {
+    const layer = new pg.nn.BatchNorm(2, {affine: false, momentum: 0.5})
+    layer.runningMean = layer.runningMean.cast('float16')
+    layer.runningVar = layer.runningVar.cast('float16')
+    const previous = Tensor.training
+    try {
+      Tensor.training = true
+      await layer.call(new Tensor([[1, 2], [3, 4]])).toArray()
+      assertClose(await layer.runningMean.toArray(), [1, 1.5])
+      assertClose(await layer.runningVar.toArray(), [1.5, 1.5])
     } finally { Tensor.training = previous }
   })
 

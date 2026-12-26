@@ -3624,6 +3624,39 @@ static napi_value napi_poly_tensor_retain(napi_env env, napi_callback_info info)
   PolyTensor *a0 = get_external_nullable(env, argv[0]);
   return make_external(env, poly_tensor_retain(a0));
 }
+static napi_value napi_poly_tensor_rmsnorm(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 5) {
+    napi_throw_type_error(env, NULL, "poly_tensor_rmsnorm: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  int64_t a2[POLY_MAX_DIMS * 1];
+  uint32_t length2;
+  NAPI_CALL(env, napi_get_array_length(env, argv[2], &length2));
+  if (length2 > POLY_MAX_DIMS * 1) {
+    napi_throw_range_error(env, NULL, "too many dimensions");
+    return NULL;
+  }
+  if (read_int64_array(env, argv[2], a2, POLY_MAX_DIMS * 1) < 0) return NULL;
+  int32_t a3;
+  napi_value v3;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[3], &v3));
+  NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
+  double a4;
+  NAPI_CALL(env, napi_get_value_double(env, argv[4], &a4));
+  double count2;
+  NAPI_CALL(env, napi_get_value_double(env, argv[3], &count2));
+  if (count2 < 0 || count2 > POLY_MAX_DIMS * 1 || count2 != floor(count2) ||
+      count2 * 1 != length2) {
+    napi_throw_range_error(env, NULL, "array length mismatch");
+    return NULL;
+  }
+  return make_external(env, poly_tensor_rmsnorm(a0, a1, a2, a3, a4));
+}
 static napi_value napi_poly_tensor_rmsnorm_apply(napi_env env, napi_callback_info info) {
   napi_value argv[4];
   size_t argc = 4;
