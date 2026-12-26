@@ -1745,6 +1745,26 @@ TEST(uop, create_const) {
   PASS();
 }
 
+TEST(uop, concrete_literals_state_width_on_the_cast) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {2, 3};
+  PolyUOp *small = poly_uop_const_int_dtype(ctx, 257, POLY_INT8);
+  ASSERT_NOT_NULL(small);
+  ASSERT_EQ(small->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(small->dtype, POLY_INT8));
+  ASSERT_TRUE(small->src[0] == poly_uop_const_int(ctx, 1));
+  PolyUOp *fill = poly_uop_full_float_dtype(ctx, dims, 2, 1.00048828125, POLY_FLOAT16);
+  ASSERT_NOT_NULL(fill);
+  ASSERT_EQ(fill->op, POLY_OP_EXPAND);
+  ASSERT_EQ(fill->src[0]->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(fill->src[0]->dtype, POLY_FLOAT16));
+  ASSERT_TRUE(fill->src[0]->src[0] == poly_uop_const_float(ctx, 1));
+  ASSERT_TRUE(poly_uop_const_like_dtype(ctx, fill, poly_arg_float(1.0), POLY_FLOAT16) == fill);
+  ASSERT_EQ(poly_uop_full_int_dtype(ctx, dims, 2, 7, POLY_WEAKINT)->src[0]->op, POLY_OP_CONST);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, default_literal_helpers_match_current_uop_const) {
   /* Current UOp.const infers weak kinds and converts values through an
    * explicit target dtype (uop/ops.py:609-615, dtype.py:77-82). */
@@ -1768,11 +1788,15 @@ TEST(uop, default_literal_helpers_match_current_uop_const) {
   ASSERT_NOT_NULL(f_to_i);
   ASSERT_NOT_NULL(i_to_b);
   ASSERT_TRUE(poly_dtype_eq(i_to_f->dtype, POLY_FLOAT32));
-  ASSERT_INT_EQ(i_to_f->arg.kind, POLY_ARG_FLOAT);
-  ASSERT_FLOAT_EQ(i_to_f->arg.f, 1.0, 0.0);
+  ASSERT_EQ(i_to_f->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(i_to_f->src[0], f);
+  ASSERT_INT_EQ(i_to_f->src[0]->arg.kind, POLY_ARG_FLOAT);
+  ASSERT_FLOAT_EQ(i_to_f->src[0]->arg.f, 1.0, 0.0);
   ASSERT_TRUE(poly_dtype_eq(f_to_i->dtype, POLY_INT32));
-  ASSERT_INT_EQ(f_to_i->arg.kind, POLY_ARG_INT);
-  ASSERT_INT_EQ(f_to_i->arg.i, 1);
+  ASSERT_EQ(f_to_i->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(f_to_i->src[0], i);
+  ASSERT_INT_EQ(f_to_i->src[0]->arg.kind, POLY_ARG_INT);
+  ASSERT_INT_EQ(f_to_i->src[0]->arg.i, 1);
   ASSERT_TRUE(poly_dtype_eq(i_to_b->dtype, POLY_BOOL));
   ASSERT_INT_EQ(i_to_b->arg.kind, POLY_ARG_BOOL);
   ASSERT_TRUE(i_to_b->arg.b);
@@ -1789,7 +1813,8 @@ TEST(uop, default_literal_helpers_match_current_uop_const) {
 }
 
 TEST(uop, float_integer_constants_preserve_python_int_range) {
-  /* UOp.const -> DType.const uses Python int, without dtype-width wrapping. */
+  /* Raw compiler literals keep exact integers. v0.15 UOp.const truncates
+   * at a concrete dtype before creating the weak payload and CAST. */
   const double values[] = {
       0x1p63, -0x1.0000000000001p63, 0x1p64, 0x1p100, 0x1.fffffffffffffp62, -0x1p63, 1.75, -1.75};
   const char *integers[] = {
@@ -1810,10 +1835,24 @@ TEST(uop, float_integer_constants_preserve_python_int_range) {
       PolyInt exact = {0};
       ASSERT_TRUE(poly_int_from_decimal(&exact, integers[i]));
       PolyUOp *expected = poly_uop_const(ctx, poly_int_as_arg(&exact), dtypes[d]);
-      poly_int_free(&exact);
       ASSERT_NOT_NULL(u);
       ASSERT_PTR_EQ(u, expected);
-      ASSERT_PTR_EQ(poly_uop_const_float_dtype(ctx, values[i], dtypes[d]), expected);
+      PolyUOp *literal = poly_uop_const_float_dtype(ctx, values[i], dtypes[d]);
+      if (poly_dtype_is_weak(dtypes[d])) {
+        ASSERT_PTR_EQ(literal, expected);
+      } else {
+        PolyInt truncated = {0};
+        ASSERT_TRUE(poly_int_truncate(
+            &truncated, &exact, dtypes[d].bitsize, poly_dtype_is_unsigned(dtypes[d])
+        ));
+        ASSERT_INT_EQ(literal->op, POLY_OP_CAST);
+        ASSERT_TRUE(poly_dtype_eq(literal->dtype, dtypes[d]));
+        ASSERT_PTR_EQ(
+            literal->src[0], poly_uop_const(ctx, poly_int_as_arg(&truncated), POLY_WEAKINT)
+        );
+        poly_int_free(&truncated);
+      }
+      poly_int_free(&exact);
       ASSERT_INT_EQ(u->op, POLY_OP_CONST);
       ASSERT_INT_EQ(u->n_src, 0);
       ASSERT_TRUE(poly_dtype_eq(u->dtype, dtypes[d]));

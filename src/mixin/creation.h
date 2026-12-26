@@ -45,7 +45,7 @@ PolyUOp *poly_uop_linspace(PolyCtx *ctx, double start, double stop, int64_t step
 
 PolyUOp *poly_uop_full(PolyCtx *ctx, const int64_t *shape, int ndim, double fill_value);
 
-/* Symbolic-extent full(buffer=False): CONST reshape-to-ones then expand. */
+/* Symbolic full(buffer=False) expands the scalar directly to the given extents. */
 PolyUOp *poly_uop_full_float_uop(
     PolyCtx *ctx,
     PolyUOp **dims,

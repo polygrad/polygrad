@@ -4644,10 +4644,12 @@ TEST(tensor, scalar_constructors_store_exact_const_as_both_roots) {
   ASSERT_NOT_NULL(f);
   ASSERT_PTR_EQ(i->uop_logical, i->uop_physical);
   ASSERT_PTR_EQ(f->uop_logical, f->uop_physical);
-  ASSERT_EQ(i->uop_physical->op, POLY_OP_CONST);
-  ASSERT_EQ(f->uop_physical->op, POLY_OP_CONST);
-  ASSERT_INT_EQ(i->uop_physical->arg.i, 7);
-  ASSERT_FLOAT_NEAR(f->uop_physical->arg.f, 1.5, 4, 0.0);
+  ASSERT_EQ(i->uop_physical->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(i->uop_physical->src[0]->dtype, POLY_WEAKINT));
+  ASSERT_EQ(f->uop_physical->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(f->uop_physical->src[0]->dtype, POLY_WEAKFLOAT));
+  ASSERT_INT_EQ(i->uop_physical->src[0]->arg.i, 7);
+  ASSERT_FLOAT_NEAR(f->uop_physical->src[0]->arg.f, 1.5, 4, 0.0);
   ASSERT_INT_EQ(i->device, POLY_DEVICE_CUDA);
   ASSERT_INT_EQ(f->device, POLY_DEVICE_CPU);
 
@@ -4762,8 +4764,9 @@ TEST(tensor, pure_constructors_store_one_device_free_root) {
   PolyTensor *singleton_arange = poly_tensor_arange_int_by_id(ctx, 0, 1, 1, i32, POLY_DEVICE_CPU);
   ASSERT_NOT_NULL(singleton_full);
   ASSERT_NOT_NULL(singleton_arange);
-  ASSERT_EQ(singleton_full->uop_physical->op, POLY_OP_RESHAPE);
-  ASSERT_EQ(singleton_full->uop_physical->src[0]->op, POLY_OP_CONST);
+  ASSERT_EQ(singleton_full->uop_physical->op, POLY_OP_EXPAND);
+  ASSERT_EQ(singleton_full->uop_physical->src[0]->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(singleton_full->uop_physical->src[0]->src[0], poly_uop_const_int(ctx, 2));
 
   PolyTensor *moved = poly_tensor_to_device(ctx, values[2], POLY_DEVICE_CUDA);
   ASSERT_PTR_EQ(moved, values[2]);
@@ -5356,7 +5359,8 @@ TEST(tensor, unequal_width_bitcast_matches_pinned_tensor_topology_and_values) {
   ASSERT_INT_EQ(wide->uop_physical->op, POLY_OP_BITCAST);
   ASSERT_PTR_EQ(wide->uop_physical->src[0], wide_source->uop_physical);
   ASSERT_INT_EQ(count_op_in_root(ctx, wide->uop_physical, POLY_OP_BITCAST), 1);
-  ASSERT_INT_EQ(count_op_in_root(ctx, wide->uop_physical, POLY_OP_CAST), 0);
+  ASSERT_INT_EQ(count_op_in_root(ctx, wide_source->uop_physical, POLY_OP_CAST), 1);
+  ASSERT_INT_EQ(count_op_in_root(ctx, wide->uop_physical, POLY_OP_CAST), 1);
   ASSERT_INT_EQ(count_op_in_root(ctx, wide->uop_physical, POLY_OP_SHL), 0);
   uint32_t wide_values[2] = {0};
   ASSERT_INT_EQ(read_tensor_bytes(ctx, wide, wide_values, sizeof(wide_values)), 0);
@@ -5379,7 +5383,8 @@ TEST(tensor, unequal_width_bitcast_matches_pinned_tensor_topology_and_values) {
   ASSERT_INT_EQ(narrow->uop_physical->op, POLY_OP_BITCAST);
   ASSERT_PTR_EQ(narrow->uop_physical->src[0], narrow_source->uop_physical);
   ASSERT_INT_EQ(count_op_in_root(ctx, narrow->uop_physical, POLY_OP_BITCAST), 1);
-  ASSERT_INT_EQ(count_op_in_root(ctx, narrow->uop_physical, POLY_OP_CAST), 0);
+  ASSERT_INT_EQ(count_op_in_root(ctx, narrow_source->uop_physical, POLY_OP_CAST), 1);
+  ASSERT_INT_EQ(count_op_in_root(ctx, narrow->uop_physical, POLY_OP_CAST), 1);
   ASSERT_INT_EQ(count_op_in_root(ctx, narrow->uop_physical, POLY_OP_SHR), 0);
   uint8_t narrow_values[8] = {0};
   ASSERT_INT_EQ(read_tensor_bytes(ctx, narrow, narrow_values, sizeof(narrow_values)), 0);
@@ -6975,6 +6980,7 @@ TEST(tensor, cumulative_extrema_indices_choose_latest_tie) {
   for (int i = 0; i < 2; i++) {
     int rc = i ? poly_tensor_cummin(ctx, x, -1, &v, &idx) : poly_tensor_cummax(ctx, x, -1, &v, &idx);
     ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(count_op_in_root(ctx, idx->uop_physical, POLY_OP_WHERE), 1);
     ASSERT_INT_EQ(poly_tensor_read(ctx, idx, got, sizeof(got)), 0);
     ASSERT_INT_EQ(memcmp(got, expected[i], sizeof(got)), 0);
     poly_tensor_release(v);
@@ -10911,13 +10917,9 @@ TEST(pe, arange_empty_uses_pinned_pure_full_topology) {
     ASSERT_INT_EQ(poly_uop_ndim(ctx, root), 1);
     ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, root)[0], 0);
     ASSERT_INT_EQ(root->n_src, 2);
-    ASSERT_EQ(root->src[0]->op, POLY_OP_RESHAPE);
-    /* Current tinygrad full((), value).reshape((1,)).reshape(()).expand((0,)). */
-    ASSERT_EQ(root->src[0]->src[0]->op, POLY_OP_RESHAPE);
-    ASSERT_EQ(root->src[0]->src[0]->src[0]->op, POLY_OP_CONST);
-    ASSERT_EQ(root->src[0]->src[0]->src[1]->op, POLY_OP_CONST);
-    ASSERT_TRUE(poly_dtype_is_weak(root->src[0]->src[0]->src[1]->dtype));
-    ASSERT_EQ(root->src[0]->src[1]->op, POLY_OP_STACK);
+    ASSERT_EQ(root->src[0]->op, POLY_OP_CAST);
+    ASSERT_EQ(root->src[0]->src[0]->op, POLY_OP_CONST);
+    ASSERT_TRUE(poly_dtype_eq(root->src[0]->src[0]->dtype, i ? POLY_WEAKFLOAT : POLY_WEAKINT));
     ASSERT_EQ(root->src[1]->op, POLY_OP_CONST);
     ASSERT_TRUE(poly_dtype_is_weak(root->src[1]->dtype));
   }
@@ -11117,7 +11119,8 @@ TEST(pe, triu_frontend_uses_int_mask_and_broadcast_zero) {
   ASSERT_INT_EQ(zero->op, POLY_OP_EXPAND);
   ASSERT_TRUE(poly_dtype_eq(zero->dtype, POLY_FLOAT32));
   ASSERT_NOT_NULL(zero->src[0]);
-  ASSERT_INT_EQ(zero->src[0]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(zero->src[0]->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(zero->src[0]->src[0], poly_uop_const_float(ctx, 0.0));
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -11131,7 +11134,8 @@ TEST(pe, triangular_safe_offsets_keep_pinned_graph) {
       ctx, poly_uop_arange_int_dtype(ctx, 0, 3, 1, POLY_INT32), (int64_t[]){3, 1}, 2
   );
   PolyUOp *cols = poly_uop_arange_int_dtype(ctx, 0, 4, 1, POLY_INT32);
-  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
+  PolyUOp *zero =
+      poly_uop_expand(ctx, poly_uop_cast(ctx, poly_uop_const_float(ctx, 0), x->dtype), shape, 2);
   bool same = x && rows && cols && zero;
   for (int d = -1; d <= 1; d++) {
     PolyUOp *upper_mask =
@@ -11176,13 +11180,7 @@ TEST(pe, triangular_wide_offsets_use_index_comparisons) {
 }
 
 TEST(pe, zero_dimension_broadcast_matches_tinygrad) {
-  /* Current _broadcast_shape chooses zero when either aligned dimension is
-   * zero. CreationMixin.full first reshapes the scalar to rank-many ones;
-   * _broadcast_to then squeezes those expandable axes before raw EXPAND, so
-   * the untouched full value retains two nested RESHAPEs
-   * (uop/ops.py:63-71, mixin/creation.py:61-81,
-   * mixin/movement.py:129-147). This is the core topology reached by
-   * Tensor.zeros(5, 0, 3).triu(). */
+  /* v0.15 full(buffer=False) expands the scalar directly, including zero extents. */
   PolyCtx *ctx = poly_ctx_new();
   int f32 = poly_dtype_id_by_name("float32");
   int64_t mask_shape[] = {0, 3};
@@ -11194,9 +11192,8 @@ TEST(pe, zero_dimension_broadcast_matches_tinygrad) {
 
   ASSERT_NOT_NULL(out);
   ASSERT_INT_EQ(mask_value->op, POLY_OP_EXPAND);
-  ASSERT_INT_EQ(mask_value->src[0]->op, POLY_OP_RESHAPE);
-  ASSERT_INT_EQ(mask_value->src[0]->src[0]->op, POLY_OP_RESHAPE);
-  ASSERT_INT_EQ(mask_value->src[0]->src[0]->src[0]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(mask_value->src[0]->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(mask_value->src[0]->src[0], poly_uop_const_float(ctx, 1.0));
   ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
   ASSERT_INT_EQ(poly_uop_ndim(ctx, out), 3);
   const int64_t *shape = poly_uop_max_shape_dims(ctx, out);
@@ -11245,9 +11242,8 @@ TEST(pe, tril_pure_uop_diag0) {
     if (topo[i]->op == POLY_OP_WHERE) where = topo[i];
   ASSERT_NOT_NULL(where);
   ASSERT_INT_EQ(where->src[1]->op, POLY_OP_EXPAND);
-  ASSERT_INT_EQ(where->src[1]->src[0]->op, POLY_OP_CONST);
-  ASSERT_INT_EQ(where->src[1]->src[0]->arg.kind, POLY_ARG_FLOAT);
-  ASSERT_FLOAT_EQ(where->src[1]->src[0]->arg.f, 0.0, 0.0);
+  ASSERT_INT_EQ(where->src[1]->src[0]->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(where->src[1]->src[0]->src[0], poly_uop_const_float(ctx, 0.0));
 
   PolyUOp *out_buf = poly_uop_buffer_f32(ctx, 12);
   float in_d[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};

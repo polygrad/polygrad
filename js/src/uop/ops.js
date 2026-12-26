@@ -510,8 +510,7 @@ function createBoundUopNamespace(runtime) {
       // Bounds retain their own scalar types, independently of the variable dtype.
       const bounds = []
       try {
-        for (const value of [min, max]) bounds.push(this.constant(value,
-          typeof value === 'number' && !Number.isSafeInteger(value) ? 'float64' : null))
+        for (const value of [min, max]) bounds.push(this.constant(value))
         const raw = ffi.poly_uop_variable_by_id(ctx, name, bounds[0].raw, bounds[1].raw,
           dtypeId, multipleOf, param)
         return raw ? new UOp(ctx, ffi, raw) : null
@@ -535,7 +534,7 @@ function createBoundUopNamespace(runtime) {
       if (typeof value === 'boolean') {
         return new UOp(ctx, ffi, ffi.poly_uop_const_int_by_id(ctx, value ? 1 : 0, dtypeIds.bool))
       }
-      if (Number.isInteger(value)) return new UOp(ctx, ffi, ffi.poly_uop_const_int(ctx, value))
+      if (Number.isSafeInteger(value)) return new UOp(ctx, ffi, ffi.poly_uop_const_int(ctx, value))
       if (typeof value === 'number') return new UOp(ctx, ffi, ffi.poly_uop_const_float(ctx, value))
       throw new TypeError(`cannot convert ${typeof value} to UOp`)
     },

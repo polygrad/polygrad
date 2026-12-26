@@ -533,7 +533,9 @@ TEST(autograd, expand_reduce_e2e) {
   ASSERT_INT_EQ(reduced->arg.reduce.num_axes, 1);
   ASSERT_INT_EQ(reduced->src[0]->op, POLY_OP_EXPAND);
   ASSERT_INT_EQ(reduced->src[0]->n_src, 2);
-  ASSERT_INT_EQ(reduced->src[0]->src[0]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(reduced->src[0]->src[0]->op, POLY_OP_CAST);
+  ASSERT_INT_EQ(reduced->src[0]->src[0]->src[0]->op, POLY_OP_CONST);
+  ASSERT_TRUE(poly_dtype_eq(reduced->src[0]->src[0]->src[0]->dtype, POLY_WEAKFLOAT));
 
   PolyUOp *out = poly_test_buffer(ctx, POLY_FLOAT32, 1);
   void *args[2] = {gx_d, x_d};
@@ -645,7 +647,9 @@ TEST(autograd, no_path_zero_e2e) {
   ASSERT_INT_EQ(gb->op, POLY_OP_EXPAND);
   ASSERT_INT_EQ(gb->arg.kind, POLY_ARG_NONE);
   ASSERT_INT_EQ(gb->n_src, 2);
-  ASSERT_INT_EQ(gb->src[0]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(gb->src[0]->op, POLY_OP_CAST);
+  ASSERT_INT_EQ(gb->src[0]->src[0]->op, POLY_OP_CONST);
+  ASSERT_TRUE(poly_dtype_eq(gb->src[0]->src[0]->dtype, POLY_WEAKFLOAT));
   ASSERT_INT_EQ(gb->src[1]->op, POLY_OP_CONST);
   ASSERT_INT_EQ(gb->src[1]->arg.i, N);
 
@@ -676,7 +680,9 @@ TEST(autograd, no_path_zero_preserves_symbolic_shape_sources) {
   ASSERT_INT_EQ(grad->op, POLY_OP_EXPAND);
   ASSERT_INT_EQ(grad->arg.kind, POLY_ARG_NONE);
   ASSERT_INT_EQ(grad->n_src, 2);
-  ASSERT_INT_EQ(grad->src[0]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(grad->src[0]->op, POLY_OP_CAST);
+  ASSERT_INT_EQ(grad->src[0]->src[0]->op, POLY_OP_CONST);
+  ASSERT_TRUE(poly_dtype_eq(grad->src[0]->src[0]->dtype, POLY_WEAKFLOAT));
   ASSERT_INT_EQ(grad->src[1]->op, POLY_OP_STACK);
   ASSERT_INT_EQ(grad->src[1]->n_src, 2);
   ASSERT_PTR_EQ(grad->src[1]->src[0], n);

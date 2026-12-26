@@ -158,7 +158,7 @@ static bool grad_add(PolyCtx *ctx, PolyMap *grads, PolyUOp *u, PolyUOp *g) {
 static PolyUOp *const_like(PolyCtx *ctx, PolyUOp *u, double value) {
   /* Current UOp.const_like is shared core behavior, not an autograd-specific
    * constructor (uop/ops.py:581-583). */
-  return poly_uop_const_like_float(ctx, u, value);
+  return poly_uop_const_like_dtype(ctx, u, poly_arg_float(value), u->dtype);
 }
 
 static PolyUOp *ones_like(PolyCtx *ctx, PolyUOp *u) {

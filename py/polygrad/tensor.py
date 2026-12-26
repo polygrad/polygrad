@@ -3700,7 +3700,7 @@ class Tensor:
             if dev is not None:
                 t._device = dev
             if shape:
-                t = t.reshape((1,) * len(shape)).expand(shape)
+                t = t.expand(shape)
             return t._clone_value(dev) if buffer else t
         dtype_id = _dtype_id(dtype_name)
         dims, ndim, _ = _shape_arg(shape)
@@ -3715,6 +3715,8 @@ class Tensor:
                 dtype_explicit, buffer,
             )
         else:
+            if not isinstance(fill_value, int) or not I64_MIN <= fill_value < 2**64:
+                fill_value = dt.const(fill_value)
             factory = _ffi._lib.poly_tensor_full_uint_by_id if I64_MAX < fill_value < 2**64 else _ffi._lib.poly_tensor_full_int_by_id
             if not I64_MIN <= fill_value < 2**64:
                 raise OverflowError(f'{fill_value} does not fit any int')

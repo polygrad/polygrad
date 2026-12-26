@@ -3418,13 +3418,50 @@ PolyUOp *poly_uop_const_typed(PolyCtx *ctx, PolyDType dt, double value) {
   return poly_uop_const(ctx, poly_arg_float(value), dt);
 }
 
-PolyUOp *poly_uop_const_like_dtype(PolyCtx *ctx, PolyUOp *ref, PolyArg val, PolyDType dtype) {
-  if (!ctx || !ref) return NULL;
-  PolyUOp *scalar = poly_uop_const(ctx, val, dtype);
-  if (!scalar) return NULL;
+/* v0.15 UOp.const: round the argument before interning it. Width
+ * belongs to the CAST, so e.g. i8(257) and i32(1) share weakint(1).
+ * Compiler folds use poly_uop_const to produce an already typed leaf. */
+static PolyUOp *const_dtype(PolyCtx *ctx, PolyArg val, PolyDType dt) {
+  if (!ctx) return NULL;
+  if (poly_dtype_is_weak(dt) || poly_dtype_is_bool(dt) || val.kind == POLY_ARG_INVALID)
+    return poly_uop_const(ctx, val, dt);
+  if (!poly_dtype_is_int(dt) && !poly_dtype_is_float(dt)) return NULL;
+  if (poly_dtype_is_int(dt) && val.kind == POLY_ARG_FLOAT && !isfinite(val.f)) {
+    if (isnan(val.f))
+      val = poly_arg_int(0);
+    else {
+      PolyUOp *bound;
+      if (!poly_dtype_bound_const(ctx, dt, val.f < 0, &bound)) return NULL;
+      val = bound->arg;
+    }
+  }
+  PolyArg converted = poly_exec_alu(POLY_OP_CAST, dt, &val, 1, true);
+  uint32_t limbs[2];
+  if (poly_dtype_eq(dt, POLY_UINT64) && converted.i < 0) {
+    limbs[0] = (uint32_t)converted.i;
+    limbs[1] = (uint32_t)((uint64_t)converted.i >> 32);
+    converted = poly_arg_bigint(1, limbs, 2);
+  }
+  PolyUOp *scalar = poly_uop0(ctx, POLY_OP_CONST, poly_dtype_weak(dt), converted);
+  return scalar ? poly_uop_cast(ctx, scalar, dt) : NULL;
+}
 
-  /* Current UOp.const_like(b, dtype) creates one scalar CONST and broadcasts
-   * it to the reference shape (uop/ops.py:581-583). */
+PolyUOp *poly_uop_const_int_dtype(PolyCtx *ctx, int64_t value, PolyDType dt) {
+  return const_dtype(ctx, poly_arg_int(value), dt);
+}
+
+PolyUOp *poly_uop_const_uint_dtype(PolyCtx *ctx, uint64_t value, PolyDType dt) {
+  if (value <= INT64_MAX) return poly_uop_const_int_dtype(ctx, (int64_t)value, dt);
+  uint32_t limbs[] = {(uint32_t)value, (uint32_t)(value >> 32)};
+  return const_dtype(ctx, poly_arg_bigint(1, limbs, 2), dt);
+}
+
+PolyUOp *poly_uop_const_float_dtype(PolyCtx *ctx, double value, PolyDType dt) {
+  return const_dtype(ctx, poly_arg_float(value), dt);
+}
+
+static PolyUOp *expand_like(PolyCtx *ctx, PolyUOp *ref, PolyUOp *scalar) {
+  if (!scalar || !ref) return NULL;
   int ref_ndim = poly_uop_ndim(ctx, ref);
   if (ref_ndim <= 0) return scalar;
   if (ref_ndim > POLY_MAX_DIMS) return NULL;
@@ -3436,10 +3473,14 @@ PolyUOp *poly_uop_const_like_dtype(PolyCtx *ctx, PolyUOp *ref, PolyArg val, Poly
   return poly_uop_expand_symbolic(ctx, scalar, dims, ref_ndim);
 }
 
-PolyUOp *poly_uop_const_like(PolyCtx *ctx, PolyUOp *ref, PolyArg val) {
-  if (!ctx || !ref) return NULL;
+PolyUOp *poly_uop_const_like_dtype(PolyCtx *ctx, PolyUOp *ref, PolyArg val, PolyDType dtype) {
+  return ref ? expand_like(ctx, ref, const_dtype(ctx, val, dtype)) : NULL;
+}
 
-  return poly_uop_const_like_dtype(ctx, ref, val, ref->dtype);
+/* Rewriting CAST(CONST) needs the folded leaf. Reconstructing the
+ * source expression here would reintroduce the cast being folded. */
+PolyUOp *poly_uop_const_like(PolyCtx *ctx, PolyUOp *ref, PolyArg val) {
+  return ref ? expand_like(ctx, ref, poly_uop_const(ctx, val, ref->dtype)) : NULL;
 }
 
 PolyUOp *poly_uop_const_like_int(PolyCtx *ctx, PolyUOp *ref, int64_t val) {
@@ -3537,9 +3578,8 @@ PolyUOp *poly_uop_index(PolyCtx *ctx, PolyUOp *base, PolyUOp **indices, int n_in
   if (!ctx || !base || n_indices < 0 || n_indices > POLY_MAX_DIMS || (n_indices > 0 && !indices))
     return NULL;
 
-  /* Current upstream's bare CONST shortcut sees weak literals only. A typed
-   * constant is CAST(CONST) there; our typed CONST encoding must likewise
-   * leave data-lane selection to codegen, which retains every lane's effects. */
+  /* Only weak literals choose a lane here. After folding a typed CAST,
+   * codegen still needs the effects of all data lanes. */
   if (n_indices == 1 && base->op == POLY_OP_STACK && indices[0] &&
       indices[0]->op == POLY_OP_CONST && poly_dtype_is_weak(indices[0]->dtype)) {
     int64_t lane = 0;

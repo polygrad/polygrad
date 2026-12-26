@@ -2361,8 +2361,8 @@ print('leaving_live_instance')
         expected = Tensor(0.0, dtype=dtype)
         assert tensor.shape == expected.shape == ()
         assert tensor.uop_physical == expected.uop_physical
-        assert tensor.uop_physical.op_name == 'CONST'
-        assert tensor.item() == 0
+        assert tensor.uop_physical.op_name == ('CONST' if dtype in (None, 'bool') else 'CAST')
+        assert tensor.uop_physical.val == tensor.item() == 0
 
     @pytest.mark.parametrize('dtype', dtypes.ints)
     def test_list_storage_truncates_python_integers_before_numpy_admission(self, dtype):
@@ -3316,7 +3316,8 @@ print('leaving_live_instance')
             t = Tensor(data, dtype=dtype)
             assert t.shape == ()
             assert t.dtype is getattr(dtypes, expected_dtype)
-            assert t.uop.op_name == 'CONST'
+            assert t.uop.op_name == 'CAST' and t.uop.src[0].op_name == 'CONST'
+            assert t.uop.val == expected
             np.testing.assert_allclose(t.cast('float32').numpy(), expected)
 
     def test_numpy_many_batches_realize_and_readback(self):

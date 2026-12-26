@@ -2423,15 +2423,27 @@ async function runTensorTests(pg, createRuntime) {
     assert(before.raw, 'caller still owns the old graph')
   })
 
+  function assertLiteral(root, dtype) {
+    assert(pg.uop.dtype(root) === dtype)
+    if (!['bool', 'weakint', 'weakfloat'].includes(dtype)) {
+      assert(root.op === pg._core.ops.CAST && root.src.length === 1)
+      root = root.src[0]
+      assert(pg.uop.dtype(root) === (dtype.includes('float') ? 'weakfloat' : 'weakint'))
+    }
+    assert(root.op === pg._core.ops.CONST && root.src.length === 0)
+  }
+
   await test('dtype API bound UOp constants retain their owner and type', async () => {
-    for (const [value, dtype] of [[true,'bool'], [1,'int32'], [1.75,'float32']]) {
+    for (const [value, dtype, expected = Number(value)] of [
+      [true, 'bool'], [1, 'int32'], [1.75, 'float32'], [257, 'int8', 1], [-3.9, 'uint8', 253],
+      [Infinity, 'int32', 2147483647], [NaN, 'int32', 0]
+    ]) {
       const uop = pg.uop.constant(value, dtype)
       assert(uop.ctx === pg._core.ctx)
-      assert(uop.op === pg._core.ops.CONST && uop.src.length === 0)
-      assert(pg.uop.dtype(uop) === dtype)
+      assertLiteral(uop, dtype)
       const tensor = new Tensor(uop)
       assert(tensor.dtype === dtype)
-      assertClose(await tensor.toArrayAsync(), [Number(value)])
+      assertClose(await tensor.toArrayAsync(), [expected], 0)
     }
   })
 
@@ -2439,8 +2451,7 @@ async function runTensorTests(pg, createRuntime) {
     for (const dtype of [undefined, 'float32', 'int32', 'bool']) {
       const tensor = new Tensor(null, { dtype })
       assertShape(tensor.shape, [])
-      assert(tensor.uopPhysical.op === pg._core.ops.CONST)
-      assert(tensor.uopPhysical.src.length === 0)
+      assertLiteral(tensor.uopPhysical, dtype || 'weakfloat')
       if (!dtype) assert(tensor.dtype === 'weakfloat')
       assertClose(await tensor.toArrayAsync(), [0])
     }
@@ -2971,7 +2982,7 @@ async function runTensorTests(pg, createRuntime) {
     for (const [tensor, dtype, value] of cases) {
       assertShape(tensor.shape, [])
       assert(tensor.dtype === dtype, `expected ${dtype}, got ${tensor.dtype}`)
-      assert(tensor.uop.op === pg._core.ops.CONST, 'expected scalar CONST root')
+      assertLiteral(tensor.uop, dtype)
       assert(tensor.uop.key === tensor.uopLogical.key, 'expected shared scalar roots')
       if (tensor.device === 'CPU') {
         const actual = await tensor.item()
@@ -7416,19 +7427,14 @@ async function runTensorTests(pg, createRuntime) {
     assert(raw.dtype === 'weakint', `unbuffered integer full should stay weakint, got ${raw.dtype}`)
     assert(raw.uop.op === pg._core.ops.EXPAND, 'unbuffered full should stay EXPAND')
 
-    // Upstream f5b00de31 preserves the movement chain during promotion;
-    // rebuilding only CONST -> EXPAND would lose padding values.
     const zeroBroadcast = Tensor.full([0, 3], 1.5, { buffer: false })
       .add(Tensor.full([1, 3], 2.5, { buffer: false }))
     assertShape(zeroBroadcast.shape, [0, 3])
     assert(zeroBroadcast.uop.op === pg._core.ops.ADD, 'weak full add should stay ADD')
-    const chains = [['EXPAND', 'RESHAPE', 'RESHAPE', 'CONST'], ['PERMUTE', 'EXPAND', 'RESHAPE', 'RESHAPE', 'CONST']]
-    for (let i = 0; i < chains.length; i++) {
-      let source = zeroBroadcast.uop.src[i]
-      for (const op of chains[i]) {
-        assert(source.op === pg._core.ops[op], `promoted weak full must preserve ${op}`)
-        if (op !== 'CONST') source = source.src[0]
-      }
+    for (const [i, source] of zeroBroadcast.uop.src.entries()) {
+      assert(source.op === pg._core.ops.EXPAND)
+      assertShape(pg.uop.shape(source), [i, 3])
+      assertLiteral(source.src[0], 'weakfloat')
     }
     assertClose(await zeroBroadcast.toArray(), [])
     const nonempty = Tensor.full([2, 3], 1.5, { buffer: false })

@@ -3136,58 +3136,8 @@ static PolyUOp *poly_empty_shaped(PolyCtx *ctx, PolyDType dt, const int64_t *sha
 }
 
 PolyUOp *poly_full_from_scalar(PolyCtx *ctx, const int64_t *shape, int ndim, PolyUOp *scalar) {
-  if (!scalar || ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
-  if (ndim == 0) return scalar;
-  if (!shape) return NULL;
-
-  bool has_zero = false;
-  for (int i = 0; i < ndim; i++) {
-    if (shape[i] < 0) return NULL;
-    if (shape[i] == 0) has_zero = true;
-  }
-  /* Pinned full(buffer=False) always builds CONST -> RESHAPE -> EXPAND,
-   * including zero-sized output shapes (mixin/__init__.py:55-77). A zero
-   * extent is valid here and must not introduce anonymous BUFFER identity. */
-  if (!has_zero && poly_shape_numel_checked(shape, ndim) < 0) return NULL;
-
-  int64_t ones[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++)
-    ones[i] = 1;
-  PolyUOp *r = poly_uop_reshape(ctx, scalar, ones, ndim);
-  bool already_expanded = true;
-  for (int i = 0; i < ndim; i++)
-    if (shape[i] != 1) {
-      already_expanded = false;
-      break;
-    }
-  if (already_expanded) return r;
-  return poly_uop_expand(ctx, r, (int64_t *)shape, ndim);
-}
-
-/* CONST -> RESHAPE((1,)*ndim) -> EXPAND(dims). Same construction as concrete
- * full(buffer=False), with UOp extents so a Variable length stays symbolic. */
-static PolyUOp *poly_full_from_scalar_uop(PolyCtx *ctx, PolyUOp **dims, int ndim, PolyUOp *scalar) {
-  if (!scalar || ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
-  if (ndim == 0) return scalar;
-  if (!dims) return NULL;
-  PolyUOp *ones[POLY_MAX_DIMS];
-  bool already_expanded = true;
-  for (int i = 0; i < ndim; i++) {
-    if (!dims[i]) return NULL;
-    int64_t d = 0;
-    if (poly_uop_const_i64(dims[i], &d) == 0) {
-      if (d < 0) return NULL;
-      if (d != 1) already_expanded = false;
-    } else {
-      already_expanded = false;
-    }
-    ones[i] = poly_uop_const_int(ctx, 1);
-    if (!ones[i]) return NULL;
-  }
-  PolyUOp *r = poly_uop_reshape_symbolic(ctx, scalar, ones, ndim);
-  if (!r) return NULL;
-  if (already_expanded) return r;
-  return poly_uop_expand_symbolic(ctx, r, dims, ndim);
+  if (!scalar || poly_shape_numel_checked(shape, ndim) < 0) return NULL;
+  return ndim ? poly_uop_expand(ctx, scalar, (int64_t *)shape, ndim) : scalar;
 }
 
 static int64_t poly_arange_len(long double start, long double stop, long double step) {
@@ -3794,7 +3744,7 @@ static PolyUOp *pool2d_root(
       for (int i = 0; i < 2 * nk; i++)
         denominator_pads[i] -= reg_pads[i];
     }
-    ones = ones ? poly_uop_const_like_int(ctx, ones, 1) : NULL;
+    ones = ones ? poly_uop_const_like_dtype(ctx, ones, poly_arg_int(1), ones->dtype) : NULL;
     PolyUOp *counts =
         ones ? pool_padded(ctx, ones, k, nk, s, d, denominator_pads, poly_arg_float(0)) : NULL;
     PolyUOp *sum = poly_sum_axes_root_dtype(ctx, pooled, axes, nk, false, NULL);
@@ -5765,28 +5715,6 @@ PolyUOp *poly_uop_split_cumalu(PolyCtx *ctx, PolyUOp *x, int axis, PolyOps op) {
 
 /* Creation */
 
-/* Pinned tinygrad full(buffer=False) -- mixin/__init__.py:55-77:
- *   const(fill_value).reshape((1,)*ndim).expand(shape)
- *
- * Pure UOp graph -- no const-registry, host malloc, or artificial identity.
- * Storage uniqueness belongs to the later clone when buffer=True. */
-PolyUOp *poly_uop_const_int_dtype(PolyCtx *ctx, int64_t value, PolyDType supplied_dtype) {
-  PolyDType dt = supplied_dtype;
-  if (poly_dtype_is_float(dt)) return poly_uop_const_exact_float(ctx, dt, (double)value);
-  return (poly_dtype_is_int(dt) || poly_dtype_is_bool(dt))
-             ? poly_uop_const_exact_int(ctx, dt, value)
-             : NULL;
-}
-
-PolyUOp *poly_uop_const_uint_dtype(PolyCtx *ctx, uint64_t value, PolyDType supplied_dtype) {
-  /* C ABI mechanics for a positive Python int/JS BigInt, not a signed
-   * bit-pattern substitution: the interned CONST keeps its exact argument. */
-  PolyDType dtype = supplied_dtype;
-  uint32_t limbs[] = {(uint32_t)value, (uint32_t)(value >> 32)};
-  PolyArg arg = value <= INT64_MAX ? poly_arg_int((int64_t)value) : poly_arg_bigint(1, limbs, 2);
-  return poly_uop_const(ctx, arg, dtype);
-}
-
 PolyUOp *poly_uop_full_uint_dtype(
     PolyCtx *ctx,
     const int64_t *shape,
@@ -5799,15 +5727,6 @@ PolyUOp *poly_uop_full_uint_dtype(
   );
 }
 
-PolyUOp *poly_uop_const_float_dtype(PolyCtx *ctx, double value, PolyDType supplied_dtype) {
-  PolyDType dt = supplied_dtype;
-  if (poly_dtype_is_float(dt)) return poly_uop_const_exact_float(ctx, dt, value);
-  if (poly_dtype_is_bool(dt)) return poly_uop_const_exact_int(ctx, dt, value != 0.0);
-  /* Keep DType.const's exact integer conversion in the UOp owner, including
-   * values beyond int64; casting here would overflow before interning. */
-  return poly_dtype_is_int(dt) ? poly_uop_const(ctx, poly_arg_float(value), dt) : NULL;
-}
-
 PolyUOp *poly_uop_full_int_dtype(
     PolyCtx *ctx,
     const int64_t *shape,
@@ -5817,7 +5736,7 @@ PolyUOp *poly_uop_full_int_dtype(
 ) {
   PolyDType dt = supplied_dtype;
   if (!poly_dtype_is_int(dt) && !poly_dtype_is_bool(dt)) return NULL;
-  PolyUOp *scalar = poly_uop_const_exact_int(ctx, dt, fill_value);
+  PolyUOp *scalar = poly_uop_const_int_dtype(ctx, fill_value, dt);
   return poly_full_from_scalar(ctx, shape, ndim, scalar);
 }
 
@@ -5841,7 +5760,7 @@ PolyUOp *poly_uop_full_float_dtype(
 ) {
   PolyDType dt = supplied_dtype;
   if (!poly_dtype_is_float(dt)) return NULL;
-  PolyUOp *scalar = poly_uop_const_exact_float(ctx, dt, fill_value);
+  PolyUOp *scalar = poly_uop_const_float_dtype(ctx, fill_value, dt);
   return poly_full_from_scalar(ctx, shape, ndim, scalar);
 }
 
@@ -5858,8 +5777,8 @@ PolyUOp *poly_uop_full_float_uop(
 ) {
   PolyDType dt = supplied_dtype;
   if (!poly_dtype_is_float(dt)) return NULL;
-  PolyUOp *scalar = poly_uop_const_exact_float(ctx, dt, fill_value);
-  return poly_full_from_scalar_uop(ctx, dims, ndim, scalar);
+  PolyUOp *scalar = poly_uop_const_float_dtype(ctx, fill_value, dt);
+  return poly_uop_expand_symbolic(ctx, scalar, dims, ndim);
 }
 
 /* Current tinygrad arange -- mixin/op.py:165-195:
@@ -6180,7 +6099,7 @@ PolyUOp *poly_uop_tril_uop(PolyCtx *ctx, PolyUOp *x, PolyUOp *diagonal) {
   bool strict =
       diag1 && poly_dtype_is_int(diag1->dtype) && !tri_offset_fits(ctx, diagonal, 2, diag1->dtype);
   PolyUOp *mask = diag1 ? poly_tri_mask_uop(ctx, r, c, strict ? diagonal : diag1, strict) : NULL;
-  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
+  PolyUOp *zero = poly_uop_const_like_dtype(ctx, x, poly_arg_int(0), x->dtype);
   return (mask && zero) ? poly_uop_where(ctx, mask, zero, x) : NULL;
 }
 
@@ -6191,7 +6110,7 @@ PolyUOp *poly_uop_triu_uop(PolyCtx *ctx, PolyUOp *x, PolyUOp *diagonal) {
   PolyUOp *r = poly_uop_shape_dim(ctx, x, ndim - 2);
   PolyUOp *c = poly_uop_shape_dim(ctx, x, ndim - 1);
   PolyUOp *mask = poly_tri_mask_uop(ctx, r, c, diagonal, false);
-  PolyUOp *zero = poly_uop_const_like(ctx, x, poly_arg_int(0));
+  PolyUOp *zero = poly_uop_const_like_dtype(ctx, x, poly_arg_int(0), x->dtype);
   return (mask && zero) ? poly_uop_where(ctx, mask, x, zero) : NULL;
 }
 
@@ -8456,7 +8375,7 @@ static int cum_extremum(
   PolyUOp *idx;
   if (ndim < 0) return -1;
   if (ndim == 0) {
-    idx = poly_uop_const_typed(ctx, POLY_INT32, 0);
+    idx = poly_uop_const_int_dtype(ctx, 0, POLY_INT32);
   } else {
     if (axis < 0) axis += ndim;
     if (ndim >= POLY_MAX_DIMS) return -1;
@@ -8469,8 +8388,7 @@ static int cum_extremum(
     shape[ndim - 1] = 1;
     shape[ndim] = n;
     PolyUOp *rhs = poly_uop_reshape(ctx, vt, shape, ndim + 1);
-    PolyUOp *ones = poly_uop_full_int_dtype(ctx, (int64_t[]){n, n}, 2, 1, POLY_BOOL);
-    PolyUOp *triangle = ones ? poly_uop_triu(ctx, ones, 0) : NULL;
+    PolyUOp *triangle = poly_tri_mask(ctx, n, n, poly_uop_const_int(ctx, 0), false);
     PolyUOp *match = lhs && rhs ? poly_uop_eq(ctx, lhs, rhs) : NULL;
     match = match && triangle ? poly_uop_mul(ctx, match, triangle) : NULL;
     PolyUOp *pos = poly_arange_default_int(ctx, 0, n, 1);
@@ -10123,7 +10041,7 @@ PolyUOp *poly_uop_nll_loss(
     weight = flat ? poly_uop_gather_dim(ctx, weight, 0, flat) : NULL;
     weight = weight ? poly_uop_reshape_symbolic(ctx, weight, shape, ndim) : NULL;
   } else
-    weight = poly_uop_const_like(ctx, target, poly_arg_int(1));
+    weight = poly_uop_const_like_dtype(ctx, target, poly_arg_int(1), target->dtype);
   if (!weight) return NULL;
   PolyUOp *masked =
       ignore_index ? poly_uop_mul(ctx, weight, poly_uop_ne(ctx, target, ignore_index)) : weight;

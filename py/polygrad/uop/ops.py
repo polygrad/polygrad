@@ -397,8 +397,10 @@ class UOp:
 
     @property
     def val(self):
-        assert self.op == Ops.CONST, 'val is only for CONST'
-        return self.arg
+        if self.op == Ops.CONST:
+            return self.arg
+        assert self.op == Ops.CAST and self.src[0].op == Ops.CONST, 'val is only for constants'
+        return self.src[0].arg
 
     @property
     def is_invalid(self):
@@ -529,8 +531,7 @@ class UOp:
         if dtype_id < 0:
             raise ValueError(f'unknown dtype {dtype}')
         # Endpoint types are independent of the variable dtype (ParamArg's PyConst).
-        bounds = [UOp.const(v, dtype=dtypes.float64 if isinstance(v, float) else None, ctx=ctx)
-                  for v in (min_val, max_val)]
+        bounds = [UOp.const(v, ctx=ctx) for v in (min_val, max_val)]
         raw = _ffi._lib.poly_uop_variable_by_id(
             ctx, name.encode() if isinstance(name, str) else name,
             bounds[0].raw, bounds[1].raw, dtype_id, multiple_of, param,
@@ -831,12 +832,9 @@ class UOp:
             if isinstance(value, int) and not -(1 << 63) <= value < (1 << 63):
                 if dtype == dtypes.weakint:
                     return UOp.const(value, ctx=ctx)
-                if dtypes.is_float(dtype) or dtype == dtypes.bool:
-                    value = dtype.const(value)
-                elif 0 <= value < 1 << 64:
+                value = dtype.const(value)
+                if isinstance(value, int) and value >= 1 << 63:
                     return UOp(ctx, _ffi._lib.poly_uop_const_uint_by_id(ctx, value, dtype_id))
-                else:
-                    raise OverflowError('typed UOp integer exceeds the native integer domain')
             raw = (_ffi._lib.poly_uop_const_int_by_id(ctx, value, dtype_id)
                    if isinstance(value, int)
                    else _ffi._lib.poly_uop_const_float_by_id(ctx, float(value), dtype_id))

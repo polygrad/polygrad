@@ -143,11 +143,15 @@ class DType(metaclass=DTypeMetaClass):
             return tuple(map(self.const, val))
         if isinstance(val, InvalidType):
             return val
-        if isinstance(val, float) and math.isnan(val):
-            val = math.nan
-        return ConstFloat(float(val)) if dtypes.is_float(self) \
-            else bool(val) if dtypes.is_bool(self) \
-            else int(val)
+        if self in dtypes.ints:
+            if isinstance(val, float) and not math.isfinite(val):
+                return 0 if math.isnan(val) else self.max if val > 0 else self.min
+            return truncate[self](int(val))
+        if dtypes.is_float(self):
+            if isinstance(val, float) and math.isnan(val):
+                val = math.nan
+            return ConstFloat(truncate.get(self, float)(float(val)))
+        return bool(val) if dtypes.is_bool(self) else int(val)
 
 
 class DTypes:

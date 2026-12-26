@@ -1204,10 +1204,12 @@ PolyUOp *poly_uop_sign(PolyCtx *ctx, PolyUOp *x) {
   PolyUOp *negative =
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_CMPLT, x, POLY_INT32, 0, false);
   PolyUOp *signed_one = poly_uop_where(
-      ctx, negative, poly_uop_const_like(ctx, x, poly_arg_int(-1)),
-      poly_uop_const_like(ctx, x, poly_arg_int(1))
+      ctx, negative, poly_uop_const_like_dtype(ctx, x, poly_arg_int(-1), x->dtype),
+      poly_uop_const_like_dtype(ctx, x, poly_arg_int(1), x->dtype)
   );
-  return poly_uop_where(ctx, nonzero, signed_one, poly_uop_const_like(ctx, x, poly_arg_int(0)));
+  return poly_uop_where(
+      ctx, nonzero, signed_one, poly_uop_const_like_dtype(ctx, x, poly_arg_int(0), x->dtype)
+  );
 }
 
 PolyUOp *poly_uop_square(PolyCtx *ctx, PolyUOp *x) {

@@ -100,21 +100,38 @@ def test_substitute_enter_calls(walk):
         assert call.src == (a.sink(), a)
 
 
-# Tinygrad v0.14 UOp.const(0.25, dtype=...), including scalar promotion and operand order.
+# Tinygrad v0.15 UOp.const(0.25, dtype=...), including scalar promotion and operand order.
 @pytest.mark.parametrize("name,key,weak_key", [
-    ("isfinite", "530af915bc5a75396221cb5200039b2afc770d2b25d5f394d2d8ac22c1ac475b",
-     "3b2992bee40d6ef61fe96fce30ae8efb1f8697bb384fd24b4339dc9e5d01a3d5"),
-    ("tan", "daf528f095d3ffa07f80ffe81193ab55111e793519160f0fd5590b2c82a7dee7",
-     "ba27f3a11f4b06643108f69b5245a194314cab63108ac9448c341e3e76aa6d6c"),
-    ("quick_gelu", "04f86e8e20fcc02bd15cdb1e39b4b98927a374496e9e67a975de71ba9db725ff",
-     "e6217f719e9d3775c71ef7c1b4ea1f43b6ee26af0401b9c5884f40493324f568"),
-    ("swish", "535b6b5d814e6927a571c42af3b97c67b8aede42b2b8639e1b80fdf6a06565a3",
-     "14b3308f2d8545f195252fd863372b28cf13a9e58d893a226a3d6b4b8169818a"),
+    ("isfinite", "d5992c2e2ee4252562e351999ef4cc1bf0bea77c0e8bdb1ecad789315d4b800f",
+     "00a68829b526d304db9653de288fa54402e029360ee27356b18235104a6ebe1b"),
+    ("tan", "edda29301239f268087b92683b4eccb6d97fd54f68278c881d2c2267a6356844",
+     "7f42da8df1b37be9e1d8f4ad123feec0ba22e65c5470765a980765242583a08e"),
+    ("quick_gelu", "6ba3311e9e5ddef896b7ed540ee4a736d623c40a30d39c16fa9c2bb1bac4c6f4",
+     "b4831814113a31dcc2c95ab32e90ff8d2b884846ed658d5b55f6043f1a5a05d8"),
+    ("swish", "aa5b2dcbcec13cf8160355de972ee4ce8411a5ab6f15a41a329b118f9d2e3083",
+     "29ba2c729bd0d427b7a04ef95ae7be956cb6e0e6e966b26d7deefe1e024b63ed"),
 ])
 def test_unary_graph_keys(name, key, weak_key):
     x = UOp.const(0.25, dtype=dtypes.float32)
     assert getattr(x, name)().key.hex() == key
     assert getattr(UOp.const(0.25), name)().key.hex() == weak_key
+
+
+@pytest.mark.parametrize("dtype,x,expected", [
+    (dtypes.int8, 257, 1), (dtypes.uint64, -1, 2**64-1), (dtypes.uint8, -3.9, 253),
+    (dtypes.int32, float("inf"), 2**31-1), (dtypes.int32, float("-inf"), -2**31),
+    (dtypes.int32, float("nan"), 0), (dtypes.int64, 1e100, 0),
+    (dtypes.float16, 1.00048828125, 1.0), (dtypes.float32, 1/3, 0.3333333432674408),
+])
+def test_constant_width_is_on_cast(dtype, x, expected):
+    value = UOp.const(x, dtype)
+    assert value.op == Ops.CAST and value.dtype == dtype
+    assert value.val == dtype.const(x) == expected
+    assert value.src == (UOp.const(expected),)
+    assert Tensor.const(x, dtype).uop == value
+    fill = Tensor.full((2, 3), x, dtype=dtype, buffer=False)
+    assert fill.uop.op == Ops.EXPAND and fill.uop.src[0] == value
+    assert fill.tolist() == [[expected]*3]*2
 
 
 def test_variable_and_retained_graph():
