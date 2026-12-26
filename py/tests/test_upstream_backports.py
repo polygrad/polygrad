@@ -607,9 +607,10 @@ def test_fp8_smallest_normals(name, mantissa, bias):
     np.testing.assert_array_equal(Tensor(bits, dtype=dtypes.uint8).bitcast(getattr(dtypes, name)).float().numpy(), expected)
 
 
-def test_conv2d_same_padding_with_tuple_dilation():
+@pytest.mark.parametrize('stride', [1, (1, 1)])
+def test_conv2d_same_padding_with_tuple_dilation(stride):
     from polygrad.nn import Conv2d
-    conv = Conv2d(1, 1, (3, 5), padding='same', dilation=(2, 3), bias=False)
+    conv = Conv2d(1, 1, (3, 5), padding='same', stride=stride, dilation=(2, 3), bias=False)
     assert conv.padding == (6, 6, 2, 2)
     conv.weight.assign(Tensor.ones(1, 1, 3, 5)).realize()
     x = Tensor.arange(28 * 31).float().reshape(1, 1, 28, 31)

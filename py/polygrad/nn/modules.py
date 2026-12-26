@@ -5,7 +5,7 @@ import ctypes
 from .. import _ffi
 from ..dtype import dtypes
 from ..helpers import TRAINING, _required_arg
-from ..tensor import Tensor
+from ..tensor import Tensor, _make_tuple
 
 
 class Linear:
@@ -156,7 +156,7 @@ class Conv2d:
         if isinstance(padding, str):
             if padding.lower() != 'same':
                 raise ValueError(f"Invalid padding string {padding!r}, only 'same' is supported")
-            if stride != 1:
+            if any(s != 1 for s in _make_tuple(stride, 1)):
                 raise ValueError("padding='same' is not supported for strided convolutions")
             dilation_tuple = (dilation,) * len(kernel_size) if isinstance(dilation, int) else tuple(dilation)
             padding = tuple(v for d, k in zip(dilation_tuple[::-1], kernel_size[::-1])
