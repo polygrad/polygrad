@@ -4833,6 +4833,30 @@ TEST(tensor, movement_constructors_use_exact_logical_and_physical_sources) {
   PASS();
 }
 
+TEST(tensor, bound_position_preserves_symbolic_padding) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t n = 6;
+  int32_t values[] = {2, 4, 6, 8, 10, 12}, got[6];
+  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_INT32, &n, 1);
+  PolyUOp *pos = poly_uop_variable(ctx, "pos", poly_arg_int(1), poly_arg_int(6), POLY_WEAKINT, 1, false);
+  PolyUOp *bound = poly_uop_bind(ctx, pos, 3), *zero = poly_uop_const_int(ctx, 0);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, zero, bound)), 1);
+  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, bound, poly_uop_const_int(ctx, 4))), -2);
+  PolyTensor *prefix = poly_tensor_shrink_uop(ctx, x, &zero, &bound, 1);
+  ASSERT_NOT_NULL(prefix);
+  PolyUOp *rest = poly_uop_sub(ctx, poly_uop_const_int(ctx, n), bound);
+  PolyTensor *padded = poly_tensor_pad_uop(ctx, prefix, &zero, &rest, 1, zero);
+  ASSERT_NOT_NULL(padded);
+  ASSERT_INT_EQ(padded->uop_physical->op, POLY_OP_PAD);
+  ASSERT_PTR_EQ(padded->uop_physical->src[0], prefix->uop_physical);
+  ASSERT_PTR_EQ(padded->uop_logical->src[0], prefix->uop_logical);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, padded, got, sizeof(got)), 0);
+  for (int i = 0; i < 6; i++)
+    ASSERT_INT_EQ(got[i], i < 3 ? values[i] : 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, symbolic_shrink_uses_exact_logical_and_physical_sources) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

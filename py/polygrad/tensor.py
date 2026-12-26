@@ -329,7 +329,7 @@ def _shape_arg(shape):
 
 
 def _is_symbolic_dim(value):
-    return isinstance(value, (Variable, BoundVariable, UOp))
+    return isinstance(value, (Variable, UOp))
 
 
 def _shape_all_int(shape):
@@ -341,8 +341,6 @@ def _shape_has_symbolic(shape):
 
 
 def _symbolic_dim_raw(value):
-    if isinstance(value, BoundVariable):
-        return value.uop.raw
     if isinstance(value, Variable):
         return value.uop.raw
     if isinstance(value, UOp):
@@ -362,12 +360,10 @@ def _shape_uop_array(ctx, shape):
 
 
 def _is_symbolic_bound(value):
-    return isinstance(value, (BoundVariable, UOp))
+    return isinstance(value, UOp)
 
 
 def _bound_to_uop(ctx, value):
-    if isinstance(value, BoundVariable):
-        return value.uop
     if isinstance(value, UOp):
         return value
     if isinstance(value, int):
@@ -467,37 +463,20 @@ class Variable:
         return f"Variable({self.name!r}, {self.min_val}, {self.max_val})"
 
 
-class BoundVariable:
-    """A Variable bound to a concrete value."""
+class BoundVariable(UOp):
+    """The bound PARAM uses UOp's arithmetic and interval comparisons."""
+    __slots__ = ('variable', 'value')
+
     def __init__(self, variable, value):
-        self.variable = variable
-        self.value = value
-        self._ctx = variable._ctx
-        self.uop = variable.uop.bind(value)
+        self.variable, self.value = variable, value
+        super().__init__(variable._ctx, variable.uop._bind_raw(value))
+
+    @property
+    def uop(self):
+        return self
 
     def __int__(self):
         return self.value
-
-    def _operand(self, other):
-        return other.uop if isinstance(other, BoundVariable) else other
-
-    def __add__(self, other):
-        return self.uop + self._operand(other)
-
-    def __radd__(self, other):
-        return self._operand(other) + self.uop
-
-    def __sub__(self, other):
-        return self.uop - self._operand(other)
-
-    def __rsub__(self, other):
-        return self._operand(other) - self.uop
-
-    def __mul__(self, other):
-        return self.uop * self._operand(other)
-
-    def __rmul__(self, other):
-        return self._operand(other) * self.uop
 
     def __repr__(self):
         return f"BoundVariable({self.variable.name!r}, {self.value})"
@@ -2483,7 +2462,7 @@ class Tensor:
             arg = tuple((0, s) if p is None else p for p, s in zip(arg, shape))
         if all(start == 0 and end == size for (start, end), size in zip(arg, shape)):
             return self
-        symbolic = any(isinstance(v, (BoundVariable, UOp)) for pair in arg for v in pair)
+        symbolic = any(isinstance(v, UOp) for pair in arg for v in pair)
         if symbolic:
             # Keep symbolic source identities; max_shape is only an allocation bound.
             starts = [_bound_to_uop(self._ctx, start) for start, _ in arg]
@@ -2537,6 +2516,15 @@ class Tensor:
 
     def _pad_constant(self, arg, value):
         arg = tuple((0, 0) if p is None else tuple(p) for p in arg)
+        if any(isinstance(v, UOp) for pair in arg for v in pair):
+            before, after = zip(*arg)
+            fill = UOp.const(value, ctx=self._ctx)
+            core = _ffi._lib.poly_tensor_pad_uop(
+                self._ctx, self._tensor, _shape_uop_array(self._ctx, before),
+                _shape_uop_array(self._ctx, after), len(arg), fill.raw)
+            if not core:
+                raise ValueError(f'invalid symbolic padding {arg} for {self.shape}')
+            return self._movement_result(core, None)
         flat, n = _pair_array(arg)
         # Pinned _pad_constant shrinks negative pads before emitting a
         # non-negative PAD (mixin/__init__.py:359-368). Keep that policy in

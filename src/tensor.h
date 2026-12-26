@@ -733,6 +733,15 @@ PolyTensor *poly_tensor_shrink_uop(
 
 PolyTensor *poly_tensor_flip(PolyCtx *ctx, PolyTensor *src, int64_t *axes, int n_axes);
 
+PolyTensor *poly_tensor_pad_uop(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    PolyUOp **before,
+    PolyUOp **after,
+    int ndim,
+    PolyUOp *value
+);
+
 PolyTensor *poly_tensor_pad_value_bool(
     PolyCtx *ctx,
     PolyTensor *src,

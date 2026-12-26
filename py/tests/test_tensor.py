@@ -3944,6 +3944,33 @@ class TestJit:
         np.testing.assert_allclose(f(Tensor([3.0, 4.0]).realize()).numpy(), [6.0, 8.0])
         assert f.captured
 
+    @pytest.mark.parametrize("pos", [1, 2, 4])
+    def test_signed_symbolic_padding(self, pos):
+        n = Variable('n', 1, 4).bind(pos)
+        x = Tensor([1., 2., 3., 4.])
+        for fill in (0., -2.5):
+            expected = np.pad([1., 2., 3., 4.], (pos, 5 - pos), constant_values=fill)
+            np.testing.assert_array_equal(x.pad((n, 5 - n), value=fill).numpy(), expected)
+            assert x.pad((-n, 1), value=fill).sum().item() == sum(range(pos + 1, 5)) + fill
+
+    def test_jit_append_to_symbolic_cache(self):
+        cache = Tensor.zeros(2, 8).contiguous().realize()
+        pos = Variable("pos", 1, 8)
+        with pytest.raises(ValueError, match="single number"):
+            bool(pos.bind(3) > 2)
+
+        @Jit
+        def append(x, start):
+            keys = cache.shrink((None, (0, start))).cat(x, dim=1) if start > 0 else x
+            cache.assign(keys.pad((None, (0, 8 - start - x.shape[1]))).contiguous()).realize()
+
+        append(Tensor([[1., 2.], [3., 4.]]), 0)
+        expected = np.array([[1., 2., 0, 0, 0, 0, 0, 0], [3., 4., 0, 0, 0, 0, 0, 0]])
+        for i in range(2, 8):
+            append(Tensor([[float(i)], [-float(i)]]), pos.bind(i))
+            expected[:, i] = i, -i
+            np.testing.assert_array_equal(cache.numpy(), expected)
+
     def test_jit_symbolic_empty_shape_replays_with_runtime_var(self):
         n = Variable('N', 1, 8)
 

@@ -5366,71 +5366,15 @@ PolyUOp *poly_uop_cat(PolyCtx *ctx, PolyUOp **tensors, int n_tensors, int dim) {
 }
 
 /* Current Tensor._pad_constant -- mixin/op.py:282-290. */
-static PolyUOp *pad_value_arg(
-    PolyCtx *ctx,
-    PolyUOp *x,
-    int64_t (*pads)[2],
-    int ndim,
-    PolyArg value
-) {
-  if (!ctx || !x || ndim < 0 || (ndim > 0 && !pads)) return NULL;
-  /* MovementMixin.pad returns a scalar unchanged for an empty movement
-   * argument. _pad_constant returns that base directly only for zero fill
-   * (mixin/movement.py:187-191, mixin/op.py:282-289). */
-  bool implicit_zero = poly_arg_is_positive_zero(x->dtype, value);
-  if (ndim == 0 && (implicit_zero || (value.kind == POLY_ARG_FLOAT && value.f == 0.0))) return x;
-
-  int64_t sh[POLY_MAX_DIMS];
-  int xnd = poly_uop_shape(ctx, x, sh);
-  if (xnd != ndim) {
-    fprintf(stderr, "poly_uop_pad_value: ndim mismatch %d vs %d\n", xnd, ndim);
-    return NULL;
-  }
-
-  /* has_neg = not all(p >= 0) */
-  bool has_neg = false;
-  for (int i = 0; i < ndim; i++)
-    if (pads[i][0] < 0 || pads[i][1] < 0) {
-      has_neg = true;
-      break;
-    }
-
-  PolyUOp *X = x;
-  int64_t nn_pads[POLY_MAX_DIMS][2];
-  if (has_neg) {
-    /* Shrink first for the negative parts:
-     * shrink_pair = (-min(pB,0), min(pA + s, s)) */
-    int64_t shr[POLY_MAX_DIMS][2];
-    for (int i = 0; i < ndim; i++) {
-      int64_t pB = pads[i][0], pA = pads[i][1], s = sh[i];
-      shr[i][0] = -(pB < 0 ? pB : 0); /* -min(pB, 0) */
-      int64_t end = pA + s;
-      shr[i][1] = end < s ? end : s; /*  min(pA + s, s) */
-    }
-    X = poly_uop_shrink(ctx, X, shr, ndim);
-    /* Then pad with only the non-negative parts */
-    for (int i = 0; i < ndim; i++) {
-      nn_pads[i][0] = pads[i][0] > 0 ? pads[i][0] : 0;
-      nn_pads[i][1] = pads[i][1] > 0 ? pads[i][1] : 0;
-    }
-  } else {
-    for (int i = 0; i < ndim; i++) {
-      nn_pads[i][0] = pads[i][0];
-      nn_pads[i][1] = pads[i][1];
-    }
-  }
-
-  /* PAD supplies +0. A requested -0 needs a mask when adding lanes. */
-  PolyUOp *padded_X = poly_uop_pad(ctx, X, nn_pads, ndim);
-  if (implicit_zero || (padded_X == X && value.kind == POLY_ARG_FLOAT && value.f == 0.0))
-    return padded_X;
-
-  /* Exact current source:
-   *   MovementMixin.pad(X.const_like(True, dtypes.bool), pads).where(base, value)
-   * Preserve the caller's scalar kind as bool/weakint/weakfloat; ordinary
-   * elementwise promotion then owns casts and the result dtype. */
-  PolyUOp *mask = poly_uop_const_like_dtype(ctx, X, poly_arg_bool(true), POLY_BOOL);
-  PolyUOp *padded_mask = mask ? poly_uop_pad(ctx, mask, nn_pads, ndim) : NULL;
+/* _pad_constant uses the same movement on the data and the validity mask.
+ * Reuse the exact PAD operands, including any bound dimensions. */
+static PolyUOp *pad_fill(PolyCtx *ctx, PolyUOp *x, PolyUOp *padded, PolyArg value) {
+  if (!padded || poly_arg_is_positive_zero(x->dtype, value) ||
+      (padded == x && value.kind == POLY_ARG_FLOAT && value.f == 0.0))
+    return padded;
+  PolyUOp *mask = poly_uop_const_like_dtype(ctx, x, poly_arg_bool(true), POLY_BOOL);
+  if (padded != x && mask)
+    mask = poly_uop3(ctx, POLY_OP_PAD, POLY_BOOL, mask, padded->src[1], padded->src[2], poly_arg_none());
   PolyDType value_dtype;
   if (value.kind == POLY_ARG_BOOL)
     value_dtype = POLY_BOOL;
@@ -5441,8 +5385,77 @@ static PolyUOp *pad_value_arg(
   else
     return NULL;
   PolyUOp *value_c = poly_uop0(ctx, POLY_OP_CONST, value_dtype, value);
-  return padded_mask && padded_X && value_c ? poly_uop_where(ctx, padded_mask, padded_X, value_c)
-                                            : NULL;
+  return mask && value_c ? poly_uop_where(ctx, mask, padded, value_c) : NULL;
+}
+
+/* For signed padding, crop before padding. The result size is always
+ * source extent + before + after, never a maximum allocation extent. */
+static PolyUOp *pad_symbolic_arg(PolyCtx *ctx, PolyUOp *x, PolyUOp **before, PolyUOp **after,
+                                 int n, PolyArg value) {
+  PolyUOp *start[POLY_MAX_DIMS], *extent[POLY_MAX_DIMS];
+  PolyUOp *offset[POLY_MAX_DIMS], *size[POLY_MAX_DIMS];
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  bool crop = false;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *a = before[i], *b = after[i], *dim = poly_uop_shape_dim(ctx, x, i);
+    if (!a || !b || !dim) return NULL;
+    int64_t lo, hi;
+    poly_uop_minmax(ctx, a, &lo, &hi);
+    bool left = lo < 0;
+    poly_uop_minmax(ctx, b, &lo, &hi);
+    bool right = lo < 0;
+    crop |= left || right;
+    start[i] = left ? poly_uop_maximum(ctx, poly_uop_sub(ctx, zero, a), zero) : zero;
+    offset[i] = left ? poly_uop_maximum(ctx, a, zero) : a;
+    PolyUOp *end = right ? poly_uop_add(ctx, dim, poly_uop_minimum(ctx, b, zero)) : dim;
+    extent[i] = left ? poly_uop_sub(ctx, end, start[i]) : end;
+    size[i] = poly_graph_rewrite(ctx, poly_uop_add(ctx, poly_uop_add(ctx, dim, a), b), poly_sym());
+    if (!start[i] || !extent[i] || !offset[i] || !size[i]) return NULL;
+  }
+  if (crop) x = poly_uop_shrink_symbolic(ctx, x, start, extent, n);
+  return x ? pad_fill(ctx, x, poly_uop_pad_symbolic(ctx, x, offset, size, n), value) : NULL;
+}
+
+PolyTensor *poly_tensor_pad_uop(
+    PolyCtx *ctx,
+    PolyTensor *src,
+    PolyUOp **before,
+    PolyUOp **after,
+    int ndim,
+    PolyUOp *value
+) {
+  int logical = poly_tensor_unary_builds_logical(ctx, src);
+  if (logical < 0 || !tensor_current_uop(src) || ndim < 0 || ndim > POLY_MAX_DIMS ||
+      (ndim && (!before || !after)) || !poly_ctx_owns_ptr(ctx, value) || value->op != POLY_OP_CONST ||
+      poly_uop_ndim(ctx, src->uop_physical) != ndim) return NULL;
+  for (int i = 0; i < ndim; i++)
+    if (!poly_ctx_owns_ptr(ctx, before[i]) || !poly_ctx_owns_ptr(ctx, after[i]) ||
+        !poly_dtype_eq(before[i]->dtype, POLY_WEAKINT) || !poly_dtype_eq(after[i]->dtype, POLY_WEAKINT))
+      return NULL;
+  PolyUOp *p = pad_symbolic_arg(ctx, src->uop_physical, before, after, ndim, value->arg);
+  PolyUOp *l = logical ? pad_symbolic_arg(ctx, src->uop_logical, before, after, ndim, value->arg) : NULL;
+  return movement_result(ctx, src, l, p);
+}
+
+static PolyUOp *pad_value_arg(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    int64_t (*pads)[2],
+    int ndim,
+    PolyArg value
+) {
+  if (!ctx || !x || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim && !pads) ||
+      poly_uop_ndim(ctx, x) != ndim) return NULL;
+  for (int i = 0; i < ndim; i++) {
+    if (pads[i][0] >= 0 && pads[i][1] >= 0) continue;
+    PolyUOp *before[POLY_MAX_DIMS], *after[POLY_MAX_DIMS];
+    for (int j = 0; j < ndim; j++) {
+      before[j] = poly_uop_const_int(ctx, pads[j][0]);
+      after[j] = poly_uop_const_int(ctx, pads[j][1]);
+    }
+    return pad_symbolic_arg(ctx, x, before, after, ndim, value);
+  }
+  return pad_fill(ctx, x, poly_uop_pad(ctx, x, pads, ndim), value);
 }
 
 PolyUOp *poly_uop_pad_value(PolyCtx *ctx, PolyUOp *x, int64_t (*pads)[2], int ndim, double value) {

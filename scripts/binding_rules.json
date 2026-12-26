@@ -778,6 +778,7 @@
   "poly_tensor_normalize": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_one_hot": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_pad_mode": {"arrays":{"pairs":{"direction":"in","length":"ndim","width":16}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
+  "poly_tensor_pad_uop": {"manual":["python"]},
   "poly_tensor_pad_value_bool": {"arrays":{"pairs":{"direction":"in","length":"ndim","width":16}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_pad_value_float": {"arrays":{"pairs":{"direction":"in","length":"ndim","width":16}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_pad_value_int": {"arrays":{"pairs":{"direction":"in","length":"ndim","width":16}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},

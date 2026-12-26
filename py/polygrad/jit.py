@@ -162,7 +162,7 @@ def _bound_var_items(values, ctx):
             raise JitError('JIT variables must be bound')
         if not isinstance(value, BoundVariable):
             continue
-        if value._ctx != ctx:
+        if value.ctx != ctx:
             raise JitError('JIT variables must share the bound Runtime')
         raw = int(value.variable.uop.raw)
         val = int(value.value)
