@@ -52,6 +52,10 @@ def round_up(num: int, amt: int) -> int:
 
 
 # Pinned tinygrad/helpers.py:49,88-91. These are literal public helper ports.
+def to_tuple(x):
+    return x if isinstance(x, tuple) else (x,)
+
+
 def flatten(values: Iterable[Iterable[T]]):
     return [item for sublist in values for item in sublist]
 
@@ -515,17 +519,11 @@ class _EMULATED_DTYPES(ContextVar):
             raise ValueError(f'unsupported emulated dtype in {value!r}')
 
 
-@functools.cache
 def _default_dtype_name(dtype_id):
-    from . import _ffi
-    from .dtype import DTYPES_DICT
-    dt = _ffi.PolyDType()
-    if not _ffi.get_lib().poly_dtype_by_id(dtype_id, ctypes.byref(dt)):
+    from .dtype import _DTYPE_NAMES
+    if dtype_id not in _DTYPE_NAMES:
         raise ValueError('invalid default dtype ID')
-    name = dt.name.decode()
-    # Canonical scalar names, independent of repr's short aliases.
-    if name == '__fp16': return 'float16'
-    return next((key for key, dtype in DTYPES_DICT.items() if dtype.name == name), name)
+    return _DTYPE_NAMES[dtype_id]
 
 
 class _DEFAULT_DTYPE(ContextVar):

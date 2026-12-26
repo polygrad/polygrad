@@ -110,15 +110,34 @@ const PolyDType POLY_BFLOAT16 = {13, 16, "__bf16", 0};
 const PolyDType POLY_FLOAT32 = {14, 32, "float", 'f'};
 const PolyDType POLY_FLOAT64 = {15, 64, "double", 'd'};
 
-/* FFI-friendly dtype lookup: id -> PolyDType. The id ordering matches the
- * frontend dtype lookup tables; callers should query by name. */
-static const PolyDType *_dtype_table[] = {
-    &POLY_VOID,      &POLY_BOOL,     &POLY_INT8,    &POLY_UINT8,       &POLY_INT16,
-    &POLY_UINT16,    &POLY_INT32,    &POLY_UINT32,  &POLY_INT64,       &POLY_UINT64,
-    &POLY_FLOAT16,   &POLY_BFLOAT16, &POLY_FLOAT32, &POLY_FLOAT64,     &POLY_WEAKINT,
-    &POLY_WEAKFLOAT, &POLY_FP8E4M3,  &POLY_FP8E5M2, &POLY_FP8E4M3FNUZ, &POLY_FP8E5M2FNUZ,
+/* Keep the FFI id order and the C renderer spellings in PolyDType stable.
+ * The semantic name follows Tinygrad. Long names remain usable for storage. */
+static const struct {
+  const PolyDType *dtype;
+  const char *name, *storage, *alias;
+} dtype_table[] = {
+    {&POLY_VOID, "void", NULL, NULL},
+    {&POLY_BOOL, "bool", NULL, NULL},
+    {&POLY_INT8, "i8", "int8", "char"},
+    {&POLY_UINT8, "u8", "uint8", "uchar"},
+    {&POLY_INT16, "i16", "int16", NULL},
+    {&POLY_UINT16, "u16", "uint16", "ushort"},
+    {&POLY_INT32, "i32", "int32", NULL},
+    {&POLY_UINT32, "u32", "uint32", "uint"},
+    {&POLY_INT64, "i64", "int64", NULL},
+    {&POLY_UINT64, "u64", "uint64", "ulong"},
+    {&POLY_FLOAT16, "f16", "float16", "half"},
+    {&POLY_BFLOAT16, "bf16", "bfloat16", NULL},
+    {&POLY_FLOAT32, "f32", "float32", NULL},
+    {&POLY_FLOAT64, "f64", "float64", NULL},
+    {&POLY_WEAKINT, "weakint", NULL, NULL},
+    {&POLY_WEAKFLOAT, "weakfloat", NULL, NULL},
+    {&POLY_FP8E4M3, "fp8e4m3", NULL, NULL},
+    {&POLY_FP8E5M2, "fp8e5m2", NULL, NULL},
+    {&POLY_FP8E4M3FNUZ, "fp8e4m3fnuz", NULL, NULL},
+    {&POLY_FP8E5M2FNUZ, "fp8e5m2fnuz", NULL, NULL},
 };
-#define N_DTYPE_TABLE ((int)(sizeof(_dtype_table) / sizeof(_dtype_table[0])))
+#define N_DTYPE_TABLE ((int)(sizeof(dtype_table) / sizeof(dtype_table[0])))
 
 int poly_dtype_count(void) {
   return N_DTYPE_TABLE;
@@ -126,41 +145,29 @@ int poly_dtype_count(void) {
 
 bool poly_dtype_by_id(int id, PolyDType *out) {
   if (!out || id < 0 || id >= N_DTYPE_TABLE) return false;
-  *out = *_dtype_table[id];
+  *out = *dtype_table[id].dtype;
   return true;
+}
+
+int poly_dtype_id(PolyDType dt) {
+  for (int i = 0; i < N_DTYPE_TABLE; i++)
+    if (poly_dtype_eq(dt, *dtype_table[i].dtype)) return i;
+  return -1;
+}
+
+const char *poly_dtype_repr_name(PolyDType dt) {
+  int id = poly_dtype_id(dt);
+  return id >= 0 ? dtype_table[id].name : dt.name ? dt.name : "void";
 }
 
 int poly_dtype_id_by_name(const char *name) {
   if (!name || !name[0]) return -1;
-  if (strcmp(name, "void") == 0) return 0;
-  if (strcmp(name, "bool") == 0) return 1;
-  if (strcmp(name, "int8") == 0 || strcmp(name, "char") == 0 || strcmp(name, "signed char") == 0)
-    return 2;
-  if (strcmp(name, "uint8") == 0 || strcmp(name, "uchar") == 0 ||
-      strcmp(name, "unsigned char") == 0)
-    return 3;
-  if (strcmp(name, "int16") == 0 || strcmp(name, "short") == 0) return 4;
-  if (strcmp(name, "uint16") == 0 || strcmp(name, "ushort") == 0 ||
-      strcmp(name, "unsigned short") == 0)
-    return 5;
-  if (strcmp(name, "int32") == 0 || strcmp(name, "int") == 0) return 6;
-  if (strcmp(name, "uint32") == 0 || strcmp(name, "uint") == 0 || strcmp(name, "unsigned int") == 0)
-    return 7;
-  if (strcmp(name, "int64") == 0 || strcmp(name, "long") == 0) return 8;
-  if (strcmp(name, "uint64") == 0 || strcmp(name, "ulong") == 0 ||
-      strcmp(name, "unsigned long") == 0)
-    return 9;
-  if (strcmp(name, "float16") == 0 || strcmp(name, "half") == 0 || strcmp(name, "__fp16") == 0)
-    return 10;
-  if (strcmp(name, "bfloat16") == 0 || strcmp(name, "__bf16") == 0) return 11;
-  if (strcmp(name, "float32") == 0 || strcmp(name, "float") == 0) return 12;
-  if (strcmp(name, "float64") == 0 || strcmp(name, "double") == 0) return 13;
-  if (strcmp(name, "weakint") == 0) return 14;
-  if (strcmp(name, "weakfloat") == 0) return 15;
-  if (strcmp(name, "fp8e4m3") == 0 || strcmp(name, "float8_e4m3") == 0) return 16;
-  if (strcmp(name, "fp8e5m2") == 0 || strcmp(name, "float8_e5m2") == 0) return 17;
-  if (strcmp(name, "fp8e4m3fnuz") == 0 || strcmp(name, "float8_e4m3fnuz") == 0) return 18;
-  if (strcmp(name, "fp8e5m2fnuz") == 0 || strcmp(name, "float8_e5m2fnuz") == 0) return 19;
+  for (int i = 0; i < N_DTYPE_TABLE; i++) {
+    if ((dtype_table[i].storage && !strcmp(name, dtype_table[i].storage)) ||
+        !strcmp(name, dtype_table[i].name) || !strcmp(name, dtype_table[i].dtype->name) ||
+        (dtype_table[i].alias && !strcmp(name, dtype_table[i].alias)))
+      return i;
+  }
   return -1;
 }
 
@@ -281,7 +288,7 @@ PolyDType poly_dtype_strong(PolyDType dt) {
   int id = dtype_is_weakint_like(dt)     ? poly_get_default_int()
            : dtype_is_weakfloat_like(dt) ? poly_get_default_float()
                                          : -2;
-  if (id != -2) return id >= 0 ? *_dtype_table[id] : POLY_VOID;
+  if (id != -2) return id >= 0 ? *dtype_table[id].dtype : POLY_VOID;
   return dt;
 }
 
@@ -417,43 +424,35 @@ bool poly_sum_acc_dtype(PolyDType dt, PolyDType *out) {
   return poly_dtype_least_upper(dt, floor, out);
 }
 
-/* Pinned tinygrad dtype.py:256-270. Return whether dt1 preserves every value
- * representable by dt0. Exact equality and bool sources are lossless before
- * tinygrad's scalar-only target table is consulted. */
-bool poly_dtype_can_lossless_cast(PolyDType dt0, PolyDType dt1) {
-  if (poly_dtype_eq(dt0, dt1)) return true;
-  if (poly_dtype_eq(dt0, POLY_BOOL)) return true;
+bool poly_dtype_finfo(PolyDType dt, int *exponent, int *mantissa) {
+  if (poly_dtype_eq(dt, POLY_FP8E4M3) || poly_dtype_eq(dt, POLY_FP8E4M3FNUZ))
+    *exponent = 4;
+  else if (poly_dtype_eq(dt, POLY_FP8E5M2) || poly_dtype_eq(dt, POLY_FP8E5M2FNUZ) ||
+           poly_dtype_eq(dt, POLY_FLOAT16))
+    *exponent = 5;
+  else if (poly_dtype_eq(dt, POLY_BFLOAT16) || poly_dtype_eq(dt, POLY_FLOAT32))
+    *exponent = 8;
+  else if (poly_dtype_eq(dt, POLY_FLOAT64))
+    *exponent = 11;
+  else
+    return false;
+  *mantissa = dt.bitsize - *exponent - 1;
+  return true;
+}
 
-#define DT_IS(dt, type) poly_dtype_eq((dt), (type))
-  if (poly_dtype_is_index(dt1))
-    return poly_dtype_is_int(dt0) && !poly_dtype_is_index(dt0) && !poly_dtype_is_bool(dt0);
-  if (DT_IS(dt1, POLY_FLOAT64))
-    return DT_IS(dt0, POLY_FLOAT32) || DT_IS(dt0, POLY_FLOAT16) || DT_IS(dt0, POLY_BFLOAT16) ||
-           DT_IS(dt0, POLY_FP8E4M3) || DT_IS(dt0, POLY_FP8E5M2) || DT_IS(dt0, POLY_FP8E4M3FNUZ) ||
-           DT_IS(dt0, POLY_FP8E5M2FNUZ) || DT_IS(dt0, POLY_UINT32) || DT_IS(dt0, POLY_UINT16) ||
-           DT_IS(dt0, POLY_UINT8) || DT_IS(dt0, POLY_INT32) || DT_IS(dt0, POLY_INT16) ||
-           DT_IS(dt0, POLY_INT8);
-  if (DT_IS(dt1, POLY_FLOAT32))
-    return DT_IS(dt0, POLY_FLOAT16) || DT_IS(dt0, POLY_BFLOAT16) || DT_IS(dt0, POLY_UINT16) ||
-           DT_IS(dt0, POLY_FP8E4M3) || DT_IS(dt0, POLY_FP8E5M2) || DT_IS(dt0, POLY_FP8E4M3FNUZ) ||
-           DT_IS(dt0, POLY_FP8E5M2FNUZ) || DT_IS(dt0, POLY_UINT8) || DT_IS(dt0, POLY_INT16) ||
-           DT_IS(dt0, POLY_INT8);
-  if (DT_IS(dt1, POLY_FLOAT16))
-    return DT_IS(dt0, POLY_FP8E4M3) || DT_IS(dt0, POLY_FP8E5M2) || DT_IS(dt0, POLY_FP8E4M3FNUZ) ||
-           DT_IS(dt0, POLY_FP8E5M2FNUZ) || DT_IS(dt0, POLY_UINT8) || DT_IS(dt0, POLY_INT8);
-  if (DT_IS(dt1, POLY_UINT64))
-    return DT_IS(dt0, POLY_UINT32) || DT_IS(dt0, POLY_UINT16) || DT_IS(dt0, POLY_UINT8);
-  if (DT_IS(dt1, POLY_UINT32)) return DT_IS(dt0, POLY_UINT16) || DT_IS(dt0, POLY_UINT8);
-  if (DT_IS(dt1, POLY_UINT16)) return DT_IS(dt0, POLY_UINT8);
-  if (DT_IS(dt1, POLY_INT64))
-    return DT_IS(dt0, POLY_UINT32) || DT_IS(dt0, POLY_UINT16) || DT_IS(dt0, POLY_UINT8) ||
-           DT_IS(dt0, POLY_INT32) || DT_IS(dt0, POLY_INT16) || DT_IS(dt0, POLY_INT8);
-  if (DT_IS(dt1, POLY_INT32))
-    return DT_IS(dt0, POLY_UINT16) || DT_IS(dt0, POLY_UINT8) || DT_IS(dt0, POLY_INT16) ||
-           DT_IS(dt0, POLY_INT8);
-  if (DT_IS(dt1, POLY_INT16)) return DT_IS(dt0, POLY_UINT8) || DT_IS(dt0, POLY_INT8);
-#undef DT_IS
-  return false;
+/* Tinygrad dtype.py:can_lossless_cast. Compare integer ranges without
+ * representing uint64.max or weakint bounds in a host integer. */
+bool poly_dtype_can_lossless_cast(PolyDType dt0, PolyDType dt1) {
+  if (poly_dtype_eq(dt0, dt1) || poly_dtype_is_bool(dt0)) return true;
+  if (poly_dtype_is_int(dt1)) {
+    if (!poly_dtype_is_int(dt0)) return false;
+    bool u0 = poly_dtype_is_unsigned(dt0), u1 = poly_dtype_is_unsigned(dt1);
+    return u0 == u1 ? dt0.bitsize <= dt1.bitsize : u0 && dt0.bitsize < dt1.bitsize;
+  }
+  int e0, m0, e1, m1;
+  if (!poly_dtype_finfo(dt1, &e1, &m1)) return false;
+  if (poly_dtype_is_int(dt0)) return dt0.bitsize - !poly_dtype_is_unsigned(dt0) <= m1 + 1;
+  return poly_dtype_finfo(dt0, &e0, &m0) && e0 <= e1 && m0 <= m1 && (e0 != e1 || m0 != m1);
 }
 
 /* Current tinygrad dtype.py:228-291 float_to_fp8/fp8_to_float. */

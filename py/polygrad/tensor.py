@@ -17,7 +17,7 @@ from typing import cast as cast
 import numpy as np
 
 from . import _ffi
-from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
+from .dtype import INVERSE_DTYPES_DICT, _DTYPE_IDS, _DTYPE_NAMES, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
 from polygrad.uop.ops import (UOp, _argfix, _device_from_uop, _int64_array, _kernel_context, _normalize_expand_shape,
                               _pair_array, _shape_from_uop)
 from polygrad.device import Buffer
@@ -183,78 +183,30 @@ def _slice_indices_size(ctx, uop, dim, size):
 
 I64_MIN = -(1 << 63)
 I64_MAX = (1 << 63) - 1
-_KNOWN_DTYPE_NAMES = (
-    'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32',
-    'int64', 'uint64', 'float16', 'bfloat16', 'float32', 'float64',
-    'fp8e4m3', 'fp8e5m2', 'fp8e4m3fnuz', 'fp8e5m2fnuz', 'weakint', 'weakfloat',
-)
-_DTYPE_ID_CACHE = {}
-_DTYPE_NAME_BY_ID = {}
 _U64_MASK = (1 << 64) - 1
 
 
 def _dtype_name(dtype, default='float32'):
-    # Normalize through the shared dtype helpers first so Python and the C
-    # frontend talk about the same scalar names before ids enter the picture.
-    target = default if dtype is None else dtype
-    if isinstance(target, str):
-        dt = to_dtype(target)
-    elif isinstance(target, np.dtype) or (isinstance(target, type) and issubclass(target, np.generic)):
-        dt = _from_np_dtype(np.dtype(target))
+    if dtype is None:
+        dtype = default
+    if isinstance(dtype, str) and dtype in _DTYPE_IDS:
+        return dtype
+    if isinstance(dtype, np.dtype) or (isinstance(dtype, type) and issubclass(dtype, np.generic)):
+        dt = _from_np_dtype(np.dtype(dtype))
     else:
-        dt = to_dtype(target)
-    sdt = dt
-    if sdt == dtypes.bool:
-        return 'bool'
-    if sdt == dtypes.int8:
-        return 'int8'
-    if sdt == dtypes.uint8:
-        return 'uint8'
-    if sdt == dtypes.int16:
-        return 'int16'
-    if sdt == dtypes.uint16:
-        return 'uint16'
-    if sdt == dtypes.int32:
-        return 'int32'
-    if sdt == dtypes.uint32:
-        return 'uint32'
-    if sdt == dtypes.int64:
-        return 'int64'
-    if sdt == dtypes.uint64:
-        return 'uint64'
-    if sdt == dtypes.float16:
-        return 'float16'
-    if sdt == dtypes.bfloat16:
-        return 'bfloat16'
-    if sdt == dtypes.float32:
-        return 'float32'
-    if sdt == dtypes.float64:
-        return 'float64'
-    return INVERSE_DTYPES_DICT.get(sdt.name, sdt.name)
+        dt = to_dtype(dtype)
+    return INVERSE_DTYPES_DICT.get(dt.name, dt.name)
 
 
 def _dtype_id(dtype):
-    # JS already asks the core for dtype ids by name; Python needs the same
-    # rule so frontend wrappers do not hard-code a second dtype-id table.
-    name = _dtype_name(dtype, default='float32')
-    cached = _DTYPE_ID_CACHE.get(name)
-    if cached is not None:
-        return cached
-    dtype_id = _ffi._lib.poly_dtype_id_by_name(name.encode('utf-8'))
-    if dtype_id < 0:
+    name = _dtype_name(dtype)
+    if name not in _DTYPE_IDS:
         raise ValueError(f'unsupported dtype: {name}')
-    _DTYPE_ID_CACHE[name] = dtype_id
-    _DTYPE_NAME_BY_ID[dtype_id] = name
-    return dtype_id
+    return _DTYPE_IDS[name]
 
 
 def _dtype_name_from_id(dtype_id, default='float32'):
-    if dtype_id in _DTYPE_NAME_BY_ID:
-        return _DTYPE_NAME_BY_ID[dtype_id]
-    for name in _KNOWN_DTYPE_NAMES:
-        if _dtype_id(name) == dtype_id:
-            return name
-    return default
+    return _DTYPE_NAMES.get(dtype_id, default)
 
 
 def _shape_tuple(*shape):

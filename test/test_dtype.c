@@ -223,7 +223,24 @@ TEST(dtype, least_upper_matches_tinygrad_promotion_lattice) {
   PASS();
 }
 
+TEST(dtype, tinygrad_short_names) {
+  const char *names[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f16", "bf16", "f32", "f64"};
+  for (int i = 0; i < 12; i++) {
+    PolyDType dt;
+    ASSERT_INT_EQ(poly_dtype_id_by_name(names[i]), i + 2);
+    ASSERT_TRUE(poly_dtype_by_id(i + 2, &dt));
+    ASSERT_INT_EQ(poly_dtype_id(dt), i + 2);
+    ASSERT_TRUE(strcmp(names[i], poly_dtype_repr_name(dt)) == 0);
+    ASSERT_INT_EQ(poly_dtype_id_by_name(dt.name), i + 2);
+  }
+}
+
 TEST(dtype, can_lossless_cast_matches_tinygrad_supported_table) {
+  ASSERT_TRUE(poly_dtype_can_lossless_cast(POLY_INT8, POLY_BFLOAT16));
+  ASSERT_TRUE(poly_dtype_can_lossless_cast(POLY_UINT8, POLY_BFLOAT16));
+  ASSERT_FALSE(poly_dtype_can_lossless_cast(POLY_INT16, POLY_BFLOAT16));
+  ASSERT_TRUE(poly_dtype_can_lossless_cast(POLY_FP8E4M3FNUZ, POLY_BFLOAT16));
+  ASSERT_FALSE(poly_dtype_can_lossless_cast(POLY_FP8E4M3, POLY_FP8E4M3FNUZ));
   ASSERT_TRUE(poly_dtype_can_lossless_cast(POLY_INT32, POLY_WEAKINT));
   ASSERT_TRUE(poly_dtype_can_lossless_cast(POLY_INT64, POLY_WEAKINT));
   ASSERT_FALSE(poly_dtype_can_lossless_cast(POLY_FLOAT32, POLY_WEAKINT));

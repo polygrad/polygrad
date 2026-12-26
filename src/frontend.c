@@ -524,13 +524,7 @@ int poly_uop_op(PolyUOp *u) {
 
 int poly_uop_dtype_id(PolyCtx *ctx, PolyUOp *u) {
   (void)ctx;
-  if (!u) return 0;
-  PolyDType sdt = u->dtype;
-  for (int i = 0; i < poly_dtype_count(); i++) {
-    PolyDType candidate;
-    if (poly_dtype_by_id(i, &candidate) && poly_dtype_eq(sdt, candidate)) return i;
-  }
-  return -1;
+  return u ? poly_dtype_id(u->dtype) : 0;
 }
 
 int poly_uop_n_src(PolyUOp *u) {

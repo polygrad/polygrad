@@ -725,43 +725,9 @@ static PolyDType f2f_dt(PolyDType dt) {
   return POLY_UINT64;
 }
 
-static bool finfo(PolyDType dt, int *exponent, int *mantissa) {
-  if (dtype_is(dt, POLY_FP8E4M3) || dtype_is(dt, POLY_FP8E4M3FNUZ)) {
-    *exponent = 4;
-    *mantissa = 3;
-    return true;
-  }
-  if (dtype_is(dt, POLY_FP8E5M2) || dtype_is(dt, POLY_FP8E5M2FNUZ)) {
-    *exponent = 5;
-    *mantissa = 2;
-    return true;
-  }
-  if (dtype_is(dt, POLY_FLOAT16)) {
-    *exponent = 5;
-    *mantissa = 10;
-    return true;
-  }
-  if (dtype_is(dt, POLY_BFLOAT16)) {
-    *exponent = 8;
-    *mantissa = 7;
-    return true;
-  }
-  if (dtype_is(dt, POLY_FLOAT32)) {
-    *exponent = 8;
-    *mantissa = 23;
-    return true;
-  }
-  if (dtype_is(dt, POLY_FLOAT64)) {
-    *exponent = 11;
-    *mantissa = 52;
-    return true;
-  }
-  return false;
-}
-
 static int exponent_bias(PolyDType dt) {
   int exponent = 0, mantissa = 0;
-  if (!finfo(dt, &exponent, &mantissa)) return 0;
+  if (!poly_dtype_finfo(dt, &exponent, &mantissa)) return 0;
   return (1 << (exponent - 1)) - 1 + (poly_dtype_is_fp8_fnuz(dt) ? 1 : 0);
 }
 
@@ -903,7 +869,7 @@ static PolyUOp *rne(PolyCtx *ctx, PolyUOp *v, int shift) {
 
 static PolyUOp *f2f_clamp(PolyCtx *ctx, PolyUOp *val, PolyDType dtype) {
   int exponent = 0, mantissa = 0;
-  if (!finfo(dtype, &exponent, &mantissa)) return NULL;
+  if (!poly_dtype_finfo(dtype, &exponent, &mantissa)) return NULL;
   int max_exp, max_man;
   if (poly_dtype_is_fp8_fnuz(dtype)) {
     max_exp = (1 << exponent) - 1;
@@ -982,7 +948,7 @@ static PolyUOp *round_half(PolyCtx *ctx, PolyUOp *bits, bool pack) {
 /* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py:f2f. */
 static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
   int fe = 0, fm = 0, te = 0, tm = 0;
-  if (!finfo(from, &fe, &fm) || !finfo(to, &te, &tm)) return NULL;
+  if (!poly_dtype_finfo(from, &fe, &fm) || !poly_dtype_finfo(to, &te, &tm)) return NULL;
   int fs = from.bitsize, ts = to.bitsize;
   int fb = exponent_bias(from), tb = exponent_bias(to);
   PolyDType from_uint = f2f_dt(from), to_uint = f2f_dt(to);

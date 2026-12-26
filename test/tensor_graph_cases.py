@@ -79,17 +79,9 @@ def op_name(node):
 
 
 def dtype_name(node):
-    if ENGINE == "tinygrad":
-        return node.dtype.name
-    dtype = ctypes.cast(node.raw, ctypes.POINTER(_PolyUOpHead)).contents.dtype
-    name = dtype.name.decode("utf-8") if dtype.name else "void"
-    # PolyDType.name is also the renderer token for native half types, while
-    # tinygrad DType.name is semantic. Canonical graph evidence compares the
-    # semantic dtype; it must not mistake C spellings for a dtype mismatch.
-    # Pinned tinygrad names float16 semantically as "half", while its BF16
-    # semantic name is the literal "__bf16". Only normalize the former.
-    name = {"__fp16": "half"}.get(name, name)
-    return name
+    # The binding resolves the whole C dtype, including priority, bit width
+    # and renderer name. A noncanonical type must fail this lookup.
+    return node.dtype.name
 
 
 def diagnostic_dtype_name(node):
@@ -157,7 +149,7 @@ def normalize_arg(node, arg):
         return arg[1:-1].upper()
     if op == "CONST" and dtype_name(node) in {
         "half", "float", "double", "bfloat16", "float16", "float32", "float64",
-        "__fp16", "__bf16", "weakfloat",
+        "__fp16", "__bf16", "weakfloat", "f16", "bf16", "f32", "f64",
     }:
         # tinygrad's diagnostic wraps float constants in ConstFloat(...);
         # Polygrad prints the same typed value directly. Compare the value,

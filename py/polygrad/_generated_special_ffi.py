@@ -10,6 +10,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_backend_ensure_open
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_int]
+    if only is None or only == 'poly_bf16_to_float':
+        fn = lib.poly_bf16_to_float
+        fn.restype = ctypes.c_float
+        fn.argtypes = [ctypes.c_uint16]
     if only is None or only == 'poly_buffer_ensure_allocated':
         fn = lib.poly_buffer_ensure_allocated
         fn.restype = ctypes.c_int
@@ -156,6 +160,18 @@ def bind(lib, types, only=None):
         fn = lib.poly_dtype_id_by_name
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_char_p]
+    if only is None or only == 'poly_float_to_bf16':
+        fn = lib.poly_float_to_bf16
+        fn.restype = ctypes.c_uint16
+        fn.argtypes = [ctypes.c_float]
+    if only is None or only == 'poly_float_to_fp8':
+        fn = lib.poly_float_to_fp8
+        fn.restype = ctypes.c_uint8
+        fn.argtypes = [ctypes.c_double, types['PolyDType']]
+    if only is None or only == 'poly_fp8_to_float':
+        fn = lib.poly_fp8_to_float
+        fn.restype = ctypes.c_double
+        fn.argtypes = [ctypes.c_uint8, types['PolyDType']]
     if only is None or only == 'poly_get_beam':
         fn = lib.poly_get_beam
         fn.restype = ctypes.c_int

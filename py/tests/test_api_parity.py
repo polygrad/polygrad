@@ -503,6 +503,36 @@ def test_symbolic_proof_harness_layout_matches_c(tmp_path):
     assert harness['load_lib']().poly_abi_version() == _ffi._lib.poly_abi_version()
 
 
+def test_tinygrad_dtype_aliases():
+    import polygrad as tinygrad
+    dt = tinygrad.dtypes
+    for series, widths in (('int', (8, 16, 32, 64)), ('uint', (8, 16, 32, 64)),
+                           ('float', (16, 32, 64)), ('bfloat', (16,))):
+        for bits in widths:
+            name = ('bf' if series == 'bfloat' else series[0]) + str(bits)
+            dtype = getattr(dt, name)
+            assert dtype is getattr(dt, series + str(bits))
+            assert dtype.name == name and repr(dtype) == f'dtypes.{name}'
+            t = tinygrad.Tensor([1, 2], dtype=name)
+            assert t.dtype is t.uop.dtype is dtype
+            assert t.numpy().tolist() == [1, 2]
+    assert dt.wints == dt.ints + (dt.weakint,)
+
+
+def test_tinygrad_scalar_storage():
+    from polygrad.dtype import bitcast, truncate
+    for dtype in dtypes.fp8s:
+        for i in range(256):
+            value = bitcast(i, dtypes.u8, dtype)
+            if np.isfinite(value):
+                assert bitcast(value, dtype, dtypes.u8) == i
+                assert truncate[dtype](value) == value
+    assert bitcast(1., dtypes.bf16, dtypes.u16) == 0x3f80
+    assert bitcast(0x8000, dtypes.u16, dtypes.bf16).hex() == (-0.).hex()
+    assert truncate[dtypes.f16](1.0004882812500002) == 1.0009765625
+    assert truncate[dtypes.i8](127 + 1) == -128
+
+
 def test_can_lossless_cast_exposes_existing_core_dtype_rules():
     from polygrad.dtype import can_lossless_cast
 
@@ -510,7 +540,7 @@ def test_can_lossless_cast_exposes_existing_core_dtype_rules():
         (dtypes.int8, dtypes.uint64, False), (dtypes.int32, dtypes.uint32, False),
         (dtypes.uint8, dtypes.int16, True), (dtypes.uint32, dtypes.int64, True),
         (dtypes.int32, dtypes.float, False), (dtypes.int64, dtypes.double, False),
-        (dtypes.int8, dtypes.half, True), (dtypes.int8, dtypes.bfloat16, False),
+        (dtypes.int8, dtypes.half, True), (dtypes.int8, dtypes.bfloat16, True),
         (dtypes.int64, dtypes.weakint, True), (dtypes.weakfloat, dtypes.float, False),
         (dtypes.bool, dtypes.int8, True), (dtypes.float, dtypes.float, True),
     ):

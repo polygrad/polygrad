@@ -10,6 +10,7 @@ from dataclasses import dataclass, fields
 from enum import Enum, auto
 
 
+from . import _ffi
 from .helpers import DEFAULT_FLOAT, DEFAULT_INT
 
 
@@ -117,7 +118,7 @@ class DType(metaclass=DTypeMetaClass):
         return type(self), tuple(getattr(self, f.name) for f in fields(self))
 
     def __repr__(self):
-        return f"dtypes.{INVERSE_DTYPES_DICT.get(self.name, self.name)}"
+        return f"dtypes.{self.name}"
 
     def __lt__(self, o):
         return (self.priority, self.bitsize, self.name, self.fmt) < \
@@ -162,7 +163,7 @@ class DTypes:
     def is_int(x) -> bool:
         if isinstance(x, str):
             return x in _INT_NAMES
-        return x in (dtypes.ints + (dtypes.weakint,))
+        return x in dtypes.wints
 
     @staticmethod
     @functools.cache
@@ -201,37 +202,36 @@ class DTypes:
     void: Final[DType] = DType.new(-1, 0, "void", None)
     weakint: Final[DType] = DType.new(0, 800, "weakint", None)
     bool: Final[DType] = DType.new(0, 1, "bool", '?')
-    int8: Final[DType] = DType.new(1, 8, "signed char", 'b')
-    uint8: Final[DType] = DType.new(2, 8, "unsigned char", 'B')
-    int16: Final[DType] = DType.new(3, 16, "short", 'h')
-    uint16: Final[DType] = DType.new(4, 16, "unsigned short", 'H')
-    int32: Final[DType] = DType.new(5, 32, "int", 'i')
-    uint32: Final[DType] = DType.new(6, 32, "unsigned int", 'I')
-    int64: Final[DType] = DType.new(7, 64, "long", 'q')
-    uint64: Final[DType] = DType.new(8, 64, "unsigned long", 'Q')
-    _uint128: Final[DType] = DType.new(8, 128, "uint128", None)
-    _uint256: Final[DType] = DType.new(8, 256, "uint256", None)
+    int8: Final[DType] = DType.new(1, 8, "i8", 'b')
+    uint8: Final[DType] = DType.new(2, 8, "u8", 'B')
+    int16: Final[DType] = DType.new(3, 16, "i16", 'h')
+    uint16: Final[DType] = DType.new(4, 16, "u16", 'H')
+    int32: Final[DType] = DType.new(5, 32, "i32", 'i')
+    uint32: Final[DType] = DType.new(6, 32, "u32", 'I')
+    int64: Final[DType] = DType.new(7, 64, "i64", 'q')
+    uint64: Final[DType] = DType.new(8, 64, "u64", 'Q')
     weakfloat: Final[DType] = DType.new(9, 800, "weakfloat", None)
-    fp8e4m3: Final[DType] = DType.new(10, 8, "float8_e4m3", None)
-    fp8e5m2: Final[DType] = DType.new(11, 8, "float8_e5m2", None)
-    fp8e4m3fnuz: Final[DType] = DType.new(10, 8, "float8_e4m3fnuz", None)
-    fp8e5m2fnuz: Final[DType] = DType.new(11, 8, "float8_e5m2fnuz", None)
-    float16: Final[DType] = DType.new(12, 16, "half", 'e')
-    bfloat16: Final[DType] = DType.new(13, 16, "__bf16", None)
-    float32: Final[DType] = DType.new(14, 32, "float", 'f')
-    float64: Final[DType] = DType.new(15, 64, "double", 'd')
+    fp8e4m3: Final[DType] = DType.new(10, 8, "fp8e4m3", None)
+    fp8e5m2: Final[DType] = DType.new(11, 8, "fp8e5m2", None)
+    fp8e4m3fnuz: Final[DType] = DType.new(10, 8, "fp8e4m3fnuz", None)
+    fp8e5m2fnuz: Final[DType] = DType.new(11, 8, "fp8e5m2fnuz", None)
+    float16: Final[DType] = DType.new(12, 16, "f16", 'e')
+    bfloat16: Final[DType] = DType.new(13, 16, "bf16", None)
+    float32: Final[DType] = DType.new(14, 32, "f32", 'f')
+    float64: Final[DType] = DType.new(15, 64, "f64", 'd')
 
-    half = float16
-    float = float32
-    double = float64
-    uchar = uint8
-    ushort = uint16
-    uint = uint32
-    ulong = uint64
-    char = int8
-    short = int16
-    int = int32
-    long = int64
+    f16 = half = float16
+    bf16 = bfloat16
+    f32 = float = float32
+    f64 = double = float64
+    u8 = uchar = uint8
+    u16 = ushort = uint16
+    u32 = uint = uint32
+    u64 = ulong = uint64
+    i8 = char = int8
+    i16 = short = int16
+    i32 = int = int32
+    i64 = long = int64
 
     @property
     def default_float(self): return to_dtype(DEFAULT_FLOAT.value)
@@ -250,6 +250,7 @@ class DTypes:
     uints = (uint8, uint16, uint32, uint64)
     sints = (int8, int16, int32, int64)
     ints = uints + sints
+    wints = ints + (weakint,)
     weaks = (weakint, weakfloat)
     all = floats + ints + (bool,)
 
@@ -316,8 +317,11 @@ def least_upper_float(dt):
 
 DTYPES_DICT = {k: v for k, v in DTypes.__dict__.items()
                if isinstance(v, DType) and not k.startswith(("default", "void", "weak", "_"))}
-INVERSE_DTYPES_DICT = {**{v.name: k for k, v in DTYPES_DICT.items()},
+# First declaration is the stable storage name used by the C API and NumPy.
+INVERSE_DTYPES_DICT = {**{v.name: k for k, v in reversed(DTYPES_DICT.items())},
                        "void": "void", "weakint": "weakint", "weakfloat": "weakfloat"}
+_DTYPE_IDS = {name: _ffi._lib.poly_dtype_id_by_name(name.encode()) for name in INVERSE_DTYPES_DICT.values()}
+_DTYPE_NAMES = {i: name for name, i in _DTYPE_IDS.items()}
 
 assert dtypes.is_float(dtypes.default_float), f'{DEFAULT_FLOAT.value} is not a float dtype'
 assert dtypes.is_int(dtypes.default_int), f'{DEFAULT_INT.value} is not an int dtype'
@@ -325,25 +329,81 @@ assert dtypes.is_int(dtypes.default_int), f'{DEFAULT_INT.value} is not an int dt
 
 @functools.cache
 def _c_dtype(dtype: DType):
-    from . import _ffi
-    # C's half renderer spelling differs from the Python scalar name. Preserve
-    # all other metadata, including noncanonical DTypes, across the value ABI.
-    name = '__fp16' if dtype.name == 'half' else dtype.name
-    return _ffi.PolyDType(dtype.priority, dtype.bitsize, name.encode(),
-                         dtype.fmt.encode() if dtype.fmt is not None else b'\0')
+    # The C struct carries the renderer spelling. Custom types keep their own metadata.
+    if dtype in dtypes.all + dtypes.weaks + (dtypes.void,):
+        result = _ffi.PolyDType()
+        if _ffi._lib.poly_dtype_by_id(_DTYPE_IDS[INVERSE_DTYPES_DICT[dtype.name]], ctypes.byref(result)):
+            return result
+    return _ffi.PolyDType(dtype.priority, dtype.bitsize, dtype.name.encode(),
+                          dtype.fmt.encode() if dtype.fmt is not None else b'\0')
 
 
 @functools.cache
 def can_lossless_cast(dt0: DType, dt1: DType) -> bool:
-    from . import _ffi
-    return _ffi.get_lib().poly_dtype_can_lossless_cast(_c_dtype(dt0), _c_dtype(dt1))
+    return _ffi._lib.poly_dtype_can_lossless_cast(_c_dtype(dt0), _c_dtype(dt1))
 
-# String-name sets for backward-compat is_float/is_int on str inputs.
-_FLOAT_NAMES = {d.name for d in dtypes.floats + (dtypes.weakfloat,)} | \
-               {'float32', 'float64', 'float16', 'bfloat16', 'weakfloat'}
-_INT_NAMES = {d.name for d in dtypes.ints} | {'int8', 'int16', 'int32', 'int64',
-                                               'uint8', 'uint16', 'uint32', 'uint64'}
-_UINT_NAMES = {d.name for d in dtypes.uints} | {'uint8', 'uint16', 'uint32', 'uint64'}
+
+_FLOAT_NAMES = {k for k, v in DTYPES_DICT.items() if v in dtypes.floats} | {'weakfloat', '__bf16'}
+_UINT_NAMES = {k for k, v in DTYPES_DICT.items() if v in dtypes.uints} | {'unsigned char', 'unsigned short', 'unsigned int', 'unsigned long'}
+_INT_NAMES = _UINT_NAMES | {k for k, v in DTYPES_DICT.items() if v in dtypes.sints} | {'weakint', 'signed char'}
+
+
+def float_to_fp8(x, dtype):
+    assert dtype in dtypes.fp8s, "Only for fp8s"
+    return _ffi._lib.poly_float_to_fp8(float(x), _c_dtype(dtype))
+
+
+def fp8_to_float(x, dtype):
+    assert dtype in dtypes.fp8s, "Only for fp8s"
+    return _ffi._lib.poly_fp8_to_float(int(x), _c_dtype(dtype))
+
+
+def float_to_fp16(x):
+    # Python scalars are binary64. Passing through C float first would round twice.
+    try:
+        return struct.unpack('e', struct.pack('e', float(x)))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+def float_to_bf16(x):
+    return _ffi._lib.poly_bf16_to_float(_ffi._lib.poly_float_to_bf16(x))
+
+
+def storage_fmt_for_dtype(dtype):
+    if dtype == dtypes.bf16:
+        return 'H'
+    return 'B' if dtype in dtypes.fp8s + (dtypes.bool,) else dtype.fmt
+
+
+def to_storage_scalar(x, dtype):
+    if dtype == dtypes.bf16:
+        return _ffi._lib.poly_float_to_bf16(x)
+    if dtype == dtypes.f16:
+        return float_to_fp16(x)
+    return float_to_fp8(x, dtype) if dtype in dtypes.fp8s else x
+
+
+def from_storage_scalar(x, dtype):
+    if dtype == dtypes.bf16:
+        return _ffi._lib.poly_bf16_to_float(int(x))
+    if dtype == dtypes.bool:
+        return bool(x)
+    return fp8_to_float(x, dtype) if dtype in dtypes.fp8s else x
+
+
+def bitcast(x, in_dtype, out_dtype):
+    assert in_dtype.itemsize == out_dtype.itemsize, "bitcast itemsize mismatch"
+    raw = struct.pack(storage_fmt_for_dtype(in_dtype), to_storage_scalar(x, in_dtype))
+    return from_storage_scalar(struct.unpack(storage_fmt_for_dtype(out_dtype), raw)[0], out_dtype)
+
+
+truncate = {
+    dtypes.bool: bool, dtypes.f16: float_to_fp16, dtypes.bf16: float_to_bf16,
+    **{t: (lambda x, dt=t: fp8_to_float(float_to_fp8(x, dt), dt)) for t in dtypes.fp8s},
+    **{getattr(dtypes, n): (lambda x, c=getattr(ctypes, 'c_' + n): c(x).value)
+       for n in ('float', 'double', 'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64')},
+}
 
 
 # --- numpy interop (used by Tensor.numpy) ---
@@ -354,7 +414,7 @@ def _to_np_dtype(dtype):
     same -- Tensor.numpy calls .float().numpy() for those paths)."""
     import numpy as np
     if isinstance(dtype, str):
-        return _STR_TO_NP.get(dtype, np.float32)
+        dtype = DTYPES_DICT.get(dtype, dtypes.float32)
     if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
         return np.float32
     return np.dtype(dtype.fmt).type if dtype.fmt is not None else None
@@ -391,22 +451,3 @@ def _from_torch_dtype(torchdtype):
         for dtype in DTYPES_DICT.values()
         if (torch_value := _to_torch_dtype(dtype)) is not None
     }[torchdtype]
-
-
-_STR_TO_NP = None
-
-def _init_str_to_np():
-    global _STR_TO_NP
-    import numpy as np
-    _STR_TO_NP = {
-        'float32': np.float32, 'float64': np.float64, 'float16': np.float16,
-        'bfloat16': np.float32,  # widen per tinygrad semantics
-        'int8': np.int8, 'uint8': np.uint8,
-        'int16': np.int16, 'uint16': np.uint16,
-        'int32': np.int32, 'uint32': np.uint32,
-        'int64': np.int64, 'uint64': np.uint64,
-        'bool': np.bool_,
-    }
-
-
-_init_str_to_np()

@@ -2639,28 +2639,6 @@ int poly_uop_ranges_ex(PolyCtx *ctx, PolyUOp *u, PolyUOp **out, int max_out, Pol
 
 /* DType.__repr__ uses the public dtypes attribute name, which intentionally
  * differs from several renderer/C names (tinygrad/dtype.py:44-67). */
-static const char *dtype_arg_repr_name(PolyDType dtype) {
-  const char *name = poly_dtype_name(dtype);
-  if (!name) return "void";
-  if (strcmp(name, "signed char") == 0) return "char";
-  if (strcmp(name, "unsigned char") == 0) return "uchar";
-  if (strcmp(name, "short") == 0) return "short";
-  if (strcmp(name, "unsigned short") == 0) return "ushort";
-  if (strcmp(name, "int") == 0) return "int";
-  if (strcmp(name, "unsigned int") == 0) return "uint";
-  if (strcmp(name, "long") == 0) return "long";
-  if (strcmp(name, "unsigned long") == 0) return "ulong";
-  if (strcmp(name, "__fp16") == 0) return "half";
-  if (strcmp(name, "__bf16") == 0) return "bfloat16";
-  if (strcmp(name, "float8_e4m3") == 0) return "fp8e4m3";
-  if (strcmp(name, "float8_e5m2") == 0) return "fp8e5m2";
-  if (strcmp(name, "float8_e4m3fnuz") == 0) return "fp8e4m3fnuz";
-  if (strcmp(name, "float8_e5m2fnuz") == 0) return "fp8e5m2fnuz";
-  if (strcmp(name, "float") == 0) return "float";
-  if (strcmp(name, "double") == 0) return "double";
-  return name;
-}
-
 static char *param_bound_string(PolyArg arg) {
   if (arg.kind != POLY_ARG_FLOAT && arg.kind != POLY_ARG_BOOL)
     return poly_arg_integer_to_decimal(arg);
@@ -2870,7 +2848,7 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
     }
     written = uop_snprintf(
         buf, *pos, cap, ", ParamArg(%lld, dtypes.%s", (long long)u->arg.param->slot,
-        dtype_arg_repr_name(u->arg.param->dtype)
+        poly_dtype_repr_name(u->arg.param->dtype)
     );
     if (written < 0) return false;
     *pos += (size_t)written;
@@ -2961,7 +2939,7 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
     *pos += (size_t)written;
     break;
   case POLY_ARG_DTYPE:
-    written = uop_snprintf(buf, *pos, cap, ", dtypes.%s", dtype_arg_repr_name(u->arg.dtype));
+    written = uop_snprintf(buf, *pos, cap, ", dtypes.%s", poly_dtype_repr_name(u->arg.dtype));
     if (written < 0) return false;
     *pos += (size_t)written;
     break;
@@ -3143,7 +3121,7 @@ void poly_uop_dump_tree(FILE *fp, PolyUOp *u, int depth, int max_depth) {
     );
     break;
   case POLY_ARG_DTYPE:
-    fprintf(fp, " dtype=dtypes.%s", dtype_arg_repr_name(u->arg.dtype));
+    fprintf(fp, " dtype=dtypes.%s", poly_dtype_repr_name(u->arg.dtype));
     break;
   default:
     break;

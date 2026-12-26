@@ -6917,7 +6917,7 @@ class TestDevice:
     def test_assign_rejects_dtype_mismatch_like_tinygrad(self):
         a = Tensor([1.0], dtype='float32')
         v = Tensor([5.0], dtype='float64')
-        with pytest.raises(RuntimeError, match=r'assign dtype mismatch dtypes\.float != dtypes\.double'):
+        with pytest.raises(RuntimeError, match=r'assign dtype mismatch dtypes\.f32 != dtypes\.f64'):
             a.assign(v)
 
     def test_assign_to_same_device_place_keeps_place_target(self):
@@ -6948,7 +6948,7 @@ class TestRepr:
     def test_repr(self):
         t = Tensor([1, 2, 3])
         assert 'shape=(3,)' in repr(t)
-        assert 'dtypes.int' in repr(t)
+        assert 'dtypes.i32' in repr(t)
 
     def test_bool_raises_like_tinygrad(self):
         with pytest.raises(TypeError, match="__bool__ on Tensor is not defined"):
@@ -6956,7 +6956,7 @@ class TestRepr:
 
     def test_repr_f64(self):
         t = Tensor([1, 2, 3], dtype='float64')
-        assert 'dtypes.double' in repr(t)
+        assert 'dtypes.f64' in repr(t)
 
 
 class TestFloat64:

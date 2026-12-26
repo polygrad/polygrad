@@ -17,7 +17,7 @@ import weakref
 
 from .. import _ffi
 from ..helpers import _required_arg
-from ..dtype import AddrSpace, ConstFloat, Invalid, DTYPES_DICT, INVERSE_DTYPES_DICT, dtypes, to_dtype
+from ..dtype import AddrSpace, ConstFloat, Invalid, _DTYPE_NAMES, INVERSE_DTYPES_DICT, dtypes, to_dtype
 
 
 class _OpName(IntEnum):
@@ -275,15 +275,8 @@ class UOp:
         if self.ctx is None:
             raise RuntimeError('polygrad runtime has been disposed')
         dtype_id = _ffi._lib.poly_uop_dtype_id(self.ctx, self.raw) if self.raw is not None else -1
-        if _ffi._lib.poly_dtype_id_by_name(b'void') == dtype_id:
-            return dtypes.void
-        if _ffi._lib.poly_dtype_id_by_name(b'weakint') == dtype_id:
-            return dtypes.weakint
-        if _ffi._lib.poly_dtype_id_by_name(b'weakfloat') == dtype_id:
-            return dtypes.weakfloat
-        for name, dtype in DTYPES_DICT.items():
-            if _ffi._lib.poly_dtype_id_by_name(name.encode('utf-8')) == dtype_id:
-                return dtype
+        if dtype_id in _DTYPE_NAMES:
+            return getattr(dtypes, _DTYPE_NAMES[dtype_id])
         raise RuntimeError(f'unknown UOp dtype id {dtype_id}')
 
     @property
