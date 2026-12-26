@@ -512,7 +512,7 @@ PolyUOp *poly_uop_simplify(PolyCtx *ctx, PolyUOp *u) {
 
 int poly_uop_alu_arity(int op) {
   if (op < 0 || op >= POLY_OP_COUNT) return 0;
-  if (poly_opset_has(POLY_GROUP_UNARY, op)) return 1;
+  if (op == POLY_OP_STAGE || poly_opset_has(POLY_GROUP_UNARY, op)) return 1;
   if (poly_opset_has(POLY_GROUP_BINARY, op)) return 2;
   if (poly_opset_has(POLY_GROUP_TERNARY, op)) return 3;
   return 0;
@@ -525,6 +525,18 @@ int poly_uop_op(PolyUOp *u) {
 int poly_uop_dtype_id(PolyCtx *ctx, PolyUOp *u) {
   (void)ctx;
   return u ? poly_dtype_id(u->dtype) : 0;
+}
+
+int poly_uop_commit_dtype_id(PolyCtx *ctx, PolyUOp *u, int default_int_id) {
+  PolyDType dt = POLY_VOID;
+  if (!ctx || !u || (default_int_id >= 0 && !poly_dtype_by_id(default_int_id, &dt))) return -1;
+  return poly_dtype_id(poly_uop_commit_dtype(ctx, u, dt));
+}
+
+int poly_commit_int_id(int64_t lo, int64_t hi, int default_int_id) {
+  PolyDType dt = POLY_VOID;
+  if (default_int_id >= 0 && !poly_dtype_by_id(default_int_id, &dt)) return -1;
+  return poly_dtype_id(poly_commit_int(lo, hi, dt));
 }
 
 int poly_uop_n_src(PolyUOp *u) {

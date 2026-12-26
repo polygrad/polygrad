@@ -268,6 +268,9 @@ int poly_uop_ranges_ex(PolyCtx *ctx, PolyUOp *u, PolyUOp **out, int max_out, Pol
  * practical Phase D workloads stay far below int64 saturation.
  *
  * Parity: verified against test/parity_scripts/tg_minmax_gt.py. */
+PolyUOp *poly_uop_bound(PolyCtx *ctx, PolyUOp *u, bool upper);
+PolyDType poly_commit_int(int64_t lo, int64_t hi, PolyDType default_int);
+PolyDType poly_uop_commit_dtype(PolyCtx *ctx, PolyUOp *u, PolyDType default_int);
 void poly_uop_minmax(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_t *vmax);
 void poly_uop_minmax_ex(
     PolyCtx *ctx,

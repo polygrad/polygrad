@@ -173,7 +173,7 @@ static PolyUOp *bufferize_to_store(PolyCtx *ctx, int *slot_counter, PolyUOp *sta
     return ret;
   }
 
-  PolyDType storage_dtype = poly_dtype_strong(stage->dtype);
+  PolyDType storage_dtype = poly_uop_commit_dtype(ctx, stage, POLY_VOID);
   int64_t size = poly_uop_max_numel(ctx, stage);
   if (size <= 0) return NULL;
   PolyUOp *device = poly_bufferize_arg_device_is_tuple(stage->arg)

@@ -225,7 +225,8 @@ function useIntegerScalar(value, dtype) {
 
 // Pinned Tensor.__init__ infers list/tuple inputs as bool, default_int, or
 // default_float from their flattened values (tensor.py:96-100).
-function inferArrayDtype(arr, defaultFloat, defaultInt) {
+function inferArrayDtype(arr, defaultFloat, commitInt) {
+  let lo = Infinity, hi = -Infinity
   let sawValue = false
   let allBool = true
   let allInt = true
@@ -240,11 +241,15 @@ function inferArrayDtype(arr, defaultFloat, defaultInt) {
     sawValue = true
     allBool = allBool && typeof value === 'boolean'
     allInt = allInt && (typeof value === 'boolean' || Number.isInteger(value))
+    if (allInt) {
+      lo = Math.min(lo, value)
+      hi = Math.max(hi, value)
+    }
   }
   visit(arr)
   if (!sawValue) return defaultFloat
   if (allBool) return 'bool'
-  return allInt ? defaultInt : defaultFloat
+  return allInt ? commitInt(lo, hi) : defaultFloat
 }
 
 function typedArrayDtype(data) {
@@ -836,7 +841,8 @@ function createBoundTensorClass(runtime) {
           flat = numericTypedArray(data, dt === 'bfloat16' || isFp8Dtype(dt) ? 'float32' : dt)
           shape = [data.length]
         } else {
-          dt = (opts && opts.dtype) || inferArrayDtype(data, _runtime.defaultFloat, _runtime.defaultInt)
+          dt = (opts && opts.dtype) || inferArrayDtype(data, _runtime.defaultFloat,
+            (lo, hi) => DTYPE_NAME_BY_ID.get(ffi.poly_commit_int_id(lo, hi, DTYPE_ID[_runtime.defaultInt])))
           const r = flattenArray(data, dt === 'bfloat16' || isFp8Dtype(dt) ? 'float32' : dt)
           flat = r.data; shape = r.shape
         }
@@ -1225,7 +1231,10 @@ function createBoundTensorClass(runtime) {
       }
       let t = this
       // Convert weak and low precision values once in the graph before copying bytes.
-      if (this._dtype === 'weakint') t = own(t.cast('int32'))
+      if (this._dtype === 'weakint') {
+        const id = ffi.poly_uop_commit_dtype_id(this._ctx, this._currentUopRaw(), DTYPE_ID[_runtime.defaultInt])
+        t = own(t.cast(DTYPE_NAME_BY_ID.get(id)))
+      }
       if (this._dtype === 'weakfloat' || this._dtype === 'float16' ||
           this._dtype === 'bfloat16' || isFp8Dtype(this._dtype)) t = own(t.cast('float32'))
       // UOp.contiguous preserves a buffer identity. Synchronous reads can

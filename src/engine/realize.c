@@ -321,7 +321,7 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
   PolyShape allocation_shape = {.dims = buffer_shape, .ndim = shape.ndim};
   int64_t numel = poly_shape_numel(allocation_shape);
   if (numel < 0) return NULL;
-  PolyDType storage_dtype = poly_dtype_is_weak(dtype) ? poly_dtype_strong(dtype) : dtype;
+  PolyDType storage_dtype = poly_dtype_is_weak(dtype) ? poly_uop_commit_dtype(ctx, like, POLY_VOID) : dtype;
   PolyUOp *buffer =
       poly_uop_new_buffer(ctx, device, numel, storage_dtype, poly_ctx_next_unique_id(ctx));
   if (!buffer) return NULL;

@@ -3,6 +3,7 @@
 const { integer64 } = require('./integer')
 
 module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => ({
+  poly_commit_int_id: (a0, a1, a2) => Module._poly_commit_int_id(integer64(a0, false), integer64(a1, false), Number(a2)),
   poly_ctx_clear_caches: (a0) => Module._poly_ctx_clear_caches((a0 || 0)),
   poly_ctx_set_partition_policy: (a0, a1) => Module._poly_ctx_set_partition_policy((a0 || 0), Number(a1)),
   poly_debug_level: () => Module._poly_debug_level(),
@@ -292,6 +293,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
     for (const value of a2) integer64(value)
     return callWithInt64(Module._poly_tensor_prod, (a0 || 0), (a1 || 0), a2, Number(a3), +!!a4)
   },
+  poly_tensor_promote_by_id: (a0, a1, a2) => Module._poly_tensor_promote_by_id((a0 || 0), (a1 || 0), Number(a2)),
   poly_tensor_qr_ex: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_qr_ex, [(a0 || 0), (a1 || 0), Number(a2)], 'poly_tensor_qr_ex', 2),
   poly_tensor_qr_stable: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_qr_stable, [(a0 || 0), (a1 || 0), Number(a2)], 'poly_tensor_qr_stable', 2),
   poly_tensor_quick_gelu: (a0, a1) => Module._poly_tensor_quick_gelu((a0 || 0), (a1 || 0)),
@@ -401,6 +403,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_bind: (a0, a1, a2) => Module._poly_uop_bind((a0 || 0), (a1 || 0), integer64(a2, false)),
   poly_uop_binop: (a0, a1, a2, a3) => Module._poly_uop_binop((a0 || 0), Number(a1), (a2 || 0), (a3 || 0)),
   poly_uop_bitcast_by_id: (a0, a1, a2) => Module._poly_uop_bitcast_by_id((a0 || 0), (a1 || 0), Number(a2)),
+  poly_uop_bound: (a0, a1, a2) => Module._poly_uop_bound((a0 || 0), (a1 || 0), +!!a2),
   poly_uop_buf_uop: (a0, a1) => Module._poly_uop_buf_uop((a0 || 0), (a1 || 0)),
   poly_uop_buffer: (a0, a1) => Module._poly_uop_buffer((a0 || 0), (a1 || 0)),
   poly_uop_buffer_by_id: (a0, a1, a2) => Module._poly_uop_buffer_by_id((a0 || 0), Number(a1), integer64(a2, false)),
@@ -415,6 +418,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_cholesky_solve: (a0, a1, a2, a3) => Module._poly_uop_cholesky_solve((a0 || 0), (a1 || 0), (a2 || 0), Number(a3)),
   poly_uop_clamp: (a0, a1, a2, a3) => Module._poly_uop_clamp((a0 || 0), (a1 || 0), a2, a3),
   poly_uop_clamp_tensor: (a0, a1, a2, a3) => Module._poly_uop_clamp_tensor((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0)),
+  poly_uop_commit_dtype_id: (a0, a1, a2) => Module._poly_uop_commit_dtype_id((a0 || 0), (a1 || 0), Number(a2)),
   poly_uop_const_double: (a0, a1) => Module._poly_uop_const_double((a0 || 0), a1),
   poly_uop_const_float: (a0, a1) => Module._poly_uop_const_float((a0 || 0), a1),
   poly_uop_const_float_by_id: (a0, a1, a2) => Module._poly_uop_const_float_by_id((a0 || 0), a1, Number(a2)),

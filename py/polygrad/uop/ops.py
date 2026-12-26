@@ -17,7 +17,7 @@ import weakref
 
 from .. import _ffi
 from ..helpers import _required_arg
-from ..dtype import AddrSpace, ConstFloat, Invalid, _DTYPE_NAMES, INVERSE_DTYPES_DICT, dtypes, to_dtype
+from ..dtype import AddrSpace, ConstFloat, Invalid, _DTYPE_IDS, _DTYPE_NAMES, INVERSE_DTYPES_DICT, dtypes, to_dtype
 
 
 class _OpName(IntEnum):
@@ -278,6 +278,31 @@ class UOp:
         if dtype_id in _DTYPE_NAMES:
             return getattr(dtypes, _DTYPE_NAMES[dtype_id])
         raise RuntimeError(f'unknown UOp dtype id {dtype_id}')
+
+    def commit_dtype(self, default_int=None):
+        self._checked()
+        default = -1 if default_int is None else _DTYPE_IDS[INVERSE_DTYPES_DICT[to_dtype(default_int).name]]
+        dt = _ffi._lib.poly_uop_commit_dtype_id(self.ctx, self.raw, default)
+        return getattr(dtypes, _DTYPE_NAMES[dt])
+
+    @property
+    def vmin(self):
+        return self._wrap(_ffi._lib.poly_uop_bound(self.ctx, self.raw, False)).val
+
+    @property
+    def vmax(self):
+        return self._wrap(_ffi._lib.poly_uop_bound(self.ctx, self.raw, True)).val
+
+    @property
+    def is_virtual(self):
+        return self.dtype in dtypes.weaks or self.device is None
+
+    @property
+    def nbytes(self):
+        return self.numel() * self.dtype.itemsize
+
+    def stage(self):
+        return self.alu(Ops.STAGE)
 
     @property
     def src(self):

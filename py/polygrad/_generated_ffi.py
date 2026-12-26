@@ -2,6 +2,8 @@
 import ctypes
 
 def bind(lib):
+    lib.poly_commit_int_id.restype = ctypes.c_int
+    lib.poly_commit_int_id.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int]
     lib.poly_ctx_clear_caches.restype = ctypes.c_int
     lib.poly_ctx_clear_caches.argtypes = [ctypes.c_void_p]
     lib.poly_ctx_set_partition_policy.restype = ctypes.c_int
@@ -376,6 +378,8 @@ def bind(lib):
     lib.poly_tensor_pool.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64)]
     lib.poly_tensor_prod.restype = ctypes.c_void_p
     lib.poly_tensor_prod.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool]
+    lib.poly_tensor_promote_by_id.restype = ctypes.c_void_p
+    lib.poly_tensor_promote_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_tensor_qr_ex.restype = ctypes.c_int
     lib.poly_tensor_qr_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_qr_stable.restype = ctypes.c_int
@@ -538,6 +542,8 @@ def bind(lib):
     lib.poly_uop_binop.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_bitcast_by_id.restype = ctypes.c_void_p
     lib.poly_uop_bitcast_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    lib.poly_uop_bound.restype = ctypes.c_void_p
+    lib.poly_uop_bound.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
     lib.poly_uop_buf_uop.restype = ctypes.c_void_p
     lib.poly_uop_buf_uop.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_buffer.restype = ctypes.c_void_p
@@ -566,6 +572,8 @@ def bind(lib):
     lib.poly_uop_clamp.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
     lib.poly_uop_clamp_tensor.restype = ctypes.c_void_p
     lib.poly_uop_clamp_tensor.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_uop_commit_dtype_id.restype = ctypes.c_int
+    lib.poly_uop_commit_dtype_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_uop_const_double.restype = ctypes.c_void_p
     lib.poly_uop_const_double.argtypes = [ctypes.c_void_p, ctypes.c_double]
     lib.poly_uop_const_float.restype = ctypes.c_void_p

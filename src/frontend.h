@@ -282,6 +282,9 @@ int poly_uop_alu_arity(int op);
 
 int poly_uop_op(PolyUOp *u);
 int poly_uop_dtype_id(PolyCtx *ctx, PolyUOp *u);
+int poly_uop_commit_dtype_id(PolyCtx *ctx, PolyUOp *u, int default_int_id);
+int poly_commit_int_id(int64_t lo, int64_t hi, int default_int_id);
+PolyTensor *poly_tensor_promote_by_id(PolyCtx *ctx, PolyTensor *src, int dtype_id);
 int poly_uop_n_src(PolyUOp *u);
 PolyUOp *poly_uop_src(PolyUOp *u, int idx);
 uint32_t poly_uop_call_grad_fxn_key(PolyUOp *u);

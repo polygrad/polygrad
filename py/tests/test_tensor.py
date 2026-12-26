@@ -1445,7 +1445,7 @@ def test_shared_composites_preserve_wide_integer_bounds_and_parameters():
             y = rt.Tensor(np.array([[-3, -1, 0], [1, 3, 5]], dtype=dtype))
             beta = rt.Tensor(np.array([[.25], [.5]], dtype=dtype))
             actual = y.softplus(beta)
-            z, zero, _ = (y * beta)._broadcasted(0.0)
+            z, zero = (y * beta)._broadcasted(0.0)
             positive = z > zero
             expected = (1 / beta) * (positive.where(z, zero) + positive.where(-z, z).exp().log1p())
             assert actual.uop.raw == expected.uop.raw
@@ -3271,8 +3271,8 @@ print('leaving_live_instance')
         assert broadcast.dtype is dtypes.weakfloat
         np.testing.assert_allclose(broadcast.numpy(), [3.0, 3.0])
 
-        with pytest.raises(RuntimeError, match='poly_tensor_full'):
-            Tensor.full((2,), 3.0, dtype=dtypes.weakfloat)
+        weak = Tensor.full((2,), 3.0, dtype=dtypes.weakfloat)
+        assert weak.dtype == dtypes.default_float and weak.tolist() == [3., 3.]
         with pytest.raises(RuntimeError, match='poly_tensor_empty'):
             Tensor.empty(2, dtype=dtypes.weakfloat)
 
@@ -4433,7 +4433,7 @@ class TestElementwise:
         other = Tensor([[-2.0], [3.0]])
 
         def stable_logaddexp(a, b):
-            a, b, _ = a._broadcasted(b)
+            a, b = a._broadcasted(b)
             choose = a > b
             hi, lo = choose.where(a, b), choose.where(b, a)
             finite = hi.isfinite()
@@ -4441,7 +4441,7 @@ class TestElementwise:
             return a.isnan().where(a, b.isnan().where(b, hi + finite.where(tail, 0)))
 
         def stable_softplus(value, beta=1.0):
-            z, zero, _ = (value * beta)._broadcasted(0.0)
+            z, zero = (value * beta)._broadcasted(0.0)
             positive = z > zero
             return (1 / beta) * (positive.where(z, zero) + positive.where(-z, z).exp().log1p())
 
@@ -5197,6 +5197,32 @@ class TestReduce:
 
 
 class TestSurfaceOwners:
+    def test_weak_value_conversion_and_promotion(self):
+        x = Tensor([2.5, -3.5])
+        ints = x.cast(dtypes.weakint)
+        assert ints.float().tolist() == [2., -3.]
+        assert (ints * x).tolist() == [5., 10.5]
+        for dt in dtypes.uints:
+            assert Tensor(1).minimum(Tensor([2], dtype=dt)).tolist() == [1]
+            assert Tensor([dt.max], dtype=dt).minimum(1).tolist() == [1]
+        x, y = Tensor(5).reshape(1).pad((1, 1))._broadcasted(0.5)
+        assert x._uop.base.dtype is y.dtype is dtypes.weakfloat
+        assert x._uop.src[1].dtype is dtypes.weakint
+        assert (x + y).tolist() == [0.5, 5.5, 0.5]
+
+    def test_weak_storage_width_and_movement(self):
+        x = Tensor(5).reshape(1).expand(2).pad((1, 1)).detach().contiguous_backward()
+        assert (x.uop.vmin, x.uop.vmax, x.uop.stage().vmax) == (0, 5, 5)
+        assert x.uop.is_virtual and x.numpy().dtype == np.int32
+        wide = Tensor(2**40)
+        for t in (wide, wide.sum(), wide.clone(), wide.full_like(2**40), Tensor([2**40])):
+            assert t.item() == 2**40 and t.commit_dtype() == dtypes.int64
+        assert Tensor(2**63+3).item() == 2**63+3
+        assert Tensor([1, 0]).sum(keepdim=True).bool().where(2**33, 0).expand(2).tolist() == [2**33]*2
+        with pytest.raises(OverflowError): Tensor(2**64).item()
+        with pytest.raises(OverflowError): Tensor([2**64])
+        with pytest.raises(OverflowError): Tensor.full((2,), -2**63-1)
+
     @pytest.mark.parametrize('value', [3, 3.5])
     def test_weak_computation_clone_storage(self, value):
         result = (Tensor(value) + value).clone()

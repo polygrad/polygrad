@@ -3466,6 +3466,15 @@ TEST(rangeify, add_buffers_commits_storage_before_indexing_weak_value) {
   ASSERT_INT_EQ(result->src[0]->src[0]->op, POLY_OP_AFTER);
   ASSERT_TRUE(poly_dtype_eq(result->src[0]->src[0]->dtype, POLY_FLOAT32));
 
+  PolyUOp *wide = poly_uop_add(ctx, range, poly_uop_const_int(ctx, 1LL << 33));
+  PolyUOp *staged = poly_uop2(ctx, POLY_OP_STAGE, POLY_WEAKINT, wide, range, stage->arg);
+  result = apply_add_buffers(ctx, poly_uop_index(ctx, staged, &range, 1));
+  ASSERT_NOT_NULL(result);
+  ASSERT_INT_EQ(result->op, POLY_OP_CAST);
+  ASSERT_TRUE(poly_dtype_eq(result->dtype, POLY_WEAKINT));
+  ASSERT_TRUE(poly_dtype_eq(result->src[0]->dtype, POLY_INT64));
+  ASSERT_TRUE(poly_dtype_eq(result->src[0]->src[0]->dtype, POLY_INT64));
+
   poly_ctx_destroy(ctx);
   PASS();
 }

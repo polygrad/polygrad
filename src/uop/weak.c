@@ -19,10 +19,6 @@ static PolyUOp *replace_uop(PolyCtx *ctx, PolyUOp *u, PolyDType dtype, PolyUOp *
              : poly_uop(ctx, u->op, dtype, src, n_src, arg);
 }
 
-static bool dtype_is_weakfloat(PolyDType dtype) {
-  return poly_dtype_eq(dtype, POLY_WEAKFLOAT);
-}
-
 static bool has_weak_src(PolyUOp *u) {
   if (!u) return false;
   for (int i = 0; i < u->n_src; i++)
@@ -30,17 +26,8 @@ static bool has_weak_src(PolyUOp *u) {
   return false;
 }
 
-/* tinygrad/uop/weak.py:default_dtype. */
 static PolyDType default_dtype(PolyCtx *ctx, PolyUOp *u) {
-  PolyDType dtype;
-  if (dtype_is_weakfloat(u->dtype)) {
-    dtype = poly_dtype_strong(POLY_WEAKFLOAT);
-  } else {
-    int64_t vmin = 0, vmax = 0;
-    poly_uop_minmax(ctx, u, &vmin, &vmax);
-    dtype = vmin >= INT32_MIN && vmax <= INT32_MAX ? POLY_INT32 : POLY_INT64;
-  }
-  return dtype;
+  return poly_uop_commit_dtype(ctx, u, POLY_INT32);
 }
 
 /* tinygrad/uop/weak.py:commit_weak. */
@@ -93,9 +80,13 @@ static PolyUOp *commit_srcs_at(PolyCtx *ctx, PolyUOp *u, PolyDType dtype) {
   return result;
 }
 
-static PolyUOp *weak_cast_src(PolyUOp *u) {
-  return u && u->op == POLY_OP_CAST && u->n_src == 1 && poly_dtype_is_weak(u->dtype) ? u->src[0]
-                                                                                     : NULL;
+/* A weak cast can drop a width, but float/bool -> weakint converts
+ * the value. Preserve that conversion before every consumer. */
+static PolyUOp *absorb_weak_src(PolyCtx *ctx, PolyUOp *u) {
+  if (!u || u->op != POLY_OP_CAST || !u->n_src || !poly_dtype_is_weak(u->dtype)) return u;
+  PolyUOp *x = u->src[0];
+  return poly_dtype_eq(u->dtype, POLY_WEAKINT) && !poly_dtype_is_int(x->dtype)
+             ? poly_uop_cast(ctx, x, default_dtype(ctx, u)) : x;
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d uop/weak.py:52. */
@@ -144,8 +135,7 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
   bool changed = false;
   int start = u->op == POLY_OP_WHERE ? 1 : 0;
   for (int i = 0; i < u->n_src; i++) {
-    PolyUOp *inner = weak_cast_src(u->src[i]);
-    src[i] = inner ? inner : u->src[i];
+    src[i] = absorb_weak_src(ctx, u->src[i]);
     changed |= src[i] != u->src[i];
   }
   for (int i = start; i < u->n_src; i++) {
@@ -184,8 +174,8 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
 static PolyUOp *lower_weak_after_value(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (u->n_src < 1) return NULL;
-  PolyUOp *value = weak_cast_src(u->src[0]);
-  if (!value || poly_dtype_is_weak(value->dtype)) return NULL;
+  PolyUOp *value = absorb_weak_src(ctx, u->src[0]);
+  if (value == u->src[0] || !value || poly_dtype_is_weak(value->dtype)) return NULL;
   PolyUOp **src = poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
@@ -247,8 +237,7 @@ static PolyUOp *lower_weak_source(PolyCtx *ctx, PolyUOp *u) {
   PolyUOp *cached = cache ? poly_map_get(cache, poly_ptr_hash(u), u, poly_ptr_eq) : NULL;
   if (cached) return cached;
   PolyUOp *lowered = poly_graph_rewrite(ctx, u, poly_pm_lower_weak());
-  PolyUOp *inner = weak_cast_src(lowered);
-  PolyUOp *ret = inner ? inner : lowered;
+  PolyUOp *ret = absorb_weak_src(ctx, lowered);
   if (cache) poly_map_set(cache, poly_ptr_hash(u), u, ret, poly_ptr_eq);
   return ret;
 }

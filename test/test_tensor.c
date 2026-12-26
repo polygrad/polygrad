@@ -4325,6 +4325,63 @@ TEST(tensor, mutation_rejects_foreign_runtime_before_publication) {
   PASS();
 }
 
+TEST(tensor, minimum_uses_common_integer_mask_for_weak_operand) {
+  PolyCtx *ctx = poly_ctx_new();
+  uint8_t input = 2, actual = 0;
+  PolyUOp *one = poly_uop_const_int(ctx, 1);
+  PolyTensor *a = poly_tensor_create_with_roots(ctx, one, one, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  PolyTensor *b = poly_tensor_from_host(ctx, &input, 1, POLY_UINT8, (int64_t[]){1}, 1);
+  PolyTensor *r = poly_tensor_minimum(ctx, a, b);
+  ASSERT_NOT_NULL(r);
+  PolyUOp *u = r->uop_physical;
+  ASSERT_TRUE(poly_dtype_eq(u->dtype, POLY_UINT8));
+  ASSERT_INT_EQ(u->op, POLY_OP_XOR);
+  ASSERT_INT_EQ(u->src[0]->op, POLY_OP_MAX);
+  ASSERT_PTR_EQ(u->src[0]->src[0]->src[1], u->src[1]);
+  ASSERT_PTR_EQ(u->src[0]->src[1]->src[1], u->src[1]);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, r, &actual, 1), 0);
+  ASSERT_INT_EQ(actual, 1);
+  poly_tensor_release(r);
+  poly_tensor_release(b);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+}
+
+TEST(tensor, weak_integer_cast_converts_before_consumer) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {2.5f, -3.5f}, result[2];
+  PolyTensor *a = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *weak = poly_tensor_cast(ctx, a, POLY_WEAKINT);
+  PolyTensor *b = poly_tensor_cast(ctx, weak, POLY_FLOAT32);
+  ASSERT_NOT_NULL(b);
+  ASSERT_INT_EQ(b->uop_physical->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(b->uop_physical->src[0], weak->uop_physical);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, b, result, sizeof(result)), 0);
+  ASSERT_TRUE(result[0] == 2 && result[1] == -3);
+  poly_tensor_release(b);
+  poly_tensor_release(weak);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+}
+
+TEST(tensor, weak_clone_commits_variable_width_from_bounds) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *variable = poly_uop_variable(
+      ctx, "b", poly_arg_int(0), poly_arg_int(1LL << 40), POLY_WEAKINT, 1, false
+  );
+  int64_t value = (1LL << 35) + 3, actual = 0;
+  PolyUOp *u = poly_uop_bind(ctx, variable, value);
+  PolyTensor *a = poly_tensor_create_with_roots(ctx, u, u, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  PolyTensor *b = poly_tensor_clone(ctx, a, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(b);
+  ASSERT_TRUE(poly_dtype_eq(b->uop_physical->dtype, POLY_INT64));
+  ASSERT_INT_EQ(poly_tensor_read(ctx, b, &actual, sizeof(actual)), 0);
+  ASSERT_TRUE(actual == value);
+  poly_tensor_release(b);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+}
+
 TEST(tensor, assign_promotes_weak_rhs_after_broadcast) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t dims[] = {2, 3};
@@ -4423,8 +4480,8 @@ TEST(tensor, weak_const_promotion_retypes_the_const_argument) {
 TEST(tensor, current_full_commits_weak_value_only_at_storage_boundary) {
   /* Current CreationMixin.full keeps the inferred weak EXPAND as the STORE
    * value, while empty_like(None) creates strong storage. buffer=False keeps
-   * the weak value graph and explicit weak storage is rejected
-   * (tinygrad/mixin/creation.py:61-85, tinygrad/uop/ops.py:814-827). */
+   * the weak value graph. Explicit weak fills follow the same rule, while
+   * empty still requires a storage dtype (mixin/creation.py:79-86). */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   int weakfloat = poly_dtype_id_by_name("weakfloat");
@@ -4454,10 +4511,11 @@ TEST(tensor, current_full_commits_weak_value_only_at_storage_boundary) {
   ASSERT_EQ(unbuffered->uop_physical->op, POLY_OP_EXPAND);
   ASSERT_TRUE(poly_dtype_eq(unbuffered->uop_physical->dtype, POLY_WEAKFLOAT));
 
-  ASSERT_TRUE(
-      poly_tensor_full_float_by_id(ctx, shape, 1, 0.0, weakfloat, POLY_DEVICE_CPU, true, true) ==
-      NULL
-  );
+  PolyTensor *explicit_weak =
+      poly_tensor_full_float_by_id(ctx, shape, 1, 0.0, weakfloat, POLY_DEVICE_CPU, true, true);
+  ASSERT_NOT_NULL(explicit_weak);
+  ASSERT_TRUE(poly_dtype_eq(explicit_weak->uop_physical->dtype, POLY_FLOAT32));
+  ASSERT_PTR_EQ(explicit_weak->uop_physical->src[1]->src[1], unbuffered->uop_physical);
   ASSERT_TRUE(poly_tensor_empty(ctx, POLY_WEAKFLOAT, shape, 1, POLY_DEVICE_CPU) == NULL);
 
   poly_ctx_destroy(ctx);

@@ -12365,8 +12365,8 @@ TEST(codegen, lower_weak_preserves_invalid_base) {
       ASSERT_INT_EQ(add->n_src, 2);
       ASSERT_PTR_EQ(add->src[1], variants[i]);
       ASSERT_TRUE(poly_dtype_eq(add->src[1]->dtype, POLY_BOOL));
-      /* Expanded weakint bounds are unknown, so the pinned rule widens. */
-      PolyDType concrete = i && j ? POLY_INT64 : strong_types[j];
+      /* Movement now preserves the bounded integer value. */
+      PolyDType concrete = strong_types[j];
       ASSERT_TRUE(poly_dtype_eq(add->dtype, concrete));
       ASSERT_PTR_EQ(add->src[0], poly_uop_cast(ctx, strong, concrete));
     }

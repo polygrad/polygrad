@@ -17,8 +17,8 @@ from typing import cast as cast
 import numpy as np
 
 from . import _ffi
-from .dtype import INVERSE_DTYPES_DICT, _DTYPE_IDS, _DTYPE_NAMES, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
-from polygrad.uop.ops import (UOp, _argfix, _device_from_uop, _int64_array, _kernel_context, _normalize_expand_shape,
+from .dtype import INVERSE_DTYPES_DICT, _DTYPE_IDS, _DTYPE_NAMES, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, to_dtype
+from polygrad.uop.ops import (Ops, UOp, _argfix, _device_from_uop, _int64_array, _kernel_context, _normalize_expand_shape,
                               _pair_array, _shape_from_uop)
 from polygrad.device import Buffer
 from polygrad.helpers import TRAINING, _required_arg, _logical_policy_name, _logical_state_name, _normalize_logical_policy
@@ -636,7 +636,7 @@ class Tensor:
                     if 0 <= value < 2**64 and value > I64_MAX:
                         factory = _ffi._lib.poly_tensor_const_uint_by_id
                     elif value < I64_MIN or value > I64_MAX:
-                        raise ValueError(f'scalar {value} is out of int64 range')
+                        raise OverflowError(f'{value} does not fit any int')
                     else:
                         factory = _ffi._lib.poly_tensor_const_int_by_id
                     self._tensor = factory(
@@ -911,6 +911,19 @@ class Tensor:
             raise RuntimeError('polygrad runtime has been disposed')
         raw = self._core_uop_raw(self._tensor)
         return self._wrap_root('current', raw)
+
+    _uop = uop
+
+    def commit_dtype(self, default_int=None):
+        return self.uop.commit_dtype(default_int)
+
+    def alu(self, op, *src):
+        self._check_runtime(*src)
+        op = Ops[op] if isinstance(op, str) else Ops(op)
+        if _ffi._lib.poly_uop_alu_arity(op) != 1 + len(src):
+            raise ValueError(f'unsupported arguments for {op!r}')
+        fn = (_ffi._lib.poly_tensor_alu1, _ffi._lib.poly_tensor_alu2, _ffi._lib.poly_tensor_alu3)[len(src)]
+        return self._make_result_from_core(fn(self._ctx, op, self._tensor, *(x._tensor for x in src)), None)
 
     @property
     def uop_logical(self):
@@ -1353,7 +1366,7 @@ class Tensor:
         """Return tensor contents as a shaped memoryview, matching tinygrad."""
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
-            return self.cast(strong_dtype(dtype)).data()
+            return self.cast(self.commit_dtype()).data()
         shape = self.shape
         if 0 in shape:
             return memoryview(bytearray(0)).cast(dtype.fmt)
@@ -1368,7 +1381,7 @@ class Tensor:
         shape = self.shape
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
-            return self.cast(strong_dtype(dtype)).numpy()
+            return self.cast(self.commit_dtype()).numpy()
         if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().numpy()
         np_dt = _to_np_dtype(dtype)
@@ -1417,7 +1430,7 @@ class Tensor:
             raise ValueError(f'item() requires scalar tensor, got shape {shape}')
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
-            return self.cast(strong_dtype(dtype)).item()
+            return self.cast(self.commit_dtype()).item()
         if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().item()
         return self._buffer().item()
@@ -1694,6 +1707,17 @@ class Tensor:
 
     def _broadcasted(self, other, reverse=False):
         other = self._ensure_tensor(other)
+        a, b = (other, self) if reverse else (self, other)
+        dt = least_upper_dtype(a.dtype, b.dtype)
+        def promote(t):
+            if t.dtype is dt:
+                return t
+            core = _ffi._lib.poly_tensor_promote_by_id(t._ctx, t._tensor, _dtype_id(dt))
+            return t._make_result_from_core(core, t.shape)
+        return promote(a), promote(b)
+
+    def _binary_operands(self, other, reverse=False):
+        other = self._ensure_tensor(other)
         x, y = (other, self) if reverse else (self, other)
         return x, y, _broadcast_shape_pair(self._ctx, x.shape, y.shape)
 
@@ -1859,7 +1883,7 @@ class Tensor:
 
     def mod(self, x=..., reverse=False, *, other=...):
         other = _required_arg(x, other, 'x', 'other')
-        a, b, shape = self._broadcasted(other, reverse)
+        a, b, shape = self._binary_operands(other, reverse)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
             core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['MOD'], a._tensor, b._tensor)
             return self._make_result_from_core(core, shape)
@@ -1873,7 +1897,7 @@ class Tensor:
 
     def fmod(self, x=..., *, other=...):
         other = _required_arg(x, other, 'x', 'other')
-        a, b, shape = self._broadcasted(other)
+        a, b, shape = self._binary_operands(other)
         if dtypes.is_int(a.dtype) and dtypes.is_int(b.dtype):
             core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS['TRUNCMOD'], a._tensor, b._tensor)
             return self._make_result_from_core(core, shape)
@@ -1890,7 +1914,7 @@ class Tensor:
         # broadcasting and promotion, otherwise rounds true division
         # (mixin/elementwise.py:219-247).
         other = _required_arg(x, other, 'x', 'other')
-        dividend, divisor, out_shape = self._broadcasted(other, reverse)
+        dividend, divisor, out_shape = self._binary_operands(other, reverse)
         if rounding_mode not in (None, 'trunc', 'floor'):
             raise RuntimeError(f"rounding_mode={rounding_mode!r} is not supported")
         core = _ffi._lib.poly_tensor_div(
@@ -1911,7 +1935,7 @@ class Tensor:
         other = _required_arg(x, other, 'x', 'other')
         if isinstance(other, np.generic):
             other = other.item()
-        base, exponent, out_shape = self._broadcasted(other, reverse)
+        base, exponent, out_shape = self._binary_operands(other, reverse)
         # Tinygrad 2026-08-22/a9069c177a9d mixin/elementwise.py:545-564
         # validates the promoted scalar pair and returns the raw POW.
         common = least_upper_dtype(to_dtype(base.dtype), to_dtype(exponent.dtype))
@@ -1985,7 +2009,7 @@ class Tensor:
         # occurrences before minimum's inverse/maximum/inverse program
         # (mixin/__init__.py:439-449; mixin/elementwise.py:381-393).
         other = _required_arg(x, other, 'x', 'other')
-        x, y, out_shape = self._broadcasted(other)
+        x, y, out_shape = self._binary_operands(other)
         core = _ffi._lib.poly_tensor_minimum(self._ctx, x._tensor, y._tensor)
         return self._make_result_from_core(core, out_shape)
 
@@ -3542,7 +3566,7 @@ class Tensor:
                 # a Tensor WHERE would produce a different physical graph.
                 def normalize(v):
                     return [normalize(a) for a in v] if isinstance(v, (tuple, list)) else v + size if v < 0 else v
-                tensor = Tensor(normalize(index), dtype=dtypes.default_int, device=self.device, _ctx=self._ctx)
+                tensor = Tensor(normalize(index), dtype=dtypes.from_py(flat), device=self.device, _ctx=self._ctx)
                 kind = 4
             elif isinstance(index, Tensor):
                 if not dtypes.is_int(index.dtype):
@@ -3722,7 +3746,9 @@ class Tensor:
             )
         else:
             factory = _ffi._lib.poly_tensor_full_uint_by_id if I64_MAX < fill_value < 2**64 else _ffi._lib.poly_tensor_full_int_by_id
-            integer = fill_value if I64_MAX < fill_value < 2**64 else _require_i64(fill_value, 'fill_value')
+            if not I64_MIN <= fill_value < 2**64:
+                raise OverflowError(f'{fill_value} does not fit any int')
+            integer = int(fill_value)
             tensor = factory(
                 ctx, dims, ndim, integer, dtype_id,
                 _device_id(dev), dtype_explicit, buffer,
@@ -3800,7 +3826,7 @@ class Tensor:
         )
 
     def empty_like(self, dtype=None, device=None):
-        return Tensor.empty(self.shape, dtype=strong_dtype(self.dtype) if dtype is None else dtype,
+        return Tensor.empty(self.shape, dtype=self.commit_dtype() if dtype is None else dtype,
                             device=self.device if device is None else device, _ctx=self._ctx)
 
     def randn_like(self, dtype=None, **kwargs):

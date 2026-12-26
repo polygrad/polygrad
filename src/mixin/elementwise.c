@@ -20,18 +20,8 @@
 #define M_LN2 0.693147180559945309417
 #endif
 
-/* For a movement chain rooted at CONST, PAD is the only operation that can
- * add a different value. This is upstream's vmin == vmax proof specialized
- * to that chain, without projecting float bounds through the int64 cache. */
-static bool weak_const_uniform(PolyUOp *root, PolyUOp *base) {
-  if (base->arg.kind == POLY_ARG_FLOAT && isnan(base->arg.f)) return false;
-  bool zero = (base->arg.kind == POLY_ARG_INT && base->arg.i == 0) ||
-              (base->arg.kind == POLY_ARG_FLOAT && base->arg.f == 0.0);
-  for (PolyUOp *u = root; u != base; u = u->src[0])
-    if (u->op == POLY_OP_PAD && !zero) return false;
-  return true;
-}
-
+/* Promotion follows the value edge. A shape operand can share the same
+ * interned CONST and must retain its integer kind. */
 static PolyUOp *remint_weak_const(PolyCtx *ctx, PolyUOp *u, PolyDType dt) {
   if (u->op == POLY_OP_CONST) return poly_uop_const_like_dtype(ctx, u, u->arg, dt);
   PolyUOp **src = poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
@@ -50,14 +40,16 @@ static PolyUOp *remint_weak_const(PolyCtx *ctx, PolyUOp *u, PolyDType dt) {
  * logical/physical root (mixin/elementwise.py:21-29). */
 PolyUOp *poly_uop_elementwise_promote(PolyCtx *ctx, PolyUOp *root, PolyDType common) {
   if (!ctx || !root) return NULL;
+  if (poly_dtype_eq(root->dtype, common)) return root;
   PolyUOp *base = poly_uop_base(root);
-  /* Invalid is a sentinel, not a bool value to cast to the common dtype. */
-  if (base->op == POLY_OP_CONST && base->arg.kind == POLY_ARG_INVALID) return root;
-  if (poly_dtype_is_weak(root->dtype) && base->op == POLY_OP_CONST &&
-      weak_const_uniform(root, base)) {
-    return remint_weak_const(ctx, root, poly_dtype_weak(common));
+  if (base->op == POLY_OP_CONST) {
+    if (base->arg.kind == POLY_ARG_INVALID) return root;
+    if (poly_dtype_is_weak(root->dtype)) {
+      PolyDType weak = poly_dtype_weak(common);
+      return poly_dtype_eq(root->dtype, weak) ? root : remint_weak_const(ctx, root, weak);
+    }
   }
-  return poly_dtype_eq(root->dtype, common) ? root : poly_uop_cast(ctx, root, common);
+  return poly_uop_cast(ctx, root, common);
 }
 
 /* Current ElementwiseMixin._broadcasted applies least_upper_dtype while
@@ -1765,21 +1757,22 @@ PolyUOp *poly_uop_elementwise_inverse(PolyCtx *ctx, PolyUOp *x) {
 
 PolyUOp *poly_uop_minimum(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  /* ElementwiseMixin.minimum uses XOR with dtype.const(min + max), even
-   * for bool. Unary min's _inverse instead uses logical_not. */
-  if (poly_dtype_is_bool(a->dtype)) {
-    PolyUOp *mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
-    if (!mask) return NULL;
-    PolyUOp *left = poly_uop_alu2(ctx, POLY_OP_XOR, a, mask);
-    PolyUOp *right = poly_uop_alu2(ctx, POLY_OP_XOR, b, mask);
-    PolyUOp *maximum = left && right ? poly_uop_alu2(ctx, POLY_OP_MAX, left, right) : NULL;
-    return maximum ? poly_uop_alu2(ctx, POLY_OP_XOR, maximum, mask) : NULL;
-  }
-  PolyUOp *inverse_a = poly_uop_elementwise_inverse(ctx, a);
-  PolyUOp *inverse_b = poly_uop_elementwise_inverse(ctx, b);
-  PolyUOp *maximum =
-      (inverse_a && inverse_b) ? poly_uop_alu2(ctx, POLY_OP_MAX, inverse_a, inverse_b) : NULL;
-  return maximum ? poly_uop_elementwise_inverse(ctx, maximum) : NULL;
+  /* Both operands must reflect around the same endpoints. A weak literal
+   * has no width of its own, so e.g. min(1, u8(2)) uses 255 for both. */
+  PolyDType dt;
+  if (!poly_dtype_least_upper(a->dtype, b->dtype, &dt)) return NULL;
+  PolyUOp *mask = NULL;
+  if (poly_dtype_is_bool(dt)) mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
+  else if (poly_dtype_is_unsigned(dt)) {
+    if (!poly_dtype_bound_const(ctx, dt, false, &mask)) return NULL;
+    mask = poly_uop_const(ctx, mask->arg, POLY_WEAKINT);
+  } else if (poly_dtype_is_int(dt)) mask = poly_uop_const_int(ctx, -1);
+  else mask = poly_uop_const_typed(ctx, POLY_WEAKFLOAT, -1.0);
+  PolyOps op = poly_dtype_is_float(dt) ? POLY_OP_MUL : POLY_OP_XOR;
+  if (!mask) return NULL;
+  PolyUOp *left = poly_uop_alu2(ctx, op, a, mask), *right = poly_uop_alu2(ctx, op, b, mask);
+  PolyUOp *maximum = left && right ? poly_uop_alu2(ctx, POLY_OP_MAX, left, right) : NULL;
+  return maximum ? poly_uop_alu2(ctx, op, maximum, mask) : NULL;
 }
 
 PolyUOp *poly_uop_clamp(PolyCtx *ctx, PolyUOp *x, double lo, double hi) {

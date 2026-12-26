@@ -187,7 +187,11 @@ class DTypes:
         if isinstance(x, int):
             return dtypes.weakint
         if isinstance(x, (list, tuple)):
-            return strong_dtype(max(dtypes.from_py(xi) for xi in x)) if x else dtypes.default_float
+            dt = max((dtypes.from_py(v) for v in x), default=dtypes.weakfloat)
+            if dt is not dtypes.weakint:
+                return strong_dtype(dt)
+            ints = [v for v in x if isinstance(v, int)]
+            return commit_int(min(ints), max(ints))
         raise RuntimeError(f"Could not infer dtype of {x} with type {type(x)}")
 
     @staticmethod
@@ -267,6 +271,15 @@ def to_dtype(dtype):
 def strong_dtype(dtype):
     return {dtypes.weakint: dtypes.default_int,
             dtypes.weakfloat: dtypes.default_float}.get(dtype, dtype)
+
+
+def commit_int(lo, hi, default_int=None):
+    if lo < -(1 << 63) or hi >= (1 << 64):
+        raise OverflowError(f'integer interval [{lo}, {hi}] exceeds storage width')
+    if hi >= 1 << 63:
+        return dtypes.uint64 if lo >= 0 else dtypes.int64
+    default = -1 if default_int is None else _DTYPE_IDS[INVERSE_DTYPES_DICT[to_dtype(default_int).name]]
+    return getattr(dtypes, _DTYPE_NAMES[_ffi._lib.poly_commit_int_id(lo, hi, default)])
 
 
 def weak_dtype(dtype):

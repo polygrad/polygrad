@@ -21,8 +21,16 @@
 #include <stdlib.h>
 #include "utils.h"
 
-/* A masked shaped INDEX can read zero even when storage bounds exclude it. */
-static bool index_may_read_zero(PolyCtx *ctx, PolyUOp *u) {
+/* Preserve the value interval through movement and staging. Padding
+ * and a masked INDEX can also inject zero. */
+static bool forwards_bounds(PolyOps op) {
+  return poly_opset_has(POLY_GROUP_MOVEMENT, op) || op == POLY_OP_INDEX ||
+         op == POLY_OP_AFTER || op == POLY_OP_DETACH || op == POLY_OP_COPY ||
+         op == POLY_OP_CONTIGUOUS_BACKWARD || op == POLY_OP_STAGE || op == POLY_OP_CONTIGUOUS;
+}
+
+static bool may_read_zero(PolyCtx *ctx, PolyUOp *u) {
+  if (u->op == POLY_OP_PAD) return true;
   if (u->op != POLY_OP_INDEX) return false;
   for (int i = 1; i < u->n_src; i++) {
     PolyUOp *valid = poly_uop_get_valid(ctx, u->src[i]);
@@ -422,14 +430,9 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
     return true;
   }
 
-  /* AFTER preserves the value and range of its first source. */
-  if (u->op == POLY_OP_AFTER && u->n_src >= 1) {
-    return minmax_src(u->src[0], vmin, vmax);
-  }
-
-  if (u->op == POLY_OP_INDEX && u->n_src >= 1) {
+  if (forwards_bounds(u->op) && u->n_src >= 1) {
     if (!minmax_src(u->src[0], vmin, vmax)) return false;
-    if (index_may_read_zero(ctx, u)) {
+    if (may_read_zero(ctx, u)) {
       if (*vmin > 0) *vmin = 0;
       if (*vmax < 0) *vmax = 0;
     }
@@ -943,9 +946,9 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
     return (PolyTypedMinMax){bound_float(value), bound_float(value)};
   }
 
-  if ((u->op == POLY_OP_AFTER || u->op == POLY_OP_INDEX) && u->n_src > 0) {
+  if (forwards_bounds(u->op) && u->n_src > 0) {
     PolyTypedMinMax result = poly_uop_typed_minmax(ctx, u->src[0]);
-    if (index_may_read_zero(ctx, u)) {
+    if (may_read_zero(ctx, u)) {
       if (bound_cmp(result.min, bound_int(0)) > 0) result.min = bound_int(0);
       if (bound_cmp(result.max, bound_int(0)) < 0) result.max = bound_int(0);
     }
@@ -1752,11 +1755,11 @@ static bool exact_int_range_node(
     return out->valid;
   }
 
-  if ((u->op == POLY_OP_AFTER || u->op == POLY_OP_INDEX) && u->n_src >= 1) {
+  if (forwards_bounds(u->op) && u->n_src >= 1) {
     ExactIntRange *src = exact_int_range_get(memo, u->src[0]);
     if (src && src->valid) {
       PolyInt zero = {0};
-      bool masked = index_may_read_zero(ctx, u);
+      bool masked = may_read_zero(ctx, u);
       return exact_int_range_copy(
           out, masked && src->lo.sign > 0 ? &zero : &src->lo,
           masked && src->hi.sign < 0 ? &zero : &src->hi
@@ -2106,6 +2109,47 @@ static bool exact_int_minmax_i64(PolyCtx *ctx, PolyUOp *u, int64_t *lo, int64_t 
             poly_int_to_i64(&bounds.hi, hi);
   exact_int_range_free(&bounds);
   return ok;
+}
+
+/* Project the exact scalar endpoint for host access. Never expose a
+ * truncated uint64 through the compact signed interval cache. */
+PolyUOp *poly_uop_bound(PolyCtx *ctx, PolyUOp *u, bool upper) {
+  if (!ctx || !u) return NULL;
+  if (poly_dtype_is_int(u->dtype)) {
+    ExactIntRange r = {0};
+    PolyUOp *bound = exact_int_range(ctx, u, &r)
+        ? poly_uop_const(ctx, poly_int_as_arg(upper ? &r.hi : &r.lo), POLY_WEAKINT) : NULL;
+    exact_int_range_free(&r);
+    if (bound) return bound;
+  }
+  PolyTypedMinMax m = poly_uop_typed_minmax(ctx, u);
+  PolyArg v = upper ? m.max : m.min;
+  return poly_uop_const(ctx, v, v.kind == POLY_ARG_FLOAT ? POLY_WEAKFLOAT : u->dtype);
+}
+
+PolyDType poly_commit_int(int64_t lo, int64_t hi, PolyDType default_int) {
+  PolyDType dt = poly_dtype_eq(default_int, POLY_VOID) ? poly_dtype_strong(POLY_WEAKINT) : default_int;
+  if (lo >= dtype_min(dt) && hi <= dtype_max(dt)) return dt;
+  return lo >= INT32_MIN && hi <= INT32_MAX ? POLY_INT32 : POLY_INT64;
+}
+
+/* DTypeMixin.commit_dtype. Storage follows DEFAULT_INT, compiler scalar
+ * arguments use an explicit int32 floor. Do not truncate a wide constant
+ * to fit the signed interval cache. */
+PolyDType poly_uop_commit_dtype(PolyCtx *ctx, PolyUOp *u, PolyDType default_int) {
+  if (!ctx || !u) return POLY_VOID;
+  if (!poly_dtype_is_weak(u->dtype)) return u->dtype;
+  if (poly_dtype_is_float(u->dtype)) return poly_dtype_strong(u->dtype);
+  int64_t lo, hi;
+  poly_uop_minmax(ctx, u, &lo, &hi);
+  if (lo == dtype_min(POLY_WEAKINT) && hi == dtype_max(POLY_WEAKINT)) {
+    ExactIntRange r = {0};
+    bool wide_unsigned = exact_int_range(ctx, u, &r) && r.lo.sign >= 0 &&
+                         r.hi.n_limbs == 2 && !poly_int_to_i64(&r.hi, &hi);
+    exact_int_range_free(&r);
+    return wide_unsigned ? POLY_UINT64 : POLY_INT64;
+  }
+  return poly_commit_int(lo, hi, default_int);
 }
 
 PolyUOp *poly_uop_variable_like_bounds(PolyCtx *ctx, const char *name, PolyUOp *source) {

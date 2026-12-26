@@ -7349,9 +7349,15 @@ async function runTensorTests(pg, createRuntime) {
       .add(Tensor.full([1, 3], 2.5, { buffer: false }))
     assertClose(await nonempty.toArray(), [4, 4, 4, 4, 4, 4])
 
-    let weakFullRejected = false
-    try { Tensor.full([2], 1.0, { dtype: 'weakfloat' }) } catch (_) { weakFullRejected = true }
-    assert(weakFullRejected, 'explicit weak full storage must be rejected')
+    const explicit = Tensor.full([2], 1.0, { dtype: 'weakfloat' })
+    assert(explicit.dtype === 'float32', 'an explicit weak fill commits at storage')
+    assertClose(await explicit.toArray(), [1, 1])
+    const truncated = new Tensor([2.5, -3.5]).cast('weakint').cast('float32')
+    assertClose(await truncated.toArray(), [2, -3])
+    const wide = new Tensor([2 ** 40])
+    assert(wide.dtype === 'int64', 'wide lists require 64-bit storage')
+    assertClose(Array.from(await wide.toArray(), Number), [2 ** 40])
+    assertClose(Array.from(await new Tensor(2 ** 40).reshape([1]).toArray(), Number), [2 ** 40])
     let weakEmptyRejected = false
     try { Tensor.empty([2], { dtype: 'weakfloat' }) } catch (_) { weakEmptyRejected = true }
     assert(weakEmptyRejected, 'explicit weak empty storage must be rejected')

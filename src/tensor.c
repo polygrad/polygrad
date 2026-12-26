@@ -1985,7 +1985,7 @@ static PolyTensor *tensor_alu(PolyCtx *ctx, PolyOps op, PolyTensor **inputs, int
   PolyOpSet expected_group = n == 1   ? POLY_GROUP_UNARY
                              : n == 2 ? POLY_GROUP_BINARY
                                       : POLY_GROUP_TERNARY;
-  if (!poly_opset_has(expected_group, op)) return NULL;
+  if (!poly_opset_has(expected_group, op) && !(n == 1 && op == POLY_OP_STAGE)) return NULL;
   PolyUOp *logical_src[3] = {0};
   PolyUOp *physical_src[3] = {0};
   int logical_state = tensor_result_logical_state(ctx, inputs, n);
@@ -2091,7 +2091,7 @@ static PolyTensor *tensor_dtype_result(
     PolyCtx *ctx,
     PolyTensor *src,
     PolyDType target,
-    bool bitcast
+    PolyUOp *(*convert)(PolyCtx *, PolyUOp *, PolyDType)
 ) {
   PolyTensor *inputs[1] = {src};
   int logical_state = tensor_result_logical_state(ctx, inputs, 1);
@@ -2099,17 +2099,14 @@ static PolyTensor *tensor_dtype_result(
   bool build_logical = logical_state == POLY_LOGICAL_AVAILABLE;
   PolyUOp *current = tensor_current_uop(src);
   if (!current) return NULL;
-  PolyUOp *physical =
-      bitcast ? poly_uop_bitcast(ctx, current, target) : poly_uop_cast(ctx, current, target);
-  PolyUOp *logical = build_logical ? (bitcast ? poly_uop_bitcast(ctx, src->uop_logical, target)
-                                              : poly_uop_cast(ctx, src->uop_logical, target))
-                                   : NULL;
+  PolyUOp *physical = convert(ctx, current, target);
+  PolyUOp *logical = build_logical ? convert(ctx, src->uop_logical, target) : NULL;
   if (!physical || (build_logical && !logical)) return NULL;
   /* Current UOp._shape raises on a statically non-divisible final byte
    * extent while DTypeMixin._wrap_uop constructs the Tensor
    * (uop/ops.py:404-411, mixin/dtype.py:35-50). Keep that validation in the
    * shared C Tensor boundary so Python, JavaScript, and direct C agree. */
-  if (bitcast &&
+  if (convert == poly_uop_bitcast &&
       (poly_uop_ndim(ctx, physical) < 0 || (build_logical && poly_uop_ndim(ctx, logical) < 0)))
     return NULL;
   PolyTensor *out =
@@ -2119,8 +2116,14 @@ static PolyTensor *tensor_dtype_result(
   return out;
 }
 
+PolyTensor *poly_tensor_promote_by_id(PolyCtx *ctx, PolyTensor *src, int dtype_id) {
+  PolyDType dt;
+  return poly_dtype_by_id(dtype_id, &dt)
+             ? tensor_dtype_result(ctx, src, dt, poly_uop_elementwise_promote) : NULL;
+}
+
 PolyTensor *poly_tensor_cast(PolyCtx *ctx, PolyTensor *src, PolyDType dtype) {
-  return tensor_dtype_result(ctx, src, dtype, false);
+  return tensor_dtype_result(ctx, src, dtype, poly_uop_cast);
 }
 
 PolyTensor *poly_tensor_bitcast(PolyCtx *ctx, PolyTensor *src, PolyDType target) {
@@ -2134,7 +2137,7 @@ PolyTensor *poly_tensor_bitcast(PolyCtx *ctx, PolyTensor *src, PolyDType target)
    * uop/ops.py:404-411). */
   if (poly_dtype_is_weak(source_dtype) || poly_dtype_is_weak(target_dtype)) return NULL;
   if (poly_dtype_eq(source_dtype, target_dtype)) return poly_tensor_retain(src);
-  return tensor_dtype_result(ctx, src, target, true);
+  return tensor_dtype_result(ctx, src, target, poly_uop_bitcast);
 }
 
 /* Pinned tinygrad Tensor._apply_uop (tensor.py:128-140) applies movement
@@ -2685,7 +2688,7 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   if (!device) device = poly_device_uop(ctx, fallback);
   PolyUOp *logical = NULL;
   PolyUOp *physical = tensor_empty_roots(
-      ctx, poly_dtype_strong((*p)->dtype), dims, ndim, device, l && *l ? &logical : NULL, NULL
+      ctx, poly_uop_commit_dtype(ctx, *p, POLY_VOID), dims, ndim, device, l && *l ? &logical : NULL, NULL
   );
   if (!physical) return false;
   *p = tensor_store_after(ctx, physical, *p);
@@ -2979,7 +2982,7 @@ PolyTensor *poly_tensor_clone(PolyCtx *ctx, PolyTensor *source, PolyDevice devic
    * RESHAPE/SHRINK graph to recover it. */
   PolyUOp *target_device = poly_device_uop(ctx, device);
   PolyTensor *target = tensor_empty_uop_result(
-      ctx, poly_dtype_strong(source->uop_physical->dtype), dims, ndim, target_device, inputs, 1
+      ctx, poly_uop_commit_dtype(ctx, source->uop_physical, POLY_VOID), dims, ndim, target_device, inputs, 1
   );
   if (!target) return NULL;
   if (!tensor_clone_into(ctx, target, source, target_device)) {
@@ -3763,7 +3766,7 @@ static PolyUOp *pool2d_root(
   memcpy(reg_pads, pads, 2 * nk * sizeof(int64_t));
   if (ceil_mode && !apply_ceil_mode(shape, ndim, k, s, d, nk, pads)) return NULL;
   PolyUOp *minimum = NULL;
-  if (!average && !poly_dtype_bound_const(ctx, x->dtype, true, &minimum)) return NULL;
+  if (!average && !poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, x, POLY_VOID), true, &minimum)) return NULL;
   PolyUOp *pooled =
       pool_padded(ctx, x, k, nk, s, d, pads, average ? poly_arg_float(0) : minimum->arg);
   if (!pooled) return NULL;
@@ -7212,7 +7215,7 @@ PolyUOp *poly_sum_axes_root_dtype(
   PolyDType acc_dt;
   if (dtype) {
     acc_dt = *dtype;
-  } else if (!poly_sum_acc_dtype(input_dt, &acc_dt))
+  } else if (!poly_sum_acc_dtype(poly_uop_commit_dtype(ctx, x, POLY_VOID), &acc_dt))
     return NULL;
   PolyUOp *acc_x = poly_dtype_eq(input_dt, acc_dt) ? x : poly_uop_cast(ctx, x, acc_dt);
   if (!acc_x) return NULL;
@@ -7249,6 +7252,8 @@ PolyUOp *poly_reduce_axes_root(
   }
   if (ndim == 0) n_axes = 0;
 
+  if (poly_dtype_is_weak(x->dtype)) x = poly_uop_cast(ctx, x, poly_uop_commit_dtype(ctx, x, POLY_VOID));
+  if (!x) return NULL;
   PolyUOp *reduced = poly_uop_reduce_axis(ctx, op, x, normalized, n_axes);
   if (!reduced) return NULL;
   if (keepdim && n_axes > 0) {
@@ -7307,7 +7312,7 @@ PolyUOp *poly_uop_mean_axes(PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_axes,
   }
   if (!count) return NULL;
   PolyDType acc;
-  if (!poly_sum_acc_dtype(x->dtype, &acc)) return NULL;
+  if (!poly_sum_acc_dtype(poly_uop_commit_dtype(ctx, x, POLY_VOID), &acc)) return NULL;
   PolyUOp *sum = poly_sum_axes_root(ctx, poly_uop_cast(ctx, x, acc), axes, n_axes, keepdim);
   PolyUOp *mean = poly_uop_div(ctx, sum, count);
   /* Pinned mean's integer output is explicitly float32, unlike sqrt/div's
@@ -9962,7 +9967,7 @@ static PolyUOp *pointwise_loss_reduce(PolyCtx *ctx, PolyUOp *x, int reduction) {
   if (reduction == 1) return pointwise_sum(ctx, x);
   if (reduction != 2) return NULL;
   PolyDType acc;
-  if (!poly_sum_acc_dtype(x->dtype, &acc)) return NULL;
+  if (!poly_sum_acc_dtype(poly_uop_commit_dtype(ctx, x, POLY_VOID), &acc)) return NULL;
   PolyUOp *numerator = pointwise_sum(ctx, poly_uop_cast(ctx, x, acc));
   PolyUOp *out = poly_uop_div(ctx, numerator, pointwise_numel(ctx, x));
   return out ? poly_uop_cast(ctx, out, poly_dtype_is_float(x->dtype) ? x->dtype : POLY_FLOAT32)
@@ -10183,7 +10188,7 @@ static PolyUOp *reduce_last(PolyCtx *ctx, PolyOps op, PolyUOp *x) {
   if (ndim <= 0) return NULL;
   int64_t axes[1] = {ndim - 1};
   if (op == POLY_OP_ADD) return poly_sum_axes_root(ctx, x, axes, 1, false);
-  PolyDType strong = poly_dtype_strong(x->dtype);
+  PolyDType strong = poly_uop_commit_dtype(ctx, x, POLY_VOID);
   PolyUOp *src = poly_dtype_eq(x->dtype, strong) ? x : poly_uop_cast(ctx, x, strong);
   return src ? poly_uop_reduce_axis(ctx, op, src, axes, 1) : NULL;
 }
@@ -10245,7 +10250,7 @@ PolyUOp *poly_uop_scatter_reduce(
   if (strcmp(reduce, "amax") == 0 || strcmp(reduce, "amin") == 0) {
     bool is_min = strcmp(reduce, "amin") == 0;
     PolyUOp *typed_fill = NULL;
-    if (!poly_dtype_bound_const(ctx, dt, !is_min, &typed_fill)) return NULL;
+    if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, src, POLY_VOID), !is_min, &typed_fill)) return NULL;
     /* `src.dtype.min/max` is a Python scalar at mixin/op.py:1133-1134.
      * Preserve bool, weakint, or weakfloat until _broadcasted promotes it. */
     PolyDType py_dt = poly_dtype_is_bool(dt) ? POLY_BOOL : poly_dtype_weak(dt);
@@ -10591,7 +10596,7 @@ static PolyUOp *logcumsumexp_root(PolyCtx *ctx, PolyUOp *x, int axis) {
   PolyUOp *ones = poly_uop_full_int_dtype(ctx, (int64_t[]){n, n}, 2, 1, POLY_BOOL);
   PolyUOp *mask = ones ? poly_uop_tril(ctx, ones, 0) : NULL;
   PolyUOp *lower = NULL;
-  if (!poly_dtype_bound_const(ctx, xt->dtype, true, &lower)) return NULL;
+  if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, xt, POLY_VOID), true, &lower)) return NULL;
   lower = poly_uop_const(
       ctx, lower->arg, poly_dtype_is_float(xt->dtype) ? POLY_WEAKFLOAT : POLY_WEAKINT
   );
@@ -10969,11 +10974,10 @@ PolyTensor *poly_tensor_full_from_value(
   if (!buffer)
     return poly_tensor_create_with_roots(ctx, value_uop, value_uop, POLY_TENSOR_VALUE, device);
 
-  /* Storage dtype is distinct from the value's dtype (Invalid is always bool).
-   * Inferred weak values cross empty_like(None) and commit a width. An
-   * explicitly requested weak dtype crosses UOp.new_buffer and fails instead
-   * (tinygrad/mixin/creation.py:61-85, tinygrad/uop/ops.py:814-827). */
-  PolyDType storage_dtype = dtype_explicit ? dtype : poly_dtype_strong(dtype);
+  /* full() commits the fill value even for an explicitly weak dtype. */
+  (void)dtype_explicit;
+  PolyDType storage_dtype = poly_dtype_is_weak(dtype)
+                                ? poly_uop_commit_dtype(ctx, value_uop, POLY_VOID) : dtype;
   PolyTensor *out = poly_tensor_empty(ctx, storage_dtype, dims, ndim, device);
   if (!out) return NULL;
   bool build_logical = poly_ctx_get_logical_policy(ctx) != POLY_LOGICAL_NEVER;
