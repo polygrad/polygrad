@@ -204,6 +204,29 @@ matched the earlier build bit for bit with kernel selection on and off.
 The [browser timing controls](../README.md#interpret-the-timing-controls)
 were inconclusive on this host. These results apply to Node.
 
+### Synchronous readback
+
+For a tensor that already has a buffer identity, the [JS frontend](../js/src/tensor.js)
+can borrow its wrapper during synchronous readback. The core already
+[preserves that identity](../src/mixin/elementwise.c) when making a tensor
+contiguous. Realization, device checks and the copy into caller-owned
+storage still run. [Async reads](../js/test/test_async_lifecycle.js)
+keep a separate owner so they can finish after the caller invokes
+`dispose()`.
+
+Using the same Node setup and seed as above, a separate eight-pair run
+of `pg-wasm-api` against `6a7c9882` measured the two changes together.
+
+| JIT replay with output readback | Before | After | Speedup |
+|---|---:|---:|---:|
+| 64 × 511 softmax | 145.1 µs | 105.6 µs | 1.37× |
+| 8 × 257 shifted softmax | 37.7 µs | 25.5 µs | 1.51× |
+| Attention | 265.2 µs | 249.1 µs | 1.06× |
+
+All eight pairs improved for each case. With identical Wasm binaries,
+the JS change alone gave a paired speedup of 1.14× on 64 × 511.
+Median first use for that shape was about 100 ms in both builds.
+
 ## Wasm attention
 
 [PG-DIV-111](../test/fixtures/parity_divergences.json) stores the

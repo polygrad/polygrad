@@ -2688,6 +2688,33 @@ async function runTensorTests(pg, createRuntime) {
     }))
   }
 
+  await testIf(pg.device !== 'webgpu', 'sync readback borrows realized tensors and copies their bytes', isolatedRuntime(async rt => {
+    const x = new rt.Tensor(new Float32Array([1, 2, 3, 4]))
+    const y = x.add(1).realize()
+    const view = y.reshape(2, 2)
+    const proto = rt.Tensor.prototype, read = proto._readBufferBytes
+    const readers = []
+    proto._readBufferBytes = function () {
+      readers.push(this)
+      return read.call(this)
+    }
+    let first, batch
+    try {
+      first = y.toArray()
+      batch = rt.Tensor.toTypedArrays(y, view)
+      assert(readers.length === 3 && readers[0] === y && readers[1] === y && readers[2] === view,
+        'sync readback created an unnecessary Tensor wrapper')
+      first[0] = 99
+      batch[0][1] = 77
+      assertClose(y.toArray(), [2, 3, 4, 5])
+    } finally {
+      proto._readBufferBytes = read
+      view.dispose(); y.dispose(); x.dispose()
+    }
+    assertClose(batch[0], [2, 77, 4, 5])
+    assertClose(batch[1], [2, 3, 4, 5])
+  }))
+
   await test('readback copy has no retained host shadow', isolatedRuntime(async pg => {
     const value = pg.Tensor.arange(4).cast('float32').add(1).contiguous()
     await value.realize()
