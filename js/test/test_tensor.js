@@ -4404,7 +4404,7 @@ async function runTensorTests(pg, createRuntime) {
           : input.dtype.startsWith('weak') ? input : input.cast(lhs.dtype)
         const choose = a.gt(b)
         const hi = choose.where(a, b), lo = choose.where(b, a), finite = hi.isfinite()
-        const tail = finite.where(lo, 0).sub(finite.where(hi, 0)).exp().log1p()
+        const tail = lo.sub(hi).exp().log1p()
         return a.isnan().where(a, b.isnan().where(b, hi.add(finite.where(tail, 0))))
       }
       const scalarFloat = value => new Tensor(value, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
