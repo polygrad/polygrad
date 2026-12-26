@@ -48,6 +48,8 @@ PolyUOp *poly_uop_kernel_opt(
 
 /* Dtype-ID adapters for bindings that cannot pass PolyDType by value. */
 PolyUOp *poly_uop_cast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
+PolyUOp *poly_uop_ccast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
+PolyUOp *poly_uop_cconst_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
 PolyUOp *poly_uop_bitcast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id);
 PolyUOp *poly_uop_buffer_by_id(PolyCtx *ctx, int dtype_id, int64_t size);
 PolyUOp *poly_uop_buffer_on_device_by_id(PolyCtx *ctx, int dtype_id, int64_t size, int device_id);

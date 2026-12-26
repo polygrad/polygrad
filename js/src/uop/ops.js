@@ -439,13 +439,13 @@ class UOp {
   sin() { return this._alu1('SIN') }
   reciprocal() { return this._alu1('RECIP') }
   trunc() { return this._alu1('TRUNC') }
-  cast(dtype) {
-    // Pinned tinygrad uop/ops.py:509-513: UOp.cast constructs CAST unless the
-    // dtype already matches. The C primitive owns that same canonicalization.
+  cast(dtype) { return this._cast(dtype, this.ffi.poly_uop_cast_by_id) }
+  ccast(dtype) { return this._cast(dtype, this.ffi.poly_uop_ccast_by_id) }
+  _cast(dtype, fn) {
     const dtypeIds = this.ffi.__polygradDtypeIds || {}
     const dtypeId = dtypeIds[String(dtype)]
     if (dtypeId === undefined || dtypeId < 0) throw new TypeError(`unknown dtype ${dtype}`)
-    const raw = this.ffi.poly_uop_cast_by_id(this.ctx, this.raw, dtypeId)
+    const raw = fn(this.ctx, this.raw, dtypeId)
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
   where(yes, no) {
@@ -521,7 +521,7 @@ function createBoundUopNamespace(runtime) {
         const raw = ffi.poly_uop_const_int_decimal(ctx, String(value))
         const valueUop = raw ? new UOp(ctx, ffi, raw) : null
         if (!valueUop || dtype === null) return valueUop
-        try { return valueUop.cast(dtype) } finally { valueUop.dispose() }
+        try { return valueUop.ccast(dtype) } finally { valueUop.dispose() }
       }
       if (dtype !== null && dtype !== undefined) {
         const dtypeId = dtypeIds[String(dtype)]

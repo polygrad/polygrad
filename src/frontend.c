@@ -560,6 +560,16 @@ PolyUOp *poly_uop_cast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id) {
   return poly_dtype_by_id(dtype_id, &target) ? poly_uop_cast(ctx, x, target) : NULL;
 }
 
+PolyUOp *poly_uop_ccast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id) {
+  PolyDType target;
+  return poly_dtype_by_id(dtype_id, &target) ? poly_uop_ccast(ctx, x, target) : NULL;
+}
+
+PolyUOp *poly_uop_cconst_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id) {
+  PolyDType target;
+  return poly_dtype_by_id(dtype_id, &target) ? poly_uop_cconst(ctx, x, target) : NULL;
+}
+
 PolyUOp *poly_uop_bitcast_by_id(PolyCtx *ctx, PolyUOp *x, int dtype_id) {
   PolyDType target;
   if (!ctx || !x || !poly_dtype_by_id(dtype_id, &target)) return NULL;
@@ -576,7 +586,7 @@ PolyUOp *poly_uop_range_by_id(PolyCtx *ctx, int64_t bound, int64_t axis_id, int 
              : NULL;
 }
 
-/* Dtype-ID conversion only; construction policy belongs to tensor.c. */
+/* Dtype-ID conversion only. Scalar conversion belongs to UOp.const. */
 PolyUOp *poly_uop_const_int_by_id(PolyCtx *ctx, int64_t value, int dtype_id) {
   PolyDType dtype;
   return poly_dtype_by_id(dtype_id, &dtype) ? poly_uop_const_int_dtype(ctx, value, dtype) : NULL;

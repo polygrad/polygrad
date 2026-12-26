@@ -8,6 +8,8 @@ the pointer for calls that accept a PolyUOp* argument.
 from __future__ import annotations
 
 import ctypes
+import functools
+import operator
 import hashlib
 import math
 from contextvars import ContextVar
@@ -134,6 +136,11 @@ def _argfix(*args):
             raise ValueError(f'bad arg {args}')
         return tuple(args[0])
     return args
+
+
+def _dtype_id(dtype):
+    name = to_dtype(dtype).name
+    return _DTYPE_IDS[INVERSE_DTYPES_DICT.get(name, name)]
 
 
 def _pair_array(pairs):
@@ -525,11 +532,7 @@ class UOp:
     def variable(name, min_val, max_val, dtype=dtypes.weakint, multiple_of=1, param=False, *, ctx=None):
         """Create Tinygrad's ALU-address-space BUFFER/PARAM variable."""
         ctx = _factory_context(ctx)
-        dtype = to_dtype(dtype)
-        dtype_name = INVERSE_DTYPES_DICT.get(dtype.name, dtype.name)
-        dtype_id = _ffi._lib.poly_dtype_id_by_name(dtype_name.encode('utf-8'))
-        if dtype_id < 0:
-            raise ValueError(f'unknown dtype {dtype}')
+        dtype_id = _dtype_id(dtype)
         # Endpoint types are independent of the variable dtype (ParamArg's PyConst).
         bounds = [UOp.const(v, ctx=ctx) for v in (min_val, max_val)]
         raw = _ffi._lib.poly_uop_variable_by_id(
@@ -640,10 +643,7 @@ class UOp:
 
     def bitcast(self, dtype):
         self._checked()
-        dt = to_dtype(dtype)
-        name = INVERSE_DTYPES_DICT.get(dt.name, dt.name)
-        return self._wrap(_ffi._lib.poly_uop_bitcast_by_id(
-            self.ctx, self.raw, _ffi._lib.poly_dtype_id_by_name(name.encode())))
+        return self._wrap(_ffi._lib.poly_uop_bitcast_by_id(self.ctx, self.raw, _dtype_id(dtype)))
 
     def const_like(self, b, dtype=None):
         value = UOp.const(b, self.dtype if dtype is None else dtype, ctx=self.ctx)
@@ -811,9 +811,22 @@ class UOp:
                     return UOp(self.ctx, raw)
         return self._coerce(value)
 
+    def ufix(self, x):
+        from ..tensor import Tensor
+        return x if isinstance(x, Tensor) else self._coerce(x)
+
+    def usum(self, *uops): return functools.reduce(operator.add, _argfix(*uops), self)
+    def uprod(self, *uops): return functools.reduce(operator.mul, _argfix(*uops), self)
+    def uand(self, *uops): return functools.reduce(operator.and_, _argfix(*uops), self)
+
+    def ccast(self, dtype):
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_ccast_by_id(self.ctx, self.raw, _dtype_id(dtype)))
+
     @staticmethod
     def cconst(b, dtype):
-        return UOp.const(b).cast(dtype)
+        u = UOp.const(b)
+        return u._wrap(_ffi._lib.poly_uop_cconst_by_id(u.ctx, u.raw, _dtype_id(dtype)))
 
     @staticmethod
     def const(b=..., dtype=None, *, value=..., ctx=None):
@@ -826,8 +839,7 @@ class UOp:
         ctx = _factory_context(ctx)
         if dtype is not None:
             dtype = to_dtype(dtype)
-            dtype_name = INVERSE_DTYPES_DICT.get(dtype.name, dtype.name)
-            dtype_id = _ffi._lib.poly_dtype_id_by_name(dtype_name.encode('utf-8'))
+            dtype_id = _dtype_id(dtype)
             # ctypes silently narrows Python integers before entering C.
             if isinstance(value, int) and not -(1 << 63) <= value < (1 << 63):
                 if dtype == dtypes.weakint:
@@ -840,7 +852,7 @@ class UOp:
                    else _ffi._lib.poly_uop_const_float_by_id(ctx, float(value), dtype_id))
             return UOp(ctx, raw) if raw else None
         if isinstance(value, bool):
-            dtype_id = _ffi._lib.poly_dtype_id_by_name(b'bool')
+            dtype_id = _DTYPE_IDS['bool']
             return UOp(ctx, _ffi._lib.poly_uop_const_int_by_id(ctx, int(value), dtype_id))
         if isinstance(value, int):
             raw = (_ffi._lib.poly_uop_const_int(ctx, value) if -(1 << 63) <= value < (1 << 63)
@@ -866,13 +878,8 @@ class UOp:
         return UOp(self.ctx, raw) if raw else None
 
     def cast(self, dtype):
-        dtype = to_dtype(dtype)
-        name = INVERSE_DTYPES_DICT.get(dtype.name, dtype.name)
-        dtype_id = _ffi._lib.poly_dtype_id_by_name(name.encode('utf-8'))
-        if dtype_id < 0:
-            raise ValueError(f'unknown dtype {dtype}')
-        raw = _ffi._lib.poly_uop_cast_by_id(self.ctx, self.raw, dtype_id)
-        return UOp(self.ctx, raw) if raw else None
+        self._checked()
+        return self._wrap(_ffi._lib.poly_uop_cast_by_id(self.ctx, self.raw, _dtype_id(dtype)))
 
     def __add__(self, other):
         return self._alu2('ADD', other)
@@ -953,6 +960,11 @@ class UOp:
 
     def bitwise_and(self, other):
         return self._alu2('AND', other)
+
+    __and__ = bitwise_and
+
+    def __rand__(self, other):
+        return self._coerce(other).bitwise_and(self)
 
     def bitwise_or(self, other):
         return self._alu2('OR', other)

@@ -2418,7 +2418,7 @@ print('leaving_live_instance')
             (Tensor.empty(2, dtype="float32"), 1, "weakint"),
         ]
         for source, value, dtype in cases:
-            scalar = source._ensure_tensor(value)
+            scalar = source.ufix(value)
             assert scalar.dtype is getattr(dtypes, dtype)
             assert scalar.uop_logical.op_name == "CONST"
             assert scalar.uop_physical.op_name == "CONST"

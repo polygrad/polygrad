@@ -1765,6 +1765,25 @@ TEST(uop, concrete_literals_state_width_on_the_cast) {
   PASS();
 }
 
+TEST(uop, constant_casts_allow_explicit_width) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *flag = poly_uop_const_int_dtype(ctx, 1, POLY_BOOL);
+  PolyUOp *three = poly_uop_const_int(ctx, 3);
+  PolyUOp *sum = poly_uop_add(ctx, three, three);
+  ASSERT_PTR_EQ(poly_uop_ccast(ctx, flag, POLY_BOOL), flag);
+  PolyUOp *forced = poly_uop_cconst(ctx, flag, POLY_BOOL);
+  ASSERT_NOT_NULL(forced);
+  ASSERT_EQ(forced->op, POLY_OP_CAST);
+  ASSERT_PTR_EQ(forced->src[0], flag);
+  ASSERT_PTR_EQ(
+      poly_uop_ccast(ctx, poly_uop_const_int(ctx, 259), POLY_UINT8),
+      poly_uop_cast(ctx, three, POLY_UINT8)
+  );
+  ASSERT_PTR_EQ(poly_uop_ccast(ctx, sum, POLY_UINT8), poly_uop_cast(ctx, sum, POLY_UINT8));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, default_literal_helpers_match_current_uop_const) {
   /* Current UOp.const infers weak kinds and converts values through an
    * explicit target dtype (uop/ops.py:609-615, dtype.py:77-82). */

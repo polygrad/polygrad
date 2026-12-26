@@ -1624,42 +1624,34 @@ class Tensor:
         if any(t is not None and _ptr_value(t._ctx) != _ptr_value(self._ctx) for t in others):
             raise ValueError('Tensor operand belongs to another Runtime; operands must belong to the same Polygrad context')
 
-    def _ensure_tensor(self, other):
-        if isinstance(other, Tensor):
-            if _ptr_value(other._ctx) != _ptr_value(self._ctx):
+    usum, uprod, uand = UOp.usum, UOp.uprod, UOp.uand
+
+    def ufix(self, x):
+        if isinstance(x, Tensor):
+            if _ptr_value(x._ctx) != _ptr_value(self._ctx):
                 raise ValueError('Tensor operands must belong to the same Polygrad context')
-            return other
-        if isinstance(other, (Variable, BoundVariable)):
-            other = other.uop
-        if isinstance(other, UOp):
-            dt = other.dtype
-            if not (dtypes.is_int(dt) or dt in dtypes.weaks):
-                raise TypeError(f'Tensor op does not accept {dt} UOp scalars')
-            return Tensor(other, _ctx=self._ctx, device=self._device)
-        if isinstance(other, np.generic):
-            other = other.item()
-        if isinstance(other, (bool, int, float)):
-            const_dtype = dtypes.from_py(other)
-            const_dtype_name = _dtype_name(const_dtype, default='float32')
-            dt = to_dtype(const_dtype_name)
-            normalized = dt.const(other)
-            dtype_id = _dtype_id(const_dtype_name)
-            if dtypes.is_bool(dt) or dtypes.is_int(dt):
-                int_value = int(bool(normalized)) if dtypes.is_bool(dt) else int(normalized)
-                if int_value < I64_MIN or int_value > I64_MAX:
-                    raise ValueError(f'scalar {int_value} is out of int64 range')
+            return x
+        if isinstance(x, (Variable, BoundVariable)):
+            x = x.uop
+        if isinstance(x, UOp):
+            return Tensor.const(x, _ctx=self._ctx)
+        if isinstance(x, np.generic):
+            x = x.item()
+        if isinstance(x, (bool, int, float)):
+            name = dtypes.from_py(x).name
+            dtype_id = _DTYPE_IDS[name]
+            if isinstance(x, int):
+                if not I64_MIN <= x <= I64_MAX:
+                    return Tensor.const(x, _ctx=self._ctx)
                 tensor = _ffi._lib.poly_tensor_const_int_by_id(
-                    self._ctx, int_value, dtype_id, _device_id(self._device)
+                    self._ctx, x, dtype_id, _device_id(self._device)
                 )
             else:
                 tensor = _ffi._lib.poly_tensor_const_float_by_id(
-                    self._ctx, float(normalized), dtype_id, _device_id(self._device)
+                    self._ctx, x, dtype_id, _device_id(self._device)
                 )
-            return _created_tensor(
-                self._ctx, tensor, const_dtype_name, self._device,
-                'C-owned internal scalar Tensor construction',
-            )
-        raise TypeError(f'Cannot convert {type(other)} to Tensor')
+            return _created_tensor(self._ctx, tensor, name, self._device, 'C-owned internal scalar Tensor construction')
+        raise TypeError(f'Cannot convert {type(x)} to Tensor')
 
     def const_like(self, b=..., dtype=None, *, value=...):
         """Pinned CreationMixin.const_like: typed CONST broadcast to this shape."""
@@ -1684,7 +1676,7 @@ class Tensor:
     # --- Element-wise arithmetic ---
 
     def _broadcasted(self, other, reverse=False):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         a, b = (other, self) if reverse else (self, other)
         dt = least_upper_dtype(a.dtype, b.dtype)
         def promote(t):
@@ -1695,13 +1687,13 @@ class Tensor:
         return promote(a), promote(b)
 
     def _binary_operands(self, other, reverse=False):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         x, y = (other, self) if reverse else (self, other)
         return x, y, _broadcast_shape_pair(self._ctx, x.shape, y.shape)
 
     def _binop(self, other, op_name, reverse=False):
         """Build a binary Tensor ALU from ordered current operand occurrences."""
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         x, y = (other, self) if reverse else (self, other)
         core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS[op_name], x._tensor, y._tensor)
         result = self._make_result_from_core(core, None) if core else None
@@ -1882,7 +1874,7 @@ class Tensor:
         return a - a.div(b, rounding_mode='trunc') * b
 
     def masked_fill(self, mask, value):
-        return self._ensure_tensor(mask).where(value, self)
+        return self.ufix(mask).where(value, self)
 
     def __rtruediv__(self, other):
         return self.div(other, reverse=True)
@@ -1937,11 +1929,11 @@ class Tensor:
         return self._binop(other, 'CMPLT')
 
     def __eq__(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_eq(self._ctx, self._tensor, other._tensor), None)
 
     def __ne__(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_ne(self._ctx, self._tensor, other._tensor), None)
 
     def __gt__(self, other):
@@ -1950,11 +1942,11 @@ class Tensor:
         return self._binop(other, 'CMPLT', reverse=True)
 
     def __ge__(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_ge(self._ctx, self._tensor, other._tensor), None)
 
     def __le__(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_le(self._ctx, self._tensor, other._tensor), None)
 
     def ne(self, x=..., *, other=...):
@@ -1971,8 +1963,8 @@ class Tensor:
         # host-scalar conversion. C owns branch promotion and ALU shape
         # inference for both frontends (mixin/elementwise.py:422-434).
         ref = x if isinstance(x, Tensor) else y if isinstance(y, Tensor) else self
-        x = x if isinstance(x, Tensor) else ref._ensure_tensor(x)
-        y = y if isinstance(y, Tensor) else ref._ensure_tensor(y)
+        x = x if isinstance(x, Tensor) else ref.ufix(x)
+        y = y if isinstance(y, Tensor) else ref.ufix(y)
         core = _ffi._lib.poly_tensor_alu3(
             self._ctx, _ffi.OPS['WHERE'], self._tensor, x._tensor, y._tensor
         )
@@ -1994,8 +1986,8 @@ class Tensor:
     def clamp(self, min_=None, max_=None):
         if min_ is None and max_ is None:
             raise RuntimeError("at least one of 'min_' or 'max_' must not be None")
-        lo = self._ensure_tensor(min_) if min_ is not None else None
-        hi = self._ensure_tensor(max_) if max_ is not None else None
+        lo = self.ufix(min_) if min_ is not None else None
+        hi = self.ufix(max_) if max_ is not None else None
         return self._make_result_from_core(_ffi._lib.poly_tensor_clamp(
             self._ctx, self._tensor, lo._tensor if lo is not None else None,
             hi._tensor if hi is not None else None), None)
@@ -2133,17 +2125,17 @@ class Tensor:
         return self._make_result_from_core(core, self.shape)
 
     def celu(self, alpha=1.0):
-        alpha = self._ensure_tensor(alpha)
+        alpha = self.ufix(alpha)
         core = _ffi._lib.poly_tensor_celu(self._ctx, self._tensor, alpha._tensor)
         return self._make_result_from_core(core, None)
 
     def selu(self, alpha=1.6732632423543772, gamma=1.0507009873554805):
-        alpha, gamma = self._ensure_tensor(alpha), self._ensure_tensor(gamma)
+        alpha, gamma = self.ufix(alpha), self.ufix(gamma)
         core = _ffi._lib.poly_tensor_selu(self._ctx, self._tensor, alpha._tensor, gamma._tensor)
         return self._make_result_from_core(core, None)
 
     def isclose(self, other, rtol=1e-5, atol=1e-8, equal_nan=False):
-        other, rtol, atol = (self._ensure_tensor(v) for v in (other, rtol, atol))
+        other, rtol, atol = (self.ufix(v) for v in (other, rtol, atol))
         core = _ffi._lib.poly_tensor_isclose(self._ctx, self._tensor, other._tensor, rtol._tensor, atol._tensor, bool(equal_nan))
         return self._make_result_from_core(core, None)
 
@@ -2151,13 +2143,13 @@ class Tensor:
         return self.isclose(other, rtol=rtol, atol=atol, equal_nan=equal_nan).all()
 
     def copysign(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         core = _ffi._lib.poly_tensor_copysign(self._ctx, self._tensor, other._tensor)
         return self._make_result_from_core(core, None)
 
     def lerp(self, end, weight):
         scalar_weight = not isinstance(weight, Tensor)
-        end, weight = self._ensure_tensor(end), self._ensure_tensor(weight)
+        end, weight = self.ufix(end), self.ufix(weight)
         core = _ffi._lib.poly_tensor_lerp(self._ctx, self._tensor, end._tensor, weight._tensor, scalar_weight)
         return self._make_result_from_core(core, None)
 
@@ -2170,17 +2162,17 @@ class Tensor:
 
     def binary_crossentropy_logits(self, Y, reduction='mean', pos_weight=None):
         reduction_id = self._loss_reduction_id(reduction)
-        Y = self._ensure_tensor(Y)
-        weight = self._ensure_tensor(pos_weight) if pos_weight is not None else None
+        Y = self.ufix(Y)
+        weight = self.ufix(pos_weight) if pos_weight is not None else None
         core = _ffi._lib.poly_tensor_binary_crossentropy_logits(
             self._ctx, self._tensor, Y._tensor, weight._tensor if weight is not None else None, reduction_id)
         return self._make_result_from_core(core, None)
 
     def nll_loss(self, Y, weight=None, ignore_index=None, reduction='mean'):
         reduction_id = self._loss_reduction_id(reduction)
-        Y = self._ensure_tensor(Y)
-        weight = self._ensure_tensor(weight) if weight is not None else None
-        ignore = self._ensure_tensor(ignore_index) if ignore_index is not None else None
+        Y = self.ufix(Y)
+        weight = self.ufix(weight) if weight is not None else None
+        ignore = self.ufix(ignore_index) if ignore_index is not None else None
         core = _ffi._lib.poly_tensor_nll_loss(
             self._ctx, self._tensor, Y._tensor, weight._tensor if weight is not None else None,
             ignore._tensor if ignore is not None else None, reduction_id)
@@ -2258,7 +2250,7 @@ class Tensor:
         return self._make_result_from_core(_ffi._lib.poly_tensor_relu6(self._ctx, self._tensor), self.shape)
 
     def leaky_relu(self, neg_slope=0.01):
-        slope = self._ensure_tensor(neg_slope)
+        slope = self.ufix(neg_slope)
         core = _ffi._lib.poly_tensor_leaky_relu_tensor(self._ctx, self._tensor, slope._tensor)
         return self._make_result_from_core(core, None)
 
@@ -2285,18 +2277,18 @@ class Tensor:
         return self.silu()
 
     def elu(self, alpha=1.0):
-        alpha = self._ensure_tensor(alpha)
+        alpha = self.ufix(alpha)
         return self._make_result_from_core(_ffi._lib.poly_tensor_elu_tensor(
             self._ctx, self._tensor, alpha._tensor), None)
 
     def logaddexp(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self._make_result_from_core(_ffi._lib.poly_tensor_logaddexp(
             self._ctx, self._tensor, other._tensor), None)
 
     def softplus(self, beta=1.0):
-        inverse = None if isinstance(beta, Tensor) else self._ensure_tensor(1 / beta)
-        beta = self._ensure_tensor(beta)
+        inverse = None if isinstance(beta, Tensor) else self.ufix(1 / beta)
+        beta = self.ufix(beta)
         return self._make_result_from_core(_ffi._lib.poly_tensor_softplus_tensor(
             self._ctx, self._tensor, beta._tensor, inverse._tensor if inverse is not None else None), None)
 
@@ -2311,7 +2303,7 @@ class Tensor:
         return self._make_result_from_core(_ffi._lib.poly_tensor_hardswish(self._ctx, self._tensor), self.shape)
 
     def hardsigmoid(self, alpha=1 / 6, beta=0.5):
-        alpha, beta = self._ensure_tensor(alpha), self._ensure_tensor(beta)
+        alpha, beta = self.ufix(alpha), self.ufix(beta)
         return self._make_result_from_core(_ffi._lib.poly_tensor_hardsigmoid(
             self._ctx, self._tensor, alpha._tensor, beta._tensor), None)
 
@@ -2347,7 +2339,7 @@ class Tensor:
             raise ValueError('top_k is out of range')
         if not isinstance(temperature, Tensor) and not math.isfinite(float(temperature)):
             raise ValueError('temperature must be finite')
-        temp = self._ensure_tensor(temperature)
+        temp = self.ufix(temperature)
         try:
             if temp.numel() != 1:
                 raise ValueError('temperature must be scalar')
@@ -2589,11 +2581,11 @@ class Tensor:
         ) <= Tensor.arange(c, **opts)
 
     def triu(self, diagonal=0):
-        diagonal = self._ensure_tensor(diagonal)
+        diagonal = self.ufix(diagonal)
         return self._make_result_from_core(_ffi._lib.poly_tensor_triu_tensor(self._ctx, self._tensor, diagonal._tensor), None)
 
     def tril(self, diagonal=0):
-        diagonal = self._ensure_tensor(diagonal)
+        diagonal = self.ufix(diagonal)
         return self._make_result_from_core(_ffi._lib.poly_tensor_tril_tensor(self._ctx, self._tensor, diagonal._tensor), None)
 
     def squeeze(self, dim=None):
@@ -2853,7 +2845,7 @@ class Tensor:
             (self._resolve_dim(int(axis)),) if isinstance(axis, int) else
             tuple(self._resolve_dim(int(a)) for a in axis))
         arr, n = _int64_array(axes)
-        correction = self._ensure_tensor(correction)
+        correction = self.ufix(correction)
         return self._make_result_from_core(_ffi._lib.poly_tensor_var_axes(
             self._ctx, self._tensor, arr, n, bool(keepdim), correction._tensor), None)
 
@@ -3213,7 +3205,7 @@ class Tensor:
         )
 
     def triangular_solve(self, b, upper=False, transpose_a=False, unit_diagonal=False):
-        b = self._ensure_tensor(b)
+        b = self.ufix(b)
         core = _ffi._lib.poly_tensor_triangular_solve(
             self._ctx, self._tensor, b._tensor,
             int(bool(upper)), int(bool(transpose_a)), int(bool(unit_diagonal))
@@ -3242,7 +3234,7 @@ class Tensor:
         )
 
     def cholesky_solve(self, b, upper=False):
-        b = self._ensure_tensor(b)
+        b = self.ufix(b)
         core = _ffi._lib.poly_tensor_cholesky_solve(
             self._ctx, self._tensor, b._tensor, int(bool(upper))
         )
@@ -3256,7 +3248,7 @@ class Tensor:
         )
 
     def solve(self, b):
-        b = self._ensure_tensor(b)
+        b = self.ufix(b)
         core = _ffi._lib.poly_tensor_solve(self._ctx, self._tensor, b._tensor)
         if not core:
             raise ValueError(f'cannot solve A.shape={self.shape} and b.shape={b.shape}')
@@ -3280,7 +3272,7 @@ class Tensor:
 
     def lstsq(self, b, rcond=None):
         """Minimum-norm least-squares solution with the same relative cutoff as pinv."""
-        b = self._ensure_tensor(b)
+        b = self.ufix(b)
         if rcond is None:
             core = _ffi._lib.poly_tensor_lstsq(self._ctx, self._tensor, b._tensor)
         else:
@@ -3296,7 +3288,7 @@ class Tensor:
         return self.matmul(other)
 
     def __rmatmul__(self, other):
-        other = self._ensure_tensor(other)
+        other = self.ufix(other)
         return self.matmul(other, reverse=True)
 
     def linear(self, weight, bias=None, dtype=None):
@@ -3364,8 +3356,8 @@ class Tensor:
         return self._make_result_from_core(core, _shape_from_uop(self._ctx, self._core_uop_raw(core)))
 
     def conv_transpose2d(self, weight, bias=None, groups=1, stride=1, dilation=1, padding=0, output_padding=0):
-        if not isinstance(weight, Tensor): weight = self._ensure_tensor(weight)
-        if bias is not None and not isinstance(bias, Tensor): bias = self._ensure_tensor(bias)
+        if not isinstance(weight, Tensor): weight = self.ufix(weight)
+        if bias is not None and not isinstance(bias, Tensor): bias = self.ufix(bias)
         nk = len(weight.shape) - 2
         strides, dilations = _make_tuple(stride, nk), _make_tuple(dilation, nk)
         assert len(dilations) == nk, 'stride/dilation mismatch'
@@ -3387,9 +3379,9 @@ class Tensor:
 
     def conv2d(self, weight, bias=None, groups=1, stride=1, dilation=1, padding=0, dtype=None):
         if not isinstance(weight, Tensor):
-            weight = self._ensure_tensor(weight)
+            weight = self.ufix(weight)
         if bias is not None and not isinstance(bias, Tensor):
-            bias = self._ensure_tensor(bias)
+            bias = self.ufix(bias)
 
         hw = weight.shape[2:]
         s = _make_tuple(stride, len(hw))
@@ -3471,7 +3463,7 @@ class Tensor:
         """Pinned sparse loss uses the last class axis, unlike cross_entropy."""
         target = _required_arg(Y, target, 'Y', 'target')
         assert 0 <= label_smoothing <= 1, 'label_smoothing must be in [0, 1]'
-        target = self._ensure_tensor(target)
+        target = self.ufix(target)
         if _device_mismatch(target.device, self.device):
             raise RuntimeError('loss inputs must be on the same device')
         core = _ffi._lib.poly_tensor_sparse_categorical_crossentropy(
@@ -3482,7 +3474,7 @@ class Tensor:
     def binary_crossentropy(self, Y=..., reduction='mean', *, target=...):
         target = _required_arg(Y, target, 'Y', 'target')
         reduction_id = self._loss_reduction_id(reduction)
-        target = self._ensure_tensor(target)
+        target = self.ufix(target)
         core = _ffi._lib.poly_tensor_binary_crossentropy(self._ctx, self._tensor, target._tensor, reduction_id)
         return self._make_result_from_core(core, None)
 

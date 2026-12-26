@@ -570,6 +570,10 @@ def bind(lib):
     lib.poly_uop_cast_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_uop_causal_mask_offset.restype = ctypes.c_void_p
     lib.poly_uop_causal_mask_offset.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_uop_ccast_by_id.restype = ctypes.c_void_p
+    lib.poly_uop_ccast_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    lib.poly_uop_cconst_by_id.restype = ctypes.c_void_p
+    lib.poly_uop_cconst_by_id.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_uop_ceil.restype = ctypes.c_void_p
     lib.poly_uop_ceil.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_celu.restype = ctypes.c_void_p

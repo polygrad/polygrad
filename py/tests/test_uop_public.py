@@ -26,6 +26,34 @@ def test_public_uop_identity_and_traversal():
         three.alu(Ops.STORE, two)
 
 
+@pytest.mark.parametrize("base", [UOp, Tensor])
+def test_elementwise_operand_folds(base):
+    x = base.const(7)
+    assert x.usum() is x
+    for result, op, expected in [(x.usum(1, 2), Ops.ADD, 10), (x.uprod([1, 2]), Ops.MUL, 14),
+                                 (x.uand(6, 3), Ops.AND, 2)]:
+        assert isinstance(result, base)
+        t = result if base is Tensor else Tensor(result)
+        assert t.uop.op is op and t.uop.src[0].op is op and t.item() == expected
+    with pytest.raises(ValueError):
+        x.uprod([1], 2)
+    scalar, other = UOp.const(1., dtypes.float32), Tensor.const(2)
+    assert x.ufix(other) is other
+    wrapped = x.ufix(scalar)
+    assert isinstance(wrapped, base)
+    assert (wrapped.uop if base is Tensor else wrapped) == scalar
+
+
+def test_constant_casts():
+    assert UOp.const(259).ccast(dtypes.uint8) == UOp.const(3, dtypes.uint8)
+    flag = UOp.const(True)
+    assert flag.ccast(dtypes.bool) == flag
+    forced = UOp.cconst(True, dtypes.bool)
+    assert forced.op is Ops.CAST and forced.src == (flag,) and forced.val is True
+    x = UOp.const(3) + 1
+    assert x.ccast(dtypes.float32) == x.cast(dtypes.float32)
+
+
 def test_uop_boundaries_and_index_metadata():
     i = UOp.range(4, axis_id=3, axis_type=AxisType.LOOP)
     assert i.get_idx() is i and i.get_valid().val is True

@@ -5168,6 +5168,38 @@ static napi_value napi_poly_uop_causal_mask_offset(napi_env env, napi_callback_i
   PolyUOp *a2 = get_external_nullable(env, argv[2]);
   return make_external(env, poly_uop_causal_mask_offset(a0, a1, a2));
 }
+static napi_value napi_poly_uop_ccast_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_uop_ccast_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  return make_external(env, poly_uop_ccast_by_id(a0, a1, a2));
+}
+static napi_value napi_poly_uop_cconst_by_id(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_uop_cconst_by_id: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  int32_t a2;
+  napi_value v2;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[2], &v2));
+  NAPI_CALL(env, napi_get_value_int32(env, v2, &a2));
+  return make_external(env, poly_uop_cconst_by_id(a0, a1, a2));
+}
 static napi_value napi_poly_uop_ceil(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;

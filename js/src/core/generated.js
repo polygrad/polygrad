@@ -425,6 +425,8 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_buffer_on_device_by_id: (a0, a1, a2, a3) => Module._poly_uop_buffer_on_device_by_id((a0 || 0), Number(a1), integer64(a2, false), Number(a3)),
   poly_uop_cast_by_id: (a0, a1, a2) => Module._poly_uop_cast_by_id((a0 || 0), (a1 || 0), Number(a2)),
   poly_uop_causal_mask_offset: (a0, a1, a2) => Module._poly_uop_causal_mask_offset((a0 || 0), (a1 || 0), (a2 || 0)),
+  poly_uop_ccast_by_id: (a0, a1, a2) => Module._poly_uop_ccast_by_id((a0 || 0), (a1 || 0), Number(a2)),
+  poly_uop_cconst_by_id: (a0, a1, a2) => Module._poly_uop_cconst_by_id((a0 || 0), (a1 || 0), Number(a2)),
   poly_uop_ceil: (a0, a1) => Module._poly_uop_ceil((a0 || 0), (a1 || 0)),
   poly_uop_celu: (a0, a1, a2) => Module._poly_uop_celu((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_uop_cholesky: (a0, a1, a2) => Module._poly_uop_cholesky((a0 || 0), (a1 || 0), Number(a2)),

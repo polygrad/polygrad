@@ -3446,6 +3446,16 @@ static PolyUOp *const_dtype(PolyCtx *ctx, PolyArg val, PolyDType dt) {
   return scalar ? poly_uop_cast(ctx, scalar, dt) : NULL;
 }
 
+PolyUOp *poly_uop_ccast(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
+  return x && x->op == POLY_OP_CONST ? const_dtype(ctx, x->arg, target)
+                                     : poly_uop_cast(ctx, x, target);
+}
+
+/* v0.15 cconst records a requested width even when cast(bool) would fold. */
+PolyUOp *poly_uop_cconst(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
+  return ctx && x ? poly_uop1(ctx, POLY_OP_CAST, target, x, poly_arg_none()) : NULL;
+}
+
 PolyUOp *poly_uop_const_int_dtype(PolyCtx *ctx, int64_t value, PolyDType dt) {
   return const_dtype(ctx, poly_arg_int(value), dt);
 }
@@ -3542,6 +3552,7 @@ PolyUOp *poly_uop_identity_element(PolyCtx *ctx, PolyOps op, PolyDType dtype) {
 PolyUOp *poly_uop_stack(PolyCtx *ctx, PolyUOp **src, int n_src) {
   if (!ctx || n_src < 0 || n_src > UINT16_MAX || (n_src > 0 && !src)) return NULL;
   if (n_src == 0) return poly_uop(ctx, POLY_OP_STACK, POLY_VOID, NULL, 0, poly_arg_none());
+  if (!src[0]) return NULL;
 
   /* Current UOp._mop(Ops.STACK) derives promo_dtype(src), converts scalar
    * CONST arguments directly to that dtype, and casts other non-invalid
@@ -3557,13 +3568,9 @@ PolyUOp *poly_uop_stack(PolyCtx *ctx, PolyUOp **src, int n_src) {
   if (!promoted) return NULL;
   for (int i = 0; i < n_src; i++) {
     PolyUOp *u = src[i];
-    if (uop_base_is_invalid(u) || poly_dtype_eq(u->dtype, dtype)) {
-      promoted[i] = u;
-    } else if (u->op == POLY_OP_CONST) {
-      promoted[i] = poly_uop_const(ctx, u->arg, dtype);
-    } else {
-      promoted[i] = poly_uop1(ctx, POLY_OP_CAST, dtype, u, poly_arg_none());
-    }
+    promoted[i] = poly_dtype_eq(u->dtype, dtype) || uop_base_is_invalid(u)
+                      ? u
+                      : poly_uop_ccast(ctx, u, dtype);
     if (!promoted[i]) {
       if (promoted != inline_src) free(promoted);
       return NULL;

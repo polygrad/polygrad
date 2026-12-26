@@ -23,7 +23,7 @@
 /* Promotion follows the value edge. A shape operand can share the same
  * interned CONST and must retain its integer kind. */
 static PolyUOp *remint_weak_const(PolyCtx *ctx, PolyUOp *u, PolyDType dt) {
-  if (u->op == POLY_OP_CONST) return poly_uop_const_like_dtype(ctx, u, u->arg, dt);
+  if (u->op == POLY_OP_CONST) return poly_uop_ccast(ctx, u, dt);
   PolyUOp **src = poly_compiler_malloc((size_t)u->n_src * sizeof(*src));
   if (!src) return NULL;
   memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));

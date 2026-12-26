@@ -540,6 +540,9 @@ PolyUOp *poly_uop_const_like_bool(PolyCtx *ctx, PolyUOp *ref, bool val);
 
 PolyUOp *poly_uop_identity_element(PolyCtx *ctx, PolyOps op, PolyDType dtype);
 
+PolyUOp *poly_uop_ccast(PolyCtx *ctx, PolyUOp *x, PolyDType target);
+PolyUOp *poly_uop_cconst(PolyCtx *ctx, PolyUOp *x, PolyDType target);
+
 PolyUOp *poly_uop_cast(PolyCtx *ctx, PolyUOp *x, PolyDType target);
 
 /* UOp.bitcast keeps identity for an equal dtype; shape validation belongs
