@@ -1249,11 +1249,10 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
     if (in_ndim < 0) {
       return make_entry_none(ctx);
     }
-    if (in_ndim == 0) {
-      return make_entry_scalar(ctx);
-    }
     int out_sz = poly_dtype_itemsize(u->dtype);
     int in_sz = poly_dtype_itemsize(u->src[0]->dtype);
+    /* A scalar has no final axis to rescale. */
+    if (in_ndim == 0) return out_sz == in_sz ? make_entry_scalar(ctx) : make_entry_none(ctx);
     if (out_sz != in_sz && in_sz > 0 && out_sz > 0) {
       int64_t dims[POLY_MAX_DIMS];
       PolyUOp *dim_uops[POLY_MAX_DIMS];

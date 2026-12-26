@@ -196,6 +196,30 @@ def test_negative_zero_fill(dtype):
     assert integer.pad_to(2, value=-0.).dtype == integer.dtype
 
 
+def test_identity_padding_and_scalar_bitcast():
+    x = Tensor.empty(3, dtype=dtypes.u16)
+    assert x.pad(((0, 0),), value=-0.) is x
+    for target in (dtypes.u32, dtypes.u8):
+        with pytest.raises(RuntimeError, match='unsupported size in bitcast'):
+            Tensor.empty((), dtype=dtypes.u16).bitcast(target)
+
+
+def test_symbolic_integer_index():
+    x = Tensor.arange(12).reshape(3, 4)
+    for i in (-1, 0, 1):
+        v = Variable('i', -1, 1).bind(i)
+        np.testing.assert_array_equal(x[v, Tensor([0, 1, 2])].numpy(), np.arange(12).reshape(3, 4)[i, :3])
+
+
+def test_advanced_write_broadcasts_into_selected_shape():
+    x = Tensor.zeros(3, dtype=dtypes.int).contiguous()
+    x[Tensor([0, 1, 2])] = Tensor([[7, 8, 9]])
+    assert x.tolist() == [7, 8, 9]
+    with pytest.raises(ValueError, match='broadcast'):
+        x[Tensor([0])] = Tensor([1, 2])
+    assert x.tolist() == [7, 8, 9]
+
+
 def test_assign_broadcast_weak_value():
     rhs = (Tensor([5, 6]) + Tensor.arange(2) == 7).where(0, 1).pad(((1, 0),))
     target = Tensor.full((2, 3), 42, dtype="int32").contiguous().realize()

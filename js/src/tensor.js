@@ -1572,6 +1572,14 @@ function createBoundTensorClass(runtime) {
 
     // --- Internal helpers ---
 
+    _movementResult(core) {
+      if (core && uopKey(tensorUop(core)) === uopKey(this._currentUopRaw())) {
+        ffi.poly_tensor_release(core)
+        return this
+      }
+      return this._makeResultFromCore(core)
+    }
+
     _makeResultFromCore(coreTensor, forcedDtype) {
       if (!coreTensor) {
         this._requireLive()
@@ -2465,8 +2473,7 @@ function createBoundTensorClass(runtime) {
         fn = this._rt._core.ffi.poly_tensor_pad_value_int
       } else if (typeof value === 'number') fn = this._rt._core.ffi.poly_tensor_pad_value_float
       else throw new TypeError(`pad value must be boolean or number, got ${typeof value}`)
-      const core = fn(this._ctx, this._tensor, flat, arg.length, value)
-      return this._makeResultFromCore(core)
+      return this._movementResult(fn(this._ctx, this._tensor, flat, arg.length, value))
     }
 
     flip(axis, ...args) {
@@ -3561,11 +3568,7 @@ function createBoundTensorClass(runtime) {
       const {args, owners} = this._indexArgs(idx)
       const core = ffi.poly_tensor_getitem(this._ctx, this._tensor, ...args)
       if (!core) throw new RangeError('cannot broadcast indices or unsupported indexing shape')
-      if (uopKey(tensorUop(core)) === uopKey(this._currentUopRaw())) {
-        ffi.poly_tensor_release(core)
-        return this
-      }
-      return this._makeResultFromCore(core)
+      return this._movementResult(core)
     }
 
     setitem(indices, value) {

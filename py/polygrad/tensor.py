@@ -2380,6 +2380,12 @@ class Tensor:
 
     # --- Movement ops ---
 
+    def _movement_result(self, core, shape):
+        if core and core == self._tensor:
+            _ffi._lib.poly_tensor_release(core)
+            return self
+        return self._make_result_from_core(core, shape)
+
     def reshape(self, shape, *args):
         shape = _argfix(shape, *args)
         shape = tuple(s if s is not None else self.shape[i] for i, s in enumerate(shape))
@@ -2404,12 +2410,12 @@ class Tensor:
             if not core:
                 raise ValueError(f"size mismatch, can't reshape ({self.shape}) -> ({shape})")
             current = self._core_uop_raw(core)
-            return self._make_result_from_core(
+            return self._movement_result(
                 core, _shape_from_uop(self._ctx, current)
             )
         arr, n = _int64_array(shape)
         core = _ffi._lib.poly_tensor_reshape(self._ctx, self._tensor, arr, n)
-        return self._make_result_from_core(core, shape)
+        return self._movement_result(core, shape)
 
     def permute(self, order, *args):
         # Direct port of pinned mixin/movement.py:195-211.
@@ -2423,7 +2429,7 @@ class Tensor:
         arr, n = _int64_array(order)
         new_shape = tuple(self.shape[i] for i in order)
         core = _ffi._lib.poly_tensor_permute(self._ctx, self._tensor, arr, n)
-        return self._make_result_from_core(core, new_shape)
+        return self._movement_result(core, new_shape)
 
     def expand(self, shape, *args):
         shape = _normalize_expand_shape(self.shape, _argfix(shape, *args))
@@ -2437,12 +2443,12 @@ class Tensor:
             if not core:
                 raise RuntimeError('poly_tensor_expand_uop failed')
             current = self._core_uop_raw(core)
-            return self._make_result_from_core(
+            return self._movement_result(
                 core, _shape_from_uop(self._ctx, current)
             )
         dims, n = _int64_array(shape)
         core = _ffi._lib.poly_tensor_expand(self._ctx, self._tensor, dims, n)
-        return self._make_result_from_core(core, shape)
+        return self._movement_result(core, shape)
 
     def shrink(self, arg):
         """Shrink by (start, end) pairs; None leaves that axis unchanged."""
@@ -2471,7 +2477,7 @@ class Tensor:
             raise ValueError(f'invalid shrink {arg} for {shape}')
         new_shape = (_shape_from_uop(self._ctx, self._core_uop_raw(core)) if symbolic
                      else tuple(end - start for start, end in arg))
-        return self._make_result_from_core(core, new_shape)
+        return self._movement_result(core, new_shape)
 
     def shrink_to(self, shape, *args):
         shape = _argfix(shape, *args)
@@ -2503,7 +2509,7 @@ class Tensor:
         core = _ffi._lib.poly_tensor_pad_mode(self._ctx, self._tensor, flat, n, {'circular': 1, 'reflect': 2, 'replicate': 3}[mode])
         if not core:
             raise ValueError(f'invalid {mode} padding {pairs} for {self.shape}')
-        return self._make_result_from_core(core, None)
+        return self._movement_result(core, None)
 
     def _pad_constant(self, arg, value):
         arg = tuple((0, 0) if p is None else tuple(p) for p in arg)
@@ -2521,7 +2527,7 @@ class Tensor:
             raise TypeError(f"pad value must be bool, int, or float, got {type(value).__name__}")
         core = fn(self._ctx, self._tensor, flat, n, scalar)
         new_shape = tuple(s + b + a for s, (b, a) in zip(self.shape, arg))
-        return self._make_result_from_core(core, new_shape)
+        return self._movement_result(core, new_shape)
 
     def flip(self, axis, *args):
         axes = tuple(axis) if isinstance(axis, (tuple, list)) else (axis,)
@@ -2533,7 +2539,7 @@ class Tensor:
             return self
         arr, n = _int64_array(axes)
         core = _ffi._lib.poly_tensor_flip(self._ctx, self._tensor, arr, n)
-        return self._make_result_from_core(core, self.shape)
+        return self._movement_result(core, self.shape)
 
     def _pool(self, kernel_size, stride=1, dilation=1):
         k = _make_tuple(kernel_size, len(kernel_size) if not isinstance(kernel_size, int) else 2)
@@ -3540,7 +3546,7 @@ class Tensor:
             elif isinstance(index, int) or _is_symbolic_bound(index):
                 if isinstance(size, int) and isinstance(index, int) and not -size <= index < size:
                     raise IndexError(f'index={index} is out of bounds with size={size}')
-                start = index if index >= 0 else size + index
+                start = size + index if isinstance(index, int) and index < 0 else index
                 extent, kind = 1, 1
             elif isinstance(index, slice):
                 if not all(v is None or isinstance(v, int) or _is_symbolic_bound(v) for v in (index.start, index.stop, index.step)):
@@ -3583,10 +3589,7 @@ class Tensor:
         core = _ffi._lib.poly_tensor_getitem(self._ctx, self._tensor, *args)
         if not core:
             raise IndexError('cannot broadcast indices or unsupported indexing shape')
-        if core == self._tensor:
-            _ffi._lib.poly_tensor_release(core)
-            return self
-        return self._make_result_from_core(core, None)
+        return self._movement_result(core, None)
 
     def __setitem__(self, indices, value):
         if self.dtype in dtypes.weaks:
@@ -3597,6 +3600,8 @@ class Tensor:
         rc = _ffi._lib.poly_tensor_setitem(self._ctx, self._tensor, *args, value._tensor)
         if rc == -6:
             raise IndexError('cannot broadcast indices')
+        if rc == -1:
+            raise ValueError('cannot broadcast assigned value or unsupported indexing shape')
         if rc:
             raise RuntimeError({-2: "can't setitem on a tensor with other uses",
                                 -3: 'setitem dtype mismatch',

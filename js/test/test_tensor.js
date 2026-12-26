@@ -9300,6 +9300,21 @@ async function runTensorTests(pg, createRuntime) {
     })
   }
 
+  await test('movement identity, scalar bitcasts and indexed write broadcasting', async () => {
+    const x = Tensor.zeros([3], {dtype: 'int32'}).contiguous()
+    assert(x.pad([[0, 0]], 'constant', -0) === x, 'identity padding must preserve the wrapper')
+    x.setitem(new Tensor([0, 1, 2]), new Tensor([[7, 8, 9]]))
+    assertClose(await x.toArray(), [7, 8, 9], 0)
+    let invalid
+    try { x.setitem(new Tensor([0]), new Tensor([1, 2])) } catch (e) { invalid = e }
+    assert(invalid && /broadcast/.test(invalid.message), 'cannot enlarge the indexed destination')
+    for (const dtype of ['uint32', 'uint8']) {
+      invalid = null
+      try { Tensor.empty([], {dtype: 'uint16'}).bitcast(dtype) } catch (e) { invalid = e }
+      assert(invalid && /unsupported size in bitcast/.test(invalid.message), 'no scalar axis to rescale')
+    }
+  })
+
   await test('indexed owners: last duplicate write and live use rejection', async () => {
     const x = new Tensor([0., 1., 2., 3.])
     x.setitem(new Tensor([1, 1, 3]), new Tensor([7., 8., 9.]))

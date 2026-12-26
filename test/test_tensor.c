@@ -6417,6 +6417,65 @@ TEST(tensor, indexed_owners_scalar_tensor_index) {
   PASS();
 }
 
+TEST(tensor, scalar_bitcast_requires_same_width) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_UINT16, NULL, 0, POLY_DEVICE_CPU);
+  bool ok = x && !poly_tensor_bitcast(ctx, x, POLY_UINT32) &&
+            !poly_tensor_bitcast(ctx, x, POLY_UINT8) && poly_tensor_bitcast(ctx, x, POLY_INT16);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(tensor, no_op_padding_preserves_handle) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){3}, 1, POLY_DEVICE_CPU);
+  PolyTensor *pad = poly_tensor_pad_value_float(ctx, x, (int64_t[][2]){{0, 0}}, 1, -0.0);
+  bool ok = x && pad == x && x->owner_refs == 2;
+  poly_tensor_release(pad);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(tensor, symbolic_int_index_normalizes_negative_bindings) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){3}, 1, POLY_DEVICE_INTERP);
+  int kind = POLY_INDEX_INT;
+  int64_t step = 1;
+  PolyUOp *var = poly_uop_variable(ctx, "i", poly_arg_int(-1), poly_arg_int(1), POLY_WEAKINT, 1, false);
+  PolyUOp *size = poly_uop_const_int(ctx, 1);
+  bool ok = x && var && poly_buffer_write(ctx, x->uop_physical, (float[]){9, 8, 7}, 12) == 0;
+  for (int i = -1; ok && i < 2; i++) {
+    PolyUOp *index = poly_uop_bind(ctx, var, i);
+    PolyTensor *out = poly_tensor_getitem(ctx, x, &kind, &index, &size, &step, (PolyTensor *[]){NULL}, 1);
+    float got;
+    ok = out && poly_tensor_read(ctx, out, &got, sizeof(got)) == 0 && got == (i < 0 ? 7 : 9 - i);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(tensor, advanced_write_broadcasts_into_selected_shape) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_INT32, (int64_t[]){3}, 1, POLY_DEVICE_INTERP);
+  PolyTensor *idx = poly_tensor_empty(ctx, POLY_INT32, (int64_t[]){3}, 1, POLY_DEVICE_INTERP);
+  PolyTensor *v = poly_tensor_empty(ctx, POLY_INT32, (int64_t[]){1, 3}, 2, POLY_DEVICE_INTERP);
+  PolyUOp *start = poly_uop_const_int(ctx, 0), *size = poly_uop_const_int(ctx, 3);
+  int kind = POLY_INDEX_TENSOR;
+  int64_t step = 1;
+  int32_t got[3], values[] = {7, 8, 9};
+  bool ok = x && idx && v && !poly_buffer_write(ctx, x->uop_physical, (int32_t[]){0, 0, 0}, 12) &&
+            !poly_buffer_write(ctx, idx->uop_physical, (int32_t[]){0, 1, 2}, 12) &&
+            !poly_buffer_write(ctx, poly_uop_buffer(ctx, v->uop_physical), values, 12) &&
+            !poly_tensor_setitem(ctx, x, &kind, &start, &size, &step, &idx, 1, v) &&
+            !poly_tensor_read(ctx, x, got, sizeof(got)) && !memcmp(got, values, sizeof(got));
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(tensor, indexed_owners_lifetime_and_admission) {
   for (int logical = 0; logical < 2; logical++) {
     PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();

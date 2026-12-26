@@ -154,7 +154,6 @@ int poly_tensor_unary_builds_logical(PolyCtx *ctx, PolyTensor *src) {
   return poly_tensor_result_builds_logical(ctx, inputs, 1);
 }
 
-static PolyUOp *broadcast_to_exact(PolyCtx *ctx, PolyUOp *x, PolyUOp **target_dims, int ndim);
 static PolyUOp *pad_value_arg(
     PolyCtx *ctx,
     PolyUOp *x,
@@ -2267,6 +2266,15 @@ int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes)
   return rc;
 }
 
+static PolyTensor *movement_result(
+    PolyCtx *ctx, PolyTensor *src, PolyUOp *logical, PolyUOp *physical
+) {
+  /* Identity movement preserves Tensor state, including grad and is_param. */
+  if (physical && physical == src->uop_physical && logical == src->uop_logical)
+    return poly_tensor_retain(src);
+  return poly_tensor_unary_result(ctx, src, logical, physical);
+}
+
 PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, const int64_t *dims, int ndim) {
   PolyTensor *inputs[1] = {src};
   int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);
@@ -2275,7 +2283,7 @@ PolyTensor *poly_tensor_reshape(PolyCtx *ctx, PolyTensor *src, const int64_t *di
   if (!current) return NULL;
   PolyUOp *physical = poly_uop_reshape(ctx, current, dims, ndim);
   PolyUOp *logical = build_logical ? poly_uop_reshape(ctx, src->uop_logical, dims, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_reshape_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim) {
@@ -2295,7 +2303,7 @@ PolyTensor *poly_tensor_reshape_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dim
   if (!physical || poly_uop_ndim(ctx, physical) != ndim ||
       (build_logical && (!logical || poly_uop_ndim(ctx, logical) != ndim)))
     return NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_expand(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int ndim) {
@@ -2306,7 +2314,7 @@ PolyTensor *poly_tensor_expand(PolyCtx *ctx, PolyTensor *src, int64_t *dims, int
   if (!current) return NULL;
   PolyUOp *physical = poly_uop_expand(ctx, current, dims, ndim);
   PolyUOp *logical = build_logical ? poly_uop_expand(ctx, src->uop_logical, dims, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_expand_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims, int ndim) {
@@ -2321,7 +2329,7 @@ PolyTensor *poly_tensor_expand_uop(PolyCtx *ctx, PolyTensor *src, PolyUOp **dims
   PolyUOp *physical = poly_uop_expand_symbolic(ctx, current, dims, ndim);
   PolyUOp *logical =
       build_logical ? poly_uop_expand_symbolic(ctx, src->uop_logical, dims, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_permute(PolyCtx *ctx, PolyTensor *src, int64_t *perm, int ndim) {
@@ -2332,7 +2340,7 @@ PolyTensor *poly_tensor_permute(PolyCtx *ctx, PolyTensor *src, int64_t *perm, in
   if (!current) return NULL;
   PolyUOp *physical = poly_uop_permute(ctx, current, perm, ndim);
   PolyUOp *logical = build_logical ? poly_uop_permute(ctx, src->uop_logical, perm, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_shrink(PolyCtx *ctx, PolyTensor *src, int64_t (*pairs)[2], int ndim) {
@@ -2343,7 +2351,7 @@ PolyTensor *poly_tensor_shrink(PolyCtx *ctx, PolyTensor *src, int64_t (*pairs)[2
   if (!current) return NULL;
   PolyUOp *physical = poly_uop_shrink(ctx, current, pairs, ndim);
   PolyUOp *logical = build_logical ? poly_uop_shrink(ctx, src->uop_logical, pairs, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_shrink_uop(
@@ -2366,7 +2374,7 @@ PolyTensor *poly_tensor_shrink_uop(
   PolyUOp *physical = poly_uop_shrink_symbolic(ctx, current, starts, sizes, ndim);
   PolyUOp *logical =
       build_logical ? poly_uop_shrink_symbolic(ctx, src->uop_logical, starts, sizes, ndim) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_flip(PolyCtx *ctx, PolyTensor *src, int64_t *axes, int n_axes) {
@@ -2377,7 +2385,7 @@ PolyTensor *poly_tensor_flip(PolyCtx *ctx, PolyTensor *src, int64_t *axes, int n
   if (!current) return NULL;
   PolyUOp *physical = poly_uop_flip(ctx, current, axes, n_axes);
   PolyUOp *logical = build_logical ? poly_uop_flip(ctx, src->uop_logical, axes, n_axes) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 static PolyTensor *tensor_pad_value_arg(
@@ -2395,7 +2403,7 @@ static PolyTensor *tensor_pad_value_arg(
   PolyUOp *physical = pad_value_arg(ctx, current, pairs, ndim, value);
   PolyUOp *logical =
       build_logical ? pad_value_arg(ctx, src->uop_logical, pairs, ndim, value) : NULL;
-  return poly_tensor_unary_result(ctx, src, logical, physical);
+  return movement_result(ctx, src, logical, physical);
 }
 
 PolyTensor *poly_tensor_pad_value_bool(
@@ -2635,7 +2643,7 @@ done:
   return rc;
 }
 
-static PolyUOp *assign_value(PolyCtx *ctx, PolyUOp *target, PolyUOp *value) {
+static PolyUOp *broadcast_into(PolyCtx *ctx, PolyUOp *target, PolyUOp *value) {
   if (!target || !value) return NULL;
   int ndim = poly_uop_ndim(ctx, target);
   if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
@@ -2644,11 +2652,16 @@ static PolyUOp *assign_value(PolyCtx *ctx, PolyUOp *target, PolyUOp *value) {
     dims[i] = poly_uop_shape_dim(ctx, target, i);
     if (!dims[i]) return NULL;
   }
+  return poly_uop_expand_symbolic(ctx, value, dims, ndim);
+}
+
+static PolyUOp *assign_value(PolyCtx *ctx, PolyUOp *target, PolyUOp *value) {
+  PolyUOp *rhs = broadcast_into(ctx, target, value);
+  if (!rhs) return NULL;
   PolyDType dst = target->dtype;
   /* Tensor.assign broadcasts before promoting a weak RHS. A concrete
    * mismatch or a promotion that widens the destination is still an error. */
-  PolyUOp *rhs = broadcast_to_exact(ctx, value, dims, ndim);
-  if (!rhs || poly_dtype_eq(dst, rhs->dtype)) return rhs;
+  if (poly_dtype_eq(dst, rhs->dtype)) return rhs;
   PolyDType promoted;
   if (!poly_dtype_is_weak(rhs->dtype) || !poly_dtype_least_upper(dst, rhs->dtype, &promoted) ||
       !poly_dtype_eq(dst, promoted))
@@ -3299,10 +3312,6 @@ bool poly_broadcast_dim_equal(PolyUOp *a, PolyUOp *b) {
 
 /* Pinned MovementMixin._broadcast_to keeps symbolic dimensions in the
  * RESHAPE/EXPAND shape arguments (mixin/movement.py:116-127). */
-static PolyUOp *broadcast_to_exact(PolyCtx *ctx, PolyUOp *x, PolyUOp **target_dims, int ndim) {
-  return poly_uop_expand_symbolic(ctx, x, target_dims, ndim);
-}
-
 bool poly_uop_broadcast_pair(
     PolyCtx *ctx,
     PolyUOp **a,
@@ -3372,8 +3381,8 @@ bool poly_uop_broadcast_pair(
   }
   *out_ndim = nd;
 
-  *a = broadcast_to_exact(ctx, *a, exact_shape, nd);
-  *b = broadcast_to_exact(ctx, *b, exact_shape, nd);
+  *a = poly_uop_expand_symbolic(ctx, *a, exact_shape, nd);
+  *b = poly_uop_expand_symbolic(ctx, *b, exact_shape, nd);
   return *a != NULL && *b != NULL;
 }
 
@@ -4729,9 +4738,8 @@ static PolyUOp *masked_merge(
   return mask && values ? poly_uop_where(ctx, mask, values, self) : NULL;
 }
 
-static PolyUOp *index_normalize_tensor(PolyCtx *ctx, PolyUOp *index, int64_t size) {
-  PolyUOp *zero = poly_broadcast_shape_const(ctx, 0),
-          *bound = poly_broadcast_shape_const(ctx, size);
+static PolyUOp *normalize_index(PolyCtx *ctx, PolyUOp *index, PolyUOp *bound) {
+  PolyUOp *zero = poly_broadcast_shape_const(ctx, 0);
   return poly_uop_where(
       ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, index, zero), poly_uop_add(ctx, index, bound), index
   );
@@ -4794,7 +4802,7 @@ static PolyUOp *index_advanced(
     PolyUOp *flat = poly_uop_reshape(ctx, x, flattened, fn);
     PolyUOp *idx = poly_uop_where(ctx, valid, linear, poly_broadcast_shape_const(ctx, 0));
     /* Recursive single-Tensor indexing normalizes the constructed index too. */
-    idx = idx ? index_normalize_tensor(ctx, idx, total) : NULL;
+    idx = idx ? normalize_index(ctx, idx, poly_broadcast_shape_const(ctx, total)) : NULL;
     PolyUOp *out = flat && idx ? index_advanced(ctx, flat, dims, &idx, 1, NULL) : NULL;
     valid = poly_uop_reshape(ctx, valid, valid_shape, vn);
     return out && valid ? poly_uop_where(ctx, valid, out, poly_broadcast_shape_const(ctx, 0))
@@ -4852,9 +4860,9 @@ static PolyUOp *index_advanced(
     }
   }
   if (!value) return out;
-  PolyUOp *pair[] = {out, value}, *vd[POLY_MAX_DIMS];
-  int vn = poly_uop_broadcast_shape(ctx, pair, 2, vd, POLY_MAX_DIMS);
-  PolyUOp *vb = vn >= 0 ? broadcast_to_exact(ctx, value, vd, vn) : NULL;
+  /* Only the value can broadcast. Enlarging the selection also changes
+   * which index contributes the last write (Tinygrad eb316cf97). */
+  PolyUOp *vb = broadcast_into(ctx, out, value);
   for (int i = 0; vb && i < nt; i++)
     vb = poly_unsqueeze_axis(ctx, vb, (int)sum_axes[i]);
   int start = permuted ? 0 : dims[0];
@@ -4882,6 +4890,11 @@ static PolyUOp *index_view(
     if (m >= ndim || !starts[i] || !sizes[i] || steps[i] == 0 || steps[i] == INT64_MIN) return NULL;
     if (!poly_ctx_owns_ptr(ctx, starts[i]) || !poly_ctx_owns_ptr(ctx, sizes[i])) return NULL;
     ss[m] = starts[i];
+    if (kinds[i] == POLY_INDEX_INT && ss[m]->op != POLY_OP_CONST) {
+      /* A symbolic index can cross zero on replay. Keep the choice in the graph. */
+      ss[m] = normalize_index(ctx, ss[m], poly_uop_shape_dim(ctx, x, m));
+      if (!ss[m]) return NULL;
+    }
     sz[m] = sizes[i];
     stride[m] = steps[i] < 0 ? -steps[i] : steps[i];
     strided |= stride[m] != 1;
@@ -4952,7 +4965,7 @@ static PolyUOp *getitem_root(
           poly_uop_const_i64(poly_uop_shape_dim(ctx, x, d), &size) != 0)
         return NULL;
       dims[nt] = d;
-      tensors[nt++] = kinds[i] == POLY_INDEX_TENSOR ? index_normalize_tensor(ctx, t, size) : t;
+      tensors[nt++] = kinds[i] == POLY_INDEX_TENSOR ? normalize_index(ctx, t, poly_broadcast_shape_const(ctx, size)) : t;
     }
     if (kinds[i] != POLY_INDEX_INT) d++;
   }
@@ -4962,11 +4975,7 @@ static PolyUOp *getitem_root(
   } else if (!value)
     return x;
   else {
-    PolyUOp *shape[POLY_MAX_DIMS];
-    int nd = poly_uop_ndim(ctx, x);
-    for (int i = 0; i < nd; i++)
-      shape[i] = poly_uop_shape_dim(ctx, x, i);
-    x = broadcast_to_exact(ctx, value, shape, nd);
+    x = broadcast_into(ctx, x, value);
     if (!x) return NULL;
   }
 
@@ -5254,7 +5263,7 @@ PolyUOp *poly_uop_index_select(PolyCtx *ctx, PolyUOp *x, int dim, PolyUOp *index
   if (ndim <= 0 || !index || !poly_dtype_is_int(index->dtype)) return NULL;
   if (dim < 0) dim += ndim;
   if (dim < 0 || dim >= ndim) return NULL;
-  index = index_normalize_tensor(ctx, index, shape[dim]);
+  index = normalize_index(ctx, index, poly_broadcast_shape_const(ctx, shape[dim]));
   return index ? index_advanced(ctx, x, &dim, &index, 1, NULL) : NULL;
 }
 
@@ -6259,6 +6268,13 @@ static PolyTensor *rng_tensor_result(
   return out;
 }
 
+/* tensor_release_temporaries drops one reference per new handle. An
+ * identity operation returns a second reference to an existing one. */
+static PolyTensor *rng_local(PolyTensor *src, PolyTensor *result) {
+  if (result && result == src) poly_tensor_release(result);
+  return result;
+}
+
 /* Core-owned storage for the two uint32 seed/counter words. The backing bytes
  * live in the context arena, while the ordinary HOST BUFFER -> COPY(device)
  * topology stays identical to Tensor([..], device=.., dtype=uint32). */
@@ -6274,11 +6290,7 @@ static PolyTensor *rng_tensor_from_words(
   data[1] = word1;
   int64_t shape[1] = {2};
   PolyTensor *source = poly_tensor_from_host(ctx, data, 2 * sizeof(*data), POLY_UINT32, shape, 1);
-  PolyTensor *out = source ? poly_tensor_to_device(ctx, source, device) : NULL;
-  /* Identity to_device adds the returned owner to the same wrapper. Transfer
-   * the input owner now; distinct results keep it for call-local cleanup. */
-  if (out == source) poly_tensor_release(source);
-  return out;
+  return source ? rng_local(source, poly_tensor_to_device(ctx, source, device)) : NULL;
 }
 
 /* Current RandMixin literals enter through UOp.ufix as weak Python scalars;
@@ -6294,28 +6306,6 @@ static PolyTensor *rng_weakfloat(PolyCtx *ctx, double value) {
   return u ? rng_tensor_result(ctx, u, u, POLY_DEVICE_AUTO) : NULL;
 }
 
-/* Pinned Tensor.reshape returns the original Tensor when the requested shape
- * is already current (mixin/movement.py:145-164). Internal C composition must
- * preserve that wrapper-level no-op rather than manufacture a RESHAPE. */
-static PolyTensor *rng_reshape_if_needed(
-    PolyCtx *ctx,
-    PolyTensor *src,
-    const int64_t *shape,
-    int ndim
-) {
-  int build_logical = poly_tensor_unary_builds_logical(ctx, src);
-  if (build_logical < 0) return NULL;
-  int64_t logical_shape[POLY_MAX_DIMS], physical_shape[POLY_MAX_DIMS];
-  int physical_ndim = poly_uop_shape(ctx, src ? src->uop_physical : NULL, physical_shape);
-  int logical_ndim =
-      build_logical ? poly_uop_shape(ctx, src ? src->uop_logical : NULL, logical_shape) : -1;
-  if (!src || physical_ndim < 0 || (build_logical && logical_ndim < 0)) return NULL;
-  bool same = physical_ndim == ndim && (!build_logical || logical_ndim == ndim);
-  for (int i = 0; same && i < ndim; i++)
-    same = physical_shape[i] == shape[i] && (!build_logical || logical_shape[i] == shape[i]);
-  return same ? src : poly_tensor_reshape(ctx, src, (int64_t *)shape, ndim);
-}
-
 /* Pinned basic indexing applies one SHRINK and then the final reshape that
  * retains a slice dimension or collapses an integer index
  * (mixin/movement.py:63-113, mixin/__init__.py:121-146). */
@@ -6327,9 +6317,9 @@ static PolyTensor *rng_getitem_1d(
     bool collapse
 ) {
   int64_t pairs[1][2] = {{start, stop}};
-  PolyTensor *shrunk = poly_tensor_shrink(ctx, src, pairs, 1);
-  int64_t shape[1] = {stop - start};
-  return shrunk ? rng_reshape_if_needed(ctx, shrunk, shape, collapse ? 0 : 1) : NULL;
+  PolyTensor *shrunk = rng_local(src, poly_tensor_shrink(ctx, src, pairs, 1));
+  int64_t len = stop - start;
+  return shrunk ? rng_local(shrunk, poly_tensor_reshape(ctx, shrunk, &len, collapse ? 0 : 1)) : NULL;
 }
 
 PolyTensor *poly_tensor_cat(PolyCtx *ctx, PolyTensor **tensors, int n_tensors, int dim) {
@@ -6471,7 +6461,7 @@ static PolyTensor *rng_bits_to_one_two(PolyCtx *ctx, PolyTensor *bits, PolyDType
                                          : POLY_VOID;
   if (!bits || nmant == 0 || poly_dtype_eq(uint_dtype, POLY_VOID)) return NULL;
 
-  PolyTensor *uint_bits = poly_tensor_bitcast(ctx, bits, uint_dtype);
+  PolyTensor *uint_bits = rng_local(bits, poly_tensor_bitcast(ctx, bits, uint_dtype));
   PolyArg float_one_arg = poly_arg_none();
   bool have_float_one =
       poly_dtype_eq(dtype, POLY_BFLOAT16)
@@ -6483,9 +6473,6 @@ static PolyTensor *rng_bits_to_one_two(PolyCtx *ctx, PolyTensor *bits, PolyDType
   PolyTensor *shift = rng_weakint(ctx, dtype.bitsize - nmant);
   PolyTensor *mantissa =
       uint_bits && shift ? poly_tensor_alu2(ctx, POLY_OP_SHR, uint_bits, shift) : NULL;
-  /* Identity bitcast returns a second owned reference to `bits`; its only
-   * consumer is now built, so balance that C-local alias. */
-  if (uint_bits == bits) poly_tensor_release(uint_bits);
   PolyTensor *one_to_two = mantissa && float_one_bits
                                ? poly_tensor_alu2(ctx, POLY_OP_OR, mantissa, float_one_bits)
                                : NULL;
@@ -6507,7 +6494,8 @@ static PolyTensor *rng_bits_to_rand(
   PolyTensor *minus_one = rng_weakint(ctx, 1);
   PolyTensor *zero_to_one =
       selected && minus_one ? poly_tensor_alu2(ctx, POLY_OP_SUB, selected, minus_one) : NULL;
-  return zero_to_one ? rng_reshape_if_needed(ctx, zero_to_one, shape, ndim) : NULL;
+  return zero_to_one ? rng_local(zero_to_one, poly_tensor_reshape(ctx, zero_to_one, shape, ndim))
+                     : NULL;
 }
 
 static PolyTensor *rng_advance_counter_parts(
@@ -7062,11 +7050,11 @@ PolyTensor *poly_tensor_rand_like_dtype(
   PolyTensor *counts1 =
       counts0 && split ? poly_tensor_alu2(ctx, POLY_OP_ADD, counts0, split) : NULL;
   PolyTensor *bits = key && counts1 ? rng_threefry_random_bits(ctx, key, counts0, counts1) : NULL;
-  bits = bits ? poly_tensor_shrink_uop(ctx, bits, &zero, &num, 1) : NULL;
+  bits = bits ? rng_local(bits, poly_tensor_shrink_uop(ctx, bits, &zero, &num, 1)) : NULL;
   PolyTensor *values = bits ? rng_bits_to_one_two(ctx, bits, dtype) : NULL;
-  values = values ? poly_tensor_shrink_uop(ctx, values, &zero, &numel, 1) : NULL;
+  values = values ? rng_local(values, poly_tensor_shrink_uop(ctx, values, &zero, &numel, 1)) : NULL;
   values = values ? poly_tensor_alu2(ctx, POLY_OP_SUB, values, rng_weakint(ctx, 1)) : NULL;
-  out = values ? poly_tensor_reshape_uop(ctx, values, dims, ndim) : NULL;
+  out = values ? rng_local(values, poly_tensor_reshape_uop(ctx, values, dims, ndim)) : NULL;
   if (out && contiguous) out = poly_tensor_contiguous(ctx, out);
 done:;
   PolyTensor *keep[] = {out, state ? state->seed : NULL, state ? state->counter : NULL};
