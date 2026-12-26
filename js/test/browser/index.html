@@ -106,14 +106,8 @@ function installWebGpuAsyncTestAdapter(pg) {
     Tensor.toTypedArrays = Tensor.toTypedArraysAsync
     Tensor.__polyWebGpuTestAsyncPatched = true
   }
-  if (pg.jitAsync) {
-    const asyncJit = pg.jitAsync
-    if (pg.jit && pg.jit.stats) asyncJit.stats = pg.jit.stats
-    if (pg.jit && pg.jit.disposeAll) asyncJit.disposeAll = pg.jit.disposeAll
-    if (pg.jit && pg.jit.compile) asyncJit.compile = pg.jit.compile
-    if (pg.jit && pg.jit.compileAsync) asyncJit.compileAsync = pg.jit.compileAsync
-    pg.jit = asyncJit
-  }
+  // Change the entry point while preserving the runtime's JIT methods.
+  if (pg.jitAsync) pg.jit = Object.assign(pg.jitAsync, pg.jit)
   if (pg.compileAsync) pg.compile = pg.compileAsync
 
   const Model = pg.Model

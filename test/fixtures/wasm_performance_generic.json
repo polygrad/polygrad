@@ -72,7 +72,7 @@
         ]
       },
       "warm": {
-        "coreExports": 8,
+        "coreExports": 6,
         "coreImports": 9,
         "dispatches": 2,
         "allocationExports": 2
@@ -140,7 +140,7 @@
         ]
       },
       "warm": {
-        "coreExports": 8,
+        "coreExports": 6,
         "coreImports": 9,
         "dispatches": 2,
         "allocationExports": 2
@@ -220,7 +220,7 @@
         ]
       },
       "warm": {
-        "coreExports": 8,
+        "coreExports": 6,
         "coreImports": 9,
         "dispatches": 2,
         "allocationExports": 2
@@ -305,7 +305,7 @@
         ]
       },
       "warm": {
-        "coreExports": 8,
+        "coreExports": 6,
         "coreImports": 9,
         "dispatches": 2,
         "allocationExports": 2
@@ -390,7 +390,7 @@
         ]
       },
       "warm": {
-        "coreExports": 8,
+        "coreExports": 6,
         "coreImports": 9,
         "dispatches": 2,
         "allocationExports": 2

@@ -368,6 +368,13 @@ the learning rate. With a rate of 0.1, the first update moves the slope
 to 1.2 and the intercept to 0.4. The quickstart's `fit` repeats the
 calculation with the updated parameters.
 
+When two weights start from the same calculation, register them before
+building the loss. For example, after `const a = base.mul(.5), b = base.mul(.5)`, pass
+both to an optimizer or call `is_param_()` on each. Then `a.add(b.mul(3)).sum()`
+gives gradients 1 and 3. Once the loss uses a shared graph node, registering
+the weights cannot separate those contributions. To tie weights, reuse the
+same Tensor.
+
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first
 can silently drop the dependency and produce a missing or zero gradient.
@@ -383,7 +390,11 @@ use a weight that already changed. Use `optimizer.step()` on CPU or
 If two gradients read each other's parameters, as in `a.mul(b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
 realize the two gradients together with `await da.realizeAsync(db)`
-before the update.
+before the first update attempt.
+A rejected step cancels pending updates across the group. You can retry
+after fixing a validation or scheduling error. If execution fails after
+writes begin, restore parameters and optimizer state from a checkpoint.
+Cancellation cannot undo writes already sent to a device.
 
 For logging, keep `const grad = w.grad` after backward and save the values
 before the update with `const saved = grad ? [...await grad.toArrayAsync()] : null`.
@@ -1107,6 +1118,41 @@ try {
   step.dispose()
 }
 ```
+
+Replay rejects a change in training mode or scalar arguments before
+running captured writes. Use separate JIT functions for training and
+evaluation. Pass values that change between calls as Tensor inputs.
+
+State updates such as BatchNorm statistics run on each call even when
+the function returns only the loss. When a step clears a weight
+gradient before reading it, replay publishes the final gradient, including
+any clipping. Separate JIT functions can train the same weights this way.
+
+A reset at the start of a step discards pending gradients from earlier
+calls. With `zeroGrad()` at the end, a `backward()` between calls
+contributes to the next update. Replay accumulates into the current
+gradient buffer. A different slice or transpose can require a temporary
+copy. A direct read of a missing gradient still fails.
+
+If a JIT function calls `backward()` without reading any resulting gradients,
+it accumulates them all. Reading a result, including through an optimizer,
+selects the gradients the function needs. It skips unread gradients unless
+you supplied them before capture. A previous `backward()` or membership in
+another optimizer does not request a gradient.
+
+To use `x.grad` outside the step, read or return it inside the step, or
+supply an initial gradient before warmup. Realize it **before** the update
+if you need the derivative at the old weights. Reading a gradient with
+a skipped contribution raises an error, including when a second optimizer
+reads it. Set `x.grad = null` to start a new accumulation. Use `reset()`
+to recapture a step that needs different gradients.
+
+`Tensor.replace` and `loadStateDict` invalidate captures that use the
+replaced storage. If the previous weight is still a lazy expression,
+the runtime resets all its captures because the compiler can fuse
+the weight into a kernel. Assigning a new object to `model.weight`
+bypasses this check. Reset the JIT after such a change or pass the
+weight as an explicit input.
 
 Replay writes into the Tensor returned by capture. Keep it alive while
 you use the function. If you need a history, copy the values before

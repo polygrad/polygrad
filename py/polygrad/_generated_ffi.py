@@ -22,6 +22,14 @@ def bind(lib):
     lib.poly_get_transcendental.argtypes = []
     lib.poly_get_tune.restype = ctypes.c_int
     lib.poly_get_tune.argtypes = []
+    lib.poly_jit_bound_input.restype = ctypes.c_void_p
+    lib.poly_jit_bound_input.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_jit_rebind_grad_view.restype = ctypes.c_void_p
+    lib.poly_jit_rebind_grad_view.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_jit_set_author.restype = ctypes.c_int
+    lib.poly_jit_set_author.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+    lib.poly_jit_uses_tensor.restype = ctypes.c_bool
+    lib.poly_jit_uses_tensor.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_model_delete_metadata_key.restype = ctypes.c_int
     lib.poly_model_delete_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_model_get_metadata_key.restype = ctypes.c_void_p
@@ -30,6 +38,10 @@ def bind(lib):
     lib.poly_model_set_metadata_key.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
     lib.poly_model_set_optimizer_groups.restype = ctypes.c_int
     lib.poly_model_set_optimizer_groups.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.poly_optim_begin_step.restype = ctypes.c_int
+    lib.poly_optim_begin_step.argtypes = [ctypes.c_void_p]
+    lib.poly_optim_end_step.restype = ctypes.c_int
+    lib.poly_optim_end_step.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     lib.poly_set_debug_level.restype = ctypes.c_int
     lib.poly_set_debug_level.argtypes = [ctypes.c_int]
     lib.poly_set_max_kernel_buffers.restype = ctypes.c_int
@@ -40,6 +52,8 @@ def bind(lib):
     lib.poly_set_tune.argtypes = [ctypes.c_int]
     lib.poly_tensor_abs.restype = ctypes.c_void_p
     lib.poly_tensor_abs.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_accumulate_grad.restype = ctypes.c_int
+    lib.poly_tensor_accumulate_grad.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_acos.restype = ctypes.c_void_p
     lib.poly_tensor_acos.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_acosh.restype = ctypes.c_void_p
@@ -76,6 +90,8 @@ def bind(lib):
     lib.poly_tensor_atanh.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_avg_pool2d.restype = ctypes.c_void_p
     lib.poly_tensor_avg_pool2d.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_bool, ctypes.c_bool]
+    lib.poly_tensor_backward.restype = ctypes.c_int
+    lib.poly_tensor_backward.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     lib.poly_tensor_batchnorm.restype = ctypes.c_void_p
     lib.poly_tensor_batchnorm.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_tensor_batchnorm_apply.restype = ctypes.c_void_p
@@ -214,6 +230,10 @@ def bind(lib):
     lib.poly_tensor_gelu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_gelu_exact.restype = ctypes.c_void_p
     lib.poly_tensor_gelu_exact.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_grad.restype = ctypes.c_void_p
+    lib.poly_tensor_grad.argtypes = [ctypes.c_void_p]
+    lib.poly_tensor_grad_matches.restype = ctypes.c_int
+    lib.poly_tensor_grad_matches.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_gradient.restype = ctypes.c_void_p
     lib.poly_tensor_gradient.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_gradient_result.restype = ctypes.c_void_p
@@ -232,6 +252,8 @@ def bind(lib):
     lib.poly_tensor_instancenorm_apply.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_double]
     lib.poly_tensor_inv.restype = ctypes.c_void_p
     lib.poly_tensor_inv.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_is_param.restype = ctypes.c_bool
+    lib.poly_tensor_is_param.argtypes = [ctypes.c_void_p]
     lib.poly_tensor_isclose.restype = ctypes.c_void_p
     lib.poly_tensor_isclose.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
     lib.poly_tensor_isfinite.restype = ctypes.c_void_p
@@ -386,6 +408,10 @@ def bind(lib):
     lib.poly_tensor_sdpa.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.poly_tensor_selu.restype = ctypes.c_void_p
     lib.poly_tensor_selu.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_set_grad.restype = ctypes.c_int
+    lib.poly_tensor_set_grad.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_set_is_param.restype = ctypes.c_int
+    lib.poly_tensor_set_is_param.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     lib.poly_tensor_shrink.restype = ctypes.c_void_p
     lib.poly_tensor_shrink.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
     lib.poly_tensor_sigmoid.restype = ctypes.c_void_p

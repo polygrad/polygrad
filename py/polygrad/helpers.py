@@ -273,7 +273,7 @@ class _TrainingMode(ContextVar):
 
     @property
     def value(self):
-        return getattr(self._author, 'value', self._default)
+        return self._author.__dict__.get('value', self._default)
 
     @value.setter
     def value(self, value):

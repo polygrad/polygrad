@@ -41,6 +41,47 @@ async function runOptimTests(pg, filter = '') {
 
   console.log('\n== Optimizers ==')
 
+  await test('lifetime: equal initializers have independent gradient targets', async () => {
+    const x = new Tensor(Float32Array.of(2, 4))
+    await x.realizeAsync()
+    const a = x.mul(.5), b = x.mul(.5)
+    const opt = new pg.nn.optim.SGD([a, b, a], {lr:.125})
+    try {
+      assert(opt.params.length === 2)
+      a.add(b.mul(3)).sum().backward()
+      assertClose(await a.grad.toArrayAsync(), [1, 1])
+      assertClose(await b.grad.toArrayAsync(), [3, 3])
+      assertClose(await x.grad.toArrayAsync(), [2, 2])
+      await opt.stepAsync()
+      assertClose(await a.toArrayAsync(), [.875, 1.875])
+      assertClose(await b.toArrayAsync(), [.625, 1.625])
+    } finally {
+      await opt.dispose()
+      for (const t of [a, b, x]) t.dispose()
+    }
+  })
+
+  await test('lifetime: failed optimizer group leaves no update for retry', async () => {
+    const t = v => new Tensor(Float32Array.of(v))
+    const a = t(1), b = t(3)
+    a.grad = t(2)
+    const sgd = p => new pg.nn.optim.SGD([p], {lr:.125})
+    const left = sgd(a), right = sgd(b)
+    const group = new pg.nn.optim.OptimizerGroup(left, right)
+    try {
+      for (const mode of ['scheduleStep', 'step', 'stepAsync']) {
+        let rejected = false
+        try { await group[mode]() } catch (e) { rejected = /no gradient/.test(e.message) }
+        assert(rejected, 'missing second gradient should reject the group')
+        assertClose(await a.toArrayAsync(), [1], 0)
+      }
+      b.grad = t(4)
+      await Promise.all([left.stepAsync(), right.stepAsync()])
+      assertClose(await a.toArrayAsync(), [.75], 0)
+      assertClose(await b.toArrayAsync(), [2.5], 0)
+    } finally { await group.dispose() }
+  })
+
   await test('lifetime: RMSprop reads current gradients, square average and learning rate', async () => {
     for (const momentum of [0, .7]) {
       const p = new Tensor(Float32Array.of(.2, -.4, 1, -2)), g = new Tensor(new Float32Array(4))

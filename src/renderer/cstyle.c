@@ -1169,6 +1169,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (param_capacity && !params) goto fail;
   bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
   bool lane_memory = bitcast && c_scalar_lane_memory(ctx, uops, n);
+  int n_dots = 0;
 
   /* function parameter entries: (type_str, name_str, sort_key) */
   int n_params = 0;
@@ -1282,11 +1283,16 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       StrBuf vexpr;
       sb_init(&vexpr);
       sb_printf(&vexpr, "((%s){", dtype_s);
+      /* Independent dot products can vectorize together before their stores.
+       * Keep inline stores for GCC, where the temporaries increase spills. */
+      bool dots = u->n_src > 1 && poly_dtype_eq(u->dtype, POLY_FLOAT32);
       if (u->n_src > 0) {
         for (int j = 0; j < u->n_src; j++) {
           if (j) sb_puts(&vexpr, ",");
-          char *s = smap_get(&names, u->src[j]);
-          sb_puts(&vexpr, s);
+          PolyUOp *x = u->src[j];
+          dots = dots && x->op == POLY_OP_ADD && x->n_src == 2 && x->src[1]->op == POLY_OP_MUL &&
+                 (x->src[0]->op == POLY_OP_ADD || x->src[0]->op == POLY_OP_MUL);
+          sb_puts(&vexpr, smap_get(&names, x));
         }
       } else if (u->arg.kind == POLY_ARG_INT_TUPLE) {
         for (int j = 0; j < u->arg.int_tuple.n; j++) {
@@ -1295,7 +1301,23 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         }
       }
       sb_puts(&vexpr, "})");
-      smap_set(&names, u, vexpr.buf); /* takes ownership */
+      if (dots) {
+        char name[32];
+        snprintf(name, sizeof(name), "dot%d", n_dots++);
+        /* CC may be unset or a wrapper. Let the compiler that sees the
+         * kernel choose, including the native driver's GCC fallback. */
+        sb_printf(
+            &decls,
+            "#define %s_expr %s\n#ifdef __clang__\n  %s %s;\n"
+            "#else\n#define %s %s_expr\n#endif\n",
+            name, vexpr.buf, dtype_s, name, name, name
+        );
+        sb_printf(&body, "#ifdef __clang__\n%*s%s = %s_expr;\n#endif\n", depth * 2, "", name, name);
+        free(vexpr.buf);
+        smap_set(&names, u, strdup(name));
+      } else {
+        smap_set(&names, u, vexpr.buf); /* takes ownership */
+      }
       continue;
     }
 
@@ -1831,7 +1853,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     );
   }
 
-  /* PG-DIV-110. Polygrad's two ABI wrappers share this typed kernel.
+  /* PG-DIV-120. Polygrad's two ABI wrappers share this typed kernel.
    * Inlining can duplicate its loop and turn strided scalar loads into
    * expensive gathers in the copies. Keep one body on x86-64 Clang. */
   sb_puts(
@@ -1849,6 +1871,8 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   sb_puts(&out, ") {\n");
   if (decls.len > 0) sb_puts(&out, decls.buf);
   sb_puts(&out, body.buf);
+  for (int i = 0; i < n_dots; i++)
+    sb_printf(&out, "#undef dot%d_expr\n#undef dot%d\n", i, i);
   sb_puts(&out, "}\n");
 
   /* _call wrapper: takes void** and dispatches to the typed function */

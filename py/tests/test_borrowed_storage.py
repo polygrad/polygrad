@@ -42,3 +42,19 @@ def test_from_blob_runtime_and_invalid_storage():
             Tensor.from_blob(a.ctypes.data, (4,), device='INTERP')
     finally:
         pg.dispose()
+
+
+@pytest.mark.parametrize('contiguous', [False, True])
+def test_borrowed_seed_isolated_after_realize(contiguous):
+    with create(device='CPU') as rt:
+        host = np.array([1., 3., 5., 7.], np.float32)
+        src = rt.Tensor.from_blob(host.ctypes.data, host.shape, dtype=dtypes.float32)
+        seed = src[1:3]
+        a, b = rt.Tensor([1., 2.]), rt.Tensor([3., 4.])
+        (a + b).backward(seed.contiguous() if contiguous else seed)
+        a.grad.realize(b.grad)
+        host[:] = -53
+        a.grad.assign(a.grad + 1).realize()
+        np.testing.assert_array_equal(a.grad.numpy(), [4, 6])
+        np.testing.assert_array_equal(b.grad.numpy(), [3, 5])
+        np.testing.assert_array_equal(src.numpy(), [-53] * 4)

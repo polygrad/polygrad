@@ -5,9 +5,11 @@ import functools
 import dataclasses
 import ctypes
 import time
+import weakref
+from types import MethodType
 
 from . import _ffi
-from .helpers import JIT
+from .helpers import JIT, TRAINING
 from .runtime.owners import ContextOwners
 from .tensor import BoundVariable, Tensor, Variable, all_tensors, _jit_author as _author
 from polygrad.uop.ops import UOp
@@ -51,26 +53,32 @@ def _realize_return(ret, ctx=None):
     return tensors
 
 
+_SCALARS = frozenset((int, float, bool, complex, str, bytes, type(None)))
+
+
 def _input_tensors(args, kwargs):
     inputs, variables, names = [], [], []
     active = set()
 
-    def visit(path, obj):
+    def visit(path, obj, static=True):
         if isinstance(obj, Tensor):
             names.append(path)
             inputs.append(obj)
         elif isinstance(obj, (Variable, BoundVariable)):
             names.append((path, 'var'))
             variables.append(obj)
+        elif static and (type(obj) in _SCALARS or
+                         (type(obj).__module__ == 'numpy' and getattr(obj, 'ndim', None) == 0)):
+            # Scalars are baked into the trace. Include the type and the sign of zero.
+            names.append((path, type(obj), repr(obj)))
         else:
             if isinstance(obj, dict):
-                try:
-                    children = [(k, obj[k]) for k in sorted(obj)]
-                except TypeError as exc:
-                    raise JitError('JIT dictionary keys must be sortable') from exc
+                children = sorted(obj.items(), key=lambda kv: (type(kv[0]).__name__, repr(kv[0])))
             elif isinstance(obj, (tuple, list)):
                 children = enumerate(obj)
             elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+                # Mutable receiver metadata (such as call counters) isn't an argument.
+                static = False
                 children = ((f.name, getattr(obj, f.name)) for f in dataclasses.fields(obj))
             else:
                 return
@@ -78,17 +86,17 @@ def _input_tensors(args, kwargs):
                 raise JitError('cyclic JIT input')
             active.add(id(obj))
             for key, value in children:
-                visit((path, type(obj), key), value)
+                visit((path, type(obj), key), value, static)
             active.remove(id(obj))
 
     for i, arg in enumerate(args):
         visit(i, arg)
-    for name in sorted(kwargs):
+    for name in sorted(kwargs) if kwargs else ():
         visit(name, kwargs[name])
     return names, inputs, variables
 
 
-def _output_aliases(outputs, inputs):
+def _output_aliases(jit, outputs, inputs):
     lib = _ffi._lib
     def base(t):
         return lib.poly_tensor_jit_view_base(t._tensor)
@@ -96,7 +104,11 @@ def _output_aliases(outputs, inputs):
     aliases = {}
     for t in outputs:
         slot = slots.get(base(t))
-        if slot is None or id(t) in aliases:
+        if id(t) in aliases:
+            continue
+        if slot is None:
+            if lib.poly_jit_bound_input(jit, t._tensor):
+                aliases[id(t)] = (None, False, copy.copy(t))
             continue
         # A child library may return a retained argument in a distinct wrapper.
         # The caller owns that reference and may release it between replays.
@@ -249,13 +261,14 @@ def _input_info(names, inputs, explicit_var_bindings):
         tuple(names),
         tuple(tensor_info),
         tuple(_raw_int(raw) for raw, _ in var_bindings),
+        bool(TRAINING.value),
     )
     return signature, tuple(_raw_int(raw) for raw, _ in _merge_var_bindings(shape_bindings))
 
 
 def _tensor_array(inputs):
     n = len(inputs)
-    arr = (_ffi._ptr * max(1, n))()
+    arr = (_ffi._ptr * n)()
     for i, t in enumerate(inputs):
         if not t._tensor:
             raise JitError('JIT input Tensor has been disposed')
@@ -295,25 +308,25 @@ class TinyJit:
         self.fxn = fxn
         self._runtime = _runtime
         self.prune = bool(prune)
-        self.cnt = 0
-        self.captured = False
-        self.ret = None
-        self._aliases = {}
-        self._symbolic_outputs = ()
-        self.signature = None
-        self._shape_binding_keys = ()
         self._jit = None
-        self._ctx = None
-        self.call_count = 0
-        self.replay_count = 0
-        self.last_call_ms = 0.0
+        self.reset()
+
+    def __copy__(self):
+        return type(self)(self.fxn, prune=self.prune, _runtime=self._runtime)
+
+    def __deepcopy__(self, memo):
+        # A capture owns native state bound to the original callable.
+        ret = memo[id(self)] = type(self).__new__(type(self))
+        ret.__init__(copy.deepcopy(self.fxn, memo), prune=self.prune, _runtime=self._runtime)
+        return ret
 
     def reset(self):
         if self._jit:
             _ffi._lib.poly_jit_free(self._jit)
         self._jit = None
         self._ctx = None
-        self.cnt = 0
+        self._receivers = {}
+        self._retired_calls = 0
         self.captured = False
         self.ret = None
         self._aliases = {}
@@ -323,6 +336,12 @@ class TinyJit:
         self.call_count = 0
         self.replay_count = 0
         self.last_call_ms = 0.0
+
+    @property
+    def cnt(self):
+        # The class descriptor counts calls across receivers. Each
+        # capture advances from its own call_count, including after reset.
+        return self.call_count + self._retired_calls + sum(j.call_count for _, j in self._receivers.values())
 
     @property
     def schedule_count(self):
@@ -348,7 +367,23 @@ class TinyJit:
             pass
 
     def __get__(self, obj, objtype):
-        return functools.partial(self.__call__, obj)
+        if obj is None:
+            return self
+        # Identity, not equality, selects the weights. Keep the receiver out
+        # of its cached callable so deleting a layer releases its capture.
+        cache, key = self._receivers, id(obj)
+        if key in cache:
+            return MethodType(cache[key][1], obj)
+        jit = self.__copy__()
+
+        def forget(_):
+            self._retired_calls += self._receivers.pop(key)[1].call_count
+
+        try:
+            cache[key] = weakref.ref(obj, forget), jit
+        except TypeError:  # no weak-reference slot, cannot track id reuse
+            pass
+        return MethodType(jit, obj)
 
     def _raise_args_mismatch(self, names, inputs, explicit_var_bindings):
         # Current metadata is only needed for diagnostics after rejection.
@@ -362,14 +397,20 @@ class TinyJit:
         replayed = False
         # A positional Tensor list already has the required order, including
         # duplicate inputs. Native admission checks their current buffers.
-        positional = not kwargs and all(isinstance(t, Tensor) for t in args)
+        positional = not kwargs
+        if positional:
+            for t in args:
+                if not isinstance(t, Tensor):
+                    positional = False
+                    break
         names, inputs, variables = (range(len(args)), args, ()) if positional else _input_tensors(args, kwargs)
-        if self._runtime is not None and any(t._ctx != self._runtime._ctx for t in inputs):
-            raise JitError('JIT inputs must share the bound Runtime')
         # Zero-input programs use the ordinary Tensor factory's context.
         # An isolated context must own the JIT explicitly via Runtime.jit.
         if self._runtime is not None:
             ctx = self._runtime._ctx
+            for t in inputs:
+                if t._ctx != ctx:
+                    raise JitError('JIT inputs must share the bound Runtime')
         elif inputs:
             ctx = inputs[0]._ctx
         else:
@@ -381,16 +422,24 @@ class TinyJit:
             return ret
         explicit_var_bindings = _bound_var_items(variables, ctx) if variables else ()
         arr, n = _tensor_array(inputs)
-        if self.cnt < 2 and inputs:
+        if self.call_count < 2 and inputs:
             _check_input_status(_ffi._lib.poly_jit_prepare_inputs(inputs[0]._ctx, arr, n, True), inputs[0]._ctx)
 
-        if self.cnt == 0:
+        if self.call_count == 0:
             # Preserve explicit/shape Variable conflict rejection before the
             # first user callback, before a C capture owns its input signature.
             _input_info(names, inputs, explicit_var_bindings)
-            ret = self.fxn(*args, **kwargs)
-            _realize_return(ret, ctx)
-        elif self.cnt == 1:
+            warmup = _ffi._lib.poly_jit_new(ctx)
+            try:
+                if not warmup or _ffi._lib.poly_jit_set_author(warmup, True):
+                    raise JitError('having TinyJit inside another TinyJit is not supported')
+                ret = self.fxn(*args, **kwargs)
+                _realize_return(ret, ctx)
+                if _ffi._lib.poly_jit_end_capture(warmup, None, 0):
+                    raise _ffi.context_exception(ctx, 'JIT warmup failed', JitError)
+            finally:
+                _ffi._lib.poly_jit_free(warmup)
+        elif self.call_count == 1:
             sig, shape_binding_keys = _input_info(names, inputs, explicit_var_bindings)
             # Match tinygrad/engine/jit.py:278-284: reject nested capture
             # before allocating or replacing this wrapper's private C JIT.
@@ -417,7 +466,7 @@ class TinyJit:
                 live_arr, n_live = _live_tensor_array(ctx)
                 if _ffi._lib.poly_jit_end_capture(self._jit, live_arr, n_live) != 0:
                     raise _ffi.context_exception(ctx, 'JIT capture failed', JitError)
-                self._aliases = _output_aliases(outputs, inputs)
+                self._aliases = _output_aliases(self._jit, outputs, inputs)
                 if sig[2]:
                     self._symbolic_outputs = tuple(t for t in outputs if id(t) not in self._aliases)
                 self.ret = ret
@@ -435,6 +484,8 @@ class TinyJit:
         else:
             if not self.captured or not self._jit:
                 raise JitError('JIT has not captured')
+            if bool(TRAINING.value) != self.signature[3]:
+                raise JitError('training mode changed since capture')
             # Python owns argument names and explicit Variable arguments. C
             # validates the current Tensor views (including their variables)
             # and extracts current shape bindings. The captured keys here only
@@ -461,7 +512,7 @@ class TinyJit:
             if self._aliases:
                 aliases = {}
                 for key, (slot, owner, view) in self._aliases.items():
-                    source = inputs[slot]
+                    source = inputs[slot] if slot is not None else view
                     if owner:
                         # A retained extension result transfers one reference per call.
                         aliases[key] = source._make_result_from_core(_ffi._lib.poly_tensor_retain(source._tensor), None)
@@ -469,7 +520,8 @@ class TinyJit:
                     if view is None:
                         aliases[key] = source
                         continue
-                    core = _ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, source._tensor)
+                    core = (_ffi._lib.poly_tensor_rebind_jit_view(ctx, view._tensor, source._tensor)
+                            if slot is not None else _ffi._lib.poly_jit_rebind_grad_view(self._jit, view._tensor))
                     if not core:
                         raise JitError('cannot rebind JIT input view')
                     aliases[key] = source._make_result_from_core(core, None)
@@ -478,7 +530,6 @@ class TinyJit:
                 ret = _replay_return(ret, aliases)
             replayed = True
 
-        self.cnt += 1
         self.call_count += 1
         if replayed:
             self.replay_count += 1

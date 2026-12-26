@@ -39,6 +39,35 @@ def test_typed_softmax_after_subtraction(method, device):
         assert y.numpy()[0, 0] != y.numpy()[0, 1]
 
 
+@pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
+def test_half_normalization_long_row_and_gradient(device):
+    if device == 'CUDA' and not Device.cuda_available():
+        pytest.skip('poly_cuda_available() returned false')
+    with Runtime(device=device) as rt:
+        n = 65536
+        x = rt.Tensor(np.zeros(n, dtype=np.float16)).realize()
+        signs = np.tile(np.array([1., -1.], dtype=np.float16), n // 2)
+        seed = rt.Tensor(signs).realize()
+        p, log_p = x.softmax(), x.log_softmax()
+        dp, = p.gradient(x, gradient=seed)
+        dl, = log_p.gradient(x, gradient=seed)
+        assert p.dtype == log_p.dtype == dp.dtype == dl.dtype == dtypes.float16
+        np.testing.assert_array_equal(p.numpy(), 1. / n)
+        np.testing.assert_array_equal(log_p.numpy(), np.float16(-math.log(n)))
+        np.testing.assert_array_equal(dp.numpy(), signs.astype(np.float32) / n)
+        np.testing.assert_array_equal(dl.numpy(), signs)
+        np.testing.assert_array_equal(x.softmin(dtype=dtypes.float16).numpy(), 1. / n)
+        for method in ('softmax', 'log_softmax'):
+            narrowed = getattr(x.float(), method)(dtype=dtypes.float16)
+            assert narrowed.dtype == dtypes.float16
+            np.testing.assert_array_equal(narrowed.numpy(), 1. / n if method == 'softmax' else np.float16(-math.log(n)))
+        # A finite difference between half logits can exceed the range of half.
+        extreme = rt.Tensor(np.array([65504., -65504.], dtype=np.float16)).realize()
+        out = extreme.log_softmax(dtype=dtypes.float32)
+        assert out.dtype == dtypes.float32
+        np.testing.assert_array_equal(out.numpy(), [0., -131008.])
+
+
 def test_shared_tensor_constructor_and_matmul():
     x = Tensor([[1., 2.]], 'CPU', dtypes.float32)
     w = Tensor([[3.], [4.]], device='CPU')
@@ -1991,7 +2020,7 @@ x = Tensor.ones(3, 3)
 for copier in (copy.copy, copy.deepcopy):
     y = copier(x)
     assert y._tensor != x._tensor, 'copy aliased a mutable C Tensor handle'
-    assert y.uop.raw == x.uop.raw
+    assert (y.uop.raw == x.uop.raw) == (copier is copy.copy)
     x.dispose()
     gc.collect()
     assert y.tolist() == [[1., 1., 1.]] * 3
@@ -6068,6 +6097,21 @@ class TestMatmulAndLoss:
             with pytest.raises(ValueError, match='poly_uop_rearrange failed'):
                 x.rearrange(formula)
 
+    def test_matmul_bias_reads_extents_only_on_demand(self, monkeypatch):
+        x, w, b = Tensor([[1., 2.], [3., 4.]]), Tensor([[2.], [3.]]), Tensor([1., 2.])
+        with monkeypatch.context() as patch:
+            patch.setattr('polygrad.tensor._shape_from_uop', lambda *_: pytest.fail('eager shape read'))
+            y = x @ w + b
+        with monkeypatch.context() as patch:
+            patch.setattr(_ffi._lib, 'poly_uop_max_shape_dims', lambda *_: pytest.fail('redundant max_shape'))
+            assert y.shape == (2, 2)
+        np.testing.assert_array_equal(y.numpy(), [[9., 10.], [19., 20.]])
+
+    @pytest.mark.parametrize('device', ['CPU', 'INTERP'])
+    def test_binop_reports_shape_mismatch_before_device_error(self, device):
+        with pytest.raises(IndexError, match='shape mismatch'):
+            Tensor.ones(2, device='CPU') + Tensor.ones(3, device=device)
+
     def test_matmul_shape_mismatch_raises(self):
         a = Tensor([[1.0, 2.0], [3.0, 4.0]])
         b = Tensor([[1.0, 2.0, 3.0]])
@@ -7088,8 +7132,10 @@ class TestMaterializationParity:
 
         x1.realize()
 
-        assert x1.uop == x2.uop
-        assert x1.uop.buffer == x2.uop.buffer
+        assert x1.uop != x2.uop
+        assert x1.uop.buffer != x2.uop.buffer
+        x1.assign(x1 + 10).realize()
+        np.testing.assert_allclose(x1.numpy(), [12.0])
         np.testing.assert_allclose(x2.numpy(), [2.0])
 
     def test_realize_rewrites_downstream_live_graph_to_snapshot(self):
@@ -7479,23 +7525,18 @@ class TestMaterializationParity:
                 wanted = np.array([0, 0, 0, 0x8D89, 0x9637], dtype=np.uint16)
                 wanted_list = [-0.0, -0.0, -0.0, -0.0002200603485107422, -0.0010099411010742188]
             elif x.device == 'CUDA' and method == 'quick_gelu':
-                wanted = np.array([0, 0, 0, 0x8D88, 0x9636], dtype=np.uint16)
+                # PG-DIV-084 preserves the nested product at -5 (test_f16.c).
+                wanted = np.array([0, 0, 0, 0x8D88, 0x9637], dtype=np.uint16)
                 wanted_list = [-0., -0., -0., -0.0002199411392211914, -0.0010099411010742188]
             elif x.device == 'INTERP' and method == 'quick_gelu':
-                wanted = np.array([0x8000, 0x8000, 0x84CC, 0x8D8D, 0x9634], dtype=np.uint16)
+                wanted = np.array([0x800B, 0x8103, 0x84CC, 0x8D8D, 0x9634], dtype=np.uint16)
                 wanted_list = [-4.068913028731913e-07, -9.787509043235332e-06, -4.696020914707333e-05,
                                -0.00022071014973334968, -0.0010083739180117846]
-            elif x.device == 'INTERP' and method == 'gelu':
-                wanted_list = [-0., -0., -0., -0., -1.4901161193847656e-07]
             activated = getattr(x, method)()
             activated.sum().backward()
             gradient = np.asarray(x.grad.numpy(), dtype=np.float16)
             assert np.isfinite(gradient).all()
-            if method == 'gelu' and x.device == 'INTERP':
-                # Tinygrad's Python renderer also rounds the partial half
-                # gradients to zero for the approved tanh composition.
-                np.testing.assert_array_equal(gradient.view(np.uint16), [0, 0, 0x8000, 0x8000, 0x8000])
-            elif method == 'gelu':
+            if method == 'gelu':
                 # PG-DIV-018 changes the tanh derivative: a small nonzero
                 # gradient must survive even when the half forward rounds to
                 # zero. Compare the analytic tanh-GELU derivative, allowing
@@ -7506,6 +7547,8 @@ class TestMaterializationParity:
                 analytic = .5*(1+np.tanh(u)) + .5*values*(1-np.tanh(u)**2)*scale*(1+3*.044715*values**2)
                 np.testing.assert_allclose(gradient.astype(np.float64), analytic,
                                            rtol=0, atol=3*2**-24)
+                if x.device == 'INTERP':
+                    np.testing.assert_array_equal(gradient.view(np.uint16), [0, 0, 0, 0, 0x801C])
             else:
                 np.testing.assert_array_equal(gradient.view(np.uint16), wanted)
             assert activated.tolist() == wanted_list

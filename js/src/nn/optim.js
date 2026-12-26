@@ -28,6 +28,46 @@ function createBoundOptim(runtime) {
   const Tensor = runtime.Tensor
   const ffi = runtime._core.ffi
 
+  // Prepare the entire group before publishing the first assignment.
+  function publish(ctx, steps) {
+    for (const {args, effects} of steps) {
+      const result = ffi.poly_optim_build_step(ctx, ...args)
+      if (!result || result.length !== effects.length)
+        throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'optimizer step graph build failed')
+    }
+  }
+
+  function run(steps, realize) {
+    const ctx = runtime._core.ctx
+    if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
+    let success = false
+    try {
+      publish(ctx, steps)
+      const scheduled = steps.flatMap(s => s.effects.concat(s.buffers))
+      if (realize && scheduled.length) scheduled[0].realize(...scheduled.slice(1))
+      success = true
+      if (!realize) return scheduled
+    } finally { ffi.poly_optim_end_step(ctx, success) }
+  }
+
+  async function submit(opt) {
+    if (!runtime._usesAsyncHostBridge()) return runtime._withAsync(() => opt.step())
+    const steps = opt._prepareSteps()
+    const ctx = runtime._core.ctx
+    // Asyncify admits publication and execution together. The owner lease
+    // keeps submitted handles alive even if the group is closed immediately.
+    return Tensor._withTensorAsync(steps.flatMap(s => s.owners), () =>
+      ffi.poly_realize_tensors_async(ctx, async realize => {
+        if (ffi.poly_optim_begin_step(ctx)) throw new Error('cannot begin optimizer step')
+        let success = false
+        try {
+          publish(ctx, steps)
+          await realize(steps.flatMap(s => s.outputs))
+          success = true
+        } finally { ffi.poly_optim_end_step(ctx, success) }
+      }))
+  }
+
   class Optimizer {
     constructor(params, lr = 0.001, opts = {}) {
       const lrTensor = lr instanceof Tensor ? lr : null
@@ -50,6 +90,11 @@ function createBoundOptim(runtime) {
       // lr is replaceable; ownership stays with the Tensor we allocated.
       this._ownedLR = lrTensor ? null : this.lr
       this._validateLearningRate()
+      if (ffi.poly_tensor_prepare_parameters(this._ctx, this.params.map(p => {
+        if (p._rt !== runtime) throw new Error('Tensor belongs to another Runtime')
+        p._requireLive()
+        return p._tensor
+      }))) throw new Error('cannot register parameters')
     }
 
     _newOptimParam() {
@@ -91,7 +136,7 @@ function createBoundOptim(runtime) {
       }
     }
 
-    scheduleStep() {
+    _prepareSteps() {
       if (this._disposed) throw new Error('optimizer has been disposed')
       // nn.optim.Optimizer.schedule_step uses the same training context as
       // dropout and BatchNorm; reject before publishing assignment effects.
@@ -100,44 +145,29 @@ function createBoundOptim(runtime) {
       }
       const grads = []
       for (const p of this.params) {
-        if (!p._grad) throw new Error('optimizer parameter has no gradient')
-        grads.push(p._grad)
+        const grad = p._grad
+        if (!grad) throw new Error('optimizer parameter has no gradient')
+        grads.push(grad)
       }
       this._validateLearningRate()
       const state = this._stateArgs()
-      const result = ffi.poly_optim_build_step(
-        this._ctx,
-        {...this._config(), fused: this.fused},
-        this.lr._tensor,
-        this.params.map(t => t._tensor),
-        grads.map(t => t._tensor),
-        state.m ? state.m.map(t => t._tensor) : null,
-        state.v ? state.v.map(t => t._tensor) : null,
-        state.bc1 ? state.bc1._tensor : null,
-        state.bc2 ? state.bc2._tensor : null
-      )
-      if (!result) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'optimizer step graph build failed')
-
-      const scheduled = this._scheduledEffects()
-      if (result.length !== scheduled.length) {
-        throw new Error(
-          `optimizer step graph returned ${result.length} tensors, expected ${scheduled.length}`
-        )
+      const effects = this._scheduledEffects(), buffers = this.buffers
+      const owners = [this.lr, ...effects, ...grads, ...buffers]
+      for (const t of owners) {
+        if (t._rt !== runtime) throw new Error('Tensor belongs to another Runtime')
+        t._requireLive()
       }
-      return scheduled.concat(this.buffers)
+      const raw = t => t._tensor
+      const args = [{...this._config(), fused:this.fused}, this.lr._tensor,
+        this.params.map(raw), grads.map(raw), state.m?.map(raw) ?? null,
+        state.v?.map(raw) ?? null, state.bc1?._tensor ?? null, state.bc2?._tensor ?? null]
+      return [{args, effects, buffers, owners, outputs:effects.concat(buffers).map(raw)}]
     }
 
+    scheduleStep() { return run(this._prepareSteps(), false) }
     schedule_step() { return this.scheduleStep() }
-
-    step() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) scheduled[0].realize(...scheduled.slice(1))
-    }
-
-    async stepAsync() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
-    }
+    step() { run(this._prepareSteps(), true) }
+    stepAsync() { return submit(this) }
 
     dispose() {
       if (this._disposed) return this._disposal
@@ -164,22 +194,15 @@ function createBoundOptim(runtime) {
 
     zero_grad() { this.zeroGrad() }
 
-    scheduleStep() {
+    _prepareSteps() {
       if (this._disposed) throw new Error('optimizer group has been disposed')
-      return this.optimizers.flatMap(opt => opt.scheduleStep())
+      return this.optimizers.flatMap(opt => opt._prepareSteps())
     }
 
+    scheduleStep() { return run(this._prepareSteps(), false) }
     schedule_step() { return this.scheduleStep() }
-
-    step() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) scheduled[0].realize(...scheduled.slice(1))
-    }
-
-    async stepAsync() {
-      const scheduled = this.scheduleStep()
-      if (scheduled.length) await scheduled[0].realizeAsync(...scheduled.slice(1))
-    }
+    step() { run(this._prepareSteps(), true) }
+    stepAsync() { return submit(this) }
 
     dispose() {
       if (this._disposed) return this._disposal

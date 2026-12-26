@@ -447,7 +447,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         const values = args[index]
         const doubles = values instanceof Float64Array
         if (doubles && values.byteLength > 0xffffffff) throw new RangeError('double array too large')
-        const ptr = doubles ? malloc(values.byteLength) : writeInt64Array(values)
+        const ptr = values instanceof Uint32Array ? writePtrArray(values) :
+          doubles ? malloc(values.byteLength) : writeInt64Array(values)
         if (!ptr && values.length) throw new Error('Tensor argument allocation failed')
         allocations.push(ptr)
         if (doubles) heapF64().set(values, ptr >>> 3)
@@ -811,30 +812,37 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     if (deviceName !== 'webgpu' || !Module.ccall) return realizeTensorsSync(ctx, tensors)
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
-      const n = tensors.length
-      if (n === 0) return []
-      let inPtr = 0, outPtr = 0
-      try {
-        inPtr = malloc(n * 4)
-        outPtr = malloc(n * 4)
-        if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
-        const h32 = heap32()
-        for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
-        for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
-        const rc = await callDevice('poly_realize_tensors', [ctx, inPtr, n, outPtr])
-        // Snapshot inside admission, before cleanup or the next queued operation.
-        if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
-        const out = new Array(n)
-        if (rc === 0) {
-          const h32b = heap32()
-          for (let i = 0; i < n; i++) out[i] = h32b[(outPtr >>> 2) + i]
-        }
-        return rc === 0 ? out : null
-      } finally {
-        Module._free(inPtr)
-        Module._free(outPtr)
-      }
+      // A prepared batch may need to publish its assignments within the
+      // same admission as realization. Never enqueue recursively.
+      const realize = batch => realizeAdmitted(ctx, batch)
+      return typeof tensors === 'function' ? tensors(realize) : realize(tensors)
     })
+  }
+
+  async function realizeAdmitted(ctx, tensors) {
+    const n = tensors.length
+    if (n === 0) return []
+    let inPtr = 0, outPtr = 0
+    try {
+      inPtr = malloc(n * 4)
+      outPtr = malloc(n * 4)
+      if (!inPtr || !outPtr) throw new Error('realization argument allocation failed')
+      const h32 = heap32()
+      for (let i = 0; i < n; i++) h32[(inPtr >>> 2) + i] = tensors[i]
+      for (let i = 0; i < n; i++) h32[(outPtr >>> 2) + i] = 0
+      const rc = await callDevice('poly_realize_tensors', [ctx, inPtr, n, outPtr])
+      // Snapshot inside admission, before cleanup or the next queued operation.
+      if (rc !== 0) throw diagnosticError(copyContextDiagnostic(ctx), 'poly_realize_tensors failed')
+      const out = new Array(n)
+      if (rc === 0) {
+        const h32b = heap32()
+        for (let i = 0; i < n; i++) out[i] = h32b[(outPtr >>> 2) + i]
+      }
+      return rc === 0 ? out : null
+    } finally {
+      Module._free(inPtr)
+      Module._free(outPtr)
+    }
   }
 
   function jitRunSync(jit, tensors) {
@@ -1542,6 +1550,11 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_schedule_cache_clear: (ctx) => Module._poly_schedule_cache_clear(ctx),
     poly_ctx_stats: readCtxStats,
     poly_ctx_reset_counters: (ctx) => Module._poly_ctx_reset_counters(ctx),
+    poly_tensor_prepare_parameters: (ctx, params) => {
+      const ptr = writePtrArray(params)
+      try { return Module._poly_tensor_prepare_parameters(ctx, ptr, params.length) }
+      finally { Module._free(ptr) }
+    },
     poly_tensor_gradient_targets: (ctx, loss, candidates) => {
       const n = candidates.length
       if (!n) return new Uint8Array()

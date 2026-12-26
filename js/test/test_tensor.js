@@ -434,6 +434,34 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('indexed writes keep empty storage and reject repeated rows', isolatedRuntime(async rt => {
+    const T = rt.Tensor, rows = new T([[1, 2], [3, 4]], {dtype:'float32'})
+    const x = await T.empty([2, 3, 2], {dtype:'float32'}).realizeAsync()
+    x.detach().reshape(2, 6).setitem([{step:1}, {start:2, stop:4}], rows)
+    assertClose(await x.getitem([{step:1}, 1]).toArrayAsync(), [1, 2, 3, 4])
+    const row = await new T([[5, 6]], {dtype:'float32'}).realizeAsync()
+    const expanded = row.expand(2, 2)
+    let error
+    try { expanded.assign(rows) } catch (e) { error = e }
+    assert(/expanded/.test(error?.message), 'repeated row assignment was not rejected')
+    assertClose(await row.toArrayAsync(), [5, 6])
+  }))
+
+  await test('equal gradients and their seed are independently writable', isolatedRuntime(async rt => {
+    const make = xs => new rt.Tensor(xs, {dtype:'float32'})
+    const a = make([1, 2]), b = make([3, 4]), seed = make([4, 8])
+    await a.realizeAsync(b, seed)
+    const y = a.add(b)
+    y.backward(seed)
+    await a.grad.realizeAsync(b.grad)
+    await a.grad.assign(a.grad.mul(0.5)).realizeAsync()
+    assertClose(await b.grad.toArrayAsync(), [4, 8])
+    y.backward(seed)
+    assertClose(await a.grad.toArrayAsync(), [6, 12])
+    assertClose(await b.grad.toArrayAsync(), [8, 16])
+    assertClose(await seed.toArrayAsync(), [4, 8])
+  }))
+
   await test('correctness regressions: backward seed ownership and logical retirement', isolatedRuntime(async rt => {
     const other = await createRuntime()
     try {
@@ -1046,11 +1074,7 @@ async function runTensorTests(pg, createRuntime) {
   if (supportsF16) await test('upstream backports: half rounding and max gradient', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const rounded = Array.from(await new Tensor([70000, 1.0001, -70000]).cast('float16').cast('float32').toArray())
-    // WASM and INTERP emulate half (like pinned Python 3.11). Mantissa rounding
-    // happens at storage; the approved upstream cast backport preserves overflow.
-    const emulated = ['wasm', 'interp'].includes(executionDevice(runtime))
-    const middle = emulated ? Math.fround(1.0001) : 1
-    assert(rounded[0] === Infinity && rounded[1] === middle && rounded[2] === -Infinity, `half roundtrip: ${rounded}`)
+    assert(rounded[0] === Infinity && rounded[1] === 1 && rounded[2] === -Infinity, `half roundtrip: ${rounded}`)
     const stored = await new Tensor([1.0001]).cast('float16').contiguous().cast('float32').toArray()
     assert(stored[0] === 1, 'stored half must round on every backend')
     const cmp = new Tensor([-1, 1], {dtype: 'float16'}).gt(0)
@@ -1058,8 +1082,8 @@ async function runTensorTests(pg, createRuntime) {
     const x = Tensor.ones(70000, {dtype: 'float16'}).contiguous()
     await x.max().backward()
     const values = await x.grad.cast('float32').toArray()
-    // Test the count overflow independently of emulation's storage rounding.
-    const expected = emulated ? Math.fround(1 / 70000) : 240 / 16777216
+    // Round the reciprocal of the full float32 count to half.
+    const expected = 240 * 2 ** -24
     assert(values.length === 70000 && values.every(v => v === expected), `half tie gradient: ${values[0]}, expected ${expected}`)
   }))
 
@@ -2224,8 +2248,12 @@ async function runTensorTests(pg, createRuntime) {
     await test('jit holds borrowed Tensor owners across async capture completion', isolatedRuntime(async rt => {
       const ffi = rt._core.ffi, end = ffi.poly_jit_end_capture_async
       const f = rt.jitAsync(x => x.add(2))
-      let capture
+      let capture, calls = 0
       ffi.poly_jit_end_capture_async = async (jit, handles) => {
+        if (++calls === 1) {
+          assert(!rt._jitCapture && !handles.length, 'warmup borrowed capture handles')
+          return end(jit, handles)
+        }
         capture = rt._jitCapture
         await Promise.resolve()
         assert(capture && capture._captureOwners?.length === handles.length, 'owners missing during capture')
@@ -2237,6 +2265,7 @@ async function runTensorTests(pg, createRuntime) {
           const y = await f(new rt.Tensor([v], {dtype:'float32'}))
           assertClose(await y.toArrayAsync(), [v+2])
         }
+        assert(calls === 2, 'expected warmup and capture exactly once')
         assert(capture && capture._captureOwners === null, 'owners leaked after capture')
       } finally {
         ffi.poly_jit_end_capture_async = end
@@ -2924,20 +2953,8 @@ async function runTensorTests(pg, createRuntime) {
     }
     const directSubnormal = new Tensor([2 ** -24], { dtype: 'float16' })
     const controlSubnormal = new Tensor([2 ** -24], { dtype: 'float32' }).cast('float16')
-    if (pg.core === 'native' && pg.device === 'cpu') {
-      assert((await directSubnormal.item()) === 2 ** -24,
-        'native CPU direct float16 lost minimum subnormal storage')
-      assert((await controlSubnormal.item()) === 2 ** -24,
-        'native CPU float16 control lost minimum subnormal')
-    } else if (backend === 'wasm' || backend === 'interp') {
-      // Pinned PythonRenderer on Python 3.11 decomposes unsupported half LOAD
-      // through f2f: a direct half subnormal flushes, while the unmaterialized
-      // f32->half->f32 control remains exact (codegen/__init__.py:116-140).
-      assert((await directSubnormal.item()) === 0,
-        `${pg.device} direct float16 must match pinned non-native-half flush`)
-      assert((await controlSubnormal.item()) === 2 ** -24,
-        `${pg.device} float16 control must match pinned non-native-half graph`)
-    }
+    assert((await directSubnormal.item()) === 2 ** -24, 'float16 lost minimum subnormal in storage')
+    assert((await controlSubnormal.item()) === 2 ** -24, 'float16 lost minimum subnormal under fusion')
     const scalar = new Tensor(1.5, { dtype: 'float16' })
     assertShape(scalar.shape, [])
     assert((await scalar.item()) === 1.5, 'scalar float16 construction mismatch')
@@ -3004,6 +3021,25 @@ async function runTensorTests(pg, createRuntime) {
     assertShape(flattened.shape, [1, 32])
     assert(flattened.uop.op === pg._core.ops.RESHAPE, 'flatten should be one RESHAPE')
     assertClose(await flattened.toArray(), Array.from({ length: 32 }, (_, i) => i))
+  })
+
+  await test('clone of a pending transfer keeps an independent snapshot', async () => {
+    const source = new Tensor(Float32Array.of(1, 2, 3, 4))
+    const snapshot = await source.clone().realizeAsync()
+    await source.assign(source.mul(2)).realizeAsync()
+    assertClose(await snapshot.toArrayAsync(), [1, 2, 3, 4], 0)
+    assertClose(await source.toArrayAsync(), [2, 4, 6, 8], 0)
+  })
+
+  await test('first assignment to equal expressions reserves independent destinations', async () => {
+    const x = await new Tensor(Float32Array.of(1, 2)).realizeAsync()
+    const a = x.mul(2), b = x.mul(2)
+    a.assign(a.add(1))
+    b.assign(b.add(1))
+    await a.realizeAsync(b)
+    await a.assign(a.add(10)).realizeAsync()
+    assertClose(await a.toArrayAsync(), [13, 15], 0)
+    assertClose(await b.toArrayAsync(), [3, 5], 0)
   })
 
   await test('clone is lazy separate and preserves state', async () => {
@@ -5889,6 +5925,30 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await testIf(supportsF16, 'half cast rounds the same in a fused expression and in storage', async () => {
+    const values = [0, -0, 2 ** -25, 2 ** -24, 3 * 2 ** -25, 1 + 2 ** -11, 1 + 3 * 2 ** -11,
+      65505, 65519, 65520, -65520, NaN]
+    const expected = [0, -0, 0, 2 ** -24, 2 ** -23, 1, 1 + 2 ** -9, 65504, 65504, Infinity, -Infinity, NaN]
+    for (const stored of [false, true]) {
+      const x = new Tensor(Float32Array.from(values)).half()
+      if (stored) await x.realize()
+      const actual = await x.cast('float32').toArray()
+      for (let i = 0; i < values.length; i++) {
+        assert(Object.is(actual[i], expected[i]), `half(${values[i]}) = ${actual[i]}, stored=${stored}`)
+      }
+    }
+  })
+
+  await testIf(supportsF16, 'half softmax preserves subnormal probabilities', async () => {
+    const n = 65536
+    const x = new Tensor(new Float32Array(n)).half()
+    const p = x.softmax()
+    const logs = x.logSoftmax()
+    assert(p.dtype === 'float16' && logs.dtype === 'float16')
+    assert((await p.toArray()).every(v => v === 1 / n))
+    assert((await logs.toArray()).every(v => v === -11.09375))
+  })
+
   await test('softmax', async () => {
     const t = new Tensor([1, 2, 3])
     const arr = await (await t.softmax()).toArray()
@@ -7591,8 +7651,10 @@ async function runTensorTests(pg, createRuntime) {
 
     await x1.realize()
 
-    assert(x1.uop.key === x2.uop.key, 'shared lazy root should retarget to one realized root')
-    assert(x1.uop.buffer.key === x2.uop.buffer.key, 'shared lazy root should share realized buffer')
+    assert(x1.uop.key !== x2.uop.key, 'distinct results need separate destinations')
+    assert(x1.uop.buffer.key !== x2.uop.buffer.key, 'distinct results must isolate writes')
+    await x1.assign(x1.add(10)).realize()
+    assertClose(await x1.toArray(), [12])
     assertClose(await x2.toArray(), [2])
   })
 

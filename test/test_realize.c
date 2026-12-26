@@ -67,7 +67,17 @@ TEST(realize, placement_admission_reuses_graph_proof) {
     ok &= !poly_tensor_root_has_unplaced_buffer(ctx, good);
     ok &= poly_tensor_root_has_unplaced_buffer(ctx, bad);
   }
+  /* The first two traversals also establish both shared producers. */
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, storage);
+  ok &= poly_tensor_root_has_unplaced_buffer(ctx, logical);
   int visits = poly_test_placement_query_count(false);
+  /* A cached unplaced body is opaque. A cached argument is still visible. */
+  PolyCallInfo info = {.precompile = true};
+  PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, bad, good, poly_arg_call_info(&info));
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, fn);
+  PolyUOp *outer = poly_uop_sink(ctx, &fn, 1);
+  ok &= !poly_tensor_root_has_unplaced_buffer(ctx, outer) && outer->has_precompiled_function;
+  ok &= poly_tensor_root_has_unplaced_buffer(ctx, poly_uop_call(ctx, good, &bad, 1));
   /* New topology must not inherit a proof from its placed child. */
   PolyUOp *changed = poly_uop_sink(ctx, (PolyUOp *[]){good, bad}, 2);
   ok &= poly_tensor_root_has_unplaced_buffer(ctx, changed);
@@ -3221,9 +3231,12 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   ASSERT_PTR_EQ(out, x1);
   PolyUOp *shared_buf = poly_tensor_uop(x1);
   ASSERT_TRUE(poly_uop_has_buffer_identity(shared_buf));
-  ASSERT_PTR_EQ(poly_tensor_uop_physical(x2), shared_buf);
+  PolyUOp *second = poly_tensor_uop_physical(x2);
+  ASSERT_TRUE(poly_uop_has_buffer_identity(second));
+  ASSERT_PTR_NEQ(second, shared_buf);
+  ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), second);
+  ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), shared_buf);
   ASSERT_PTR_NEQ(x1, x2);
-  ASSERT_PTR_EQ(poly_tensor_uop(x1), poly_tensor_uop(x2));
 
   float *dv = malloc(sizeof(float));
   ASSERT_NOT_NULL(dv);
@@ -3237,12 +3250,13 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   out = NULL;
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &x2, 1, &out), 0);
   ASSERT_PTR_EQ(out, x2);
-  ASSERT_PTR_EQ(poly_tensor_uop(x2), shared_buf);
-  PolyBuffer *storage = realized_buffer(ctx, shared_buf);
-  ASSERT_NOT_NULL(storage);
+  ASSERT_PTR_EQ(poly_tensor_uop(x2), second);
+  ASSERT_PTR_NEQ(realized_buffer(ctx, shared_buf), realized_buffer(ctx, second));
   float stored_val = 0.0f;
-  READ_REALIZED_F32(ctx, shared_buf, &stored_val, 1);
+  READ_REALIZED_F32(ctx, second, &stored_val, 1);
   ASSERT_FLOAT_EQ(stored_val, 5.0f, 1e-5f);
+  READ_REALIZED_F32(ctx, shared_buf, &stored_val, 1);
+  ASSERT_FLOAT_EQ(stored_val, 2.0f, 1e-5f);
 
   poly_ctx_destroy(ctx);
   free(da);
@@ -3746,6 +3760,35 @@ TEST(realize, transform_to_call_deep_assignment_views) {
   PASS();
 }
 
+static void count_buffer_writes(const void *key, void *value, void *count) {
+  (void)value;
+  const PolyUOp *u = key;
+  if (u->op == POLY_OP_AFTER && u->src[0]->op == POLY_OP_BUFFER) (*(int *)count)++;
+}
+
+TEST(realize, nested_stores_rebuild_sources_and_tags_together) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
+  PolyUOp *inner = poly_uop_after(
+      ctx, a,
+      poly_uop_store_val(ctx, a, poly_uop1(ctx, POLY_OP_NEG, POLY_FLOAT32, a, poly_arg_none()))
+  );
+  PolyUOp *outer = poly_uop_after(ctx, b, poly_uop_store_val(ctx, b, inner));
+  PolyUOp *out = NULL;
+  PolyUOp *call = poly_transform_to_call(ctx, &outer, 1, &out);
+  ASSERT_NOT_NULL(call);
+  ASSERT_PTR_EQ(out, b);
+  ASSERT_INT_EQ(count_root_ops(ctx, call, POLY_OP_STORE), 2);
+  /* Each write needs at most its original and tagged form. A parent with
+   * only its children retagged would stay interned until collection. */
+  int writes = 0;
+  poly_map_foreach(ctx->uop_storage, count_buffer_writes, &writes);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(writes <= 4);
+  PASS();
+}
+
 TEST(realize, transform_to_call_nested_view_effects) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 4, POLY_DEVICE_CPU);
@@ -3815,6 +3858,28 @@ TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
 }
 #endif
 
+TEST(realize, clone_keeps_creation_copy_independent) {
+  PolyCtx *ctx = poly_ctx_new();
+  float initial = 2.0f;
+  PolyUOp *host = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_HOST);
+  poly_buffer_set(ctx, host, &initial, sizeof(initial), POLY_DEVICE_HOST);
+  PolyUOp *copy = poly_uop_copy_to_device(ctx, host, poly_device_uop(ctx, POLY_DEVICE_CPU));
+  PolyUOp *dst = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
+  PolyUOp *after = poly_uop_after(ctx, dst, poly_uop_store_val(ctx, dst, copy));
+  PolyUOp **orig = NULL, **repl = NULL, *out = NULL, *copy_out = NULL;
+  int count = 0;
+  ASSERT_NOT_NULL(poly_transform_to_call_with_map(ctx, &after, 1, &out, &orig, &repl, &count));
+  for (int i = 0; i < count; ++i)
+    if (orig[i] == copy) copy_out = repl[i];
+  free(orig);
+  free(repl);
+  ASSERT_PTR_EQ(poly_uop_get_buffer_identity(out), dst);
+  ASSERT_NOT_NULL(poly_uop_get_buffer_identity(copy_out));
+  ASSERT_PTR_NEQ(poly_uop_get_buffer_identity(copy_out), dst);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyCtx *ctx = poly_ctx_new();
 
@@ -3829,7 +3894,7 @@ TEST(realize, transform_to_call_finalizes_creation_copy_assignment_after) {
   PolyUOp *after = poly_uop(ctx, POLY_OP_AFTER, POLY_FLOAT32, after_src, 2, poly_arg_none());
   ASSERT_NOT_NULL(after);
 
-  /* Pinned add_tags merges a creation COPY tag into this assignment AFTER.
+  /* Here the creation COPY is itself the destination of the write.
    * Keep live tensors for both original UOps to prove finalize_after's two
    * becomes-map entries, while the executable consumer reads the new value. */
   PolyTensor *counter = physical_tensor_from_uop(ctx, after, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
@@ -7582,6 +7647,39 @@ TEST(realize, poly_jit_replay_uses_replaced_buffer_binding) {
     ASSERT_FLOAT_EQ(original[i], i + 2, 1e-6);
     ASSERT_FLOAT_EQ(replacement[i], (i + 1) * 10 + 1, 1e-6);
   }
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, poly_jit_retains_only_callback_state_writes) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {1};
+  float start = 1, separate = 1, got = 0;
+  PolyUOp *buf, *other;
+  PolyTensor *state = initialized_f32_tensor(ctx, shape, 1, &start, POLY_DEVICE_CPU, &buf);
+  PolyTensor *unrelated = initialized_f32_tensor(ctx, shape, 1, &separate, POLY_DEVICE_CPU, &other);
+  PolyTensor *one = poly_tensor_const_like_float(ctx, state, 1);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_INT_EQ(poly_jit_set_prune(jit, true), 0);
+  ASSERT_NOT_NULL(
+      poly_tensor_assign(ctx, unrelated, poly_tensor_alu2(ctx, POLY_OP_ADD, unrelated, one))
+  );
+  for (int i = 0; i < 2; i++) {
+    ASSERT_INT_EQ(i ? poly_jit_begin_capture(jit, NULL, 0) : poly_jit_set_author(jit, true), 0);
+    ASSERT_NOT_NULL(poly_tensor_assign(ctx, state, poly_tensor_alu2(ctx, POLY_OP_ADD, state, one)));
+    ASSERT_INT_EQ(poly_jit_set_author(jit, false), 0);
+    ASSERT_INT_EQ(poly_jit_record_effect(ctx, unrelated, unrelated), 0);
+    ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  }
+  ASSERT_INT_EQ(poly_jit_schedule_count(jit), 1);
+  ASSERT_TRUE(poly_jit_uses_tensor(jit, state));
+  ASSERT_TRUE(!poly_jit_uses_tensor(jit, unrelated));
+  ASSERT_INT_EQ(poly_jit_run(jit, NULL, 0), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, buf, &got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got, 4, 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, other, &got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got, 1, 0);
   poly_jit_free(jit);
   poly_ctx_destroy(ctx);
   PASS();

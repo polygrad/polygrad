@@ -8,10 +8,17 @@
 #pragma GCC visibility push(hidden)
 #endif
 
+int poly_tensor_add_grad(PolyTensor *tensor, PolyTensor *term);
+int poly_jit_grad_event(PolyTensor *tensor, PolyTensor *value, bool replace);
+
+void poly_tensor_fail_step(PolyCtx *ctx, PolyUOp *linear, int first);
+
 /* A failed inline call can only undo bindings appended by that call. */
 int poly_tensor_capture_binding_count(const PolyTensorCapture *capture);
 void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count);
 
+/* Movement, detach and bitcast preserve bytes. AFTER still orders a write. */
+PolyUOp *poly_tensor_view_base(PolyUOp *u);
 PolyUOp *poly_arange_default_int(PolyCtx *ctx, int64_t start, int64_t stop, int64_t step);
 bool poly_broadcast_dim_equal(PolyUOp *a, PolyUOp *b);
 PolyUOp *poly_broadcast_shape_const(PolyCtx *ctx, int64_t value);

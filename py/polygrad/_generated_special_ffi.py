@@ -740,6 +740,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_max_unpool2d
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.c_int]
+    if only is None or only == 'poly_tensor_prepare_parameters':
+        fn = lib.poly_tensor_prepare_parameters
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     if only is None or only == 'poly_tensor_rand_by_id':
         fn = lib.poly_tensor_rand_by_id
         fn.restype = ctypes.c_void_p

@@ -30,14 +30,15 @@ function assertJitBufferAccess(runtime) {
   }
 }
 
-function inputLayout(args, Tensor) {
+function inputLayout(args, Tensor, training) {
   const inputs = [], active = new Set()
   function visit(value) {
     if (value instanceof Tensor) {
       inputs.push(value)
       return 'tensor'
     }
-    if (value == null || typeof value !== 'object') return null
+    if (value == null || typeof value !== 'object')
+      return [typeof value, Object.is(value, -0) ? '-0' : String(value)]
     if (value._rt && value._tensor) throw new Error('jit input belongs to another Runtime')
     if (active.has(value)) throw new Error('cyclic jit argument')
     active.add(value)
@@ -47,8 +48,7 @@ function inputLayout(args, Tensor) {
     active.delete(value)
     return result
   }
-  const layout = args.every(t => t instanceof Tensor) ? null : JSON.stringify(args.map(visit))
-  return {inputs: layout == null ? args : inputs, layout}
+  return {inputs, layout: JSON.stringify([training, args.map(visit)])}
 }
 
 function sameHandle(ffi, a, b) {
@@ -57,15 +57,15 @@ function sameHandle(ffi, a, b) {
   return a._tensor && ffi.poly_uop_key(a._tensor) === ffi.poly_uop_key(b._tensor)
 }
 
-function outputAliases(ffi, inputs, outputs) {
+function outputAliases(ffi, jit, inputs, outputs) {
   const base = t => ffi.poly_uop_key(ffi.poly_tensor_jit_view_base(t._tensor))
   const slots = new Map(inputs.map((t, i) => [base(t), i]))
   const aliases = new Map()
   for (const t of outputs) {
     const slot = slots.get(base(t))
-    if (slot === undefined || aliases.has(t)) continue
+    if (aliases.has(t) || (slot === undefined && !ffi.poly_jit_bound_input(jit, t._tensor))) continue
     const source = inputs[slot]
-    const owner = t !== source && sameHandle(ffi, t, source)
+    const owner = source && t !== source && sameHandle(ffi, t, source)
     // Keep an independent reference to the view until JIT reset. The caller
     // can release a returned alias as soon as the current step is complete.
     const view = t === source || owner ? null : ffi.poly_tensor_retain(t._tensor)
@@ -74,14 +74,18 @@ function outputAliases(ffi, inputs, outputs) {
   return aliases
 }
 
-function replayReturn(value, aliases, inputs, Tensor) {
+function replayReturn(jit, value, aliases, inputs, Tensor) {
   const current = new Map()
   for (const [t, {slot, owner, view}] of aliases) {
-    const source = inputs[slot]
+    const source = inputs[slot] || t
     const ffi = source._rt._core.ffi
     // An extension transfers a separate reference even on repeated inputs.
     if (owner) current.set(t, source._makeResultFromCore(ffi.poly_tensor_retain(source._tensor)))
-    else if (view) current.set(t, source._makeResultFromCore(ffi.poly_tensor_rebind_jit_view(source._ctx, view, source._tensor)))
+    else if (view) {
+      const core = slot === undefined ? ffi.poly_jit_rebind_grad_view(jit, view)
+        : ffi.poly_tensor_rebind_jit_view(source._ctx, view, source._tensor)
+      current.set(t, source._makeResultFromCore(core))
+    }
     else current.set(t, source)
   }
   function visit(v) {
@@ -133,7 +137,12 @@ function checkInputStatus(status) {
 }
 
 function tensorHandles(inputs) {
-  return inputs.map(t => { t._requireLive(); return t._tensor })
+  const handles = new Array(inputs.length)
+  for (let i = 0; i < inputs.length; i++) {
+    inputs[i]._requireLive()
+    handles[i] = inputs[i]._tensor
+  }
+  return handles
 }
 
 function nowMs() {
@@ -169,14 +178,7 @@ function createBoundJit(runtime) {
       opts = opts || {}
       this.fxn = fxn
       this.prune = Boolean(opts.prune)
-      this.cnt = 0
-      this.captured = false
-      this.ret = null
-      this.aliases = null
-      this.layout = null
-      this.signature = null
-      this.inputCount = 0
-      this._jit = 0
+      this._clear()
       this.disposed = false
       this._resetting = false
       this._activeAsync = 0
@@ -185,10 +187,27 @@ function createBoundJit(runtime) {
       this._resetPromise = null
       this._callbackActive = false
       this._capturePending = []
-      this.callCount = 0
-      this.replayCount = 0
-      this.lastCallMs = 0
       live.add(this)
+    }
+
+    _beginWarmup(ctx) {
+      const jit = ffi.poly_jit_new(ctx)
+      if (!jit) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'poly_jit_new failed')
+      if (ffi.poly_jit_set_author(jit, true)) {
+        ffi.poly_jit_free(jit)
+        throw new Error('having TinyJit inside another TinyJit is not supported')
+      }
+      return jit
+    }
+
+    _finishCapture(inputs, outputs, layout, sig, ret) {
+      Tensor._retainCaptured(outputs)
+      this.layout = layout
+      this.aliases = outputAliases(ffi, this._jit, inputs, outputs)
+      this.ret = ret
+      this.signature = sig
+      this.inputCount = inputs.length
+      this.captured = true
     }
 
     _clear() {
@@ -287,6 +306,18 @@ function createBoundJit(runtime) {
       }
     }
 
+    _inputs(args) {
+      let inputs = args, layout = runtime._training
+      for (let i = 0; i < args.length; i++) if (!(args[i] instanceof Tensor)) {
+        ({inputs, layout} = inputLayout(args, Tensor, layout))
+        break
+      }
+      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
+      for (let i = 0; i < inputs.length; i++)
+        if (inputs[i]._rt !== runtime || inputs[i]._ctx !== ctx) throw new Error('jit inputs must share runtime context')
+      return {inputs, layout, handles: tensorHandles(inputs)}
+    }
+
     _throwReplayError(inputs, status) {
       if (status === -2) checkInputStatus(status)
       // Device strings and the full signature are only needed for diagnostics.
@@ -307,10 +338,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
-      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      const handles = tensorHandles(inputs)
+      const {inputs, layout, handles} = this._inputs(args)
       if (this.cnt < 2) {
         const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
         if (status === 1) {
@@ -322,8 +350,15 @@ function createBoundJit(runtime) {
 
       let ret
       if (this.cnt === 0) {
-        ret = resolveUserReturn(this.fxn(...args))
-        realizeReturn(ret, Tensor)
+        const jit = this._beginWarmup(ctx)
+        try {
+          ret = resolveUserReturn(this.fxn(...args))
+          realizeReturn(ret, Tensor)
+          if (ffi.poly_jit_end_capture(jit, []))
+            throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT warmup failed')
+        } finally {
+          ffi.poly_jit_free(jit)
+        }
       } else if (this.cnt === 1) {
         // Match tinygrad/engine/jit.py:278-284: reject nested capture before
         // allocating or replacing this wrapper's private C JIT.
@@ -367,13 +402,7 @@ function createBoundJit(runtime) {
           this._callbackActive = false
           runtime._jitCapture = null
         }
-        Tensor._retainCaptured(outputs)
-        this.layout = layout
-        this.aliases = outputAliases(ffi, inputs, outputs)
-        this.ret = ret
-        this.signature = sig
-        this.inputCount = inputs.length
-        this.captured = true
+        this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
         if (!this.captured || !this._jit) throw new Error('jit has not captured')
         if (inputs.length !== this.inputCount) {
@@ -381,7 +410,7 @@ function createBoundJit(runtime) {
         }
         const status = ffi.poly_jit_run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
+        ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 
@@ -404,11 +433,16 @@ function createBoundJit(runtime) {
       return runtime._withAsync(() => this._callAsyncBody(...args)).finally(() => this._endAsync())
     }
 
-    _invokeAsyncCallback(args) {
+    _invokeAsyncCallback(args, jit = this._jit) {
       const previous = runtime._jitCallbackActive
       runtime._jitCallbackActive = true
-      try { return this.fxn(...args) }
-      finally { runtime._jitCallbackActive = previous }
+      try {
+        return this.fxn(...args)
+      }
+      finally {
+        runtime._jitCallbackActive = previous
+        ffi.poly_jit_set_author(jit, false)
+      }
     }
 
     async _callAsyncBody(...args) {
@@ -416,10 +450,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout} = inputLayout(args, Tensor)
-      if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: input structure changed')
-      if (inputs.some(t => t._rt !== runtime || t._ctx !== ctx)) throw new Error('jit inputs must share runtime context')
-      const handles = tensorHandles(inputs)
+      const {inputs, layout, handles} = this._inputs(args)
       if (this.cnt < 2) {
         // Even on WebGPU, allocated inputs need no await before capture
         // admission. A false preparation only inspects C metadata and cannot
@@ -436,9 +467,17 @@ function createBoundJit(runtime) {
 
       let ret
       if (this.cnt === 0) {
-        ret = this._invokeAsyncCallback(args)
-        if (ret && typeof ret.then === 'function') ret = await ret
-        await realizeReturnAsync(ret, Tensor)
+        const jit = this._beginWarmup(ctx)
+        try {
+          ret = this._invokeAsyncCallback(args, jit)
+          if (ret && typeof ret.then === 'function') ret = await ret
+          await realizeReturnAsync(ret, Tensor)
+          const status = runtime._usesAsyncHostBridge()
+            ? await ffi.poly_jit_end_capture_async(jit, []) : ffi.poly_jit_end_capture(jit, [])
+          if (status) throw diagnosticError(ffi.poly_ctx_error_copy(ctx), 'JIT warmup failed')
+        } finally {
+          ffi.poly_jit_free(jit)
+        }
       } else if (this.cnt === 1) {
         if (runtime._jitCapture) {
           throw new Error('having TinyJit inside another TinyJit is not supported')
@@ -504,13 +543,7 @@ function createBoundJit(runtime) {
           this._captureOwners = null
           runtime._jitCapture = null
         }
-        Tensor._retainCaptured(outputs)
-        this.layout = layout
-        this.aliases = outputAliases(ffi, inputs, outputs)
-        this.ret = ret
-        this.signature = sig
-        this.inputCount = inputs.length
-        this.captured = true
+        this._finishCapture(inputs, outputs, layout, sig, ret)
       } else {
         if (!this.captured || !this._jit) throw new Error('jit has not captured')
         if (inputs.length !== this.inputCount) {
@@ -519,7 +552,7 @@ function createBoundJit(runtime) {
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
         const status = await run(this._jit, handles)
         if (status !== 0) this._throwReplayError(inputs, status)
-        ret = this.aliases.size ? replayReturn(this.ret, this.aliases, inputs, Tensor) : this.ret
+        ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
       }
 
@@ -685,6 +718,14 @@ function createBoundJit(runtime) {
     return { liveCount: live.size }
   }
 
+  // The core also invalidates captures when a fused initializer has no buffer.
+  jit._invalidate = t => {
+    for (const state of live) {
+      if (!state.captured || !ffi.poly_jit_uses_tensor(state._jit, t._tensor)) continue
+      if (state._activeAsync) throw new Error('await the pending JIT before replacing its state')
+      state._clear()
+    }
+  }
   jit.disposeAll = disposeAll
   jit.compile = compile
   jit.compileAsync = compileAsync

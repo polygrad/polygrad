@@ -151,27 +151,14 @@ def _pair_array(pairs):
 
 
 def _shape_from_uop(ctx, uop):
-    """Read tinygrad-style shape tuple from a UOp.
-
-    Static dimensions are returned as ints. Symbolic dimensions are returned as
-    UOp wrappers around ALU BUFFER variables and AFTER/STORE bindings, matching
-    tinygrad's `uop.shape`. `poly_uop_max_shape_dims` exposes max_shape storage.
-    """
-    ndim = _ffi._lib.poly_uop_ndim(ctx, uop)
-    if ndim <= 0:
-        return ()
-    dims = _ffi._lib.poly_uop_max_shape_dims(ctx, uop)
+    """Each axis has an exact UOp, including constants. NULL ends the shape."""
     out = []
-    for i in range(ndim):
-        dim_raw = _ffi._lib.poly_uop_shape_dim(ctx, uop, i)
-        if dim_raw:
-            value = ctypes.c_int64()
-            if _ffi._lib.poly_uop_const_i64(dim_raw, ctypes.byref(value)) == 0:
-                out.append(int(value.value))
-            else:
-                out.append(UOp(ctx, dim_raw))
+    value = ctypes.c_int64()
+    while dim := _ffi._lib.poly_uop_shape_dim(ctx, uop, len(out)):
+        if _ffi._lib.poly_uop_const_i64(dim, ctypes.byref(value)) == 0:
+            out.append(value.value)
         else:
-            out.append(dims[i])
+            out.append(UOp(ctx, dim))
     return tuple(out)
 
 
@@ -180,6 +167,19 @@ def _normalize_expand_shape(current_shape, requested_shape):
     cur = (1,) * (ndim - len(current_shape)) + tuple(current_shape)
     req = (1,) * (ndim - len(requested_shape)) + tuple(requested_shape)
     return tuple(c if r == -1 or r is None else r for c, r in zip(cur, req))
+
+
+def _device_from_uop(ctx, raw):
+    if ctx is None or not raw:
+        raise RuntimeError('polygrad UOp has been disposed')
+    names = ctypes.POINTER(ctypes.c_char_p)()
+    is_tuple = ctypes.c_bool()
+    count = _ffi._lib.poly_uop_device_names(ctx, raw, ctypes.byref(names), ctypes.byref(is_tuple))
+    if count < 0:
+        raise RuntimeError('poly_uop_device_names failed')
+    # Copy borrowed metadata before any collection safe point.
+    values = tuple(names[i].decode('utf-8') for i in range(count))
+    return values if is_tuple.value else values[0] if count else None
 
 
 def _ptr_value(ptr):
@@ -479,16 +479,7 @@ class UOp:
 
     @property
     def device(self):
-        if self.ctx is None or not self.raw:
-            raise RuntimeError('polygrad UOp has been disposed')
-        names = ctypes.POINTER(ctypes.c_char_p)()
-        is_tuple = ctypes.c_bool()
-        count = _ffi._lib.poly_uop_device_names(self.ctx, self.raw, ctypes.byref(names), ctypes.byref(is_tuple))
-        if count < 0:
-            raise RuntimeError('poly_uop_device_names failed')
-        # Copy borrowed metadata before any collection safe point.
-        values = tuple(names[i].decode('utf-8') for i in range(count))
-        return values if is_tuple.value else values[0] if count else None
+        return _device_from_uop(self.ctx, self.raw)
 
     # --- Factories ---
 

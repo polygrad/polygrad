@@ -114,7 +114,7 @@ and 2,048 to 8,388,608 elements qualify. A view may need a separate
 contiguous copy. The [attention case](#wasm-attention) uses the same
 kernel when it already needs to store probabilities.
 
-[PG-DIV-112](../test/fixtures/parity_divergences.json) specializes
+[PG-DIV-122](../test/fixtures/parity_divergences.json) specializes
 [Tinygrad's xexp2](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/codegen/decomp/transcendental.py#L193-L218)
 for nonpositive arguments and reuses its polynomial. Each SIMD lane
 accumulates a compensated sum. A scalar tail handles up to three remaining
@@ -229,7 +229,7 @@ Median first use for that shape was about 100 ms in both builds.
 
 ## Wasm attention
 
-[PG-DIV-111](../test/fixtures/parity_divergences.json) stores the
+[PG-DIV-121](../test/fixtures/parity_divergences.json) stores the
 [pinned softmax](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L660-L688)
 result once before the product with batched values. The
 [Wasm provider](../src/kernels/portable.c) selects fixed FP32 products with

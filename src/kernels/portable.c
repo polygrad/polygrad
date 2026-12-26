@@ -9,7 +9,7 @@ static const char *wasm_supported(PolyCtx *ctx, const PolyGemmDesc *d) {
   return poly_kernel_gemm_supported(ctx, d, 1, 1);
 }
 
-/* PG-DIV-111. Batched values cannot use the striped GEMM above. As in the
+/* PG-DIV-121. Batched values cannot use the striped GEMM above. As in the
  * CPU provider, materialize the pinned last-axis softmax once instead of
  * evaluating its exponential inside each output column's reduction. */
 static const char *wasm_probabilities_supported(PolyCtx *ctx, const PolyGemmDesc *d) {
@@ -49,7 +49,7 @@ static PolyUOp *vector(PolyCtx *c, PolyUOp *p, PolyUOp *i) {
   return poly_uop_stack(c, lanes, 4);
 }
 
-/* PG-DIV-112. The pinned maximum shift guarantees z <= 0 or NaN. Thus
+/* PG-DIV-122. The pinned maximum shift guarantees z <= 0 or NaN. Thus
  * rintk always truncates d-0.5 towards zero (also correct for either zero).
  * Clamp at the FP32 underflow tie, 2^-150. The ordered comparison keeps NaN
  * in the polynomial, including for a row of all -inf or a +inf maximum. */

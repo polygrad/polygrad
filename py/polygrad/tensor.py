@@ -18,7 +18,7 @@ import numpy as np
 
 from . import _ffi
 from .dtype import INVERSE_DTYPES_DICT, Invalid, _from_np_dtype, _to_np_dtype, dtypes, least_upper_dtype, least_upper_float, strong_dtype, to_dtype
-from polygrad.uop.ops import (UOp, _argfix, _int64_array, _kernel_context, _normalize_expand_shape,
+from polygrad.uop.ops import (UOp, _argfix, _device_from_uop, _int64_array, _kernel_context, _normalize_expand_shape,
                               _pair_array, _shape_from_uop)
 from polygrad.device import Buffer
 from polygrad.helpers import TRAINING, _required_arg, _logical_policy_name, _logical_state_name, _normalize_logical_policy
@@ -131,9 +131,11 @@ def _uop_wrap(ctx, raw):
 
 
 def _check_buffer_access():
-    from .jit import _active_capture, JitError
+    if getattr(_jit_author, 'jit', None) is None:
+        return
     from .helpers import getenv
-    if _active_capture() is not None and not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+    if not getenv('UNSAFE_ALLOW_JIT_BUFFER', 0):
+        from .jit import JitError
         raise JitError('cannot access tensor data during JIT capture, the value will be baked in')
 
 
@@ -829,8 +831,7 @@ class Tensor:
                         _ffi._lib.poly_tensor_release(source)
             else:
                 self._tensor = self._core_create(current_uop, _POLY_TENSOR_VALUE, self._device)
-        self._grad = None
-        self._is_param = True
+        self._grad_wrapper = None
         if isinstance(_uop, UOp) and _uop._owned:
             self._root_wrappers = {'current': weakref.ref(_uop)}
         _register_tensor(self)
@@ -852,6 +853,7 @@ class Tensor:
 
     def dispose(self):
         tensor = self._take_core_tensor()
+        self._grad_wrapper = None
         if tensor:
             _ffi._lib.poly_tensor_release(tensor)
 
@@ -874,7 +876,7 @@ class Tensor:
 
     def __deepcopy__(self, memo):
         import copy
-        ret = self.__copy__()
+        ret = self._clone_value().realize()
         memo[id(self)] = ret
         ret._grad = copy.deepcopy(self._grad, memo)
         return ret
@@ -930,20 +932,6 @@ class Tensor:
         if self._tensor is None or value._tensor is None:
             raise RuntimeError("Tensor.assign requires core PolyTensor handles")
         return _ffi._lib.poly_tensor_assign(self._ctx, self._tensor, value._tensor)
-
-    @staticmethod
-    def _core_realize_batch(ctx, targets, *, update_stats=True):
-        author = getattr(_jit_author, 'jit', None)
-        if author is not None and ctx != author._ctx:
-            from .jit import JitError
-            raise JitError('captured computations must share one Runtime')
-        n = len(targets)
-        in_arr = (_ffi._ptr * n)(*[t._tensor for t in targets])
-        out_arr = (_ffi._ptr * n)()
-        rc = _ffi._lib.poly_realize_tensors_ex(ctx, in_arr, n, out_arr, bool(update_stats))
-        if rc != 0:
-            return rc, []
-        return 0, [out_arr[i] for i in range(n)]
 
     # --- Properties ---
 
@@ -1038,7 +1026,37 @@ class Tensor:
             raise RuntimeError('polygrad runtime has been disposed')
         if self._tensor is None:
             raise RuntimeError("Tensor has no core PolyTensor")
-        return self.uop.device
+        return _device_from_uop(self._ctx, self._core_uop_raw(self._tensor))
+
+    @property
+    def _is_param(self):
+        return _ffi._lib.poly_tensor_is_param(self._tensor)
+
+    @_is_param.setter
+    def _is_param(self, value):
+        if _ffi._lib.poly_tensor_set_is_param(self._tensor, bool(value)):
+            raise RuntimeError('cannot set parameter status')
+
+    @property
+    def _grad(self):
+        # C owns the slot. Keep the same Python object while its handle is live.
+        handle = _ffi._lib.poly_tensor_grad(self._tensor)
+        cached = self._grad_wrapper
+        if not handle:
+            if _ffi._lib.poly_tensor_grad_matches(self._tensor, None) < 0:
+                raise _ffi.context_exception(self._ctx, 'cannot read gradient')
+            self._grad_wrapper = None
+        elif cached is None or cached._tensor != handle:
+            self._grad_wrapper = self._make_result_from_core(_ffi._lib.poly_tensor_retain(handle), None)
+        return self._grad_wrapper
+
+    @_grad.setter
+    def _grad(self, value):
+        if value is not None and (not isinstance(value, Tensor) or not value._tensor):
+            raise TypeError('gradient must be a live Tensor')
+        if _ffi._lib.poly_tensor_set_grad(self._tensor, value._tensor if value is not None else None):
+            raise RuntimeError('gradient must share the tensor context and cannot form an ownership cycle')
+        self._grad_wrapper = value
 
     @property
     def is_param(self):
@@ -1046,10 +1064,12 @@ class Tensor:
 
     @is_param.setter
     def is_param(self, val):
+        if val and _ffi._lib.poly_tensor_prepare_parameters(self._ctx, (_ffi._ptr * 1)(self._tensor), 1):
+            raise RuntimeError('cannot register parameter')
         self._is_param = bool(val)
 
     def is_param_(self, is_param=True):
-        self._is_param = bool(is_param)
+        self.is_param = is_param
         return self
 
     @property
@@ -1058,8 +1078,6 @@ class Tensor:
 
     @grad.setter
     def grad(self, value):
-        # Like Tensor.grad in the pin, this owns a Tensor reference. Its C
-        # handle already retains the gradient graph; resetting releases ours.
         self._grad = value
 
     @property
@@ -1146,7 +1164,7 @@ class Tensor:
 
     # --- Realization ---
 
-    def _live_grad_targets(self):
+    def _gradient_candidates(self):
         """Find gradient targets the same way tinygrad does.
 
         Current tinygrad discovers targets only through each current
@@ -1162,6 +1180,10 @@ class Tensor:
                 all_tensors.pop(tref, None)
             elif t._tensor and (t._ctx is self._ctx or _ptr_value(t._ctx) == ctx_key):
                 candidates.append(t)
+        return candidates
+
+    def _live_grad_targets(self):
+        candidates = self._gradient_candidates()
         n = len(candidates)
         handles = (_ffi._ptr * n)(*[t._tensor for t in candidates])
         selected = (ctypes.c_uint8 * n)()
@@ -1176,7 +1198,7 @@ class Tensor:
             return ((), ()) if return_present else ()
         wrt_arr = (_ffi._ptr * len(wrts))(*wrts)
         out_arr = (_ffi._ptr * len(wrts))()
-        present_arr = (ctypes.c_uint8 * len(wrts))()
+        present_arr = (ctypes.c_uint8 * len(wrts))() if return_present else None
         rc = _ffi._lib.poly_uop_grad_many_ex(
             ctx, _uop_raw(root), _uop_raw(initial_grad), wrt_arr, len(wrts),
             out_arr, present_arr,
@@ -1253,6 +1275,10 @@ class Tensor:
         logical, physical = x.uop_logical, x.uop_physical
         if logical is None or physical is None:
             raise RuntimeError('replace source must have logical and physical roots')
+        from .jit import _live_jits
+        for jit in _live_jits.current(self._ctx):
+            if jit.captured and _ffi._lib.poly_jit_uses_tensor(jit._jit, self._tensor):
+                jit.reset()
         rc = _ffi._lib.poly_tensor_replace_roots(
             self._ctx,
             self._tensor,
@@ -1274,20 +1300,20 @@ class Tensor:
         if not isinstance(x, Tensor):
             x = Tensor(x, dtype=self._dtype_str, device=self._device, _ctx=self._ctx)
         self._check_runtime(x)
-        if self.shape != x.shape:
-            n_drop = max(0, len(x.shape) - len(self.shape))
-            if not all(type(d) is int and d == 1 for d in x.shape[:n_drop]):
-                raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
-            if _broadcast_shape_pair(self._ctx, x.shape[n_drop:], self.shape) != self.shape:
-                raise ValueError(f'assign shape mismatch {self.shape} != {x.shape}')
-        if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
-            raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
-        assigned = self._core_assign(x)
-        if not assigned:
+        # C validates broadcasting, device and dtype before publishing a write.
+        # Only unpack graph metadata across the FFI to explain a rejection.
+        if not self._core_assign(x):
+            dst, src = self.shape, x.shape
+            if dst != src:
+                n_drop = max(0, len(src) - len(dst))
+                if (not all(type(d) is int and d == 1 for d in src[:n_drop]) or
+                        _broadcast_shape_pair(self._ctx, src[n_drop:], dst) != dst):
+                    raise ValueError(f'assign shape mismatch {dst} != {src}')
+            if _device_mismatch(self.device, x.device) and not str(self.device).startswith('DISK:'):
+                raise RuntimeError(f'assign device mismatch {self.device} != {x.device}')
             if self.dtype != x.dtype:
                 raise RuntimeError(f'assign dtype mismatch {self.dtype} != {x.dtype}')
-            raise RuntimeError('poly_tensor_assign failed')
-        self._replace_core_tensor(assigned)
+            raise _ffi.context_exception(self._ctx, 'poly_tensor_assign failed')
         self._data = None
         return self
 
@@ -1333,21 +1359,17 @@ class Tensor:
         Batches tensors into the shared core realization path, which publishes
         the becomes-map to every live PolyTensor before scheduling."""
         self._check_runtime(*lst)
-        targets = []
-        seen = set()
-        for x in (self,) + lst:
-            current_raw = Tensor._core_uop_raw(x._tensor)
-            device_id = int(_ffi._lib.poly_tensor_device(x._tensor))
-            key = (_ptr_value(current_raw), device_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            targets.append(x)
-        if not targets:
-            return self
-        rc, _ = Tensor._core_realize_batch(
-            self._ctx, targets, update_stats=do_update_stats
-        )
+        author = getattr(_jit_author, 'jit', None)
+        if author is not None and self._ctx != author._ctx:
+            from .jit import JitError
+            raise JitError('captured computations must share one Runtime')
+        # Equal roots can belong to distinct writable results. The core
+        # groups computations and updates the original Tensor handles.
+        targets = (self, *lst)
+        n = len(targets)
+        batch = _ffi._ptr * n
+        inputs = batch(*[t._tensor for t in targets])
+        rc = _ffi._lib.poly_realize_tensors_ex(self._ctx, inputs, n, batch(), bool(do_update_stats))
         if rc != 0:
             devices = ', '.join(sorted({str(t._device) for t in targets}))
             raise _ffi.context_exception(self._ctx, f'poly_realize_tensors failed for device(s): {devices}')
@@ -1391,17 +1413,16 @@ class Tensor:
     def numpy(self):
         """Return the value of this tensor as a numpy.ndarray.
         Matches tinygrad's Tensor.numpy signature."""
-        from .dtype import _to_np_dtype
         shape = self.shape
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
             return self.cast(strong_dtype(dtype)).numpy()
-        if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+        if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().numpy()
         np_dt = _to_np_dtype(dtype)
         if 0 in shape:
             return np.empty(shape, dtype=np_dt)
-        assert _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
+        assert not shape or _shape_all_int(shape), f'no data if shape is symbolic, self.shape={shape}'
         return self._read_array(shape, np_dt)
 
     def _read_array(self, shape, np_dt):
@@ -1445,7 +1466,7 @@ class Tensor:
         dtype = to_dtype(self._dtype_str)
         if dtype in dtypes.weaks:
             return self.cast(strong_dtype(dtype)).item()
-        if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+        if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
             return self.float().item()
         return self._buffer().item()
 
@@ -1469,23 +1490,21 @@ class Tensor:
         core = _ffi._lib.poly_tensor_contiguous_backward(self._ctx, self._tensor)
         return self._make_result_from_core(core, self.shape)
 
-    def clone(self, device=None):
+    def _clone_value(self, device=None):
         from .device import Device
 
         dev = self._device if device is None else Device.canonicalize(device)
-        cloned = _ffi._lib.poly_tensor_clone(
-            self._ctx, self._tensor, _device_id(dev),
-        )
+        cloned = _ffi._lib.poly_tensor_clone(self._ctx, self._tensor, _device_id(dev))
         if not cloned:
             raise RuntimeError('poly_tensor_clone failed')
-        ret = Tensor(
-            _ctx=self._ctx,
-            _tensor=cloned,
-            _device=dev,
-        )
-        if self._grad is not None:
-            ret._grad = self._grad.clone(device=dev)
+        ret = Tensor(_ctx=self._ctx, _tensor=cloned, _device=dev)
         ret._is_param = self._is_param
+        return ret
+
+    def clone(self, device=None):
+        ret = self._clone_value(device)
+        if self._grad is not None:
+            ret._grad = self._grad.clone(device=ret._device)
         return ret
 
     def to(self, device):
@@ -1518,8 +1537,7 @@ class Tensor:
         self._data = moved._data
         self._dtype_str = moved._dtype_str
         self._device = moved._device
-        self._grad = moved._grad
-        self._is_param = moved._is_param
+        self._grad_wrapper = moved._grad_wrapper
         return self
 
     def shard_(self, devices, axis=None):
@@ -1645,8 +1663,7 @@ class Tensor:
         ret._shape_override = tuple(shape) if shape is not None else None
         ret._data = None
         ret._dtype_str = _uop_dtype_name(self._ctx, current, self._dtype_str)
-        ret._grad = None
-        ret._is_param = True
+        ret._grad_wrapper = None
         _register_tensor(ret)
         return ret
 
@@ -1721,25 +1738,25 @@ class Tensor:
                     _ffi._lib.poly_tensor_const_like_float_by_id(*args, _dtype_id(dtype)))
         return self._make_result_from_core(core, self.shape)
 
-    def _broadcast_shape(self, other_shape):
-        """Compute broadcast shape between self.shape and other_shape."""
-        return _broadcast_shape_pair(self._ctx, self.shape, other_shape)
-
     # --- Element-wise arithmetic ---
 
     def _broadcasted(self, other, reverse=False):
         other = self._ensure_tensor(other)
-        x, y = (self, other) if not reverse else (other, self)
-        out_shape = x._broadcast_shape(y.shape)
-        return x, y, out_shape
+        x, y = (other, self) if reverse else (self, other)
+        return x, y, _broadcast_shape_pair(self._ctx, x.shape, y.shape)
 
     def _binop(self, other, op_name, reverse=False):
         """Build a binary Tensor ALU from ordered current operand occurrences."""
-        x, y, out_shape = self._broadcasted(other, reverse)
-        core = _ffi._lib.poly_tensor_alu2(
-            self._ctx, _ffi.OPS[op_name], x._tensor, y._tensor
-        )
-        return self._make_result_from_core(core, None)
+        other = self._ensure_tensor(other)
+        x, y = (other, self) if reverse else (self, other)
+        core = _ffi._lib.poly_tensor_alu2(self._ctx, _ffi.OPS[op_name], x._tensor, y._tensor)
+        result = self._make_result_from_core(core, None) if core else None
+        # The core checks broadcasting on the first shape query. Unpack
+        # operands only on failure, preserving shape errors before device errors.
+        if not core or _ffi._lib.poly_uop_ndim(self._ctx, self._core_uop_raw(core)) < 0:
+            _broadcast_shape_pair(self._ctx, x.shape, y.shape)
+            raise RuntimeError('core Tensor operation failed')
+        return result
 
     def bitwise_and(self, x=..., reverse=False, *, other=...):
         other = _required_arg(x, other, 'x', 'other')
@@ -3069,10 +3086,7 @@ class Tensor:
                 except ValueError as error:
                     raise IndexError(str(error)) from None
             raise RuntimeError(f'cannot dot {self.shape} and {w.shape}')
-        current = self._core_uop_raw(core)
-        return self._make_result_from_core(
-            core, _shape_from_uop(self._ctx, current)
-        )
+        return self._make_result_from_core(core, None)
 
     def matmul(self, x=..., reverse=False, dtype=None, *, other=...):
         x = _required_arg(x, other, 'x', 'other')
@@ -4101,8 +4115,7 @@ class Tensor:
 
     # --- Autograd ---
 
-    def gradient(self, *targets, gradient=None):
-        """Compute gradients of ``targets`` with respect to this Tensor."""
+    def _gradient_seed(self, gradient):
         if gradient is None:
             assert self.shape == (), (
                 'when no gradient is provided, backward must be called on a scalar tensor'
@@ -4114,7 +4127,14 @@ class Tensor:
             if _ptr_value(gradient._ctx) != _ptr_value(self._ctx):
                 raise RuntimeError('gradient must share the differentiated Tensor context')
             initial_grad = Tensor._core_uop_raw(gradient._tensor)
-        if not dtypes.is_float(self.dtype) or any(
+        if not dtypes.is_float(self.dtype):
+            raise RuntimeError('only float Tensors have gradient')
+        return initial_grad
+
+    def gradient(self, *targets, gradient=None):
+        """Compute gradients of ``targets`` with respect to this Tensor."""
+        initial_grad = self._gradient_seed(gradient)
+        if any(
             not isinstance(target, Tensor) or not dtypes.is_float(target.dtype)
             for target in targets
         ):
@@ -4143,7 +4163,7 @@ class Tensor:
         root = Tensor._core_uop_raw(self._tensor)
         target_roots = tuple(Tensor._core_uop_raw(target._tensor) for target in targets)
         callbacks = []
-        out_grads, out_present = self._gradient_roots(root, initial_grad, target_roots, callbacks, keep)
+        out_grads = self._gradient_roots(root, initial_grad, target_roots, callbacks, keep)
         logical_grads = [None] * len(targets)
         logical_root = Tensor._core_uop_logical_raw(self._tensor)
         seed = gradient._tensor if gradient is not None else None
@@ -4161,7 +4181,7 @@ class Tensor:
             roots = [Tensor._core_uop_logical_raw(t._tensor) for t in targets]
             indices = [i for i, raw in enumerate(roots) if raw]
             templates = iter(callbacks)
-            portable, _ = self._gradient_roots(
+            portable = self._gradient_roots(
                 logical_root, logical_seed, tuple(roots[i] for i in indices), templates, keep,
             )
             # Realizing an intermediate can remove a CALL only from the
@@ -4171,8 +4191,8 @@ class Tensor:
                     logical_grads[i] = grad
 
         grads = []
-        for target, grad_uop, logical, present in zip(targets, out_grads, logical_grads, out_present):
-            if not present:
+        for target, grad_uop, logical in zip(targets, out_grads, logical_grads):
+            if not grad_uop:
                 grads.append(target.const_like(0))
                 continue
             handle = _ffi._lib.poly_tensor_gradient_result(
@@ -4250,7 +4270,7 @@ class Tensor:
                     )
                     if needs_call_grad:
                         if not isinstance(callbacks, list):
-                            return None, None
+                            return None
                         body_op = call.src[0].op_name
                         raise AssertionError(
                             f'expected TUPLE body for gradient, got Ops.{body_op}'
@@ -4270,11 +4290,11 @@ class Tensor:
                     # the independent logical reverse pass propagate it.
                     template = next(callbacks, None)
                     if template is None:
-                        return None, None
+                        return None
                     fn, physical_body, physical_args, returned = template
                     logical_args = tuple(map(_uop_raw, (*call_args, *upstreams)))
                     if fn is not rec['grad_fxn'] or body != physical_body or len(physical_args) != len(logical_args):
-                        return None, None
+                        return None
                     n = len(physical_args)
                     if returned is not None:
                         returned = tuple(keep(_ffi._lib.poly_uop_substitute(
@@ -4306,22 +4326,24 @@ class Tensor:
                             self._ctx, grad_by_root.get(key), contrib
                         ))
                         present_by_root[key] = True
-            out_grads = tuple(grad_by_root.get(_ptr_value(raw)) for raw in target_roots)
-            out_present = tuple(
-                present_by_root.get(_ptr_value(raw), False) for raw in target_roots
-            )
-        else:
-            # tinygrad calls gradient(*targets), so every live target is handled by
-            # one reverse pass. Calling poly_uop_grad repeatedly can observe frontend
-            # retargeting side effects between targets.
-            out_grads, out_present = Tensor._grad_many_raw(
-                self._ctx, root, initial_grad, target_roots, return_present=True
-            )
-
-        return out_grads, out_present
+            return tuple(grad_by_root.get(_ptr_value(raw)) for raw in target_roots)
+        # The core already supplies shaped zeros for disconnected targets.
+        # Only custom callbacks need separate reachability information.
+        return Tensor._grad_many_raw(self._ctx, root, initial_grad, target_roots)
 
     def backward(self, gradient=None):
         """Populate gradients for every live reachable floating Tensor."""
+        self._gradient_seed(gradient)
+        candidates = self._gradient_candidates()
+        handles = (_ffi._ptr * len(candidates))(*(t._tensor for t in candidates))
+        rc = _ffi._lib.poly_tensor_backward(
+            self._ctx, self._tensor, gradient._tensor if gradient is not None else None,
+            handles, len(candidates))
+        if rc == 0:
+            return self
+        if rc < 0:
+            raise _ffi.context_exception(self._ctx, 'backward failed')
+        # Host CALLs invoke their Python derivatives before publishing any slot.
         targets = self._live_grad_targets()
         for target, grad_tensor in zip(
             targets, self.gradient(*targets, gradient=gradient)
@@ -4329,10 +4351,8 @@ class Tensor:
             assert grad_tensor.shape == target.shape, (
                 f'grad shape must match tensor shape, {grad_tensor.shape!r} != {target.shape!r}'
             )
-            if target._grad is not None:
-                target._grad.assign(target._grad + grad_tensor.to(target._grad.device))
-            else:
-                target._grad = grad_tensor
+            if _ffi._lib.poly_tensor_accumulate_grad(target._tensor, grad_tensor._tensor):
+                raise _ffi.context_exception(self._ctx, 'gradient accumulation failed')
         return self
 
     # --- Representation ---

@@ -235,7 +235,7 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
 }
 
 TEST(codegen, wasm_softmax_matches_only_stable_last_axis_outputs) {
-  /* PG-DIV-112. Large bounds here only construct graphs. */
+  /* PG-DIV-122. Large bounds here only construct graphs. */
   const struct {
     int rows, width, axis, enabled;
     PolyDevice device;
@@ -313,7 +313,7 @@ TEST(codegen, wasm_softmax_rejects_similar_normalized_exponentials) {
 }
 
 TEST(codegen, wasm_attention_materializes_only_reused_probabilities) {
-  /* PG-DIV-111. Check the physical rewrite, its fixed point and both
+  /* PG-DIV-121. Check the physical rewrite, its fixed point and both
    * memory bounds without executing or allocating the large test tables. */
   const struct {
     int rows, k, n, batches, enabled;
@@ -4948,7 +4948,7 @@ TEST(codegen, render_vecadd) {
 
   /* Pinned cstyle.py:194,232-237 inlines a single-consumer ALU unless
    * EXPAND_SSA is enabled. */
-  /* PG-DIV-110 keeps the optimization boundary on the typed function. */
+  /* PG-DIV-120 keeps the optimization boundary on the typed function. */
   ASSERT_NOT_NULL(strstr(src, "__attribute__((noinline))\n#endif\nvoid vecadd("));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data0"));
   ASSERT_NOT_NULL(strstr(src, "float* restrict data1"));
@@ -5113,6 +5113,48 @@ TEST(codegen, render_half_single_consumer_chain_preserves_grouping) {
   free(src);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(hip_matches);
+  PASS();
+}
+
+TEST(codegen, c_packed_dot_products) {
+  /* Mix in one non-dot lane to check that ordinary packed expressions stay inline. */
+  for (int mixed = 0; mixed <= 1; ++mixed) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 4, 0);
+    PolyUOp *slice = poly_uop3(
+        ctx, POLY_OP_SHRINK, POLY_FLOAT32, buf, poly_uop_const_int(ctx, 0),
+        poly_uop_const_int(ctx, 4), poly_arg_none()
+    );
+    PolyUOp *load = poly_uop_load(ctx, slice), *lanes[4], *x[4];
+    for (int i = 0; i < 4; ++i) {
+      PolyUOp *idx = poly_uop_cast(ctx, poly_uop_const_int(ctx, i), POLY_INT32);
+      x[i] = poly_uop_index(ctx, load, &idx, 1);
+    }
+    for (int i = 0; i < 4; ++i) {
+      PolyUOp *a = poly_uop_mul(ctx, x[i], x[0]);
+      PolyUOp *b = poly_uop_mul(ctx, x[3 - i], x[1]);
+      lanes[i] = mixed && i == 3 ? a : poly_uop_add(ctx, a, b);
+    }
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, slice, poly_uop_stack(ctx, lanes, 4)));
+    int n = 0;
+    PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+    char *source = poly_render_c(ctx, linear, n, "packed_dots");
+    ASSERT_NOT_NULL(source);
+    /* One kernel must support both the default compiler and its GCC fallback. */
+    bool locals = strstr(source, " dot0;") != NULL;
+    bool inlined = strstr(source, "#else\n#define dot0 dot0_expr\n") != NULL;
+    bool scoped = strstr(source, "#undef dot0_expr\n#undef dot0\n") != NULL;
+    PolyProgram *prog = poly_compile_c(source, "packed_dots");
+    ASSERT_NOT_NULL(prog);
+    float data[] = {1, 2, 3, 4}, expected[] = {9, 8, 7, mixed ? 4 : 6};
+    void *args[] = {data};
+    poly_program_call(prog, args, 1);
+    poly_program_destroy(prog);
+    free(source);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(memcmp(data, expected, sizeof(data)) == 0);
+    ASSERT_TRUE(locals == !mixed && inlined == !mixed && scoped == !mixed);
+  }
   PASS();
 }
 
@@ -6586,6 +6628,18 @@ TEST(codegen, float_dtype_decomposition_uses_shaped_load_store_lanes) {
       ASSERT_INT_EQ(store_out->src[i]->op, POLY_OP_STORE);
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[0]), 1);
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[1]), 1);
+    }
+    if (poly_dtype_eq(storage_dtypes[d], POLY_FLOAT16)) {
+      /* Storing an explicit cast must run the same encoder once per lane.
+       * Encoding, decoding, then encoding again doubles conversion work. */
+      for (int i = 0; i < 2; i++)
+        values[i] = poly_uop_cast(ctx, values[i], POLY_FLOAT16);
+      PolyUOp *narrow = poly_uop2(
+          ctx, POLY_OP_STORE, POLY_VOID, address, poly_uop_stack(ctx, values, 2), poly_arg_none()
+      );
+      ASSERT_PTR_EQ(
+          poly_graph_rewrite_ctx_ex(ctx, narrow, poly_pm_float_decomp(), &fctx, true), store_out
+      );
     }
   }
 

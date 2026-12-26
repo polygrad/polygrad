@@ -488,6 +488,15 @@ function createBoundTensorClass(runtime) {
       if (tensor) ffi.poly_tensor_release(tensor)
     }
   }
+  function realizationHandles(tensors) {
+    // Separate Wasm heaps can issue the same pointer. Validate the runtime
+    // before handing any handle to the core, which groups equal expressions.
+    return tensors.map(t => {
+      if (t._rt !== _runtime) throw new Error('Tensor belongs to another Runtime')
+      t._requireLive()
+      return t._tensor
+    })
+  }
   function withTensorAsync(tensors, fn) {
     // Every participant in a batched call must join its completion on dispose.
     const owners = [...new Set(tensors)]
@@ -636,9 +645,9 @@ function createBoundTensorClass(runtime) {
 
   function exitScope(frame) {
     scope = frame.parent
-    for (const t of frame.borrowed) if (t._grad) frame.retained.add(t._grad)
+    for (const t of frame.borrowed) if (t._gradWrapper) frame.retained.add(t._gradWrapper)
     // Set iteration includes additions. Preserve higher-order gradients too.
-    for (const t of frame.retained) if (t._grad) frame.retained.add(t._grad)
+    for (const t of frame.retained) if (t._gradWrapper) frame.retained.add(t._gradWrapper)
     const pending = []
     for (const t of frame.created) {
       if (frame.retained.has(t)) {
@@ -788,10 +797,8 @@ function createBoundTensorClass(runtime) {
       }
       this._rt = _runtime
       this._ctx = opts._ctx || core.ctx
-      this._grad = null
+      this._gradWrapper = null
       this._ownsGrad = false
-      this._isParam = opts.isParam ?? opts.is_param ?? opts._isParam ?? true
-      this._isParam = Boolean(this._isParam)
       this._device = normalizeDevice(opts._device || opts.device || _runtime.device || 'cpu')
       if (opts.device != null) deviceId(this._device)
       this._tensor = null
@@ -924,6 +931,7 @@ function createBoundTensorClass(runtime) {
       if (optUop instanceof UOp && optUop._owner && optUop._owner.active) {
         this._rootWrappers = { current: new WeakRef(optUop) }
       }
+      if (!(opts.isParam ?? opts.is_param ?? opts._isParam ?? true)) this._isParam = false
       registerTensor(this)
     }
 
@@ -958,11 +966,11 @@ function createBoundTensorClass(runtime) {
 
     dispose() {
       if (this._disposePromise) return this._disposePromise
-      const grad = this._ownsGrad ? this._grad : null
+      const grad = this._ownsGrad ? this._gradWrapper : null
       const owner = this._tensorOwner
       // Close public admission now. Only the captured owner survives while
       // already admitted operations drain, so new callers cannot borrow it.
-      this._grad = null
+      this._gradWrapper = null
       this._ownsGrad = false
       this._tensorOwner = null
       this._tensor = null
@@ -1018,23 +1026,6 @@ function createBoundTensorClass(runtime) {
       if (!this._tensor) throw new Error('Tensor has no core PolyTensor')
       return ffi.poly_tensor_to_device_name(this._ctx, this._tensor, String(device))
     }
-    static _coreRealizeBatch(ctx, targets) {
-      const realized = ffi.poly_realize_tensors(ctx, targets.map(t => t._tensor))
-      if (!realized || realized.length !== targets.length) {
-        throw new Error('poly_realize_tensors failed')
-      }
-      return realized
-    }
-
-    static async _coreRealizeBatchAsync(ctx, targets) {
-      const fn = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
-      const realized = await fn(ctx, targets.map(t => t._tensor))
-      if (!realized || realized.length !== targets.length) {
-        throw new Error('poly_realize_tensors failed')
-      }
-      return realized
-    }
-
     get _uop() { return this._currentUopRaw() }
     get _buffer() {
       const raw = this._currentUopRaw()
@@ -1118,22 +1109,51 @@ function createBoundTensorClass(runtime) {
       return device === 'WASM' && this._device === 'cpu' ? 'CPU' : device
     }
     get ndim() { return this._rt._core.ffi.poly_uop_ndim(this._ctx, this._uop) || 0 }
+    get _isParam() { return !!ffi.poly_tensor_is_param(this._tensor) }
+    set _isParam(v) {
+      if (ffi.poly_tensor_set_is_param(this._tensor, !!v)) throw new Error('cannot set parameter status')
+    }
+    get _grad() {
+      const cached = this._gradWrapper
+      if (!this._tensor) return null
+      const status = ffi.poly_tensor_grad_matches(this._tensor, cached?._tensor || null)
+      if (status < 0) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'cannot read gradient')
+      if (status) return cached
+      const handle = ffi.poly_tensor_grad(this._tensor)
+      if (this._ownsGrad && cached) cached.dispose()
+      this._gradWrapper = handle ? this._makeResultFromCore(ffi.poly_tensor_retain(handle)) : null
+      this._ownsGrad = !!handle
+      if (scope && handle) trackGradient(this)
+      return this._gradWrapper
+    }
+    set _grad(value) {
+      if (value != null && (!value._tensor || value._rt !== this._rt)) {
+        throw new Error('gradient must be a live Tensor in the same Runtime')
+      }
+      if (ffi.poly_tensor_set_grad(this._tensor, value?._tensor || null)) throw new Error('invalid gradient ownership')
+      this._gradWrapper = value
+    }
     get isParam() { return this._isParam }
-    set isParam(v) { this._isParam = Boolean(v) }
+    set isParam(v) {
+      this._requireLive()
+      if (v && ffi.poly_tensor_prepare_parameters(this._ctx, [this._tensor])) throw new Error('cannot register parameter')
+      this._isParam = Boolean(v)
+    }
     get is_param() { return this._isParam }
-    set is_param(v) { this._isParam = Boolean(v) }
+    set is_param(v) { this.isParam = v }
     is_param_(isParam = true) {
-      this._isParam = Boolean(isParam)
+      this.isParam = isParam
       return this
     }
     get grad() {
       // An exposed wrapper may outlive this Tensor or zeroGrad(). Only gradients
       // kept private by the frontend can be disposed eagerly on replacement.
+      const grad = this._grad
       this._ownsGrad = false
-      return this._grad
+      return grad
     }
     set grad(value) {
-      if (this._ownsGrad && this._grad !== value) this._grad.dispose()
+      if (this._ownsGrad && this._gradWrapper && this._gradWrapper !== value) this._gradWrapper.dispose()
       if (scope && value) trackGradient(this)
       this._grad = value
       this._ownsGrad = false
@@ -1160,51 +1180,26 @@ function createBoundTensorClass(runtime) {
       return candidates.filter((_, i) => selected[i])
     }
 
-    _realizeWith(realizeBatch, ...lst) {
-      // Triggers the computation needed to create these Tensor(s). The core
-      // decides whether a buffer identity is already current on the requested
-      // device or still needs an allocation/copy.
-      const { ffi, ctx } = this._rt._core
-      const tensors = [this, ...lst]
+    realize(...lst) {
+      requireSyncHostBridge('realize()', 'realizeAsync()')
+      const handles = realizationHandles([this, ...lst])
       if (!ffi.poly_realize_tensors) throw new Error('poly_realize_tensors is required')
-      const targets = []
-      const seen = new Set()
-      for (const t of tensors) {
-        // Different Wasm heaps can reuse the same numeric C pointer. Compare
-        // runtime owners before even querying a foreign Tensor handle.
-        if (t._rt !== this._rt) throw new Error('Tensor belongs to another Runtime')
-        const key = `${uopKey(t._currentUopRaw())}:${tensorDevice(t._tensor)}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        targets.push(t)
-      }
-      if (!targets.length) return this
-      realizeBatch.call(Tensor, ctx, targets)
+      const realized = ffi.poly_realize_tensors(this._ctx, handles)
+      if (realized?.length !== handles.length) throw new Error('poly_realize_tensors failed')
       return this
     }
 
-    realize(...lst) {
-      requireSyncHostBridge('realize()', 'realizeAsync()')
-      return this._realizeWith(Tensor._coreRealizeBatch, ...lst)
+    static _withTensorAsync = withTensorAsync
+
+    static async _coreRealizeBatchAsync(ctx, handles) {
+      const run = ffi.poly_realize_tensors_async || ffi.poly_realize_tensors
+      if (!run) throw new Error('poly_realize_tensors is required')
+      const realized = await run(ctx, handles)
+      if (realized?.length !== handles.length) throw new Error('poly_realize_tensors failed')
     }
 
     async _realizeAsyncUnleased(...lst) {
-      const { ffi, ctx } = this._rt._core
-      const tensors = [this, ...lst]
-      if (!ffi.poly_realize_tensors_async && !ffi.poly_realize_tensors) {
-        throw new Error('poly_realize_tensors is required')
-      }
-      const targets = []
-      const seen = new Set()
-      for (const t of tensors) {
-        if (t._rt !== this._rt) throw new Error('Tensor belongs to another Runtime')
-        const key = `${uopKey(t._currentUopRaw())}:${tensorDevice(t._tensor)}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        targets.push(t)
-      }
-      if (!targets.length) return this
-      await Tensor._coreRealizeBatchAsync(ctx, targets)
+      await Tensor._coreRealizeBatchAsync(this._ctx, realizationHandles([this, ...lst]))
       return this
     }
 
@@ -1496,6 +1491,7 @@ function createBoundTensorClass(runtime) {
       if (this._rt !== x._rt || this._ctx !== x._ctx) throw new Error('replace requires Tensors owned by the same PolyCtx')
       const logical = x._logicalUopRaw(), physical = x._physicalUopRaw()
       if (!logical || !physical) throw new Error('replace source must have logical and physical roots')
+      this._rt.jit._invalidate(this)
       if (ffi.poly_tensor_replace_roots(this._ctx, this._tensor, logical, physical,
         POLY_TENSOR_VALUE, deviceId(x._device)) !== 0) throw new Error('poly_tensor_replace_roots failed during replace')
       this._dtype = x._dtype
@@ -1520,7 +1516,7 @@ function createBoundTensorClass(runtime) {
       const assigned = ffi.poly_tensor_assign(this._ctx, this._tensor, x._tensor)
       if (!assigned) {
         if (this._dtype !== x._dtype) throw new Error(`assign dtype mismatch ${this._dtype} != ${x._dtype}`)
-        throw new Error('poly_tensor_assign failed')
+        throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'poly_tensor_assign failed')
       }
       this._data = null
       return this
@@ -1615,15 +1611,15 @@ function createBoundTensorClass(runtime) {
     to_(device) {
       const moved = this.to(device)
       if (moved === this) return this
+      if (this._ownsGrad && this._gradWrapper) this._gradWrapper.dispose()
       this._adoptCoreTensor(moved._takeCoreTensor())
       this._data = moved._data
       this._dtype = moved._dtype
       this._device = moved._device
-      this.grad = moved._grad
+      this._gradWrapper = moved._gradWrapper
       this._ownsGrad = moved._ownsGrad
-      moved._grad = null
+      moved._gradWrapper = null
       moved._ownsGrad = false
-      this._isParam = moved._isParam
       return this
     }
 
@@ -3703,18 +3699,25 @@ function createBoundTensorClass(runtime) {
       if (options && Object.prototype.hasOwnProperty.call(options, 'gradient')) {
         gradient = targets.pop().gradient
       }
+      this._validateSeed(gradient)
+      if (targets.some(t => !t?._tensor || t._rt !== this._rt || t._ctx !== this._ctx)) {
+        throw new Error('gradient targets must share the differentiated Tensor context')
+      }
+      if (targets.some(t => !isFloatDtype(t.dtype))) throw new Error('only float Tensors have gradient')
+      return this._gradientWithCallbacks(targets, gradient)
+    }
+
+    _validateSeed(gradient) {
       if (gradient == null && this.shape.length) throw new Error('gradient requires a scalar output without a seed')
       if (gradient != null) {
         if (typeof gradient._currentUopRaw !== 'function') throw new TypeError('gradient must be a Tensor')
         if (gradient._rt !== this._rt || gradient._ctx !== this._ctx) throw new Error('gradient must share the differentiated Tensor context')
         if (gradient._disposePromise || !gradient._tensor) throw new Error('Tensor has been disposed')
       }
-      if (targets.some(t => !t?._tensor || t._rt !== this._rt || t._ctx !== this._ctx)) {
-        throw new Error('gradient targets must share the differentiated Tensor context')
-      }
-      if (!isFloatDtype(this.dtype) || targets.some(t => !isFloatDtype(t.dtype))) {
-        throw new Error('only float Tensors have gradient')
-      }
+      if (!isFloatDtype(this.dtype)) throw new Error('only float Tensors have gradient')
+    }
+
+    _gradientWithCallbacks(targets, gradient) {
       // Callbacks and the logical pass can collect sibling results before
       // their Tensor handles exist. Keep both passes alive through adoption.
       const held = []
@@ -3767,24 +3770,20 @@ function createBoundTensorClass(runtime) {
     }
 
     backward(gradient = null) {
+      this._validateSeed(gradient)
+      const handles = liveTensorSnapshot().filter(t => t._ctx === this._ctx).map(t => t._tensor)
+      const rc = ffi.poly_tensor_backward(this._ctx, this._tensor, gradient?._tensor || null, handles, handles.length)
+      if (!rc) return this
+      if (rc < 0) throw diagnosticError(ffi.poly_ctx_error_copy(this._ctx), 'backward failed')
+      // Host CALLs still invoke the registered JavaScript derivatives.
       const leaves = this._liveGradTargets()
-      if (!leaves.length) throw new Error('No leaf tensors require grad')
       const grads = this.gradient(...leaves, { gradient })
-      for (let i = 0; i < leaves.length; i++) {
-        const leaf = leaves[i], grad = grads[i]
-        if (leaf._grad) {
-          const placed = grad.to(leaf._grad._device)
-          const sum = leaf._grad.add(placed)
-          leaf._grad.assign(sum)
-          sum.dispose()
-          if (placed !== grad) placed.dispose()
-          grad.dispose()
-        } else {
-          if (scope) trackGradient(leaf)
-          leaf._grad = grad
-          leaf._ownsGrad = true
+      try {
+        for (let i = 0; i < leaves.length; i++) {
+          if (ffi.poly_tensor_accumulate_grad(leaves[i]._tensor, grads[i]._tensor))
+            throw new Error('gradient accumulation failed')
         }
-      }
+      } finally { for (const grad of grads) grad.dispose() }
       return this
     }
 

@@ -355,7 +355,7 @@ def _to_np_dtype(dtype):
     import numpy as np
     if isinstance(dtype, str):
         return _STR_TO_NP.get(dtype, np.float32)
-    if dtype in {dtypes.bfloat16, *dtypes.fp8s}:
+    if dtype == dtypes.bfloat16 or dtype in dtypes.fp8s:
         return np.float32
     return np.dtype(dtype.fmt).type if dtype.fmt is not None else None
 

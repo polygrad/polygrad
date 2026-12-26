@@ -1,14 +1,156 @@
 """Cross-feature checks with independent values and explicit error controls."""
+import copy
+import weakref
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 import pytest
 
-from polygrad import Context, Device, Jit, Tensor, Variable, create
+from polygrad import Context, Device, Jit, Tensor, Variable, create, dtypes, nn
 from polygrad.helpers import POLY_TUNE, TRAINING
 from polygrad.jit import JitError
 from polygrad.uop.ops import AxisType, KernelInfo, UOp
+
+
+@pytest.mark.parametrize('prepare', ['list', 'array', 'realized'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_clone_isolation(prepare, reverse):
+    values = np.arange(1, 5, dtype=np.float32)
+    a = Tensor(values.copy() if prepare == 'array' else values.tolist())
+    if prepare == 'realized':
+        a.realize()
+    view = a[1:3]
+    b = a.clone().realize()
+    if reverse:
+        a, b = b, a
+    a.assign(a * 2).realize()
+    np.testing.assert_array_equal(a.numpy(), 2 * values)
+    np.testing.assert_array_equal(b.numpy(), values)
+    np.testing.assert_array_equal(view.numpy(), values[1:3] * (1 if reverse else 2))
+
+
+def test_two_pending_clones_realized_together():
+    x = Tensor([2., 3.])
+    a, b = x.clone(), x.clone()
+    Tensor.realize(a, b)
+    a.assign(a * 2).realize()
+    x.assign(x + 1).realize()
+    np.testing.assert_array_equal(x.numpy(), [3, 4])
+    np.testing.assert_array_equal(a.numpy(), [4, 6])
+    np.testing.assert_array_equal(b.numpy(), [2, 3])
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('same_update', [False, True])
+def test_first_assignment_owns_destination(logical, same_update):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        a, b = x * 2, x * 2
+        before = a[:1]
+        calls = rt.GlobalCounters.kernel_count
+        a += 1
+        if same_update:
+            b += 1
+        assert rt.GlobalCounters.kernel_count == calls
+        root = a.uop_physical
+        assert root.op_name == 'AFTER' and root.src[0].has_buffer_identity()
+        assert root.src[1].op_name == 'STORE' and root.src[1].src[0] == root.src[0]
+        if logical != 'never':
+            assert a.uop_logical.src[0].has_buffer_identity()
+        after = a[:1]
+        a.realize(b)
+        a.assign(a + 10).realize()
+        np.testing.assert_array_equal(a.numpy(), [13., 15.])
+        np.testing.assert_array_equal(b.numpy(), [3., 5.] if same_update else [2., 4.])
+        np.testing.assert_array_equal(before.numpy(), [2.])
+        np.testing.assert_array_equal(after.numpy(), [13.])
+
+
+@pytest.mark.parametrize('joint', [True, False])
+@pytest.mark.parametrize('reverse', [True, False])
+def test_first_write_preserves_later_reader(joint, reverse):
+    with create(device=Device.DEFAULT) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        a = x * 2
+        a += 10
+        # A scan for aliases at assignment time would miss this reader.
+        b = x * 2
+        first, second = (b, a) if reverse else (a, b)
+        if joint:
+            first.realize(second)
+        else:
+            first.realize()
+            second.realize()
+        np.testing.assert_array_equal(a.numpy(), [12., 14.])
+        np.testing.assert_array_equal(b.numpy(), [2., 4.])
+        a.assign(a + 1).realize()
+        np.testing.assert_array_equal(b.numpy(), [2., 4.])
+
+
+@pytest.fixture(params=['first_write', 'realized'])
+def initialized_pair(request):
+    with create(device=Device.DEFAULT) as rt:
+        x = rt.Tensor([1., 2.]).realize()
+        if request.param == 'first_write':
+            a, b = x * 3, x * 3
+            a.assign(x * 2)
+            b.assign(x * 2)
+        else:
+            a, b = x * 2, x * 2
+            a.realize(b)
+        yield rt, a, b
+
+
+def test_equal_first_writes_backward(initialized_pair):
+    _, a, b = initialized_pair
+    (a + 3 * b).sum().backward()
+    a.grad.realize(b.grad)
+    np.testing.assert_array_equal(a.grad.numpy(), [1., 1.])
+    np.testing.assert_array_equal(b.grad.numpy(), [3., 3.])
+
+
+def test_equal_first_writes_replay(initialized_pair):
+    rt, a, b = initialized_pair
+    a.realize(b)
+
+    @rt.jit
+    def add(t):
+        t.assign(t + 10)
+        return t * 1.
+
+    for _ in range(2):
+        add(rt.Tensor([1., 2.]).realize()).realize()
+    add(a).realize()
+    np.testing.assert_array_equal(a.numpy(), [12., 14.])
+    np.testing.assert_array_equal(b.numpy(), [2., 4.])
+
+
+def test_equal_first_writes_model_round_trip(initialized_pair):
+    rt, a, b = initialized_pair
+    a.realize(b)
+    model = rt.Model.from_tensors(params={'a': a, 'b': b}, outputs={'z': a + 3 * b})
+    loaded = rt.Model.load(model.save())
+    try:
+        loaded.place(Device.DEFAULT)
+        np.testing.assert_array_equal(loaded.forward()['z'], [8., 16.])
+        loaded.write_buffer('a', np.array([10., 20.], np.float32))
+        np.testing.assert_array_equal(loaded.forward()['z'], [16., 32.])
+    finally:
+        loaded.dispose()
+        model.dispose()
+
+
+@Context(TRAINING=1)
+def test_pending_step_reads_current_learning_rate():
+    from polygrad.nn.optim import SGD
+    p = Tensor([1.])
+    p.grad = Tensor([1.])
+    opt = SGD([p], lr=0.1)
+    pending = opt.schedule_step()
+    opt.lr.assign([0.2]).realize()
+    Tensor.realize(*pending)
+    np.testing.assert_allclose(p.numpy(), [0.8], atol=1e-6)
 
 
 @pytest.mark.parametrize('dtype', [np.int64, np.uint64])
@@ -143,6 +285,27 @@ def test_pending_assign_reads_previous_version(source, joint, tmp_path):
     np.testing.assert_array_equal(grad.numpy(), [10, 48, 126, 256])
     if source == 'disk':
         np.testing.assert_array_equal(np.fromfile(path, dtype=np.float32), a)
+
+
+@pytest.mark.parametrize('shape,step', [((4,), 2), ((5,), 2), ((5, 4), 3)])
+@pytest.mark.parametrize('read', ['loss', 'gradient', 'joint'])
+def test_strided_write_gradient(shape, step, read):
+    values = np.arange(1, np.prod(shape)+1, dtype=np.float32).reshape(shape)
+    view = (slice(None, None, step),) * len(shape)
+    scale = np.arange(1, values[view].size+1, dtype=np.float32).reshape(values[view].shape)
+    z, x = Tensor(values.tolist()).realize(), Tensor(scale.tolist()).realize()
+    z[view] *= x
+    assert any(u.op.name == 'PAD' for u in z.uop.toposort()) == any(n % step for n in shape)
+    loss = z.square().sum()
+    grad, = loss.gradient(x)
+    if read == 'gradient':
+        grad.realize()
+    if read == 'joint':
+        loss.realize(grad)
+    expected = values.copy()
+    expected[view] *= scale
+    assert loss.item() == np.square(expected).sum()
+    np.testing.assert_array_equal(grad.numpy(), 2 * np.square(values[view]) * scale)
 
 
 @pytest.mark.parametrize('real', [False, True])
@@ -382,6 +545,18 @@ def test_gradient_seed_readback(target, seed, backward):
     assert result.dtype == g.dtype
     assert result[0].item() == result.numpy()[0] == 1
     assert result.numpy().tolist() == [1, 2]
+
+
+def test_accumulate_into_realized_gradient_view():
+    x = Tensor([1., 2.]).realize()
+    y = x.square()
+    y.backward(Tensor([3., 5.]).realize())
+    grad = x.grad.realize()
+    view = grad[:1]
+    y.backward(Tensor([6., 10.]).realize())
+    assert x.grad is grad
+    np.testing.assert_array_equal(grad.numpy(), [18, 60])
+    np.testing.assert_array_equal(view.numpy(), [18])
 
 
 def test_recursive_context():
@@ -740,3 +915,352 @@ def test_explicit_pad_checked_arithmetic(device, remainder):
     b[-1] = 0
     with pytest.raises(RuntimeError, match='division|zero|remainder'):
         evaluate()
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('form', ['flat', 'reshape', 'slice', 'bitcast'])
+def test_equal_computations_own_their_results(logical, form):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        x = rt.Tensor([1., 2., 3., 4.]).realize()
+
+        def value(t):
+            if form == 'reshape':
+                return t.reshape(2, 2)
+            if form == 'slice':
+                return t[1:]
+            if form == 'bitcast':
+                return t.bitcast('int32')
+            return t
+
+        a, b = value(x * 2), value(x * 2)
+        assert a.uop == b.uop
+        a.realize(a, b)
+        expected = np.arange(2, 10, 2, dtype=np.float32)
+        if form == 'reshape':
+            expected = expected.reshape(2, 2)
+        elif form == 'slice':
+            expected = expected[1:]
+        elif form == 'bitcast':
+            expected = expected.view(np.int32)
+        np.testing.assert_array_equal(b.numpy(), expected)
+        alias = a.detach()
+        a.assign(a + 10).realize()
+        np.testing.assert_array_equal(alias.numpy(), expected + 10)
+        np.testing.assert_array_equal(b.numpy(), expected)
+        np.testing.assert_array_equal(x.numpy(), [1, 2, 3, 4])
+
+
+@pytest.mark.parametrize('method', ['consumer', 'clone'])
+def test_equal_contiguous_results_realized_indirectly(method):
+    x = Tensor([[1., 2.], [3., 4.]]).realize()
+    a, b = x.T.contiguous(), x.T.contiguous()
+    (a * 3 if method == 'consumer' else a.clone()).realize()
+    np.testing.assert_array_equal(b.numpy(), [[1, 3], [2, 4]])
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(a.numpy(), [[11, 13], [12, 14]])
+    np.testing.assert_array_equal(b.numpy(), [[1, 3], [2, 4]])
+
+
+@pytest.mark.parametrize('read', [False, True])
+def test_gradient_ownership_across_realization(read):
+    a, b, x = [Tensor(t).realize() for t in ([1., 2.], [3., 4.], [2., 3.])]
+    ((a + b) * x.square()).sum().backward()
+    if read:
+        Tensor.realize(a.grad, b.grad)
+    (a * x.square()).sum().backward()
+    Tensor.realize(a.grad, b.grad)
+    np.testing.assert_array_equal(a.grad.numpy(), [8, 18])
+    a.grad.assign(a.grad * .25).realize()
+    np.testing.assert_array_equal(a.grad.numpy(), [2, 4.5])
+    np.testing.assert_array_equal(b.grad.numpy(), [4, 9])
+
+
+@pytest.mark.parametrize('read_before', [False, True])
+def test_indexed_write_after_pending_assignment(read_before):
+    x = Tensor([7., 5., 2., 6.]).realize()
+    before = x[2:]
+    x.assign(x * 3)
+    after = x[1:]
+    x[2:] = 31.
+    if read_before:
+        # The earlier view has no dependency on the pending write.
+        np.testing.assert_array_equal(before.numpy(), [2, 6])
+    x.realize()
+    np.testing.assert_array_equal(before.numpy(), [31, 31])
+    np.testing.assert_array_equal(after.numpy(), [15, 31, 31])
+    np.testing.assert_array_equal(x.numpy(), [21, 15, 31, 31])
+
+
+@pytest.mark.parametrize('kind', ['detach', 'compare', 'reduce', 'slice', 'expand'])
+def test_gradient_view_follows_pending_edit(kind):
+    x = Tensor([[1., 2.], [3., 4.]]).realize()
+    seed = Tensor([5., 7.]).realize()
+    if kind in ('detach', 'compare'):
+        y = x.detach() if kind == 'detach' else (x > 1).where(seed, seed * 2)
+        for _ in range(2):
+            (y * seed).sum().backward()
+        row = [0, 0]
+    else:
+        y = x.sum(0) if kind == 'reduce' else x[0] if kind == 'slice' else x + 1
+        y.backward(seed.expand(2, 2) if kind == 'expand' else seed)
+        row = [5, 7]
+    grad = x.grad
+    column = grad[:, 1:]
+    grad[1:] = seed + 10
+    np.testing.assert_array_equal(grad.numpy(), [row, [15, 17]])
+    np.testing.assert_array_equal(column.numpy(), [[row[1]], [17]])
+    np.testing.assert_array_equal(seed.numpy(), [5, 7])
+
+
+@pytest.mark.parametrize('stored', [False, True])
+def test_deepcopy_snapshots_weights_and_preserves_ties(stored):
+    w = Tensor([1., 2.])
+    w.grad = Tensor([3., 4.])
+    if stored:
+        Tensor.realize(w, w.grad)
+    twin, tied, grad = copy.deepcopy([w, w, w.grad])
+    assert twin is tied and twin.grad is grad
+    w.assign(w + 10).realize()
+    grad.assign(grad * 2).realize()
+    np.testing.assert_array_equal(twin.numpy(), [1., 2.])
+    np.testing.assert_array_equal(w.grad.numpy(), [3., 4.])
+    np.testing.assert_array_equal(tied.grad.numpy(), [6., 8.])
+    assert w.uop.raw != twin.uop.raw
+
+
+def test_jit_copied_method_and_slotted_receivers():
+    class Layer:
+        __slots__ = ('w', '__weakref__')
+        __hash__ = None
+
+        def __init__(self):
+            self.w = Tensor([2.]).realize()
+
+        @Jit
+        def call(self, x):
+            calls.append(1)
+            return self.w * x
+
+    a, calls = Layer(), []
+    for i in (1., 2., 3.):
+        assert a.call(Tensor([i])).item() == 2*i
+    b = copy.deepcopy(a)
+    b.w.assign(b.w + 1).realize()
+    for i in (4., 5., 6.):
+        assert b.call(Tensor([i])).item() == 3*i
+        assert a.call(Tensor([i])).item() == 2*i
+    assert len(calls) == 4
+    assert Layer.call.cnt == 9
+    ref = weakref.ref(b)
+    del b
+    assert ref() is None
+    assert Layer.call.cnt == 9
+    Layer.call.reset()
+    assert Layer.call.cnt == 0
+
+
+@pytest.mark.parametrize('copier', [copy.copy, copy.deepcopy])
+def test_jit_copy_starts_uncaptured(copier):
+    f = Jit(lambda x: x + 1)
+    for i in range(3):
+        assert f(Tensor([i])).item() == i + 1
+    other = copier(f)
+    if other._jit == f._jit:
+        other._jit = None  # avoid freeing the same native capture twice on failure
+        pytest.fail('copied JIT reused its native capture')
+    assert not other.captured
+    f.reset()
+    assert other(Tensor([8])).item() == 9
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('length', [1, 3, 8])
+def test_equal_results_keep_bound_extent(length, logical):
+    with create(device=Device.DEFAULT, logical=logical) as rt:
+        n = rt.Variable('length', 1, 8).bind(length)
+        x = rt.Tensor(np.arange(8, dtype=np.float32)).realize().shrink(((0, n),))
+        a, b = x * 2, x * 2
+        a.realize(b)
+        for t in (a, b):
+            assert (t + 1).sum().item() == length**2
+            assert t.shape == x.shape
+        assert a.uop_physical.base != b.uop_physical.base
+        a.assign(a + 10).realize()
+        assert a.sum().item() == length*(length + 9)
+        assert b.sum().item() == length*(length - 1)
+
+
+@pytest.mark.parametrize('init', ['empty', 'zeros', 'contiguous_zeros'])
+@pytest.mark.parametrize('via', ['direct', 'detach', 'reshape', 'slice', 'transpose'])
+def test_first_indexed_write_keeps_buffer(init, via):
+    x = Tensor.empty(2, 3, 2) if init == 'empty' else Tensor.zeros(2, 3, 2)
+    x = (x.contiguous() if init == 'contiguous_zeros' else x).realize()
+    rows = Tensor([[1., 2.], [3., 4.]]).realize()
+    if via == 'direct':
+        x[:, 1, :] = rows
+    elif via == 'detach':
+        x.detach()[:, 1, :] = rows
+    elif via == 'reshape':
+        x.reshape(2, 6)[:, 2:4] = rows
+    elif via == 'slice':
+        x[:, :2, :][:, 1, :] = rows
+    else:
+        x.transpose(0, 1)[1] = rows
+    if via != 'direct':
+        assert x.uop_physical.op_name == 'AFTER'
+    np.testing.assert_array_equal(x.numpy()[:, 1, :], rows.numpy())
+
+
+@pytest.mark.parametrize('width', [1, 2, 4])
+def test_expanded_write_requires_distinct_destinations(width):
+    data = np.arange(6, dtype='f').reshape(2, 1, 3)
+    x = Tensor(data.copy()).realize()
+    expanded = x.expand(2, 4, 3)
+    view = expanded.permute(1, 2, 0).flip(0)[:width]
+    rhs = Tensor(np.arange(width*6, dtype='f').reshape(width, 3, 2))
+    if width == 1:
+        view.assign(rhs).realize()
+        np.testing.assert_array_equal(x.numpy(), rhs.numpy().transpose(2, 0, 1))
+    else:
+        root = x.uop_physical
+        with pytest.raises(RuntimeError, match='expanded'):
+            view.assign(rhs)
+        assert x.uop_physical == root
+        np.testing.assert_array_equal(x.numpy(), data)
+    dest = Tensor.zeros(2, 4, 3)
+    dest.assign(expanded).realize()
+    np.testing.assert_array_equal(dest.numpy(), np.broadcast_to(x.numpy(), (2, 4, 3)))
+
+
+@pytest.mark.parametrize('train', [0, 1])
+def test_jit_rejects_mode_change_before_batchnorm_updates(train):
+    layer = nn.BatchNorm(1)
+    state = (layer.running_mean, layer.running_var, layer.num_batches_tracked)
+    f = Jit(lambda x: layer(x).realize(*state))
+    x = Tensor([[1.], [3.]]).realize()
+    with Context(TRAINING=train):
+        f(x)
+        f(x)
+        before = [t.numpy().copy() for t in state]
+    with Context(TRAINING=1-train):
+        with pytest.raises(JitError, match='training mode'):
+            f(x)
+        for t, saved in zip(state, before):
+            np.testing.assert_array_equal(t.numpy(), saved)
+    with Context(TRAINING=train):
+        f(x)
+    assert layer.num_batches_tracked.item() == 3*train
+
+
+@pytest.mark.parametrize('jit', [0, 1])
+def test_jit_mixed_dictionary_keys(jit):
+    f = Jit(lambda d: d[0] - d['0'])
+    with Context(JIT=jit):
+        for i in range(1, 6):
+            data = {0: Tensor([i]), '0': Tensor([2*i])}
+            assert f(data if i % 2 else dict(reversed(data.items()))).item() == -i
+
+
+@pytest.mark.parametrize('a,b', [(2, 3), (2., 2), (-0., 0.), (np.int64(2), np.int64(5))])
+def test_jit_scalar_arguments_are_static(a, b):
+    count = Tensor([0.]).realize()
+
+    @Jit
+    def run(x, scale):
+        count.assign(count + 1).realize()
+        return x * float(scale)
+
+    x = Tensor([1.]).realize()
+    run(x, a)
+    run(x, a)
+    with pytest.raises(JitError, match='args mismatch'):
+        run(x, b)
+    assert count.item() == 2
+    with Context(JIT=0):
+        assert run(x, b).item() == b
+
+
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+@pytest.mark.parametrize('prepare', ['computed', 'plain', 'slice', 'contiguous'])
+@pytest.mark.parametrize('dtype', ['int32', 'int16', 'uint8', 'uint32'])
+@pytest.mark.parametrize('output', ['direct', 'slice', 'contiguous'])
+def test_jit_returns_current_bitcast(logical, prepare, dtype, output):
+    with create(device='cpu', logical=logical) as rt:
+        @rt.jit
+        def f(t):
+            v = t.bitcast(getattr(dtypes, dtype))
+            return (v[:1] if output == 'slice' else v.contiguous() if output == 'contiguous' else v), t+1
+
+        for i in range(4):
+            a = np.arange(12, dtype='f').reshape(3, 4) + i*100
+            x = rt.Tensor(a.copy())
+            if prepare == 'computed':
+                x, a = (x + 1).realize(), a + 1
+            if prepare in ('slice', 'contiguous'):
+                x, a = x.realize()[1:], a[1:]
+                if prepare == 'contiguous':
+                    x = x.contiguous()
+            v, y = f(x)
+            if i == 1:
+                state = v.logical_state
+            if i > 1:
+                assert v.logical_state == state
+            np.testing.assert_array_equal(y.numpy(), a + 1)
+            np.testing.assert_array_equal(v.numpy(), (a[:1] if output == 'slice' else a).view(dtype))
+            v.dispose()
+
+
+def test_jit_bitcast_input():
+    f = Jit(lambda t: t + 1)
+    for i in range(4):
+        t = Tensor(np.arange(i, i + 2, dtype=np.int32)).realize()
+        np.testing.assert_array_equal(f(t.bitcast(dtypes.uint32)).numpy(), [i+1, i+2])
+
+
+def test_jit_constant_length_changing_offset():
+    offset = Variable('offset', 0, 8)
+    f = Jit(lambda t: (t[:1], t + 1))
+    for i, start in enumerate((0, 2, 4, 8)):
+        data = np.arange(24, dtype=np.float32).reshape(12, 2) + 100*i
+        pos = offset.bind(start)
+        x = Tensor(data.copy()).realize().shrink(((pos, pos+4), (0, 2)))
+        row, out = f(x)
+        np.testing.assert_array_equal(out.numpy(), data[start:start+4] + 1)
+        np.testing.assert_array_equal(row.numpy(), data[start:start+1])
+
+
+def test_jit_two_offsets_on_one_buffer():
+    r, c = Variable('row', 0, 4), Variable('col', 0, 3)
+    data = np.arange(48, dtype=np.float32).reshape(8,6)
+    x = Tensor(data.copy()).realize()
+    f = Jit(lambda t: (t[:1], t + 1))
+    for i, j in ((0,1), (2,1), (2,3), (4,0)):
+        a, b = r.bind(i), c.bind(j)
+        row, out = f(x.shrink(((a, a+4), (b, b+3))))
+        expected = data[i:i+4,j:j+3]
+        np.testing.assert_array_equal(out.numpy(), expected + 1)
+        np.testing.assert_array_equal(row.numpy(), expected[:1])
+
+
+@pytest.mark.parametrize('emulate', [False, True])
+def test_half_storage_and_fused_conversion(emulate):
+    # All half words, then both neighbors of every rounding boundary, including
+    # carry into the smallest normal and overflow to infinity.
+    half = np.arange(65536, dtype=np.uint16).view(np.float16)
+    positive = half[:0x7c00].astype(np.float32)
+    mid = (positive + np.append(positive[1:], np.float32(65536))) / 2
+    probes = np.concatenate((np.nextafter(mid, np.float32(-np.inf)), mid,
+                             np.nextafter(mid, np.float32(np.inf)),
+                             np.array([0., 65505., 65519., np.inf], dtype=np.float32),
+                             np.array([0x7f800001], dtype=np.uint32).view(np.float32)))
+    def check(actual, expected):
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(np.signbit(actual[expected == 0]), np.signbit(expected[expected == 0]))
+
+    with np.errstate(over='ignore', invalid='ignore'), Context(EMULATED_DTYPES='half' if emulate else ''):
+        check(Tensor(half).realize().float().numpy(), half.astype(np.float32))
+        inputs = np.concatenate((probes, -probes))
+        expected = inputs.astype(np.float16)
+        x = Tensor(inputs).realize()
+        check(x.half().float().numpy(), expected.astype(np.float32))
+        check(x.half().realize().numpy(), expected)

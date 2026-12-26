@@ -10,7 +10,7 @@ typedef struct {
 
 static PolyUOp *select_node(PolyCtx *ctx, PolyUOp *u, KernelSelection *s) {
   if (s->failed) return NULL;
-  /* PG-DIV-112. Select at the shared materialization, once for all of
+  /* PG-DIV-122. Select at the shared materialization, once for all of
    * its consumers. Lowering inside each dot would allocate one output
    * per use. Do not select arbitrary interior MULs during graph traversal. */
   if (u->op == POLY_OP_CONTIGUOUS) {

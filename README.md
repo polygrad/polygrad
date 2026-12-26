@@ -371,6 +371,13 @@ the loss for a training step, build its gradients first and read the loss
 before updating the parameters. Realize a clone before changing its source
 if you need a snapshot.
 
+When two weights start from the same calculation, register them before
+building the loss. For example, after `a, b = base * .5, base * .5`, pass
+both to an optimizer or call `is_param_()` on each. Then `(a + 3*b).sum()`
+gives gradients 1 and 3. Once the loss uses a shared graph node, registering
+the weights cannot separate those contributions. To tie weights, reuse the
+same Tensor.
+
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first
 can silently drop the dependency and produce a missing or zero gradient.
@@ -385,7 +392,11 @@ Later gradients can read weights that the loop already changed. Use
 
 If two gradients read each other's parameters, as in `(a * b).sum()`,
 the optimizer can report a cycle in the assignment graph. After backward,
-call `Tensor.realize(a.grad, b.grad)` before the update.
+call `Tensor.realize(a.grad, b.grad)` before the first update attempt.
+A rejected step cancels pending updates across the group. You can retry
+after fixing a validation or scheduling error. If execution fails after
+writes begin, restore parameters and optimizer state from a checkpoint.
+Cancellation cannot undo writes already sent to a device.
 
 For logging, save `saved = w.grad.numpy().copy()` before `optimizer.step()`.
 Reading `w.grad` again after the step can recompute it using the updated
@@ -1321,7 +1332,7 @@ the output, sums each of four lanes with compensation, then normalizes
 the output in place. This helps retain
 small contributions when one logit dominates. Rounding can differ from
 the generic reduction. Explicit stores, including Model output buffers,
-keep their existing scheduling. See [PG-DIV-112](test/fixtures/parity_divergences.json)
+keep their existing scheduling. See [PG-DIV-122](test/fixtures/parity_divergences.json)
 and the [softmax benchmark](bench/README.md#wasm-softmax).
 
 For fixed FP32 attention with batched values, Wasm can store the last-axis
@@ -1331,7 +1342,7 @@ materialization rule when there are at least 32 keys, 32 value columns and
 For up to 4,096 keys the same SIMD128 kernel can compute it once for all
 value projections that share it. A noncontiguous score input can require
 another buffer of the same size. Other intermediate products remain
-available for fusion. See [PG-DIV-111](test/fixtures/parity_divergences.json)
+available for fusion. See [PG-DIV-121](test/fixtures/parity_divergences.json)
 and the [attention benchmark](bench/README.md#wasm-attention).
 
 Use `create({ kernels: false })` or `POLY_KERNELS=0` to disable kernel
@@ -1551,9 +1562,9 @@ symbolic verification, including unsigned constant negation and division.
 | WebGPU narrow integers | Preserve 8/16-bit integer overflow and cast behavior, correcting lost narrowing in the pinned WGSL renderer |
 | WebGPU scheduling | Use different matrix-vector tiles for small outputs and longer reductions. Other shapes and explicit tuning settings retain the reference policy |
 | CPU scheduling | Use bounded maximum sizes for native CPU tiling and threading. Small runtime batches avoid worker wake-ups |
-| Wasm scheduling | Use a [predefined kernel](#optional-kernels) with compensated summation for eligible standalone softmax outputs (PG-DIV-112). Store reused attention probabilities separately (PG-DIV-111). |
-| Clang on x86-64 | Polygrad's two C runtime entry points share one typed kernel body. Keeping it out of line avoids duplicating the loop and changing strided loads into gathers in each wrapper (PG-DIV-110). |
-| X86 reductions | Scalar accumulators use register copies and preserve spill state across loops, following [Tinygrad #18542](https://github.com/tinygrad/tinygrad/commit/dc6ee9be36965252880d785e06bbc182d742e869) ahead of the pinned version (PG-DIV-109). Multi-element buffers retain stack storage. |
+| Wasm scheduling | Use a [predefined kernel](#optional-kernels) with compensated summation for eligible standalone softmax outputs (PG-DIV-122). Store reused attention probabilities separately (PG-DIV-121). |
+| Clang on x86-64 | Polygrad's two C runtime entry points share one typed kernel body. Keeping it out of line avoids duplicating the loop and changing strided loads into gathers in each wrapper (PG-DIV-120). |
+| X86 reductions | Scalar accumulators use register copies and preserve spill state across loops, following [Tinygrad #18542](https://github.com/tinygrad/tinygrad/commit/dc6ee9be36965252880d785e06bbc182d742e869) ahead of the pinned version (PG-DIV-119). Multi-element buffers retain stack storage. |
 | Assignment | Assigning realized data to an unrealized expression produces readable, independent destination storage. The pinned reference can lose that assignment |
 
 ## Versioning
