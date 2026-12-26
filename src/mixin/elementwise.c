@@ -1623,12 +1623,9 @@ PolyUOp *poly_uop_logaddexp(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   PolyUOp *hi = poly_uop_where(ctx, choose_a, a, b);
   PolyUOp *lo = poly_uop_where(ctx, choose_a, b, a);
   PolyUOp *finite = poly_uop_isfinite(ctx, hi), *zero = poly_uop_const_int(ctx, 0);
-  /* Mask before subtraction to avoid Inf-Inf and inactive NaN gradients.
-   * A nonfinite maximum is the result, unless the other operand is NaN. */
-  PolyUOp *delta = poly_uop_sub(
-      ctx, poly_uop_where(ctx, finite, lo, zero), poly_uop_where(ctx, finite, hi, zero)
-  );
-  PolyUOp *tail = poly_uop_log1p(ctx, poly_uop_exp(ctx, delta));
+  /* Mask the tail, keeping Inf-Inf undefined for the derivative at an
+   * infinite tie. Masking the operands first gave one input all the slope. */
+  PolyUOp *tail = poly_uop_log1p(ctx, poly_uop_exp(ctx, poly_uop_sub(ctx, lo, hi)));
   PolyUOp *out = poly_uop_add(ctx, hi, poly_uop_where(ctx, finite, tail, zero));
   /* Classify original operands: ordered selections need not propagate a NaN
    * on WebGPU, so inspecting only hi/lo can lose it before this guard. */

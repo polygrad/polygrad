@@ -83,6 +83,10 @@ def test_logaddexp_nonfinite_values_and_finite_operand_gradients(runtime, precis
     with np.errstate(invalid='ignore'):
         expected = np.logaddexp(values[:, None].astype(float), values[None, :])
     np.testing.assert_allclose(a.logaddexp(b).numpy(), expected, rtol=tol, atol=0)
+    ties = runtime.Tensor(np.array([np.inf, -np.inf, 0.], dtype=dtype)).realize()
+    other = ties.clone().realize()
+    for g in ties.logaddexp(other).sum().gradient(ties, other):
+        np.testing.assert_array_equal(g.numpy(), [np.nan, np.nan, 0.5])
     x = runtime.Tensor(np.array([-60., 0., 60.], dtype=dtype)).realize()
     for other, derivative in ((np.inf, 0.), (-np.inf, 1.)):
         g, = x.logaddexp(other).sum().gradient(x)

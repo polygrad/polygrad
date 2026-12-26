@@ -6840,6 +6840,31 @@ TEST(pe, scan_owners_nested_gradient_executes) {
   PASS();
 }
 
+TEST(tensor, logaddexp_equal_infinite_gradients) {
+  PolyCtx *ctx = poly_ctx_new();
+  float left[] = {INFINITY, -INFINITY, -INFINITY, 1, 0};
+  float right[] = {INFINITY, -INFINITY, 1, -INFINITY, 0}, got[5];
+  int64_t n = 5, axis = 0;
+  PolyTensor *x = poly_tensor_from_host(ctx, left, sizeof(left), POLY_FLOAT32, &n, 1);
+  PolyTensor *y = poly_tensor_from_host(ctx, right, sizeof(right), POLY_FLOAT32, &n, 1);
+  PolyTensor *z = poly_tensor_logaddexp(ctx, x, y);
+  PolyTensor *loss = poly_tensor_sum(ctx, z, &axis, 1, false);
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *g = poly_tensor_gradient(ctx, loss, i ? y : x);
+    ASSERT_NOT_NULL(g);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, g, got, sizeof(got)), 0);
+    ASSERT_TRUE(isnan(got[0]) && isnan(got[1]));
+    ASSERT_TRUE(got[2] == i && got[3] == 1 - i && got[4] == 0.5f);
+    poly_tensor_release(g);
+  }
+  poly_tensor_release(loss);
+  poly_tensor_release(z);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, pow_keeps_exponent_parity_in_float) {
   PolyCtx *ctx = poly_ctx_new();
   float base[] = {-1, -1, 1, 1, -1, -1, -1, 0, INFINITY, -INFINITY};

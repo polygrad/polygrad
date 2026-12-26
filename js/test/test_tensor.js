@@ -4352,6 +4352,11 @@ async function runTensorTests(pg, createRuntime) {
       assert(Number.isNaN(expected[i]) ? Number.isNaN(got[i]) : got[i] === expected[i],
         `nonfinite logaddexp: ${got[i]} vs ${expected[i]}`)
     }
+    const ties = await new Tensor([Infinity, -Infinity, 0], {dtype: 'float32'}).realize()
+    const other = await ties.clone().realize()
+    for (const g of ties.logaddexp(other).sum().gradient(ties, other)) {
+      assertClose(await g.toArray(), [NaN, NaN, 0.5], 0)
+    }
     const x = await new Tensor([-60, 0, 60], {dtype: 'float32'}).realize()
     for (const [other, expected] of [[Infinity, 0], [-Infinity, 1]]) {
       const [g] = x.logaddexp(other).sum().gradient(x)

@@ -4437,7 +4437,7 @@ class TestElementwise:
             choose = a > b
             hi, lo = choose.where(a, b), choose.where(b, a)
             finite = hi.isfinite()
-            tail = (finite.where(lo, 0) - finite.where(hi, 0)).exp().log1p()
+            tail = (lo - hi).exp().log1p()
             return a.isnan().where(a, b.isnan().where(b, hi + finite.where(tail, 0)))
 
         def stable_softplus(value, beta=1.0):
