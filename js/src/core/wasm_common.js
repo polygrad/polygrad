@@ -948,8 +948,18 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     }
   }
 
+  // CPU is the Wasm backend here. Nonzero CPU ordinals require a native runtime.
+  const deviceByName = name => {
+    const key = String(name).toLowerCase()
+    return key === 'auto' ? AUTO_DEVICE_ID : DEVICE_IDS[key] ?? coreDeviceId(key)
+  }
+  const physicalName = name => {
+    const id = DEVICE_IDS[String(name).toLowerCase()]
+    return id === undefined ? name : coreDeviceName(id)
+  }
+  const bindings = generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs)
   const ffi = {
-    ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs),
+    ...bindings,
     // Simple ops (no int64 arrays)
     poly_ctx_new: createCheckedContext,
     poly_ctx_error_copy: copyContextDiagnostic,
@@ -1195,11 +1205,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_buffer_get_ptr: (ctx, buf) => Module._poly_buffer_get_ptr(ctx, buf),
     poly_buffer_is_allocated: (ctx, buf) => !!Module._poly_buffer_is_allocated(ctx, buf),
     poly_buffer_get_key: (ctx, buf) => Module._poly_buffer_get_key(ctx, buf),
-    poly_device_by_name: (name) => {
-      const key = String(name).toLowerCase()
-      if (key === 'auto') return AUTO_DEVICE_ID
-      return DEVICE_IDS[key] !== undefined ? DEVICE_IDS[key] : coreDeviceId(key)
-    },
+    poly_device_by_name: deviceByName,
+    poly_device_identity_backend: deviceByName,
     poly_device_name: (device) => coreDeviceName(device),
     poly_device_is_host_addressable: (device) =>
       Boolean(Module._poly_device_is_host_addressable(device)),
@@ -1250,10 +1257,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         throw new RangeError('polygrad: shape length does not match ndim')
       }
       const dimsPtr = writePtrArray(shape || [])
-      // Match integer-device factories and to(): public CPU means Wasm here.
-      // Preserve named storage paths instead of reducing them to backend IDs.
-      const key = String(device).toLowerCase()
-      const namePtr = allocString(DEVICE_IDS[key] !== undefined ? coreDeviceName(DEVICE_IDS[key]) : device)
+      const namePtr = allocString(physicalName(device))
       try {
         return Module._poly_tensor_empty_uop_name_by_id(ctx, dtypeId, dimsPtr, ndim, namePtr)
       } finally {
@@ -1297,14 +1301,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       Module._poly_tensor_replace_roots(
         ctx, tensor, logical || 0, physical || 0, role, device
       ),
-    poly_tensor_to_device_name: (ctx, tensor, device) => {
-      // Preserve the established public CPU -> Wasm execution alias, without
-      // reducing named storage devices (DISK paths) to backend-only enums.
-      const key = String(device).toLowerCase()
-      const ptr = allocString(DEVICE_IDS[key] !== undefined ? coreDeviceName(DEVICE_IDS[key]) : device)
-      try { return Module._poly_tensor_to_device_name(ctx, tensor, ptr) }
-      finally { Module._free(ptr) }
-    },
+    poly_tensor_to: (ctx, tensor, device, force) => bindings.poly_tensor_to(ctx, tensor, physicalName(device), force),
+    poly_tensor_to_device_name: (ctx, tensor, device) => ffi.poly_tensor_to(ctx, tensor, device, false),
     poly_tensor_repeat: (ctx, src, repeats) => callWithInt64(Module._poly_tensor_repeat, ctx, src, repeats, repeats.length),
     poly_tensor_stack: (ctx, inputs, dim) => {
       const ptr = writePtrArray(inputs)

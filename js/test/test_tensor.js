@@ -7040,7 +7040,29 @@ async function runTensorTests(pg, createRuntime) {
     } finally { x.dispose(); p.dispose() }
   })
 
+  await test('CPU uploads and transfers use the runtime CPU backend', async () => {
+    for (const device of ['cpu', 'CPU:0']) {
+      const x = Tensor.empty(2, 2, {device, dtype: 'float32'})
+      const host = new Tensor([1, 2], {device: 'interp'})
+      const y = host.to(device)
+      const z = y.clone()
+      try {
+        const backend = pg.core === 'native' ? 'CPU' : 'WASM'
+        assert([x, y, z].every(t => t.device === 'CPU' && t.uop.device === backend), 'wrong CPU device')
+        await x.copyFromAsync(Float32Array.of(1, 2, 3, 4))
+        assertClose(Array.from(await x.toArrayAsync()).flat(), [1, 2, 3, 4], 0)
+        assertClose(await z.toArrayAsync(), [1, 2], 0)
+      } finally { x.dispose(); host.dispose(); y.dispose(); z.dispose() }
+    }
+  })
+
   await test('clone and assign preserve CPU ordinals', async () => {
+    if (pg.core !== 'native') {
+      let error
+      try { Tensor.empty(2, {device: 'cpu:1'}).dispose() } catch (e) { error = e }
+      assert(error && /Unsupported device/.test(error.message), 'Wasm accepted a native-only ordinal')
+      return
+    }
     const a = new Tensor([1, 2], {device: 'cpu:1'})
     const b = a.clone()
     const c = Tensor.empty(2, {device: 'cpu:1', dtype: a.dtype})

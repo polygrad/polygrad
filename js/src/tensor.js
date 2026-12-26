@@ -411,7 +411,8 @@ function createBoundTensorClass(runtime) {
   const normalizeDevice = (device) => {
     const name = String(device || _runtime.device || 'cpu')
     // The backend prefix is case-insensitive; a filesystem path is not.
-    return /^disk:/i.test(name) ? 'disk:' + name.slice(5) : name.toLowerCase()
+    if (/^disk:/i.test(name)) return 'disk:' + name.slice(5)
+    return (name.endsWith(':0') ? name.slice(0, -2) : name).toLowerCase()
   }
   const deviceId = (device) => {
     const name = normalizeDevice(device)
