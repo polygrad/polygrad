@@ -148,6 +148,33 @@ def test_disk_copy_rejects_compute_without_mutating_files(tmp_path, layout):
     assert error.value.code == 'TRANSFER_UNSUPPORTED'
 
 
+@pytest.mark.parametrize("export", [False, True])
+@pytest.mark.parametrize("layout", ["disk_slice", "cpu_slice", "cpu_transpose", "cpu_add"])
+def test_store_named_file_preserves_source_and_tail(tmp_path, layout, export):
+    src, dst = tmp_path / "Source.bin", tmp_path / "Destination.bin"
+    data = np.arange(24, dtype=np.uint8)
+    tail = bytes(range(32, 64))
+    src.write_bytes(data.tobytes())
+    dst.write_bytes(tail)
+    x = pg.Tensor(src) if layout == "disk_slice" else pg.Tensor(data).realize()
+    if layout == "cpu_add":
+        x, expected = x + 2, data + 2
+    elif layout == "cpu_transpose":
+        x, expected = x.reshape(4, 6).T, data.reshape(4, 6).T
+    else:
+        x, expected = x[6:16], data[6:16]
+    y = x.to(f"DISK:{dst}")
+    if export:
+        fn, args = y.export()
+        linear = pg.Tensor.compile(fn)
+        assert dst.read_bytes() == tail
+        pg.Tensor.run(linear, args)
+    else:
+        y.realize()
+    assert src.read_bytes() == data.tobytes()
+    assert dst.read_bytes() == expected.tobytes() + tail[expected.nbytes:]
+
+
 def test_disk_copy_contiguous_reshape_preserves_files(tmp_path):
     src, dst = tmp_path / 'source.bin', tmp_path / 'destination.bin'
     src.write_bytes(bytes(range(24)))

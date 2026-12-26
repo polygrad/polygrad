@@ -218,6 +218,27 @@ print((x + 1).realize().numpy())
 Both updates keep the same input buffer. In a [compiled loop](#reusing-input-buffers)
 you can write the next batch into that buffer and run the same calculation again.
 
+### Compile a tensor calculation
+
+`export()` separates a pending calculation from its buffers and bound
+scalars. Compile the function once. Use `run()` to write the result before
+reading the output tensor.
+
+```python
+from polygrad import Tensor
+
+x = Tensor([1., 2.]).realize()
+y = x * 2
+fn, externs = y.export()
+linear = Tensor.compile(fn)
+Tensor.run(linear, externs)
+print(y.tolist())  # [2.0, 4.0]
+```
+
+A second export of the same function can supply a fresh tuple of bindings.
+Keep the program and bindings in one Runtime and use these calls outside
+JIT and Model capture. For a portable graph, use [Model export](https://github.com/polygrad/polygrad#export-products).
+
 ### Borrow a CPU allocation
 
 `Tensor.from_blob` borrows aligned, writable, C-contiguous CPU storage.

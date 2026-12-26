@@ -25,6 +25,17 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-129",
+      "status": "approved",
+      "stages": ["execution"],
+      "area": "Contiguous slice copied between distinct DISK files",
+      "tinygrad": "v0.15 tries to reopen a 10-byte destination at the 24-byte source extent and rejects the transfer.",
+      "polygrad": "Copy only the contiguous source slice at its byte offset into the start of the destination. Preserve the source and the destination tail.",
+      "rationale": "The storage extent of the backing file is independent of the requested transfer extent. This preserves the working v0.14 operation.",
+      "approval": "User approved preserving file slices on 2026-12-26.",
+      "evidence": ["src/engine/realize.c:make_buffer_view", "src/tensor.c:tensor_to_device_uop", "test/test_realize.c:disk_copy_publishes_named_storage_and_preserves_distinct_paths", "py/tests/test_readback.py:test_store_named_file_preserves_source_and_tail"]
+    },
+    {
       "id": "PG-DIV-128",
       "status": "approved",
       "stages": ["tensor"],

@@ -375,7 +375,9 @@ PolyDevice poly_uop_device_cached(PolyUOp *u, PolyMap *cache) {
 }
 
 PolyUOp *poly_uop_copy_to_device(PolyCtx *ctx, PolyUOp *value, PolyUOp *device) {
-  if (!ctx || !value || !device || device->op != POLY_OP_DEVICE || poly_dtype_is_weak(value->dtype))
+  if (!ctx || !value || !device || device->op != POLY_OP_DEVICE ||
+      poly_dtype_is_weak(value->dtype) ||
+      poly_uop_device_from_device_uop(device) == POLY_DEVICE_DISK)
     return NULL;
   PolyArg arg;
   if (device->arg.kind == POLY_ARG_STRING)

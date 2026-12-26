@@ -652,6 +652,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_cat
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_int]
+    if only is None or only == 'poly_tensor_compile':
+        fn = lib.poly_tensor_compile
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     if only is None or only == 'poly_tensor_conv2d':
         fn = lib.poly_tensor_conv2d
         fn.restype = ctypes.c_void_p
@@ -700,6 +704,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_expand_uop
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_tensor_export':
+        fn = lib.poly_tensor_export
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     if only is None or only == 'poly_tensor_from_blob_by_id':
         fn = lib.poly_tensor_from_blob_by_id
         fn.restype = ctypes.c_void_p
@@ -740,6 +748,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_interpolate
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_char_p, ctypes.c_bool]
+    if only is None or only == 'poly_tensor_link':
+        fn = lib.poly_tensor_link
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     if only is None or only == 'poly_tensor_logical_policy':
         fn = lib.poly_tensor_logical_policy
         fn.restype = ctypes.c_int
@@ -796,6 +808,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_reshape_uop
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
+    if only is None or only == 'poly_tensor_run':
+        fn = lib.poly_tensor_run
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_bool]
     if only is None or only == 'poly_tensor_scatter':
         fn = lib.poly_tensor_scatter
         fn.restype = ctypes.c_void_p
@@ -804,6 +820,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_scatter_reduce
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    if only is None or only == 'poly_tensor_schedule_linear':
+        fn = lib.poly_tensor_schedule_linear
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     if only is None or only == 'poly_tensor_set_logical_policy':
         fn = lib.poly_tensor_set_logical_policy
         fn.restype = ctypes.c_int

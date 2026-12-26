@@ -198,7 +198,7 @@ static PolyUOp **poly_program_linear_uops(PolyUOp *program, int *n_out) {
 }
 
 static bool poly_call_arg_is_var(PolyUOp *u) {
-  return poly_uop_is_bound_var(u);
+  return poly_uop_is_bound_var(u) || (u && u->op == POLY_OP_EXTERN && poly_uop_is_variable(u));
 }
 
 int poly_call_n_buffer_args(PolyUOp *call) {

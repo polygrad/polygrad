@@ -2441,6 +2441,8 @@ PolyTensor *poly_tensor_pad_value_float(
   return tensor_pad_value_arg(ctx, src, pairs, ndim, poly_arg_float(value));
 }
 
+static PolyTensor *tensor_clone_to(PolyCtx *, PolyTensor *, PolyUOp *);
+
 static PolyTensor *tensor_to_device_uop(
     PolyCtx *ctx, PolyTensor *tensor, PolyUOp *target_device, bool force
 ) {
@@ -2461,12 +2463,20 @@ static PolyTensor *tensor_to_device_uop(
       poly_error_import(ctx, &ctx->last_error);
     return NULL;
   }
-  if (!empty && device == POLY_DEVICE_DISK) {
-    if (ctx->error_scope)
-      poly_error_set(
-          ctx, "TO_DISK_GRAD", "tensor.to", "tensor and gradient need separate DISK destinations"
-      );
-    return NULL;
+  if (device == POLY_DEVICE_DISK) {
+    if (!empty || (source_device && source_device->arg.kind == POLY_ARG_STRING_TUPLE)) {
+      if (ctx->error_scope)
+        poly_error_set(
+            ctx, !empty ? "TO_DISK_GRAD" : "TO_DISK_SHARD", "tensor.to",
+            !empty ? "tensor and gradient need separate DISK destinations"
+                   : "gather to a single device before storing to DISK"
+        );
+      return NULL;
+    }
+    /* A named file is the STORE destination, never a COPY backend. */
+    PolyTensor *dst = tensor_clone_to(ctx, tensor, target_device);
+    if (dst) dst->is_param = tensor->is_param;
+    return dst;
   }
   PolyUOp *physical = poly_uop_copy_to_device(ctx, source_physical, target_device);
   if (!physical) return NULL;
@@ -2999,7 +3009,7 @@ static PolyTensor *tensor_clone_into(
   PolyUOp *source_device;
   if (!target_device && !poly_uop_try_device(ctx, target_physical, &target_device)) return NULL;
   if (!target_device || !poly_uop_try_device(ctx, source_physical, &source_device)) return NULL;
-  if (source_device && source_device != target_device)
+  if (target->device != POLY_DEVICE_DISK && source_device && source_device != target_device)
     placed_source = poly_uop_copy_to_device(ctx, source_physical, target_device);
 
   /* UOp.clone stores src.cast(ret.dtype), after any device copy. empty_like

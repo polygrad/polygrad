@@ -3723,6 +3723,207 @@ TEST(realize, placed_after_map_retargets_live_assignment_across_copy) {
   PASS();
 }
 
+TEST(realize, export_rejects_live_storage_and_conflicting_bindings) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  ASSERT_NOT_NULL(other);
+  PolyUOp *b = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+  PolyUOp *store = poly_uop_store_val(ctx, b, poly_uop_add(ctx, b, b));
+  PolyUOp *sink = poly_uop_sink_n(ctx, &store, 1);
+  ASSERT_NOT_NULL(sink);
+  /* A physical sink with concrete input buffers is not a storage-free function. */
+  ASSERT_EQ(poly_tensor_compile(ctx, sink), NULL);
+  ASSERT_EQ(poly_tensor_compile(other, sink), NULL);
+  PolyUOp *var =
+      poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
+  PolyTensor *out[2];
+  PolyUOp *original[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *scalar = poly_uop_cast(ctx, poly_uop_bind(ctx, var, i + 2), POLY_FLOAT32);
+    original[i] = poly_uop_mul(ctx, b, poly_uop_expand(ctx, scalar, (int64_t[]){4}, 1));
+    out[i] = physical_tensor_from_uop(ctx, original[i], POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(out[i]);
+  }
+  ASSERT_EQ(poly_tensor_export(other, out, 2), NULL);
+  ASSERT_EQ(poly_tensor_export(ctx, out, 2), NULL);
+  for (int i = 0; i < 2; i++) {
+    ASSERT_PTR_EQ(original[i], out[i]->uop_physical);
+    poly_tensor_release(out[i]);
+  }
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, wasm_call_arguments_materialize_broadcast_values) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);
+  int64_t dims[] = {3, 4};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 3}, 2, POLY_DEVICE_WASM);
+  PolyTensor *w = poly_tensor_full_from_value(
+      ctx, poly_uop_full(ctx, dims, 2, 1), dims, 2, POLY_DEVICE_WASM, POLY_FLOAT32, true, true
+  );
+  PolyTensor *y = poly_tensor_dot(ctx, x, w);
+  ASSERT_NOT_NULL(y);
+  PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+  ASSERT_NOT_NULL(bundle);
+  PolyUOp *linear = poly_tensor_schedule_linear(ctx, bundle->src[0]);
+  ASSERT_NOT_NULL(linear);
+  ASSERT_INT_EQ(linear->n_src, 2);
+  poly_tensor_release(y);
+  poly_tensor_release(w);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, export_keeps_internal_stage_out_of_bindings) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *b = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+  float data[] = {1, 2, 3, 4}, got[4];
+  ASSERT_INT_EQ(poly_buffer_write(ctx, b, data, sizeof(data)), 0);
+  PolyUOp *add = poly_uop_add(ctx, b, b);
+  PolyUOp *expr = poly_uop_mul(ctx, poly_uop_contiguous(ctx, add), b);
+  PolyTensor *y = physical_tensor_from_uop(ctx, expr, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  ASSERT_NOT_NULL(y);
+  PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+  ASSERT_NOT_NULL(bundle);
+  ASSERT_INT_EQ(bundle->n_src, 3);
+  ASSERT_INT_EQ(count_root_ops(ctx, bundle->src[0], POLY_OP_STAGE), 1);
+  PolyUOp *linear = poly_tensor_compile(ctx, bundle->src[0]);
+  ASSERT_NOT_NULL(linear);
+  ASSERT_INT_EQ(count_root_ops(ctx, linear, POLY_OP_BUFFER), 0);
+  ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, 2, true), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, y->uop_physical, got, sizeof(got)), 0);
+  for (int j = 0; j < 4; j++)
+    ASSERT_TRUE(got[j] == 2 * data[j] * data[j]);
+  poly_tensor_release(y);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, export_rebinds_scalar_without_specializing_the_program) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *var =
+      poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
+  PolyUOp *b = poly_test_buffer(ctx, POLY_FLOAT32, 4);
+  float data[] = {1, 2, 3, 4}, got[4];
+  ASSERT_INT_EQ(poly_buffer_write(ctx, b, data, sizeof(data)), 0);
+  PolyUOp *fn = NULL, *linear = NULL;
+  for (int i = 2; i <= 5; i += 3) {
+    PolyUOp *v = poly_uop_bind(ctx, var, i);
+    PolyUOp *scalar = poly_uop_cast(ctx, v, POLY_FLOAT32);
+    PolyUOp *expr = poly_uop_mul(ctx, b, poly_uop_expand(ctx, scalar, (int64_t[]){4}, 1));
+    PolyTensor *y = physical_tensor_from_uop(ctx, expr, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+    ASSERT_NOT_NULL(y);
+    PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+    ASSERT_NOT_NULL(bundle);
+    ASSERT_INT_EQ(bundle->n_src, 4);
+    ASSERT_PTR_EQ(bundle->src[3], v);
+    if (!linear) {
+      fn = bundle->src[0];
+      ASSERT_INT_EQ(poly_uop_retain(ctx, fn), 0);
+      linear = poly_tensor_compile(ctx, fn);
+      ASSERT_NOT_NULL(linear);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, linear), 0);
+      ASSERT_INT_EQ(count_root_ops(ctx, linear, POLY_OP_EXTERN), 3);
+    }
+    ASSERT_PTR_EQ(bundle->src[0], fn);
+    PolyUOp *wrong[] = {bundle->src[1], b, b};
+    ASSERT_EQ(poly_tensor_link(ctx, linear, wrong, 3), NULL);
+    ASSERT_FALSE(poly_buffer_is_allocated(ctx, y->uop_physical));
+    ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, 3, true), 0);
+    ASSERT_INT_EQ(poly_buffer_read(ctx, y->uop_physical, got, sizeof(got)), 0);
+    for (int j = 0; j < 4; j++)
+      ASSERT_TRUE(got[j] == i * data[j]);
+    poly_tensor_release(y);
+  }
+  poly_uop_release(ctx, fn);
+  poly_uop_release(ctx, linear);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, export_compile_link_and_run_independent_buffers) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *linear = NULL;
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){4}, 1, POLY_DEVICE_CPU);
+    PolyUOp *b = poly_tensor_export(ctx, &x, 1);
+    ASSERT_NOT_NULL(b);
+    ASSERT_INT_EQ(b->n_src, 1);
+    float data[] = {i + 1, 2, 3, 4}, got[4];
+    ASSERT_INT_EQ(poly_buffer_write(ctx, x->uop_physical, data, sizeof(data)), 0);
+    PolyTensor *y = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+    PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+    ASSERT_NOT_NULL(bundle);
+    ASSERT_INT_EQ(bundle->n_src, 3);
+    if (!linear) {
+      linear = poly_tensor_compile(ctx, bundle->src[0]);
+      ASSERT_NOT_NULL(linear);
+      ASSERT_INT_EQ(poly_uop_retain(ctx, linear), 0);
+      ASSERT_INT_EQ(linear->op, POLY_OP_LINEAR);
+      ASSERT_INT_EQ(linear->n_src, 1);
+      ASSERT_INT_EQ(count_root_ops(ctx, linear, POLY_OP_EXTERN), 2);
+      ASSERT_INT_EQ(count_root_ops(ctx, linear, POLY_OP_BUFFER), 0);
+    }
+    ASSERT_FALSE(poly_buffer_is_allocated(ctx, y->uop_physical));
+    ASSERT_EQ(poly_tensor_link(ctx, linear, bundle->src + 1, 1), NULL);
+    PolyUOp *linked = poly_tensor_link(ctx, linear, bundle->src + 1, 2);
+    ASSERT_NOT_NULL(linked);
+    ASSERT_INT_EQ(count_root_ops(ctx, linked, POLY_OP_EXTERN), 0);
+    ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, 2, true), 0);
+    ASSERT_INT_EQ(poly_buffer_read(ctx, y->uop_physical, got, sizeof(got)), 0);
+    for (int j = 0; j < 4; j++)
+      ASSERT_TRUE(got[j] == 2 * data[j]);
+    poly_tensor_release(x);
+    poly_tensor_release(y);
+    ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  }
+  poly_uop_release(ctx, linear);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, export_splits_ordered_bindings_without_executing) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *fn = NULL;
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){4}, 1, POLY_DEVICE_CPU);
+    PolyTensor *y = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+    ASSERT_NOT_NULL(y);
+    PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+    ASSERT_NOT_NULL(bundle);
+    ASSERT_INT_EQ(bundle->op, POLY_OP_TUPLE);
+    ASSERT_INT_EQ(bundle->n_src, 3);
+    ASSERT_EQ(bundle->src[1], y->uop_physical);
+    ASSERT_EQ(bundle->src[2], x->uop_physical);
+    ASSERT_INT_EQ(bundle->src[1]->op, POLY_OP_BUFFER);
+    ASSERT_INT_EQ(bundle->src[2]->op, POLY_OP_BUFFER);
+    ASSERT_TRUE(!poly_buffer_is_allocated(ctx, bundle->src[1]));
+    if (fn)
+      ASSERT_EQ(bundle->src[0], fn);
+    else {
+      fn = bundle->src[0];
+      ASSERT_INT_EQ(poly_uop_retain(ctx, fn), 0);
+    }
+    ASSERT_INT_EQ(fn->op, POLY_OP_SINK);
+    ASSERT_INT_EQ(count_root_ops(ctx, fn, POLY_OP_EXTERN), 2);
+    ASSERT_INT_EQ(count_root_ops(ctx, fn, POLY_OP_BUFFER), 0);
+    ASSERT_INT_EQ(count_root_ops(ctx, fn, POLY_OP_STORE), 1);
+    ASSERT_INT_EQ(fn->src[0]->src[0]->arg.param->slot, 0);
+    poly_tensor_release(x);
+    poly_tensor_release(y);
+  }
+  poly_uop_release(ctx, fn);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, transform_to_call_deep_shared_graph) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *value = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
@@ -8668,10 +8869,20 @@ TEST(realize, disk_copy_publishes_named_storage_and_preserves_distinct_paths) {
   for (int i = 0; i < 2; i++) {
     char device[PATH_MAX + 6];
     snprintf(device, sizeof(device), "DISK:%s", paths[i]);
+    PolyUOp *target = poly_device_uop_from_name(ctx, device);
+    ASSERT_NOT_NULL(target);
+    ASSERT_EQ(poly_uop_copy_to_device(ctx, current->uop_physical, target), NULL);
     PolyTensor *next = poly_tensor_to_device_name(ctx, current, device), *out = NULL;
     ASSERT_NOT_NULL(next);
     ASSERT_TRUE(next != current);
-    ASSERT_INT_EQ(poly_tensor_uop_physical(next)->op, POLY_OP_COPY);
+    PolyUOp *write = poly_tensor_uop_physical(next);
+    ASSERT_INT_EQ(write->op, POLY_OP_AFTER);
+    ASSERT_INT_EQ(write->src[0]->op, POLY_OP_ALLOC);
+    ASSERT_INT_EQ(write->src[1]->op, POLY_OP_STORE);
+    ASSERT_PTR_EQ(write->src[1]->src[0], write->src[0]);
+    ASSERT_PTR_EQ(write->src[1]->src[1], poly_tensor_uop_physical(current));
+    ASSERT_STR_EQ(poly_uop_device_name(ctx, write->src[0]), device);
+    ASSERT_FALSE(poly_buffer_is_allocated(ctx, write->src[0]));
     ASSERT_INT_EQ(poly_realize_tensors(ctx, &next, 1, &out), 0);
     ASSERT_PTR_EQ(next, out);
     PolyUOp *root = poly_tensor_uop_physical(out);
@@ -8687,6 +8898,21 @@ TEST(realize, disk_copy_publishes_named_storage_and_preserves_distinct_paths) {
     poly_tensor_release(current);
     current = next;
   }
+  /* Reopen the first file as a shorter destination. The source offset
+   * applies only to the read, and bytes past the new extent must survive. */
+  char dest[PATH_MAX + 6];
+  snprintf(dest, sizeof(dest), "DISK:%s", paths[0]);
+  PolyTensor *slice = poly_tensor_shrink(ctx, current, (int64_t[][2]){{1, 3}}, 1);
+  ASSERT_NOT_NULL(slice);
+  PolyTensor *copy = poly_tensor_to_device_name(ctx, slice, dest);
+  ASSERT_NOT_NULL(copy);
+  PolyUOp *bundle = poly_tensor_export(ctx, &copy, 1);
+  ASSERT_NOT_NULL(bundle);
+  PolyUOp *linear = poly_tensor_compile(ctx, bundle->src[0]);
+  ASSERT_NOT_NULL(linear);
+  ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, bundle->n_src - 1, true), 0);
+  poly_tensor_release(copy);
+  poly_tensor_release(slice);
   poly_tensor_release(current);
   poly_ctx_destroy(ctx);
   for (int i = 0; i < 2; i++) {
@@ -8694,7 +8920,8 @@ TEST(realize, disk_copy_publishes_named_storage_and_preserves_distinct_paths) {
     ASSERT_NOT_NULL(file);
     ASSERT_TRUE(fread(got, 1, sizeof(got), file) == sizeof(got));
     ASSERT_INT_EQ(fclose(file), 0);
-    ASSERT_TRUE(memcmp(got, values, sizeof(got)) == 0);
+    float expected[] = {2, 3, 3, 4};
+    ASSERT_TRUE(memcmp(got, i == 0 ? expected : values, sizeof(got)) == 0);
     ASSERT_INT_EQ(unlink(paths[i]), 0);
   }
   PASS();

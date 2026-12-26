@@ -1031,6 +1031,17 @@ PolyTensorProvenance poly_tensor_provenance(PolyTensor *tensor);
 
 void poly_tensor_set_provenance(PolyTensor *tensor, PolyTensorProvenance provenance);
 
+/* Borrowed TUPLE(SINK, extern0, ...). Export gives the Tensors storage
+ * without running the stores. Retain the tuple across collection points. */
+PolyUOp *poly_tensor_export(PolyCtx *ctx, PolyTensor **inputs, int n);
+
+/* The exported SINK can be scheduled and compiled without its bindings.
+ * Link checks each used slot before any execution. */
+PolyUOp *poly_tensor_schedule_linear(PolyCtx *ctx, PolyUOp *fn);
+PolyUOp *poly_tensor_compile(PolyCtx *ctx, PolyUOp *fn);
+PolyUOp *poly_tensor_link(PolyCtx *ctx, PolyUOp *linear, PolyUOp **externs, int n);
+int poly_tensor_run(PolyCtx *ctx, PolyUOp *linear, PolyUOp **externs, int n, bool update_stats);
+
 int poly_realize_tensors(PolyCtx *ctx, PolyTensor **inputs, int n, PolyTensor **outputs);
 
 int poly_realize_tensors_ex(

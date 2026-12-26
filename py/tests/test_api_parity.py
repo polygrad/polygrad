@@ -1310,6 +1310,55 @@ def test_python_loader_rejects_mismatched_abi_before_declaring_signatures(monkey
     assert _ffi._lib is None
 
 
+def test_export_compile_reuses_one_graph_across_storage_and_scalar_bindings():
+    import polygrad as tinygrad
+    T = tinygrad.Tensor
+    linear = fn = None
+    for i, size in enumerate((3, 1, 4)):
+        x = T([1., 2., 3., 4.]).realize()
+        length = Variable(f"length{i}", 1, 4).bind(size)
+        y = x[:length] + 1
+        GlobalCounters.reset()
+        body, args = y.export()
+        assert body.op_name == "SINK"
+        assert not any(u.op_name == "BUFFER" or u.is_bound_var for u in body.toposort())
+        slots = [u.arg.slot for u in body.toposort() if u.op_name == "EXTERN"]
+        assert slots == [0, 1, 2]
+        assert args[1].unbind()[1] == size
+        if fn is None:
+            fn, linear = body, T.compile(body)
+        assert fn == body and linear.op_name == "LINEAR"
+        assert not any(u.op_name == "BUFFER" for u in linear.toposort())
+        tinygrad.collect()
+        with pytest.raises(RuntimeError):
+            T.run(linear, args[:-1])
+        with pytest.raises(RuntimeError):
+            T.link(linear, (args[0], args[2], args[1]))
+        linked = T.link(linear, args)
+        assert not any(u.op_name == "EXTERN" for u in linked.toposort())
+        assert GlobalCounters.kernel_count == 0
+        T.run(linear, args, do_update_stats=False)
+        assert GlobalCounters.kernel_count == 0
+        assert y.sum().item() == sum(range(2, size+2))
+
+
+def test_export_schedule_rejects_wrong_buffers_before_any_write():
+    x = Tensor([2., 3.]).realize()
+    small = Tensor([7.]).realize()
+    x.assign(x * 2)
+    y = x + 1
+    linear, args = x.linear_with_externs(y)
+    assert linear.op_name == "LINEAR"
+    assert len(args) == 2
+    with pytest.raises(RuntimeError):
+        Tensor.run(linear, (*args[:-1], small.uop))
+    np.testing.assert_array_equal(x.numpy(), [2., 3.])
+    Tensor.run(linear, args)
+    np.testing.assert_array_equal(x.numpy(), [4., 6.])
+    np.testing.assert_array_equal(y.numpy(), [5., 7.])
+    assert not x.schedule_linear().src
+
+
 @Context(TRAINING=1)
 def test_optimizer_lr_is_assignable_tensor_and_feeds_c_graph():
     p = Tensor([1.0]).realize()

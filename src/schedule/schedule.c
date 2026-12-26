@@ -601,6 +601,7 @@ static bool append_bind(LinearBind **binds, int *count, int *capacity, int slot,
 }
 
 static PolyUOp *bind_value(PolyCtx *ctx, PolyUOp *bound) {
+  if (bound && bound->op == POLY_OP_EXTERN && poly_uop_is_variable(bound)) return bound;
   if (!poly_uop_is_bound_var(bound)) return NULL;
   PolyUOp *variable = poly_uop_unbind_var(bound);
   if (variable->op == POLY_OP_PARAM) return variable;
@@ -660,19 +661,29 @@ static PolyUOp *apply_binds(PolyCtx *ctx, PolyUOp *call, LinearBind *binds, int 
   }
   PolyUOp *ret = call;
   if (n_sub) {
-    PolyUOp **src = malloc((size_t)call->n_src * sizeof(*src));
+    PolyUOp **src = malloc(((size_t)call->n_src + n_sub) * sizeof(*src));
     if (!src) goto fail;
-    bool changed = false;
+    int count = call->n_src;
+    /* In an unlinked graph the caller provides these scalars at run time.
+     * Keep each EXTERN on the CALL, outside its kernel's lexical scope. */
+    for (int j = 0; j < n_sub; j++)
+      if (to[j]->op == POLY_OP_EXTERN) {
+        src[count++] = to[j];
+        to[j] = poly_uop_param(ctx, to[j]->arg.param->slot, to[j]);
+        if (!to[j]) {
+          free(src);
+          goto fail;
+        }
+      }
     for (int i = 0; i < call->n_src; i++) {
-      /* Each source is its own lexical rewrite, as in apply_binds; a failed
-       * substitution must not publish an unchanged or partially bound CALL. */
-      if (poly_uop_substitute_many(ctx, &call->src[i], 1, from, to, n_sub, &src[i]) != 0) {
+      if (poly_uop_substitute_many(ctx, &call->src[i], 1, from, to, n_sub, &src[i])) {
         free(src);
         goto fail;
       }
-      changed |= src[i] != call->src[i];
     }
-    ret = changed ? rebuild_uop(ctx, call, src) : call;
+    ret = poly_uop_tagged_arg(
+        ctx, call->op, call->dtype, src, count, call->arg, call->tag, call->tag_arg
+    );
     free(src);
   }
   free(from);
@@ -1011,7 +1022,9 @@ static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *va
       dst_param->arg.param->slot != 0 || src_param->arg.param->slot != 1 || !dst_device)
     return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
 
-  PolyUOp *copy = poly_uop_copy_to_device(ctx, src_param, dst_device);
+  /* LINEAR already has an explicit destination. Its transfer command does
+   * not request new storage, including when that destination is a file. */
+  PolyUOp *copy = poly_uop1(ctx, POLY_OP_COPY, src_param->dtype, src_param, dst_device->arg);
   if (!copy) return NULL;
   PolyUOp **call_src = malloc((size_t)call->n_src * sizeof(*call_src));
   if (!call_src) return NULL;

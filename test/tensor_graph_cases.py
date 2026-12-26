@@ -2683,32 +2683,20 @@ for _float, _int in [('float16', 'int16'), ('float64', 'int64')]:
         CASES[f'default_dtype_{_float}_{_kind}'] = ('tensor', lambda k=_kind, f=_float, i=_int: configured_dtype_graph(k, f, i))
 
 
-def callify_graph(owner, root, result):
-    if ENGINE == 'tinygrad':
-        if hasattr(Tensor, 'export'):
-            target = Tensor(root)
-            fn, bindings = target.export()
-            # EXTERN slots are positional. Compare the function and its ordered bindings together.
-            return {'physical': target.uop if result else UOp.sink(fn, *bindings)}
+def callify_graph(root, result):
+    if ENGINE == 'tinygrad' and not hasattr(Tensor, 'export'):
         from tinygrad.tensor import transform_to_call
         call, replacements = transform_to_call(UOp.sink(root))
-        output = replacements[root]
-    else:
-        from polygrad.uop.ops import UOp as PGUOp
-        fn = _ffi._lib.poly_transform_to_call
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
-        fn.restype = ctypes.c_void_p
-        outputs = (ctypes.c_void_p * 1)()
-        raw = fn(owner._ctx, (ctypes.c_void_p * 1)(root.raw), 1, outputs)
-        if not raw or not outputs[0]: raise RuntimeError('callify returned NULL')
-        call, output = PGUOp(owner._ctx, raw), PGUOp(owner._ctx, outputs[0])
-    return {'physical': output if result else call}
+        return {'physical': replacements[root] if result else call}
+    target = Tensor(root)
+    fn, bindings = target.export()
+    return {'physical': target.uop if result else fn.sink(*bindings)}
 
 
 def disk_copy_callify_graph(result):
     source = Tensor.empty(3, dtype='float32', device='CPU').realize()
     copied = source.to('DISK:temp/polygrad-callify-graph-only.bin')
-    return callify_graph(source, copied.uop, result)
+    return callify_graph(copied.uop, result)
 
 
 for _result in (False, True):
@@ -2720,7 +2708,7 @@ def typed_view_assign_callify_graph(offset, result):
     view = (base.shrink(((1, 3),)) if offset else base).bitcast('uint32')
     value = Tensor.full(view.shape, 0x40800000, dtype='uint32', buffer=False)
     target = view.uop
-    return callify_graph(base, target.after(target.store(value.uop)), result)
+    return callify_graph(target.after(target.store(value.uop)), result)
 
 
 for _offset in (False, True):

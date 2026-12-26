@@ -3506,7 +3506,9 @@ typedef struct {
   int64_t next_slot;
 } CopyToStoreContext;
 
-static bool copy_has_buffer_identity(PolyUOp *u) {
+/* A transfer can already read a whole staged buffer through the flat
+ * reshape created by convert_copy_to_store. Slices still need packing. */
+static bool copy_is_whole_buffer(PolyUOp *u) {
   while (u) {
     if (u->op == POLY_OP_RESHAPE || u->op == POLY_OP_UNSHARD || u->op == POLY_OP_MSELECT ||
         u->op == POLY_OP_AFTER) {
@@ -3514,7 +3516,7 @@ static bool copy_has_buffer_identity(PolyUOp *u) {
       u = u->src[0];
       continue;
     }
-    return u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM;
+    return u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM || poly_uop_is_contiguous(u);
   }
   return false;
 }
@@ -3542,12 +3544,12 @@ static PolyUOp *convert_copy_to_store(
     return NULL;
 
   PolyUOp *input_src = copy->src[0];
-  if (!copy_has_buffer_identity(input_src)) input_src = poly_uop_contiguous(ctx, input_src);
+  if (!copy_is_whole_buffer(input_src)) input_src = poly_uop_contiguous(ctx, input_src);
   input_src = input_src ? copy_flatten(ctx, input_src) : NULL;
   if (!input_src) return NULL;
 
   if (existing_buf) {
-    if (!copy_has_buffer_identity(existing_buf)) return NULL;
+    if (!copy_is_whole_buffer(existing_buf)) return NULL;
     PolyUOp *flat_buf = copy_flatten(ctx, existing_buf);
     return flat_buf ? poly_uop_store_val(ctx, flat_buf, input_src) : NULL;
   }
@@ -3573,12 +3575,19 @@ static PolyUOp *convert_copy_to_store(
 
 static PolyUOp *convert_store_copy(PolyCtx *ctx, PolyUOp *root, const PolyBindings *bindings) {
   (void)bindings;
-  if (!root || root->op != POLY_OP_STORE || root->n_src != 2 || !root->src[1] ||
-      root->src[1]->op != POLY_OP_COPY)
+  if (!root || root->op != POLY_OP_STORE || root->n_src != 2) return NULL;
+  PolyUOp *dst = root->src[0], *src = root->src[1];
+  if (src->op == POLY_OP_COPY)
+    return convert_copy_to_store(ctx, (CopyToStoreContext *)poly_graph_rewrite_userctx(), src, dst);
+  /* v0.15 prepare.materialize_cross_device_src: stage computation on
+   * the source device. Indexed stores already belong to a kernel. */
+  if (!copy_is_whole_buffer(dst) || copy_is_whole_buffer(src)) return NULL;
+  PolyUOp *from, *to;
+  if (!poly_uop_try_device(ctx, src, &from) || !from || !poly_uop_try_device(ctx, dst, &to) ||
+      from == to)
     return NULL;
-  return convert_copy_to_store(
-      ctx, (CopyToStoreContext *)poly_graph_rewrite_userctx(), root->src[1], root->src[0]
-  );
+  PolyUOp *staged = poly_uop_contiguous(ctx, src);
+  return staged && staged != src ? poly_uop_store_val(ctx, dst, staged) : NULL;
 }
 
 static PolyUOp *convert_copy(PolyCtx *ctx, PolyUOp *root, const PolyBindings *bindings) {

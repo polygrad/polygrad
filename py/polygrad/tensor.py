@@ -1253,6 +1253,55 @@ class Tensor:
     def update_from(self, data):
         return self.copy_from(data)
 
+    def export(self, *lst):
+        """Return the unbound store graph and its ordered storage and scalar bindings."""
+        self._check_runtime(*lst)
+        batch = (self, *lst)
+        handles = (_ffi._ptr * len(batch))(*(t._tensor for t in batch))
+        raw = _ffi._lib.poly_tensor_export(self._ctx, handles, len(batch))
+        if not raw:
+            raise _ffi.context_exception(self._ctx, 'cannot export tensors')
+        fn, *externs = UOp(self._ctx, raw).src
+        return fn, tuple(externs)
+
+    def linear_with_externs(self, *lst):
+        fn, externs = self.export(*lst)
+        raw = _ffi._lib.poly_tensor_schedule_linear(fn.ctx, fn.raw)
+        if not raw:
+            raise RuntimeError('cannot schedule exported graph')
+        return UOp(fn.ctx, raw), externs
+
+    def schedule_linear(self, *lst):
+        return self.linear_with_externs(*lst)[0]
+
+    @staticmethod
+    def compile(fn):
+        """Compile an exported graph independently of its bindings."""
+        raw = _ffi._lib.poly_tensor_compile(fn.ctx, fn.raw)
+        if not raw:
+            raise RuntimeError('cannot compile exported graph')
+        return UOp(fn.ctx, raw)
+
+    @staticmethod
+    def _externs(linear, externs):
+        if not linear.raw or any(x.ctx != linear.ctx or not x.raw for x in externs):
+            raise ValueError('bindings must belong to the same live Runtime')
+        return (_ffi._ptr * len(externs))(*(x.raw for x in externs))
+
+    @staticmethod
+    def link(linear, externs):
+        args = Tensor._externs(linear, externs)
+        raw = _ffi._lib.poly_tensor_link(linear.ctx, linear.raw, args, len(args))
+        if not raw:
+            raise RuntimeError('externs must match the exported graph')
+        return UOp(linear.ctx, raw)
+
+    @staticmethod
+    def run(linear, externs, do_update_stats=True):
+        args = Tensor._externs(linear, externs)
+        if _ffi._lib.poly_tensor_run(linear.ctx, linear.raw, args, len(args), do_update_stats):
+            raise RuntimeError('cannot run exported graph')
+
     def realize(self, *lst, do_update_stats=True):
         """Triggers the computation needed to create these Tensor(s).
         Batches tensors into the shared core realization path, which publishes
