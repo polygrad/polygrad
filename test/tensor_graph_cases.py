@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import functools
 import ctypes
+from dataclasses import replace
 import json
 import math
 import os
@@ -181,7 +182,7 @@ def normalize_arg(node, arg):
 
 
 def canonical_graph(root, argument=None):
-    ids, records = {}, []
+    ids, records, slots = {}, [], {}
 
     # Postorder preserves the pinned operand traversal and node numbering.
     # An explicit stack also handles packed sort graphs deeper than Python's
@@ -198,11 +199,18 @@ def canonical_graph(root, argument=None):
             stack.extend((child, None) for child in reversed(children))
             continue
         ids[key] = len(records)
+        op = op_name(node)
+        if not argument and ENGINE == 'tinygrad' and op == 'ALLOC' and node.arg.bind_on_realize:
+            # Tensor.empty uses a process-wide counter. Preserve slot equality within this graph.
+            slot = slots.setdefault(node.arg.slot, len(slots))
+            arg = normalize_arg(node, repr(replace(node.arg, slot=slot)))
+        else:
+            arg = argument(node) if argument else normalize_arg(node, node_arg(node))
         records.append({
             "id": ids[key],
-            "op": op_name(node),
+            "op": op,
             "dtype": dtype_name(node),
-            "arg": argument(node) if argument else normalize_arg(node, node_arg(node)),
+            "arg": arg,
             "src": [ids[node_key(child)] for child in children],
         })
     return {"root": ids[node_key(root)], "nodes": records}
@@ -2683,23 +2691,32 @@ for _float, _int in [('float16', 'int16'), ('float64', 'int64')]:
         CASES[f'default_dtype_{_float}_{_kind}'] = ('tensor', lambda k=_kind, f=_float, i=_int: configured_dtype_graph(k, f, i))
 
 
-def disk_copy_callify_graph(result):
-    source = Tensor.empty(3, dtype='float32', device='CPU').realize()
-    copied = source.to('DISK:temp/polygrad-callify-graph-only.bin')
+def callify_graph(owner, root, result):
     if ENGINE == 'tinygrad':
+        if hasattr(Tensor, 'export'):
+            target = Tensor(root)
+            fn, bindings = target.export()
+            # EXTERN slots are positional. Compare the function and its ordered bindings together.
+            return {'physical': target.uop if result else UOp.sink(fn, *bindings)}
         from tinygrad.tensor import transform_to_call
-        call, replacements = transform_to_call(UOp.sink(copied.uop))
-        output = replacements[copied.uop]
+        call, replacements = transform_to_call(UOp.sink(root))
+        output = replacements[root]
     else:
         from polygrad.uop.ops import UOp as PGUOp
         fn = _ffi._lib.poly_transform_to_call
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
         fn.restype = ctypes.c_void_p
         outputs = (ctypes.c_void_p * 1)()
-        raw = fn(source._ctx, (ctypes.c_void_p * 1)(copied.uop.raw), 1, outputs)
-        if not raw or not outputs[0]: raise RuntimeError('DISK callify returned NULL')
-        call, output = PGUOp(source._ctx, raw), PGUOp(source._ctx, outputs[0])
+        raw = fn(owner._ctx, (ctypes.c_void_p * 1)(root.raw), 1, outputs)
+        if not raw or not outputs[0]: raise RuntimeError('callify returned NULL')
+        call, output = PGUOp(owner._ctx, raw), PGUOp(owner._ctx, outputs[0])
     return {'physical': output if result else call}
+
+
+def disk_copy_callify_graph(result):
+    source = Tensor.empty(3, dtype='float32', device='CPU').realize()
+    copied = source.to('DISK:temp/polygrad-callify-graph-only.bin')
+    return callify_graph(source, copied.uop, result)
 
 
 for _result in (False, True):
@@ -2711,21 +2728,7 @@ def typed_view_assign_callify_graph(offset, result):
     view = (base.shrink(((1, 3),)) if offset else base).bitcast('uint32')
     value = Tensor.full(view.shape, 0x40800000, dtype='uint32', buffer=False)
     target = view.uop
-    after = target.after(target.store(value.uop))
-    if ENGINE == 'tinygrad':
-        from tinygrad.tensor import transform_to_call
-        call, replacements = transform_to_call(UOp.sink(after))
-        output = replacements[after]
-    else:
-        from polygrad.uop.ops import UOp as PGUOp
-        fn = _ffi._lib.poly_transform_to_call
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
-        fn.restype = ctypes.c_void_p
-        outputs = (ctypes.c_void_p * 1)()
-        raw = fn(base._ctx, (ctypes.c_void_p * 1)(after.raw), 1, outputs)
-        if not raw or not outputs[0]: raise RuntimeError('typed view assignment callify returned NULL')
-        call, output = PGUOp(base._ctx, raw), PGUOp(base._ctx, outputs[0])
-    return {'physical': output if result else call}
+    return callify_graph(base, target.after(target.store(value.uop)), result)
 
 
 for _offset in (False, True):
