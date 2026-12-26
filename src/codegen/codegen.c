@@ -4751,6 +4751,20 @@ PolyPatternMatcher *poly_get_simplifying_rewrite_patterns(PolyRendererCaps caps)
   return *target;
 }
 
+/* Noncanonical byte values are legal in storage, never in a C bool. */
+static PolyUOp *normalize_bool(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  PolyDType from = u->src[0]->dtype, to = u->dtype;
+  /* PG-DIV-126: bool(-x) == x. Widening the arithmetic result first
+   * would turn True into 255 on byte-addressed backends. */
+  if (u->op == POLY_OP_NEG) return poly_dtype_is_bool(to) ? u->src[0] : NULL;
+  if (poly_dtype_is_bool(from)) {
+    if (!poly_dtype_is_int(to) || to.bitsize != 8) return NULL;
+  } else if (!poly_dtype_is_bool(to) || !poly_dtype_is_int(from) || from.bitsize != 8)
+    return NULL;
+  return poly_uop_cast(ctx, u->src[0], to);
+}
+
 /* Current Tinygrad codegen/decomp/op.py:get_late_rewrite_patterns. Fast IDIV
  * remains disabled, matching the current DISABLE_FAST_IDIV=1 default. */
 static _Thread_local PolyPatternMatcher *g_pm_late_decomp[2][2] = {{NULL}};
@@ -4761,6 +4775,8 @@ PolyPatternMatcher *poly_get_late_rewrite_patterns(PolyRendererCaps caps) {
 
   PolyRule rules[16];
   int n = 0;
+  rules[n++] = (PolyRule){poly_upat_op1(POLY_OP_BITCAST, poly_upat_any(NULL), NULL), normalize_bool};
+  rules[n++] = (PolyRule){poly_upat_op1(POLY_OP_NEG, poly_upat_any(NULL), NULL), normalize_bool};
   rules[n++] = (PolyRule){poly_upat_op(POLY_OP_AND, NULL, 0, NULL), rule_demorgan_and};
   rules[n++] = (PolyRule
   ){poly_upat_op2(POLY_OP_MUL, poly_upat_any("x"), poly_upat_cvar("c"), NULL), rule_mul_to_shl};
@@ -6141,22 +6157,19 @@ static bool is_shape_changing_bitcast(PolyCtx *ctx, PolyUOp *u) {
   return u && u->op == POLY_OP_BITCAST && u->n_src == 1 && !codegen_shape_equal(ctx, u, u->src[0]);
 }
 
+static bool in_memory(PolyUOp *u) {
+  PolyAddrSpace space;
+  return poly_uop_addrspace(u, &space) &&
+         (space == POLY_ADDR_GLOBAL || space == POLY_ADDR_LOCAL || space == POLY_ADDR_REG);
+}
+
 static PolyUOp *maybe_load(PolyCtx *ctx, PolyUOp *u) {
-  PolyAddrSpace addrspace;
-  /* Reuse UOp.addrspace's immutable cache; walking shared expression paths
-   * recursively here is exponential for sorting and scan graphs. */
-  if (!poly_uop_addrspace(u, &addrspace)) return u;
-  if (addrspace != POLY_ADDR_GLOBAL && addrspace != POLY_ADDR_LOCAL && addrspace != POLY_ADDR_REG)
-    return u;
-  return poly_uop1(ctx, POLY_OP_LOAD, u->dtype, u, poly_arg_none());
+  return in_memory(u) ? poly_uop_load(ctx, u) : u;
 }
 
 static PolyUOp *expand_value_bitcast(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
-  PolyAddrSpace space;
-  bool memory = poly_uop_addrspace(u, &space) &&
-                (space == POLY_ADDR_GLOBAL || space == POLY_ADDR_LOCAL || space == POLY_ADDR_REG);
-  return memory ? NULL : poly_expand_bitcast(ctx, u);
+  return in_memory(u) ? NULL : poly_expand_bitcast(ctx, u);
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_preprocess = NULL;
@@ -6745,6 +6758,47 @@ static PolyUOp *poly_index_stack_value(PolyCtx *ctx, PolyUOp *index, const PolyB
   return value ? poly_uop(ctx, POLY_OP_AFTER, value->dtype, src, 3, poly_arg_none()) : NULL;
 }
 
+/* v0.15 renderer.with_storage. A pointer BITCAST owns its interpretation.
+ * Retyping it must not change the underlying storage, offsets or ranges. */
+static PolyUOp *byte_storage(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (!poly_dtype_is_bool(u->dtype) || !in_memory(u)) return NULL;
+  PolyArg arg = u->arg;
+  PolyParamArg param;
+  PolyUOp *local[3], **src = u->src;
+  if (arg.kind == POLY_ARG_PARAM && arg.param) {
+    param = *arg.param;
+    param.dtype = POLY_UINT8;
+    arg = poly_arg_param(&param);
+  } else if (u->op == POLY_OP_BITCAST) {
+    if (arg.kind == POLY_ARG_DTYPE) arg = poly_arg_dtype(POLY_UINT8);
+  } else {
+    if (!u->n_src) return NULL;
+    PolyUOp *base = byte_storage(ctx, u->src[0], NULL);
+    if (!base) return NULL;
+    src = u->n_src <= 3 ? local : malloc(u->n_src * sizeof(*src));
+    if (!src) return NULL;
+    memcpy(src, u->src, u->n_src * sizeof(*src));
+    src[0] = base;
+  }
+  PolyUOp *out =
+      poly_uop_tagged_arg(ctx, u->op, POLY_UINT8, src, u->n_src, arg, u->tag, u->tag_arg);
+  if (src != local && src != u->src) free(src);
+  return out;
+}
+
+static PolyUOp *bool_access(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (!u->n_src || u->n_src > 3 || !poly_dtype_is_bool(u->src[0]->dtype)) return NULL;
+  PolyUOp *src[3] = {byte_storage(ctx, u->src[0], NULL)};
+  if (!src[0]) return NULL;
+  if (u->n_src > 1 && !(src[1] = poly_uop_cast(ctx, u->src[1], POLY_UINT8))) return NULL;
+  if (u->n_src > 2) src[2] = u->src[2]; /* the guard remains a bool */
+  PolyDType dt = u->op == POLY_OP_LOAD ? POLY_UINT8 : POLY_VOID;
+  PolyUOp *access = poly_uop_tagged_arg(ctx, u->op, dt, src, u->n_src, u->arg, u->tag, u->tag_arg);
+  return poly_uop_cast(ctx, access, u->dtype);
+}
+
 static _Thread_local PolyPatternMatcher *g_pm_devectorizer2 = NULL;
 static PolyPatternMatcher *poly_devectorizer2(void) {
   if (g_pm_devectorizer2) return g_pm_devectorizer2;
@@ -6752,6 +6806,8 @@ static PolyPatternMatcher *poly_devectorizer2(void) {
       poly_opset_add(poly_opset_add(POLY_GROUP_ELEMENTWISE, POLY_OP_LOAD), POLY_OP_STORE);
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_ops(shaped, NULL, 0, "u")), poly_do_devectorize},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL)), bool_access},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, NULL)), bool_access},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")), poly_empty_index},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "u")), poly_do_stack_wmma},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")),
@@ -6794,6 +6850,19 @@ static PolyPatternMatcher *poly_ew_devectorizer(void) {
   g_ew_devectorizer =
       poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return g_ew_devectorizer;
+}
+
+/* After devectorization only definitions and pointer views (e.g. CALL
+ * arguments) can still have boolean storage. Keep the existing single walk. */
+static PolyPatternMatcher *early_symbolic(void) {
+  static _Thread_local PolyPatternMatcher *pm;
+  if (pm) return pm;
+  PolyOpSet storage = poly_opset_add(POLY_GROUP_DEFINES, POLY_OP_BITCAST);
+  PolyRule rule = {poly_upat_allow_any_len(poly_upat_ops(storage, NULL, 0, NULL)), byte_storage};
+  PolyPatternMatcher *extra = poly_pm_new(&rule, 1);
+  pm = poly_pm_thread_cache(poly_pm_concat(poly_sym(), extra));
+  poly_pm_destroy(extra);
+  return pm;
 }
 
 static _Thread_local PolyPatternMatcher *g_devectorizer2_stage = NULL;
@@ -7491,7 +7560,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   /* Current tinygrad codegen/__init__.py:340-346 simplifies scalar address
    * lanes, globally coalesces adjacent LOAD/STORE occurrences, then performs
    * the remaining elementwise/image devectorization. */
-  sink = poly_graph_rewrite(ctx, sink, poly_sym());
+  sink = poly_graph_rewrite(ctx, sink, early_symbolic());
   poly_debug_stage_graph(ctx, "early symbolic", sink);
   POLY_REWRITE_CHECK("early symbolic");
   sink = poly_memory_coalescing(ctx, sink, opts.caps);

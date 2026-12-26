@@ -208,9 +208,9 @@ static double round_to_bf16(double x) {
  * over scalar dtype formats. Keep the same storage reinterpretation here;
  * memcpy avoids C aliasing and numeric-cast semantics. */
 bool poly_exec_bitcast_const(PolyDType from, PolyDType to, PolyArg value, PolyArg *out) {
+  int width = poly_dtype_itemsize(from);
   if (!out || (!from.fmt && !poly_dtype_is_fp8(from)) || (!to.fmt && !poly_dtype_is_fp8(to)) ||
-      from.bitsize != to.bitsize ||
-      (from.bitsize != 8 && from.bitsize != 16 && from.bitsize != 32 && from.bitsize != 64))
+      width != poly_dtype_itemsize(to) || (width != 1 && width != 2 && width != 4 && width != 8))
     return false;
 
   uint64_t bits = 0;

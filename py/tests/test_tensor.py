@@ -3184,6 +3184,19 @@ print('leaving_live_instance')
         np.testing.assert_allclose((x * 0.25).numpy(), [0.0, 0.25, 0.0])
         np.testing.assert_allclose((x + 0.25).numpy(), [0.25, 1.25, 0.25])
 
+    def test_boolean_storage_and_value_bitcasts(self):
+        from polygrad.uop import Ops
+        raw = bytes(range(256))
+        mask = Tensor(raw, dtype=dtypes.bool).realize()
+        np.testing.assert_array_equal(mask.int().numpy(), [0] + [1]*255)
+        np.testing.assert_array_equal(mask.logical_not().bitcast(dtypes.uint8).numpy(), [1] + [0]*255)
+        np.testing.assert_array_equal(mask.alu(Ops.NEG).bitcast(dtypes.uint8).numpy(), [0] + [1]*255)
+        assert mask.bitcast(dtypes.uint8).numpy().tobytes() == raw
+        assert Tensor(2, dtype=dtypes.uint8).bitcast(dtypes.bool).bitcast(dtypes.uint8).item() == 1
+        for dtype in (dtypes.int8, dtypes.uint8):
+            x = Tensor(raw, dtype=dtypes.uint8).bitcast(dtype)
+            np.testing.assert_array_equal(x.bitcast(dtypes.bool).where(1, 0).numpy(), [0] + [1]*255)
+
     def test_cast_and_bitcast_store_exact_physical_roots(self):
         source = Tensor.arange(4, dtype='uint32')
         casted = source.cast('uint64')

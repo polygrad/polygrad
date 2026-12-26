@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-126",
+      "status": "approved",
+      "stages": ["codegen", "execution"],
+      "area": "Canonical byte result of arithmetic NEG on bool",
+      "tinygrad": "The v0.15 C renderer stores 255 for NEG(True) after lowering bool memory to bytes.",
+      "polygrad": "Fold bool(-x) to x before widening a boolean result. Preserve byte values in unmodified storage.",
+      "rationale": "Typed arithmetic NEG on a boolean preserves truth and must agree with constant evaluation. Logical NOT is a separate comparison.",
+      "approval": "User approved canonical 0/1 results for raw boolean NEG on 2026-12-26.",
+      "evidence": ["src/codegen/codegen.c:normalize_bool", "test/test_codegen.c:raw_bool_neg_matches_pinned_arithmetic_typed_identity", "py/tests/test_tensor.py:test_boolean_storage_and_value_bitcasts"],
+      "close_when": "The pin restores canonical zero and one on raw boolean NEG, including casts to a byte."
+    },
+    {
       "id": "PG-DIV-125",
       "status": "approved",
       "stages": ["rangeify", "schedule"],

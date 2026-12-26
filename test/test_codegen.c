@@ -5856,9 +5856,8 @@ TEST(codegen, interp_sparse_param_slots_consume_compact_runtime_args) {
 }
 
 TEST(codegen, raw_bool_neg_matches_pinned_arithmetic_typed_identity) {
-  /* Pinned CStyleLanguage renders raw NEG as -x (renderer/cstyle.py:128-130).
-   * Standard logical NOT remains CMPNE(x,true); raw bool NEG normalizes back
-   * to bool and therefore preserves False/True. */
+  /* PG-DIV-126. Keep the arithmetic NEG in the authored graph, but
+   * eliminate bool(-x) before widening the result for a byte store. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *out = program_param(ctx, POLY_BOOL, 1, 0);
@@ -5874,10 +5873,13 @@ TEST(codegen, raw_bool_neg_matches_pinned_arithmetic_typed_identity) {
   int n = 0;
   PolyUOp **lin = poly_test_full_rewrite_and_linearize(ctx, sink, &n);
   ASSERT_NOT_NULL(lin);
+  ASSERT_INT_EQ(neg->op, POLY_OP_NEG);
+  for (int i = 0; i < n; i++) ASSERT_TRUE(lin[i]->op != POLY_OP_NEG);
   char *src = poly_render_c(ctx, lin, n, "raw_bool_neg");
   ASSERT_NOT_NULL(src);
-  ASSERT_NOT_NULL(strstr(src, "-"));
-  ASSERT_TRUE(strstr(src, "!") == NULL);
+  ASSERT_TRUE(strstr(src, "(-") == NULL);
+  ASSERT_NOT_NULL(strstr(src, "!="));
+  ASSERT_TRUE(strstr(src, "(!") == NULL);
 
   PolyProgram *prog = poly_compile_c(src, "raw_bool_neg");
   ASSERT_NOT_NULL(prog);
@@ -5894,10 +5896,17 @@ TEST(codegen, raw_bool_neg_matches_pinned_arithmetic_typed_identity) {
   out_value = 1;
   ASSERT_INT_EQ(poly_interp_eval(ctx, lin, n, args, 2), 0);
   ASSERT_INT_EQ(out_value, 0);
-  args[1] = &in_true;
-  out_value = 0;
-  ASSERT_INT_EQ(poly_interp_eval(ctx, lin, n, args, 2), 0);
-  ASSERT_INT_EQ(out_value, 1);
+  for (int i = 1; i < 256; i++) {
+    uint8_t input = i;
+    args[1] = &input;
+    out_value = 0;
+    ASSERT_INT_EQ(poly_interp_eval(ctx, lin, n, args, 2), 0);
+    ASSERT_INT_EQ(out_value, 1);
+    out_value = 0;
+    poly_program_call(prog, args, 2);
+    ASSERT_INT_EQ(out_value, 1);
+    ASSERT_INT_EQ(input, i);
+  }
 
   char *wgsl = poly_render_wgsl(ctx, lin, n, "raw_bool_neg_wgsl");
   ASSERT_NOT_NULL(wgsl);
@@ -9426,7 +9435,7 @@ TEST(codegen, render_wgsl_bool_storage_is_packed_like_tinygrad) {
   ASSERT_TRUE(strstr(src, "array<bool>") == NULL);
   ASSERT_TRUE(strstr(src, "var alu0: bool") == NULL);
   ASSERT_NOT_NULL(strstr(src, "atomicAdd(&data0_3[(Lidx0/4)]"));
-  ASSERT_NOT_NULL(strstr(src, "select(0u, 1u, (val0==val1))"));
+  ASSERT_NOT_NULL(strstr(src, "u32((val0==val1))"));
 
   free(src);
   free(lin);
@@ -10323,6 +10332,43 @@ TEST(codegen, boundary_index_stack_preserves_metadata) {
     PolyUOp *lane_src[] = {buf, coords[i]};
     ok = out->src[i] == poly_uop_replace_src(ctx, idx, lane_src);
   }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, boolean_storage_uses_bytes_and_preserves_masks) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {4};
+  PolyUOp *buf = poly_uop_placeholder(ctx, dims, 1, POLY_BOOL, 2, POLY_ADDR_GLOBAL, NULL, false);
+  PolyUOp *raw = poly_uop_placeholder(ctx, dims, 1, POLY_UINT8, 2, POLY_ADDR_GLOBAL, NULL, false);
+  PolyUOp *offset = poly_uop_const_int(ctx, 1);
+  PolyUOp *ptr = poly_uop_index(ctx, buf, &offset, 1);
+  PolyUOp *byte = poly_uop_index(ctx, raw, &offset, 1);
+  PolyUOp *yes = poly_uop_const_int_dtype(ctx, 1, POLY_BOOL);
+  PolyUOp *no = poly_uop_const_int_dtype(ctx, 0, POLY_BOOL);
+  PolyUOp *load = poly_uop3(ctx, POLY_OP_LOAD, POLY_BOOL, ptr, yes, no, poly_arg_none());
+  PolyUOp *store = poly_uop3(ctx, POLY_OP_STORE, POLY_VOID, ptr, yes, no, poly_arg_none());
+  PolyUOp *read = poly_test_devectorizer2(ctx, load);
+  PolyUOp *write = poly_test_devectorizer2(ctx, store);
+  PolyUOp *one = poly_uop_cast(ctx, yes, POLY_UINT8);
+  PolyUOp *read_u8 = poly_uop3(ctx, POLY_OP_LOAD, POLY_UINT8, byte, one, no, poly_arg_none());
+  PolyUOp *write_u8 = poly_uop3(ctx, POLY_OP_STORE, POLY_VOID, byte, one, no, poly_arg_none());
+  bool matches = read == poly_uop_cast(ctx, read_u8, POLY_BOOL) && write == write_u8;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(matches);
+  PASS();
+}
+
+TEST(codegen, boolean_value_bitcasts_use_nonzero_truth) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyPatternMatcher *pm = poly_get_late_rewrite_patterns(poly_c_renderer_caps());
+  PolyUOp *raw = poly_uop_const_int_dtype(ctx, 2, POLY_UINT8);
+  PolyUOp *flag = poly_uop_const_int_dtype(ctx, 0, POLY_BOOL);
+  bool ok = poly_pm_rewrite(pm, ctx, poly_uop_bitcast(ctx, raw, POLY_BOOL)) ==
+                poly_uop_cast(ctx, raw, POLY_BOOL) &&
+            poly_pm_rewrite(pm, ctx, poly_uop_bitcast(ctx, flag, POLY_INT8)) ==
+                poly_uop_cast(ctx, flag, POLY_INT8);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();

@@ -1071,6 +1071,10 @@ TEST(sym, bitcast_const_reinterprets_equal_width_storage_like_tinygrad) {
   ASSERT_TRUE(poly_dtype_eq(bits->dtype, POLY_UINT32));
   ASSERT_INT_EQ(bits->arg.i, 1065353216);
 
+  PolyUOp *two = poly_uop_const_int_dtype(ctx, 2, POLY_UINT8);
+  PolyUOp *truth = poly_uop_bitcast(ctx, two, POLY_BOOL);
+  ASSERT_PTR_EQ(simplify(ctx, truth), poly_uop_const_int_dtype(ctx, 1, POLY_BOOL));
+
   PolyUOp *negative_bits = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT32, poly_arg_int(0xbf800000));
   PolyUOp *negative =
       simplify(ctx, poly_uop1(ctx, POLY_OP_BITCAST, POLY_FLOAT32, negative_bits, poly_arg_none()));

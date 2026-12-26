@@ -952,6 +952,15 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await b.toArray(), [3, 2], 0)
   }))
 
+  await test('boolean storage reads every nonzero byte as true', async () => {
+    const bytes = Array.from({length: 256}, (_, i) => i)
+    const source = await new Tensor(bytes, {dtype: 'uint8'}).realize()
+    const mask = source.bitcast('bool')
+    assertClose(await mask.cast('int32').toArray(), bytes.map(x => Number(x !== 0)), 0)
+    assertClose(await mask.logicalNot().bitcast('uint8').toArray(), bytes.map(x => Number(x === 0)), 0)
+    assertClose(await source.toArray(), bytes, 0)
+  })
+
   await test('upstream backports: infinities and padded constants', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const x = new Tensor([-Infinity, -Infinity, 0])

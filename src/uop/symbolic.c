@@ -1473,14 +1473,18 @@ static PolyUOp *rule_cast_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
   return poly_uop_const_like(ctx, root, c->arg);
 }
 
-/* Pinned tinygrad/uop/symbolic.py:19-24,150 reinterprets equal-size scalar
- * constant storage through dtype formats. */
+/* v0.15 fold_bitcast reads the literal at its stated width. Compiler
+ * folds can already be typed, while authored literals carry a CAST. */
 static PolyUOp *rule_bitcast_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_BITCAST || root->n_src != 1 || root->src[0]->op != POLY_OP_CONST)
+  PolyUOp *c = root->src[0];
+  PolyArg src = c->arg, value;
+  if (c->op == POLY_OP_CAST && c->n_src == 1 && c->src[0]->op == POLY_OP_CONST &&
+      c->src[0]->arg.kind != POLY_ARG_INVALID)
+    src = poly_exec_alu(POLY_OP_CAST, c->dtype, &c->src[0]->arg, 1, true);
+  else if (c->op != POLY_OP_CONST || src.kind == POLY_ARG_INVALID)
     return NULL;
-  PolyArg value;
-  return poly_exec_bitcast_const(root->src[0]->dtype, root->dtype, root->src[0]->arg, &value)
+  return poly_exec_bitcast_const(c->dtype, root->dtype, src, &value)
              ? poly_uop_const_like(ctx, root, value)
              : NULL;
 }
@@ -6070,7 +6074,8 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
        rule_bool_cmpeq_const},
       {poly_upat_op1(POLY_OP_TRUNC, poly_upat_dtype("x", integer_bool_dtypes, 10), NULL),
        rule_trunc_integral_identity},
-      {poly_upat_op2(POLY_OP_CMPLT, poly_upat_any("x"), poly_upat_any("x"), NULL), rule_self_comparison},
+      {poly_upat_op2(POLY_OP_CMPLT, poly_upat_any("x"), poly_upat_any("x"), NULL),
+       rule_self_comparison},
       {poly_upat_op2(POLY_OP_FLOORMOD, poly_upat_any("x"), poly_upat_any("x"), NULL),
        rule_mod_self},
       {poly_upat_op2(POLY_OP_XOR, poly_upat_any("x"), poly_upat_any("x"), NULL), rule_xor_self},
@@ -6147,8 +6152,7 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
       {poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_const_val(poly_arg_int(0)), NULL),
        rule_mul_zero},
       {poly_upat_ops(cast_set, NULL, 0, "root"), rule_cast_noop},
-      {poly_upat_op1(POLY_OP_BITCAST, poly_upat_op(POLY_OP_CONST, NULL, 0, "c"), NULL),
-       rule_bitcast_const},
+      {poly_upat_op1(POLY_OP_BITCAST, poly_upat_any(NULL), NULL), rule_bitcast_const},
       {poly_upat_op1(POLY_OP_CAST, poly_upat_op1(POLY_OP_CAST, poly_upat_any("x"), "a"), "b"),
        rule_cast_roundtrip_lossless},
       {poly_upat_op1(
