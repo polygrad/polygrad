@@ -2417,6 +2417,25 @@ TEST(uop, transcendental_dtype_matches_current_tinygrad) {
   PASS();
 }
 
+TEST(uop, log2_retains_construction_dtype) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *x = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(8));
+  int old = poly_get_default_float();
+  poly_set_default_float(poly_dtype_id_by_name("float16"));
+  PolyUOp *half = poly_uop_alu1(ctx, POLY_OP_LOG2, x);
+  poly_set_default_float(poly_dtype_id_by_name("float64"));
+  PolyUOp *wide = poly_uop_alu1(ctx, POLY_OP_LOG2, x);
+  poly_set_default_float(old);
+  ASSERT_TRUE(half && wide && half != wide);
+  ASSERT_TRUE(poly_dtype_eq(half->dtype, POLY_FLOAT16));
+  ASSERT_TRUE(poly_dtype_eq(wide->dtype, POLY_FLOAT64));
+  ASSERT_PTR_EQ(half->src[0], x);
+  ASSERT_PTR_EQ(wide->src[0], x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, create_int_arg) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *c = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(42));

@@ -4,7 +4,7 @@ import gc
 
 import pytest
 
-from polygrad import Tensor, UOp, collect, create, dtypes
+from polygrad import Context, Tensor, UOp, collect, create, dtypes
 from polygrad.uop import Ops
 from polygrad.uop.ops import AxisType, KernelInfo
 
@@ -42,6 +42,18 @@ def test_elementwise_operand_folds(base):
     wrapped = x.ufix(scalar)
     assert isinstance(wrapped, base)
     assert (wrapped.uop if base is Tensor else wrapped) == scalar
+
+
+@pytest.mark.parametrize("name, expected", [("HALF", dtypes.float16), ("DOUBLE", dtypes.float64)])
+@pytest.mark.parametrize("inspect_dtype", [False, True])
+def test_log2_after_default_float_context(name, expected, inspect_dtype):
+    with Context(DEFAULT_FLOAT=name):
+        y = Tensor([1, 2, 8]).log2()
+        if inspect_dtype:
+            assert y.dtype == expected
+    y.realize()
+    assert y.dtype == expected
+    assert y.tolist() == [0., 1., 3.]
 
 
 def test_constant_casts():

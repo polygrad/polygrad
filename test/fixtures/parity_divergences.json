@@ -25,6 +25,22 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-127",
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Integer log2 leaving a DEFAULT_FLOAT context",
+      "tinygrad": "v0.15 infers float32 after the context exits. Reading dtype inside the context can instead leave a float16 or float64 destination with a float32 STORE operand.",
+      "polygrad": "Keep the floating dtype selected at UOp construction through realization.",
+      "rationale": "Inspecting the dtype must not change the result type or make the operation fail.",
+      "approval": "User approved preserving the construction dtype on 2026-12-26.",
+      "evidence": ["src/uop/ops.c:poly_uop_alu1", "test/test_uop.c:log2_retains_construction_dtype", "py/tests/test_uop_public.py:test_log2_after_default_float_context"],
+      "graph_pairs": {
+        "default_dtype_float16_log2": {"tinygrad": "2b41ebb55db55358bd0afafd731cff280af558e63168ffa865a424a67ab06afa", "polygrad": "8511e20e41afabc2d0cf495e533b810786530dffa08606833fd72cd3dd6116e6"},
+        "default_dtype_float64_log2": {"tinygrad": "2b41ebb55db55358bd0afafd731cff280af558e63168ffa865a424a67ab06afa", "polygrad": "953ccc4d4324c63f0767ab12374b85f667fd2368cb85cff94e8598ab1b3046a3"}
+      },
+      "close_when": "The pin preserves both configured dtypes through realization with and without prior dtype inspection."
+    },
+    {
       "id": "PG-DIV-126",
       "status": "approved",
       "stages": ["codegen", "execution"],
