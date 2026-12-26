@@ -3,6 +3,7 @@
 #include "schedule/schedule.h"
 #include "codegen/simplify.h"
 #include "ctx.h"
+#include "error.h"
 #include "device.h"
 #include "engine/jit.h"
 #include "hashmap.h"
@@ -16,52 +17,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* C row for current Tinygrad create_schedule's children/in_degree maps. */
+/* Tinygrad codegen.create_schedule. CALLs execute. AFTER states participate
+ * in dependency ordering but are never emitted to LINEAR. */
 typedef struct {
   PolyUOp *uop;
   int in_degree;
   int *children;
-  int n_children;
-  int cap_children;
-} ScheduleKernel;
+  int n_children, cap_children;
+  int first_writer, n_writers;
+} ScheduleNode;
 
-/* C row for current Tinygrad create_schedule's
- * writes[buffer] value: (AFTER, prior state, new kernels).  `buffer` stores
- * the Python dict key because this implementation uses a flat temporary array. */
 typedef struct {
-  PolyUOp *after;
-  PolyUOp *prev_state;
-  PolyUOp *buffer;
-  PolyUOp **kernels;
-  int n_kernels;
-} ScheduleWrite;
-
-/* C row for current Tinygrad create_schedule's reads tuple:
- * (reader AFTER, reader kernel, buffer state read). */
-typedef struct {
-  PolyUOp *after;
-  PolyUOp *kernel;
-  PolyUOp *state;
+  PolyUOp *after, *kernel, *state;
 } ScheduleRead;
 
-/* Temporary C storage for current Tinygrad create_schedule's children,
- * in_degree, writes, and reads collections.  No row survives LINEAR creation. */
 typedef struct {
   PolyCtx *ctx;
-  ScheduleKernel *kernels;
-  int n_kernels;
-  int cap_kernels;
-  PolyMap *kernel_index;
-  ScheduleWrite *writes;
-  int n_writes;
-  int cap_writes;
+  ScheduleNode *nodes;
+  int n_nodes, cap_nodes;
+  PolyMap *index, *writes; /* Node indices by UOp and by superseded state. */
+  PolyUOp **writers;
+  int n_writers, cap_writers;
   ScheduleRead *reads;
-  int n_reads;
-  int cap_reads;
-  bool failed;
+  int n_reads, cap_reads;
 } ScheduleContext;
 
-/* tinygrad schedule/__init__.py:9-19. */
 static PolyUOp *unwrap_src(PolyUOp *u) {
   while (u && u->n_src > 0 && u->op != POLY_OP_AFTER && u->op != POLY_OP_BUFFER &&
          u->op != POLY_OP_PARAM && u->op != POLY_OP_MSELECT && u->op != POLY_OP_MSTACK)
@@ -82,79 +62,31 @@ static bool append_uop(PolyUOp ***items, int *count, int *cap, PolyUOp *u) {
   return true;
 }
 
-/* Current Tinygrad schedule/__init__.py:_states. */
-static bool append_states(PolyUOp *u, PolyUOp ***states, int *count, int *cap) {
-  u = unwrap_src(u);
-  if (!u) return false;
-  if (u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK) {
-    for (int i = 0; i < u->n_src; i++)
-      if (!append_states(u->src[i], states, count, cap)) return false;
-    return true;
-  }
-  if (u->op != POLY_OP_AFTER && u->op != POLY_OP_BUFFER && u->op != POLY_OP_PARAM) return false;
-  return append_uop(states, count, cap, u);
-}
-
-/* tinygrad schedule/__init__.py:21-26. */
-static bool split_after(
-    PolyUOp *after,
-    PolyUOp ***kernels,
-    int *n_kernels,
-    PolyUOp ***deps,
-    int *n_deps
-) {
-  int kernels_cap = 0, deps_cap = 0;
-  *kernels = NULL;
-  *deps = NULL;
-  *n_kernels = 0;
-  *n_deps = 0;
-  if (!after || after->op != POLY_OP_AFTER) return false;
-  for (int i = 1; i < after->n_src; i++) {
-    PolyUOp *src = after->src[i];
-    if (src->op == POLY_OP_CALL || src->op == POLY_OP_END) {
-      if (!append_uop(kernels, n_kernels, &kernels_cap, src)) goto fail;
-    } else if (src->op == POLY_OP_AFTER) {
-      if (!append_uop(deps, n_deps, &deps_cap, src)) goto fail;
-    } else if (src->op != POLY_OP_STORE) {
-      fprintf(stderr, "polygrad: AFTER source must be CALL, END, STORE, or AFTER\n");
-      goto fail;
-    }
-  }
-  return true;
-fail:
-  free(*kernels);
-  free(*deps);
-  *kernels = NULL;
-  *deps = NULL;
-  *n_kernels = 0;
-  *n_deps = 0;
-  return false;
-}
-
 /* C index for current Tinygrad create_schedule's UOp-keyed maps. */
-static int kernel_index(ScheduleContext *sctx, PolyUOp *kernel) {
-  void *found = poly_map_get(sctx->kernel_index, poly_ptr_hash(kernel), kernel, poly_ptr_eq);
+static int node_index(ScheduleContext *sctx, PolyUOp *kernel) {
+  void *found = poly_map_get(sctx->index, poly_ptr_hash(kernel), kernel, poly_ptr_eq);
   if (found) return (int)((intptr_t)found - 1);
-  if (sctx->n_kernels >= sctx->cap_kernels) {
-    int next = sctx->cap_kernels ? sctx->cap_kernels * 2 : 8;
-    ScheduleKernel *grown = realloc(sctx->kernels, (size_t)next * sizeof(*grown));
+  if (sctx->n_nodes >= sctx->cap_nodes) {
+    int next = sctx->cap_nodes ? sctx->cap_nodes * 2 : 8;
+    ScheduleNode *grown = realloc(sctx->nodes, (size_t)next * sizeof(*grown));
     if (!grown) return -1;
-    sctx->kernels = grown;
-    sctx->cap_kernels = next;
+    sctx->nodes = grown;
+    sctx->cap_nodes = next;
   }
-  int idx = sctx->n_kernels++;
-  sctx->kernels[idx] = (ScheduleKernel){.uop = kernel};
-  poly_map_set(
-      sctx->kernel_index, poly_ptr_hash(kernel), kernel, (void *)(intptr_t)(idx + 1), poly_ptr_eq
-  );
+  int idx = sctx->n_nodes++;
+  sctx->nodes[idx] = (ScheduleNode){.uop = kernel};
+  if (!poly_map_try_set(
+          sctx->index, poly_ptr_hash(kernel), kernel, (void *)(intptr_t)(idx + 1), poly_ptr_eq
+      ))
+    return -1;
   return idx;
 }
 
 /* C implementation of children[from].append(to) and in_degree[to] += 1. */
 static bool add_edge(ScheduleContext *sctx, PolyUOp *from, PolyUOp *to) {
-  int from_idx = kernel_index(sctx, from), to_idx = kernel_index(sctx, to);
+  int from_idx = node_index(sctx, from), to_idx = node_index(sctx, to);
   if (from_idx < 0 || to_idx < 0) return false;
-  ScheduleKernel *producer = &sctx->kernels[from_idx];
+  ScheduleNode *producer = &sctx->nodes[from_idx];
   if (producer->n_children >= producer->cap_children) {
     int next = producer->cap_children ? producer->cap_children * 2 : 4;
     int *grown = realloc(producer->children, (size_t)next * sizeof(*grown));
@@ -163,20 +95,7 @@ static bool add_edge(ScheduleContext *sctx, PolyUOp *from, PolyUOp *to) {
     producer->cap_children = next;
   }
   producer->children[producer->n_children++] = to_idx;
-  sctx->kernels[to_idx].in_degree++;
-  return true;
-}
-
-/* Append one temporary writes[buffer] row during create_schedule. */
-static bool append_write(ScheduleContext *sctx, ScheduleWrite write) {
-  if (sctx->n_writes >= sctx->cap_writes) {
-    int next = sctx->cap_writes ? sctx->cap_writes * 2 : 8;
-    ScheduleWrite *grown = realloc(sctx->writes, (size_t)next * sizeof(*grown));
-    if (!grown) return false;
-    sctx->writes = grown;
-    sctx->cap_writes = next;
-  }
-  sctx->writes[sctx->n_writes++] = write;
+  sctx->nodes[to_idx].in_degree++;
   return true;
 }
 
@@ -193,130 +112,99 @@ static bool append_read(ScheduleContext *sctx, ScheduleRead read) {
   return true;
 }
 
-/* C set-membership helper for current Tinygrad's prev_kernels set. */
-static bool kernel_in_list(PolyUOp *kernel, PolyUOp **items, int count) {
-  for (int i = 0; i < count; i++)
-    if (items[i] == kernel) return true;
-  return false;
+static bool read_states(ScheduleContext *s, PolyUOp *after, PolyUOp *kernel, PolyUOp *arg) {
+  PolyUOp *u = unwrap_src(arg);
+  if (!u) return false;
+  if (u->op == POLY_OP_CONST || poly_uop_is_bound_var(u)) return true;
+  if (u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK) {
+    for (int i = 0; i < u->n_src; i++)
+      if (!read_states(s, after, kernel, u->src[i])) return false;
+    return true;
+  }
+  if (u->op != POLY_OP_AFTER && u->op != POLY_OP_BUFFER && u->op != POLY_OP_PARAM) return false;
+  return append_read(s, (ScheduleRead){after, kernel, u});
 }
 
-/* Current Tinygrad create_schedule first loop: collect RAW facts for one AFTER. */
-static bool collect_after(ScheduleContext *sctx, PolyUOp *after) {
-  PolyUOp **kernels = NULL, **after_deps = NULL, **prev_kernels = NULL, **prev_deps = NULL;
-  int n_kernels = 0, n_after_deps = 0, n_prev_kernels = 0, n_prev_deps = 0;
-  if (!split_after(after, &kernels, &n_kernels, &after_deps, &n_after_deps)) return false;
+/* Exactly one AFTER may supersede a given state. A later write can also
+ * name its predecessor in a same-buffer CALL argument. */
+static int successor(ScheduleContext *s, PolyUOp *state) {
+  return (int)(intptr_t)poly_map_get(s->writes, poly_ptr_hash(state), state, poly_ptr_eq) - 1;
+}
 
-  PolyUOp *prev_state = unwrap_src(after->src[0]);
-  if (!prev_state) goto fail;
-  if (prev_state->op == POLY_OP_AFTER &&
-      !split_after(prev_state, &prev_kernels, &n_prev_kernels, &prev_deps, &n_prev_deps))
-    goto fail;
-  free(prev_deps);
-  prev_deps = NULL;
-
-  PolyUOp **new_kernels = n_kernels > 0 ? malloc((size_t)n_kernels * sizeof(*new_kernels)) : NULL;
-  int n_new_kernels = 0;
-  if (n_kernels > 0 && !new_kernels) goto fail;
-  for (int i = 0; i < n_kernels; i++)
-    if (!kernel_in_list(kernels[i], prev_kernels, n_prev_kernels))
-      new_kernels[n_new_kernels++] = kernels[i];
-
-  PolyUOp *write_buf = poly_uop_buf_uop(sctx->ctx, after);
-  if (!write_buf ||
-      !append_write(
-          sctx, (ScheduleWrite){after, prev_state, write_buf, new_kernels, n_new_kernels}
-      )) {
-    free(new_kernels);
-    goto fail;
+static bool collect_after(ScheduleContext *s, PolyUOp *after) {
+  if (!after->n_src || poly_uop_is_bound_var(after)) return true;
+  int first = s->n_reads, idx = node_index(s, after);
+  if (idx < 0) return false;
+  for (int i = 1; i < after->n_src; i++) {
+    PolyUOp *k = after->src[i];
+    if (k->op == POLY_OP_AFTER || k->op == POLY_OP_STORE) continue;
+    PolyUOp *call = k->op == POLY_OP_END && k->n_src ? k->src[0] : k;
+    if (call->op != POLY_OP_CALL) return false;
+    for (int j = 1; j < call->n_src; j++)
+      if (!read_states(s, after, k, call->src[j])) return false;
   }
 
-  for (int i = 0; i < n_kernels; i++) {
-    PolyUOp *kernel = kernels[i];
-    if (kernel_index(sctx, kernel) < 0) goto fail;
-    PolyUOp *call = kernel;
-    if (kernel->op == POLY_OP_END) {
-      if (kernel->n_src < 1 || kernel->src[0]->op != POLY_OP_CALL) {
-        fprintf(stderr, "polygrad: END src[0] must be CALL\n");
-        goto fail;
-      }
-      call = kernel->src[0];
-    }
-
-    PolyUOp **read_states = NULL;
-    int n_read_states = 0, cap_read_states = 0;
-    for (int j = 1; j < call->n_src; j++) {
-      if (!append_states(call->src[j], &read_states, &n_read_states, &cap_read_states)) {
-        free(read_states);
-        goto fail;
+  PolyUOp *prev = unwrap_src(after->src[0]), *base = poly_uop_storage_base(after);
+  if (!prev || !base) return false;
+  if (successor(s, prev) >= 0) {
+    for (int i = first; i < s->n_reads; i++) {
+      PolyUOp *st = s->reads[i].state;
+      if (poly_uop_storage_base(st) == base && successor(s, st) < 0) {
+        prev = st;
+        break;
       }
     }
-    for (int j = 0; j < n_read_states; j++) {
-      if (!append_read(sctx, (ScheduleRead){after, kernel, read_states[j]})) {
-        free(read_states);
-        goto fail;
-      }
+    if (successor(s, prev) >= 0) {
+      if (s->ctx->error_scope)
+        poly_error_set(
+            s->ctx, "ASSIGN_CONFLICT", "schedule", "sibling AFTERs detected in assign graph"
+        );
+      return false;
     }
-
-    PolyUOp **ordered_states = read_states;
-    int n_ordered_states = n_read_states, cap_ordered_states = cap_read_states;
-    for (int j = 0; j < n_after_deps; j++) {
-      if (!append_states(after_deps[j], &ordered_states, &n_ordered_states, &cap_ordered_states)) {
-        free(ordered_states);
-        goto fail;
-      }
-    }
-    for (int j = 0; j < n_ordered_states; j++) {
-      PolyUOp *state = ordered_states[j];
-      if (state->op != POLY_OP_AFTER) continue;
-      PolyUOp **producers = NULL, **unused_deps = NULL;
-      int n_producers = 0, n_unused_deps = 0;
-      if (!split_after(state, &producers, &n_producers, &unused_deps, &n_unused_deps)) {
-        free(ordered_states);
-        goto fail;
-      }
-      for (int k = 0; k < n_producers; k++)
-        if (!add_edge(sctx, producers[k], kernel)) sctx->failed = true;
-      free(producers);
-      free(unused_deps);
-      if (sctx->failed) {
-        free(ordered_states);
-        goto fail;
-      }
-    }
-    free(ordered_states);
   }
+  if (!poly_map_try_set(
+          s->writes, poly_ptr_hash(prev), prev, (void *)(intptr_t)(idx + 1), poly_ptr_eq
+      ))
+    return false;
+  if (prev->op == POLY_OP_AFTER && !add_edge(s, prev, after)) return false;
+  for (int i = 1; i < after->n_src; i++)
+    if (after->src[i]->op == POLY_OP_AFTER && !add_edge(s, after->src[i], after)) return false;
 
-  free(kernels);
-  free(after_deps);
-  free(prev_kernels);
-  free(prev_deps);
+  /* A kernel already contributing to an earlier state on this storage is
+   * an ordering dependency, not a second write. */
+  s->nodes[idx].first_writer = s->n_writers;
+  for (int i = 1; i < after->n_src; i++) {
+    PolyUOp *k = after->src[i];
+    if (k->op != POLY_OP_CALL && k->op != POLY_OP_END) continue;
+    int ki = node_index(s, k);
+    if (ki < 0) return false;
+    ScheduleNode *kernel = &s->nodes[ki];
+    bool writes = true;
+    for (int j = 0; j < kernel->n_children; j++)
+      if (poly_uop_storage_base(s->nodes[kernel->children[j]].uop) == base) writes = false;
+    if (writes && !append_uop(&s->writers, &s->n_writers, &s->cap_writers, k)) return false;
+    if (!add_edge(s, k, after)) return false;
+    for (int j = 1; j < after->n_src; j++)
+      if (after->src[j]->op == POLY_OP_AFTER && !add_edge(s, after->src[j], k)) return false;
+  }
+  s->nodes[idx].n_writers = s->n_writers - s->nodes[idx].first_writer;
+  for (int i = first; i < s->n_reads; i++) {
+    ScheduleRead *r = &s->reads[i];
+    if (r->state->op == POLY_OP_AFTER && !add_edge(s, r->state, r->kernel)) return false;
+  }
   return true;
-
-fail:
-  free(kernels);
-  free(after_deps);
-  free(prev_kernels);
-  free(prev_deps);
-  return false;
 }
 
-/* Current Tinygrad create_schedule WAR loop over reads and writes. */
-static bool add_war_edges(ScheduleContext *sctx) {
-  for (int i = 0; i < sctx->n_reads; i++) {
-    ScheduleRead *read = &sctx->reads[i];
-    PolyUOp *read_buf = poly_uop_buf_uop(sctx->ctx, read->state);
-    if (!read_buf) return false;
-    for (int j = 0; j < sctx->n_writes; j++) {
-      ScheduleWrite *write = &sctx->writes[j];
-      if (write->buffer != read_buf || write->after == read->after ||
-          write->prev_state != read->state)
-        continue;
-      for (int k = 0; k < write->n_kernels; k++) {
-        PolyUOp *writer = write->kernels[k];
-        if (writer == read->kernel || poly_uop_reachable(sctx->ctx, read->kernel, writer)) continue;
-        if (!add_edge(sctx, read->kernel, writer)) return false;
-      }
-    }
+/* Every reader of S precedes the kernels that supersede S. If the reader
+ * also needs the new value, dropping this edge would silently read it twice. */
+static bool add_war_edges(ScheduleContext *s) {
+  for (int i = 0; i < s->n_reads; i++) {
+    ScheduleRead *r = &s->reads[i];
+    int idx = successor(s, r->state);
+    if (idx < 0 || s->nodes[idx].uop == r->after) continue;
+    int first = s->nodes[idx].first_writer, end = first + s->nodes[idx].n_writers;
+    for (int j = first; j < end; j++)
+      if (s->writers[j] != r->kernel && !add_edge(s, r->kernel, s->writers[j])) return false;
   }
   return true;
 }
@@ -358,21 +246,24 @@ static bool append_linear_call(
 
 /* Free only create_schedule's temporary C collections. */
 static void schedule_context_destroy(ScheduleContext *sctx) {
-  for (int i = 0; i < sctx->n_kernels; i++)
-    free(sctx->kernels[i].children);
-  for (int i = 0; i < sctx->n_writes; i++)
-    free(sctx->writes[i].kernels);
-  free(sctx->kernels);
-  free(sctx->writes);
+  for (int i = 0; i < sctx->n_nodes; i++)
+    free(sctx->nodes[i].children);
+  free(sctx->nodes);
+  free(sctx->writers);
+  if (sctx->writes) poly_map_destroy(sctx->writes);
   free(sctx->reads);
-  if (sctx->kernel_index) poly_map_destroy(sctx->kernel_index);
+  if (sctx->index) poly_map_destroy(sctx->index);
 }
 
-/* Current Tinygrad schedule/__init__.py:create_schedule. */
+/* Tinygrad codegen/__init__.py:create_schedule. */
 PolyUOp *poly_create_schedule(PolyCtx *ctx, PolyUOp *kernel_graph) {
   if (!ctx || !kernel_graph || kernel_graph->op != POLY_OP_SINK) return NULL;
-  ScheduleContext sctx = {.ctx = ctx, .kernel_index = poly_map_new(64)};
-  if (!sctx.kernel_index) return NULL;
+  ScheduleContext sctx = {
+      .ctx = ctx, .index = poly_map_try_new(64), .writes = poly_map_try_new(32)};
+  if (!sctx.index || !sctx.writes) {
+    schedule_context_destroy(&sctx);
+    return NULL;
+  }
 
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, kernel_graph, &n_topo, NULL, false);
@@ -382,31 +273,33 @@ PolyUOp *poly_create_schedule(PolyCtx *ctx, PolyUOp *kernel_graph) {
   }
   if (!add_war_edges(&sctx)) goto fail;
 
-  int *queue = sctx.n_kernels > 0 ? malloc((size_t)sctx.n_kernels * sizeof(*queue)) : NULL;
-  if (sctx.n_kernels > 0 && !queue) goto fail;
+  int *queue = sctx.n_nodes > 0 ? malloc((size_t)sctx.n_nodes * sizeof(*queue)) : NULL;
+  if (sctx.n_nodes > 0 && !queue) goto fail;
   int qhead = 0, qtail = 0;
-  for (int i = 0; i < sctx.n_kernels; i++)
-    if (sctx.kernels[i].in_degree == 0) queue[qtail++] = i;
+  for (int i = 0; i < sctx.n_nodes; i++)
+    if (sctx.nodes[i].in_degree == 0) queue[qtail++] = i;
 
   PolyUOp **calls = NULL;
   int n_calls = 0, cap_calls = 0, n_ordered = 0;
   while (qhead < qtail) {
     int idx = queue[qhead++];
-    ScheduleKernel *kernel = &sctx.kernels[idx];
+    ScheduleNode *kernel = &sctx.nodes[idx];
     n_ordered++;
-    if (!append_linear_call(ctx, kernel->uop, &calls, &n_calls, &cap_calls)) {
+    if (kernel->uop->op != POLY_OP_AFTER &&
+        !append_linear_call(ctx, kernel->uop, &calls, &n_calls, &cap_calls)) {
       free(queue);
       free(calls);
       goto fail;
     }
     for (int i = 0; i < kernel->n_children; i++) {
       int child = kernel->children[i];
-      if (--sctx.kernels[child].in_degree == 0) queue[qtail++] = child;
+      if (--sctx.nodes[child].in_degree == 0) queue[qtail++] = child;
     }
   }
   free(queue);
-  if (n_ordered != sctx.n_kernels) {
-    fprintf(stderr, "polygrad: cycle detected in assign graph\n");
+  if (n_ordered != sctx.n_nodes) {
+    if (ctx->error_scope)
+      poly_error_set(ctx, "ASSIGN_CYCLE", "schedule", "cycle detected in assign graph");
     free(calls);
     goto fail;
   }
@@ -433,6 +326,106 @@ static bool schedule_key_equal(const void *a, const void *b) {
   const ScheduleKey *x = a, *y = b;
   return x->fallback || y->fallback ? x->fallback == y->fallback
                                     : !memcmp(x->digest, y->digest, sizeof(x->digest));
+}
+
+/* Rectangles in the same dense coordinates are disjoint if one
+ * axis separates them. A view with repeated elements is not a proof. */
+static bool disjoint_slice(PolyCtx *ctx, PolyUOp *read, PolyUOp *write) {
+  if (read->op != POLY_OP_SHRINK || read->n_src != 3 || write->n_src != 2 ||
+      write->src[1]->op != POLY_OP_STORE || write->src[1]->n_src < 2)
+    return false;
+  PolyUOp *dst = write->src[1]->src[0], *base = read->src[0];
+  if (dst->op != POLY_OP_SHRINK || dst->n_src != 3 || dst->src[0] != base || base != write->src[0])
+    return false;
+  while (base->op == POLY_OP_RESHAPE)
+    base = base->src[0];
+  if (base->op != POLY_OP_PARAM && base->op != POLY_OP_BUFFER) return false;
+  PolyUOp *a[POLY_MAX_DIMS], *b[POLY_MAX_DIMS], *na[POLY_MAX_DIMS], *nb[POLY_MAX_DIMS];
+  int n = poly_uop_as_shape(ctx, read->src[1], a, POLY_MAX_DIMS);
+  if (n <= 0 || poly_uop_as_shape(ctx, dst->src[1], b, POLY_MAX_DIMS) != n ||
+      poly_uop_as_shape(ctx, read->src[2], na, POLY_MAX_DIMS) != n ||
+      poly_uop_as_shape(ctx, dst->src[2], nb, POLY_MAX_DIMS) != n)
+    return false;
+  for (int i = 0; i < n; i++) {
+    int64_t x, y, w, h;
+    if (!poly_uop_const_i64(a[i], &x) && !poly_uop_const_i64(b[i], &y) &&
+        !poly_uop_const_i64(na[i], &w) && !poly_uop_const_i64(nb[i], &h) && x >= 0 && y >= 0 &&
+        w >= 0 && h >= 0 && (x - y >= h || y - x >= w))
+      return true;
+  }
+  return false;
+}
+
+/* PG-DIV-125: a fused consumer can need both sides of one assignment.
+ * On a cycle only, cut its old operand at the join and let ordinary
+ * rangeification put that read before the write. Never stage a target. */
+static PolyUOp *stage_crossing_reads(PolyCtx *ctx, PolyUOp *sink) {
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, sink, &n, NULL, false);
+  if (!topo) return NULL;
+  PolyUOp *out = NULL;
+  PolyUOp **cuts = calloc((size_t)n, sizeof(*cuts));
+  PolyMap *path = poly_map_try_new((size_t)n);
+  if (!cuts || !path) goto done;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *write = topo[i];
+    if (write->op != POLY_OP_AFTER || write->n_src < 2 || poly_uop_is_bound_var(write)) continue;
+    PolyUOp *prev = poly_uop_base(write->src[0]);
+    /* One forward pass per write. A completed effect is a new state,
+     * so its own reads of the old value need no further staging. */
+    poly_map_clear(path);
+    enum { OLD = 1, NEW = 2, SEPARATE = 4 };
+    for (int j = 0; j < n; j++) {
+      PolyUOp *u = topo[j];
+      uintptr_t states = 0;
+      uintptr_t input[3] = {0};
+      for (int k = u->op == POLY_OP_CALL || u->op == POLY_OP_FUNCTION; k < u->n_src; k++) {
+        PolyUOp *src = u->src[k];
+        uintptr_t state = (uintptr_t)poly_map_get(path, poly_ptr_hash(src), src, poly_ptr_eq);
+        if (k < 3) input[k] = state;
+        states |= state;
+      }
+      if (u == prev)
+        states = OLD;
+      else if (u == write)
+        states = NEW;
+      else if (u->op == POLY_OP_AFTER)
+        states &= NEW;
+      else if (states == OLD && disjoint_slice(ctx, u, write))
+        states = SEPARATE;
+      else if ((states & NEW) && states != NEW && poly_opset_has(POLY_GROUP_ALU, u->op)) {
+        PolyUOp *arg[3], *op = cuts[j] ? cuts[j] : u;
+        if (op->n_src > 3) goto done;
+        for (int k = 0; k < op->n_src; k++) {
+          PolyUOp *s = arg[k] = op->src[k];
+          if (input[k] & NEW) continue;
+          /* A disjoint read may name the new state without another kernel. */
+          if (input[k] == SEPARATE) {
+            if (poly_uop_substitute_many_walk(ctx, &s, 1, write->src, &write, 1, &arg[k]))
+              goto done;
+          } else if (input[k] & OLD)
+            arg[k] = poly_uop1(ctx, POLY_OP_CONTIGUOUS, s->dtype, s, poly_arg_none());
+          if (!arg[k]) goto done;
+        }
+        if (!(cuts[j] = poly_uop_replace_src(ctx, op, arg))) goto done;
+        states = NEW;
+      }
+      if (states && !poly_map_try_set(path, poly_ptr_hash(u), u, (void *)states, poly_ptr_eq))
+        goto done;
+    }
+  }
+  /* Rebuild parents before their inputs, including nested joins. */
+  out = sink;
+  for (int i = n - 1; i >= 0; i--)
+    if (cuts[i] && poly_uop_substitute_many(ctx, &out, 1, &topo[i], &cuts[i], 1, &out)) {
+      out = NULL;
+      break;
+    }
+done:
+  free(cuts);
+  if (path) poly_map_destroy(path);
+  poly_uop_toposort_free(topo);
+  return out != sink ? out : NULL;
 }
 
 /* Current Tinygrad schedule/__init__.py:116-145. KernelInfo-backed SINKs are
@@ -462,8 +455,16 @@ static PolyUOp *lower_sink_to_linear(
   PolyUOp *linear =
       use_cache ? poly_map_get(ctx->schedule_cache, hash, &key, schedule_key_equal) : NULL;
   if (linear) return linear;
+  PolyErrorScope attempt;
+  poly_error_begin(ctx, &attempt, "schedule");
   PolyUOp *kernel_graph = poly_get_kernel_graph(ctx, function);
   linear = kernel_graph ? poly_create_schedule(ctx, kernel_graph) : NULL;
+  if (!linear && attempt.has_error && !strcmp(attempt.diagnostic.code, "ASSIGN_CYCLE")) {
+    PolyUOp *staged = stage_crossing_reads(ctx, function);
+    if (staged && (kernel_graph = poly_get_kernel_graph(ctx, staged)))
+      linear = poly_create_schedule(ctx, kernel_graph);
+  }
+  poly_error_finish_attempt(ctx, &attempt, !linear && attempt.previous);
   if (linear && use_cache) {
     ScheduleKey *owned = malloc(sizeof(*owned));
     if (owned) {

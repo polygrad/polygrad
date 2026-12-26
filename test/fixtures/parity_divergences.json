@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-125",
+      "status": "approved",
+      "stages": ["rangeify", "schedule"],
+      "area": "Reads of superseded storage in one realization",
+      "tinygrad": "The v0.14 scheduler drops a dependency when a reader also needs a newer write. v0.15 detects a cycle even for disjoint slices.",
+      "polygrad": "Keep the dependency. If fusion crosses a write, stage the earlier operand before the write or reject an unresolved cycle.",
+      "rationale": "A consumer cannot read two buffer states from the same bytes after a write. No historical values are promised across realizations.",
+      "approval": "User approved staging and preservation of disjoint reads within one realization on 2026-12-26.",
+      "evidence": ["src/schedule/schedule.c:stage_crossing_reads", "test/test_realize.c:joint_realization_orders_reads_of_superseded_states", "py/tests/test_correctness.py:test_pre_write_operand_in_joint_realization", "js/test/test_tensor.js"],
+      "close_when": "The pin preserves both earlier and later reads, including disjoint views, in the same realization."
+    },
+    {
       "kind": "upstream_backport",
       "upstream_commits": ["4e838f56d2d4763814fe011623df9841261f9ea5"],
       "id": "PG-DIV-124",

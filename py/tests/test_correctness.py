@@ -1288,3 +1288,35 @@ def test_half_storage_and_fused_conversion(emulate):
         x = Tensor(inputs).realize()
         check(x.half().float().numpy(), expected.astype(np.float32))
         check(x.half().realize().numpy(), expected)
+
+
+@pytest.mark.parametrize('start', [0, 1, 2])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_pre_write_operand_in_joint_realization(start, reverse):
+    x = Tensor([1., 2., 3., 4.]).realize()
+    y = Tensor([0., 0.]).realize()
+    old = x[start:start+2] + 10
+    x[:2].assign(Tensor([5., 6.]))
+    y.assign(y + x[:2])
+    z = old + y if reverse else y + old
+    Tensor.realize(*((z, y, x) if reverse else (x, y, z)))
+    np.testing.assert_array_equal(x.numpy(), [5, 6, 3, 4])
+    np.testing.assert_array_equal(y.numpy(), [5, 6])
+    np.testing.assert_array_equal(z.numpy(), [16 + start, 18 + start])
+
+
+def test_assign_kernel_boundaries():
+    from polygrad import GlobalCounters
+    x = Tensor.empty(2, 2).assign(Tensor([[1., 2.], [3., 4.]], device='PYTHON'))
+    start = GlobalCounters.kernel_count
+    x.realize()
+    assert GlobalCounters.kernel_count - start == 1
+    np.testing.assert_array_equal(x.numpy(), [[1, 2], [3, 4]])
+    a, b = Tensor([1., 2.]).realize(), Tensor([0., 0.]).realize()
+    b.assign(a + 1)
+    a.assign(b.sum().expand(2))
+    start = GlobalCounters.kernel_count
+    Tensor.realize(a, b)
+    assert GlobalCounters.kernel_count - start == 2
+    np.testing.assert_array_equal(a.numpy(), [5, 5])
+    np.testing.assert_array_equal(b.numpy(), [2, 3])

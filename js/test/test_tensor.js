@@ -7015,6 +7015,22 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await a.toArray(), [11, 12, 13])
   })
 
+  await test('joint realization stages a read that precedes a dependent write', async () => {
+    const x = new Tensor([1], {dtype: 'float32'})
+    const y = new Tensor([2], {dtype: 'float32'})
+    await x.realizeAsync(y)
+    const old = x.add(10)
+    x.assign(x.mul(2))
+    y.assign(y.add(x))
+    const z = y.add(old)
+    try {
+      await z.realizeAsync(x, y)
+      assertClose(await z.toArrayAsync(), [15], 0)
+      assertClose(await y.toArrayAsync(), [4], 0)
+      assertClose(await x.toArrayAsync(), [2], 0)
+    } finally { z.dispose(); old.dispose(); y.dispose(); x.dispose() }
+  })
+
   await test('assign broadcasts rhs in core', async () => {
     const target = Tensor.zeros([2, 3])
     target.assign(new Tensor([4, 5, 6], { dtype: 'float32' }))

@@ -321,7 +321,8 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
   PolyShape allocation_shape = {.dims = buffer_shape, .ndim = shape.ndim};
   int64_t numel = poly_shape_numel(allocation_shape);
   if (numel < 0) return NULL;
-  PolyDType storage_dtype = poly_dtype_is_weak(dtype) ? poly_uop_commit_dtype(ctx, like, POLY_VOID) : dtype;
+  PolyDType storage_dtype =
+      poly_dtype_is_weak(dtype) ? poly_uop_commit_dtype(ctx, like, POLY_VOID) : dtype;
   PolyUOp *buffer =
       poly_uop_new_buffer(ctx, device, numel, storage_dtype, poly_ctx_next_unique_id(ctx));
   if (!buffer) return NULL;
@@ -637,11 +638,26 @@ static PolyUOp *poly_callify_merge_tagged_uops(
   return ret;
 }
 
-static bool callify_needs_tag(PolyTransformToCallCtx *tctx, PolyUOp *u) {
+static bool callify_needs_tag(
+    PolyCtx *ctx,
+    PolyTransformToCallCtx *tctx,
+    PolyUOp *u,
+    PolyUOp *parent
+) {
   if (u->tag || u->tag_arg.kind != POLY_ARG_NONE) return false;
   if (u->op == POLY_OP_COPY && u->n_src) {
     PolyDevice source = poly_uop_device(u->src[0]);
-    if (source == POLY_DEVICE_HOST || source == POLY_DEVICE_DISK) return true;
+    if (source == POLY_DEVICE_DISK) return true;
+    if (source == POLY_DEVICE_HOST) {
+      /* v0.15 prepare.py lowers STORE(dst, COPY(src)) directly. A single
+       * live edge from that STORE proves no tensor or view needs its own
+       * transfer. Retained raw graphs and requested outputs keep their tags. */
+      if (!parent || parent->op != POLY_OP_STORE || parent->n_src != 2 || parent->src[1] != u ||
+          !ctx->residency_refs_valid ||
+          !poly_map_get(ctx->residency_refs, poly_ptr_hash(parent), parent, poly_ptr_eq) ||
+          (uintptr_t)poly_map_get(ctx->residency_refs, poly_ptr_hash(u), u, poly_ptr_eq) != 1)
+        return true;
+    }
   }
   return u->op == POLY_OP_CONTIGUOUS || callify_assignment(u) ||
          poly_map_get(tctx->requested_bases, poly_ptr_hash(u), u, poly_ptr_eq);
@@ -649,7 +665,13 @@ static bool callify_needs_tag(PolyTransformToCallCtx *tctx, PolyUOp *u) {
 
 /* add_tags changes only metadata. Rebuild the parent with its new sources
  * and tag together so a nested write never interns a throwaway parent. */
-static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp *u, PolyUOp **src) {
+static PolyUOp *callify_tag(
+    PolyCtx *ctx,
+    PolyTransformToCallCtx *tctx,
+    PolyUOp *u,
+    PolyUOp **src,
+    PolyUOp *parent
+) {
   PolyUOp *ret;
   /* disk_copy_is_buffer keeps an empty tag. PG-DIV-094 keeps a creation
    * COPY independent of any assignment that consumes it. */
@@ -659,7 +681,7 @@ static PolyUOp *callify_tag(PolyCtx *ctx, PolyTransformToCallCtx *tctx, PolyUOp 
     );
     if (!buffer || !poly_transform_to_call_cache_replacement(tctx, u, buffer)) return NULL;
     ret = poly_callify_rebuild_with_tag_ids(ctx, u, src, NULL, 0);
-  } else if (callify_needs_tag(tctx, u)) {
+  } else if (callify_needs_tag(ctx, tctx, u, parent)) {
     int64_t id = tctx->tag_orig.n;
     if (!callify_uops_push(&tctx->tag_orig, u)) return NULL;
     ret = poly_callify_rebuild_with_tag_ids(ctx, u, src, &id, 1);
@@ -1236,7 +1258,9 @@ static PolyUOp *callify_early(
         return moved;
       }
     }
-    bool from_creation = source_device == POLY_DEVICE_HOST || source_device == POLY_DEVICE_DISK;
+    bool from_creation =
+        source_device == POLY_DEVICE_DISK ||
+        (source_device == POLY_DEVICE_HOST && poly_callify_tag_ids(ret, NULL, NULL));
     if (from_creation && copy_device != POLY_DEVICE_AUTO && copy_device != POLY_DEVICE_HOST &&
         copy_device != POLY_DEVICE_DISK) {
       PolyUOp *untagged_ret = poly_callify_tag_ids(ret, NULL, NULL)
@@ -1485,7 +1509,7 @@ static PolyUOp *callify_rewrite(
         args.n -= node->n_src;
         PolyUOp **src = f->changed ? args.items + args.n : NULL;
         if (pass == CALLIFY_TAG)
-          ret = callify_tag(ctx, tctx, node, src);
+          ret = callify_tag(ctx, tctx, node, src, depth > 1 ? stack[depth - 2].node : NULL);
         else if (pass == CALLIFY_FINALIZE)
           ret = callify_finalize(ctx, tctx, node, src);
         else {

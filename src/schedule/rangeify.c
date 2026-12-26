@@ -610,13 +610,16 @@ bool poly_find_bufs(PolyCtx *ctx, PolyUOp *store) {
     if (!idx || idx->op != POLY_OP_INDEX || idx->n_src < 1 || !idx->src[0]) continue;
     PolyUOp *buf = poly_uop_buf_uop(ctx, idx);
     if (!buf || (buf->op != POLY_OP_BUFFER && buf->op != POLY_OP_PARAM)) continue;
-    uintptr_t mode = (uintptr_t)idx->src[0]->op + 1;
-    void *seen = poly_map_get(read_from, poly_ptr_hash(buf), buf, poly_ptr_eq);
-    if (seen && (uintptr_t)seen != mode) {
-      fprintf(stderr, "polygrad: cycle detected while indexing %p\n", (void *)buf);
+    PolyUOp *mode = idx->src[0];
+    PolyUOp *seen = poly_map_get(read_from, poly_ptr_hash(buf), buf, poly_ptr_eq);
+    if (seen && (seen->op != mode->op || (mode->op == POLY_OP_AFTER && seen != mode))) {
+      if (ctx->error_scope)
+        poly_error_set(
+            ctx, "ASSIGN_CYCLE", "schedule.index", "cycle detected while indexing assigned buffer"
+        );
       valid = false;
     } else if (!seen) {
-      poly_map_set(read_from, poly_ptr_hash(buf), buf, (void *)mode, poly_ptr_eq);
+      poly_map_set(read_from, poly_ptr_hash(buf), buf, mode, poly_ptr_eq);
     }
   }
   poly_map_destroy(read_from);
@@ -1717,7 +1720,9 @@ static PolyUOp *reshape_like(PolyCtx *ctx, PolyUOp *u, PolyUOp *source) {
 /* v0.15 prepare.py moves the reshape before the inverse bitcast. Otherwise
  * indexing a shape-changing BITCAST as a destination loses the byte lanes. */
 static PolyUOp *earliest_reshape_bitcast(
-    PolyCtx *ctx, PolyUOp *store, const PolyBindings *bindings
+    PolyCtx *ctx,
+    PolyUOp *store,
+    const PolyBindings *bindings
 ) {
   (void)bindings;
   PolyUOp *dst = store->src[0];
@@ -1801,9 +1806,12 @@ static PolyPatternMatcher *earliest_rewrites(void) {
       POLY_RULE(poly_upat_op(POLY_OP_AFTER, NULL, 0, "after"), earliest_remove_nested_store),
       POLY_RULE(poly_upat_op(POLY_OP_STORE, NULL, 0, "store"), earliest_store_bitcast),
       POLY_RULE(
-          poly_upat_op(POLY_OP_STORE, (PolyUPat *[]){
-              poly_upat_op(POLY_OP_RESHAPE, NULL, 0, NULL), poly_upat_any("value")
-          }, 2, NULL), earliest_reshape_bitcast
+          poly_upat_op(
+              POLY_OP_STORE,
+              (PolyUPat *[]){poly_upat_op(POLY_OP_RESHAPE, NULL, 0, NULL), poly_upat_any("value")},
+              2, NULL
+          ),
+          earliest_reshape_bitcast
       ),
       POLY_RULE(poly_upat_op(POLY_OP_BITCAST, NULL, 0, "bc"), earliest_expand_bitcast),
       POLY_RULE(poly_upat_op(POLY_OP_REDUCE, NULL, 0, "reduce"), earliest_zero_reduce),
@@ -3017,9 +3025,8 @@ static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce) {
   int budget = GATHER_QUERY_INPUTS;
   PolyUOp *body = reduce->src[0];
   if (!body) return false;
-  int rank = body->op == POLY_OP_PERMUTE
-                 ? poly_uop_permute_order(body, NULL, NULL)
-                 : poly_ctx_peek_shape(owner, body).ndim;
+  int rank = body->op == POLY_OP_PERMUTE ? poly_uop_permute_order(body, NULL, NULL)
+                                         : poly_ctx_peek_shape(owner, body).ndim;
   return rank > 0 && gather_axis_candidate(owner, body, rank - 1, GATHER_VALUE, &budget, 0);
 }
 
@@ -3550,7 +3557,8 @@ static PolyUOp *convert_copy_to_store(
       store ? poly_uop2(ctx, POLY_OP_AFTER, copy->dtype, buf, store, poly_arg_none()) : NULL;
   /* COPY transfers the whole maximum allocation. A symbolic length bounds
    * the consumer, not a reshape of that flat allocation to a smaller size. */
-  if (!after || poly_shape_eq(poly_uop_max_shape_cached(ctx, after), poly_uop_max_shape_cached(ctx, copy)))
+  if (!after ||
+      poly_shape_eq(poly_uop_max_shape_cached(ctx, after), poly_uop_max_shape_cached(ctx, copy)))
     return after;
   return reshape_like(ctx, after, copy);
 }

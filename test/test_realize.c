@@ -3860,6 +3860,78 @@ TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
 }
 #endif
 
+TEST(realize, joint_realization_orders_reads_of_superseded_states) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float values[] = {1, 2}, got;
+  PolyTensor *x =
+      poly_tensor_from_host(ctx, values, sizeof(float), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *y =
+      poly_tensor_from_host(ctx, values + 1, sizeof(float), POLY_FLOAT32, (int64_t[]){1}, 1);
+  PolyTensor *out[3];
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, (PolyTensor *[]){x, y}, 2, out), 0);
+  PolyTensor *e = poly_tensor_alu2(ctx, POLY_OP_ADD, x, poly_tensor_const_like_float(ctx, x, 10.0));
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, x, poly_tensor_alu2(ctx, POLY_OP_ADD, x, x)));
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, y, poly_tensor_alu2(ctx, POLY_OP_ADD, y, x)));
+  PolyTensor *z = poly_tensor_alu2(ctx, POLY_OP_ADD, y, e);
+  ASSERT_NOT_NULL(z);
+  PolyTensor *roots[] = {x, y, z};
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, roots, 3, out), 0);
+  float expected[] = {2, 4, 15};
+  for (int i = 0; i < 3; i++) {
+    ASSERT_INT_EQ(poly_tensor_read(ctx, roots[i], &got, sizeof(got)), 0);
+    ASSERT_FLOAT_EQ(got, expected[i], 0);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, disjoint_uses_need_no_staging_kernel) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float data[] = {1, 2, 3, 4, 1, 2, 3, 4}, updates[] = {5, 6, 5, 6}, got[4];
+  int64_t small[] = {2, 2}, col[][2] = {{0, 2}, {0, 2}};
+  PolyTensor *x =
+      poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2, 4}, 2);
+  PolyTensor *y = poly_tensor_from_host(ctx, updates, sizeof(updates), POLY_FLOAT32, small, 2);
+  PolyTensor *out[3];
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, (PolyTensor *[]){x, y}, 2, out), 0);
+  PolyTensor *right = poly_tensor_shrink(ctx, x, (int64_t[][2]){{0, 2}, {2, 4}}, 2);
+  PolyTensor *old =
+      poly_tensor_alu2(ctx, POLY_OP_ADD, right, poly_tensor_const_like_float(ctx, right, 10));
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, poly_tensor_shrink(ctx, x, col, 2), y));
+  PolyTensor *z = poly_tensor_alu2(ctx, POLY_OP_ADD, old, poly_tensor_shrink(ctx, x, col, 2));
+  poly_ctx_reset_counters(ctx);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, (PolyTensor *[]){x, z}, 2, out), 0);
+  PolyCtxStats stats;
+  ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, z, got, sizeof(got)), 0);
+  ASSERT_INT_EQ(memcmp(got, ((float[]){18, 20, 18, 20}), sizeof(got)), 0);
+  ASSERT_INT_EQ(stats.kernel_count, 2);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(realize, a_temporary_host_transfer_stores_directly) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float values[] = {1, 2, 3, 4}, got[4];
+  int64_t shape[] = {2, 2};
+  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, shape, 2);
+  PolyTensor *y = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 2, POLY_DEVICE_CPU), *out;
+  ASSERT_NOT_NULL(poly_tensor_assign(ctx, y, x));
+  poly_tensor_release(x);
+  PolyCtxStats stats;
+  poly_ctx_reset_counters(ctx);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &y, 1, &out), 0);
+  ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
+  ASSERT_INT_EQ(stats.kernel_count, 1);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, y, got, sizeof(got)), 0);
+  ASSERT_INT_EQ(memcmp(values, got, sizeof(got)), 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, clone_keeps_creation_copy_independent) {
   PolyCtx *ctx = poly_ctx_new();
   float initial = 2.0f;
@@ -7644,7 +7716,8 @@ TEST(realize, poly_jit_replays_indexed_write_after_assign) {
   ASSERT_PTR_EQ(poly_tensor_assign(ctx, a, poly_tensor_alu2(ctx, POLY_OP_ADD, a, one)), a);
   PolyUOp *starts[] = {poly_uop_const_int(ctx, 0)}, *sizes[] = {poly_uop_const_int(ctx, 1)};
   int rc = poly_tensor_setitem(
-      ctx, a, (int[]){POLY_INDEX_INT}, starts, sizes, (int64_t[]){1}, (PolyTensor *[]){NULL}, 1, five
+      ctx, a, (int[]){POLY_INDEX_INT}, starts, sizes, (int64_t[]){1}, (PolyTensor *[]){NULL}, 1,
+      five
   );
   ASSERT_INT_EQ(rc, 0);
   ASSERT_INT_EQ(poly_uop_base(a->uop_physical)->op, POLY_OP_AFTER);

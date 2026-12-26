@@ -918,26 +918,10 @@ static bool poly_rangeify_realize_custom_kernel_srcs(PolyIndexingCtx *ictx, Poly
   return true;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d
- * schedule/indexing.py:realize_store_after_src. */
-static bool poly_rangeify_realize_store_after_src(
-    PolyIndexingCtx *ictx,
-    PolyUOp *dest,
-    PolyUOp *src
-) {
-  PolyUOp *dest_base = poly_uop_base(dest);
-  int n_topo = 0;
-  PolyUOp **topo = poly_uop_toposort_ex_alloc(ictx->ctx, src, &n_topo, NULL, false);
-  if (!topo) return false;
-  bool ok = true;
-  for (int i = 0; i < n_topo; i++) {
-    if (topo[i] == dest_base) {
-      ok = realize_mark(ictx, src);
-      break;
-    }
-  }
-  poly_uop_toposort_free(topo);
-  return ok;
+/* A read hidden behind another AFTER belongs to that earlier kernel.
+ * Its successor is already ordered by create_schedule. */
+static bool before_store(PolyUOp *u, void *target) {
+  return u == target || u->op != POLY_OP_AFTER;
 }
 
 bool poly_realize_map_build(PolyIndexingCtx *ictx, PolyUOp *sink) {
@@ -994,7 +978,19 @@ bool poly_realize_map_build(PolyIndexingCtx *ictx, PolyUOp *sink) {
   for (int i = 0; i < n_uops; i++) {
     PolyUOp *u = topo[i];
     if (u->op != POLY_OP_STORE || u->n_src < 2) continue;
-    if (!poly_rangeify_realize_store_after_src(ictx, u->src[0], u->src[1])) goto fail;
+    PolyUOp *dest = poly_uop_base(u->src[0]), *src = u->src[1];
+    int n = 0;
+    PolyUOp **reads =
+        poly_uop_toposort_ex_user_alloc(ictx->ctx, src, &n, before_store, dest, false);
+    if (!reads) goto fail;
+    bool ok = true;
+    for (int j = 0; j < n; j++)
+      if (reads[j] == dest) {
+        ok = realize_mark(ictx, src);
+        break;
+      }
+    poly_uop_toposort_free(reads);
+    if (!ok) goto fail;
   }
   poly_uop_toposort_free(topo);
   return true;
