@@ -39,6 +39,13 @@ def _factory_context(ctx):
 
 
 @dataclass(frozen=True)
+class StageOpts:
+    device: str | tuple[str, ...] | int | None
+    addrspace: AddrSpace = AddrSpace.GLOBAL
+    removable: bool = False
+
+
+@dataclass(frozen=True)
 class ParamArg:
     slot: int
     dtype: object
@@ -392,6 +399,15 @@ class UOp:
         if kind == b'range': return a, AxisType(b)
         if kind in (b'storage', b'volatile'):
             return AddrSpace(a + 1), None if b == -1 else b, ctypes.string_at(data).decode() if data.value else None, kind == b'volatile', bool(f.value)
+        if kind in (b'stage', b'stage_tuple', b'stage_int'):
+            if kind == b'stage_tuple':
+                names = ctypes.cast(data, ctypes.POINTER(ctypes.c_char_p))
+                device = tuple(names[i].decode() for i in range(b))
+            elif kind == b'stage_int':
+                device = b
+            else:
+                device = ctypes.string_at(data).decode() if data.value else None
+            return StageOpts(device, AddrSpace(a + 1), bool(f.value))
         if kind == b'param':
             minimum, maximum = self._read_arg(1), self._read_arg(2)
             bounds = None if minimum is None else (minimum, maximum)

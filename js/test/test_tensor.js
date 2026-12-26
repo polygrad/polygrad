@@ -7372,7 +7372,7 @@ async function runTensorTests(pg, createRuntime) {
     assert(source.uop.hasBufferIdentity(), 'realized source should have buffer identity')
 
     const out = source.contiguous()
-    assert(out !== source, 'contiguous should return a new Tensor object')
+    assert(out === source, 'contiguous must reuse an already materialized Tensor')
     assert(out.uopLogical.key === sourceLogical, 'realized contiguous must preserve logical provenance')
     assert(out.uopPhysical && out.uopPhysical.key === sourceCurrent,
       'physical result should reuse the exact current buffer')
@@ -9791,7 +9791,11 @@ async function runTensorTests(pg, createRuntime) {
     assert(x.logicalNot().op === ops.CMPEQ)
     assert(x.contiguous().key === x.key, 'scalar contiguous is a pinned no-op')
     const value = new Tensor([1,2], {dtype:'float32'}).add(1).uop
-    assert(value.contiguous().op === ops.CONTIGUOUS)
+    assert(value.contiguous().op === ops.STAGE)
+    const input = new Tensor([2, 3])
+    const staged = input.contiguous()
+    assert(staged.uop.op === ops.STAGE)
+    assert(staged.contiguous() === staged)
   })
   await test('frontend parity function capture forward backward and implicit inputs', async () => {
     const x = new Tensor([3,4], {dtype:'float32'})

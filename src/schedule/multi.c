@@ -1649,7 +1649,7 @@ PolyUOp *poly_apply_multi_pm(PolyCtx *ctx, PolyUOp *sink) {
         for (int i = 0; i < u->n_src; i++)
           if (ns[i] && ns[i]->op == POLY_OP_UNSHARD) has_multi_source = true;
         if (has_multi_source) result = multi_pm_passthrough(ctx, u, ns, false, &rule_failed);
-      } else if ((u->op == POLY_OP_CAST || u->op == POLY_OP_BITCAST || u->op == POLY_OP_CONTIGUOUS || u->op == POLY_OP_DETACH || u->op == POLY_OP_CONTIGUOUS_BACKWARD) && u->n_src == 1 && ns[0] && ns[0]->op == POLY_OP_UNSHARD) {
+      } else if ((u->op == POLY_OP_CAST || u->op == POLY_OP_BITCAST || poly_uop_is_contiguous(u) || u->op == POLY_OP_DETACH || u->op == POLY_OP_CONTIGUOUS_BACKWARD) && u->n_src == 1 && ns[0] && ns[0]->op == POLY_OP_UNSHARD) {
         result = multi_pm_passthrough(ctx, u, ns, true, &rule_failed);
       } else if (u->op == POLY_OP_STORE && u->n_src >= 2 && ns[1] && ns[1]->op == POLY_OP_UNSHARD) {
         /* Current schedule/multi.py orders store_value_multi before

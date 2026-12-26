@@ -207,6 +207,17 @@ void poly_uop_cache_destroy(PolyUOpCache *c);
  * Every helper has a public entry point and an `_ex` variant that takes a
  * caller-owned PolyUOpCache for batch queries. Use the `_ex` form in hot loops
  * that need a pass-local cache distinct from UOp-local cached properties. */
+PolyArg poly_bufferize_opts_for_device(PolyUOp *device, PolyAddrSpace addrspace, bool removable);
+
+/* A Tensor materialization is a global STAGE without range operands.
+ * A local or removable STAGE belongs to the compiler. */
+static inline bool poly_uop_is_contiguous(const PolyUOp *u) {
+  return u && (u->op == POLY_OP_CONTIGUOUS ||
+               (u->op == POLY_OP_STAGE && u->n_src == 1 && u->arg.kind == POLY_ARG_BUFFERIZE_OPTS &&
+                u->arg.bufferize_opts.addrspace == POLY_ADDR_GLOBAL &&
+                !u->arg.bufferize_opts.removable));
+}
+
 /* A direct C caller can supply bytes for an ALLOC before export. Like
  * BUFFER it then has storage, unlike the positional PARAM and EXTERN. */
 static inline bool poly_uop_is_buffer(const PolyUOp *u) {

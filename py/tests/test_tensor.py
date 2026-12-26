@@ -2509,6 +2509,17 @@ print('leaving_live_instance')
         detached.sum().backward()
         np.testing.assert_allclose(source.grad.numpy(), np.zeros((2, 2), dtype=np.float32))
 
+    def test_contiguous_stages_once(self):
+        for x in (Tensor.empty(2), Tensor.arange(3), Tensor([1., 2.]).realize()):
+            assert x.contiguous() is x
+        x = Tensor([2., 3., 5., 7.]).realize()
+        y = x[2:].contiguous()
+        assert y.uop.op_name == 'STAGE'
+        from polygrad.uop.ops import StageOpts
+        assert y.uop.arg == StageOpts(x.device)
+        assert y.contiguous() is y
+        assert y.tolist() == [5., 7.]
+
     def test_contiguous_backward_has_exact_gradient_barrier(self):
         source = Tensor([1.0, -2.0, 3.0])
         result = (source * 2.0).contiguous_backward()
@@ -2525,7 +2536,7 @@ print('leaving_live_instance')
             seen.add(uop.raw)
             ops.add(uop.op_name)
             stack.extend(uop.src)
-        assert 'CONTIGUOUS' in ops
+        assert 'STAGE' in ops
         np.testing.assert_allclose(source.grad.numpy(), [8.0, -16.0, 24.0])
 
     def test_clone_preserves_scalar_shape_and_accepts_device(self):

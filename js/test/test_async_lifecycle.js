@@ -407,6 +407,19 @@ async function runAsyncLifecycleTests(create, {filter = ''} = {}) {
     }
   }
 
+  await test('admitted batch read retains materialized inputs', async rt => {
+    const x = await new rt.Tensor(new Float32Array([1, 2, 3, 4])).realizeAsync()
+    const view = x.reshape(2, 2)
+    const pending = rt.Tensor.toTypedArraysAsync(x, view)
+    const closed = Promise.all([x.dispose(), view.dispose()])
+    try {
+      const [a, b] = await pending
+      equal(Array.from(a), [1, 2, 3, 4])
+      equal(Array.from(b), [1, 2, 3, 4])
+    } finally { await closed }
+    await usable(rt)
+  })
+
   await test('Tensor disposal admission preserves admitted write and list shape', async rt => {
     const x = new rt.Tensor(new Float32Array([1,2,3,4]))
     const matrix = x.reshape(2,2)

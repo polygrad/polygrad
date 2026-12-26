@@ -7,6 +7,7 @@
 
 #include "compiler_query.h"
 #include "mixin/elementwise.h"
+#include "device.h"
 #include "bigint.h"
 #include <math.h>
 #include <limits.h>
@@ -406,24 +407,28 @@ PolyUOp *poly_uop_contiguous(PolyCtx *ctx, PolyUOp *x) {
   if (!ctx || !x) return NULL;
   /* Tinygrad mixin/elementwise.py:contiguous: weak and storage-free
    * expressions have no materialization to request. */
-  if (poly_dtype_is_weak(x->dtype)) return x;
-  if (x->op == POLY_OP_CONTIGUOUS) return x;
-  if (poly_uop_has_buffer_identity(x)) return x;
-  if (poly_uop_device(x) == POLY_DEVICE_AUTO) {
-    /* Portable BUFFER(UNIQUE) is unplaced storage, not a virtual expression.
-     * Preserve its materialization requests for Model placement/export;
-     * genuinely storage-free values still follow tinygrad's device=None rule. */
-    int n = 0;
-    PolyUOp **topo = poly_uop_toposort_alloc(ctx, x, &n);
-    if (!topo) return NULL;
-    bool storage = false;
-    for (int i = 0; i < n && !storage; i++)
-      storage = topo[i]->op == POLY_OP_BUFFER && topo[i]->n_src == 1 &&
-                topo[i]->src[0]->op == POLY_OP_UNIQUE;
-    poly_uop_toposort_free(topo);
-    if (!storage) return x;
-  }
-  return poly_uop1(ctx, POLY_OP_CONTIGUOUS, x->dtype, x, poly_arg_none());
+  if (poly_dtype_is_weak(x->dtype) || x->op == POLY_OP_STAGE || x->op == POLY_OP_CONTIGUOUS ||
+      poly_uop_has_buffer_identity(x))
+    return x;
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, x, &device)) return NULL;
+  if (device)
+    return poly_uop1(
+        ctx, POLY_OP_STAGE, x->dtype, x,
+        poly_bufferize_opts_for_device(device, POLY_ADDR_GLOBAL, false)
+    );
+  /* Portable BUFFER(UNIQUE) is unplaced storage, not a virtual expression.
+   * Preserve its materialization requests for Model placement/export;
+   * genuinely storage-free values still follow tinygrad's device=None rule. */
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, x, &n);
+  if (!topo) return NULL;
+  bool storage = false;
+  for (int i = 0; i < n && !storage; i++)
+    storage = topo[i]->op == POLY_OP_BUFFER && topo[i]->n_src == 1 &&
+              topo[i]->src[0]->op == POLY_OP_UNIQUE;
+  poly_uop_toposort_free(topo);
+  return storage ? poly_uop1(ctx, POLY_OP_CONTIGUOUS, x->dtype, x, poly_arg_none()) : x;
 }
 
 /* Math */

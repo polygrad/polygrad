@@ -201,9 +201,8 @@ def test_function_precompile_gradients(forward, backward, shape):
 
 
 def test_function_keeps_distinct_implicit_occurrences_over_one_buffer():
-    # Pinned function.py:9-17 appends each matched CONTIGUOUS occurrence and
-    # uses buf_uop only to exclude fresh invalid outputs. Two views over one
-    # storage must therefore occupy two ordered implicit PARAM slots.
+    # function.py:pm_ctx binds each STAGE occurrence backed by external
+    # storage. Two views of one buffer occupy two ordered PARAM slots.
     base = Tensor([1.0, 2.0, 3.0, 4.0]).realize()
     left, right = base[:2].contiguous(), base[2:].contiguous()
 
@@ -215,7 +214,7 @@ def test_function_keeps_distinct_implicit_occurrences_over_one_buffer():
     fn = out.uop.src[0]
     assert fn.op_name == 'FUNCTION'
     assert [u.op_name for u in fn.src[1:]] == [
-        'BUFFER', 'CONTIGUOUS', 'CONTIGUOUS',
+        'BUFFER', 'STAGE', 'STAGE',
     ]
     np.testing.assert_array_equal(out.numpy(), [14.0, 26.0])
 

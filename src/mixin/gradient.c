@@ -465,14 +465,14 @@ static bool save_write_operands(
      * Give COPY a distinct CSE identity so the live forward map cannot
      * retarget that read. Both transfers still use the original source. */
     if (!resident && buf && buf->n_src == 1 &&
-        (buf->op == POLY_OP_COPY || buf->op == POLY_OP_CONTIGUOUS) &&
+        (buf->op == POLY_OP_COPY || poly_uop_is_contiguous(buf)) &&
         grad_walk_contains(needed, n_needed, buf) && !grad_walk_contains(from, n, buf)) {
       from[n] = buf;
-      PolyUOp *repl = buf->op == POLY_OP_CONTIGUOUS ? buf->src[0]
-                                                    : poly_uop_tagged(
-                                                          ctx, buf->op, buf->dtype, buf->src, 1,
-                                                          buf->arg, buf->tag == 1 ? 2 : 1
-                                                      );
+      PolyUOp *repl = poly_uop_is_contiguous(buf) ? buf->src[0]
+                                                  : poly_uop_tagged(
+                                                        ctx, buf->op, buf->dtype, buf->src, 1,
+                                                        buf->arg, buf->tag == 1 ? 2 : 1
+                                                    );
       /* Substitution stops at the replacement. Resolve earlier writes
        * here so the saved read cannot execute them again. */
       if (!repl || poly_uop_substitute_many_walk(ctx, &repl, 1, from, to, n, &to[n])) goto done;
@@ -558,7 +558,7 @@ static bool stored_extremum_input(PolyUOp *values) {
     }
   }
   return base &&
-         (poly_uop_is_buffer(base) || base->op == POLY_OP_CONTIGUOUS || base->op == POLY_OP_COPY);
+         (poly_uop_is_buffer(base) || poly_uop_is_contiguous(base) || base->op == POLY_OP_COPY);
 }
 
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
@@ -995,13 +995,9 @@ static PolyMap *compute_gradient(
       GRAD_ADD(u->src[0], g);
       break;
 
-    /* CONTIGUOUS_BACKWARD: wrap gradient in CONTIGUOUS (realize barrier).
-     * Matches tinygrad gradient.py:44: (ctx.contiguous(),) */
-    case POLY_OP_CONTIGUOUS_BACKWARD: {
-      PolyUOp *gx = poly_uop1(ctx, POLY_OP_CONTIGUOUS, g->dtype, g, poly_arg_none());
-      GRAD_ADD(u->src[0], gx);
-
-    } break;
+    case POLY_OP_CONTIGUOUS_BACKWARD:
+      GRAD_ADD(u->src[0], poly_uop_contiguous(ctx, g));
+      break;
 
     case POLY_OP_CAST: {
       PolyUOp *gx = cast_to(ctx, g, u->src[0]->dtype);

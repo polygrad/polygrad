@@ -2489,7 +2489,7 @@ TEST(uop, bufferize_integer_identity_cse) {
     ASSERT_EQ(poly_uop_device(stages[i]), POLY_DEVICE_AUTO);
     ASSERT_TRUE(poly_bufferize_arg_device(arg) == NULL);
     char expected[80];
-    snprintf(expected, sizeof(expected), "BufferizeOpts(device=%lld,", (long long)ids[i]);
+    snprintf(expected, sizeof(expected), "StageOpts(device=%lld,", (long long)ids[i]);
     char *text = poly_uop_str(stages[i]);
     ASSERT_NOT_NULL(text);
     bool exact = strstr(text, expected) != NULL;

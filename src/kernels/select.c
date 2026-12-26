@@ -13,7 +13,7 @@ static PolyUOp *select_node(PolyCtx *ctx, PolyUOp *u, KernelSelection *s) {
   /* PG-DIV-122. Select at the shared materialization, once for all of
    * its consumers. Lowering inside each dot would allocate one output
    * per use. Do not select arbitrary interior MULs during graph traversal. */
-  if (u->op == POLY_OP_CONTIGUOUS) {
+  if (poly_uop_is_contiguous(u)) {
     if (u->n_src != 1 || u->src[0]->op != POLY_OP_MUL) return NULL;
     u = u->src[0];
   }
@@ -92,8 +92,9 @@ PolyUOp *poly_kernel_select(PolyCtx *ctx, PolyUOp *sink) {
   if (!pm) {
     PolyRule rules[] = {
         {poly_upat_op(POLY_OP_REDUCE, NULL, 0, "x"), select_match},
+        {poly_upat_op(POLY_OP_STAGE, NULL, 0, "x"), select_match},
         {poly_upat_op(POLY_OP_CONTIGUOUS, NULL, 0, "x"), select_match}};
-    pm = poly_pm_thread_cache(poly_pm_new(rules, 2));
+    pm = poly_pm_thread_cache(poly_pm_new(rules, sizeof(rules) / sizeof(*rules)));
   }
   /* Authored/precompiled CALL bodies are opaque. Ordinary FUNCTION bodies
    * are selected after argument substitution by the existing resolver. */

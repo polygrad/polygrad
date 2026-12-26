@@ -435,7 +435,7 @@ static PolyUOp *tensor_assign_view_anchor(PolyCtx *ctx, PolyUOp *u, bool logical
       anchor = cur;
     /* A retained portable CONTIGUOUS is the twin of physical storage after
      * realization. Do not walk into the initializer when retargeting it. */
-    if (logical && (cur->op == POLY_OP_AFTER || cur->op == POLY_OP_CONTIGUOUS)) return cur;
+    if (logical && (cur->op == POLY_OP_AFTER || poly_uop_is_contiguous(cur))) return cur;
     if (!tensor_assign_anchor_op(cur->op) || cur->n_src < 1) break;
     cur = cur->src[0];
   }
@@ -926,7 +926,7 @@ PolyUOp *poly_tensor_jit_view_base(PolyTensor *tensor) {
   PolyUOp *base = poly_tensor_view_base(tensor->uop_physical);
   /* Realization leaves CONTIGUOUS over a proven storage subrange intact.
    * There is no copy CALL to refresh that alias on replay. */
-  if (base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1) {
+  if (base && poly_uop_is_contiguous(base) && base->n_src == 1) {
     PolyUOp *storage;
     PolyShape shape;
     int64_t numel;
@@ -943,7 +943,7 @@ static PolyUOp *jit_logical_view_base(PolyUOp *root) {
   /* The physical alias proof precedes logical rebinding. A portable
    * marker has no residency on which to repeat that proof. */
   PolyUOp *base = poly_tensor_view_base(root);
-  while (base && base->op == POLY_OP_CONTIGUOUS && base->n_src == 1)
+  while (base && poly_uop_is_contiguous(base) && base->n_src == 1)
     base = poly_tensor_view_base(base->src[0]);
   return base;
 }
@@ -954,7 +954,7 @@ static PolyUOp **jit_view_bindings(PolyUOp *u, int *n) {
   *n = 0;
   while (u && u->n_src &&
          (poly_uop_literal_movement(u) || u->op == POLY_OP_BITCAST || u->op == POLY_OP_DETACH ||
-          u->op == POLY_OP_CONTIGUOUS))
+          poly_uop_is_contiguous(u)))
     u = u->src[0];
   if (!u || u->op == POLY_OP_BUFFER) return NULL;
   int count = 0;
@@ -1391,7 +1391,7 @@ static bool tensor_function_is_invalid_output(PolyTensorFunctionCapture *capture
 static PolyUOp *tensor_function_capture_match(PolyTensorFunctionCapture *capture, PolyUOp *u) {
   if (!capture || !u) return NULL;
   bool direct = u->op == POLY_OP_BUFFER;
-  bool boundary = (u->op == POLY_OP_AFTER || u->op == POLY_OP_CONTIGUOUS) &&
+  bool boundary = (u->op == POLY_OP_AFTER || poly_uop_is_contiguous(u)) &&
                   !tensor_function_contains_op(u, POLY_OP_PARAM) &&
                   tensor_function_contains_op(u, POLY_OP_BUFFER);
   if (!direct && !boundary) return NULL;
@@ -2205,21 +2205,13 @@ PolyTensor *poly_tensor_const_like_float(PolyCtx *ctx, PolyTensor *ref, double v
 }
 
 PolyTensor *poly_tensor_contiguous(PolyCtx *ctx, PolyTensor *src) {
-  PolyTensor *inputs[1] = {src};
-  int build_logical = poly_tensor_result_builds_logical(ctx, inputs, 1);
+  int build_logical = poly_tensor_unary_builds_logical(ctx, src);
   if (build_logical < 0) return NULL;
   PolyUOp *current = tensor_current_uop(src);
-  if (!current) return NULL;
-  /* Tinygrad 2026-08-22/a9069c177a9d mixin/elementwise.py:55-61 applies
-   * UOp.contiguous directly; the shared helper below owns every fold. */
   PolyUOp *physical = poly_uop_contiguous(ctx, current);
-  /* Realization retains the authoring expression but already supplies storage.
-   * A no-op on that storage must not add a new barrier to the retained graph. */
-  PolyUOp *logical = build_logical ? (poly_uop_has_buffer_identity(current)
-                                          ? src->uop_logical
-                                          : poly_uop_contiguous(ctx, src->uop_logical))
-                                   : NULL;
-  if (!physical || (build_logical && !logical)) return NULL;
+  if (!physical) return NULL;
+  if (physical == current) return poly_tensor_retain(src);
+  PolyUOp *logical = build_logical ? poly_uop_contiguous(ctx, src->uop_logical) : NULL;
   return poly_tensor_unary_result(ctx, src, logical, physical);
 }
 

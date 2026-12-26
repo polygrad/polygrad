@@ -1501,10 +1501,8 @@ class Tensor:
         """Returns a contiguous tensor."""
         if args or kwargs:
             raise NotImplementedError('contiguous optimization options are not yet exposed by the C Tensor API')
-        # Pinned Tensor.contiguous -> UOp.contiguous (tensor.py:742-746,
-        # uop/ops.py:587-591). C owns both retained/current roots.
         core = _ffi._lib.poly_tensor_contiguous(self._ctx, self._tensor)
-        return self._make_result_from_core(core, self.shape)
+        return self._movement_result(core, self.shape)
 
     # --- Dtype casting ---
 

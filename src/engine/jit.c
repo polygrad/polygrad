@@ -184,8 +184,8 @@ static PolyUOp *poly_jit_tensor_base(PolyTensor *tensor) {
 static PolyUOp *poly_jit_tensor_buffer(PolyTensor *tensor) {
   PolyUOp *base = poly_jit_tensor_base(tensor);
   /* Only resolve this alias after input realization. A pending
-   * CONTIGUOUS may still need a copy, and must pass the readiness check. */
-  if (base && base->op == POLY_OP_CONTIGUOUS) base = poly_tensor_jit_view_base(tensor);
+   * STAGE may still need a copy, and must pass the readiness check. */
+  if (base && poly_uop_is_contiguous(base)) base = poly_tensor_jit_view_base(tensor);
   return (PolyUOp *)poly_uop_get_buffer_identity(base);
 }
 

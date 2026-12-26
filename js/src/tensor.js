@@ -1243,7 +1243,9 @@ function createBoundTensorClass(runtime) {
       // read needs its own wrapper because dispose() closes the public one
       // before a pending read resumes.
       const current = this._currentUopRaw()
-      if (!canBorrow || t !== this || !ffi.poly_uop_has_buffer_identity(current)) t = own(t.contiguous())
+      if (!canBorrow || t !== this || !ffi.poly_uop_has_buffer_identity(current)) {
+        t = own(t._makeResultFromCore(ffi.poly_tensor_contiguous(t._ctx, t._tensor)))
+      }
       // Pinned Tensor._buffer clones device-free sources for host readback;
       // the input wrapper's logical and physical roots remain unchanged.
       if (Number(ffi.poly_uop_device(current)) === deviceId('auto')) {
@@ -1581,10 +1583,7 @@ function createBoundTensorClass(runtime) {
 
     contiguous() {
       const { ffi } = this._rt._core
-      /* Pinned Tensor.contiguous -> UOp.contiguous (tensor.py:742-746,
-       * uop/ops.py:587-591). C owns both retained/current roots. */
-      const core = ffi.poly_tensor_contiguous(this._ctx, this._tensor)
-      return this._makeResultFromCore(core)
+      return this._movementResult(ffi.poly_tensor_contiguous(this._ctx, this._tensor))
     }
 
     // --- Internal helpers ---

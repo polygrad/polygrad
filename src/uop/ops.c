@@ -2832,7 +2832,7 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
     *pos += (size_t)written;
     break;
   case POLY_ARG_BUFFERIZE_OPTS:
-    written = uop_snprintf(buf, *pos, cap, ", BufferizeOpts(device=");
+    written = uop_snprintf(buf, *pos, cap, ", StageOpts(device=");
     if (written < 0) return false;
     *pos += (size_t)written;
     if (u->arg.bufferize_opts.device_is_int) {
@@ -2842,23 +2842,27 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
       if (written < 0) return false;
       *pos += (size_t)written;
       for (int i = 0; i < u->arg.bufferize_opts.n_devices; i++) {
-        written = uop_snprintf(
-            buf, *pos, cap, "%s\"%s\"", i ? "," : "", u->arg.bufferize_opts.devices[i]
-        );
+        written =
+            uop_snprintf(buf, *pos, cap, "%s'%s'", i ? "," : "", u->arg.bufferize_opts.devices[i]);
         if (written < 0) return false;
         *pos += (size_t)written;
       }
-      written = uop_snprintf(buf, *pos, cap, ")");
+      written = uop_snprintf(buf, *pos, cap, u->arg.bufferize_opts.n_devices == 1 ? ",)" : ")");
     } else {
       written = uop_snprintf(
-          buf, *pos, cap, "%s", u->arg.bufferize_opts.device ? u->arg.bufferize_opts.device : "None"
+          buf, *pos, cap, u->arg.bufferize_opts.device ? "'%s'" : "%s",
+          u->arg.bufferize_opts.device ? u->arg.bufferize_opts.device : "None"
       );
     }
     if (written < 0) return false;
     *pos += (size_t)written;
     written = uop_snprintf(
-        buf, *pos, cap, ",addrspace=%d,removable=%d)", (int)u->arg.bufferize_opts.addrspace,
-        (int)u->arg.bufferize_opts.removable
+        buf, *pos, cap, ", addrspace=AddrSpace.%s, removable=%s)",
+        u->arg.bufferize_opts.addrspace == POLY_ADDR_REG     ? "REG"
+        : u->arg.bufferize_opts.addrspace == POLY_ADDR_ALU   ? "ALU"
+        : u->arg.bufferize_opts.addrspace == POLY_ADDR_LOCAL ? "LOCAL"
+                                                             : "GLOBAL",
+        u->arg.bufferize_opts.removable ? "True" : "False"
     );
     if (written < 0) return false;
     *pos += (size_t)written;
@@ -3854,6 +3858,19 @@ PolyUOp *poly_uop_new_logical_buffer_with_slot(
   if (!ctx || size < 0 || poly_dtype_is_weak(dtype)) return NULL;
   PolyUOp *unique = poly_uop0(ctx, POLY_OP_UNIQUE, POLY_VOID, poly_arg_int(slot));
   return unique ? poly_uop1(ctx, POLY_OP_BUFFER, dtype, unique, poly_arg_int(size)) : NULL;
+}
+
+PolyArg poly_bufferize_opts_for_device(PolyUOp *device, PolyAddrSpace addrspace, bool removable) {
+  if (device && device->op == POLY_OP_DEVICE && device->arg.kind == POLY_ARG_STRING_TUPLE)
+    return poly_arg_bufferize_opts_tuple(
+        device->arg.string_tuple.vals, device->arg.string_tuple.n, addrspace, removable
+    );
+  return poly_arg_bufferize_opts(
+      device && device->op == POLY_OP_DEVICE && device->arg.kind == POLY_ARG_STRING
+          ? device->arg.str
+          : NULL,
+      addrspace, removable
+  );
 }
 
 PolyUOp *poly_uop_new_logical_buffer(PolyCtx *ctx, PolyDType dtype, int64_t size) {

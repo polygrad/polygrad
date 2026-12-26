@@ -3623,10 +3623,10 @@ TEST(rangeify, earliest_copy_materializes_reordered_movement) {
 
   ASSERT_NOT_NULL(rewritten);
   ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_COPY), 1);
-  ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), 1);
+  ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_STAGE), 1);
   PolyUOp *rewritten_copy = rewritten->src[0];
   ASSERT_EQ(rewritten_copy->op, POLY_OP_COPY);
-  ASSERT_EQ(rewritten_copy->src[0]->op, POLY_OP_CONTIGUOUS);
+  ASSERT_EQ(rewritten_copy->src[0]->op, POLY_OP_STAGE);
   ASSERT_PTR_EQ(rewritten_copy->src[0]->src[0], permuted);
   poly_ctx_destroy(ctx);
   PASS();
@@ -5427,6 +5427,38 @@ TEST(rangeify, callified_param_shared_scalar_reduce_matches_raw_stage_topology) 
   ASSERT_INT_EQ(count_ops(ctx, rangeified, POLY_OP_RANGE), 3);
 
   poly_indexing_ctx_destroy(ictx);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(rangeify, strided_stage_compacts_before_dense_call) {
+  /* Each batch contributes its first row. A zero offset does not make
+   * [batch, 1, width] a prefix of [batch, rows, width]. */
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_kernel_policy(ctx, 1), 0);
+  int64_t hidden[] = {2, 5, 16}, pooled[] = {2, 16};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, hidden, 3, POLY_DEVICE_WASM);
+  PolyTensor *w = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){16, 16}, 2, POLY_DEVICE_WASM);
+  PolyTensor *full = poly_tensor_empty(ctx, POLY_FLOAT32, hidden, 3, POLY_DEVICE_WASM);
+  PolyTensor *out = poly_tensor_empty(ctx, POLY_FLOAT32, pooled, 2, POLY_DEVICE_WASM);
+  PolyUOp *h = poly_uop_contiguous(ctx, poly_uop_add(ctx, x->uop_physical, x->uop_physical));
+  PolyUOp *s = poly_uop_shrink(ctx, h, (int64_t[][2]){{0, 2}, {0, 1}, {0, 16}}, 3);
+  PolyUOp *wt = poly_uop_permute(ctx, w->uop_physical, (int64_t[]){1, 0}, 2);
+  PolyUOp *y = poly_uop_dot(ctx, poly_uop_reshape(ctx, s, pooled, 2), wt);
+  PolyUOp *stores[] = {
+      poly_uop_store_val(ctx, full->uop_physical, h),
+      poly_uop_store_val(ctx, out->uop_physical, y)};
+  PolyUOp *graph = poly_get_kernel_graph(ctx, poly_uop_sink_n(ctx, stores, 2));
+  PolyUOp *linear = poly_create_schedule(ctx, graph);
+  ASSERT_NOT_NULL(linear);
+  PolyUOp *call = linear->src[linear->n_src - 1];
+  ASSERT_INT_EQ(call->n_src, 4);
+  ASSERT_INT_EQ(poly_uop_numel(ctx, call->src[2]), 32);
+  ASSERT_INT_EQ(linear->n_src, 3);
+  poly_tensor_release(x);
+  poly_tensor_release(w);
+  poly_tensor_release(full);
+  poly_tensor_release(out);
   poly_ctx_destroy(ctx);
   PASS();
 }

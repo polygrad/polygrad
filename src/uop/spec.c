@@ -102,8 +102,9 @@ static bool verify_shared_uop(PolyCtx *ctx, PolyUOp *u) {
   case POLY_OP_AFTER: {
     if (u->n_src < 1 || !matches_dtype(u->src[0], u->dtype)) return false;
     PolyAddrSpace space;
-    return poly_opset_has(POLY_GROUP_MOVEMENT, u->src[0]->op) || u->src[0]->op == POLY_OP_PARAM ||
-           u->src[0]->op == POLY_OP_BUFFER || u->src[0]->op == POLY_OP_CONTIGUOUS ||
+    return poly_opset_has(POLY_GROUP_MOVEMENT, u->src[0]->op) ||
+           poly_opset_has(POLY_GROUP_DEFINES, u->src[0]->op) ||
+           u->src[0]->op == POLY_OP_CONTIGUOUS || u->src[0]->op == POLY_OP_STAGE ||
            u->src[0]->op == POLY_OP_INDEX || u->src[0]->op == POLY_OP_AFTER ||
            u->src[0]->op == POLY_OP_UNSHARD || u->src[0]->op == POLY_OP_BITCAST ||
            u->src[0]->op == POLY_OP_INS || u->src[0]->op == POLY_OP_NOOP ||

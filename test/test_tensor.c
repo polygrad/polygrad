@@ -9673,6 +9673,7 @@ TEST(tensor, contiguous_tensor_matches_pinned_device_rules) {
   PolyUOp *pure_physical = poly_tensor_uop_physical(pure);
   PolyTensor *pure_contiguous = poly_tensor_contiguous(ctx, pure);
   ASSERT_NOT_NULL(pure_contiguous);
+  ASSERT_PTR_EQ(pure_contiguous, pure);
   ASSERT_PTR_EQ(poly_tensor_uop_logical(pure_contiguous), poly_tensor_uop_logical(pure));
   ASSERT_PTR_EQ(poly_tensor_uop_physical(pure_contiguous), pure_physical);
   ASSERT_INT_EQ(poly_tensor_uop_physical(pure_contiguous)->op, POLY_OP_ADD);
@@ -9685,7 +9686,14 @@ TEST(tensor, contiguous_tensor_matches_pinned_device_rules) {
   ASSERT_NOT_NULL(materialized);
   ASSERT_INT_EQ(poly_tensor_uop_logical(materialized)->op, POLY_OP_CONTIGUOUS);
   ASSERT_PTR_EQ(poly_tensor_uop_logical(materialized)->src[0], poly_tensor_uop_logical(permuted));
-  ASSERT_INT_EQ(poly_tensor_uop_physical(materialized)->op, POLY_OP_CONTIGUOUS);
+  PolyUOp *stage = poly_tensor_uop_physical(materialized);
+  ASSERT_INT_EQ(stage->op, POLY_OP_STAGE);
+  ASSERT_INT_EQ(stage->arg.kind, POLY_ARG_BUFFERIZE_OPTS);
+  ASSERT_STR_EQ(poly_bufferize_arg_device(stage->arg), "CPU");
+  ASSERT_INT_EQ(poly_bufferize_arg_addrspace(stage->arg), POLY_ADDR_GLOBAL);
+  ASSERT_FALSE(poly_bufferize_arg_removable(stage->arg));
+  ASSERT_PTR_EQ(poly_tensor_contiguous(ctx, materialized), materialized);
+  ASSERT_PTR_EQ(poly_tensor_contiguous(ctx, storage), storage);
   ASSERT_PTR_EQ(poly_tensor_uop_physical(materialized)->src[0], poly_tensor_uop_physical(permuted));
 
   poly_ctx_destroy(ctx);
@@ -9708,13 +9716,15 @@ TEST(tensor, contiguous_backward_constructs_exact_barrier_and_gradient) {
   PolyUOp *grad =
       poly_uop_grad(ctx, poly_tensor_uop_physical(result), poly_tensor_uop_physical(source));
   ASSERT_NOT_NULL(grad);
-  int n_topo = 0, contiguous_count = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, grad, &n_topo);
-  ASSERT_NOT_NULL(topo);
-  for (int i = 0; i < n_topo; i++)
-    contiguous_count += topo[i]->op == POLY_OP_CONTIGUOUS;
-  ASSERT_INT_EQ(contiguous_count, 1);
-  free(topo);
+  /* The implicit unit seed is device-free. Only a computed seed needs
+   * materialization at CONTIGUOUS_BACKWARD (mixin/gradient.py). */
+  ASSERT_INT_EQ(grad->op, POLY_OP_EXPAND);
+  PolyUOp *x = poly_tensor_uop_physical(source);
+  PolyUOp *seed = poly_uop_add(ctx, x, x);
+  ASSERT_INT_EQ(poly_uop_grad_many_ex(ctx, result->uop_physical, seed, &x, 1, &grad, NULL), 0);
+  ASSERT_NOT_NULL(grad);
+  ASSERT_INT_EQ(grad->op, POLY_OP_STAGE);
+  ASSERT_PTR_EQ(grad->src[0], seed);
 
   poly_ctx_destroy(ctx);
   PASS();

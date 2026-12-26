@@ -561,22 +561,6 @@ PolyUOp *poly_bufferize_device_hint(PolyCtx *ctx, PolyUOp *value, PolyMap *devic
   return poly_try_bufferize_device_hint(ctx, value, &device) ? device : NULL;
 }
 
-/* Exact C spelling of pinned BufferizeOpts(device=s.device): scalar and
- * ordered tuple DEVICE identities are metadata, not a later placement guess
- * (schedule/indexing.py:70-77; schedule/rangeify.py:409-428). */
-PolyArg poly_bufferize_opts_for_device(PolyUOp *device, PolyAddrSpace addrspace, bool removable) {
-  if (device && device->op == POLY_OP_DEVICE && device->arg.kind == POLY_ARG_STRING_TUPLE)
-    return poly_arg_bufferize_opts_tuple(
-        device->arg.string_tuple.vals, device->arg.string_tuple.n, addrspace, removable
-    );
-  return poly_arg_bufferize_opts(
-      device && device->op == POLY_OP_DEVICE && device->arg.kind == POLY_ARG_STRING
-          ? device->arg.str
-          : NULL,
-      addrspace, removable
-  );
-}
-
 static PolyUOp *rangeify_index_const(PolyCtx *ctx, int64_t value) {
   return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
 }
@@ -859,6 +843,7 @@ void poly_indexing_ctx_destroy(PolyIndexingCtx *ictx) {
 /* Ops that are always contiguous / never need realization */
 static bool is_always_contiguous(PolyOps op) {
   switch (op) {
+  case POLY_OP_STAGE:
   case POLY_OP_CONTIGUOUS:
   case POLY_OP_AFTER:
   case POLY_OP_BUFFER:
@@ -938,6 +923,9 @@ bool poly_realize_map_build(PolyIndexingCtx *ictx, PolyUOp *sink) {
   for (int i = 0; i < n_uops; i++) {
     PolyUOp *u = topo[i];
     switch (u->op) {
+    case POLY_OP_STAGE:
+      if (!poly_uop_is_contiguous(u)) break;
+      /* fall through */
     case POLY_OP_CONTIGUOUS:
     case POLY_OP_STORE:
       if (!poly_rangeify_realize(ictx, u)) goto fail;
@@ -1966,6 +1954,11 @@ PolyUOp *poly_apply_rangeify(PolyIndexingCtx *ictx, PolyUOp *sink) {
 
     PolyUOp *result = NULL;
     switch (u->op) {
+    case POLY_OP_STAGE:
+      /* Consumers close the producer's ranges in poly_create_bufferize_and_index_srcs.
+       * Keep the indexed STAGE once, never an extra scalar STAGE inside it. */
+      if (poly_uop_is_contiguous(u) && poly_range_map_get(ictx, u)) result = new_src[0];
+      break;
     case POLY_OP_PAD:
       result = poly_convert_pad_to_where_to_keep_behavior_local(ictx, u, new_src);
       break;

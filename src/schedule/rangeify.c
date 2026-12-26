@@ -309,7 +309,7 @@ static PolyUOp *remove_invalid_store(PolyCtx *ctx, PolyUOp *store, const PolyBin
   if (!store || store->op != POLY_OP_STORE || store->n_src != 2) return NULL;
   PolyUOp *value = store->src[1];
   bool invalid = value && value->op == POLY_OP_CONST && value->arg.kind == POLY_ARG_INVALID;
-  invalid |= value && value->op == POLY_OP_CONTIGUOUS && value->n_src == 1 &&
+  invalid |= value && poly_uop_is_contiguous(value) && value->n_src == 1 &&
              value->src[0]->op == POLY_OP_CONST && value->src[0]->arg.kind == POLY_ARG_INVALID;
   return invalid ? poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none()) : NULL;
 }
@@ -1849,7 +1849,7 @@ PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink) {
 }
 
 static bool rangeify_always_run(PolyUOp *u) {
-  return u && (u->op == POLY_OP_CONTIGUOUS || u->op == POLY_OP_NOOP);
+  return u && (poly_uop_is_contiguous(u) || u->op == POLY_OP_NOOP);
 }
 
 /* Current Tinygrad schedule/rangeify.py:cleanup_dead_axes. */
@@ -1900,8 +1900,15 @@ static PolyUOp *remove_noop_bufferize(PolyCtx *ctx, PolyUOp *stage, const PolyBi
   PolyShape shape = poly_uop_max_shape_cached(ctx, stage);
   if (shape.ndim == 0) return index->src[0];
   if (shape.ndim < 0 || shape.ndim > POLY_MAX_DIMS) return NULL;
+  /* A required STAGE feeds a dense argument. Equal indices can still
+   * select disjoint rows, e.g. (B, T, D)[:, :1, :] for B > 1. */
   int64_t bounds[POLY_MAX_DIMS][2];
+  bool rows = false;
   for (int i = 0; i < shape.ndim; i++) {
+    if (rows && !poly_bufferize_arg_removable(stage->arg) &&
+        poly_uop_shape_dim(ctx, stage, i) != poly_uop_shape_dim(ctx, index->src[0], i))
+      return NULL;
+    rows |= shape.dims[i] > 1;
     bounds[i][0] = 0;
     bounds[i][1] = shape.dims[i];
   }

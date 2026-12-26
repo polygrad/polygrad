@@ -1114,7 +1114,7 @@ TEST(autograd, max_comparison_shares_materialized_values) {
     PolyUOp *u = topo[i];
     if (u->op != POLY_OP_CMPEQ) continue;
     PolyUOp *a = u->src[0], *b = poly_uop_base(u->src[1]);
-    shared |= a->op == POLY_OP_CONTIGUOUS && a->src[0] == values && b->op == POLY_OP_REDUCE &&
+    shared |= a->op == POLY_OP_STAGE && a->src[0] == values && b->op == POLY_OP_REDUCE &&
               b->arg.reduce.op == POLY_OP_MAX && b->src[0] == a;
   }
   poly_uop_toposort_free(topo);

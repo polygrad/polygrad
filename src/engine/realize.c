@@ -34,11 +34,12 @@ static bool poly_transform_to_call_view_op(PolyOps op) {
   return poly_opset_has(POLY_GROUP_MOVEMENT, op);
 }
 
-static bool poly_transform_to_call_after_result_view_op(PolyOps op) {
+static bool poly_transform_to_call_after_result_view_op(const PolyUOp *u) {
   /* tensor.finalize_after restores BITCAST along with movement views. Missing
    * it also makes replace_store_after_with_contig mistake typed storage for
    * a computed destination, replacing an in-place write with a fresh buffer. */
-  return poly_transform_to_call_view_op(op) || op == POLY_OP_BITCAST || op == POLY_OP_CONTIGUOUS;
+  return poly_transform_to_call_view_op(u->op) || u->op == POLY_OP_BITCAST ||
+         poly_uop_is_contiguous(u);
 }
 
 typedef struct {
@@ -125,7 +126,7 @@ static PolyUOp *poly_transform_to_call_after_result_root(PolyUOp *u, CallifyUOps
   PolyUOp *root = u;
   if (views) views->n = 0;
   while (root && root->n_src >= 1 && !poly_uop_has_buffer_identity(root) &&
-         poly_transform_to_call_after_result_view_op(root->op)) {
+         poly_transform_to_call_after_result_view_op(root)) {
     if (!callify_uops_push(views, root)) return NULL;
     root = root->src[0];
   }
@@ -218,7 +219,7 @@ static PolyUOp *poly_transform_to_call_rebuild_view(
    * bounds and remaining operands already describe the view exactly. */
   for (int i = views ? views->n : 0; i && view;) {
     PolyUOp *step = views->items[--i];
-    if (step->op == POLY_OP_CONTIGUOUS) continue;
+    if (poly_uop_is_contiguous(step)) continue;
     view = poly_uop_replace_src0(ctx, step, view);
   }
   return view;
@@ -238,7 +239,7 @@ static PolyUOp *poly_transform_to_call_after_result_buffer(PolyCtx *ctx, PolyUOp
    * publish a buffer_map value that still contains an original COPY key. */
   PolyUOp *base = root;
   while (base && base->n_src >= 1 &&
-         (base->op == POLY_OP_AFTER || poly_transform_to_call_after_result_view_op(base->op))) {
+         (base->op == POLY_OP_AFTER || poly_transform_to_call_after_result_view_op(base))) {
     if (base->op != POLY_OP_AFTER && !callify_uops_push(&views, base)) {
       callify_uops_free(&views);
       return NULL;
@@ -659,7 +660,7 @@ static bool callify_needs_tag(
         return true;
     }
   }
-  return u->op == POLY_OP_CONTIGUOUS || callify_assignment(u) ||
+  return poly_uop_is_contiguous(u) || callify_assignment(u) ||
          poly_map_get(tctx->requested_bases, poly_ptr_hash(u), u, poly_ptr_eq);
 }
 
@@ -893,7 +894,7 @@ static PolyUOp *precompiled_output_sink(
       source = source->src[0];
     }
     PolyUOp *placed = NULL;
-    if (source && source->op == POLY_OP_CONTIGUOUS && source->n_src == 1) {
+    if (source && poly_uop_is_contiguous(source) && source->n_src == 1) {
       PolyUOp *store = poly_uop_store_val(ctx, targets[i], source->src[0]);
       PolyUOp *after_src[2] = {targets[i], store};
       placed = store
@@ -1045,7 +1046,7 @@ static PolyUOp *poly_transform_to_call_materialize_contiguous(
     PolyUOp **out_replacement
 ) {
   if (out_replacement) *out_replacement = NULL;
-  if (!ctx || !u || !tctx || u->op != POLY_OP_CONTIGUOUS || u->n_src != 1 || !out_replacement)
+  if (!ctx || !u || !tctx || !poly_uop_is_contiguous(u) || u->n_src != 1 || !out_replacement)
     return NULL;
 
   PolyShape shape = poly_uop_max_shape_cached(ctx, u);
@@ -1103,7 +1104,7 @@ static PolyUOp *contiguous_mops_to_view(PolyCtx *ctx, PolyUOp *c) {
   if (!ctx || !c || c->n_src < 1) return NULL;
   PolyUOp *src = c->src[0];
   bool store = c->op == POLY_OP_STORE && c->n_src >= 2 && src->op == POLY_OP_BITCAST;
-  bool contig = c->op == POLY_OP_CONTIGUOUS && c->n_src == 1 &&
+  bool contig = poly_uop_is_contiguous(c) && c->n_src == 1 &&
                 (poly_opset_has(POLY_GROUP_MOVEMENT, src->op) || src->op == POLY_OP_BITCAST);
   if (!store && !contig) return NULL;
 
@@ -1136,12 +1137,12 @@ static PolyUOp *contiguous_mops_to_view(PolyCtx *ctx, PolyUOp *c) {
  * extend it before a kernel fails. Only the receiving device can compute. */
 static PolyUOp *copy_disk_view(PolyCtx *ctx, PolyUOp *copy, PolyDevice target) {
   PolyUOp *view = copy->src[0];
-  while (view->op == POLY_OP_CONTIGUOUS && view->n_src == 1)
+  while (poly_uop_is_contiguous(view) && view->n_src == 1)
     view = view->src[0];
   if (poly_uop_has_buffer_identity(view) || view->op == POLY_OP_AFTER || view->op == POLY_OP_COPY)
     return copy;
 
-  if (!poly_device_can_execute(target) || !poly_transform_to_call_after_result_view_op(view->op)) {
+  if (!poly_device_can_execute(target) || !poly_transform_to_call_after_result_view_op(view)) {
     poly_error_set(
         ctx, "TRANSFER_UNSUPPORTED", "buffer.copy",
         "DISK cannot execute this operation. Copy the source to a compute device first."
@@ -1177,7 +1178,7 @@ static PolyUOp *callify_early(
   /* CONTIGUOUS already requires storage, including a shared probability
    * table introduced by AV selection. Leave interior products fusible. */
   if (!tctx->effect_sink && ctx->kernel_policy != 0 &&
-      (ret->op == POLY_OP_REDUCE || ret->op == POLY_OP_CONTIGUOUS ||
+      (ret->op == POLY_OP_REDUCE || poly_uop_is_contiguous(ret) ||
        (ret->op == POLY_OP_MUL && poly_callify_tag_ids(ret, NULL, NULL)))) {
     PolyUOp *selected = poly_kernel_select_node(ctx, ret);
     if (!selected) return NULL;
@@ -1346,7 +1347,7 @@ static PolyUOp *callify_early(
    * (tensor.py:add_tags,pm_early_transform_tensor_graph). Use the same pass-local
    * AllocCtx.bases representation; the resulting executable UOps are identical. */
   bool tagged_value = poly_callify_tag_ids(ret, NULL, NULL);
-  if (tagged_value && ret->op != POLY_OP_CONTIGUOUS && ret->op != POLY_OP_AFTER &&
+  if (tagged_value && !poly_uop_is_contiguous(ret) && ret->op != POLY_OP_AFTER &&
       ret->op != POLY_OP_STORE && !poly_uop_has_buffer_identity(ret)) {
     PolyUOp *untagged_ret = poly_callify_tag_ids(ret, NULL, NULL)
                                 ? poly_callify_rebuild_without_tag(ctx, ret, NULL)
@@ -1375,7 +1376,7 @@ static PolyUOp *callify_early(
    * replaced before an enclosing CONTIGUOUS store captures its source. A
    * preorder replacement leaves those inner buffers allocated but unwritten,
    * so the enclosing kernel can observe an invalid input residency. */
-  if (ret->op == POLY_OP_CONTIGUOUS && ret->n_src == 1) {
+  if (poly_uop_is_contiguous(ret) && ret->n_src == 1) {
     /* replace_contig_with_store_after cannot allocate virtual values. */
     bool is_virtual;
     if (!callify_check_virtual(ctx, ret, &is_virtual)) return NULL;
@@ -1649,8 +1650,8 @@ static PolyUOp *callify_sink(
     while (disk_contiguous && disk_contiguous->n_src >= 1 &&
            poly_opset_has(POLY_GROUP_MOVEMENT, disk_contiguous->op))
       disk_contiguous = disk_contiguous->src[0];
-    if (disk_contiguous && disk_contiguous->op == POLY_OP_CONTIGUOUS &&
-        disk_contiguous->n_src == 1 && poly_uop_device(disk_contiguous) == POLY_DEVICE_DISK) {
+    if (disk_contiguous && poly_uop_is_contiguous(disk_contiguous) && disk_contiguous->n_src == 1 &&
+        poly_uop_device(disk_contiguous) == POLY_DEVICE_DISK) {
       out_uops[i] = uops[i];
       continue;
     }
@@ -1693,7 +1694,7 @@ static PolyUOp *callify_sink(
       return poly_transform_to_call_fail(&tctx, out_uops, n);
     }
 
-    PolyUOp *outer_contiguous = target_root->op == POLY_OP_CONTIGUOUS ? target_root : NULL;
+    PolyUOp *outer_contiguous = poly_uop_is_contiguous(target_root) ? target_root : NULL;
     if (outer_contiguous) {
       PolyUOp *cached = poly_transform_to_call_cached_replacement(&tctx, outer_contiguous);
       const PolyUOp *cached_identity = poly_uop_get_buffer_identity(cached);
@@ -1745,7 +1746,7 @@ static PolyUOp *callify_sink(
       return poly_transform_to_call_fail(&tctx, out_uops, n);
     }
     PolyShape root_shape = poly_uop_max_shape_cached(ctx, materialized);
-    if (materialized->op == POLY_OP_CONTIGUOUS && materialized->n_src >= 1 &&
+    if (poly_uop_is_contiguous(materialized) && materialized->n_src >= 1 &&
         !poly_uop_has_buffer_identity(materialized->src[0])) {
       /* tinygrad engine/allocations.py pm_early_transform_tensor_graph:
        * CONTIGUOUS(src) -> buffer.after(buffer.store(src)).
@@ -2177,7 +2178,7 @@ static int poly_realize_tensors_impl(
      * over already-valid storage as a zero-CALL Buffer.view. Do not use the
      * recursive UOp.buffer accessor as the proof: it also walks through
      * AFTER, whose STORE effects must first run through callify. */
-    if (physical->op == POLY_OP_CONTIGUOUS && physical->n_src == 1) {
+    if (poly_uop_is_contiguous(physical) && physical->n_src == 1) {
       PolyUOp *view_identity = NULL;
       PolyShape view_shape = {.ndim = -1};
       int64_t view_numel = -1;

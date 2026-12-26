@@ -213,7 +213,7 @@ TEST(codegen, wasm_gemm_default_is_device_scoped_and_optional) {
           calls++;
           /* Ordinary row-major weights stay in producer order, not panel packed. */
           PolyUOp *right = nodes[i]->src[3];
-          while (right->op == POLY_OP_RESHAPE || right->op == POLY_OP_CONTIGUOUS)
+          while (right->op == POLY_OP_RESHAPE || right->op == POLY_OP_STAGE)
             right = right->src[0];
           if (target == 0) correct &= right == poly_uop_base(b->uop_physical);
           correct &= nodes[i]->src[0]->arg.kind == POLY_ARG_KERNEL_INFO &&
@@ -576,7 +576,7 @@ TEST(codegen, cpu_packed_gemm_selection) {
     PolyUOp *input = nodes[i]->src[2];
     while (input->op == POLY_OP_RESHAPE)
       input = input->src[0];
-    preserves_layout = input->op == POLY_OP_CONTIGUOUS && input->src[0] == base;
+    preserves_layout = input->op == POLY_OP_STAGE && input->src[0] == base;
   }
   /* Attention AV must consume one materialized probability table, not
    * recompute its exponential for every output channel in the reduction. */
@@ -588,7 +588,7 @@ TEST(codegen, cpu_packed_gemm_selection) {
   nodes = poly_uop_toposort(ctx, graph, &n);
   bool materializes_prob = false;
   for (int i = 0; i < n; i++)
-    materializes_prob |= nodes[i]->op == POLY_OP_CONTIGUOUS && nodes[i]->src[0] == prob;
+    materializes_prob |= nodes[i]->op == POLY_OP_STAGE && nodes[i]->src[0] == prob;
   PolyUOp *exponential = poly_uop_exp(ctx, poly_tensor_uop_physical(a));
   PolyUOp *unnormalized = poly_uop_mul(
       ctx, exponential, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, poly_tensor_uop_physical(a))
@@ -10623,7 +10623,7 @@ TEST(codegen, reduce_local_preserves_group_range_replacement_metadata) {
     if (u->op == POLY_OP_STAGE) {
       char *text = poly_uop_str(u);
       ASSERT_NOT_NULL(text);
-      bool has_local_id = strstr(text, "BufferizeOpts(device=7,") != NULL;
+      bool has_local_id = strstr(text, "StageOpts(device=7,") != NULL;
       free(text);
       ASSERT_TRUE(has_local_id);
     }

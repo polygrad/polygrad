@@ -496,6 +496,20 @@ const char *poly_uop_read_arg(
     *a = arg->range.axis_id;
     *b = arg->range.axis_type;
     return "range";
+  case POLY_ARG_BUFFERIZE_OPTS:
+    *a = arg->bufferize_opts.addrspace;
+    *f = arg->bufferize_opts.removable;
+    if (arg->bufferize_opts.device_is_tuple) {
+      *b = arg->bufferize_opts.n_devices;
+      *data = arg->bufferize_opts.devices;
+      return "stage_tuple";
+    }
+    if (arg->bufferize_opts.device_is_int) {
+      *b = arg->bufferize_opts.device_int;
+      return "stage_int";
+    }
+    *data = arg->bufferize_opts.device;
+    return "stage";
   case POLY_ARG_PARAM:
     if (!arg->param || arg->param->device_is_tuple) return NULL;
     *a = arg->param->slot;

@@ -1356,7 +1356,7 @@ static PolyBuffer *poly_buffer_view_metadata(
 
 PolyBuffer *poly_uop_buffer_handle(PolyCtx *ctx, PolyUOp *u) {
   if (!ctx || !u) return NULL;
-  if ((u->op == POLY_OP_CONTIGUOUS || u->op == POLY_OP_RESHAPE || u->op == POLY_OP_DETACH ||
+  if ((poly_uop_is_contiguous(u) || u->op == POLY_OP_RESHAPE || u->op == POLY_OP_DETACH ||
        u->op == POLY_OP_AFTER) &&
       u->n_src >= 1)
     return poly_uop_buffer_handle(ctx, u->src[0]);
@@ -1380,7 +1380,7 @@ PolyBuffer *poly_uop_buffer_handle(PolyCtx *ctx, PolyUOp *u) {
 
 PolyUOp *poly_uop_buffer(PolyCtx *ctx, PolyUOp *u) {
   if (!ctx || !u) return NULL;
-  if ((u->op == POLY_OP_CONTIGUOUS || u->op == POLY_OP_RESHAPE || u->op == POLY_OP_DETACH ||
+  if ((poly_uop_is_contiguous(u) || u->op == POLY_OP_RESHAPE || u->op == POLY_OP_DETACH ||
        u->op == POLY_OP_AFTER) &&
       u->n_src >= 1)
     return poly_uop_buffer(ctx, u->src[0]);

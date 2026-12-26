@@ -45,6 +45,7 @@ static int producer_cost(PolyUOp *u, void *data) {
     return u->n_src;
   case POLY_OP_CONST:
   case POLY_OP_REDUCE:
+  case POLY_OP_STAGE:
   case POLY_OP_CONTIGUOUS:
     return u->n_src;
   case POLY_OP_RESHAPE:

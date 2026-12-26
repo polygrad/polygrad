@@ -1743,7 +1743,7 @@ static int aggregate_map_unrelated_contiguous_arena_case(
   );
   PolyUOp *replacement = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CUDA);
   if (!logical_contiguous || !boundary || !placed_contiguous || !consumer || !consumer_tensor ||
-      !replacement || placed_contiguous->op != POLY_OP_CONTIGUOUS ||
+      !replacement || placed_contiguous->op != POLY_OP_STAGE ||
       placed_contiguous == logical_contiguous)
     goto cleanup;
   if (poly_uop_retain(ctx, replacement) != 0) goto cleanup;
@@ -1771,6 +1771,13 @@ static int aggregate_map_unrelated_contiguous_arena_case(
   }
 
   PolyCtxStats before = {0}, after = {0};
+  /* STAGE caches its exact DEVICE on the producer. Query it on the
+   * replacement too, so both trials retain the same device metadata
+   * even when the last CUDA producer is collected. */
+  PolyUOp *device;
+  if (!poly_uop_try_device(ctx, replacement, &device) || !device ||
+      placed_contiguous->src[0]->device_cache != device)
+    goto cleanup;
   PolyUOp *from[1] = {placed_contiguous};
   PolyUOp *to[1] = {replacement};
   if (poly_ctx_collect(ctx) != 0 || poly_ctx_stats(ctx, &before) != 0 ||
@@ -2062,25 +2069,21 @@ TEST(realize, creation_copy_cuda_roundtrip_keeps_exact_call_dependency_topology)
   ASSERT_NOT_NULL(schedule);
   ASSERT_NOT_NULL(scheduled_out);
 
-  /* tinygrad@2026-08-22/a9069c177a9d schedules the exact cross-device chain
-   * as CPU SINK -> CUDA COPY -> CUDA SINK -> CPU COPY. */
-  ASSERT_INT_EQ(schedule->n_src, 4);
-  ASSERT_FALSE(poly_test_linear_call_is_copy(schedule, 0));
+  /* v0.15 prepare.py drops a STAGE around COPY. The CPU producer and
+   * both transfers remain, with no intermediate identity kernel on CUDA. */
+  ASSERT_INT_EQ(schedule->n_src, 3);
+  ASSERT_INT_EQ(poly_test_linear_call_body(schedule, 0)->op, POLY_OP_SINK);
   ASSERT_TRUE(poly_test_linear_call_is_copy(schedule, 1));
-  ASSERT_FALSE(poly_test_linear_call_is_copy(schedule, 2));
-  ASSERT_TRUE(poly_test_linear_call_is_copy(schedule, 3));
-  for (int k = 0; k < 4; k++)
+  ASSERT_TRUE(poly_test_linear_call_is_copy(schedule, 2));
+  for (int k = 0; k < 3; k++)
     ASSERT_INT_EQ(poly_test_linear_call_n_buffers(schedule, k), 2);
 
   PolyUOp *compute_out = poly_test_linear_call_buffer(schedule, 0, 0);
-  PolyUOp *cuda_copy_out = poly_test_linear_call_buffer(schedule, 1, 0);
-  PolyUOp *cuda_out = poly_test_linear_call_buffer(schedule, 2, 0);
-  PolyUOp *roundtrip_out = poly_test_linear_call_buffer(schedule, 3, 0);
+  PolyUOp *cuda_out = poly_test_linear_call_buffer(schedule, 1, 0);
+  PolyUOp *roundtrip_out = poly_test_linear_call_buffer(schedule, 2, 0);
   ASSERT_PTR_EQ(poly_test_linear_call_buffer(schedule, 1, 1), compute_out);
-  ASSERT_PTR_EQ(poly_test_linear_call_buffer(schedule, 2, 1), cuda_copy_out);
-  ASSERT_PTR_EQ(poly_test_linear_call_buffer(schedule, 3, 1), cuda_out);
+  ASSERT_PTR_EQ(poly_test_linear_call_buffer(schedule, 2, 1), cuda_out);
   ASSERT_INT_EQ(poly_uop_device_cached(compute_out, NULL), POLY_DEVICE_CPU);
-  ASSERT_INT_EQ(poly_uop_device_cached(cuda_copy_out, NULL), POLY_DEVICE_CUDA);
   ASSERT_INT_EQ(poly_uop_device_cached(cuda_out, NULL), POLY_DEVICE_CUDA);
   ASSERT_INT_EQ(poly_uop_device_cached(roundtrip_out, NULL), POLY_DEVICE_CPU);
   ASSERT_PTR_EQ(roundtrip_out, poly_uop_get_buffer_identity(scheduled_out));
@@ -2853,7 +2856,7 @@ TEST(realize, tensor_assign_realized_contiguous_cache_view_retargets_both_roots)
   ASSERT_NOT_NULL(cache);
   ASSERT_INT_EQ(cache->uop_logical->op, POLY_OP_CONTIGUOUS);
   ASSERT_INT_EQ(cache->uop_logical->src[0]->op, POLY_OP_AFTER);
-  ASSERT_INT_EQ(cache->uop_physical->op, POLY_OP_CONTIGUOUS);
+  ASSERT_INT_EQ(cache->uop_physical->op, POLY_OP_STAGE);
   PolyUOp *logical_materialization = cache->uop_logical;
 
   PolyTensor *realized = NULL;
@@ -8933,7 +8936,7 @@ TEST(realize, direct_lazy_contiguous_after_runs_producer_and_maps_storage) {
   PolyUOp *physical = poly_uop_contiguous(ctx, poly_tensor_uop_physical(source));
   ASSERT_NOT_NULL(logical);
   ASSERT_NOT_NULL(physical);
-  ASSERT_INT_EQ(physical->op, POLY_OP_CONTIGUOUS);
+  ASSERT_INT_EQ(physical->op, POLY_OP_STAGE);
   ASSERT_INT_EQ(physical->src[0]->op, POLY_OP_AFTER);
   PolyTensor *out =
       poly_tensor_create_with_roots(ctx, logical, physical, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
@@ -9336,7 +9339,7 @@ TEST(realize, nested_contiguous_movement_view_is_one_consumer_call) {
   ASSERT_NOT_NULL(movement);
   ASSERT_NOT_NULL(inner);
   ASSERT_NOT_NULL(outer);
-  ASSERT_INT_EQ(inner->op, POLY_OP_CONTIGUOUS);
+  ASSERT_INT_EQ(inner->op, POLY_OP_STAGE);
   ASSERT_INT_EQ(inner->src[0]->op, POLY_OP_RESHAPE);
   ASSERT_INT_EQ(inner->src[0]->src[0]->op, POLY_OP_SHRINK);
 
