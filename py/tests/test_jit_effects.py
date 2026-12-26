@@ -6,6 +6,21 @@ from polygrad import Context, Jit, Tensor
 from polygrad.jit import JitError
 
 
+def test_jit_indexed_write_after_assign():
+    @Jit
+    def step(t):
+        t += 1
+        t[0] = 5
+        return t
+
+    for i in range(4):
+        t = Tensor([float(i)] * 3).realize()
+        out = step(t)
+        expected = [5, i + 1, i + 1]
+        assert t.tolist() == expected
+        assert out.tolist() == expected
+
+
 def test_jit_pending_batchnorm_state():
     from polygrad.nn import BatchNorm
     layer = BatchNorm(1)

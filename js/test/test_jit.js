@@ -226,6 +226,24 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   for (const asyncMode of [false, true]) {
     if (!asyncMode && pg.device === 'webgpu') continue
+    await test(`lifetime: ${asyncMode ? 'async ' : ''}indexed write after assign`, async () => {
+      const step = (asyncMode ? pg.jitAsync : pg.jit)(t => {
+        t.assign(t.add(1))
+        t.setitem(0, 5)
+        return t
+      })
+      try {
+        for (let i = 0; i < 4; ++i) {
+          const t = await new Tensor(Float32Array.of(i, i, i)).realizeAsync()
+          const out = await step(t)
+          const expected = [5, i + 1, i + 1]
+          assertClose(await t.toArrayAsync(), expected, 0)
+          assertClose(await out.toArrayAsync(), expected, 0)
+          if (out !== t) out.dispose()
+          t.dispose()
+        }
+      } finally { await step.dispose() }
+    })
     await test(`lifetime: ${asyncMode ? 'async ' : ''}loaded state replaces captured storage`, async () => {
       const model = { weight: new Tensor(Float32Array.of(1, 2)) }
       const x = new Tensor(Float32Array.of(1, 1))

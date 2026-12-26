@@ -5137,7 +5137,9 @@ static int tensor_setitem(
   PolyUOp *storage = tensor_storage_base(base);
   bool pending = base && base->op == POLY_OP_AFTER && storage && storage->op == POLY_OP_BUFFER;
   bool buffered = base && base->op == POLY_OP_BUFFER;
-  bool inplace = buffered && poly_buffer_is_allocated(ctx, base);
+  /* A pending STORE still targets its allocated buffer. Replacing the next
+   * indexed write with a value expression loses the input mutation on replay. */
+  bool inplace = (buffered || pending) && poly_buffer_is_allocated(ctx, storage);
   if (poly_uop_op_in_backward_slice_with_self(ctx, u, POLY_OP_BUFFER)) {
     for (int i = 0; i < ctx->n_tensors; i++) {
       PolyTensor *t = ctx->tensors[i];
@@ -5166,8 +5168,7 @@ static int tensor_setitem(
   /* _getitem distinguishes incompatible index shapes from RHS broadcast errors. */
   if (nt && poly_uop_broadcast_shape(ctx, index_roots, nt, index_shape, POLY_MAX_DIMS) < 0)
     return -6;
-  bool realized = self->device == POLY_DEVICE_DISK || buffered || inplace ||
-                  (pending && poly_buffer_is_allocated(ctx, storage));
+  bool realized = self->device == POLY_DEVICE_DISK || buffered || inplace;
   bool replace = (!inplace && poly_dtype_is_float(u->dtype)) || !(advanced || realized);
   if (self->device == POLY_DEVICE_DISK && advanced) return -5;
   /* Indexed augmented assignment writes through the view, then assigns

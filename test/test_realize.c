@@ -7624,6 +7624,41 @@ TEST(realize, poly_jit_replays_assign_against_current_input) {
   PASS();
 }
 
+TEST(realize, poly_jit_replays_indexed_write_after_assign) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {3};
+  float x[] = {1, 1, 1}, y[] = {2, 2, 2};
+  PolyUOp *capture, *replay;
+  PolyTensor *a = initialized_f32_tensor(ctx, shape, 1, x, POLY_DEVICE_CPU, &capture);
+  PolyJit *jit = poly_jit_new(ctx);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, &a, 1), 0);
+  int f32 = poly_dtype_id_by_name("float32");
+  PolyTensor *one = poly_tensor_const_float_by_id(ctx, 1, f32, POLY_DEVICE_CPU);
+  PolyTensor *five = poly_tensor_const_float_by_id(ctx, 5, f32, POLY_DEVICE_CPU);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, a, poly_tensor_alu2(ctx, POLY_OP_ADD, a, one)), a);
+  PolyUOp *starts[] = {poly_uop_const_int(ctx, 0)}, *sizes[] = {poly_uop_const_int(ctx, 1)};
+  int rc = poly_tensor_setitem(
+      ctx, a, (int[]){POLY_INDEX_INT}, starts, sizes, (int64_t[]){1}, (PolyTensor *[]){NULL}, 1, five
+  );
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_INT_EQ(poly_uop_base(a->uop_physical)->op, POLY_OP_AFTER);
+  PolyTensor *out;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &a, 1, &out), 0);
+  ASSERT_PTR_EQ(poly_uop_get_buffer_identity(out->uop_physical), capture);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  PolyTensor *b = initialized_f32_tensor(ctx, shape, 1, y, POLY_DEVICE_CPU, &replay);
+  ASSERT_INT_EQ(poly_jit_run(jit, &b, 1), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, capture, x, sizeof(x)), 0);
+  ASSERT_INT_EQ(poly_buffer_read(ctx, replay, y, sizeof(y)), 0);
+  for (int i = 0; i < 3; i++) {
+    ASSERT_FLOAT_EQ(x[i], i ? 2 : 5, 0);
+    ASSERT_FLOAT_EQ(y[i], i ? 3 : 5, 0);
+  }
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, poly_jit_replay_uses_replaced_buffer_binding) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t shape[] = {3};

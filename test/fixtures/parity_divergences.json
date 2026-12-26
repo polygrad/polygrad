@@ -25,6 +25,20 @@
   },
   "entries": [
     {
+      "kind": "upstream_backport",
+      "upstream_commits": ["4e838f56d2d4763814fe011623df9841261f9ea5"],
+      "id": "PG-DIV-124",
+      "status": "approved",
+      "stages": ["tensor", "jit"],
+      "area": "Indexed write after assignment to an allocated buffer",
+      "tinygrad": "The pin treats a pending AFTER as unrealized for floating-point indexed writes. Replay can lose the write to the input.",
+      "polygrad": "Keep the indexed STORE on the allocated destination of the preceding assignment. Check the input and returned value on every replay.",
+      "rationale": "A functional replacement computes the new value without updating the captured input.",
+      "approval": "User approved the pending assignment and indexed JIT write correction on 2026-12-26.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "test/test_realize.c:poly_jit_replays_indexed_write_after_assign", "py/tests/test_jit_effects.py:test_jit_indexed_write_after_assign", "js/test/test_jit.js"],
+      "close_when": "The pin preserves both the input mutation and the current return value on replay."
+    },
+    {
       "id": "PG-DIV-118",
       "status": "approved",
       "stages": ["codegen"],
