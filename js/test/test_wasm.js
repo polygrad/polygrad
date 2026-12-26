@@ -43,6 +43,20 @@ async function runWasmOwnershipTests() {
     }
   }
 
+  await test('Wasm C device lookups agree on CPU identity before JS dispatch', async () => {
+    const pg = polygrad.create({ core: 'wasm', device: 'cpu' })
+    try {
+      const lookup = (fn, name) => pg._core.Module.ccall(fn, 'number', ['string'], [name])
+      const wasm = lookup('poly_device_by_name', 'WASM')
+      if (!wasm) throw new Error('WASM backend missing')
+      for (const fn of ['poly_device_by_name', 'poly_device_identity_backend']) {
+        for (const name of ['cpu', 'CPU:0', 'CPU:1']) {
+          if (lookup(fn, name) !== (name === 'CPU:1' ? 0 : wasm)) throw new Error(fn + ' resolved ' + name)
+        }
+      }
+    } finally { pg.dispose() }
+  })
+
   for (const operation of ['place', 'device map']) {
     await test(`Wasm CPU alias supports Model ${operation}`, async () => {
       const pg = polygrad.create({ core: 'wasm', device: 'cpu' })

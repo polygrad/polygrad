@@ -19,7 +19,9 @@
 
 static PolyDevice device_from_string_arg(const char *s) {
   if (!s) return POLY_DEVICE_AUTO;
+#ifndef __EMSCRIPTEN__
   if (strcmp(s, "CPU") == 0) return POLY_DEVICE_CPU;
+#endif
   if (strcmp(s, "CUDA") == 0) return POLY_DEVICE_CUDA;
   if (strcmp(s, "HIP") == 0) return POLY_DEVICE_HIP;
   if (strcmp(s, "WEBGPU") == 0) return POLY_DEVICE_WEBGPU;
@@ -44,7 +46,9 @@ static PolyDevice device_from_string_arg(const char *s) {
   size_t prefix_n = (size_t)(sep - s);
 #define DEVICE_PREFIX(name, kind)                                                                  \
   if (prefix_n == sizeof(name) - 1 && strncmp(s, name, prefix_n) == 0) return kind
+#ifndef __EMSCRIPTEN__
   DEVICE_PREFIX("CPU", POLY_DEVICE_CPU);
+#endif
   DEVICE_PREFIX("CUDA", POLY_DEVICE_CUDA);
   DEVICE_PREFIX("HIP", POLY_DEVICE_HIP);
   DEVICE_PREFIX("WEBGPU", POLY_DEVICE_WEBGPU);

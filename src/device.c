@@ -220,6 +220,9 @@ PolyDevice poly_device_by_name(const char *name) {
    * nonzero ordinals unresolved until residency/runtime/cache identity carries
    * them; resolving CUDA:1 to the CUDA backend here would execute on GPU 0. */
   if (n >= 2 && buf[n - 2] == ':' && buf[n - 1] == '0') buf[n - 2] = '\0';
+#ifdef __EMSCRIPTEN__
+  if (!strcmp(name, "cpu")) return POLY_DEVICE_WASM;
+#endif
   if (strncmp(name, "cpu:", 4) == 0) name += 4;
   if (strncmp(name, "disk:", 5) == 0) name = "disk";
   for (size_t i = 0; i < sizeof(POLY_DEVICE_NAMES) / sizeof(POLY_DEVICE_NAMES[0]); i++)
@@ -235,6 +238,11 @@ const char *poly_device_name(PolyDevice device) {
 
 static char *poly_device_canonical_name(const char *name, char *scratch, size_t capacity) {
   if (!name || !name[0]) return NULL;
+#ifdef __EMSCRIPTEN__
+  /* CPU is the Wasm host backend. Put that identity in DEVICE too, so
+   * Tensor transfers and Model placement see the same physical graph. */
+  if (poly_device_by_name(name) == POLY_DEVICE_WASM) name = "WASM";
+#endif
   size_t n = strlen(name);
   char *canonical = n < capacity ? scratch : malloc(n + 1);
   if (!canonical) return NULL;

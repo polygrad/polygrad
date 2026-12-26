@@ -487,13 +487,9 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     finally { Module._free(ptr) }
   }
 
-  const AUTO_DEVICE_ID = coreDeviceId('auto')
-
-  // Public cpu and runtime-default auto resolve to the wasm execution backend
-  // on wasm targets. AUTO_DEVICE_ID remains the core's device-less graph value.
   const DEVICE_IDS = {
     auto: coreDeviceId('wasm'),
-    cpu: coreDeviceId('wasm'),
+    cpu: coreDeviceId('cpu'),
     interp: coreDeviceId('interp'),
     wasm: coreDeviceId('wasm'),
     webgpu: coreDeviceId('webgpu')
@@ -948,18 +944,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     }
   }
 
-  // CPU is the Wasm backend here. Nonzero CPU ordinals require a native runtime.
-  const deviceByName = name => {
-    const key = String(name).toLowerCase()
-    return key === 'auto' ? AUTO_DEVICE_ID : DEVICE_IDS[key] ?? coreDeviceId(key)
-  }
-  const physicalName = name => {
-    const id = DEVICE_IDS[String(name).toLowerCase()]
-    return id === undefined ? name : coreDeviceName(id)
-  }
-  const bindings = generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs)
   const ffi = {
-    ...bindings,
+    ...generatedBindings(Module, callWithInt64, callWithArrays, callTensorOutputs),
     // Simple ops (no int64 arrays)
     poly_ctx_new: createCheckedContext,
     poly_ctx_error_copy: copyContextDiagnostic,
@@ -1205,8 +1191,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_buffer_get_ptr: (ctx, buf) => Module._poly_buffer_get_ptr(ctx, buf),
     poly_buffer_is_allocated: (ctx, buf) => !!Module._poly_buffer_is_allocated(ctx, buf),
     poly_buffer_get_key: (ctx, buf) => Module._poly_buffer_get_key(ctx, buf),
-    poly_device_by_name: deviceByName,
-    poly_device_identity_backend: deviceByName,
+    poly_device_by_name: coreDeviceId,
     poly_device_name: (device) => coreDeviceName(device),
     poly_device_is_host_addressable: (device) =>
       Boolean(Module._poly_device_is_host_addressable(device)),
@@ -1257,7 +1242,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
         throw new RangeError('polygrad: shape length does not match ndim')
       }
       const dimsPtr = writePtrArray(shape || [])
-      const namePtr = allocString(physicalName(device))
+      const namePtr = allocString(device)
       try {
         return Module._poly_tensor_empty_uop_name_by_id(ctx, dtypeId, dimsPtr, ndim, namePtr)
       } finally {
@@ -1301,7 +1286,6 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       Module._poly_tensor_replace_roots(
         ctx, tensor, logical || 0, physical || 0, role, device
       ),
-    poly_tensor_to: (ctx, tensor, device, force) => bindings.poly_tensor_to(ctx, tensor, physicalName(device), force),
     poly_tensor_to_device_name: (ctx, tensor, device) => ffi.poly_tensor_to(ctx, tensor, device, false),
     poly_tensor_repeat: (ctx, src, repeats) => callWithInt64(Module._poly_tensor_repeat, ctx, src, repeats, repeats.length),
     poly_tensor_stack: (ctx, inputs, dim) => {
@@ -2365,21 +2349,15 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     },
 
     setDevice(inst, device) {
-      // Match module maps: only the public CPU alias maps to this Wasm core.
-      const name = String(device).toLowerCase() === 'cpu' ? coreDeviceName(DEVICE_IDS.cpu) : device
-      const place = () => callDevice('poly_model_set_device_name', [inst, name])
+      const place = () => callDevice('poly_model_set_device_name', [inst, device])
       if (deviceName === 'webgpu')
         return ensureModelDevice(inst).then(place)
-      return invokeDevice('poly_model_set_device_name', [inst, name], false)
+      return invokeDevice('poly_model_set_device_name', [inst, device], false)
     },
 
     setDeviceMap(inst, entries) {
       const moduleStrings = entries.map(e => allocString(e.module))
-      // Model placement shares Tensor's public CPU -> Wasm alias. Preserve
-      // other exact names (including DISK paths) and reject AUTO in the core.
-      const deviceStrings = entries.map(e => allocString(
-        String(e.device).toLowerCase() === 'cpu' ? coreDeviceName(DEVICE_IDS.cpu) : e.device
-      ))
+      const deviceStrings = entries.map(e => allocString(e.device))
       const modulePtrs = writePtrArray(moduleStrings)
       const devicePtrs = writePtrArray(deviceStrings)
       const cleanup = () => {
