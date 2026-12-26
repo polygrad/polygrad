@@ -4627,6 +4627,22 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await half.tanh().cast('float32').toArray(), values.map(Math.tanh), 2e-3)
   })
 
+  await test('unbatched NLL and normalization with infinite orders', async () => {
+    const x = new Tensor([-4, -2], { dtype: 'float32' })
+    assert((await x.nllLoss(new Tensor(1, { dtype: 'int32' })).item()) === 2)
+    assertClose(await x.normalize({ p: Infinity, dim: 0 }).toArray(), [-1, -0.5], 0)
+    assertClose(await x.normalize({ p: -Infinity, dim: 0 }).toArray(), [-2, -1], 0)
+  })
+
+  await test('selection preserves integer values and floating padding', async () => {
+    const x = new Tensor(new Int32Array([33554433]), { dtype: 'int32' })
+    assert((await x.round().toArray())[0] === 33554433, 'integer rounded through a float')
+    const y = await x.maskedSelect(x.gt(0), 2, 0.0).toArray()
+    assert(y[0] === 33554433 && y[1] === 0, 'selection lost precision')
+    const a = new Tensor(new Int32Array([1, 2, 3, 4, 5]), { dtype: 'int32' })
+    assertClose(await a.cast('float32').pad([0, 3], 'constant', 1.5).toArray(), [1, 2, 3, 4, 5, 1.5, 1.5, 1.5])
+  })
+
   await test('round and isinf match pinned compositions', async () => {
     // Pinned mixin/elementwise.py:872-880 is round-half-to-even.
     const values = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]
@@ -4651,11 +4667,11 @@ async function runTensorTests(pg, createRuntime) {
     const roundedInt = new Tensor(
       new Int32Array([-2, -1, 0, 1, 2]), { dtype: 'int32' }
     ).round()
-    assert(roundedInt.dtype === 'weakfloat', `expected weakfloat, got ${roundedInt.dtype}`)
+    assert(roundedInt.dtype === 'int32', `expected int32, got ${roundedInt.dtype}`)
     assertClose(await roundedInt.toArray(), [-2, -1, 0, 1, 2])
 
     const roundedBool = new Tensor([false, true], { dtype: 'bool' }).round()
-    assert(roundedBool.dtype === 'weakfloat', `expected weakfloat, got ${roundedBool.dtype}`)
+    assert(roundedBool.dtype === 'bool', `expected bool, got ${roundedBool.dtype}`)
     assertClose(await roundedBool.toArray(), [0, 1])
 
     // Pinned mixin/elementwise.py:596-604 independently gates each sign.
@@ -7087,6 +7103,7 @@ async function runTensorTests(pg, createRuntime) {
       square: x => x.mul(x),
       rsqrt: x => x.sqrt().reciprocal(),
       round: x => {
+        if (x.dtype.startsWith('int')) return x
         const two = new Tensor(2, {dtype: 'weakfloat', _ctx: x._ctx, device: x.device})
         const b = x.trunc().div(two)
         return x.gt(0).eq(b.trunc().eq(b)).where(x.sub(.5).ceil(), x.add(.5).floor())
@@ -7117,10 +7134,11 @@ async function runTensorTests(pg, createRuntime) {
         const a = Array.from(await got.toArray()), b = Array.from(await expected.toArray())
         if (typeof a[0] === 'bigint') assert(a.every((v, i) => v === b[i]), `${name}: int64 mismatch`)
         else a.forEach((v, i) => { if (v !== b[i]) assertClose([v], [b[i]], 1e-6) })
-        if (['relu', 'floor', 'ceil'].includes(name) && dtype.startsWith('int')) {
+        if (['relu', 'floor', 'ceil', 'round'].includes(name) && dtype.startsWith('int')) {
           assert(a.every((v, i) => v === (name === 'relu' && values[i] < 0 ? (dtype === 'int64' ? 0n : 0) : values[i])), `${name}: lost integer precision`)
         }
-        got.dispose(); expected.dispose()
+        got.dispose()
+        if (expected !== x) expected.dispose()
       }
       for (const slope of [0, 1, .01]) {
         const got = x.leakyRelu(slope), expected = x.lt(0).where(x.mul(slope, true), x)
@@ -8199,7 +8217,7 @@ async function runTensorTests(pg, createRuntime) {
       const pair = op === 'cummax' || op === 'cummin'
       const values = pair ? result[0] : result
       if (pair) {
-        assertClose(await result[1].toArray(), op === 'cummax' ? [0,1,1,1] : [0,0,0,0], 0)
+        assertClose(await result[1].toArray(), op === 'cummax' ? [0,1,1,3] : [0,0,0,0], 0)
         assert(result[1].dtype === 'int32')
       }
       assertClose(await values.toArray(), expected[op], 0)
@@ -8267,7 +8285,7 @@ async function runTensorTests(pg, createRuntime) {
     const y = new Tensor([true,false,true,true], {dtype: 'bool'})
     const [max, maxidx] = y.cummax(), [min, minidx] = y.cummin()
     assertClose(await max.toArray(), [1,1,1,1], 0)
-    assertClose(await maxidx.toArray(), [0,0,0,0], 0)
+    assertClose(await maxidx.toArray(), [0,0,2,3], 0)
     assertClose(await min.toArray(), [1,0,0,0], 0)
     assertClose(await minidx.toArray(), [0,1,1,1], 0)
   })
@@ -8282,7 +8300,7 @@ async function runTensorTests(pg, createRuntime) {
         const expected = [], positions = []
         let at = 0
         for (let i = 0; i < data.length; i++) {
-          if (op === 'cummax' ? data[i] > data[at] : data[i] < data[at]) at = i
+          if (op === 'cummax' ? data[i] >= data[at] : data[i] <= data[at]) at = i
           expected.push(data[at]); positions.push(at)
         }
         const actual = await values.toArray()

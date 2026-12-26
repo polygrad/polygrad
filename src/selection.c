@@ -37,9 +37,9 @@ static PolyUOp *masked_select_root(
   PolyUOp *length = poly_uop_sum_reduce(ctx, mask, 0, 0);
   PolyUOp *positions = poly_arange_default_int(ctx, 0, size, 1);
   PolyUOp *valid = poly_uop_gt(ctx, length, positions);
-  PolyUOp *padding =
-      poly_uop_const(ctx, fill, fill.kind == POLY_ARG_FLOAT ? POLY_WEAKFLOAT : POLY_WEAKINT);
-  return poly_uop_cast(ctx, poly_uop_where(ctx, valid, out, padding), x->dtype);
+  /* Cast only the fill. Promoting selected integers to float loses low bits. */
+  PolyUOp *padding = poly_uop_const(ctx, fill, x->dtype);
+  return padding ? poly_uop_where(ctx, valid, out, padding) : NULL;
 }
 
 PolyTensor *poly_tensor_masked_select(

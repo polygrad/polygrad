@@ -4977,7 +4977,7 @@ class TestReduce:
                     'cumprod': [-3,3,-6,6], 'cummax': [-3,-1,-1,-1], 'cummin': [-3,-3,-3,-3]}
         if op in ('cummax', 'cummin'):
             values, indices = out
-            np.testing.assert_array_equal(indices.numpy(), [0,1,1,1] if op == 'cummax' else [0,0,0,0])
+            np.testing.assert_array_equal(indices.numpy(), [0,1,1,3] if op == 'cummax' else [0,0,0,0])
             assert indices.dtype == dtypes.int32
         else:
             values = out
@@ -5031,7 +5031,7 @@ class TestReduce:
                 expected = (np.maximum if op == 'cummax' else np.minimum).accumulate(data, axis=axis)
                 moved = np.moveaxis(data, axis, -1)
                 arg = np.argmax if op == 'cummax' else np.argmin
-                expected_idx = np.stack([arg(moved[..., :i+1], axis=-1) for i in range(moved.shape[-1])], axis=-1)
+                expected_idx = np.stack([i - arg(moved[..., i::-1], axis=-1) for i in range(moved.shape[-1])], axis=-1)
                 np.testing.assert_array_equal(values.numpy(), expected)
                 np.testing.assert_array_equal(indices.numpy(), np.moveaxis(expected_idx, -1, axis))
             # Pinned sum promotes small integers; prod retains storage dtype.
@@ -7630,6 +7630,27 @@ class TestMaterializationParity:
                 np.testing.assert_array_equal(gradient.view(np.uint16), wanted)
             assert activated.tolist() == wanted_list
 
+    def test_unbatched_nll_and_normalize_infinite_orders(self):
+        x = Tensor([-4., -2.])
+        for weight, scale in ((None, 1), (Tensor([1., 3.]), 3)):
+            for mode in ('none', 'sum', 'mean'):
+                loss = x.nll_loss(Tensor(1), weight, reduction=mode)
+                assert loss.shape == ()
+                factor = 1 if mode == 'mean' else scale
+                assert loss.item() == 2 * factor
+                np.testing.assert_array_equal(loss.gradient(x)[0].numpy(), [0., -factor])
+        assert x.nll_loss(Tensor(1), ignore_index=1, reduction='sum').item() == 0.
+        for p, denom in ((np.inf, 4), (-np.inf, 2)):
+            np.testing.assert_array_equal(x.normalize(p, dim=0).numpy(), x.numpy() / denom)
+
+    def test_padding_and_mask_values_keep_the_selected_dtype(self):
+        x = Tensor([2**25+1])
+        np.testing.assert_array_equal(x.round().numpy(), [2**25+1])
+        np.testing.assert_array_equal(x.masked_select(x > 0, size=2, fill_value=0.).numpy(), [2**25+1, 0])
+        for v in (1.5, 3e9, -np.inf, np.nan):
+            padded = Tensor([1, 2, 3, 4, 5]).float().pad((0, 3), value=v)
+            np.testing.assert_array_equal(padded.numpy(), [1, 2, 3, 4, 5, v, v, v])
+
     def test_round_and_isinf_match_pinned_compositions(self):
         # Pinned mixin/elementwise.py:872-880 is round-half-to-even.
         values = np.array(
@@ -7646,11 +7667,11 @@ class TestMaterializationParity:
             np.testing.assert_array_equal(rounded.numpy(), expected_round)
 
         rounded_int = Tensor([-2, -1, 0, 1, 2], dtype='int32').round()
-        assert rounded_int.dtype is dtypes.weakfloat
+        assert rounded_int.dtype is dtypes.int32
         np.testing.assert_array_equal(rounded_int.numpy(), [-2, -1, 0, 1, 2])
 
         rounded_bool = Tensor([False, True], dtype='bool').round()
-        assert rounded_bool.dtype is dtypes.weakfloat
+        assert rounded_bool.dtype is dtypes.bool
         np.testing.assert_array_equal(rounded_bool.numpy(), [0, 1])
 
         # Pinned mixin/elementwise.py:596-604 independently gates each sign.

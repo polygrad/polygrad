@@ -11157,6 +11157,15 @@ TEST(codegen, late_gater_merges_where_into_existing_load_gate) {
       ctx, POLY_OP_CMPNE, POLY_BOOL, gate, poly_uop_const_typed(ctx, POLY_BOOL, 1.0),
       poly_arg_none()
   );
+  /* The fallback belongs to the result type. Moving it below a cast
+   * through an integer LOAD would round 1.5 to 1. */
+  PolyUOp *int_src[] = {idx, poly_uop_const_typed(ctx, POLY_INT32, 0), gate};
+  PolyUOp *int_load = poly_uop(ctx, POLY_OP_LOAD, POLY_INT32, int_src, 3, poly_arg_none());
+  PolyUOp *cast = poly_uop_cast(ctx, int_load, POLY_FLOAT32);
+  PolyUOp *fill = poly_uop_const_typed(ctx, POLY_FLOAT32, 1.5);
+  PolyUOp *padded = poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, gate, cast, fill, poly_arg_none());
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, padded, poly_pm_move_gates_from_index()), padded);
+
   PolyUOp *reverse_load_src[3] = {idx, poly_uop_const_float(ctx, 0.0), not_gate};
   PolyUOp *reverse_load =
       poly_uop(ctx, POLY_OP_LOAD, POLY_FLOAT32, reverse_load_src, 3, poly_arg_none());

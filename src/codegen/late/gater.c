@@ -103,48 +103,32 @@ static PolyUOp *move_gated_index_to_store(PolyCtx *ctx, PolyUOp *store, const Po
   return gater_rebuild(ctx, store, src, 3);
 }
 
-static PolyUOp *unwrap_casted_load(PolyUOp *u) {
-  if (u && u->op == POLY_OP_LOAD) return u;
-  return u && u->op == POLY_OP_CAST && u->n_src == 1 && u->src[0] && u->src[0]->op == POLY_OP_LOAD
-             ? u->src[0]
-             : NULL;
-}
-
-static bool is_logical_not(PolyUOp *u, PolyUOp *gate) {
-  return gate && poly_uop_logical_not_input(u) == gate;
-}
-
-/* Current Tinygrad gater.py:move_where_load. */
-static PolyUOp *move_where_load(PolyCtx *ctx, PolyUOp *where, PolyUOp *load, PolyUOp *alt) {
-  PolyUOp *load_alt = NULL;
-  if (alt->op == POLY_OP_CONST && alt->arg.kind == POLY_ARG_INVALID)
-    load_alt = poly_uop_vconst_like(ctx, load, poly_arg_int(0));
-  else if (alt->op == POLY_OP_CONST)
-    load_alt = poly_uop_const_like(ctx, load, alt->arg);
-  else if (alt->op == POLY_OP_CAST && alt->n_src == 1 && poly_dtype_eq(alt->src[0]->dtype, load->dtype))
-    load_alt = alt->src[0];
+/* Only match an immediate LOAD. A cast between WHERE and LOAD can
+ * change which alternative values are representable (v0.15 gater.py). */
+static PolyUOp *move_where_load(PolyCtx *ctx, PolyUOp *load, PolyUOp *alt) {
+  PolyUOp *fallback;
+  if (alt->op == POLY_OP_CONST)
+    fallback = poly_uop_vconst_like(ctx, load, alt->arg.kind == POLY_ARG_INVALID ? poly_arg_int(0) : alt->arg);
   else
-    load_alt = poly_uop_cast(ctx, alt, load->dtype);
-  if (!load_alt) return NULL;
-  PolyUOp *src[3] = {load->src[0], load_alt, load->src[2]};
-  PolyUOp *ret = gater_rebuild(ctx, load, src, 3);
-  return ret ? poly_uop_cast(ctx, ret, where->dtype) : NULL;
+    fallback = poly_uop_cast(ctx, alt, load->dtype);
+  PolyUOp *src[] = {load->src[0], fallback, load->src[2]};
+  return fallback ? gater_rebuild(ctx, load, src, 3) : NULL;
 }
 
 static PolyUOp *move_where_gated_load(PolyCtx *ctx, PolyUOp *where, const PolyBindings *b) {
   (void)b;
   if (!where || where->op != POLY_OP_WHERE || where->n_src != 3) return NULL;
-  PolyUOp *load = unwrap_casted_load(where->src[1]);
-  if (!load || load->n_src != 3 || load->src[2] != where->src[0]) return NULL;
-  return move_where_load(ctx, where, load, where->src[2]);
+  PolyUOp *load = where->src[1];
+  if (load->op != POLY_OP_LOAD || load->n_src != 3 || load->src[2] != where->src[0]) return NULL;
+  return move_where_load(ctx, load, where->src[2]);
 }
 
 static PolyUOp *move_where_reverse_gated_load(PolyCtx *ctx, PolyUOp *where, const PolyBindings *b) {
   (void)b;
   if (!where || where->op != POLY_OP_WHERE || where->n_src != 3) return NULL;
-  PolyUOp *load = unwrap_casted_load(where->src[2]);
-  if (!load || load->n_src != 3 || !is_logical_not(load->src[2], where->src[0])) return NULL;
-  return move_where_load(ctx, where, load, where->src[1]);
+  PolyUOp *load = where->src[2];
+  if (load->op != POLY_OP_LOAD || load->n_src != 3 || poly_uop_logical_not_input(load->src[2]) != where->src[0]) return NULL;
+  return move_where_load(ctx, load, where->src[1]);
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_move_gates_from_index = NULL;

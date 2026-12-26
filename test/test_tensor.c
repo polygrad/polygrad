@@ -1010,31 +1010,58 @@ TEST(tensor, round_half_ties_match_pinned_even_parity) {
   }
 }
 
-TEST(tensor, round_integer_promotes_arithmetic_like_pinned) {
+TEST(tensor, round_integral_is_exact_identity) {
   PolyCtx *ctx = poly_ctx_new();
-  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
-  int64_t values[] = {-3, 0, 2, 9};
+  int64_t values[] = {-3, 0, 2, INT64_MAX}, got[4];
   PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_INT64, (int64_t[]){4}, 1);
   PolyTensor *out = poly_tensor_round(ctx, x);
   ASSERT_NOT_NULL(out);
-  ASSERT_TRUE(poly_dtype_eq(out->uop_physical->dtype, POLY_WEAKFLOAT));
-  int count = 0, divisions = 0;
-  PolyUOp **nodes = poly_uop_toposort(ctx, out->uop_physical, &count);
-  for (int i = 0; i < count; i++) {
-    if (nodes[i]->op != POLY_OP_MUL || nodes[i]->src[1]->op != POLY_OP_RECIPROCAL) continue;
-    ASSERT_TRUE(poly_dtype_is_float(nodes[i]->src[0]->dtype));
-    ASSERT_EQ(nodes[i]->src[0]->op, POLY_OP_CAST);
-    divisions++;
-  }
-  ASSERT_EQ(divisions, 1);
-  /* Match numpy()/Model storage: weak result types are resolved at the edge. */
-  PolyTensor *typed = poly_tensor_cast(ctx, out, POLY_FLOAT32);
-  float got[4];
-  ASSERT_EQ(read_tensor_f32(ctx, typed, got, 4), 0);
-  for (int i = 0; i < 4; i++)
-    ASSERT_FLOAT_EQ(got[i], (float)values[i], 0);
+  ASSERT_PTR_EQ(out->uop_physical, x->uop_physical);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, out, got, sizeof(got)), 0);
+  ASSERT_INT_EQ(memcmp(got, values, sizeof(got)), 0);
   poly_tensor_release(out);
-  poly_tensor_release(typed);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, masked_select_preserves_integer_with_float_fill) {
+  PolyCtx *ctx = poly_ctx_new();
+  int32_t value = 33554433, got[2];
+  bool valid = true;
+  int64_t shape[] = {1};
+  PolyTensor *x = poly_tensor_from_host(ctx, &value, sizeof(value), POLY_INT32, shape, 1);
+  PolyTensor *mask = poly_tensor_from_host(ctx, &valid, sizeof(valid), POLY_BOOL, shape, 1);
+  PolyTensor *y = poly_tensor_masked_select(ctx, x, mask, 2, true, poly_arg_float(0.0));
+  ASSERT_NOT_NULL(y);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, y, got, sizeof(got)), 0);
+  ASSERT_INT_EQ(got[0], value);
+  ASSERT_INT_EQ(got[1], 0);
+  poly_tensor_release(y);
+  poly_tensor_release(mask);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, pad_fill_is_not_narrowed_through_casted_load) {
+  PolyCtx *ctx = poly_ctx_new();
+  int32_t values[] = {1, 2, 3, 4, 5};
+  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_INT32, (int64_t[]){5}, 1);
+  PolyTensor *f = poly_tensor_cast(ctx, x, POLY_FLOAT32);
+  double fills[] = {1.5, 3e9, -INFINITY, NAN};
+  for (int j = 0; j < 4; j++) {
+    PolyTensor *y = poly_tensor_pad_value_float(ctx, f, (int64_t[][2]){{0, 3}}, 1, fills[j]);
+    float got[8];
+    ASSERT_NOT_NULL(y);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, y, got, sizeof(got)), 0);
+    for (int i = 0; i < 5; i++)
+      ASSERT_TRUE(got[i] == values[i]);
+    for (int i = 5; i < 8; i++)
+      ASSERT_TRUE(isnan(fills[j]) ? isnan(got[i]) : got[i] == (float)fills[j]);
+    poly_tensor_release(y);
+  }
+  poly_tensor_release(f);
   poly_tensor_release(x);
   poly_ctx_destroy(ctx);
   PASS();
@@ -6813,6 +6840,64 @@ TEST(pe, scan_owners_nested_gradient_executes) {
   PASS();
 }
 
+TEST(tensor, cumulative_extrema_indices_choose_latest_tie) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {1, 2, 1, 2, 2};
+  PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){5}, 1);
+  PolyTensor *v = NULL, *idx = NULL;
+  int32_t got[5], expected[][5] = {{0, 1, 1, 3, 4}, {0, 0, 2, 2, 2}};
+  for (int i = 0; i < 2; i++) {
+    int rc = i ? poly_tensor_cummin(ctx, x, -1, &v, &idx) : poly_tensor_cummax(ctx, x, -1, &v, &idx);
+    ASSERT_INT_EQ(rc, 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, idx, got, sizeof(got)), 0);
+    ASSERT_INT_EQ(memcmp(got, expected[i], sizeof(got)), 0);
+    poly_tensor_release(v);
+    poly_tensor_release(idx);
+  }
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, normalize_infinite_orders_take_absolute_extrema) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {-4, 2}, got[2];
+  PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2}, 1);
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *y = poly_tensor_normalize(ctx, x, i ? -INFINITY : INFINITY, 0, 1e-12);
+    ASSERT_NOT_NULL(y);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, y, got, sizeof(got)), 0);
+    ASSERT_FLOAT_EQ(got[0], i ? -2 : -1, 0);
+    ASSERT_FLOAT_EQ(got[1], i ? 1 : 0.5, 0);
+    poly_tensor_release(y);
+  }
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, nll_loss_scalar_target_selects_class_on_axis_zero) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {-4, -2}, got = 0;
+  int32_t index = 1;
+  PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *label = poly_tensor_from_host(ctx, &index, sizeof(index), POLY_INT32, (int64_t[]){1}, 1);
+  PolyTensor *y = poly_tensor_reshape(ctx, label, NULL, 0);
+  poly_tensor_release(label);
+  ASSERT_NOT_NULL(y);
+  PolyTensor *out = poly_tensor_nll_loss(ctx, x, y, NULL, NULL, 2);
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, out->uop_physical), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, out, &got, sizeof(got)), 0);
+  ASSERT_FLOAT_EQ(got, 2, 0);
+  ASSERT_TRUE(!poly_tensor_nll_loss(ctx, x, NULL, NULL, NULL, 2));
+  poly_tensor_release(out);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, scan_owners_pair_lifetime_and_admission) {
   for (int keep_logical = 0; keep_logical < 2; keep_logical++) {
     PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
@@ -6847,7 +6932,7 @@ TEST(tensor, scan_owners_pair_lifetime_and_admission) {
     poly_tensor_release(indices);
     ASSERT_INT_EQ(read_tensor_f32(ctx, index_float, got, 4), 0);
     for (int i = 0; i < 4; i++)
-      ASSERT_FLOAT_EQ(got[i], i ? 1 : 0, 0);
+      ASSERT_FLOAT_EQ(got[i], i == 3 ? 3 : (i ? 1 : 0), 0);
     poly_tensor_release(index_float);
     poly_ctx_destroy(other);
     poly_ctx_destroy(ctx);

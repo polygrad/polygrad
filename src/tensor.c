@@ -8112,6 +8112,7 @@ PolyTensor *poly_tensor_nll_loss(
     PolyTensor *ignore_index,
     int reduction
 ) {
+  if (!x || !target) return NULL;
   PolyTensor *inputs[4] = {x, target};
   int n_inputs = 2;
   if (weight) inputs[n_inputs++] = weight;
@@ -8424,9 +8425,7 @@ PolyTensor *poly_tensor_cumprod(PolyCtx *ctx, PolyTensor *src, int axis) {
   return tensor_scan(ctx, src, axis, POLY_OP_MUL);
 }
 
-/* OpMixin.cummax/cummin (op.py:801-835). Descending positions select the
- * first matching occurrence, including ties; indices aren't a second scan
- * algorithm and values remain built by _split_cumalu. */
+/* v0.15 cummax selects the latest position matching each prefix maximum. */
 static int cum_extremum(
     PolyCtx *ctx,
     PolyUOp *x,
@@ -8460,13 +8459,11 @@ static int cum_extremum(
     PolyUOp *triangle = ones ? poly_uop_triu(ctx, ones, 0) : NULL;
     PolyUOp *match = lhs && rhs ? poly_uop_eq(ctx, lhs, rhs) : NULL;
     match = match && triangle ? poly_uop_mul(ctx, match, triangle) : NULL;
-    PolyUOp *pos = poly_arange_default_int(ctx, n, 0, -1);
+    PolyUOp *pos = poly_arange_default_int(ctx, 0, n, 1);
     pos = pos ? poly_uop_reshape(ctx, pos, (int64_t[]){n, 1}, 2) : NULL;
     idx = match && pos ? poly_uop_mul(ctx, match, pos) : NULL;
     int64_t reduce_axis = ndim - 1;
     idx = idx ? poly_max_axes_root(ctx, idx, &reduce_axis, 1, false) : NULL;
-    idx = idx ? poly_uop_mul(ctx, idx, poly_uop_const_int(ctx, -1)) : NULL;
-    idx = idx ? poly_uop_add(ctx, idx, poly_uop_const_int(ctx, n)) : NULL;
     idx = idx ? poly_uop_cast(ctx, idx, POLY_INT32) : NULL;
     idx = idx ? scan_transpose(ctx, idx, axis) : NULL;
   }
@@ -10035,7 +10032,7 @@ PolyUOp *poly_uop_nll_loss(
 ) {
   if (!ctx || !x || !target || reduction < 0 || reduction > 2) return NULL;
   int ndim = poly_uop_ndim(ctx, target);
-  if (ndim < 1 || ndim + 1 >= POLY_MAX_DIMS || poly_uop_ndim(ctx, x) != ndim + 1) return NULL;
+  if (ndim < 0 || ndim >= POLY_MAX_DIMS || poly_uop_ndim(ctx, x) != ndim + 1) return NULL;
   PolyUOp *shape[POLY_MAX_DIMS], *index_shape[POLY_MAX_DIMS];
   /* The existing gather owner is concrete-shape only. Reject symbolic shapes
    * here instead of silently capturing its allocation maxima. */
@@ -10048,10 +10045,9 @@ PolyUOp *poly_uop_nll_loss(
     shape[i] = poly_uop_shape_dim(ctx, target, i);
     if (poly_uop_const_i64(shape[i], &dim) != 0) return NULL;
   }
-  index_shape[0] = shape[0];
-  index_shape[1] = poly_uop_const_exact_int(ctx, POLY_WEAKINT, 1);
-  for (int i = 1; i < ndim; i++)
-    index_shape[i + 1] = shape[i];
+  int classes = ndim ? 1 : 0;
+  for (int i = 0; i <= ndim; i++)
+    index_shape[i] = i == classes ? poly_uop_const_int(ctx, 1) : shape[i - (i > classes)];
   if (weight) {
     PolyUOp *count = pointwise_numel(ctx, target);
     PolyUOp *flat = count ? poly_uop_reshape_symbolic(ctx, target, &count, 1) : NULL;
@@ -10063,7 +10059,7 @@ PolyUOp *poly_uop_nll_loss(
   PolyUOp *masked =
       ignore_index ? poly_uop_mul(ctx, weight, poly_uop_ne(ctx, target, ignore_index)) : weight;
   PolyUOp *index = poly_uop_reshape_symbolic(ctx, target, index_shape, ndim + 1);
-  PolyUOp *selected = index ? poly_uop_gather_dim(ctx, x, 1, index) : NULL;
+  PolyUOp *selected = index ? poly_uop_gather_dim(ctx, x, classes, index) : NULL;
   selected = selected ? poly_uop_reshape_symbolic(ctx, selected, shape, ndim) : NULL;
   PolyUOp *nll =
       selected ? poly_uop_mul(ctx, poly_uop_elementwise_neg(ctx, selected), masked) : NULL;
@@ -10564,13 +10560,21 @@ static PolyUOp *logsumexp_root(PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_ax
 /* Pinned OpMixin.normalize: p=0 counts nonzeros; eps clamps the norm. */
 static PolyUOp *normalize_root(PolyCtx *ctx, PolyUOp *x, double p, int axis, double eps) {
   int64_t a = axis;
-  PolyUOp *value = p == 0 ? poly_uop_ne(ctx, x, poly_uop_const_int(ctx, 0))
-                          : poly_uop_elementwise_scalar_binop(
-                                ctx, POLY_OP_POW, poly_uop_abs(ctx, x), POLY_FLOAT32, p, false
-                            );
-  PolyUOp *den = value ? poly_sum_axes_root(ctx, value, &a, 1, true) : NULL;
-  if (p != 0 && den)
-    den = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_POW, den, POLY_FLOAT32, 1 / p, false);
+  PolyUOp *den;
+  if (p == 0) {
+    den = poly_sum_axes_root(ctx, poly_uop_ne(ctx, x, poly_uop_const_int(ctx, 0)), &a, 1, true);
+  } else {
+    PolyUOp *v = poly_uop_abs(ctx, x);
+    if (isinf(p)) {
+      if (p < 0) v = poly_uop_elementwise_inverse(ctx, v);
+      den = poly_max_axes_root(ctx, v, &a, 1, true);
+      if (p < 0) den = poly_uop_elementwise_inverse(ctx, den);
+    } else {
+      v = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_POW, v, POLY_FLOAT32, p, false);
+      den = poly_sum_axes_root(ctx, v, &a, 1, true);
+      den = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_POW, den, POLY_FLOAT32, 1 / p, false);
+    }
+  }
   den = den ? poly_uop_maximum(ctx, den, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, eps)) : NULL;
   return den ? poly_uop_div(ctx, x, den) : NULL;
 }

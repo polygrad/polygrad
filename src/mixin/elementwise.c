@@ -1237,9 +1237,9 @@ PolyUOp *poly_uop_floor(PolyCtx *ctx, PolyUOp *x) {
 }
 
 PolyUOp *poly_uop_round(PolyCtx *ctx, PolyUOp *x) {
-  /* Pinned ElementwiseMixin.round: the truncated integer is even precisely
-   * when b = trunc(x)/2 equals trunc(b). Comparing two truncations loses ties.
-   * Scalar arithmetic must promote integer inputs, as _broadcasted does. */
+  if (!ctx || !x) return NULL;
+  if (!poly_dtype_is_float(x->dtype)) return x;
+  /* Halfway cases round to even when trunc(x)/2 is itself integral. */
   PolyUOp *half = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 0.5);
   PolyUOp *two = poly_uop_const_exact_float(ctx, POLY_WEAKFLOAT, 2.0);
   PolyUOp *b = poly_uop_alu1(ctx, POLY_OP_TRUNC, x);
