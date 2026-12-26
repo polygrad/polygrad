@@ -8712,8 +8712,14 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await norm.call(x).toArray(), [0.6324554, 1.2649108, 0.8485281, 1.1313708], 1e-5)
     const scale = 1 / Math.sqrt(7.5 + 1e-3)
     assertClose(await x.rmsnorm([0, -1], 1e-3).toArray(), [1, 2, 3, 4].map(v => v * scale), 1e-6)
-    const half = new pg.nn.RMSNorm(2).call(x.cast('float16'))
-    assert(half.dtype === 'float16', 'RMSNorm must cast after applying its weight')
+    if (supportsF16) {
+      const half = new pg.nn.RMSNorm(2).call(x.cast('float16'))
+      assert(half.dtype === 'float16', 'RMSNorm must cast after applying its weight')
+    } else {
+      let error
+      try { x.cast('float16') } catch (e) { error = e }
+      assert(error && /shader-f16 unavailable/.test(error.message), 'expected the FP16 capability error')
+    }
     const embedding = new pg.nn.Embedding(3, 2)
     embedding.weight = new Tensor([1, 2, 3, 4, 5, 6], {dtype: 'float32'}).reshape(3, 2)
     const out = embedding.call(new Tensor([2, 0], {dtype: 'int32'}))
@@ -8786,10 +8792,12 @@ async function runTensorTests(pg, createRuntime) {
     } finally { Tensor.training = previous }
   })
 
-  await test('nn BatchNorm updates half statistics with float inputs', async () => {
+  await test('nn BatchNorm updates running statistics with float inputs', async () => {
     const layer = new pg.nn.BatchNorm(2, {affine: false, momentum: 0.5})
-    layer.runningMean = layer.runningMean.cast('float16')
-    layer.runningVar = layer.runningVar.cast('float16')
+    if (supportsF16) {
+      layer.runningMean = layer.runningMean.cast('float16')
+      layer.runningVar = layer.runningVar.cast('float16')
+    }
     const previous = Tensor.training
     try {
       Tensor.training = true
