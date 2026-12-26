@@ -2470,27 +2470,8 @@ static PolyUOp *rule_reciprocal_product_sum(PolyCtx *ctx, PolyUOp *root, const P
              : NULL;
 }
 
-static bool pow_const_integer(double v, int64_t *out) {
-  if (!isfinite(v) || v < (double)INT64_MIN || v > (double)INT64_MAX) return false;
-  double ip = 0.0;
-  if (modf(v, &ip) != 0.0) return false;
-  if (out) *out = (int64_t)ip;
-  return true;
-}
-
-static PolyUOp *pow_const_like_exp(PolyCtx *ctx, PolyUOp *exp_ref, double value) {
-  if (exp_ref && !poly_dtype_is_float(exp_ref->dtype) && pow_const_integer(value, NULL))
-    return poly_uop_const_like_int(ctx, exp_ref, (int64_t)value);
-  return poly_uop_const_like_float(ctx, exp_ref, value);
-}
-
-/* tinygrad symbolic.py:simplify_pow:
- *   x**c, c const:
- *     c < 0      -> (1/x)**(-c)
- *     c == 0     -> 1
- *     c == n+.5  -> x**n * sqrt(x)
- *     c integer  -> square-and-multiply recursion
- */
+/* tinygrad uop/symbolic.py:simplify_pow. Halving an integral power builds
+ * a shared product at each bit, including powers too large for int64. */
 static PolyUOp *rule_simplify_pow_const_exp(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)root;
   PolyUOp *x = poly_bind(b, "x");
@@ -2502,28 +2483,32 @@ static PolyUOp *rule_simplify_pow_const_exp(PolyCtx *ctx, PolyUOp *root, const P
   if (cv < 0.0) {
     if (!poly_dtype_is_float(x->dtype)) return NULL;
     PolyUOp *rec = poly_uop1(ctx, POLY_OP_RECIPROCAL, x->dtype, x, poly_arg_none());
-    PolyUOp *pos = pow_const_like_exp(ctx, c, -cv);
+    PolyUOp *pos = poly_uop_const_like_float(ctx, c, -cv);
     return poly_uop2(ctx, POLY_OP_POW, x->dtype, rec, pos, poly_arg_none());
   }
   if (cv == 0.0) return poly_uop_const_like_int(ctx, x, 1);
 
-  if (poly_dtype_is_float(x->dtype)) {
-    double half_base = floor(cv - 0.5);
-    if (half_base + 0.5 == cv) {
-      PolyUOp *exp = pow_const_like_exp(ctx, c, cv - 0.5);
-      PolyUOp *pow_part = poly_uop2(ctx, POLY_OP_POW, x->dtype, x, exp, poly_arg_none());
-      PolyUOp *sqrt_part = poly_uop1(ctx, POLY_OP_SQRT, x->dtype, x, poly_arg_none());
-      return poly_uop2(ctx, POLY_OP_MUL, x->dtype, pow_part, sqrt_part, poly_arg_none());
-    }
+  /* Subtracting 0.5 can round back to cv. Never recurse on the same node. */
+  double h = cv - 0.5;
+  if (poly_dtype_is_float(x->dtype) && h < cv && trunc(h) + 0.5 == cv) {
+    PolyUOp *exp = poly_uop_const_like_float(ctx, c, h);
+    PolyUOp *part = poly_uop2(ctx, POLY_OP_POW, x->dtype, x, exp, poly_arg_none());
+    return poly_uop_alu2(ctx, POLY_OP_MUL, part, poly_uop_alu1(ctx, POLY_OP_SQRT, x));
   }
-
-  int64_t ci = 0;
-  if (!pow_const_integer(cv, &ci) || ci <= 0) return NULL;
-  if (ci > 256) return NULL; /* avoid pathological rewrite expansion */
-  PolyUOp *half = pow_const_like_exp(ctx, c, (double)(ci / 2));
+  if (trunc(cv) != cv) {
+    if (!poly_dtype_is_float(x->dtype)) return NULL;
+    PolyUOp *neg_inf = poly_uop_eq(ctx, x, poly_uop_const_like_float(ctx, x, -INFINITY));
+    PolyUOp *arg = poly_uop_where(ctx, neg_inf, poly_uop_const_like_float(ctx, x, INFINITY), x);
+    return poly_uop_alu1(ctx, POLY_OP_EXP2,
+                         poly_uop_alu2(ctx, POLY_OP_MUL, poly_uop_alu1(ctx, POLY_OP_LOG2, arg), c));
+  }
+  /* Avoid rounding integer exponent bits through double. */
+  if (!poly_dtype_is_float(c->dtype) && cv >= 0x1p53) return NULL;
+  PolyUOp *half = poly_dtype_is_float(c->dtype) ? poly_uop_const_like_float(ctx, c, floor(cv / 2))
+                                              : poly_uop_const_like_int(ctx, c, (int64_t)cv / 2);
   PolyUOp *y = poly_uop2(ctx, POLY_OP_POW, x->dtype, x, half, poly_arg_none());
   PolyUOp *yy = poly_uop2(ctx, POLY_OP_MUL, x->dtype, y, y, poly_arg_none());
-  if (ci & 1) return poly_uop2(ctx, POLY_OP_MUL, x->dtype, yy, x, poly_arg_none());
+  if (fmod(cv, 2)) return poly_uop2(ctx, POLY_OP_MUL, x->dtype, yy, x, poly_arg_none());
   return yy;
 }
 
@@ -2536,6 +2521,7 @@ static PolyUOp *rule_simplify_pow_const_base(PolyCtx *ctx, PolyUOp *root, const 
   if (!c || !x) return NULL;
   double cv = 0.0;
   if (!pow_const_double(c, &cv) || !isfinite(cv)) return NULL;
+  if (cv == 1.0) return poly_uop_const_like_int(ctx, root, 1);
   if (cv <= 0.0 || !poly_dtype_is_float(root->dtype)) return NULL;
   PolyUOp *scale = poly_uop_const_like_float(ctx, x, log2(cv));
   PolyUOp *arg = poly_uop2(ctx, POLY_OP_MUL, x->dtype, x, scale, poly_arg_none());
@@ -2604,57 +2590,28 @@ static PolyUOp *xpow_integer(PolyCtx *ctx, PolyUOp *base, PolyUOp *exponent, Pol
   return poly_uop_where(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, exponent, exp_zero), neg, ret);
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d
- * codegen/decomp/transcendental.py:xpow, invoked by uop/symbolic.py:sym for
- * remaining floating POWs. */
+/* tinygrad codegen/decomp/transcendental.py:xpow */
 static PolyUOp *xpow_rewrite(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_POW || root->n_src < 2) return NULL;
-  PolyUOp *base = root->src[0];
-  PolyUOp *exponent = root->src[1];
-  if (poly_dtype_is_int(root->dtype)) return xpow_integer(ctx, base, exponent, root->dtype);
-  PolyDType ft;
-  if (!poly_dtype_least_upper_float(base->dtype, &ft)) return NULL;
-  PolyDType bt = POLY_BOOL;
-  PolyDType it = POLY_INT32;
-
-  PolyUOp *base_zero = poly_uop_const_like_int(ctx, base, 0);
-  PolyUOp *exp_zero = poly_uop_const_like_int(ctx, exponent, 0);
-  PolyUOp *base_lt0 = poly_uop_alu2(ctx, POLY_OP_CMPLT, base, base_zero);
-  PolyUOp *abs_base =
-      poly_uop_alu3(ctx, POLY_OP_WHERE, base_lt0, poly_uop_alu1(ctx, POLY_OP_NEG, base), base);
-  PolyUOp *log_abs = poly_uop_alu1(ctx, POLY_OP_LOG2, abs_base);
-  PolyUOp *exp_float = poly_uop_cast(ctx, exponent, ft);
-  PolyUOp *ret =
-      poly_uop_alu1(ctx, POLY_OP_EXP2, poly_uop_alu2(ctx, POLY_OP_MUL, log_abs, exp_float));
-
-  PolyUOp *exp_int = poly_uop_cast(ctx, exponent, it);
-  PolyUOp *exp_back = poly_uop_cast(ctx, exp_int, exponent->dtype);
-  PolyUOp *non_int = poly_uop_alu2(ctx, POLY_OP_CMPNE, exponent, exp_back);
-  PolyUOp *exp_lt0 = poly_uop_alu2(ctx, POLY_OP_CMPLT, exponent, exp_zero);
-  PolyUOp *abs_exp = poly_uop_alu3(
-      ctx, POLY_OP_WHERE, exp_lt0, poly_uop_alu1(ctx, POLY_OP_NEG, exponent), exponent
-  );
-  PolyUOp *abs_exp_int = poly_uop_cast(ctx, abs_exp, it);
-  PolyUOp *rem = poly_uop_alu2(
-      ctx, POLY_OP_FLOORMOD, abs_exp_int, poly_uop_const_like_int(ctx, abs_exp_int, 2)
-  );
-  PolyUOp *is_odd = poly_uop_cast(ctx, rem, bt);
-
-  PolyUOp *base_float = poly_uop_cast(ctx, base, ft);
-  PolyUOp *base_not_neg_inf =
-      poly_uop_alu2(ctx, POLY_OP_CMPNE, base_float, poly_uop_const_like_float(ctx, ret, -INFINITY));
-  PolyUOp *non_int_result = poly_uop_alu3(
-      ctx, POLY_OP_WHERE, base_not_neg_inf, poly_uop_const_like_float(ctx, ret, NAN), ret
-  );
-  PolyUOp *odd_result =
-      poly_uop_alu3(ctx, POLY_OP_WHERE, is_odd, poly_uop_alu1(ctx, POLY_OP_NEG, ret), ret);
-  PolyUOp *negative_base = poly_uop_alu3(ctx, POLY_OP_WHERE, non_int, non_int_result, odd_result);
-  PolyUOp *base_result = poly_uop_alu3(ctx, POLY_OP_WHERE, base_lt0, negative_base, ret);
-  PolyUOp *exp_nonzero = poly_uop_alu2(ctx, POLY_OP_CMPNE, exponent, exp_zero);
-  return poly_uop_alu3(
-      ctx, POLY_OP_WHERE, exp_nonzero, base_result, poly_uop_const_like_float(ctx, ret, 1.0)
-  );
+  PolyUOp *x = root->src[0], *y = root->src[1];
+  if (poly_dtype_is_int(root->dtype)) return xpow_integer(ctx, x, y, root->dtype);
+  PolyUOp *one = poly_uop_const_like_int(ctx, x, 1);
+  PolyUOp *neg = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, poly_uop_const_like_int(ctx, x, 0));
+  PolyUOp *mag = poly_uop_where(ctx, neg, poly_uop_alu1(ctx, POLY_OP_NEG, x), x);
+  PolyUOp *unit = poly_uop_alu2(ctx, POLY_OP_OR, poly_uop_eq(ctx, mag, one),
+                                poly_uop_eq(ctx, y, poly_uop_const_like_int(ctx, y, 0)));
+  PolyUOp *log = poly_uop_alu2(ctx, POLY_OP_MUL, poly_uop_alu1(ctx, POLY_OP_LOG2, mag), y);
+  PolyUOp *ret = poly_uop_where(ctx, unit, one, poly_uop_alu1(ctx, POLY_OP_EXP2, log));
+  /* An integer is odd if its half is fractional. No integer cast is valid
+   * for every exponent, including infinity and values outside int32. */
+  PolyUOp *half = poly_uop_alu2(ctx, POLY_OP_MUL, y, poly_uop_const_like_float(ctx, y, 0.5));
+  PolyUOp *integral = poly_uop_eq(ctx, y, poly_uop_alu1(ctx, POLY_OP_TRUNC, y));
+  PolyUOp *odd = poly_uop_ne(ctx, half, poly_uop_alu1(ctx, POLY_OP_TRUNC, half));
+  PolyUOp *signed_ret = poly_uop_where(ctx, odd, poly_uop_alu1(ctx, POLY_OP_NEG, ret), ret);
+  PolyUOp *inf = poly_uop_eq(ctx, x, poly_uop_const_like_float(ctx, x, -INFINITY));
+  PolyUOp *frac = poly_uop_where(ctx, inf, ret, poly_uop_const_like_float(ctx, ret, NAN));
+  return poly_uop_where(ctx, neg, poly_uop_where(ctx, integral, signed_ret, frac), ret);
 }
 
 /* WHERE(cond, val, val) -> val */

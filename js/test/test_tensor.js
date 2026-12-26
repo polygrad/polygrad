@@ -8370,6 +8370,12 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('numeric owners: pow nonfinite and wide exponents', async () => {
+    const x = new Tensor([-1, -1, 1, 1], {dtype: 'float32'})
+    const y = new Tensor([2**31, Infinity, -Infinity, NaN], {dtype: 'float32'})
+    assertClose(await x.pow(y).toArray(), [1, 1, 1, 1], 0)
+  })
+
   await test('numeric owners: pow negative fraction constant matches buffer', async () => {
     for (const power of [0.2, 1.2, -0.2]) {
       for (const value of [-28.0, [-28.0]]) {

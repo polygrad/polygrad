@@ -6840,6 +6840,29 @@ TEST(pe, scan_owners_nested_gradient_executes) {
   PASS();
 }
 
+TEST(tensor, pow_keeps_exponent_parity_in_float) {
+  PolyCtx *ctx = poly_ctx_new();
+  float base[] = {-1, -1, 1, 1, -1, -1, -1, 0, INFINITY, -INFINITY};
+  float exp[] = {0x1p31f, INFINITY, -INFINITY, NAN, 16777215, -16777215, 0.3f, 0, 0, 0.3f};
+  int64_t n = 10;
+  float out[10];
+  PolyTensor *x = poly_tensor_from_host(ctx, base, sizeof(base), POLY_FLOAT32, &n, 1);
+  PolyTensor *y = poly_tensor_from_host(ctx, exp, sizeof(exp), POLY_FLOAT32, &n, 1);
+  PolyTensor *z = poly_tensor_alu2(ctx, POLY_OP_POW, x, y);
+  ASSERT_NOT_NULL(z);
+  ASSERT_INT_EQ(z->uop_physical->op, POLY_OP_POW);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, z, out, sizeof(out)), 0);
+  for (int i = 0; i < 4; i++)
+    ASSERT_TRUE(out[i] == 1);
+  ASSERT_TRUE(out[4] == -1 && out[5] == -1 && isnan(out[6]));
+  ASSERT_TRUE(out[7] == 1 && out[8] == 1 && out[9] == INFINITY);
+  poly_tensor_release(z);
+  poly_tensor_release(y);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, squeeze_and_roll_combine_repeated_axes) {
   PolyCtx *ctx = poly_ctx_new();
   int32_t data[] = {0, 1, 2, 3}, got[4];

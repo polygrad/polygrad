@@ -699,6 +699,13 @@ TEST(sym, current_sym_completion_batch) {
 
   PolyUOp *pow = poly_uop2(ctx, POLY_OP_POW, POLY_FLOAT32, x, y, poly_arg_none());
   PolyUOp *pow_out = poly_graph_rewrite(ctx, pow, poly_sym());
+  /* v0.15 xpow keeps the 1**y identity even when log2(1)*y is NaN. */
+  ASSERT_INT_EQ(pow_out->op, POLY_OP_WHERE);
+  ASSERT_INT_EQ(pow_out->src[0]->op, POLY_OP_CMPEQ);
+  ASSERT_PTR_EQ(pow_out->src[0]->src[0], x);
+  ASSERT_PTR_EQ(pow_out->src[0]->src[1], pow_out->src[1]);
+  ASSERT_PTR_EQ(pow_out->src[1], poly_uop_const_like_int(ctx, x, 1));
+  pow_out = pow_out->src[2];
   ASSERT_INT_EQ(pow_out->op, POLY_OP_EXP2);
   ASSERT_INT_EQ(pow_out->src[0]->op, POLY_OP_MUL);
   ASSERT_INT_EQ(pow_out->src[0]->src[0]->op, POLY_OP_LOG2);
@@ -2935,6 +2942,20 @@ TEST(sym, unused_reduction_dependency_keeps_loop_end) {
                sym_count_ops_in_root(ctx, rewritten, POLY_OP_RANGE) == 1;
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(sym, floating_pow_detects_odd_exponents_without_narrowing) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "pow_base", -8, 8, POLY_FLOAT32);
+  PolyUOp *y = Variable(ctx, "pow_exp", -8, 8, POLY_FLOAT32);
+  PolyUOp *p = poly_uop2(ctx, POLY_OP_POW, POLY_FLOAT32, x, y, poly_arg_none());
+  PolyUOp *r = poly_graph_rewrite(ctx, p, poly_sym());
+  ASSERT_NOT_NULL(r);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, r, POLY_OP_POW), 0);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, r, POLY_OP_TRUNC), 2);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, r, POLY_OP_CAST), 0);
+  poly_ctx_destroy(ctx);
   PASS();
 }
 

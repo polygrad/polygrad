@@ -5095,6 +5095,15 @@ class TestReduce:
             assert out.dtype == x.dtype
             np.testing.assert_array_equal(out.numpy(), data.min(axis=axis, keepdims=keepdim))
 
+    def test_pow_nonfinite_and_wide_exponents(self):
+        np.testing.assert_array_equal((1.0 ** Tensor([np.nan, np.inf, -np.inf])).numpy(), [1., 1., 1.])
+        for e in (np.nan, np.inf, -np.inf):
+            assert (Tensor([1.]) ** e).item() == 1
+        for e in (2.**52, 2.**52 + 2):
+            np.testing.assert_array_equal((Tensor([0.5, 1., 2.]) ** e).numpy(), [0., 1., np.inf])
+        x = Tensor([-1., -1., 1., 1.])
+        np.testing.assert_array_equal((x ** Tensor([2.**31, np.inf, -np.inf, np.nan])).numpy(), np.ones(4))
+
     @pytest.mark.parametrize('power', [0.2, 1.2, -0.2])
     def test_pow_negative_fraction_constant_matches_buffer(self, power):
         for value in [-28.0, [-28.0]]:
