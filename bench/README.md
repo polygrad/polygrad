@@ -173,6 +173,37 @@ speedups for generic execution ranged from 0.99× to 1.00×. All 17
 workloads produced identical output bits to the previous build with
 kernel selection both enabled and disabled.
 
+### Loop-invariant broadcasts
+
+The [Wasm renderer](../src/renderer/wasm.c) reuses SIMD broadcasts of
+floating-point literals consumed by a vector expression in a loop.
+It fills the vector local at the scalar definition, after conversion to
+the requested precision. Loads and changing values keep their original
+evaluation order. The [regression test](../test/test_wasm.c) checks the
+placement of FP32 and FP64 broadcasts and executes both loops in Node.
+
+For 64 × 511 softmax the emitted module grew from 1,778 to 1,866 bytes.
+Node 24.13.1 on Linux x86-64 emitted one `vbroadcastss` for the row maximum
+in the hot exponent loop, down from 14 broadcasts. The polynomial and
+compensated sum are unchanged.
+
+These are launch times against `6a7c9882` on one CPU core. Use the command
+above with seed 25227. Eight alternating process pairs used 80 warmups
+and 101 samples. Times are medians across processes and speedups are
+medians of paired ratios.
+
+| Workload | Before | After | Speedup |
+|---|---:|---:|---:|
+| 64 × 511 softmax | 82.5 µs | 59.9 µs | 1.38× |
+| 64 × 511 softmax, providers disabled | 375.9 µs | 331.7 µs | 1.13× |
+| 8 × 257 shifted softmax | 5.66 µs | 4.21 µs | 1.34× |
+| Attention | 200.9 µs | 190.7 µs | 1.05× |
+
+Both standalone kernels improved in all eight pairs. All 17 workloads
+matched the earlier build bit for bit with kernel selection on and off.
+The [browser timing controls](../README.md#interpret-the-timing-controls)
+were inconclusive on this host. These results apply to Node.
+
 ## Wasm attention
 
 [PG-DIV-111](../test/fixtures/parity_divergences.json) stores the

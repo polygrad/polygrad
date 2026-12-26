@@ -1746,7 +1746,7 @@ typedef struct {
 } WasmLaneEntry;
 
 typedef struct {
-  LocalMap buffers, snapshots;
+  LocalMap buffers, snapshots, uses;
   int *snapshot_locals;
   PolyMap *lanes;
   PolyArena *lane_arena;
@@ -2224,13 +2224,17 @@ static int wasm_ordered_extremum(PolyUOp **lanes, int n) {
 }
 
 /* A vector expression can cover a scalar definition, but any scalar use
- * keeps it live. Key by UOp so shared subtrees need no scans of LINEAR. */
-enum { WASM_COVERED, WASM_REQUIRED };
+ * keeps it live. A constant broadcast inside a loop also needs a vector
+ * local. Values from WASM_SPLAT_BASE upwards encode its gather slot. */
+enum { WASM_COVERED, WASM_REQUIRED, WASM_SPLAT_BASE };
+
+static bool wasm_is_casted_const(PolyUOp *u);
 
 static void wasm_mark_structural_vec_expr(
     PolyCtx *ctx,
     PolyUOp **lanes,
     int n_lanes,
+    bool in_loop,
     LocalMap *uses,
     WasmRegVectors *v
 ) {
@@ -2240,7 +2244,11 @@ static void wasm_mark_structural_vec_expr(
   if (same) {
     /* A broadcast scalar may also be covered by another vector expression.
      * Its scalar local and dependencies must remain available to the emitter. */
-    lm_set(uses, lanes[0], WASM_REQUIRED);
+    PolyUOp *u = lanes[0];
+    if (lm_find(uses, u) >= WASM_SPLAT_BASE) return;
+    bool splat = in_loop && poly_dtype_is_float(u->dtype) && dt_is_v128(u->dtype, n_lanes) &&
+                 (u->op == POLY_OP_CONST || wasm_is_casted_const(u));
+    lm_set(uses, u, splat ? WASM_SPLAT_BASE + v->n_gathers++ : WASM_REQUIRED);
     return;
   }
   if (lanes[0]->op != POLY_OP_INDEX && lanes[0]->op != POLY_OP_LOAD) {
@@ -2290,7 +2298,7 @@ static void wasm_mark_structural_vec_expr(
         if (lm_find(uses, src_lanes[lane]) < 0) lm_set(uses, src_lanes[lane], WASM_COVERED);
       continue;
     }
-    wasm_mark_structural_vec_expr(ctx, src_lanes, n_lanes, uses, v);
+    wasm_mark_structural_vec_expr(ctx, src_lanes, n_lanes, in_loop, uses, v);
   }
 }
 
@@ -2303,8 +2311,11 @@ static void wasm_plan_structural_vecs(
     WasmRegVectors *v
 ) {
   LocalMap uses = {0};
+  int depth = 0;
   for (int i = 0; i < n; i++) {
     PolyUOp *u = uops[i];
+    if (u->op == POLY_OP_RANGE) depth++;
+    if (u->op == POLY_OP_END) depth--;
     if (!wasm_stack_native_vec(u, NULL, NULL) ||
         !wasm_structural_vec_expr(ctx, u->src, u->n_src, v))
       continue;
@@ -2316,7 +2327,7 @@ static void wasm_plan_structural_vecs(
       }
     }
     fused_stack[i] = true;
-    wasm_mark_structural_vec_expr(ctx, u->src, u->n_src, &uses, v);
+    wasm_mark_structural_vec_expr(ctx, u->src, u->n_src, depth > 0, &uses, v);
   }
 
   if (!uses.cap) return;
@@ -2330,7 +2341,24 @@ static void wasm_plan_structural_vecs(
     for (int j = 0; j < u->n_src; j++)
       if (lm_find(&uses, u->src[j]) == WASM_COVERED) lm_set(&uses, u->src[j], WASM_REQUIRED);
   }
-  lm_destroy(&uses);
+  v->uses = uses;
+}
+
+static int wasm_splat_local(WasmRegVectors *v, PolyUOp *u) {
+  int slot = v->uses.cap ? lm_find(&v->uses, u) : -1;
+  return slot < WASM_SPLAT_BASE ? -1 : v->gather_base + (slot - WASM_SPLAT_BASE);
+}
+
+/* Broadcast at the original definition, after the scalar's dtype conversion.
+ * The typed literal dominates every use, even across nested loops. */
+static void wasm_define_splat(WasmBuf *body, WasmRegVectors *v, PolyUOp *u, int scalar) {
+  int local = wasm_splat_local(v, u);
+  if (local < 0) return;
+  wb_byte(body, WASM_OP_LOCAL_GET);
+  wb_uleb128(body, scalar);
+  emit_v128_splat(body, u->dtype);
+  wb_byte(body, WASM_OP_LOCAL_SET);
+  wb_uleb128(body, local);
 }
 
 typedef struct {
@@ -2494,6 +2522,12 @@ static bool wasm_emit_structural_vec_expr_uncached(
   for (int lane = 1; lane < n_lanes; lane++)
     if (lanes[lane] != first) same = false;
   if (same) {
+    int splat = wasm_splat_local(v, first);
+    if (splat >= 0) {
+      wb_byte(body, WASM_OP_LOCAL_GET);
+      wb_uleb128(body, splat);
+      return true;
+    }
     int lane, source;
     if (n_lanes == 4 && first->op == POLY_OP_INDEX && first->n_src == 2 &&
         poly_dtype_eq(first->dtype, POLY_FLOAT32) &&
@@ -3342,6 +3376,7 @@ static void build_code_scalar(
       wb_byte(&body, WASM_OP_LOCAL_SET);
       wb_uleb128(&body, local_idx);
       lm_set(&locals, u, local_idx);
+      wasm_define_splat(&body, &reg_vectors, u, local_idx);
       continue;
     }
 
@@ -3706,7 +3741,10 @@ static void build_code_scalar(
     if (u->op == POLY_OP_CAST || u->op == POLY_OP_BITCAST) {
       if (wasm_casted_const_identity(u)) {
         int src = lm_get(&locals, u->src[0]);
-        if (src >= 0) lm_set(&locals, u, src);
+        if (src >= 0) {
+          lm_set(&locals, u, src);
+          wasm_define_splat(&body, &reg_vectors, u, src);
+        }
         continue;
       }
       if (u->op == POLY_OP_CAST && wasm_is_casted_const(u)) {
@@ -3729,6 +3767,7 @@ static void build_code_scalar(
         wb_byte(&body, WASM_OP_LOCAL_SET);
         wb_uleb128(&body, local_idx);
         lm_set(&locals, u, local_idx);
+        wasm_define_splat(&body, &reg_vectors, u, local_idx);
         continue;
       }
       int local_idx = alloc_local(
@@ -3946,6 +3985,7 @@ static void build_code_scalar(
   free(reg_vectors.snapshot_locals);
   lm_destroy(&reg_vectors.buffers);
   lm_destroy(&reg_vectors.snapshots);
+  lm_destroy(&reg_vectors.uses);
   poly_map_destroy(reg_vectors.lanes);
   if (reg_vectors.lane_arena) poly_arena_destroy(reg_vectors.lane_arena);
 }

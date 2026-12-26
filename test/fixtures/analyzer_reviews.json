@@ -266,7 +266,7 @@
       "src/renderer/isa/x86.c": "fb98c165e4e49759f071c4066bc05434b6ca82867ca67f093c734a77a3c0af5d",
       "src/renderer/isa/x86.h": "65d123117e0d5c6e19e5faf0a1182a01d47f8706dac9be2210a0efff08e7a43f",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
-      "src/renderer/wasm.c": "5697559b6da0421f89aade9e4786bc3865bc387b7be56e43b98d2ed67da07689",
+      "src/renderer/wasm.c": "cedc46c4cdbfb6796b71d96b17b289a5a9c634ba9b7dd3e77ffdedc342313003",
       "src/renderer/wgsl.c": "9711ce1462ecd3b4aaeb03ca70c33610a6734942193378676ddc708af4ba5923",
       "src/runtime/checked.h": "98b10c03d2b0b9af9a27ec8289e5b7e5d7ff2f29dbbef510a6b08fe87e346005",
       "src/runtime/graph/cuda.h": "86c4c21518996e21505c2e42c6e1e547a03c73958e6b4ec8298a4c6123b54020",

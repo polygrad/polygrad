@@ -15,8 +15,8 @@
       "cold": {
         "modules": [
           {
-            "sha256": "306087f270ae1f239455e191725c8b27212e7fe5b3e13fabe3fa3d89a8afb863",
-            "bytes": 1609,
+            "sha256": "86160ea07fdcccf35c469fe0cab4c3a823ce1e7f5423da7a43837c0658996b6a",
+            "bytes": 1599,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -26,15 +26,15 @@
               "f32x4.extract_lane": 16,
               "f32x4.mul": 16,
               "f32x4.pmax": 4,
-              "f32x4.splat": 8,
+              "f32x4.splat": 1,
               "i32.add": 24,
               "i32.const": 44,
               "i32.ge_u": 3,
               "i32.mul": 15,
               "i32.shl": 3,
               "i8x16.shuffle": 24,
-              "local.get": 185,
-              "local.set": 114,
+              "local.get": 186,
+              "local.set": 115,
               "local.tee": 8,
               "loop": 3,
               "v128.const": 4,
@@ -43,8 +43,8 @@
             }
           },
           {
-            "sha256": "5028c7be89d178a77641ae9079a91bfed185708624fcda09d803105fa45d00a5",
-            "bytes": 1576,
+            "sha256": "7983d1cea924fd1653757e5f351d5cdc4665b59dad97e859d5674ebd8bf326a3",
+            "bytes": 1574,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -53,15 +53,15 @@
               "f32x4.add": 20,
               "f32x4.extract_lane": 16,
               "f32x4.mul": 16,
-              "f32x4.splat": 4,
+              "f32x4.splat": 1,
               "i32.add": 24,
               "i32.const": 43,
               "i32.ge_u": 3,
               "i32.mul": 15,
               "i32.shl": 3,
               "i8x16.shuffle": 24,
-              "local.get": 181,
-              "local.set": 113,
+              "local.get": 182,
+              "local.set": 114,
               "local.tee": 8,
               "loop": 3,
               "v128.const": 4,
@@ -152,8 +152,8 @@
       "cold": {
         "modules": [
           {
-            "sha256": "b8128294567d8e1cd73dbb79038de24fd9e63200ddcbccb11023779a017ecd31",
-            "bytes": 2080,
+            "sha256": "c468d094f04565cd2812f33ea32da0d8cb8b0fdfa0c729716bb58fc03d4105d6",
+            "bytes": 2084,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -167,15 +167,15 @@
               "f32x4.extract_lane": 26,
               "f32x4.mul": 12,
               "f32x4.replace_lane": 8,
-              "f32x4.splat": 3,
+              "f32x4.splat": 1,
               "i32.add": 32,
               "i32.const": 46,
               "i32.ge_u": 3,
               "i32.mul": 21,
               "i32.shl": 1,
               "i8x16.shuffle": 20,
-              "local.get": 281,
-              "local.set": 159,
+              "local.get": 282,
+              "local.set": 160,
               "local.tee": 8,
               "loop": 3,
               "select": 12,
@@ -186,8 +186,8 @@
             }
           },
           {
-            "sha256": "feafad3b8466219a95646badebd49ad19eed822dfc11577805acf9faf52e61dc",
-            "bytes": 1818,
+            "sha256": "72472d2c0c806e479a32d4e440428e12f7c5f6aec3e19ca680b7874ab3c3f4b2",
+            "bytes": 1821,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -200,15 +200,15 @@
               "f32x4.extract_lane": 26,
               "f32x4.mul": 12,
               "f32x4.replace_lane": 8,
-              "f32x4.splat": 3,
+              "f32x4.splat": 1,
               "i32.add": 32,
               "i32.const": 45,
               "i32.ge_u": 3,
               "i32.mul": 21,
               "i32.shl": 1,
               "i8x16.shuffle": 20,
-              "local.get": 221,
-              "local.set": 134,
+              "local.get": 222,
+              "local.set": 135,
               "local.tee": 8,
               "loop": 3,
               "v128.const": 7,
@@ -232,8 +232,8 @@
       "cold": {
         "modules": [
           {
-            "sha256": "5a94d4ef068c830aa0fcaafee7e9220b79975adccf5cb581be71a921479a3089",
-            "bytes": 1329,
+            "sha256": "27fc7ef569b175881776be9868ee31548ab98e6afc718d834ab4f604776b3fb9",
+            "bytes": 1375,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -248,7 +248,7 @@
               "f32x4.mul": 16,
               "f32x4.ne": 3,
               "f32x4.replace_lane": 4,
-              "f32x4.splat": 26,
+              "f32x4.splat": 17,
               "f32x4.sub": 1,
               "i32.add": 18,
               "i32.const": 31,
@@ -265,8 +265,8 @@
               "i32x4.sub": 1,
               "i32x4.trunc_sat_f32x4_s": 1,
               "i8x16.shuffle": 12,
-              "local.get": 150,
-              "local.set": 84,
+              "local.get": 166,
+              "local.set": 100,
               "local.tee": 15,
               "loop": 3,
               "v128.bitselect": 7,
@@ -276,8 +276,8 @@
             }
           },
           {
-            "sha256": "394deb21167f0ce5027f37ddf0b21fe6946c930f3152094d13d898a4893055d0",
-            "bytes": 701,
+            "sha256": "6de0506977305a5c26cab63661ab71eee8db2080b85801364dc89c9a32c590ce",
+            "bytes": 705,
             "opcodes": {
               "block": 2,
               "br": 2,
@@ -293,8 +293,8 @@
               "i32.mul": 7,
               "i32.shl": 2,
               "i8x16.shuffle": 12,
-              "local.get": 65,
-              "local.set": 44,
+              "local.get": 66,
+              "local.set": 45,
               "local.tee": 8,
               "loop": 2,
               "v128.const": 1,
@@ -317,8 +317,8 @@
       "cold": {
         "modules": [
           {
-            "sha256": "27aba4def6d8598214cff8c69184eed9f828f0807c2eff9711c0e97aae6c7d6a",
-            "bytes": 3551,
+            "sha256": "bc429c52a05b339f8cd77fca9d9c458ec32f20556e28f155888bac96fa0a21f4",
+            "bytes": 3532,
             "opcodes": {
               "block": 4,
               "br": 4,
@@ -333,7 +333,7 @@
               "f32x4.mul": 64,
               "f32x4.ne": 12,
               "f32x4.replace_lane": 4,
-              "f32x4.splat": 104,
+              "f32x4.splat": 20,
               "f32x4.sub": 4,
               "i32.add": 36,
               "i32.const": 55,
@@ -350,8 +350,8 @@
               "i32x4.sub": 4,
               "i32x4.trunc_sat_f32x4_s": 4,
               "i8x16.shuffle": 24,
-              "local.get": 442,
-              "local.set": 180,
+              "local.get": 458,
+              "local.set": 196,
               "local.tee": 33,
               "loop": 4,
               "v128.bitselect": 28,
@@ -361,8 +361,8 @@
             }
           },
           {
-            "sha256": "ee1b1409833c36a71266ff8b48db1c9d0caf3cb72d5d7e5296f0f5eb148474c4",
-            "bytes": 1547,
+            "sha256": "7d05e73371cb6ea7ddd0ec31ea21e80e74306a961c642e27c470cfdc53c09eca",
+            "bytes": 1545,
             "opcodes": {
               "block": 3,
               "br": 3,
@@ -371,15 +371,15 @@
               "f32x4.add": 16,
               "f32x4.extract_lane": 16,
               "f32x4.mul": 16,
-              "f32x4.splat": 4,
+              "f32x4.splat": 1,
               "i32.add": 23,
               "i32.const": 44,
               "i32.ge_u": 3,
               "i32.mul": 13,
               "i32.shl": 2,
               "i8x16.shuffle": 24,
-              "local.get": 172,
-              "local.set": 113,
+              "local.get": 173,
+              "local.set": 114,
               "local.tee": 8,
               "loop": 3,
               "v128.const": 4,

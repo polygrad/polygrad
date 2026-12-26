@@ -3314,6 +3314,66 @@ static PolyUOp *wasm_test_literal(PolyCtx *ctx, PolyDType dtype, int value) {
   );
 }
 
+TEST(wasm, loop_broadcasts_keep_typed_literals_and_live_values_distinct) {
+  for (int wide = 0; wide <= 1; wide++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyDType dt = wide ? POLY_FLOAT64 : POLY_FLOAT32;
+    int width = wide ? 2 : 4;
+    PolyUOp *buf = poly_test_program_param(ctx, dt, width, 0);
+    /* The low bit must survive the weakfloat -> double conversion. */
+    PolyUOp *weak = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(1.5 + 0x1p-40));
+    PolyUOp *scale = poly_uop1(ctx, POLY_OP_CAST, dt, weak, poly_arg_none());
+    PolyUOp *range = poly_uop_range(ctx, 3, 0, POLY_AXIS_LOOP);
+    PolyUOp *iteration = poly_uop1(ctx, POLY_OP_CAST, dt, range, poly_arg_none());
+    PolyUOp *load = poly_uop_load(ctx, buf);
+    PolyUOp *ops[40] = {buf->src[0], buf, weak, scale, range->src[0], range, iteration, load};
+    int n = 8, bytes = 0;
+    PolyUOp *lanes[4];
+    for (int i = 0; i < width; i++) {
+      PolyUOp *idx = poly_uop_const_int(ctx, i);
+      ops[n++] = idx;
+      PolyUOp *x = poly_uop_index(ctx, load, &idx, 1);
+      ops[n++] = x;
+      PolyUOp *product = poly_uop_alu2(ctx, POLY_OP_MUL, x, scale);
+      ops[n++] = product;
+      PolyUOp *sum = poly_uop_alu2(ctx, POLY_OP_ADD, product, scale);
+      ops[n++] = sum;
+      ops[n++] = lanes[i] = poly_uop_alu2(ctx, POLY_OP_ADD, sum, iteration);
+    }
+    PolyUOp *pack = poly_uop_stack(ctx, lanes, width);
+    ops[n++] = pack;
+    PolyUOp *store = poly_uop_store(ctx, buf, pack);
+    ops[n++] = store;
+    ops[n++] = poly_uop_end(ctx, store, &range, 1);
+    uint8_t *wasm = poly_render_wasm(ctx, ops, n, &bytes, true);
+    ASSERT_TRUE(wasm != NULL);
+    const uint8_t loop[] = {WASM_OP_BLOCK, WASM_BLOCKTYPE_VOID, WASM_OP_LOOP, WASM_BLOCKTYPE_VOID};
+    int pos = 0;
+    while (pos + 4 <= bytes && memcmp(wasm + pos, loop, sizeof(loop)))
+      pos++;
+    ASSERT_TRUE(pos + 4 <= bytes);
+    int splat = wide ? WASM_SIMD_F64X2_SPLAT : WASM_SIMD_F32X4_SPLAT;
+    ASSERT_INT_EQ(wasm_count_simd_opcode(wasm, pos, splat), 1);
+    ASSERT_INT_EQ(wasm_count_simd_opcode(wasm + pos, bytes - pos, splat), 1);
+    free(wasm);
+
+    char setup[256];
+    const char *view = wide ? "Float64Array" : "Float32Array";
+    snprintf(
+        setup, sizeof(setup),
+        "const v=new %s(mem.buffer,64,%d),s=new %s([1.5+2**-40])[0];"
+        "v.set([1,-3]);const a=Array.from(v)",
+        view, width, view
+    );
+    int rc = wasm_check_memory_module(
+        ctx, ops, n, true, view, "a.map(x=>{for(let k=0;k<3;k++)x=x*s+s+k;return x})", setup, "64"
+    );
+    poly_ctx_destroy(ctx);
+    ASSERT_INT_EQ(rc, 0);
+  }
+  PASS();
+}
+
 TEST(wasm, ordered_extrema_and_trunc_preserve_float_lanes) {
   for (int wide = 0; wide <= 1; wide++) {
     PolyCtx *ctx = poly_ctx_new();
