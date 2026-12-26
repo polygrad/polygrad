@@ -299,6 +299,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_qr_ex: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_qr_ex, [(a0 || 0), (a1 || 0), Number(a2)], 'poly_tensor_qr_ex', 2),
   poly_tensor_qr_stable: (a0, a1, a2) => callTensorOutputs(Module._poly_tensor_qr_stable, [(a0 || 0), (a1 || 0), Number(a2)], 'poly_tensor_qr_stable', 2),
   poly_tensor_quick_gelu: (a0, a1) => Module._poly_tensor_quick_gelu((a0 || 0), (a1 || 0)),
+  poly_tensor_random_bits: (a0, a1, a2, a3) => Module._poly_tensor_random_bits((a0 || 0), (a1 || 0), (a2 || 0), integer64(a3, false)),
   poly_tensor_rebind_jit_view: (a0, a1, a2) => Module._poly_tensor_rebind_jit_view((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_reciprocal: (a0, a1) => Module._poly_tensor_reciprocal((a0 || 0), (a1 || 0)),
   poly_tensor_relu: (a0, a1) => Module._poly_tensor_relu((a0 || 0), (a1 || 0)),

@@ -1120,6 +1120,17 @@ async function runTensorTests(pg, createRuntime) {
     finally { a.dispose(); b.dispose(); Tensor.manualSeed(0) }
   })
 
+  await test('random_bits reads an explicit counter without advancing it', async () => {
+    const key = new Tensor(new Uint32Array([2, 4]))
+    const counter = new Tensor(new Uint32Array([0xffffffff, 8]))
+    const bits = Tensor.random_bits(key, counter, 5)
+    try {
+      assert(bits.dtype === 'uint32')
+      assertClose(await bits.toArray(), [3773166357, 1213101594, 4135231663, 2095416054, 2523366721], 0)
+      assertClose(await counter.toArray(), [0xffffffff, 8], 0)
+    } finally { key.dispose(); counter.dispose(); bits.dispose() }
+  })
+
   await test('graph logsumexp returns a graph handle on every backend', () => {
     const x = new Tensor([[1, 2, 3], [2, 4, 7]])
     try {
@@ -2240,6 +2251,8 @@ async function runTensorTests(pg, createRuntime) {
       for (const call of [
         () => Tensor.einsum('i,i->', x, y),
         () => Tensor.einsum('i,i->', y, y),
+        () => Tensor.random_bits(x, y, 3),
+        () => Tensor.random_bits(y, y, 3),
         () => x.square().gradient(x, {gradient:y}),
         () => x.square().sum().gradient(y),
         () => pg.Model.fromTensors({params:{x:y}, outputs:{y:y.mul(2)}})

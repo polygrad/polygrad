@@ -4087,6 +4087,53 @@ TEST(model, assigned_realized_input_exports_as_current_resource) {
   PASS();
 }
 
+TEST(model, captured_random_draw_only_requires_named_stream_state) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyDevice device = test_ctx_execution_device(ctx);
+  int64_t shape[] = {4};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, shape, 1, device);
+  PolyTensorCapture *capture = poly_tensor_capture_begin_seeded(ctx, 42);
+  ASSERT_NOT_NULL(capture);
+  PolyTensor *random = poly_tensor_rand(ctx, shape, 1, POLY_FLOAT32, device, 1);
+  PolyTensor *out = poly_tensor_alu2(ctx, POLY_OP_ADD, x, random);
+  ASSERT_NOT_NULL(out);
+  PolyTensor *state[2], *wrapped;
+  ASSERT_EQ(poly_tensor_capture_rng(capture, 0, &state[0], &state[1]), device);
+  ASSERT_INT_EQ(poly_tensor_capture_wrap(capture, state, (int[]){1, 1}, 2, &out, 1, &wrapped), 0);
+  poly_tensor_capture_end(capture);
+  PolyBindingSpec bindings[] = {
+      {"x", POLY_ROLE_INPUT, x, 0},
+      {"seed", POLY_ROLE_AUX, state[0], 0},
+      {"counter", POLY_ROLE_AUX, state[1], 0},
+      {"out", POLY_ROLE_OUTPUT, wrapped, 0}};
+  const char *inputs[] = {"x"}, *outputs[] = {"out"};
+  PolyEntrypointSpec ep = {
+      .name = "forward", .inputs = inputs, .n_inputs = 1, .outputs = outputs, .n_outputs = 1};
+  PolyDiagnostic error = {0};
+  PolyModel *model = poly_model_from_bindings(ctx, bindings, 4, &ep, 1, NULL, &error);
+  if (!model) fprintf(stderr, "%s\n", error.message);
+  ASSERT_NOT_NULL(model);
+  float values[4] = {0};
+  PolyIOBinding io = POLY_IO_BINDING_ARRAY("x", values, POLY_FLOAT32);
+  for (uint32_t i = 1; i <= 2; i++) {
+    uint32_t count[2];
+    ASSERT_INT_EQ(poly_model_call(model, "forward", &io, 1), 0);
+    ASSERT_INT_EQ(poly_model_read_buf(model, 2, count, sizeof(count)), 0);
+    ASSERT_INT_EQ(count[0], 4 * i);
+    ASSERT_INT_EQ(count[1], 0);
+  }
+  poly_model_free(model);
+  poly_tensor_release(wrapped);
+  poly_tensor_release(out);
+  poly_tensor_release(random);
+  poly_tensor_release(state[0]);
+  poly_tensor_release(state[1]);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(model, stochastic_output_effect_requires_named_rng_state) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

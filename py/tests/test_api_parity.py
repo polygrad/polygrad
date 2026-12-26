@@ -1047,8 +1047,12 @@ def test_random_counter_and_tinyjit_replay_match_pinned_tinygrad():
                 continue
             pair_ops.add(uop)
             pair_stack.extend(uop.src)
-        assert sum(uop.op_name == 'AFTER' for uop in pair_ops) == 2
-        assert sum(uop.op_name == 'STORE' for uop in pair_ops) == 2
+        # v0.15 advances one uint64 counter and clones each draw into its own storage.
+        for op in ('AFTER', 'STORE'):
+            targets = [u.src[0] for u in pair_ops if u.op_name == op]
+            assert len(targets) == 4
+            assert sum(t.dtype == dtypes.uint64 and t.shape == (1,) for t in targets) == 2
+            assert sum(t.dtype == dtypes.float32 and t.shape == (8,) for t in targets) == 2
         np.testing.assert_array_equal(pair.numpy(), expected[:2].reshape(-1))
 
         Tensor.manual_seed(201)

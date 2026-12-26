@@ -468,9 +468,9 @@ function createBoundTensorClass(runtime) {
       if (tensor) ffi.poly_tensor_release(tensor)
     }
   }
-  function realizationHandles(tensors) {
+  function tensorHandles(tensors) {
     // Separate Wasm heaps can issue the same pointer. Validate the runtime
-    // before handing any handle to the core, which groups equal expressions.
+    // before handing any handle to the core.
     return tensors.map(t => {
       if (t._rt !== _runtime) throw new Error('Tensor belongs to another Runtime')
       t._requireLive()
@@ -1163,7 +1163,7 @@ function createBoundTensorClass(runtime) {
 
     realize(...lst) {
       requireSyncHostBridge('realize()', 'realizeAsync()')
-      const handles = realizationHandles([this, ...lst])
+      const handles = tensorHandles([this, ...lst])
       if (!ffi.poly_realize_tensors) throw new Error('poly_realize_tensors is required')
       const realized = ffi.poly_realize_tensors(this._ctx, handles)
       if (realized?.length !== handles.length) throw new Error('poly_realize_tensors failed')
@@ -1180,7 +1180,7 @@ function createBoundTensorClass(runtime) {
     }
 
     async _realizeAsyncUnleased(...lst) {
-      await Tensor._coreRealizeBatchAsync(this._ctx, realizationHandles([this, ...lst]))
+      await Tensor._coreRealizeBatchAsync(this._ctx, tensorHandles([this, ...lst]))
       return this
     }
 
@@ -3971,6 +3971,12 @@ function createBoundTensorClass(runtime) {
     static manual_seed(seed = 0) {
       // Pinned tinygrad tensor.py:475-504 resets all per-device RNG versions.
       ffi.poly_tensor_manual_seed(liveCore().ctx, Math.trunc(Number(seed)))
+    }
+
+    static random_bits(key, counter, num) {
+      const [k, c] = tensorHandles([key, counter])
+      if (!Number.isSafeInteger(num)) throw new TypeError('num must be a safe integer')
+      return key._makeResultFromCore(ffi.poly_tensor_random_bits(key._ctx, k, c, num))
     }
 
     static rand(...args) {

@@ -390,6 +390,8 @@ def bind(lib):
     lib.poly_tensor_qr_stable.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
     lib.poly_tensor_quick_gelu.restype = ctypes.c_void_p
     lib.poly_tensor_quick_gelu.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_random_bits.restype = ctypes.c_void_p
+    lib.poly_tensor_random_bits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
     lib.poly_tensor_rebind_jit_view.restype = ctypes.c_void_p
     lib.poly_tensor_rebind_jit_view.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_reciprocal.restype = ctypes.c_void_p

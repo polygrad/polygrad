@@ -3668,6 +3668,12 @@ class Tensor:
         )
 
     @staticmethod
+    def random_bits(key, counter, num):
+        core = _ffi._lib.poly_tensor_random_bits(
+            key._ctx, key._tensor, counter._tensor, _require_i64(num, 'num'))
+        return key._make_result_from_core(core, None)
+
+    @staticmethod
     def rand(*shape, **kwargs):
         unknown = kwargs.keys() - {'dtype', 'device', 'contiguous', '_ctx'}
         if unknown:

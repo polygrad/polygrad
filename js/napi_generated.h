@@ -3611,6 +3611,21 @@ static napi_value napi_poly_tensor_quick_gelu(napi_env env, napi_callback_info i
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_tensor_quick_gelu(a0, a1));
 }
+static napi_value napi_poly_tensor_random_bits(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_tensor_random_bits: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  int64_t a3;
+  if (!generated_read_int64_t(env, argv[3], &a3)) return NULL;
+  return make_external(env, poly_tensor_random_bits(a0, a1, a2, a3));
+}
 static napi_value napi_poly_tensor_rebind_jit_view(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;

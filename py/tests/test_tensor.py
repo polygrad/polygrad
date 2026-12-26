@@ -3372,6 +3372,15 @@ print('leaving_live_instance')
         assert t.to('cuda').uop.raw == t.uop.raw
         np.testing.assert_allclose(t.numpy(), np.arange(5, dtype=np.float32))
 
+    def test_random_bits_explicit_counter(self):
+        key = Tensor([2, 4], dtype=dtypes.uint32).realize()
+        counter = Tensor([2**32-1, 8], dtype=dtypes.uint32).realize()
+        assert Tensor.random_bits(key, counter, 0).shape == (0,)
+        bits = Tensor.random_bits(key, counter, 5)
+        assert bits.dtype == dtypes.uint32
+        assert bits.tolist() == [3773166357, 1213101594, 4135231663, 2095416054, 2523366721]
+        assert counter.tolist() == [2**32-1, 8]
+
     def test_rand_manual_seed_deterministic(self):
         Tensor.manual_seed(42)
         a = Tensor.rand(5).numpy()

@@ -1214,6 +1214,13 @@ PolyTensor *poly_tensor_conv2d_dtype(
 );
 PolyTensor *poly_tensor_cast(PolyCtx *ctx, PolyTensor *src, PolyDType dtype);
 PolyTensor *poly_tensor_bitcast(PolyCtx *ctx, PolyTensor *src, PolyDType dtype);
+/* Stateless RandMixin.random_bits. The key and counter are two uint32 words each. */
+PolyTensor *poly_tensor_random_bits(
+    PolyCtx *ctx,
+    PolyTensor *key,
+    PolyTensor *counter,
+    int64_t num
+);
 PolyTensor *poly_tensor_rand(
     PolyCtx *ctx,
     const int64_t *dims,

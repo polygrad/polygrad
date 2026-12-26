@@ -2753,10 +2753,10 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   return *p && (!logical || *l);
 }
 
-/* Backward accumulates by UOp. Give equal parameter initializers distinct
- * lazy STOREs before the forward pass, without changing unrelated roots. */
-static bool tensor_parameter_store(PolyCtx *ctx, PolyTensor *t) {
-  PolyUOp *l = t->uop_logical, *p = t->uop_physical;
+/* Initialize private storage without changing any other occurrence of
+ * the same source expression. Backward accumulates by UOp identity. */
+static bool tensor_initialize(PolyCtx *ctx, PolyTensor *t, PolyTensor *value) {
+  PolyUOp *l = value->uop_logical, *p = value->uop_physical;
   return tensor_assign_clone(ctx, t->device, &l, &p) &&
          !poly_tensor_replace_roots(ctx, t, l, p, t->role, t->device);
 }
@@ -2791,8 +2791,8 @@ int poly_tensor_prepare_parameters(PolyCtx *ctx, PolyTensor **params, int n) {
     uint32_t h = poly_ptr_hash(u);
     PolyTensor *first = poly_map_get(seen, h, u, poly_ptr_eq);
     if (!first && !poly_map_try_set(seen, h, u, t, poly_ptr_eq)) goto done;
-    if (first && first->uop_physical == u && !tensor_parameter_store(ctx, first)) goto done;
-    if (first && t->uop_physical == u && !tensor_parameter_store(ctx, t)) goto done;
+    if (first && first->uop_physical == u && !tensor_initialize(ctx, first, first)) goto done;
+    if (first && t->uop_physical == u && !tensor_initialize(ctx, t, t)) goto done;
   }
   rc = 0;
 done:
@@ -6287,21 +6287,21 @@ static PolyTensor *rng_local(PolyTensor *src, PolyTensor *result) {
   return result;
 }
 
-/* Core-owned storage for the two uint32 seed/counter words. The backing bytes
- * live in the context arena, while the ordinary HOST BUFFER -> COPY(device)
- * topology stays identical to Tensor([..], device=.., dtype=uint32). */
+/* Each device starts with two seed words and a single uint64 counter.
+ * Captured Models retain their portable pair of uint32 counter words. */
 static PolyTensor *rng_tensor_from_words(
     PolyCtx *ctx,
     uint32_t word0,
     uint32_t word1,
+    PolyDType dtype,
     PolyDevice device
 ) {
-  uint32_t *data = poly_arena_alloc(ctx->arena, 2 * sizeof(*data), _Alignof(uint32_t));
+  uint32_t *data = poly_arena_alloc(ctx->arena, 2 * sizeof(*data), _Alignof(uint64_t));
   if (!data) return NULL;
   data[0] = word0;
   data[1] = word1;
-  int64_t shape[1] = {2};
-  PolyTensor *source = poly_tensor_from_host(ctx, data, 2 * sizeof(*data), POLY_UINT32, shape, 1);
+  int64_t shape[] = {8 / poly_dtype_itemsize(dtype)};
+  PolyTensor *source = poly_tensor_from_host(ctx, data, 2 * sizeof(*data), dtype, shape, 1);
   return source ? rng_local(source, poly_tensor_to_device(ctx, source, device)) : NULL;
 }
 
@@ -6459,6 +6459,20 @@ static PolyTensor *rng_random_bits(
   return out;
 }
 
+PolyTensor *poly_tensor_random_bits(
+    PolyCtx *ctx,
+    PolyTensor *key,
+    PolyTensor *counter,
+    int64_t num
+) {
+  if (!poly_tensor_roots_owned_by_ctx(ctx, key) || !poly_tensor_roots_owned_by_ctx(ctx, counter))
+    return NULL;
+  uint64_t first = ctx->next_tensor_order;
+  PolyTensor *bits = rng_random_bits(ctx, key, counter, num > 0 ? (uint64_t)num : 0);
+  tensor_release_temporaries(ctx, first, &bits, 1);
+  return bits;
+}
+
 static PolyTensor *rng_bits_to_one_two(PolyCtx *ctx, PolyTensor *bits, PolyDType dtype) {
   int itemsize = poly_dtype_itemsize(dtype);
   int nmant = poly_dtype_eq(dtype, POLY_FLOAT16)    ? 10
@@ -6510,47 +6524,28 @@ static PolyTensor *rng_bits_to_rand(
                      : NULL;
 }
 
-static PolyTensor *rng_advance_counter_parts(
-    PolyCtx *ctx,
-    PolyTensor *counter,
-    PolyTensor *low_add,
-    PolyTensor *high_add
-) {
-  PolyTensor *low0 = rng_getitem_1d(ctx, counter, 0, 1, false);
-  PolyTensor *high0 = rng_getitem_1d(ctx, counter, 1, 2, false);
-  PolyTensor *new_low = low0 && low_add ? poly_tensor_alu2(ctx, POLY_OP_ADD, low0, low_add) : NULL;
-  PolyTensor *counter0 = rng_getitem_1d(ctx, counter, 0, 1, true);
-  PolyTensor *carry =
-      new_low && counter0 ? poly_tensor_alu2(ctx, POLY_OP_CMPLT, new_low, counter0) : NULL;
-  PolyTensor *new_high =
-      high0 && high_add ? poly_tensor_alu2(ctx, POLY_OP_ADD, high0, high_add) : NULL;
-  new_high = new_high && carry ? poly_tensor_alu2(ctx, POLY_OP_ADD, new_high, carry) : NULL;
-  PolyTensor *new_counter = new_low && new_high ? rng_cat2(ctx, new_low, new_high) : NULL;
-  if (!new_counter || !poly_tensor_assign(ctx, counter, new_counter)) return NULL;
-
-  PolyTensor *low = rng_getitem_1d(ctx, counter, 0, 1, false);
-  low = low && low_add ? poly_tensor_alu2(ctx, POLY_OP_SUB, low, low_add) : NULL;
-  PolyTensor *high = rng_getitem_1d(ctx, counter, 1, 2, false);
-  high = high && high_add ? poly_tensor_alu2(ctx, POLY_OP_SUB, high, high_add) : NULL;
-  counter0 = rng_getitem_1d(ctx, counter, 0, 1, true);
-  carry = counter0 && low_add ? poly_tensor_alu2(ctx, POLY_OP_CMPLT, counter0, low_add) : NULL;
-  high = high && carry ? poly_tensor_alu2(ctx, POLY_OP_SUB, high, carry) : NULL;
-  return low && high ? rng_cat2(ctx, low, high) : NULL;
-}
-
-static PolyTensor *rng_advance_counter(PolyCtx *ctx, PolyTensor *counter, uint64_t num) {
-  /* The persistent counter keeps its wrapper-local retention contract across
-   * caller policy changes. Its assignment needs a matching logical RHS; the
-   * random result is constructed later under the caller's policy. Never
-   * reconstruct a logical graph for a counter created under NEVER. */
+/* Tensor._next_counter. Keep the write and subtraction in the same graph.
+ * Convert the Model counter at the storage boundary only. */
+static PolyTensor *rng_advance_counter(PolyCtx *ctx, PolyTensor *counter, PolyUOp *num) {
+  if (!num) return NULL;
   PolyLogicalPolicy policy = ctx->logical_policy;
   ctx->logical_policy = counter->logical_policy;
-  PolyTensor *out = rng_advance_counter_parts(
-      ctx, counter, rng_weakint(ctx, (int64_t)(num & UINT32_MAX)),
-      rng_weakint(ctx, (int64_t)(num >> 32))
-  );
+  PolyTensor *increment = rng_tensor_result(ctx, num, num, counter->device);
+  PolyDType storage = counter->uop_physical->dtype;
+  PolyTensor *value = rng_local(counter, poly_tensor_bitcast(ctx, counter, POLY_UINT64));
+  PolyTensor *next = value ? poly_tensor_alu2(ctx, POLY_OP_ADD, value, increment) : NULL;
+  PolyTensor *stored = next ? rng_local(next, poly_tensor_bitcast(ctx, next, storage)) : NULL;
+  /* The first device draw initializes private state. A Model already
+   * names its counter and must write back to that binding. */
+  bool first = !ctx->tensor_capture && counter->uop_physical->op == POLY_OP_COPY;
+  bool written = stored && (first ? tensor_initialize(ctx, counter, stored)
+                                  : poly_tensor_assign(ctx, counter, stored) != NULL);
+  PolyTensor *current =
+      written ? rng_local(counter, poly_tensor_bitcast(ctx, counter, POLY_UINT64)) : NULL;
+  PolyTensor *prev = current ? poly_tensor_alu2(ctx, POLY_OP_SUB, current, increment) : NULL;
+  PolyTensor *result = prev ? poly_tensor_bitcast(ctx, prev, POLY_UINT32) : NULL;
   ctx->logical_policy = policy;
-  return out;
+  return result;
 }
 
 static PolyRngDeviceState *rng_device_state(PolyCtx *ctx, PolyDevice device) {
@@ -6566,9 +6561,10 @@ static PolyRngDeviceState *rng_device_state(PolyCtx *ctx, PolyDevice device) {
   *state = (PolyRngDeviceState){
       .device_uop = device_uop,
       .seed = rng_tensor_from_words(
-          ctx, rng_device_seed_low32(ordinal), (uint32_t)ctx->rng_seed, device
+          ctx, rng_device_seed_low32(ordinal), (uint32_t)ctx->rng_seed, POLY_UINT32, device
       ),
-      .counter = rng_tensor_from_words(ctx, 0, 0, device),
+      .counter =
+          rng_tensor_from_words(ctx, 0, 0, ctx->tensor_capture ? POLY_UINT32 : POLY_UINT64, device),
   };
   if (!state->seed || !state->counter) return NULL;
   poly_map_set(ctx->rng_states, poly_ptr_hash(device_uop), device_uop, state, poly_ptr_eq);
@@ -6907,7 +6903,16 @@ static bool rng_rand_num(const int64_t *dims, int ndim, PolyDType dtype, uint64_
   return true;
 }
 
-/* Current RandMixin._rand: random_bits -> _bits_to_rand -> contiguous
+/* The physical clone gets writable storage. Its portable counterpart
+ * materializes a temporary so only seed and counter require Model bindings. */
+static PolyTensor *rng_materialize(PolyCtx *ctx, PolyTensor *draw) {
+  PolyUOp *p = draw->uop_physical;
+  if (!tensor_assign_clone(ctx, draw->device, NULL, &p)) return NULL;
+  PolyUOp *l = draw->uop_logical ? poly_uop_contiguous(ctx, draw->uop_logical) : NULL;
+  return poly_tensor_unary_result(ctx, draw, l, p);
+}
+
+/* Current RandMixin._rand: random_bits -> _bits_to_rand -> clone
  * (mixin/rand.py:35-39). */
 static PolyTensor *rng_rand(
     PolyCtx *ctx,
@@ -6921,7 +6926,7 @@ static PolyTensor *rng_rand(
 ) {
   PolyTensor *bits = rng_random_bits(ctx, key, counter, num);
   PolyTensor *out = bits ? rng_bits_to_rand(ctx, bits, dims, ndim, dtype) : NULL;
-  return out && contiguous ? poly_tensor_contiguous(ctx, out) : out;
+  return out && contiguous ? rng_materialize(ctx, out) : out;
 }
 
 /* Current Tensor.rand combines Tensor._next_counter with RandMixin._rand
@@ -6937,7 +6942,8 @@ static PolyTensor *rng_tensor_rand_from_state(
 ) {
   uint64_t num = 0;
   if (!ctx || !key || !counter_state || !rng_rand_num(dims, ndim, dtype, &num)) return NULL;
-  PolyTensor *counter = rng_advance_counter(ctx, counter_state, num);
+  PolyTensor *counter =
+      rng_advance_counter(ctx, counter_state, poly_uop_const_int(ctx, (int64_t)num));
   return counter ? rng_rand(ctx, key, counter, dims, ndim, dtype, num, contiguous) : NULL;
 }
 
@@ -7045,10 +7051,7 @@ PolyTensor *poly_tensor_rand_like_dtype(
   PolyRngDeviceState *state = rng_device_state(ctx, device);
   PolyTensor *out = NULL;
   if (!state) goto done;
-  PolyTensor *increment = rng_tensor_result(ctx, num, num, device);
-  PolyTensor *counter =
-      increment ? rng_advance_counter_parts(ctx, state->counter, increment, rng_weakint(ctx, 0))
-                : NULL;
+  PolyTensor *counter = rng_advance_counter(ctx, state->counter, num);
   PolyTensor *low = counter ? rng_getitem_1d(ctx, counter, 0, 1, false) : NULL;
   PolyTensor *high = counter ? rng_getitem_1d(ctx, counter, 1, 2, false) : NULL;
   PolyTensor *key = low && high ? rng_threefry_random_bits(ctx, state->seed, low, high) : NULL;
@@ -7067,7 +7070,7 @@ PolyTensor *poly_tensor_rand_like_dtype(
   values = values ? rng_local(values, poly_tensor_shrink_uop(ctx, values, &zero, &numel, 1)) : NULL;
   values = values ? poly_tensor_alu2(ctx, POLY_OP_SUB, values, rng_weakint(ctx, 1)) : NULL;
   out = values ? rng_local(values, poly_tensor_reshape_uop(ctx, values, dims, ndim)) : NULL;
-  if (out && contiguous) out = poly_tensor_contiguous(ctx, out);
+  if (out && contiguous) out = rng_materialize(ctx, out);
 done:;
   PolyTensor *keep[] = {out, state ? state->seed : NULL, state ? state->counter : NULL};
   tensor_release_temporaries(ctx, first_order, keep, 3);
@@ -7154,8 +7157,9 @@ static PolyTensor *rng_tensor_rand_from_seed(
   if (!ctx) return NULL;
   PolyDevice device = poly_ctx_get_preferred_device(ctx);
   if (!poly_device_can_execute(device)) device = poly_device_default();
-  PolyTensor *key = rng_tensor_from_words(ctx, rng_device_seed_low32(0), (uint32_t)seed, device);
-  PolyTensor *counter = rng_tensor_from_words(ctx, 0, 0, device);
+  PolyTensor *key =
+      rng_tensor_from_words(ctx, rng_device_seed_low32(0), (uint32_t)seed, POLY_UINT32, device);
+  PolyTensor *counter = rng_tensor_from_words(ctx, 0, 0, POLY_UINT64, device);
   return key && counter
              ? rng_tensor_rand_from_state(ctx, key, counter, shape, ndim, dtype, contiguous)
              : NULL;

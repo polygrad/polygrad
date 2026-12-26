@@ -4494,11 +4494,42 @@ TEST(tensor, host_array_stages_creation_device_before_requested_copy) {
   PASS();
 }
 
+TEST(tensor, random_bits_uses_explicit_counter_without_writing_it) {
+  PolyCtx *ctx = poly_ctx_new(), *other = poly_ctx_new();
+  uint32_t key[] = {2, 4}, count[] = {UINT32_MAX, 8}, got[5];
+  uint32_t expected[] = {3773166357u, 1213101594u, 4135231663u, 2095416054u, 2523366721u};
+  int64_t shape[] = {2};
+  PolyTensor *k = poly_tensor_empty(ctx, POLY_UINT32, shape, 1, POLY_DEVICE_CPU);
+  PolyTensor *c = poly_tensor_empty(ctx, POLY_UINT32, shape, 1, POLY_DEVICE_CPU);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, k->uop_physical, key, sizeof(key)), 0);
+  ASSERT_INT_EQ(poly_buffer_write(ctx, c->uop_physical, count, sizeof(count)), 0);
+  ASSERT_TRUE(!poly_tensor_random_bits(other, k, c, 5));
+  PolyTensor *short_input = poly_tensor_empty(ctx, POLY_UINT32, (int64_t[]){1}, 1, POLY_DEVICE_CPU);
+  ASSERT_TRUE(!poly_tensor_random_bits(ctx, short_input, c, 5));
+  ASSERT_TRUE(!poly_tensor_random_bits(ctx, k, short_input, 5));
+  poly_tensor_release(short_input);
+  PolyTensor *bits = poly_tensor_random_bits(ctx, k, c, 5);
+  ASSERT_NOT_NULL(bits);
+  ASSERT_INT_EQ(count_op_in_root(ctx, bits->uop_physical, POLY_OP_THREEFRY), 2);
+  ASSERT_INT_EQ(count_op_in_root(ctx, bits->uop_physical, POLY_OP_STORE), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, bits, got, sizeof(got)), 0);
+  ASSERT_TRUE(!memcmp(got, expected, sizeof(got)));
+  ASSERT_INT_EQ(poly_tensor_read(ctx, c, got, sizeof(count)), 0);
+  ASSERT_TRUE(!memcmp(got, count, sizeof(count)));
+  poly_tensor_release(bits);
+  poly_tensor_release(k);
+  poly_tensor_release(c);
+  PolyCtxStats stats;
+  ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
+  ASSERT_INT_EQ(stats.tensor_records, 0);
+  poly_ctx_destroy(other);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, stateful_rand_matches_pinned_graph_and_values) {
-  /* Pinned Tensor._next_counter plus RandMixin._rand
-   * (tensor.py:493-504, mixin/rand.py:12-39): one public draw advances the
-   * storage-backed uint32 counter through AFTER/STORE and emits two THREEFRY
-   * nodes. The exact float32 values below are the pinned seed-1337 CPU words. */
+  /* Tensor._next_counter writes the uint64 counter. RandMixin._rand
+   * clones the result of the two THREEFRY operations into its own storage. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   int f32_id = poly_dtype_id_by_name("float32");
@@ -4506,8 +4537,9 @@ TEST(tensor, stateful_rand_matches_pinned_graph_and_values) {
   poly_tensor_manual_seed(ctx, 1337);
   PolyTensor *first = poly_tensor_rand_by_id(ctx, shape, 1, f32_id, POLY_DEVICE_CPU, 1);
   ASSERT_NOT_NULL(first);
-  ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_AFTER), 1);
-  ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_STORE), 1);
+  ASSERT_INT_EQ(first->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_AFTER), 2);
+  ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_STORE), 2);
   ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_THREEFRY), 2);
   ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_physical, POLY_OP_COPY), 2);
   ASSERT_INT_EQ(count_op_in_root(ctx, first->uop_logical, POLY_OP_COPY), 0);
