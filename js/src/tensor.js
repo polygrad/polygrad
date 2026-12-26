@@ -1401,6 +1401,13 @@ function createBoundTensorClass(runtime) {
       return withTensorAsync([this], () => this.detach())
     }
 
+    asParam(slot) {
+      const u = this.uop.paramLike(slot)
+      try { return new Tensor(u, { device: this._device }) } finally { u.dispose() }
+    }
+
+    as_param(slot) { return this.asParam(slot) }
+
     clone(device) {
       this._requireLive()
       const dev = normalizeDevice(device == null ? this._device : device)

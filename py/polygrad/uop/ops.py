@@ -552,6 +552,13 @@ class UOp:
         raw = _ffi._lib.poly_uop_contiguous(self.ctx, self.raw)
         return UOp(self.ctx, raw) if raw else None
 
+    def param_like(self, slot, name=None):
+        self._checked()
+        raw = _ffi._lib.poly_uop_param_like(self.ctx, int(slot), self.raw, None if name is None else name.encode())
+        if not raw:
+            raise RuntimeError(f'cannot create parameter for {self.dtype}')
+        return self._wrap(raw)
+
     @staticmethod
     def placeholder_like(uop, slot=0):
         """Mirrors tinygrad's UOp.placeholder_like for custom-kernel bodies."""

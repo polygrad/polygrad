@@ -6928,6 +6928,17 @@ class TestDevice:
         assert old.tolist() == [1, 2, 3]
         assert x.tolist() == [11, 12, 13, 14]
 
+    @pytest.mark.parametrize("shape", [(), (6,), (2, 3)])
+    def test_as_param_restores_shape_over_flat_storage(self, shape):
+        x = Tensor.empty(shape, device="CPU:1")
+        p = x.as_param(3)
+        assert p.device == x.device and p.shape == shape and p.dtype == x.dtype
+        assert p.uop.base.op_name == 'PARAM' and p.uop.base.arg.slot == 3
+        assert p.uop.base.shape == ((6,) if shape else ())
+        assert x.uop.param_like(1, name='data').base.arg.name == 'data'
+        with pytest.raises(RuntimeError, match='parameter'):
+            Tensor(2).as_param(3)
+
     def test_creation_clone_and_force_preserve_cpu_ordinal(self):
         a = Tensor([1., 2.], device='cpu:1').realize()
         b = a.clone()

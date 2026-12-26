@@ -1450,6 +1450,9 @@ class Tensor:
         core = _ffi._lib.poly_tensor_contiguous_backward(self._ctx, self._tensor)
         return self._make_result_from_core(core, self.shape)
 
+    def as_param(self, slot):
+        return Tensor(self.uop.param_like(slot), device=self._device)
+
     def _clone_value(self, device=None):
         from .device import Device
 

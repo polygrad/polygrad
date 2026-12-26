@@ -522,6 +522,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_nll_loss: (a0, a1, a2, a3, a4, a5) => Module._poly_uop_nll_loss((a0 || 0), (a1 || 0), (a2 || 0), (a3 || 0), (a4 || 0), Number(a5)),
   poly_uop_one_hot: (a0, a1, a2) => Module._poly_uop_one_hot((a0 || 0), (a1 || 0), integer64(a2, false)),
   poly_uop_param: (a0, a1, a2) => Module._poly_uop_param((a0 || 0), Number(a1), (a2 || 0)),
+  poly_uop_param_like: (a0, a1, a2, a3) => Module.ccall('poly_uop_param_like', 'number', ["number", "number", "number", "string"], [(a0 || 0), Number(a1), (a2 || 0), a3]),
   poly_uop_placeholder_like: (a0, a1, a2) => Module._poly_uop_placeholder_like((a0 || 0), (a1 || 0), Number(a2)),
   poly_uop_quick_gelu: (a0, a1) => Module._poly_uop_quick_gelu((a0 || 0), (a1 || 0)),
   poly_uop_range_by_id: (a0, a1, a2, a3) => Module._poly_uop_range_by_id((a0 || 0), integer64(a1, false), integer64(a2, false), Number(a3)),

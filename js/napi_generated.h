@@ -6601,6 +6601,34 @@ static napi_value napi_poly_uop_param(napi_env env, napi_callback_info info) {
   PolyUOp *a2 = get_external_nullable(env, argv[2]);
   return make_external(env, poly_uop_param(a0, a1, a2));
 }
+static napi_value napi_poly_uop_param_like(napi_env env, napi_callback_info info) {
+  napi_value argv[4];
+  size_t argc = 4;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 4) {
+    napi_throw_type_error(env, NULL, "poly_uop_param_like: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  int32_t a1;
+  napi_value v1;
+  NAPI_CALL(env, napi_coerce_to_number(env, argv[1], &v1));
+  NAPI_CALL(env, napi_get_value_int32(env, v1, &a1));
+  PolyUOp *a2 = get_external_nullable(env, argv[2]);
+  char *a3 = NULL;
+  size_t bytes3;
+  napi_status status3 = napi_get_value_string_utf8(env, argv[3], NULL, 0, &bytes3);
+  if (status3 == napi_ok && (a3 = malloc(bytes3 + 1)))
+    status3 = napi_get_value_string_utf8(env, argv[3], a3, bytes3 + 1, NULL);
+  if (status3 != napi_ok || !a3) {
+    free(a3);
+    napi_throw_type_error(env, NULL, "expected a UTF-8 string");
+    return NULL;
+  }
+  void *result = poly_uop_param_like(a0, a1, a2, a3);
+  free(a3);
+  return make_external(env, result);
+}
 static napi_value napi_poly_uop_placeholder_like(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;

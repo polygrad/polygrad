@@ -772,6 +772,8 @@ def bind(lib):
     lib.poly_uop_one_hot.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
     lib.poly_uop_param.restype = ctypes.c_void_p
     lib.poly_uop_param.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+    lib.poly_uop_param_like.restype = ctypes.c_void_p
+    lib.poly_uop_param_like.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p]
     lib.poly_uop_placeholder_like.restype = ctypes.c_void_p
     lib.poly_uop_placeholder_like.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_uop_quick_gelu.restype = ctypes.c_void_p

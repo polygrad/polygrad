@@ -7003,6 +7003,15 @@ async function runTensorTests(pg, createRuntime) {
     } finally { a.dispose(); v.dispose() }
   })
 
+  await test('asParam keeps the source shape and device', async () => {
+    const x = Tensor.empty(2, 3)
+    const p = x.asParam(3)
+    try {
+      assertShape(p.shape, [2, 3])
+      assert(p.device === x.device && p.dtype === x.dtype, 'parameter metadata')
+    } finally { x.dispose(); p.dispose() }
+  })
+
   await test('clone and assign preserve CPU ordinals', async () => {
     const a = new Tensor([1, 2], {device: 'cpu:1'})
     const b = a.clone()

@@ -145,6 +145,15 @@ class UOp {
 
   get storage_base() { return this.storageBase }
 
+  paramLike(slot, name = '') {
+    if (!Number.isInteger(slot) || slot < 0 || slot > 0x7fffffff) throw new RangeError('invalid parameter slot')
+    const raw = this.ffi.poly_uop_param_like(this.ctx, slot, this.raw, name)
+    if (!raw) throw new Error('cannot create parameter')
+    return new UOp(this.ctx, this.ffi, raw)
+  }
+
+  param_like(slot, name) { return this.paramLike(slot, name) }
+
   hasBufferIdentity() {
     if (!this.raw) return false
     return !!this.ffi.poly_uop_has_buffer_identity(this.raw)

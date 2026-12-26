@@ -807,6 +807,21 @@ static PolyMap *compute_gradient(
       for (int j = 0; j < n_needed; j++) {
         PolyUOp *body_grad = grad_get(body_grads, params_by_slot[needed_slots[j]]);
         if (!body_grad) continue;
+        /* The body differentiates flat PARAM storage. Restore the caller's
+         * shape before grad_add can interpret the flat extent as a broadcast. */
+        PolyUOp *arg = all_args[needed_slots[j]];
+        if (!shaped_edge_equal(ctx, arg, body_grad)) {
+          body_grad = poly_uop_view_like(ctx, body_grad, arg);
+          if (!body_grad) {
+            poly_map_destroy(body_grads);
+            free(params_by_slot);
+            free(needed_slots);
+            free(all_args);
+            free(grad_bodies);
+            free(grad_slots);
+            GRAD_REVERSE_FAIL();
+          }
+        }
         grad_bodies[n_grad_bodies] = body_grad;
         grad_slots[n_grad_bodies++] = needed_slots[j];
       }

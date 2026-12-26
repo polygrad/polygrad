@@ -693,13 +693,16 @@ TEST(codegen, packed_gemm_function_and_thread_boundaries) {
   PolyTensor *b = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1024, 72}, 2, POLY_DEVICE_CPU);
   PolyUOp *pa = poly_uop_param(ctx, 0, poly_tensor_uop_physical(a));
   PolyUOp *pb = poly_uop_param(ctx, 1, poly_tensor_uop_physical(b));
-  PolyParamArg arg = *pa->arg.param;
-  arg.device = NULL;
-  pa = poly_uop1(ctx, POLY_OP_PARAM, pa->dtype, pa->src[0], poly_arg_param(&arg));
-  arg = *pb->arg.param;
-  arg.device = NULL;
-  pb = poly_uop1(ctx, POLY_OP_PARAM, pb->dtype, pb->src[0], poly_arg_param(&arg));
-  PolyUOp *dot = poly_uop_dot(ctx, pa, pb);
+  PolyUOp *params[] = {pa, pb};
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *p = poly_uop_base(params[i]);
+    ASSERT_INT_EQ(p->op, POLY_OP_PARAM);
+    PolyParamArg arg = *p->arg.param;
+    arg.device = NULL;
+    PolyUOp *bare = poly_uop1(ctx, POLY_OP_PARAM, p->dtype, p->src[0], poly_arg_param(&arg));
+    params[i] = poly_uop_substitute(ctx, params[i], &p, &bare, 1);
+  }
+  PolyUOp *dot = poly_uop_dot(ctx, params[0], params[1]);
   PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, dot, poly_arg_none());
   PolyUOp *src[] = {body, poly_tensor_uop_physical(a), poly_tensor_uop_physical(b)};
   PolyCallInfo info = {.name = "matmul"};

@@ -473,7 +473,7 @@ static bool place_validate_value_function(PolyCtx *ctx, PolyUOp *fn) {
     if (u->op == POLY_OP_PARAM) {
       const PolyParamArg *p = u->arg.kind == POLY_ARG_PARAM ? u->arg.param : NULL;
       valid = p && !p->device && !p->device_is_tuple && !p->has_axis && p->slot >= 0 &&
-              p->slot < fn->n_src - 1 && place_binding_shape_eq(ctx, u, fn->src[1 + p->slot]);
+              p->slot < fn->n_src - 1 && poly_uop_param_argument(ctx, u, fn->src[1 + p->slot]);
     } else {
       valid = u == fn->src[0] || poly_opset_has(POLY_GROUP_ELEMENTWISE, u->op) ||
               poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || u->op == POLY_OP_CONST ||

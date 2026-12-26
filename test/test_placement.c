@@ -48,6 +48,24 @@ TEST(placement, bounded_views_preserve_launch_metadata_and_store_shape) {
   PASS();
 }
 
+TEST(placement, function_accepts_flat_storage_for_matrix_argument) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = placement_buffer(ctx, 6, POLY_DEVICE_AUTO);
+  PolyUOp *device_buf = placement_buffer(ctx, 6, POLY_DEVICE_INTERP);
+  PolyUOp *x = poly_uop_reshape(ctx, buf, (int64_t[]){2, 3}, 2);
+  PolyUOp *param = poly_uop_param(ctx, 0, x);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, poly_uop_base(param)), 1);
+  PolyCallInfo info = {.name = "portable", .precompile = true};
+  PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, param, poly_arg_none());
+  PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
+  PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, fn, poly_arg_int(0));
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store_val(ctx, x, out)), *placed = NULL;
+  ASSERT_INT_EQ(poly_place_roots(ctx, &sink, 1, &buf, &device_buf, 1, &placed), 0);
+  ASSERT_NOT_NULL(placed);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(placement, model_function_admits_only_closed_value_bodies) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = placement_buffer(ctx, 4, POLY_DEVICE_AUTO);

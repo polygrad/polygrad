@@ -3651,14 +3651,62 @@ PolyUOp *poly_uop_cast(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
 }
 
 /* Current Tinygrad UOp.param/param_like (tinygrad/uop/ops.py:1158-1162). */
+/* Params and empty tensors share v0.15 UOp.view_as: shape maximum
+ * storage first, then shrink to the runtime extents. */
+PolyUOp *poly_uop_view_as(
+    PolyCtx *ctx, PolyUOp *storage, const int64_t *maximum, PolyUOp **dims, int ndim
+) {
+  if (!storage || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim && !maximum)) return NULL;
+  PolyUOp *view = ndim == 1 ? storage : poly_uop_reshape(ctx, storage, maximum, ndim);
+  if (!view || !dims) return view;
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *starts[POLY_MAX_DIMS];
+  if (!zero) return NULL;
+  for (int i = 0; i < ndim; i++) starts[i] = zero;
+  return poly_uop_shrink_symbolic(ctx, view, starts, dims, ndim);
+}
+
+PolyUOp *poly_uop_view_like(PolyCtx *ctx, PolyUOp *storage, PolyUOp *like) {
+  PolyShape max = poly_uop_max_shape_cached(ctx, like);
+  if (!storage || max.ndim < 0 || max.ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *dims[POLY_MAX_DIMS];
+  bool symbolic = false;
+  for (int i = 0; i < max.ndim; i++) {
+    dims[i] = poly_uop_shape_dim(ctx, like, i);
+    if (!dims[i]) return NULL;
+    symbolic |= dims[i]->op != POLY_OP_CONST;
+  }
+  return poly_uop_view_as(ctx, storage, max.dims, symbolic ? dims : NULL, max.ndim);
+}
+
+/* Bind the storage underneath a function's PARAM views. Symbolic axes
+ * have maximum-size strides even when the argument is a compact expression. */
+PolyUOp *poly_uop_param_argument(PolyCtx *ctx, PolyUOp *param, PolyUOp *arg) {
+  if (!ctx || !param || !arg || !poly_dtype_eq(param->dtype, arg->dtype)) return NULL;
+  PolyShape p = poly_uop_max_shape_cached(ctx, param), a = poly_uop_max_shape_cached(ctx, arg);
+  if (p.ndim < 0 || a.ndim < 0 || a.ndim > POLY_MAX_DIMS) return NULL;
+  if (p.ndim != 1 || !a.ndim) return poly_shape_eq(p, a) ? arg : NULL;
+  if (p.dims[0] != poly_shape_numel(a)) return NULL;
+  PolyUOp *offset[POLY_MAX_DIMS], *size[POLY_MAX_DIMS];
+  for (int d = 0; d < a.ndim; d++) {
+    offset[d] = poly_uop_const_int(ctx, 0);
+    size[d] = poly_uop_const_int(ctx, a.dims[d]);
+  }
+  return poly_uop_flatten(ctx, poly_uop_pad_symbolic(ctx, arg, offset, size, a.ndim));
+}
+
 PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
+  return poly_uop_param_like(ctx, slot, like, NULL);
+}
+
+PolyUOp *poly_uop_param_like(PolyCtx *ctx, int slot, PolyUOp *like, const char *name) {
   PolyUOp *variable = poly_uop_is_bound_var(like) ? like->src[0] : like;
-  if (ctx && slot >= 0 && poly_uop_is_variable(variable)) {
+  if (ctx && slot >= 0 && (poly_uop_is_variable(variable) || poly_uop_is_alu_param(variable))) {
     PolyParamArg param_arg = *variable->arg.param;
-    char name[32];
-    snprintf(name, sizeof(name), "p%d", slot);
+    /* Lowering uses the scalar PARAM's expression, which defaults to p<slot>. */
+    char expr[32];
+    snprintf(expr, sizeof(expr), "p%d", slot);
     param_arg.slot = slot;
-    param_arg.name = name;
+    param_arg.name = name && *name ? name : expr;
     return poly_uop(
         ctx, POLY_OP_PARAM, variable->dtype, variable->src, variable->n_src,
         poly_arg_param(&param_arg)
@@ -3666,23 +3714,16 @@ PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
   }
   if (!ctx || slot < 0 || !like || poly_dtype_is_weak(like->dtype)) return NULL;
 
-  int ndim = poly_uop_ndim(ctx, like);
-  const int64_t *max_shape = poly_uop_max_shape_dims(ctx, like);
-  if (ndim < 0 || ndim > POLY_MAX_DIMS || (ndim > 0 && !max_shape)) return NULL;
-  PolyUOp *dim_src[POLY_MAX_DIMS];
-  for (int i = 0; i < ndim; i++) {
-    dim_src[i] = poly_uop_shape_dim(ctx, like, i);
-    if (!dim_src[i]) dim_src[i] = poly_uop_const_int(ctx, max_shape[i]);
-    if (!dim_src[i]) return NULL;
-  }
-  PolyUOp *shape = poly_shape_to_shape_arg(ctx, dim_src, ndim);
+  PolyShape max = poly_uop_max_shape_cached(ctx, like);
+  int64_t size = poly_shape_numel(max);
+  if (size < 0 || max.ndim < 0 || max.ndim > POLY_MAX_DIMS) return NULL;
+  PolyUOp *shape = poly_uop_static_shape_arg(ctx, &size, max.ndim != 0);
   if (!shape) return NULL;
-
   PolyUOp *device;
   if (!poly_uop_try_device(ctx, like, &device)) return NULL;
   PolyParamArg param_arg = {
       .slot = slot,
-      .name = NULL,
+      .name = name && *name ? name : NULL,
       .min_val = {.kind = POLY_ARG_NONE},
       .max_val = {.kind = POLY_ARG_NONE},
       .has_minmax = false,
@@ -3696,8 +3737,8 @@ PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
           device && device->arg.kind == POLY_ARG_STRING_TUPLE ? device->arg.string_tuple.n : 0,
       .device_is_tuple = device && device->arg.kind == POLY_ARG_STRING_TUPLE,
   };
-  PolyUOp *src[1] = {shape};
-  return poly_uop(ctx, POLY_OP_PARAM, like->dtype, src, 1, poly_arg_param(&param_arg));
+  PolyUOp *p = poly_uop1(ctx, POLY_OP_PARAM, like->dtype, shape, poly_arg_param(&param_arg));
+  return max.ndim ? poly_uop_view_like(ctx, p, like) : p;
 }
 
 PolyUOp *poly_uop_variable(

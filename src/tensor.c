@@ -1739,23 +1739,12 @@ static PolyUOp *tensor_empty_roots(
     *logical = poly_uop_new_logical_buffer_with_slot(ctx, scalar_dtype, numel, slot);
     if (!*logical) return NULL;
   }
-  if (ndim != 1 || max_shape[0] != numel) {
-    physical = poly_uop_reshape(ctx, physical, max_shape, ndim);
-    if (logical) *logical = poly_uop_reshape(ctx, *logical, max_shape, ndim);
-    if (!physical || (logical && !*logical)) return NULL;
-  }
   /* A symbolic size can carry effects even when its bounds agree. */
-  if (!symbolic) return physical;
-  PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
-  PolyUOp *starts[POLY_MAX_DIMS];
-  if (!zero) return NULL;
-  for (int i = 0; i < ndim; i++)
-    starts[i] = zero;
   if (logical) {
-    *logical = poly_uop_shrink_symbolic(ctx, *logical, starts, dims, ndim);
+    *logical = poly_uop_view_as(ctx, *logical, max_shape, symbolic ? dims : NULL, ndim);
     if (!*logical) return NULL;
   }
-  return poly_uop_shrink_symbolic(ctx, physical, starts, dims, ndim);
+  return poly_uop_view_as(ctx, physical, max_shape, symbolic ? dims : NULL, ndim);
 }
 
 static PolyTensor *tensor_empty_uop_result(

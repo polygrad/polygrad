@@ -755,6 +755,22 @@ TEST(uop, indexing_owner_consumer_map_deduplicates_edges) {
   PASS();
 }
 
+TEST(uop, function_gradient_recovers_argument_shape_from_flat_param) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {2, 3};
+  PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 6, POLY_DEVICE_CPU);
+  PolyUOp *x = poly_uop_reshape(ctx, buf, dims, 2);
+  PolyUOp *out = gradient_function_square(ctx, x), *grad = NULL;
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(poly_uop_grad_many(ctx, out, x, &x, 1, &grad), 0);
+  ASSERT_NOT_NULL(grad);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, grad), 2);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, grad)[0], 2);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, grad)[1], 3);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, graph_owner_function_compaction_failure_preserves_outputs) {
   for (int fail = 0; fail < 2; fail++) {
     PolyCtx *ctx = poly_ctx_new();

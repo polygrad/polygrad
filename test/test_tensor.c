@@ -2443,6 +2443,27 @@ TEST(tensor, joint_realization_copies_before_source_overwrite) {
   PASS();
 }
 
+TEST(tensor, as_param_uses_flat_storage_with_the_exact_device) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *dims[] = {poly_uop_const_int(ctx, 2), poly_uop_const_int(ctx, 3)};
+  PolyTensor *x = poly_tensor_empty_uop_name(ctx, POLY_FLOAT32, dims, 2, "CPU:1");
+  ASSERT_NOT_NULL(x);
+  PolyUOp *p = poly_uop_param(ctx, 2, x->uop_physical);
+  ASSERT_NOT_NULL(p);
+  ASSERT_INT_EQ(p->op, POLY_OP_RESHAPE);
+  ASSERT_INT_EQ(p->src[0]->op, POLY_OP_PARAM);
+  ASSERT_INT_EQ(p->src[0]->arg.param->slot, 2);
+  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, p, NULL), poly_device_uop_from_name(ctx, "CPU:1"));
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, p->src[0]), 1);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, p->src[0])[0], 6);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, p), 2);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, p)[0], 2);
+  ASSERT_INT_EQ(poly_uop_max_shape_dims(ctx, p)[1], 3);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, assign_moves_value_to_exact_destination) {
   PolyCtx *ctx = poly_ctx_new();
   float values[2] = {5, 6}, actual[2];

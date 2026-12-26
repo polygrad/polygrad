@@ -558,6 +558,12 @@ PolyUOp *poly_uop_variable(
     bool param
 );
 
+PolyUOp *poly_uop_view_as(
+    PolyCtx *ctx, PolyUOp *storage, const int64_t *maximum, PolyUOp **dims, int ndim
+);
+PolyUOp *poly_uop_view_like(PolyCtx *ctx, PolyUOp *storage, PolyUOp *like);
+PolyUOp *poly_uop_param_argument(PolyCtx *ctx, PolyUOp *param, PolyUOp *arg);
+PolyUOp *poly_uop_param_like(PolyCtx *ctx, int slot, PolyUOp *like, const char *name);
 PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like);
 
 bool poly_uop_is_variable(const PolyUOp *u);

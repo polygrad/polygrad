@@ -182,14 +182,15 @@ def test_function_precompile_backward_flag_does_not_change_forward():
 
 @pytest.mark.parametrize("forward", [False, True])
 @pytest.mark.parametrize("backward", [False, True])
-def test_function_precompile_gradients(forward, backward):
+@pytest.mark.parametrize("shape", [(2,), (2, 2)])
+def test_function_precompile_gradients(forward, backward, shape):
     # Pinned mixin/gradient.py:23-47 may reuse materialized forward outputs.
     # The unused third output has no upstream gradient or backward argument.
     @function(precompile=forward, precompile_backward=backward)
     def pair(x):
         return x.exp(), x * x, x + 1
 
-    a = np.array([0.25, 0.875], dtype=np.float32)
+    a = np.resize(np.array([0.25, 0.875], dtype=np.float32), shape)
     x = Tensor(a).realize()
     p, q, _ = pair(x)
     grad, = (p + q).sum().gradient(x)

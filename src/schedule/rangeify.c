@@ -1377,17 +1377,12 @@ static PolyUOp *rangeify_resolve_function(PolyCtx *ctx, PolyUOp *call) {
     int param_axis = -1, arg_axis = -1;
     bool param_has_axis = poly_uop_axis(ctx, param, &param_axis);
     bool arg_has_axis = poly_uop_axis(ctx, arg, &arg_axis);
-    PolyShape param_shape = poly_uop_max_shape_cached(ctx, param);
-    PolyShape arg_shape = poly_uop_max_shape_cached(ctx, arg);
-    if (!arg || param_has_axis != arg_has_axis || (param_has_axis && param_axis != arg_axis) ||
-        param_shape.ndim < 0 || arg_shape.ndim != param_shape.ndim ||
-        !poly_dtype_eq(param->dtype, arg->dtype)) {
+    if (param_has_axis != arg_has_axis || (param_has_axis && param_axis != arg_axis) ||
+        !(arg = poly_uop_param_argument(ctx, param, arg))) {
       ok = false;
       break;
     }
-    for (int d = 0; d < param_shape.ndim; d++)
-      if (param_shape.dims[d] != arg_shape.dims[d]) ok = false;
-    if (ok) poly_map_set(sub_map, poly_ptr_hash(param), param, arg, poly_ptr_eq);
+    poly_map_set(sub_map, poly_ptr_hash(param), param, arg, poly_ptr_eq);
   }
 
   for (int i = 0; ok && i < n_topo; i++) {
