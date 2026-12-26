@@ -395,19 +395,20 @@ class UOp {
   shr(other) { return this._alu2('SHR', other) }
   pow(other) { return this._alu2('POW', other) }
   lt(other) { return this._alu2('CMPLT', other) }
-  eq(other) {
-    const ne = this.ne(other)
-    try { return ne.logicalNot() } finally { ne.dispose() }
-  }
+  eq(other) { return this._alu2('CMPEQ', other) }
   logicalNot() {
-    const value = this.cast('bool')
-    try { return value.ne(true) } finally { if (value !== this) value.dispose() }
+    const raw = this.ffi.poly_uop_logical_not(this.ctx, this.raw)
+    return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
   contiguous() {
     const raw = this.ffi.poly_uop_contiguous(this.ctx, this.raw)
     return raw ? new UOp(this.ctx, this.ffi, raw) : null
   }
-  ne(other) { return this._alu2('CMPNE', other) }
+  ne(other) {
+    const b = this._coerce(other)
+    const raw = this.ffi.poly_uop_ne(this.ctx, this.raw, b.raw)
+    return raw ? new UOp(this.ctx, this.ffi, raw) : null
+  }
   cmplt(other) { return this.lt(other) }
   cmpeq(other) { return this.eq(other) }
   cmpne(other) { return this.ne(other) }

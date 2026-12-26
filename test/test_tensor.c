@@ -995,12 +995,12 @@ TEST(tensor, round_half_ties_match_pinned_even_parity) {
     PolyUOp **nodes = poly_uop_toposort(ctx, root->src[0], &count);
     for (int i = 0; i < count; i++) {
       PolyUOp *u = nodes[i];
-      if (u->op == POLY_OP_CMPNE && u->src[0]->op == POLY_OP_TRUNC &&
+      if (u->op == POLY_OP_CMPEQ && u->src[0]->op == POLY_OP_TRUNC &&
           u->src[0]->src[0] == u->src[1] && u->src[1]->op == POLY_OP_MUL &&
           u->src[1]->src[1]->op == POLY_OP_RECIPROCAL)
         parity_checks++;
     }
-    ASSERT_EQ(parity_checks, 1); /* eq is logical_not(CMPNE), as in the pin. */
+    ASSERT_EQ(parity_checks, 1);
     ASSERT_EQ(read_tensor_f32(ctx, out, got, 12), 0);
     for (int i = 0; i < 12; i++)
       ASSERT_FLOAT_EQ(got[i], expected[i], 0);
@@ -5826,8 +5826,8 @@ TEST(pe, tensor_min_builds_both_roots_from_exact_occurrences) {
       PolyUOp *mask;
       PolyOps op;
       if (poly_dtype_is_bool(dtypes[i])) {
-        mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
-        op = POLY_OP_CMPNE;
+        mask = poly_uop_const_typed(ctx, POLY_BOOL, 0);
+        op = POLY_OP_CMPEQ;
       } else if (poly_dtype_is_float(dtypes[i])) {
         mask = poly_uop_const_typed(ctx, POLY_WEAKFLOAT, -1.0);
         op = POLY_OP_MUL;
@@ -9094,7 +9094,7 @@ TEST(shape_uop, parity_gather) {
 
 TEST(shape_uop, gather_integer_promotion_scalar_and_rank_match_tinygrad) {
   /* Pinned nn/__init__.py:371-392 and mixin/__init__.py:439-449 accept scalar
-   * integer indices and promote the index/class-range pair before CMPNE. */
+   * integer indices and promote the index/class-range pair before CMPEQ. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *table =
@@ -9118,7 +9118,7 @@ TEST(shape_uop, gather_integer_promotion_scalar_and_rank_match_tinygrad) {
     PolyUOp **topo = poly_uop_toposort(ctx, g, &n_topo);
     for (int i = 0; i < n_topo; i++) {
       PolyUOp *u = topo[i];
-      if (u && u->op == POLY_OP_CMPNE && u->n_src == 2 && !poly_dtype_is_bool(u->src[0]->dtype)) {
+      if (u && u->op == POLY_OP_CMPEQ && u->n_src == 2 && !poly_dtype_is_bool(u->src[0]->dtype)) {
         value_cmp = u;
         break;
       }
@@ -9137,7 +9137,7 @@ TEST(shape_uop, gather_integer_promotion_scalar_and_rank_match_tinygrad) {
   PolyUOp **weak_topo = poly_uop_toposort(ctx, weak_gather, &n_weak_topo);
   for (int i = 0; i < n_weak_topo; i++) {
     PolyUOp *u = weak_topo[i];
-    if (u && u->op == POLY_OP_CMPNE && u->n_src == 2 && !poly_dtype_is_bool(u->src[0]->dtype)) {
+    if (u && u->op == POLY_OP_CMPEQ && u->n_src == 2 && !poly_dtype_is_bool(u->src[0]->dtype)) {
       weak_cmp = u;
       break;
     }
@@ -10668,7 +10668,7 @@ TEST(pe, triu_frontend_uses_int_mask_and_broadcast_zero) {
 
   PolyUOp *mask = out_val->src[0];
   ASSERT_NOT_NULL(mask);
-  ASSERT_INT_EQ(mask->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(mask->op, POLY_OP_CMPEQ);
   ASSERT_TRUE(poly_dtype_eq(mask->dtype, POLY_BOOL));
 
   PolyUOp *lt = mask->src[0];
@@ -10729,7 +10729,7 @@ TEST(pe, triangular_wide_offsets_use_index_comparisons) {
   bool valid = true;
   for (int i = 0; i < 3; i++) {
     PolyUOp *out = poly_uop_triu_uop(ctx, x, diagonals[i]);
-    PolyUOp *cmp = out && out->src[0]->op == POLY_OP_CMPNE ? out->src[0]->src[0] : NULL;
+    PolyUOp *cmp = out && out->src[0]->op == POLY_OP_CMPEQ ? out->src[0]->src[0] : NULL;
     valid &= cmp && cmp->op == POLY_OP_CMPLT && poly_dtype_eq(cmp->src[0]->dtype, POLY_WEAKINT) &&
              poly_dtype_eq(cmp->src[1]->dtype, POLY_WEAKINT);
   }
@@ -10777,7 +10777,7 @@ TEST(pe, zero_dimension_broadcast_matches_tinygrad) {
    * UOp._shape infers WHERE's common shape (mixin/elementwise.py:19-29,
    * uop/ops.py:456-461). */
   ASSERT_PTR_EQ(out->src[0], mask);
-  ASSERT_EQ(out->src[0]->op, POLY_OP_CMPNE);
+  ASSERT_EQ(out->src[0]->op, POLY_OP_CMPEQ);
   ASSERT_PTR_EQ(out->src[1], value);
   ASSERT_EQ(out->src[1]->op, POLY_OP_EXPAND);
   ASSERT_EQ(out->src[2]->op, POLY_OP_CONST);

@@ -3523,6 +3523,27 @@
     "ownership": "owned",
     "cleanup": false
   },
+  "poly_tensor_ne": {
+    "return": "PolyTensor *",
+    "args": [
+      [
+        "PolyCtx *",
+        "ctx"
+      ],
+      [
+        "PolyTensor *",
+        "a"
+      ],
+      [
+        "PolyTensor *",
+        "b"
+      ]
+    ],
+    "arrays": [],
+    "failure": 0,
+    "ownership": "owned",
+    "cleanup": false
+  },
   "poly_tensor_neg": {
     "return": "PolyTensor *",
     "args": [

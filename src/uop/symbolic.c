@@ -253,8 +253,6 @@ static bool exec_symbolic_const_alu(
  * Deliberate fallthroughs inherited from Tinygrad:
  *   - NEG: tinygrad's _min_max has no NEG case; falls through to dtype
  *     bounds. Polygrad does likewise for strict parity.
- *   - CMPEQ: in GroupOp.Binary but no dispatch case in tinygrad's switch
- *     (only CMPLT and CMPNE are handled). Falls through to dtype bounds.
  *   - BITCAST: not monotone, falls through to dtype bounds.
  * Polygrad's PARAM bounds live in PolyParamArg instead of PARAM sources; the
  * query below reads that C representation directly.
@@ -636,7 +634,7 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
   }
 
   /* Comparisons: always bool, regardless of operand dtype */
-  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE)) {
+  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
     int64_t a0, a1, b0, b1;
     if (!minmax_src(u->src[0], &a0, &a1)) return false;
     if (!minmax_src(u->src[1], &b0, &b1)) return false;
@@ -645,11 +643,10 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
       *vmax = (a0 < b1) ? 1 : 0;
       return true;
     }
-    /* CMPNE */
     bool def_ne = (a1 < b0) || (b1 < a0);
-    bool all_eq = (a0 == a1) && (b0 == b1) && (a0 == b0);
-    *vmin = def_ne ? 1 : 0;
-    *vmax = all_eq && !poly_dtype_is_float(u->src[0]->dtype) ? 0 : 1;
+    bool all_eq = a0 == a1 && b0 == b1 && a0 == b0 && !poly_dtype_is_float(u->src[0]->dtype);
+    *vmin = u->op == POLY_OP_CMPEQ ? all_eq : def_ne;
+    *vmax = u->op == POLY_OP_CMPEQ ? !def_ne : !all_eq;
     return true;
   }
 
@@ -894,7 +891,7 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
 
   /* Upstream d94ec221b: finite extrema do not exclude NaN. A floating
    * comparison can still be false for LT and true for NE at equal bounds. */
-  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE)) {
+  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
     PolyTypedMinMax lhs = poly_uop_typed_minmax(ctx, u->src[0]);
     PolyTypedMinMax rhs = poly_uop_typed_minmax(ctx, u->src[1]);
     bool min = false, max = false;
@@ -902,10 +899,12 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
       min = bound_cmp(lhs.max, rhs.min) < 0 && !poly_dtype_is_float(u->src[0]->dtype);
       max = bound_cmp(lhs.min, rhs.max) < 0;
     } else {
-      min = bound_cmp(lhs.max, rhs.min) < 0 || bound_cmp(rhs.max, lhs.min) < 0;
-      max = poly_dtype_is_float(u->src[0]->dtype) ||
-            !(bound_cmp(lhs.min, lhs.max) == 0 && bound_cmp(lhs.max, rhs.min) == 0 &&
-              bound_cmp(rhs.min, rhs.max) == 0);
+      bool disjoint = bound_cmp(lhs.max, rhs.min) < 0 || bound_cmp(rhs.max, lhs.min) < 0;
+      bool equal = !poly_dtype_is_float(u->src[0]->dtype) &&
+                   bound_cmp(lhs.min, lhs.max) == 0 && bound_cmp(lhs.max, rhs.min) == 0 &&
+                   bound_cmp(rhs.min, rhs.max) == 0;
+      min = u->op == POLY_OP_CMPEQ ? equal : disjoint;
+      max = u->op == POLY_OP_CMPEQ ? !disjoint : !equal;
     }
     return (PolyTypedMinMax){bound_int(min), bound_int(max)};
   }
@@ -996,10 +995,10 @@ static bool const_integer_eq_i64(PolyUOp *u, int64_t value) {
   return poly_arg_integer_cmp(u->arg, poly_arg_int(value), &ok) == 0 && ok;
 }
 
-/* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:123-130. */
-static PolyUOp *rule_bool_cmpne_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+/* The integer image of a boolean is exactly {0, 1}. */
+static PolyUOp *rule_bool_cmpeq_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_CMPNE || root->n_src != 2) return NULL;
+  if (!root || root->n_src != 2) return NULL;
   PolyUOp *cast = NULL, *c = NULL;
   if (root->src[0]->op == POLY_OP_CAST && root->src[1]->op == POLY_OP_CONST) {
     cast = root->src[0];
@@ -1012,15 +1011,11 @@ static PolyUOp *rule_bool_cmpne_const(PolyCtx *ctx, PolyUOp *root, const PolyBin
       (!poly_dtype_is_int(cast->dtype) && !poly_dtype_is_index(cast->dtype)) ||
       !arg_is_exact_integer(c->arg))
     return NULL;
-  if (const_integer_eq_i64(c, 0)) return cast->src[0];
-  if (const_integer_eq_i64(c, 1)) {
-    PolyUOp *true_uop = poly_uop_const_like_bool(ctx, cast->src[0], true);
-    return poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, cast->src[0], true_uop, poly_arg_none());
-  }
-  return poly_uop_const_like_bool(ctx, root, true);
+  if (const_integer_eq_i64(c, 0)) return poly_uop_logical_not(ctx, cast->src[0]);
+  if (const_integer_eq_i64(c, 1)) return cast->src[0];
+  return poly_uop_const_like_bool(ctx, root, false);
 }
 
-/* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:125. */
 static PolyUOp *rule_double_logical_not(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)ctx;
   (void)root;
@@ -1138,23 +1133,11 @@ static PolyUOp *rule_trunc_integral_identity(PolyCtx *ctx, PolyUOp *root, const 
   return x;
 }
 
-/* Zero-folding: x < x -> False */
-static PolyUOp *false_comparison_like(PolyCtx *ctx, PolyUOp *x) {
-  if (!ctx || !x) return NULL;
-  /* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:133,143 passes
-   * dtypes.bool explicitly while preserving x.shape. */
-  return poly_uop_const_like_dtype(ctx, x, poly_arg_bool(false), POLY_BOOL);
-}
-
-static PolyUOp *rule_lt_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  return false_comparison_like(ctx, poly_bind(b, "x"));
-}
-
-/* x != x -> false (int/bool only; float NaN!=NaN is true) */
-static PolyUOp *rule_cmpne_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+/* x == x is not a tautology for floating inputs. */
+static PolyUOp *rule_self_comparison(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *x = poly_bind(b, "x");
-  if (poly_dtype_is_float(x->dtype)) return NULL; /* NaN != NaN */
-  return false_comparison_like(ctx, x);
+  if (root->op != POLY_OP_CMPLT && poly_dtype_is_float(x->dtype)) return NULL;
+  return poly_uop_const_like_dtype(ctx, x, poly_arg_bool(root->op == POLY_OP_CMPEQ), POLY_BOOL);
 }
 
 /* x % x -> 0 */
@@ -1904,12 +1887,13 @@ static bool exact_int_range_node(
       } else if (u->op == POLY_OP_CMPLT) {
         ok = poly_int_from_i64(&lo, poly_int_cmp(&a->hi, &b->lo) < 0 ? 1 : 0) &&
              poly_int_from_i64(&hi, poly_int_cmp(&a->lo, &b->hi) < 0 ? 1 : 0);
-      } else if (u->op == POLY_OP_CMPNE) {
+      } else if (u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ) {
         bool definitely_ne = poly_int_cmp(&a->hi, &b->lo) < 0 || poly_int_cmp(&b->hi, &a->lo) < 0;
         bool all_equal = poly_int_cmp(&a->lo, &a->hi) == 0 && poly_int_cmp(&b->lo, &b->hi) == 0 &&
                          poly_int_cmp(&a->lo, &b->lo) == 0;
-        ok = poly_int_from_i64(&lo, definitely_ne ? 1 : 0) &&
-             poly_int_from_i64(&hi, all_equal ? 0 : 1);
+        bool eq = u->op == POLY_OP_CMPEQ;
+        ok = poly_int_from_i64(&lo, eq ? all_equal : definitely_ne) &&
+             poly_int_from_i64(&hi, eq ? !definitely_ne : !all_equal);
       } else if ((u->op == POLY_OP_AND || u->op == POLY_OP_OR) && poly_dtype_eq(u->dtype, POLY_BOOL)) {
         bool is_and = u->op == POLY_OP_AND;
         ok = poly_int_from_i64(
@@ -2842,10 +2826,7 @@ static PolyUOp *where_on_load_reverse_rule(PolyCtx *ctx, PolyUOp *root, const Po
   PolyUOp *index = or_cast;
   if (or_cast->op == POLY_OP_CAST && or_cast->n_src == 1) index = or_cast->src[0];
   if (!index || index->op != POLY_OP_INDEX || index->n_src != 2) return NULL;
-  PolyUOp *not_cond = poly_uop2(
-      ctx, POLY_OP_CMPNE, POLY_BOOL, root->src[0], poly_uop_const_typed(ctx, POLY_BOOL, 1.0),
-      poly_arg_none()
-  );
+  PolyUOp *not_cond = poly_uop_logical_not(ctx, root->src[0]);
   return where_on_load(ctx, not_cond, index, or_cast);
 }
 
@@ -2870,9 +2851,9 @@ bool poly_parse_valid(
     int64_t *bound_out
 ) {
   if (!clause || !expr_out || !is_upper_out || !bound_out) return false;
-  if (clause->op == POLY_OP_CMPNE && clause->n_src == 2 && valid_true_const(clause->src[1])) {
-    PolyUOp *lt = clause->src[0];
-    if (!lt || lt->op != POLY_OP_CMPLT || lt->n_src != 2 || !poly_dtype_is_int(lt->src[0]->dtype))
+  PolyUOp *lt = poly_uop_logical_not_input(clause);
+  if (lt) {
+    if (lt->op != POLY_OP_CMPLT || lt->n_src != 2 || !poly_dtype_is_int(lt->src[0]->dtype))
       return false;
     int64_t lo = 0, hi = 0;
     poly_uop_minmax(ctx, lt->src[1], &lo, &hi);
@@ -3279,16 +3260,12 @@ static PolyUOp *rule_propagate_invalid_where(PolyCtx *ctx, PolyUOp *root, const 
   /* where(cond, Invalid, value) -> where(!cond, value, Invalid). */
   if (is_invalid_const_uop(bval)) {
     if (is_invalid_const_uop(cval)) return bval;
-    PolyUOp *not_a = poly_uop2(
-        ctx, POLY_OP_CMPNE, a->dtype, a, poly_uop_const_like_bool(ctx, a, true), poly_arg_none()
-    );
+    PolyUOp *not_a = poly_uop_logical_not(ctx, a);
     return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, not_a, cval, bval, poly_arg_none());
   }
 
   if (invalid_gate_parts(bval, &cond, &value, &invalid) && !is_invalid_const_uop(cval)) {
-    PolyUOp *not_a = poly_uop2(
-        ctx, POLY_OP_CMPNE, a->dtype, a, poly_uop_const_like_bool(ctx, a, true), poly_arg_none()
-    );
+    PolyUOp *not_a = poly_uop_logical_not(ctx, a);
     PolyUOp *new_gate = poly_uop2(ctx, POLY_OP_OR, a->dtype, not_a, cond, poly_arg_none());
     PolyUOp *inner = poly_uop3(ctx, POLY_OP_WHERE, root->dtype, a, value, cval, poly_arg_none());
     return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, new_gate, inner, invalid, poly_arg_none());
@@ -3331,14 +3308,11 @@ static PolyUOp *rule_where_bool_identity(PolyCtx *ctx, PolyUOp *root, const Poly
     return NULL;
   if (is_true_const_uop(root->src[1]) && is_false_const_uop(root->src[2])) return cond;
   if (is_false_const_uop(root->src[1]) && is_true_const_uop(root->src[2]))
-    return poly_uop2(
-        ctx, POLY_OP_CMPNE, POLY_BOOL, cond, poly_uop_const_like_bool(ctx, cond, true),
-        poly_arg_none()
-    );
+    return poly_uop_logical_not(ctx, cond);
   return NULL;
 }
 
-/* WHERE(CMPNE(cond, true), t, f) -> WHERE(cond, f, t)
+/* WHERE(CMPEQ(cond, false), t, f) -> WHERE(cond, f, t)
  * Tinygrad symbolic.py:230-231:
  *   cond.logical_not().where(t, f) -> cond.where(f, t)
  * Keep the Invalid guard from tinygrad so we don't move Invalid into the
@@ -3347,7 +3321,7 @@ static PolyUOp *rule_where_logical_not(PolyCtx *ctx, PolyUOp *root, const PolyBi
   PolyUOp *cond = poly_bind(b, "cond");
   PolyUOp *t = poly_bind(b, "t");
   PolyUOp *f = poly_bind(b, "f");
-  if (!root || root->n_src != 3 || !is_true_const_uop(root->src[0]->src[1])) return NULL;
+  if (!root || root->n_src != 3 || !is_false_const_uop(root->src[0]->src[1])) return NULL;
   if (is_invalid_const_uop(f)) return NULL;
   return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, cond, f, t, poly_arg_none());
 }
@@ -3751,9 +3725,7 @@ static PolyUOp *rule_canonicalize_simplex(PolyCtx *ctx, PolyUOp *root, const Pol
   if (!new_x) return NULL;
   PolyUOp *one = poly_uop_const_like_int(ctx, x, 1);
   PolyUOp *lt = one ? poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, new_x, one, poly_arg_none()) : NULL;
-  PolyUOp *truth = poly_uop_const_like_bool(ctx, root, true);
-  return lt && truth ? poly_uop2(ctx, POLY_OP_CMPNE, root->dtype, lt, truth, poly_arg_none())
-                     : NULL;
+  return poly_uop_logical_not(ctx, lt);
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:289-291. */
@@ -6059,19 +6031,19 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
       {poly_upat_op2c(POLY_OP_OR, poly_upat_dtype("x", bool_dtype, 1), poly_upat_cvar("c"), NULL),
        rule_bool_or_const},
       {poly_upat_op2c(
-           POLY_OP_CMPNE, poly_upat_dtype("x", bool_dtype, 1),
-           poly_upat_const(poly_arg_bool(false), POLY_BOOL), NULL
+           POLY_OP_CMPEQ, poly_upat_dtype("x", bool_dtype, 1),
+           poly_upat_const(poly_arg_bool(true), POLY_BOOL), NULL
        ),
        rule_identity},
       {poly_upat_ops2(POLY_GROUP_IDEMPOTENT, poly_upat_any("x"), poly_upat_any("x"), NULL),
        rule_idempotent},
       {poly_upat_op2c(
-           POLY_OP_CMPNE,
+           POLY_OP_CMPEQ,
            poly_upat_op2c(
-               POLY_OP_CMPNE, poly_upat_dtype("x", bool_dtype, 1),
-               poly_upat_const_val(poly_arg_bool(true)), NULL
+               POLY_OP_CMPEQ, poly_upat_dtype("x", bool_dtype, 1),
+               poly_upat_const_val(poly_arg_bool(false)), NULL
            ),
-           poly_upat_const_val(poly_arg_bool(true)), NULL
+           poly_upat_const_val(poly_arg_bool(false)), NULL
        ),
        rule_double_logical_not},
       {poly_upat_op3(
@@ -6087,17 +6059,17 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
        ),
        rule_where_bool_identity},
       {poly_upat_op2c(
-           POLY_OP_CMPNE,
+           POLY_OP_CMPEQ,
            poly_upat_set_dtype(
                poly_upat_op1(POLY_OP_CAST, poly_upat_dtype("x", bool_dtype, 1), NULL),
                integer_dtypes, 9
            ),
            poly_upat_cvar("c"), NULL
        ),
-       rule_bool_cmpne_const},
+       rule_bool_cmpeq_const},
       {poly_upat_op1(POLY_OP_TRUNC, poly_upat_dtype("x", integer_bool_dtypes, 10), NULL),
        rule_trunc_integral_identity},
-      {poly_upat_op2(POLY_OP_CMPLT, poly_upat_any("x"), poly_upat_any("x"), NULL), rule_lt_self},
+      {poly_upat_op2(POLY_OP_CMPLT, poly_upat_any("x"), poly_upat_any("x"), NULL), rule_self_comparison},
       {poly_upat_op2(POLY_OP_FLOORMOD, poly_upat_any("x"), poly_upat_any("x"), NULL),
        rule_mod_self},
       {poly_upat_op2(POLY_OP_XOR, poly_upat_any("x"), poly_upat_any("x"), NULL), rule_xor_self},
@@ -6115,11 +6087,12 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            poly_upat_cvar("c"), NULL
        ),
        rule_drop_redundant_low_mask},
-      {poly_upat_op2(
-           POLY_OP_CMPNE, poly_upat_dtype("x", integer_bool_dtypes, 10),
+      {poly_upat_ops2(
+           poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CMPEQ), POLY_OP_CMPNE),
+           poly_upat_dtype("x", integer_bool_dtypes, 10),
            poly_upat_dtype("x", integer_bool_dtypes, 10), NULL
        ),
-       rule_cmpne_self},
+       rule_self_comparison},
       {poly_upat_set_dtype(
            poly_upat_op1(POLY_OP_CAST, poly_upat_cvar("c"), "root"), strong_dtypes, 13
        ),
@@ -6289,7 +6262,7 @@ PolyPatternMatcher *poly_symbolic(void) {
   after_end = poly_opset_add(after_end, POLY_OP_END);
   PolyOpSet point_ops = {{0, 0}};
   PolyOps point_op_values[] = {
-      POLY_OP_CMPLT,    POLY_OP_CMPNE, POLY_OP_FLOORDIV,
+      POLY_OP_CMPLT, POLY_OP_CMPEQ, POLY_OP_CMPNE, POLY_OP_FLOORDIV,
       POLY_OP_FLOORMOD, POLY_OP_PARAM, POLY_OP_SPECIAL,
   };
   for (size_t i = 0; i < sizeof(point_op_values) / sizeof(point_op_values[0]); i++)
@@ -6300,8 +6273,8 @@ PolyPatternMatcher *poly_symbolic(void) {
       {poly_upat_op2c(
            POLY_OP_OR, poly_upat_dtype("x", bool_dtype, 1),
            poly_upat_op2c(
-               POLY_OP_CMPNE, poly_upat_dtype("x", bool_dtype, 1),
-               poly_upat_const_val(poly_arg_bool(true)), NULL
+               POLY_OP_CMPEQ, poly_upat_dtype("x", bool_dtype, 1),
+               poly_upat_const_val(poly_arg_bool(false)), NULL
            ),
            NULL
        ),
@@ -6359,8 +6332,8 @@ PolyPatternMatcher *poly_symbolic(void) {
       {poly_upat_op3(
            POLY_OP_WHERE,
            poly_upat_op2c(
-               POLY_OP_CMPNE, poly_upat_dtype("cond", bool_dtype, 1),
-               poly_upat_const_val(poly_arg_bool(true)), NULL
+               POLY_OP_CMPEQ, poly_upat_dtype("cond", bool_dtype, 1),
+               poly_upat_const_val(poly_arg_bool(false)), NULL
            ),
            poly_upat_any("t"), poly_upat_any("f"), NULL
        ),
@@ -6499,12 +6472,12 @@ PolyPatternMatcher *poly_symbolic(void) {
        ),
        rule_reverse_negative_compare},
       {poly_upat_op2(
-           POLY_OP_CMPNE,
+           POLY_OP_CMPEQ,
            poly_upat_op2(
                POLY_OP_CMPLT, poly_upat_dtype("x", weakint_dtype, 1),
                poly_upat_const_val(poly_arg_int(1)), NULL
            ),
-           poly_upat_const_val(poly_arg_bool(true)), NULL
+           poly_upat_const_val(poly_arg_bool(false)), NULL
        ),
        rule_canonicalize_simplex},
       {poly_upat_op2(

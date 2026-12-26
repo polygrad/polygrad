@@ -81,8 +81,8 @@ static bool resolve_shape_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   b = poly_graph_rewrite(ctx, b, poly_symbolic());
   if (!a || !b) return false;
   if (a == b) return true;
-  PolyUOp *different = poly_uop_binop(ctx, POLY_OP_CMPNE, a, b);
-  return different && poly_uop_resolve(ctx, different, 1) == 0;
+  PolyUOp *eq = poly_uop_eq(ctx, a, b);
+  return eq && poly_uop_resolve(ctx, eq, 0);
 }
 
 static PolyUOp *index_neg_like_tinygrad(PolyCtx *ctx, PolyUOp *u) {
@@ -489,7 +489,6 @@ bool poly_apply_movement_op(
       if (n > n_out) n = n_out;
       PolyUOp *valid = NULL;
       PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_WEAKINT);
-      PolyUOp *truev = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
 
       for (int i = 0; i < n; i++) {
         PolyUOp *offset = offsets[i];
@@ -514,8 +513,7 @@ bool poly_apply_movement_op(
             poly_uop2(ctx, POLY_OP_ADD, POLY_WEAKINT, input_size, offset_index, poly_arg_none());
         PolyUOp *lt_begin =
             poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, index, offset_index, poly_arg_none());
-        PolyUOp *ge_begin =
-            poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, lt_begin, truev, poly_arg_none());
+        PolyUOp *ge_begin = poly_uop_logical_not(ctx, lt_begin);
         PolyUOp *lt_end = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, index, end, poly_arg_none());
         PolyUOp *dim_valid =
             poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, ge_begin, lt_end, poly_arg_none());
@@ -965,6 +963,7 @@ bool poly_realize_map_build(PolyIndexingCtx *ictx, PolyUOp *sink) {
     case POLY_OP_STORE:
       if (!poly_rangeify_realize(ictx, u)) goto fail;
       break;
+    case POLY_OP_CMPEQ:
     case POLY_OP_CMPNE: {
       /* PG-DIV-088: both the maximum and its gradient mask must read the
        * same rounded sum, even when PCONTIG allows reduction recomputation. */
@@ -1132,9 +1131,9 @@ static PolyUOp *new_range_uop(PolyIndexingCtx *ictx, PolyUOp *bound, PolyAxisTyp
   }
   /* IndexingContext.new_range uses resolve(s != 1), including symbolic
    * singleton bounds. Such axes neither iterate nor consume an axis id. */
-  PolyUOp *not_one = poly_uop_binop(ctx, POLY_OP_CMPNE, bound, index_const(ctx, 1));
-  if (!not_one) return NULL;
-  if (!poly_uop_resolve(ctx, not_one, 1)) return index_const(ctx, 0);
+  PolyUOp *one = poly_uop_eq(ctx, bound, index_const(ctx, 1));
+  if (!one) return NULL;
+  if (poly_uop_resolve(ctx, one, 0)) return index_const(ctx, 0);
   /* Preserve a symbolic UOp bound. */
   return poly_uop1(
       ctx, POLY_OP_RANGE, POLY_WEAKINT, rangeify_to_index_dtype(ctx, bound),

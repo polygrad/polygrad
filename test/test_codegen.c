@@ -7874,11 +7874,11 @@ TEST(codegen, late_demorgan_uses_renderer_or) {
 
   PolyUOp *out =
       poly_graph_rewrite(ctx, both, poly_get_late_rewrite_patterns(poly_c_renderer_caps()));
-  ASSERT_INT_EQ(out->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(out->op, POLY_OP_CMPEQ);
   ASSERT_INT_EQ(out->src[0]->op, POLY_OP_OR);
   ASSERT_TRUE(out->src[0]->src[0] == x);
   ASSERT_TRUE(out->src[0]->src[1] == y);
-  ASSERT_TRUE(out->src[1] == true_const);
+  ASSERT_PTR_EQ(out->src[1], poly_uop_const_typed(ctx, POLY_BOOL, 0));
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -8035,12 +8035,12 @@ static bool decomp_owner_half_matches_pinned(PolyOps op, uint64_t expected) {
 }
 
 TEST(codegen, decomp_owner_half_log2) {
-  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_LOG2, UINT64_C(0x10dac6ce51e04c16)));
+  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_LOG2, UINT64_C(0x5e6068773a1230a8)));
   PASS();
 }
 
 TEST(codegen, decomp_owner_half_sin) {
-  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_SIN, UINT64_C(0x9cec2b63b042614b)));
+  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_SIN, UINT64_C(0x10472a088080f4a4)));
   PASS();
 }
 
@@ -8119,7 +8119,7 @@ TEST(codegen, bf16_transcendental_widens_to_f32_like_tinygrad) {
    * this is before symbolic simplification, on both sides of the probe. */
   ASSERT_INT_EQ(n_topo, 74);
   ASSERT_TRUE(
-      normalized_topology_fingerprint(ctx, topo, n_topo, rewritten) == UINT64_C(0x6bd9748dac5500ed)
+      normalized_topology_fingerprint(ctx, topo, n_topo, rewritten) == UINT64_C(0x2da65f9b3936d705)
   );
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *u = topo[i];
@@ -8161,7 +8161,7 @@ TEST(codegen, shaped_transcendentals_devectorize_before_decomposition) {
    * hash matches the pin with that one upstream rule applied. f64 also uses
    * PG-DIV-013's full-mantissa reduction, covered by numerical sweeps. */
   int expected_nodes[] = {365, 1086};
-  uint64_t expected_hashes[] = {UINT64_C(0xcf9639d90dfb8b62), UINT64_C(0x285ae10763313630)};
+  uint64_t expected_hashes[] = {UINT64_C(0x5526ec27de6cb4d5), UINT64_C(0x89af9fd949a3ed32)};
   for (int d = 0; d < 2; d++) {
     PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
     PolyParamArg arg = {.slot = d, .addrspace = POLY_ADDR_GLOBAL};
@@ -10878,19 +10878,13 @@ TEST(codegen, gpu_output_gate_matches_pinned_gpudims_gater_and_linear_cleanup) {
   ASSERT_TRUE(poly_dtype_eq(gpudims_idx->src[1]->src[0]->dtype, POLY_BOOL));
   ASSERT_INT_EQ(gpudims_idx->src[1]->src[2]->arg.kind, POLY_ARG_INVALID);
   PolyUOp *gpudims_gate = gpudims_idx->src[1]->src[0];
-  ASSERT_INT_EQ(gpudims_gate->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(gpudims_gate->op, POLY_OP_CMPEQ);
   ASSERT_INT_EQ(gpudims_gate->n_src, 2);
-  ASSERT_INT_EQ(gpudims_gate->src[0]->op, POLY_OP_CMPNE);
-  ASSERT_TRUE(poly_dtype_eq(gpudims_gate->src[1]->dtype, POLY_BOOL));
-  ASSERT_INT_EQ(gpudims_gate->src[1]->arg.kind, POLY_ARG_BOOL);
-  ASSERT_TRUE(gpudims_gate->src[1]->arg.b);
-  PolyUOp *gpudims_not_zero = gpudims_gate->src[0];
-  ASSERT_INT_EQ(gpudims_not_zero->n_src, 2);
-  ASSERT_TRUE(poly_dtype_is_index(gpudims_not_zero->src[0]->dtype));
-  ASSERT_TRUE(poly_dtype_is_index(gpudims_not_zero->src[1]->dtype));
-  ASSERT_INT_EQ(gpudims_not_zero->src[1]->op, POLY_OP_CONST);
-  ASSERT_INT_EQ(gpudims_not_zero->src[1]->arg.kind, POLY_ARG_INT);
-  ASSERT_INT_EQ(gpudims_not_zero->src[1]->arg.i, 0);
+  ASSERT_TRUE(poly_dtype_is_index(gpudims_gate->src[0]->dtype));
+  ASSERT_TRUE(poly_dtype_is_index(gpudims_gate->src[1]->dtype));
+  ASSERT_INT_EQ(gpudims_gate->src[1]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(gpudims_gate->src[1]->arg.kind, POLY_ARG_INT);
+  ASSERT_INT_EQ(gpudims_gate->src[1]->arg.i, 0);
   ASSERT_TRUE(poly_type_verify_tensor(ctx, gpudims));
 
   PolyRewriteOpts opts = {
@@ -11304,12 +11298,16 @@ TEST(codegen, gpu_output_gate_tracks_each_missing_local_range) {
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort(ctx, rewritten, &n_topo);
   ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_WHERE), 1);
-  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPNE), 2);
+  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPEQ), 1);
+  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPNE), 0);
 
   PolyUOp *where = NULL;
   for (int i = 0; i < n_topo; i++)
     if (topo[i]->op == POLY_OP_WHERE) where = topo[i];
   ASSERT_NOT_NULL(where);
+  ASSERT_INT_EQ(where->src[0]->op, POLY_OP_CMPEQ);
+  ASSERT_INT_EQ(where->src[0]->src[1]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(where->src[0]->src[1]->arg.i, 0);
   int n_gate = 0;
   PolyUOp **gate_topo = poly_uop_toposort(ctx, where->src[0], &n_gate);
   ASSERT_INT_EQ(count_special_named(gate_topo, n_gate, "lidx0"), 1);
@@ -11346,11 +11344,15 @@ TEST(codegen, gpu_output_gate_accepts_element_typed_index_like_tinygrad) {
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort(ctx, rewritten, &n_topo);
   ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_WHERE), 1);
-  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPNE), 2);
+  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPEQ), 1);
+  ASSERT_INT_EQ(count_lin_ops(topo, n_topo, POLY_OP_CMPNE), 0);
   PolyUOp *where = NULL;
   for (int i = 0; i < n_topo; i++)
     if (topo[i]->op == POLY_OP_WHERE) where = topo[i];
   ASSERT_NOT_NULL(where);
+  ASSERT_INT_EQ(where->src[0]->op, POLY_OP_CMPEQ);
+  ASSERT_INT_EQ(where->src[0]->src[1]->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(where->src[0]->src[1]->arg.i, 0);
   ASSERT_INT_EQ(where->n_src, 3);
   ASSERT_INT_EQ(where->src[2]->op, POLY_OP_CONST);
   ASSERT_INT_EQ(where->src[2]->arg.kind, POLY_ARG_INVALID);

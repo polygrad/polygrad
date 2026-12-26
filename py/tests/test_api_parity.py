@@ -549,8 +549,9 @@ def test_uop_resolve_simplifies_before_using_bounds():
     # boolean only when simplified vmin/vmax agree.
     v = Variable('resolve_v', 0, 5).uop
     self_equal = v.eq(v)
-    assert self_equal.op_name == 'CMPNE'
-    assert tuple(src.op_name for src in self_equal.src) == ('CMPNE', 'CONST')
+    assert self_equal.op_name == 'CMPEQ'
+    assert tuple(src.raw for src in self_equal.src) == (v.raw, v.raw)
+    assert v.ne(v).raw == self_equal.logical_not().raw
     assert resolve(True, False) is True
     assert resolve(v.lt(10), False) is True
     assert resolve(v.lt(0), True) is False

@@ -7074,7 +7074,7 @@ async function runTensorTests(pg, createRuntime) {
       isnan: x => x.ne(x),
       silu: x => x.mul(x.sigmoid()),
       relu6: x => x.relu().lt(6).where(x.relu(), 6),
-      logicalNot: x => x.cast('bool').ne(true),
+      logicalNot: x => x.cast('bool').eq(false),
       neg: x => x.mul(-1)
     }
     for (const dtype of ['int32', 'int64', 'float32', ...(supportsF64 ? ['float64'] : [])]) {
@@ -7833,7 +7833,7 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await x.pad([[2, 1]]).toArray(), [0, 0, 1, 2, 3, 4, 0], 0)
   })
 
-  await test('movement minimum owners: boolean binary XOR and unary CMPNE', async () => {
+  await test('movement minimum owners: boolean binary XOR and unary CMPEQ', async () => {
     const x = new Tensor([false, false, true, true], {dtype: 'bool'})
     const y = new Tensor([false, true, false, true], {dtype: 'bool'})
     const out = x.minimum(y)
@@ -7844,7 +7844,7 @@ async function runTensorTests(pg, createRuntime) {
       assert(maximum.src.every(s => s.op === pg._core.ops.XOR))
     }
     assertClose(await out.toArray(), [0, 0, 0, 1], 0)
-    assert(x.min().uopPhysical.op === pg._core.ops.CMPNE)
+    assert(x.min().uopPhysical.op === pg._core.ops.CMPEQ)
     assertClose(await x.minimum(true).toArray(), [0, 0, 1, 1], 0)
   })
 
@@ -8299,7 +8299,7 @@ async function runTensorTests(pg, createRuntime) {
       const x = new Tensor(values, {dtype}).reshape(2, 3)
       for (const [axis, keepdim] of [[null, false], [0, false], [-1, true], [[0, 1], true], [[], false]]) {
         const out = x.min({axis, keepdim})
-        const inverseOp = pg._core.ops[dtype === 'float32' ? 'MUL' : dtype === 'bool' ? 'CMPNE' : 'XOR']
+        const inverseOp = pg._core.ops[dtype === 'float32' ? 'MUL' : dtype === 'bool' ? 'CMPEQ' : 'XOR']
         assert(out.uopPhysical.op === inverseOp, `${dtype} min inverse`)
         if (axis === null) {
           const reduced = out.uopPhysical.src[0]
@@ -9661,9 +9661,9 @@ async function runTensorTests(pg, createRuntime) {
   await test('frontend parity UOp equality and helpers follow pinned topology', async () => {
     const x = pg.uop.variable('frontend_eq', 0, 10)
     const eq = x.eq(3), ops = pg._core.ops
-    assert(eq.op === ops.CMPNE && eq.src[0].op === ops.CMPNE,
-      'eq must be logical-not of CMPNE, not CMPEQ')
-    assert(x.logicalNot().op === ops.CMPNE)
+    assert(eq.op === ops.CMPEQ && eq.src[0].key === x.key)
+    assert(x.ne(3).key === eq.logicalNot().key, 'ne must negate one shared comparison')
+    assert(x.logicalNot().op === ops.CMPEQ)
     assert(x.contiguous().key === x.key, 'scalar contiguous is a pinned no-op')
     const value = new Tensor([1,2], {dtype:'float32'}).add(1).uop
     assert(value.contiguous().op === ops.CONTIGUOUS)

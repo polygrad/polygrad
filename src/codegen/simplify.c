@@ -857,12 +857,9 @@ static PolyUOp *rule_collapse_fold_range_two_sided(
   for (int swap = 0; swap < 2 && (!lower || !upper); swap++) {
     PolyUOp *a = swap ? hi_form : lo_form;
     PolyUOp *b2 = swap ? lo_form : hi_form;
-    /* a should be CMPNE(CMPLT(r, lower), CONST(true)) */
-    if (a->op == POLY_OP_CMPNE && a->n_src == 2 && a->src[0]->op == POLY_OP_CMPLT &&
-        a->src[0]->n_src == 2 && a->src[0]->src[0] == r && a->src[1]->op == POLY_OP_CONST &&
-        ((a->src[1]->arg.kind == POLY_ARG_BOOL && a->src[1]->arg.b == true) ||
-         (a->src[1]->arg.kind == POLY_ARG_INT && a->src[1]->arg.i != 0))) {
-      PolyUOp *cand_lower = a->src[0]->src[1];
+    PolyUOp *lt = poly_uop_logical_not_input(a);
+    if (lt && lt->op == POLY_OP_CMPLT && lt->n_src == 2 && lt->src[0] == r) {
+      PolyUOp *cand_lower = lt->src[1];
       /* b2 should be CMPLT(r, upper) */
       if (b2->op == POLY_OP_CMPLT && b2->n_src == 2 && b2->src[0] == r) {
         lower = cand_lower;
@@ -1225,14 +1222,14 @@ static bool is_range_or_cast_of_range(PolyUOp *u, PolyUOp *r) {
   return u && u->op == POLY_OP_CAST && u->n_src == 1 && u->src[0] == r;
 }
 
-static PolyUOp *rule_lift_add_from_cmpne(PolyCtx *ctx, PolyUOp *cmpne, const PolyBindings *b) {
+static PolyUOp *rule_lift_add_from_comparison(PolyCtx *ctx, PolyUOp *cmp, const PolyBindings *b) {
   (void)b;
-  if (!cmpne || cmpne->op != POLY_OP_CMPNE || cmpne->n_src != 2) return NULL;
-  /* Pinned UPat permutes both CMPNE and ADD. A split gather can put the
+  if (!cmp || cmp->n_src != 2) return NULL;
+  /* Pinned UPat permutes both the comparison and ADD. A split gather can put the
    * offset range on either side of the comparison. */
   for (int side = 0; side < 2; side++) {
-    PolyUOp *lhs = cmpne->src[side];
-    PolyUOp *c = cmpne->src[side ^ 1];
+    PolyUOp *lhs = cmp->src[side];
+    PolyUOp *c = cmp->src[side ^ 1];
     if (!poly_dtype_is_int(c->dtype)) continue;
     if (lhs->op == POLY_OP_CAST && lhs->n_src == 1) {
       if (poly_uop_overflows(ctx, lhs->src[0], lhs->dtype)) continue;
@@ -1246,7 +1243,7 @@ static PolyUOp *rule_lift_add_from_cmpne(PolyCtx *ctx, PolyUOp *cmpne, const Pol
           poly_uop_overflows(ctx, c, y->dtype))
         continue;
       PolyUOp *rhs = poly_uop_sub(ctx, poly_uop_cast(ctx, c, y->dtype), y);
-      return poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, x, rhs, poly_arg_none());
+      return poly_uop2(ctx, cmp->op, POLY_BOOL, x, rhs, poly_arg_none());
     }
   }
   return NULL;
@@ -1260,11 +1257,12 @@ static PolyUOp *rule_reduce_gated_load_collapse(PolyCtx *ctx, PolyUOp *red, cons
   PolyUOp *r = red->src[1];
   PolyUOp *where = red->src[0];
   if (!where || where->op != POLY_OP_WHERE || where->n_src != 3) return NULL;
-  if (!is_zero_const(where->src[1])) return NULL;
-
   PolyUOp *cond = where->src[0];
-  PolyUOp *expr = where->src[2];
-  if (!cond || cond->op != POLY_OP_CMPNE || cond->n_src != 2) return NULL;
+  if (!cond || cond->n_src != 2 || (cond->op != POLY_OP_CMPEQ && cond->op != POLY_OP_CMPNE))
+    return NULL;
+  int hit = cond->op == POLY_OP_CMPEQ ? 1 : 2;
+  if (!is_zero_const(where->src[3 - hit])) return NULL;
+  PolyUOp *expr = where->src[hit];
 
   PolyUOp *idx = NULL;
   if (is_range_or_cast_of_range(cond->src[0], r))
@@ -1281,9 +1279,8 @@ static PolyUOp *rule_reduce_gated_load_collapse(PolyCtx *ctx, PolyUOp *red, cons
 
   PolyUOp *idx_cast = poly_uop_cast(ctx, idx, r->dtype);
   PolyUOp *zero = typed_const(ctx, r->dtype, 0);
-  PolyUOp *true_const = typed_const(ctx, POLY_BOOL, 1);
   PolyUOp *lt_zero = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, idx_cast, zero, poly_arg_none());
-  PolyUOp *ge_zero = poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, lt_zero, true_const, poly_arg_none());
+  PolyUOp *ge_zero = poly_uop_logical_not(ctx, lt_zero);
   PolyUOp *lt_dim = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, idx_cast, r->src[0], poly_arg_none());
   PolyUOp *valid = poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, ge_zero, lt_dim, poly_arg_none());
 
@@ -1305,7 +1302,8 @@ static PolyUOp *rule_reduce_gated_load_collapse(PolyCtx *ctx, PolyUOp *red, cons
 static PolyPatternMatcher *pm_reduce_load_collapse_get(void) {
   if (g_pm_reduce_load_collapse) return g_pm_reduce_load_collapse;
   PolyRule extra_rules[] = {
-      {poly_upat_op(POLY_OP_CMPNE, NULL, 0, "cmpne"), rule_lift_add_from_cmpne},
+      {poly_upat_op(POLY_OP_CMPEQ, NULL, 0, NULL), rule_lift_add_from_comparison},
+      {poly_upat_op(POLY_OP_CMPNE, NULL, 0, NULL), rule_lift_add_from_comparison},
       {poly_upat_op(POLY_OP_REDUCE, NULL, 0, "red"), rule_reduce_gated_load_collapse},
   };
   PolyPatternMatcher *extra =

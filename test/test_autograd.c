@@ -377,6 +377,21 @@ TEST(autograd, fdiv_const_reduce_sum_1d_e2e) {
   PASS();
 }
 
+/* Each derivative visits the inputs in a different order. Bind storage
+ * identities so the compiled CALL supplies its own parameter order. */
+static int run_binary_grad(
+    PolyCtx *ctx, PolyUOp *out, PolyUOp *expr, float *result,
+    PolyUOp *x, float *x_data, PolyUOp *y, float *y_data
+) {
+  PolyTestBufferView views[] = {
+      POLY_TEST_HOST_VIEW(out, result), POLY_TEST_HOST_VIEW(x, x_data), POLY_TEST_HOST_VIEW(y, y_data)
+  };
+  PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, out, expr, poly_arg_none());
+  PolyUOp *linear = poly_test_create_linear(ctx, poly_uop_sink_n(ctx, &store, 1));
+  if (!linear || linear->n_src != 1) return -1;
+  return poly_test_run_linear_buffer_views(ctx, linear, views, 3, NULL, 0);
+}
+
 TEST(autograd, pow_zero_base_gradients_match_pinned) {
   float base_data[4] = {0.0f, 0.0f, 2.0f, 4.0f};
   float exponent_data[4] = {0.0f, 2.0f, 3.0f, 0.5f};
@@ -394,12 +409,11 @@ TEST(autograd, pow_zero_base_gradients_match_pinned) {
   ASSERT_NOT_NULL(exponent_grad);
 
   PolyUOp *base_out = poly_test_buffer(ctx, POLY_FLOAT32, 4);
-  void *base_args[3] = {base_grad_data, base_data, exponent_data};
-  RUN_GRAD_EXPR(ctx, base_out, base_grad, "ad_pow_zero_base", base_args, 3);
-
+  ASSERT_INT_EQ(run_binary_grad(ctx, base_out, base_grad, base_grad_data,
+                                base, base_data, exponent, exponent_data), 0);
   PolyUOp *exponent_out = poly_test_buffer(ctx, POLY_FLOAT32, 4);
-  void *exponent_args[3] = {exponent_grad_data, base_data, exponent_data};
-  RUN_GRAD_EXPR(ctx, exponent_out, exponent_grad, "ad_pow_zero_exponent", exponent_args, 3);
+  ASSERT_INT_EQ(run_binary_grad(ctx, exponent_out, exponent_grad, exponent_grad_data,
+                                base, base_data, exponent, exponent_data), 0);
 
   float expected_base[4] = {0.0f, 0.0f, 12.0f, 0.25f};
   float expected_exponent[4] = {0.0f, 0.0f, 5.54517746f, 2.77258873f};
@@ -467,13 +481,11 @@ TEST(autograd, raw_pow_uses_current_weak_literal_topology) {
   float base_grad_data[2] = {0};
   float exponent_grad_data[3] = {0};
   PolyUOp *base_out = poly_test_buffer(ctx, POLY_FLOAT32, 2);
-  void *base_args[3] = {base_grad_data, base_data, exponent_data};
-  RUN_GRAD_EXPR(ctx, base_out, base_grad, "ad_raw_pow_broadcast_base", base_args, 3);
+  ASSERT_INT_EQ(run_binary_grad(ctx, base_out, base_grad, base_grad_data,
+                                base_storage, base_data, exponent_storage, exponent_data), 0);
   PolyUOp *exponent_out = poly_test_buffer(ctx, POLY_FLOAT32, 3);
-  void *exponent_args[3] = {exponent_grad_data, base_data, exponent_data};
-  RUN_GRAD_EXPR(
-      ctx, exponent_out, exponent_grad, "ad_raw_pow_broadcast_exponent", exponent_args, 3
-  );
+  ASSERT_INT_EQ(run_binary_grad(ctx, exponent_out, exponent_grad, exponent_grad_data,
+                                base_storage, base_data, exponent_storage, exponent_data), 0);
 
   const float expected_base[2] = {2.45710683f, 16.35355377f};
   const float expected_exponent[3] = {2.59930182f, 5.45853424f, 0.49012905f};
@@ -1094,7 +1106,7 @@ TEST(autograd, max_comparison_shares_materialized_values) {
   bool shared = false;
   for (int i = 0; i < n; i++) {
     PolyUOp *u = topo[i];
-    if (u->op != POLY_OP_CMPNE) continue;
+    if (u->op != POLY_OP_CMPEQ) continue;
     PolyUOp *a = u->src[0], *b = poly_uop_base(u->src[1]);
     shared |= a->op == POLY_OP_CONTIGUOUS && a->src[0] == values && b->op == POLY_OP_REDUCE &&
               b->arg.reduce.op == POLY_OP_MAX && b->src[0] == a;

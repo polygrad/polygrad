@@ -244,6 +244,7 @@ PolyTensor *poly_tensor_rsqrt(PolyCtx *ctx, PolyTensor *src);
 PolyTensor *poly_tensor_relu6(PolyCtx *ctx, PolyTensor *src);
 PolyTensor *poly_tensor_logical_not(PolyCtx *ctx, PolyTensor *src);
 PolyTensor *poly_tensor_eq(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
+PolyTensor *poly_tensor_ne(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 PolyTensor *poly_tensor_ge(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 PolyTensor *poly_tensor_le(PolyCtx *ctx, PolyTensor *a, PolyTensor *b);
 PolyTensor *poly_tensor_neg(PolyCtx *ctx, PolyTensor *src);

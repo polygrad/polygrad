@@ -3039,6 +3039,19 @@ static napi_value napi_poly_tensor_ndtri_exp(napi_env env, napi_callback_info in
   PolyTensor *a1 = get_external_nullable(env, argv[1]);
   return make_external(env, poly_tensor_ndtri_exp(a0, a1));
 }
+static napi_value napi_poly_tensor_ne(napi_env env, napi_callback_info info) {
+  napi_value argv[3];
+  size_t argc = 3;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 3) {
+    napi_throw_type_error(env, NULL, "poly_tensor_ne: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyTensor *a1 = get_external_nullable(env, argv[1]);
+  PolyTensor *a2 = get_external_nullable(env, argv[2]);
+  return make_external(env, poly_tensor_ne(a0, a1, a2));
+}
 static napi_value napi_poly_tensor_neg(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;

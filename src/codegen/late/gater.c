@@ -111,8 +111,7 @@ static PolyUOp *unwrap_casted_load(PolyUOp *u) {
 }
 
 static bool is_logical_not(PolyUOp *u, PolyUOp *gate) {
-  return u && u->op == POLY_OP_CMPNE && u->n_src == 2 && u->src[0] == gate && u->src[1] &&
-         u->src[1]->op == POLY_OP_CONST && u->src[1]->arg.kind == POLY_ARG_BOOL && u->src[1]->arg.b;
+  return gate && poly_uop_logical_not_input(u) == gate;
 }
 
 /* Current Tinygrad gater.py:move_where_load. */

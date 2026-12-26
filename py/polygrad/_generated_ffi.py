@@ -342,6 +342,8 @@ def bind(lib):
     lib.poly_tensor_ndtri.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_ndtri_exp.restype = ctypes.c_void_p
     lib.poly_tensor_ndtri_exp.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.poly_tensor_ne.restype = ctypes.c_void_p
+    lib.poly_tensor_ne.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_neg.restype = ctypes.c_void_p
     lib.poly_tensor_neg.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_tensor_newton_schulz.restype = ctypes.c_void_p

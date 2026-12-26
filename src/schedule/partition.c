@@ -406,11 +406,11 @@ static bool equality_filtered(PolyIndexingCtx *ictx, PolyUOp *value) {
     if (!next) return false;
     if (next->op == POLY_OP_WHERE && next->n_src == 3) {
       PolyUOp *cond = next->src[0];
-      if (cond->op != POLY_OP_CMPNE || cond->n_src != 2) return false;
-      if (next->src[2] == value) return cond->src[0]->op != POLY_OP_CMPNE;
-      PolyUOp *rhs = cond->src[1];
-      return next->src[1] == value && cond->src[0]->op == POLY_OP_CMPNE &&
-             rhs->op == POLY_OP_CONST && rhs->arg.kind == POLY_ARG_BOOL && rhs->arg.b;
+      if (cond->n_src != 2 || (cond->op != POLY_OP_CMPEQ && cond->op != POLY_OP_CMPNE)) return false;
+      PolyUOp *inner = poly_uop_logical_not_input(cond);
+      PolyUOp *test = inner ? inner : cond;
+      if (test->op != POLY_OP_CMPEQ && test->op != POLY_OP_CMPNE) return false;
+      return next->src[(test->op == POLY_OP_CMPEQ) != (inner != NULL) ? 1 : 2] == value;
     }
     if (!poly_opset_has(POLY_GROUP_ALU, next->op) && !poly_opset_has(POLY_GROUP_MOVEMENT, next->op))
       return false;

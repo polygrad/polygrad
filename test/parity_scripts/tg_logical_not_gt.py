@@ -1,25 +1,5 @@
-"""Ground truth for the logical-NOT representation in tinygrad's IR.
-
-Tinygrad: `x.logical_not()` (mixin/elementwise.py:25-33) lowers to
-  CMPNE(CAST(x, bool), CONST(true))
-which symbolic_simple (uop/symbolic.py:126) collapses to
-  CMPNE(x, CONST(true))           when x is already bool
-i.e. `x != True`.
-
-Polygrad uses a different canonical form: `NEG(bool_uop)` at the kernel
-level (alu.c:169 maps NEG-on-bool to `!a`). Both forms are semantically
-equivalent — they're the same operator with different IR encodings — but
-the patterns Phase D's reduce_collapse uses must reference *polygrad's*
-form, not tinygrad's UPat construction directly.
-
-This script captures the tinygrad-side IR shape for reference. The
-polygrad-side is asserted in test/test_sym.c::TEST(sym, logical_not_canon).
-
-Run from anywhere:
-  conda run -n tiny python /home/anton/projects/polygrad/polygrad/test/parity_scripts/tg_logical_not_gt.py
-
-Self-bootstraps PYTHONPATH from its own location so it always loads
-references/tinygrad_latest regardless of cwd or any conda-installed tinygrad.
+"""Capture the logical negation and comparison shapes for test/test_sym.c.
+Use the local pinned checkout.
 """
 import os, sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +23,9 @@ def show(name, u):
 
 # Build (x < 3).logical_not() at the UOp level (no Tensor sugar).
 x = UOp.range(5, 0)
-c3 = UOp.const(dtypes.int32, 3)
+c3 = UOp.const(3, dtypes.int32)
+show("eq(x,3)", x.eq(c3))
+show("ne(x,3)", x.ne(c3))
 lt = x < c3                           # CMPLT
 print("=== before logical_not ===")
 show("CMPLT(x,3)", lt)

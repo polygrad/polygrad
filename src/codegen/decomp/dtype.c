@@ -83,12 +83,11 @@ static PolyUOp *l2i_cmp(PolyCtx *ctx, PolyOps op, PolyUOp *a, PolyUOp *b) {
 }
 
 static PolyUOp *l2i_not(PolyCtx *ctx, PolyUOp *u) {
-  PolyUOp *t = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
-  return l2i_cmp(ctx, POLY_OP_CMPNE, u, t);
+  return l2i_cmp(ctx, POLY_OP_CMPEQ, u, poly_uop_const_typed(ctx, POLY_BOOL, false));
 }
 
 static PolyUOp *l2i_eq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  return l2i_not(ctx, l2i_cmp(ctx, POLY_OP_CMPNE, a, b));
+  return l2i_cmp(ctx, POLY_OP_CMPEQ, a, b);
 }
 
 static PolyUOp *l2i_where(PolyCtx *ctx, PolyDType dt, PolyUOp *cond, PolyUOp *t, PolyUOp *f) {
@@ -763,12 +762,8 @@ static PolyUOp *ne(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   return cmp(ctx, POLY_OP_CMPNE, a, b);
 }
 
-/* UOp.eq is expressed as logical_not(CMPNE), not a raw CMPEQ. */
 static PolyUOp *eq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  PolyUOp *different = ne(ctx, a, b);
-  return different
-             ? ne(ctx, different, poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true)))
-             : NULL;
+  return cmp(ctx, POLY_OP_CMPEQ, a, b);
 }
 
 static PolyUOp *where(

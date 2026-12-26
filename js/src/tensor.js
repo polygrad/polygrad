@@ -1842,7 +1842,8 @@ function createBoundTensorClass(runtime) {
     }
 
     ne(other) {
-      return this._binop(other, 'CMPNE')
+      return this._withTensorOperands([other], rhs => this._makeResultFromCore(
+        this._rt._core.ffi.poly_tensor_ne(this._ctx, this._tensor, rhs._tensor)))
     }
 
     gt(other) {

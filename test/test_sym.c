@@ -408,34 +408,17 @@ TEST(sym, current_symbolic_simple_identity_batch) {
       mod
   );
 
-  ASSERT_PTR_EQ(
-      simplify(ctx, poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, b, false_uop, poly_arg_none())), b
-  );
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_eq(ctx, b, true_uop)), b);
   ASSERT_PTR_EQ(simplify(ctx, poly_uop_logical_not(ctx, poly_uop_logical_not(ctx, b))), b);
 
   PolyUOp *b_int = poly_uop1(ctx, POLY_OP_CAST, POLY_WEAKINT, b, poly_arg_none());
-  ASSERT_PTR_EQ(
-      simplify(ctx, poly_uop2(ctx, POLY_OP_CMPNE, POLY_BOOL, b_int, zero, poly_arg_none())), b
-  );
   PolyUOp *not_b = poly_uop_logical_not(ctx, b);
-  ASSERT_PTR_EQ(
-      simplify(
-          ctx, poly_uop2(
-                   ctx, POLY_OP_CMPNE, POLY_BOOL, b_int,
-                   poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1)), poly_arg_none()
-               )
-      ),
-      not_b
-  );
-  ASSERT_PTR_EQ(
-      simplify(
-          ctx, poly_uop2(
-                   ctx, POLY_OP_CMPNE, POLY_BOOL, b_int,
-                   poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2)), poly_arg_none()
-               )
-      ),
-      true_uop
-  );
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_eq(ctx, b_int, zero)), not_b);
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_eq(ctx, b_int, poly_uop_const_int(ctx, 1))), b);
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_eq(ctx, b_int, poly_uop_const_int(ctx, 2))), false_uop);
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_ne(ctx, b_int, zero)), b);
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_ne(ctx, b_int, poly_uop_const_int(ctx, 1))), not_b);
+  ASSERT_PTR_EQ(simplify(ctx, poly_uop_ne(ctx, b_int, poly_uop_const_int(ctx, 2))), true_uop);
 
   PolyUOp *masked = poly_uop2(ctx, POLY_OP_AND, POLY_WEAKINT, x, neg_eight, poly_arg_none());
   ASSERT_PTR_EQ(
@@ -482,7 +465,7 @@ TEST(sym, current_symbolic_completion_batch) {
   PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
   PolyUOp *three = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(3));
   PolyUOp *ten = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(10));
-  PolyUOp *truth = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
+  PolyUOp *falsity = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(false));
 
   PolyUOp *not_cond = poly_uop_logical_not(ctx, cond);
   PolyUOp *out = poly_graph_rewrite(
@@ -600,12 +583,12 @@ TEST(sym, current_symbolic_completion_batch) {
       poly_uop2(ctx, POLY_OP_MUL, POLY_WEAKINT, three, y, poly_arg_none()), poly_arg_none()
   );
   PolyUOp *simplex = poly_uop2(
-      ctx, POLY_OP_CMPNE, POLY_BOOL,
-      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, weighted, one, poly_arg_none()), truth,
+      ctx, POLY_OP_CMPEQ, POLY_BOOL,
+      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, weighted, one, poly_arg_none()), falsity,
       poly_arg_none()
   );
   out = poly_graph_rewrite(ctx, simplex, poly_symbolic());
-  ASSERT_INT_EQ(out->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(out->op, POLY_OP_CMPEQ);
   ASSERT_INT_EQ(out->src[0]->op, POLY_OP_CMPLT);
   ASSERT_INT_EQ(out->src[0]->src[0]->op, POLY_OP_ADD);
   ASSERT_PTR_EQ(out->src[0]->src[0]->src[0], x);
@@ -2020,7 +2003,7 @@ TEST(sym, nested_where_lifts_invalid_before_zero_branch_merge) {
   ASSERT_TRUE(poly_dtype_eq(invalid->dtype, POLY_BOOL));
   ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
   ASSERT_INT_EQ(out->src[0]->op, POLY_OP_OR);
-  ASSERT_INT_EQ(out->src[0]->src[0]->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(out->src[0]->src[0]->op, POLY_OP_CMPEQ);
   ASSERT_TRUE(out->src[0]->src[0]->src[0] == a);
   ASSERT_TRUE(out->src[0]->src[1] == b);
   ASSERT_INT_EQ(out->src[1]->op, POLY_OP_WHERE);
@@ -4437,31 +4420,21 @@ TEST(sym, minmax_explicit_cache_does_not_allocate_arena_values) {
   PASS();
 }
 
-/* poly_uop_logical_not / bool comparison parity (Phase A P5) *
- * Tinygrad's `logical_not()` (mixin/elementwise.py:25-33) lowers to
- *   CMPNE(CAST(x, bool), CONST(true))
- * which symbolic.py:126 collapses to
- *   CMPNE(x, CONST(true))           when x is already bool.
- *
- * Polygrad's poly_uop_logical_not is the same form (CMPNE-with-true). All
- * comparison helpers (poly_uop_le, poly_uop_ge, poly_uop_eq) return bool via this
- * canonical NOT, mirroring tinygrad's mixin/elementwise.py:240-250.
- *
- * Captured against tinygrad in test/parity_scripts/tg_logical_not_gt.py. */
+/* test/parity_scripts/tg_logical_not_gt.py exercises the v0.15 forms. */
 TEST(sym, logical_not_canonical_form) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = mk_range(ctx, 5, 0);
   PolyUOp *c3 = mk_const(ctx, 3);
   PolyUOp *lt = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, r, c3, poly_arg_none());
   PolyUOp *not_lt = poly_uop_logical_not(ctx, lt);
-  /* Shape: CMPNE(CMPLT(...), CONST(true)) */
-  ASSERT_INT_EQ(not_lt->op, POLY_OP_CMPNE);
+  /* Shape: CMPEQ(CMPLT(...), CONST(false)) */
+  ASSERT_INT_EQ(not_lt->op, POLY_OP_CMPEQ);
   ASSERT_TRUE(poly_dtype_eq(not_lt->dtype, POLY_BOOL));
   ASSERT_INT_EQ(not_lt->n_src, 2);
   ASSERT_PTR_EQ(not_lt->src[0], lt);
   ASSERT_INT_EQ(not_lt->src[1]->op, POLY_OP_CONST);
   ASSERT_TRUE(poly_dtype_eq(not_lt->src[1]->dtype, POLY_BOOL));
-  ASSERT_TRUE(not_lt->src[1]->arg.b == true);
+  ASSERT_TRUE(not_lt->src[1]->arg.b == false);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -4473,8 +4446,8 @@ TEST(sym, poly_le_returns_bool) {
   PolyUOp *b = mk_const(ctx, 3);
   PolyUOp *le = poly_uop_le(ctx, a, b);
   ASSERT_TRUE(poly_dtype_eq(le->dtype, POLY_BOOL));
-  /* Structure: CMPNE(CMPLT(b, a), CONST(true)) per the (b<a).logical_not() form */
-  ASSERT_INT_EQ(le->op, POLY_OP_CMPNE);
+  /* Structure: CMPEQ(CMPLT(b, a), CONST(false)) per the (b<a).logical_not() form */
+  ASSERT_INT_EQ(le->op, POLY_OP_CMPEQ);
   ASSERT_INT_EQ(le->src[0]->op, POLY_OP_CMPLT);
   poly_ctx_destroy(ctx);
   PASS();
@@ -4486,21 +4459,22 @@ TEST(sym, poly_ge_returns_bool) {
   PolyUOp *b = mk_const(ctx, 3);
   PolyUOp *ge = poly_uop_ge(ctx, a, b);
   ASSERT_TRUE(poly_dtype_eq(ge->dtype, POLY_BOOL));
-  ASSERT_INT_EQ(ge->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(ge->op, POLY_OP_CMPEQ);
   ASSERT_INT_EQ(ge->src[0]->op, POLY_OP_CMPLT);
   poly_ctx_destroy(ctx);
   PASS();
 }
 
 TEST(sym, poly_eq_returns_bool) {
-  /* poly_uop_eq = (a != b).logical_not() = CMPNE(CMPNE(a,b), true). */
   PolyCtx *ctx = poly_ctx_new();
-  PolyUOp *a = mk_range(ctx, 5, 0);
-  PolyUOp *b = mk_const(ctx, 3);
-  PolyUOp *eq = poly_uop_eq(ctx, a, b);
+  PolyUOp *a = mk_range(ctx, 5, 0), *b = mk_const(ctx, 3);
+  PolyUOp *eq = poly_uop_eq(ctx, a, b), *ne = poly_uop_ne(ctx, a, b);
   ASSERT_TRUE(poly_dtype_eq(eq->dtype, POLY_BOOL));
-  ASSERT_INT_EQ(eq->op, POLY_OP_CMPNE);
-  ASSERT_INT_EQ(eq->src[0]->op, POLY_OP_CMPNE);
+  ASSERT_INT_EQ(eq->op, POLY_OP_CMPEQ);
+  ASSERT_INT_EQ(ne->op, POLY_OP_CMPEQ);
+  ASSERT_PTR_EQ(ne->src[0], eq);
+  ASSERT_PTR_EQ(ne->src[1], poly_uop_const_typed(ctx, POLY_BOOL, false));
+  ASSERT_PTR_EQ(poly_uop_logical_not(ctx, eq), ne);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -4919,15 +4893,15 @@ TEST(sym, self_comparisons_keep_boolean_result_dtype) {
   PolyUOp *vector_lane = Variable(ctx, "cmp_vector", 0, 7, POLY_UINT16);
   PolyUOp *vector_src[] = {vector_lane, vector_lane};
   PolyUOp *vector = poly_uop_stack(ctx, vector_src, 2);
-  const PolyOps ops[] = {POLY_OP_CMPLT, POLY_OP_CMPNE};
-  for (int i = 0; i < 2; i++) {
+  const PolyOps ops[] = {POLY_OP_CMPLT, POLY_OP_CMPNE, POLY_OP_CMPEQ};
+  for (int i = 0; i < 3; i++) {
     PolyUOp *scalar_cmp = poly_uop2(ctx, ops[i], POLY_BOOL, scalar, scalar, poly_arg_none());
     PolyUOp *scalar_out = poly_graph_rewrite(ctx, scalar_cmp, poly_symbolic());
     ASSERT_NOT_NULL(scalar_out);
     ASSERT_INT_EQ(scalar_out->op, POLY_OP_CONST);
     ASSERT_TRUE(poly_dtype_eq(scalar_out->dtype, POLY_BOOL));
     ASSERT_INT_EQ(scalar_out->arg.kind, POLY_ARG_BOOL);
-    ASSERT_TRUE(!scalar_out->arg.b);
+    ASSERT_INT_EQ(scalar_out->arg.b, ops[i] == POLY_OP_CMPEQ);
 
     PolyUOp *vector_cmp = poly_uop2(ctx, ops[i], POLY_BOOL, vector, vector, poly_arg_none());
     PolyUOp *vector_out = poly_graph_rewrite(ctx, vector_cmp, poly_symbolic());
@@ -4937,7 +4911,7 @@ TEST(sym, self_comparisons_keep_boolean_result_dtype) {
     ASSERT_INT_EQ(poly_uop_max_numel(ctx, vector_out), 2);
     ASSERT_INT_EQ(vector_out->src[0]->op, POLY_OP_CONST);
     ASSERT_INT_EQ(vector_out->src[0]->arg.kind, POLY_ARG_BOOL);
-    ASSERT_TRUE(!vector_out->src[0]->arg.b);
+    ASSERT_INT_EQ(vector_out->src[0]->arg.b, ops[i] == POLY_OP_CMPEQ);
   }
 
   poly_ctx_destroy(ctx);

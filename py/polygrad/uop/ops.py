@@ -933,24 +933,20 @@ class UOp:
         return self.lt(other)
 
     def eq(self, other):
-        # Pinned tinygrad mixin/elementwise.py:321-325 spells public equality
-        # as logical-not of CMPNE. CMPEQ remains a lower-level UOp available
-        # through alu; using it here changes symbolic simplification topology.
-        return self.ne(other).logical_not()
+        return self._alu2('CMPEQ', other)
 
     def cmpeq(self, other):
         return self.eq(other)
 
     def ne(self, other):
-        return self._alu2('CMPNE', other)
+        other = self._coerce(other)
+        return UOp(self.ctx, _ffi._lib.poly_uop_ne(self.ctx, self.raw, other.raw))
 
     def cmpne(self, other):
         return self.ne(other)
 
     def logical_not(self):
-        # Pinned tinygrad mixin/elementwise.py:39-49 casts to bool first, then
-        # compares against True. poly_uop_cast returns self for an exact dtype.
-        return self.cast(dtypes.bool).ne(True)
+        return UOp(self.ctx, _ffi._lib.poly_uop_logical_not(self.ctx, self.raw))
 
     def detach(self):
         return self._wrap(_ffi._lib.poly_uop_detach(self.ctx, self.raw))

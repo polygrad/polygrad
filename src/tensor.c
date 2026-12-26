@@ -1964,8 +1964,7 @@ static PolyUOp *tensor_sub_promoted(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!ctx || !a || !b) return NULL;
   PolyUOp *neg_b = NULL;
   if (poly_dtype_is_bool(b->dtype)) {
-    PolyUOp *truth = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
-    neg_b = truth ? poly_uop_alu2(ctx, POLY_OP_CMPNE, b, truth) : NULL;
+    neg_b = poly_uop_logical_not(ctx, b);
   } else {
     PolyUOp *minus_one =
         poly_dtype_is_float(b->dtype)
@@ -7682,6 +7681,7 @@ TENSOR_BINARY_COMPOSITION(leaky_relu_tensor, poly_uop_leaky_relu_tensor)
 TENSOR_BINARY_COMPOSITION(elu_tensor, poly_uop_elu_tensor)
 TENSOR_BINARY_COMPOSITION(logaddexp, poly_uop_logaddexp)
 TENSOR_BINARY_COMPOSITION(eq, poly_uop_eq)
+TENSOR_BINARY_COMPOSITION(ne, poly_uop_ne)
 TENSOR_BINARY_COMPOSITION(ge, poly_uop_ge)
 TENSOR_BINARY_COMPOSITION(le, poly_uop_le)
 TENSOR_BINARY_COMPOSITION(triu_tensor, poly_uop_triu_uop)

@@ -4544,36 +4544,15 @@ static PolyUOp *rule_mul_fdiv1_to_fdiv(PolyCtx *ctx, PolyUOp *root, const PolyBi
   return NULL;
 }
 
-static bool is_true_const_late(PolyUOp *u) {
-  return u && u->op == POLY_OP_CONST &&
-         ((u->arg.kind == POLY_ARG_BOOL && u->arg.b) ||
-          (u->arg.kind == POLY_ARG_INT && u->arg.i == 1));
-}
-
-static PolyUOp *logical_not_value(PolyUOp *u, PolyUOp **true_const) {
-  if (!u || u->op != POLY_OP_CMPNE || u->n_src != 2) return NULL;
-  if (is_true_const_late(u->src[1])) {
-    if (true_const) *true_const = u->src[1];
-    return u->src[0];
-  }
-  if (is_true_const_late(u->src[0])) {
-    if (true_const) *true_const = u->src[0];
-    return u->src[1];
-  }
-  return NULL;
-}
-
 /* Current get_late_rewrite_patterns applies De Morgan when OR is renderable. */
 static PolyUOp *rule_demorgan_and(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_AND || root->n_src != 2 || !poly_dtype_is_bool(root->dtype))
     return NULL;
-  PolyUOp *true_const = NULL;
-  PolyUOp *x = logical_not_value(root->src[0], &true_const);
-  PolyUOp *y = logical_not_value(root->src[1], NULL);
-  if (!x || !y || !true_const) return NULL;
-  PolyUOp *either = poly_uop2(ctx, POLY_OP_OR, root->dtype, x, y, poly_arg_none());
-  return poly_uop2(ctx, POLY_OP_CMPNE, root->dtype, either, true_const, poly_arg_none());
+  PolyUOp *x = poly_uop_logical_not_input(root->src[0]);
+  PolyUOp *y = poly_uop_logical_not_input(root->src[1]);
+  if (!x || !y) return NULL;
+  return poly_uop_logical_not(ctx, poly_uop_alu2(ctx, POLY_OP_OR, x, y));
 }
 
 static bool int_const_value_codegen(PolyUOp *u, int64_t *out) {
@@ -4595,16 +4574,8 @@ static bool late_signed_value(PolyUOp *u) {
  * Earlier rewrites rely on the not-CMPLT shape for simplex/valid reasoning. */
 static PolyUOp *rule_not_cmplt_to_bound(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_CMPNE || root->n_src != 2) return NULL;
-
-  PolyUOp *lt = NULL;
-  if (root->src[0]->op == POLY_OP_CMPLT && is_true_const_late(root->src[1]))
-    lt = root->src[0];
-  else if (root->src[1]->op == POLY_OP_CMPLT && is_true_const_late(root->src[0]))
-    lt = root->src[1];
-  else
-    return NULL;
-  if (!lt || lt->n_src != 2) return NULL;
+  PolyUOp *lt = poly_uop_logical_not_input(root);
+  if (!lt || lt->op != POLY_OP_CMPLT || lt->n_src != 2) return NULL;
 
   if (lt->src[1]->op == POLY_OP_CONST && late_signed_value(lt->src[0])) {
     return poly_uop_binop(
@@ -4666,27 +4637,13 @@ static PolyUOp *rule_singleton_interval(PolyCtx *ctx, PolyUOp *root, const PolyB
   return NULL;
 }
 
-/* tinygrad decompositions.py:
- *   x.ne(y).logical_not() -> x.alu(Ops.CMPEQ, y)
- *
- * Tensor-level eq stays as CMPNE(CMPNE(x,y), true) for frontend parity with
- * tinygrad's elementwise helper. Renderers that support CMPEQ should see the
- * direct comparison in late IR, which removes an extra bool compare and matches
- * current tinygrad linearized kernels such as Tensor.eye. */
-static PolyUOp *rule_cmpne_not_to_cmpeq(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+/* v0.15 codegen/decomp/op.py lowers !(x == y) to one comparison. */
+static PolyUOp *rule_cmpeq_not_to_cmpne(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || root->op != POLY_OP_CMPNE || root->n_src != 2) return NULL;
-
-  PolyUOp *cmpne = NULL;
-  if (root->src[0]->op == POLY_OP_CMPNE && is_true_const_late(root->src[1])) {
-    cmpne = root->src[0];
-  } else if (root->src[1]->op == POLY_OP_CMPNE && is_true_const_late(root->src[0])) {
-    cmpne = root->src[1];
-  } else {
-    return NULL;
-  }
-  if (!cmpne || cmpne->n_src != 2) return NULL;
-  return poly_uop2(ctx, POLY_OP_CMPEQ, root->dtype, cmpne->src[0], cmpne->src[1], poly_arg_none());
+  PolyUOp *eq = poly_uop_logical_not_input(root);
+  return eq && eq->op == POLY_OP_CMPEQ && eq->n_src == 2
+             ? poly_uop_alu2(ctx, POLY_OP_CMPNE, eq->src[0], eq->src[1])
+             : NULL;
 }
 
 static PolyUOp *u32_cast(PolyCtx *ctx, PolyUOp *u) {
@@ -4837,10 +4794,10 @@ PolyPatternMatcher *poly_get_late_rewrite_patterns(PolyRendererCaps caps) {
       ),
       rule_mul_fdiv1_to_fdiv};
   }
-  rules[n++] = (PolyRule){poly_upat_op(POLY_OP_CMPNE, NULL, 0, NULL), rule_not_cmplt_to_bound};
+  rules[n++] = (PolyRule){poly_upat_op(POLY_OP_CMPEQ, NULL, 0, NULL), rule_not_cmplt_to_bound};
   rules[n++] = (PolyRule){poly_upat_op(POLY_OP_CMPLT, NULL, 0, NULL), rule_negative_cmplt};
   rules[n++] = (PolyRule){poly_upat_op(POLY_OP_AND, NULL, 0, NULL), rule_singleton_interval};
-  rules[n++] = (PolyRule){poly_upat_op(POLY_OP_CMPNE, NULL, 0, NULL), rule_cmpne_not_to_cmpeq};
+  rules[n++] = (PolyRule){poly_upat_op(POLY_OP_CMPEQ, NULL, 0, NULL), rule_cmpeq_not_to_cmpne};
 
   *target = poly_pm_thread_cache(poly_pm_new(rules, n));
   return *target;

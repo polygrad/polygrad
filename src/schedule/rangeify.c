@@ -2749,11 +2749,14 @@ static bool gather_value_candidate(PolyUOp *u, int *left, int depth) {
 static bool gather_selection_candidate(PolyUOp *u, int *left) {
   if (u->n_src != 3) return false;
   PolyUOp *cond = u->src[0];
-  if (cond->op != POLY_OP_CMPNE || cond->n_src != 2) return false;
-  bool inverted = poly_dtype_is_bool(cond->src[0]->dtype);
-  if (inverted) {
+  if ((cond->op != POLY_OP_CMPEQ && cond->op != POLY_OP_CMPNE) || cond->n_src != 2) return false;
+  bool inverted = cond->op == POLY_OP_CMPEQ;
+  if (poly_dtype_is_bool(cond->src[0]->dtype)) {
     PolyUOp *t = gather_literal(cond->src[1], left);
-    if (!t || t->arg.kind != POLY_ARG_BOOL || !t->arg.b) return false;
+    if (!t || t->arg.kind != POLY_ARG_BOOL) return false;
+    bool negate = t->arg.b != inverted;
+    if (cond->src[0]->op != POLY_OP_CMPEQ && cond->src[0]->op != POLY_OP_CMPNE) return false;
+    inverted = (cond->src[0]->op == POLY_OP_CMPEQ) != negate;
   }
   PolyUOp *z = gather_literal(u->src[inverted ? 2 : 1], left);
   if (!z || !((z->arg.kind == POLY_ARG_INT && z->arg.i == 0) ||
@@ -2824,6 +2827,7 @@ static bool gather_axis_candidate(
     if (stage != GATHER_VALUE || !gather_selection_candidate(u, budget)) return false;
     stage = GATHER_MASK;
     break;
+  case POLY_OP_CMPEQ:
   case POLY_OP_CMPNE:
     if (stage != GATHER_MASK || u->n_src != 2) return false;
     if (poly_dtype_is_int(u->src[0]->dtype)) {

@@ -38,11 +38,13 @@ bool poly_kernel_match_segment(PolyCtx *ctx, PolyUOp *u, PolySegmentDesc *d) {
   if (mask->op != POLY_OP_AND || mask->n_src != 2) return false;
   for (int swap = 0; swap < 2; swap++) {
     PolyUOp *lower = mask->src[swap], *upper = mask->src[1 - swap];
-    if (lower->op != POLY_OP_CMPNE || lower->n_src != 2) continue;
-    PolyUOp *one = lower->src[1];
-    while (one->op == POLY_OP_RESHAPE || one->op == POLY_OP_EXPAND)
-      one = one->src[0];
-    if (one->op != POLY_OP_CONST || one->arg.kind != POLY_ARG_BOOL || !one->arg.b) continue;
+    if ((lower->op != POLY_OP_CMPEQ && lower->op != POLY_OP_CMPNE) || lower->n_src != 2) continue;
+    PolyUOp *bit = lower->src[1];
+    while (bit->op == POLY_OP_RESHAPE || bit->op == POLY_OP_EXPAND)
+      bit = bit->src[0];
+    if (bit->op != POLY_OP_CONST || bit->arg.kind != POLY_ARG_BOOL ||
+        bit->arg.b != (lower->op == POLY_OP_CMPNE))
+      continue;
     lower = lower->src[0];
     if (lower->op != POLY_OP_CMPLT || upper->op != POLY_OP_CMPLT || lower->src[0] != upper->src[0])
       continue;

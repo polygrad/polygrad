@@ -407,6 +407,20 @@ int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live);
 bool poly_uop_storage_contains(PolyCtx *ctx, const void *ptr);
 void poly_uop_storage_destroy_all(PolyCtx *ctx);
 
+/* Extract !x from the value graph (x == false) or a lowered/raw UOp
+ * (x != true). A comparison against numeric zero need not be a negation. */
+static inline PolyUOp *poly_uop_logical_not_input(const PolyUOp *u) {
+  if (!u || (u->op != POLY_OP_CMPEQ && u->op != POLY_OP_CMPNE) || u->n_src != 2) return NULL;
+  for (int i = 1; i >= 0; --i) {
+    PolyUOp *c = u->src[i], *x = u->src[1-i];
+    if (c->op != POLY_OP_CONST || !poly_dtype_is_bool(x->dtype)) continue;
+    int bit = u->op == POLY_OP_CMPNE;
+    if ((c->arg.kind == POLY_ARG_BOOL && c->arg.b == bit) ||
+        (c->arg.kind == POLY_ARG_INT && c->arg.i == bit)) return x;
+  }
+  return NULL;
+}
+
 /* tinygrad's callified function uses value PARAMs as external storage
  * identities until rangeify lowers them to kernel pointer PARAMs. */
 static inline bool poly_uop_is_shaped_value_param(const PolyUOp *u) {

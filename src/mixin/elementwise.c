@@ -109,36 +109,22 @@ PolyUOp *poly_uop_mul(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
 
 /* Comparisons (broadcasting) */
 
-/* Logical NOT — `CMPNE(x, CONST(true))` for
- * bool inputs, matching tinygrad's `logical_not()` after CAST elision
- * (mixin/elementwise.py:39-47 + symbolic.py:93-131). Raw `NEG(bool)` retains
- * arithmetic NEG semantics and is not a second logical-NOT spelling. */
+/* Tinygrad's Eq is the comparison primitive. A negation compares a boolean
+ * with false. Late lowering can fold !eq(x, y) to the native CMPNE. */
 PolyUOp *poly_uop_logical_not(PolyCtx *ctx, PolyUOp *x) {
-  if (!x) return NULL;
-  x = poly_uop_cast(ctx, x, POLY_BOOL);
-  PolyUOp *t = poly_uop_const_typed(ctx, POLY_BOOL, 1);
-  return poly_uop_alu2(ctx, POLY_OP_CMPNE, x, t);
+  return x ? poly_uop_alu2(
+                 ctx, POLY_OP_CMPEQ, poly_uop_cast(ctx, x, POLY_BOOL),
+                 poly_uop_const_typed(ctx, POLY_BOOL, false)
+             )
+           : NULL;
 }
 
-/* All comparison helpers return BOOL, mirroring tinygrad's
- * mixin/elementwise.py:218-247:
- *   eq(a,b) = (a != b).logical_not()
- *   ne(a,b) = CMPNE(a,b)
- *   gt(a,b) = CMPLT(b,a)         (operand swap)
- *   lt(a,b) = CMPLT(a,b)
- *   ge(a,b) = (a < b).logical_not()
- *   le(a,b) = (a > b).logical_not() = (b < a).logical_not()
- *
- * Polygrad previously had ge/le returning float WHERE(0,1); fixed in P5
- * for tinygrad parity and to let Phase D's reduce_collapse Rule 4 match
- * polygrad's tril/triu masks. */
 PolyUOp *poly_uop_eq(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  /* Pinned Tensor.eq reaches _binop/_broadcasted, which broadcasts and then
-   * promotes both operands with least_upper_dtype before CMPNE
-   * (mixin/elementwise.py:324-325, mixin/__init__.py:439-449). */
-  if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  PolyUOp *ne = poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b);
-  return poly_uop_logical_not(ctx, ne);
+  return poly_uop_binop(ctx, POLY_OP_CMPEQ, a, b);
+}
+
+PolyUOp *poly_uop_ne(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
+  return poly_uop_logical_not(ctx, poly_uop_eq(ctx, a, b));
 }
 
 PolyUOp *poly_uop_where(PolyCtx *ctx, PolyUOp *cond, PolyUOp *x, PolyUOp *y) {
@@ -800,7 +786,7 @@ PolyUOp *poly_uop_atan(PolyCtx *ctx, PolyUOp *x) {
   value = poly_uop_where(ctx, shift, poly_uop_add(ctx, value, quarter), value);
   PolyUOp *half = poly_uop_mul(ctx, sign, cdt(ctx, dt, M_PI / 2));
   value = poly_uop_where(ctx, large, poly_uop_sub(ctx, half, value), value);
-  PolyUOp *isnan = poly_uop_alu2(ctx, POLY_OP_CMPNE, x, x);
+  PolyUOp *isnan = poly_uop_ne(ctx, x, x);
   PolyUOp *endpoint = poly_uop_where(ctx, isnan, x, half);
   return poly_uop_cast(ctx, poly_uop_where(ctx, finite, value, endpoint), result);
 }
@@ -904,7 +890,7 @@ PolyUOp *poly_uop_log_erfcx(PolyCtx *ctx, PolyUOp *x) {
   );
   PolyUOp *tail = poly_uop_where(ctx, negative, left, positive);
   PolyUOp *value = poly_uop_where(ctx, small, center, tail);
-  PolyUOp *isnan = poly_uop_alu2(ctx, POLY_OP_CMPNE, x, x);
+  PolyUOp *isnan = poly_uop_ne(ctx, x, x);
   PolyUOp *endpoint = poly_uop_where(
       ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, x, zero), cdt(ctx, dt, INFINITY),
       cdt(ctx, dt, -INFINITY)
@@ -1222,7 +1208,7 @@ PolyUOp *poly_uop_abs(PolyCtx *ctx, PolyUOp *x) {
 
 PolyUOp *poly_uop_sign(PolyCtx *ctx, PolyUOp *x) {
   /* Pinned sign uses typed, shaped const_like branches; NaN selects +1. */
-  PolyUOp *nonzero = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_CMPNE, x, POLY_INT32, 0, false);
+  PolyUOp *nonzero = poly_uop_ne(ctx, x, poly_ufix_const(ctx, x, POLY_INT32, 0));
   PolyUOp *negative =
       poly_uop_elementwise_scalar_binop(ctx, POLY_OP_CMPLT, x, POLY_INT32, 0, false);
   PolyUOp *signed_one = poly_uop_where(
@@ -1301,7 +1287,7 @@ PolyUOp *poly_uop_isinf_flags(
 
 PolyUOp *poly_uop_isnan(PolyCtx *ctx, PolyUOp *x) {
   /* isnan(x) = (x != x) -- IEEE 754 */
-  return poly_uop_alu2(ctx, POLY_OP_CMPNE, x, x);
+  return poly_uop_ne(ctx, x, x);
 }
 
 PolyUOp *poly_uop_isfinite(PolyCtx *ctx, PolyUOp *x) {
@@ -1719,11 +1705,6 @@ PolyUOp *poly_uop_hardsigmoid_tensor(PolyCtx *ctx, PolyUOp *x, PolyUOp *alpha, P
   return poly_uop_where(ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, y, one), y, one);
 }
 
-PolyUOp *poly_uop_ne(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  return poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b);
-}
-
 PolyUOp *poly_uop_gt(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
   return poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
@@ -1734,7 +1715,7 @@ PolyUOp *poly_uop_ge(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   /* Negating a strict float comparison also accepts unordered operands. */
   if (poly_dtype_is_float(a->dtype)) {
     PolyUOp *strict = poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
-    PolyUOp *equal = poly_uop_logical_not(ctx, poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b));
+    PolyUOp *equal = poly_uop_alu2(ctx, POLY_OP_CMPEQ, a, b);
     return poly_uop_alu2(ctx, POLY_OP_OR, strict, equal);
   }
   PolyUOp *lt = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
@@ -1746,7 +1727,7 @@ PolyUOp *poly_uop_le(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   /* Negating a strict float comparison also accepts unordered operands. */
   if (poly_dtype_is_float(a->dtype)) {
     PolyUOp *strict = poly_uop_alu2(ctx, POLY_OP_CMPLT, a, b);
-    PolyUOp *equal = poly_uop_logical_not(ctx, poly_uop_alu2(ctx, POLY_OP_CMPNE, a, b));
+    PolyUOp *equal = poly_uop_alu2(ctx, POLY_OP_CMPEQ, a, b);
     return poly_uop_alu2(ctx, POLY_OP_OR, strict, equal);
   }
   PolyUOp *gt = poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
@@ -1785,7 +1766,7 @@ PolyUOp *poly_uop_elementwise_inverse(PolyCtx *ctx, PolyUOp *x) {
 PolyUOp *poly_uop_minimum(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
   /* ElementwiseMixin.minimum uses XOR with dtype.const(min + max), even
-   * for bool. Unary min's _inverse instead uses logical_not (CMPNE). */
+   * for bool. Unary min's _inverse instead uses logical_not. */
   if (poly_dtype_is_bool(a->dtype)) {
     PolyUOp *mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
     if (!mask) return NULL;

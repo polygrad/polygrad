@@ -10,7 +10,7 @@
  * - Movement: RESHAPE, EXPAND, PERMUTE, PAD, SHRINK, FLIP
  * - Reductions: tensor REDUCE with ADD, MAX and MUL
  * - Utility: CAST, CONTIGUOUS/COPY and structured FUNCTION gradients
- * - Stop gradient: DETACH, CMPLT, CMPNE, BITCAST
+ * - Stop gradient: DETACH, comparisons, BITCAST
  * - Target-pruned reverse pass (port of tinygrad's _deepwalk)
  */
 
@@ -902,6 +902,7 @@ static PolyMap *compute_gradient(
     /* non-differentiable ops: stop gradient (tinygrad returns (None,...)) */
     case POLY_OP_CMPLT:
     case POLY_OP_CMPNE:
+    case POLY_OP_CMPEQ:
     case POLY_OP_BITCAST:
       break;
 
@@ -1118,11 +1119,7 @@ static PolyMap *compute_gradient(
       PolyUOp *x_gt_y = poly_uop2(ctx, POLY_OP_CMPLT, bdt, u->src[1], u->src[0], poly_arg_none());
       /* x < y is CMPLT(x, y) */
       PolyUOp *x_lt_y = poly_uop2(ctx, POLY_OP_CMPLT, bdt, u->src[0], u->src[1], poly_arg_none());
-      /* x == y via double negation: eq = !CMPNE(x, y) */
-      PolyUOp *neq = poly_uop2(ctx, POLY_OP_CMPNE, bdt, u->src[0], u->src[1], poly_arg_none());
-      PolyUOp *true_c = poly_uop0(ctx, POLY_OP_CONST, bdt, poly_arg_bool(true));
-      PolyUOp *eq_mask = poly_uop2(ctx, POLY_OP_CMPNE, bdt, neq, true_c, poly_arg_none());
-
+      PolyUOp *eq_mask = poly_uop_alu2(ctx, POLY_OP_CMPEQ, u->src[0], u->src[1]);
       PolyUOp *eq_part = poly_uop_where(ctx, eq_mask, half_g, zero);
       /* ga = WHERE(x>y, g, eq_part) */
       PolyUOp *ga = poly_uop_where(ctx, x_gt_y, g0, eq_part);

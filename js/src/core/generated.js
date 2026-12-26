@@ -240,6 +240,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_tensor_multinomial: (a0, a1, a2, a3) => Module._poly_tensor_multinomial((a0 || 0), (a1 || 0), integer64(a2, false), +!!a3),
   poly_tensor_ndtri: (a0, a1) => Module._poly_tensor_ndtri((a0 || 0), (a1 || 0)),
   poly_tensor_ndtri_exp: (a0, a1) => Module._poly_tensor_ndtri_exp((a0 || 0), (a1 || 0)),
+  poly_tensor_ne: (a0, a1, a2) => Module._poly_tensor_ne((a0 || 0), (a1 || 0), (a2 || 0)),
   poly_tensor_neg: (a0, a1) => Module._poly_tensor_neg((a0 || 0), (a1 || 0)),
   poly_tensor_newton_schulz: (a0, a1, a2, a3, a4, a5) => {
     if (!(a3 instanceof Float64Array) || a3.length !== a4 || a4 > 2147483647) throw new RangeError('invalid double array')

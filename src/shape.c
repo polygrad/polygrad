@@ -658,9 +658,7 @@ static PolyUOp *const *src_dim_uops(PolyCtx *ctx, PolyUOp *u, int idx) {
 static bool shape_resolve_le(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!a || !b) return false;
   PolyUOp *less = poly_uop_alu2(ctx, POLY_OP_CMPLT, b, a);
-  PolyUOp *condition =
-      less ? poly_uop_alu2(ctx, POLY_OP_CMPNE, less, poly_uop_const_typed(ctx, POLY_BOOL, 1))
-           : NULL;
+  PolyUOp *condition = poly_uop_logical_not(ctx, less);
   return condition && poly_uop_resolve(ctx, condition, 1) == 1;
 }
 
@@ -1139,8 +1137,8 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
     PolyUOp *output_product = exact_shape_product(ctx, dims, dim_uops, n);
     if (!input_product || !output_product) return make_entry_none(ctx);
     if (input_product != output_product) {
-      PolyUOp *different = poly_uop_binop(ctx, POLY_OP_CMPNE, input_product, output_product);
-      if (!different || poly_uop_resolve(ctx, different, 1) != 0) return make_entry_none(ctx);
+      PolyUOp *equal = poly_uop_eq(ctx, input_product, output_product);
+      if (!equal || !poly_uop_resolve(ctx, equal, 0)) return make_entry_none(ctx);
     }
     return make_entry_dims_uops(ctx, dims, dim_uops, n);
   }

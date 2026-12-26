@@ -4387,7 +4387,7 @@ class TestElementwise:
         sub_bool = x.sub(True)
         assert sub_bool.dtype is dtypes.bool
         assert sub_bool.uop.op_name == 'ADD'
-        assert any(src.op_name == 'CMPNE' for src in sub_bool.uop.src)
+        assert any(src.op_name == 'CMPEQ' for src in sub_bool.uop.src)
         np.testing.assert_array_equal(sub_bool.numpy(), [True, False])
 
         mul_int = x.mul(2)
@@ -4400,13 +4400,13 @@ class TestElementwise:
 
         neg = x.neg()
         assert neg.dtype is dtypes.bool
-        assert neg.uop.op_name == 'CMPNE'
+        assert neg.uop.op_name == 'CMPEQ'
         assert [src.op_name for src in neg.uop.src] == ['BUFFER', 'CONST']
         np.testing.assert_array_equal(neg.numpy(), [False, True])
 
         logical_not = x.logical_not()
         assert logical_not.dtype is dtypes.bool
-        assert logical_not.uop.op_name == 'CMPNE'
+        assert logical_not.uop.op_name == 'CMPEQ'
         assert [src.op_name for src in logical_not.uop.src] == ['BUFFER', 'CONST']
         np.testing.assert_array_equal(logical_not.numpy(), [False, True])
 
@@ -5078,7 +5078,7 @@ class TestReduce:
         x = Tensor(data)
         for axis, keepdim in [(None, False), (0, False), (-1, True), ((0, 1), True), ((), False)]:
             out = x.min(axis, keepdim)
-            inverse_op = 'MUL' if dtype == 'float32' else 'CMPNE' if dtype == 'bool' else 'XOR'
+            inverse_op = 'MUL' if dtype == 'float32' else 'CMPEQ' if dtype == 'bool' else 'XOR'
             assert out.uop_physical.op_name == inverse_op
             if axis is None:
                 reduced = out.uop_physical.src[0]
@@ -7280,7 +7280,7 @@ class TestMaterializationParity:
             assert maximum.op_name == 'MAX'
             assert [s.op_name for s in maximum.src] == ['XOR', 'XOR']
         np.testing.assert_array_equal(out.numpy(), [False, False, False, True])
-        assert x.min().uop_physical.op_name == 'CMPNE'
+        assert x.min().uop_physical.op_name == 'CMPEQ'
         np.testing.assert_array_equal(x.minimum(True).numpy(), x.numpy())
 
     def test_minimum_keeps_ordered_roundtrip_occurrence(self):

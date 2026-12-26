@@ -1939,7 +1939,8 @@ class Tensor:
         return self._make_result_from_core(_ffi._lib.poly_tensor_eq(self._ctx, self._tensor, other._tensor), None)
 
     def __ne__(self, other):
-        return self._binop(other, 'CMPNE')
+        other = self._ensure_tensor(other)
+        return self._make_result_from_core(_ffi._lib.poly_tensor_ne(self._ctx, self._tensor, other._tensor), None)
 
     def __gt__(self, other):
         # Pinned mixin/elementwise.py:312-313 swaps promoted operands and uses
