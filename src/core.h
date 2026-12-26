@@ -502,7 +502,12 @@ struct PolyParamArg {
    * (tinygrad/uop/ops.py:1071-1076). Scalar identities use device;
    * ordered tuple identities use devices/n_devices. Exactly one arm is set. */
   const char *device;
-  const char **devices;
+  /* ALU variables have no placement. Their optional v0.15 ParamArg.val
+   * shares the tuple pointer's slot, preserving the public struct layout. */
+  union {
+    const char **devices;
+    const struct PolyVarBinding *binding;
+  };
   int32_t n_devices;
   bool device_is_tuple;
   bool volatile_;
@@ -902,7 +907,7 @@ typedef enum {
 } PolyLogicalState;
 
 typedef struct PolyVarBinding {
-  PolyUOp *var; /* ALU BUFFER variable */
+  PolyUOp *var; /* unbound ALU PARAM */
   int64_t value; /* Numeric vals, not PARAM-dtype bits; same domain as poly_uop_bind. */
 } PolyVarBinding;
 

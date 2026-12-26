@@ -177,6 +177,28 @@ TEST(nn, cached_attention_variable_width_graph) {
   PASS();
 }
 
+TEST(nn, cached_attention_fixed_width_checks_concrete_positions) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *p =
+      poly_uop_variable(ctx, "position", poly_arg_int(0), poly_arg_int(5), POLY_WEAKINT, 1, false);
+  PolyTensor *q =
+      poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){1, 1, 3, 2}, 4, POLY_DEVICE_INTERP);
+  PolyTensor *cache =
+      poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){2, 1, 1, 6, 2}, 5, POLY_DEVICE_INTERP);
+  PolyTensor *symbolic = poly_tensor_cached_sdpa(ctx, q, q, q, cache, p);
+  PolyTensor *last = poly_tensor_cached_sdpa(ctx, q, q, q, cache, poly_uop_bind(ctx, p, 3));
+  ASSERT_NOT_NULL(symbolic);
+  ASSERT_NOT_NULL(last);
+  ASSERT_TRUE(!poly_tensor_cached_sdpa(ctx, q, q, q, cache, poly_uop_bind(ctx, p, 4)));
+  ASSERT_TRUE(!poly_tensor_cached_sdpa(ctx, q, q, q, cache, poly_uop_const_int(ctx, 4)));
+  poly_tensor_release(symbolic);
+  poly_tensor_release(last);
+  poly_tensor_release(cache);
+  poly_tensor_release(q);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(nn, cached_attention_appends_and_masks_active_prefix) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);

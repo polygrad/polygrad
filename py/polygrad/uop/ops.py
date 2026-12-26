@@ -57,10 +57,11 @@ class ParamArg:
     device: str | None = None
     volatile: bool = False
     bind_on_realize: bool = False
+    val: int | None = None
 
     def __repr__(self):
         args = [repr(self.slot), repr(self.dtype)]
-        for field in ('vmin_vmax', 'multiple_of', 'name', 'addrspace', 'axis', 'device', 'volatile', 'bind_on_realize'):
+        for field in ('vmin_vmax', 'multiple_of', 'name', 'addrspace', 'axis', 'device', 'volatile', 'bind_on_realize', 'val'):
             if (value := getattr(self, field)) != getattr(type(self), field):
                 args.append(f'{field}={value!r}')
         return f"ParamArg({', '.join(args)})"
@@ -412,7 +413,8 @@ class UOp:
             minimum, maximum = self._read_arg(1), self._read_arg(2)
             bounds = None if minimum is None else (minimum, maximum)
             name = ctypes.string_at(data).decode() if data.value else None
-            return ParamArg(a, self.dtype, bounds, b or None, name, *self._read_arg(3))
+            val = self._bound_value() if bounds is not None and self.is_bound_var else None
+            return ParamArg(a, self.dtype, bounds, b or None, name, *self._read_arg(3), val)
         raise NotImplementedError(f'argument inspection for {self.op_name} metadata')
 
     @property
@@ -515,13 +517,21 @@ class UOp:
             return result.dtype.const(result.src[0].val)
         return result.val if result.op == Ops.CONST else result
 
-    def unbind(self):
-        if not self.is_bound_var:
-            raise ValueError('expected a bound variable')
+    def unbound(self):
+        if not self.is_variable:
+            raise AssertionError('expected a symbolic variable')
+        return self._wrap(_ffi._lib.poly_uop_unbind_var(self.raw))
+
+    def _bound_value(self):
         value = ctypes.c_int64()
         if _ffi._lib.poly_uop_bind_value(self.raw, ctypes.byref(value)):
             raise ValueError('bound value does not fit int64')
-        return self.src[0], value.value
+        return value.value
+
+    def unbind(self):
+        if not self.is_bound_var:
+            raise ValueError('expected a bound variable')
+        return self.unbound(), self._bound_value()
 
     @property
     def is_variable(self):
@@ -547,7 +557,7 @@ class UOp:
 
     @staticmethod
     def variable(name, min_val, max_val, dtype=dtypes.weakint, multiple_of=1, param=False, *, ctx=None):
-        """Create Tinygrad's ALU-address-space BUFFER/PARAM variable."""
+        """Create a scalar ALU PARAM with a symbolic range."""
         ctx = _factory_context(ctx)
         dtype_id = _dtype_id(dtype)
         # Endpoint types are independent of the variable dtype (ParamArg's PyConst).
@@ -559,9 +569,16 @@ class UOp:
         return UOp(ctx, raw) if raw else None
 
     def bind(self, value):
-        """Bind an integer through AFTER(variable, STORE(variable, CONST))."""
+        """Return the same scalar PARAM with an integer value attached."""
+        if isinstance(value, UOp):
+            self._checked(value)
+            if value.op != Ops.CONST:
+                raise AssertionError('bind value must be a CONST')
+            value = value.val
         raw = self._bind_raw(value)
-        return UOp(self.ctx, raw) if raw else None
+        if not raw:
+            raise AssertionError(f'cannot bind {value} to {self.arg}')
+        return self._wrap(raw)
 
     def _bind_raw(self, value):
         if not isinstance(value, int):

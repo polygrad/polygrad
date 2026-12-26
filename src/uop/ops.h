@@ -586,6 +586,17 @@ PolyUOp *poly_uop_param_argument(PolyCtx *ctx, PolyUOp *param, PolyUOp *arg);
 PolyUOp *poly_uop_param_like(PolyCtx *ctx, int slot, PolyUOp *like, const char *name);
 PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like);
 
+static inline const PolyVarBinding *poly_param_binding(const PolyParamArg *p) {
+  return p && p->addrspace == POLY_ADDR_ALU && p->has_minmax && !p->device_is_tuple ? p->binding
+                                                                                    : NULL;
+}
+
+static inline int poly_param_value_cmp(const PolyParamArg *a, const PolyParamArg *b) {
+  const PolyVarBinding *x = poly_param_binding(a), *y = poly_param_binding(b);
+  if (!x || !y) return (x != NULL) - (y != NULL);
+  return (x->value > y->value) - (x->value < y->value);
+}
+
 bool poly_uop_is_variable(const PolyUOp *u);
 
 bool poly_uop_is_bound_var(const PolyUOp *u);

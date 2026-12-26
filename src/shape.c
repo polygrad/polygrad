@@ -298,7 +298,10 @@ int poly_uop_const_i64(const PolyUOp *u, int64_t *out) {
 
 PolyUOp *poly_uop_unbind_var(PolyUOp *u) {
   if (!u) return NULL;
-  if (poly_uop_is_variable(u)) return u;
+  if (poly_uop_is_variable(u)) {
+    const PolyVarBinding *binding = poly_param_binding(u->arg.param);
+    return binding ? binding->var : u;
+  }
   if (poly_uop_is_bound_var(u)) return u->src[0];
   return NULL;
 }
@@ -306,7 +309,11 @@ PolyUOp *poly_uop_unbind_var(PolyUOp *u) {
 int poly_uop_bind_value(PolyUOp *u, int64_t *out) {
   if (!u) return -1;
   if (u->op == POLY_OP_CONST) return poly_uop_const_i64(u, out);
-  if (poly_uop_is_bound_var(u)) return poly_uop_const_i64(u->src[1]->src[1], out);
+  if (poly_uop_is_bound_var(u)) {
+    if (u->op == POLY_OP_AFTER) return poly_uop_const_i64(u->src[1]->src[1], out);
+    if (out) *out = u->arg.param->binding->value;
+    return 0;
+  }
   if ((u->op == POLY_OP_ADD || u->op == POLY_OP_SUB || u->op == POLY_OP_MUL) && u->n_src >= 2) {
     int64_t a = 0, b = 0, r = 0;
     if (poly_uop_bind_value(u->src[0], &a) != 0 || poly_uop_bind_value(u->src[1], &b) != 0)

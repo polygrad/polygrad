@@ -4027,8 +4027,8 @@ class TestJit:
             variable = UOp.variable('wide_binding', -(1 << 63), (1 << 63)-1, dtype=dtypes.int64)
             bound = variable.bind(value)
             assert bound is not None
-            assert bound.op_name == 'AFTER'
-            assert bound.src[1].op_name == 'STORE'
+            assert bound.op_name == 'PARAM' and bound.arg.val == value
+            assert bound.src == variable.src and bound.unbind() == (variable, value)
             stored = ctypes.c_int64()
             assert _ffi._lib.poly_uop_bind_value(bound.raw, ctypes.byref(stored)) == 0
             assert stored.value == value
@@ -7875,7 +7875,7 @@ def test_assign_and_optimizers_share_leading_singleton_normalization():
         # 2. Public expand() preserves left-padding and does NOT squeeze leading 1s.
         assert rt.Tensor.zeros(1, 3).expand(3).shape == (1, 3)
         assert rt.Tensor.zeros(1, 1).expand(4).shape == (1, 4)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError, match='cannot broadcast'):
             rt.Tensor.zeros(2, 3).expand(3)
 
         # 3. All 6 optimizers work on scalar () params with default (1,) lr,

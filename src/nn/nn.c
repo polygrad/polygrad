@@ -1000,14 +1000,17 @@ static PolyUOp *cached_sdpa(
       return NULL;
   }
   int64_t lo, hi;
-  poly_uop_minmax(ctx, position, &lo, &hi);
+  if (poly_uop_bind_value(position, &lo) == 0)
+    hi = lo;
+  else
+    poly_uop_minmax(ctx, position, &lo, &hi);
+  /* The position and chunk length are independent controls. At least one
+   * combination must fit, including when a point range folded to a constant.
+   * Model checks the actual pair before each cache write. */
   if (c[0] != 2 || c[1] != kd[0] || c[2] != kd[1] || c[4] != kd[3] || qd[0] != kd[0] ||
       qd[2] != kd[2] || qd[3] != kd[3] || qd[1] % c[2] || kd[2] <= 0 || kd[2] > c[3] || lo < 0 ||
-      hi > c[3] - (n->op == POLY_OP_CONST ? kd[2] : 1))
+      hi >= c[3] || lo > c[3] - n_lo)
     return NULL;
-  /* llm/model.py uses independent start_pos/toks bounds. For variable width,
-   * callers must admit position + actual width <= capacity before execution;
-   * Model enforces this on both direct and checked decoder calls. */
   PolyUOp *zero = poly_uop_const_int(ctx, 0), *one = poly_uop_const_int(ctx, 1);
   PolyUOp *end = poly_uop_add(ctx, position, n);
   PolyUOp *starts[] = {zero, zero, zero, position, zero};

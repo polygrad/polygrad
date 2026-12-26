@@ -618,7 +618,7 @@ static int param_arg_cmp(const PolyParamArg *a, const PolyParamArg *b) {
     return ret;
   }
   if (a->bind_on_realize != b->bind_on_realize) return a->bind_on_realize ? 1 : -1;
-  return a->volatile_ == b->volatile_ ? 0 : a->volatile_ ? 1 : -1;
+  return a->volatile_ == b->volatile_ ? poly_param_value_cmp(a, b) : a->volatile_ ? 1 : -1;
 }
 
 static int arg_cmp(PolyArg a, PolyArg b, bool *unordered) {

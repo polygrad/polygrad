@@ -4160,7 +4160,7 @@ static int arg_tuplize_cmp(PolyArg a, PolyArg b) {
       );
       if (ret) return ret;
     }
-    return 0;
+    return poly_param_value_cmp(a.param, b.param);
   }
   case POLY_ARG_CALL_INFO: {
     if (!a.call_info || !b.call_info) return (a.call_info != NULL) - (b.call_info != NULL);

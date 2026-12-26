@@ -1662,8 +1662,9 @@ TEST(rangeify, symbolic_reshape_indices_preserve_exact_dimensions) {
   ASSERT_INT_EQ(in_ranges[0]->op, POLY_OP_FLOORMOD);
   ASSERT_INT_EQ(in_ranges[0]->src[0]->op, POLY_OP_FLOORDIV);
   ASSERT_INT_EQ(in_ranges[1]->op, POLY_OP_FLOORMOD);
-  ASSERT_TRUE(count_ops(ctx, in_ranges[0], POLY_OP_BUFFER) > 0);
-  ASSERT_TRUE(count_ops(ctx, in_ranges[1], POLY_OP_BUFFER) > 0);
+  ASSERT_INT_EQ(n->op, POLY_OP_PARAM);
+  ASSERT_TRUE(poly_uop_reachable(ctx, in_ranges[0], n));
+  ASSERT_TRUE(poly_uop_reachable(ctx, in_ranges[1], n));
 
   PolyUOp *four = poly_uop_const_int(ctx, 4);
   PolyUOp *from[] = {n};

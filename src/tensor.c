@@ -983,7 +983,7 @@ PolyTensor *poly_tensor_rebind_jit_view(PolyCtx *ctx, PolyTensor *view, PolyTens
   int rc = n < 0 || m < 0;
   for (int i = 0; !rc && i < m; ++i)
     for (int j = 0; !rc && j < n; ++j)
-      if (old[i]->src[0] == current[j]->src[0] && old[i] != current[j])
+      if (old[i] != current[j] && poly_uop_unbind_var(old[i]) == poly_uop_unbind_var(current[j]))
         rc = poly_uop_substitute_many_walk(ctx, roots, count, &old[i], &current[j], 1, roots);
   poly_uop_toposort_free(old);
   poly_uop_toposort_free(current);
@@ -1139,7 +1139,7 @@ static PolyUOp *custom_kernel_scalar_params(
     PolyUOp *arg = inputs[slot]->uop_physical;
     PolyUOp *replacement = NULL;
     if (poly_uop_is_bound_var(arg)) {
-      PolyUOp *variable = arg->src[0];
+      PolyUOp *variable = poly_uop_unbind_var(arg);
       if (!poly_dtype_eq(p->dtype, variable->dtype)) goto done;
       PolyParamArg info = *variable->arg.param;
       info.slot = -1;

@@ -395,7 +395,7 @@ TEST(decomp, threefry_round_key_injection_matches_tinygrad_topology) {
   ASSERT_TRUE(rewritten != NULL);
   ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_THREEFRY), 0);
   ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_STACK), 1);
-  ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_BUFFER), 2);
+  ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_PARAM), 2);
   ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_CAST), 6);
   ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_ADD), 62);
   ASSERT_INT_EQ(count_ops_in(ctx, rewritten, POLY_OP_CONST), 17);

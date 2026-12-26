@@ -2396,7 +2396,9 @@ static int collect_buffer(PolyUOp *u, void *data) {
     if (dest && dest != u) return 0;
   }
   if (!poly_uop_is_buffer(u) && !view && !poly_uop_is_bound_var(u)) return 0;
-  if (!poly_uop_is_variable(u) && !callify_uops_push(collector->ordered, u)) return -1;
+  if ((u->op != POLY_OP_BUFFER || !poly_uop_is_variable(u)) &&
+      !callify_uops_push(collector->ordered, u))
+    return -1;
   return u->n_src;
 }
 

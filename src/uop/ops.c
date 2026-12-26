@@ -560,7 +560,8 @@ bool poly_arg_eq(PolyArg a, PolyArg b) {
         a.param->has_axis != b.param->has_axis ||
         a.param->device_is_tuple != b.param->device_is_tuple ||
         a.param->n_devices != b.param->n_devices || a.param->volatile_ != b.param->volatile_ ||
-        a.param->bind_on_realize != b.param->bind_on_realize)
+        a.param->bind_on_realize != b.param->bind_on_realize ||
+        poly_param_value_cmp(a.param, b.param))
       return false;
     if (a.param->device != b.param->device &&
         (!a.param->device || !b.param->device || strcmp(a.param->device, b.param->device) != 0))
@@ -758,6 +759,11 @@ uint32_t poly_arg_hash(PolyArg a) {
       }
       h = hash_mix(h, a.param->has_multiple_of ? 1u : 0u);
       h = hash_mix(h, (uint32_t)(a.param->multiple_of ^ (a.param->multiple_of >> 32)));
+      const PolyVarBinding *binding = poly_param_binding(a.param);
+      if (binding) {
+        h = hash_mix(h, (uint32_t)binding->value);
+        h = hash_mix(h, (uint32_t)((uint64_t)binding->value >> 32));
+      }
       h = hash_mix(h, a.param->volatile_ + 2u * a.param->bind_on_realize);
       if (a.param->name) {
         for (const char *p = a.param->name; *p; p++)
@@ -1110,7 +1116,9 @@ static bool uop_rank_arg_valid(PolyOps op, PolyUOp **src, int n_src, PolyArg arg
     if (!arg.param || arg.param->n_devices < 0) return false;
     if (arg.param->device_is_tuple)
       return !arg.param->device && string_tuple_valid(arg.param->devices, arg.param->n_devices);
-    return arg.param->n_devices == 0 && !arg.param->devices;
+    return arg.param->n_devices == 0 &&
+           (!arg.param->devices || (poly_param_binding(arg.param) && !arg.param->device &&
+                                    n_src == 1 && src[0]->op == POLY_OP_STACK && !src[0]->n_src));
   default:
     return true;
   }
@@ -1259,7 +1267,13 @@ static bool poly_arg_copy_to_storage(PolyUOpStorage *storage, PolyArg *dst) {
       memcpy(device, param->device, len + 1);
       param->device = device;
     }
-    if (param->n_devices > 0) {
+    if (poly_param_binding(param)) {
+      PolyVarBinding *binding =
+          uop_storage_alloc(storage, sizeof(*binding), _Alignof(PolyVarBinding));
+      if (!binding) return false;
+      *binding = *param->binding;
+      param->binding = binding;
+    } else if (param->n_devices > 0) {
       const char **devices = uop_storage_alloc(
           storage, (size_t)param->n_devices * sizeof(*devices), _Alignof(const char *)
       );
@@ -1462,6 +1476,27 @@ static PolyUOp *poly_uop_internal(
       return NULL;
     }
     poly_active_compiler_query->nodes_left--;
+  }
+
+  /* unbind() returns a borrowed pointer without a context argument. Keep
+   * the canonical unbound PARAM alive, including on import and dtype rewrites.
+   * Only val participates in arg identity. Never trust a foreign var pointer. */
+  PolyVarBinding bound;
+  if (arg.kind == POLY_ARG_PARAM && poly_param_binding(arg.param)) {
+    if (op != POLY_OP_PARAM) return NULL;
+    bound.value = arg.param->binding->value;
+    bool lo_ok = false, hi_ok = false;
+    int lower = poly_arg_python_numeric_cmp(poly_arg_int(bound.value), arg.param->min_val, &lo_ok);
+    int upper = poly_arg_python_numeric_cmp(poly_arg_int(bound.value), arg.param->max_val, &hi_ok);
+    if (!lo_ok || !hi_ok || lower < 0 || upper > 0 ||
+        (arg.param->has_multiple_of &&
+         (arg.param->multiple_of <= 0 || bound.value % arg.param->multiple_of)))
+      return NULL;
+    PolyParamArg base = *arg.param;
+    base.binding = NULL;
+    bound.var = poly_uop_internal(ctx, op, dtype, src, n_src, poly_arg_param(&base), tag, tag_arg);
+    if (!bound.var) return NULL;
+    normalized_param.binding = &bound;
   }
 
   /* C ownership mechanics for Tinygrad's weak UOp objects: one non-moving
@@ -2572,7 +2607,9 @@ bool poly_uop_has_buffer_identity(const PolyUOp *u) {
   while (u && u->n_src > 0 &&
          (u->op == POLY_OP_RESHAPE || u->op == POLY_OP_UNSHARD || u->op == POLY_OP_MSELECT))
     u = u->src[0];
-  return u && poly_opset_has(POLY_GROUP_DEFINES, u->op);
+  return u && poly_opset_has(POLY_GROUP_DEFINES, u->op) &&
+         !(u->arg.kind == POLY_ARG_PARAM && u->arg.param && u->arg.param->addrspace == POLY_ADDR_ALU
+         );
 }
 
 bool poly_uop_reachable(PolyCtx *ctx, PolyUOp *root, PolyUOp *target) {
@@ -2947,6 +2984,12 @@ static bool uop_print_one(PolyUOp *u, char *buf, size_t *pos, size_t cap) {
     }
     if (u->arg.param->volatile_) {
       written = uop_snprintf(buf, *pos, cap, ", volatile=True");
+      if (written < 0) return false;
+      *pos += (size_t)written;
+    }
+    const PolyVarBinding *binding = poly_param_binding(u->arg.param);
+    if (binding) {
+      written = uop_snprintf(buf, *pos, cap, ", val=%lld", (long long)binding->value);
       if (written < 0) return false;
       *pos += (size_t)written;
     }
@@ -3757,7 +3800,7 @@ PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
 }
 
 PolyUOp *poly_uop_param_like(PolyCtx *ctx, int slot, PolyUOp *like, const char *name) {
-  PolyUOp *variable = poly_uop_is_bound_var(like) ? like->src[0] : like;
+  PolyUOp *variable = poly_uop_is_bound_var(like) ? poly_uop_unbind_var(like) : like;
   if (ctx && slot >= 0 && (poly_uop_is_variable(variable) || poly_uop_is_alu_param(variable))) {
     PolyParamArg param_arg = *variable->arg.param;
     /* Lowering uses the scalar PARAM's expression, which defaults to p<slot>. */
@@ -3819,23 +3862,25 @@ PolyUOp *poly_uop_variable(
       .min_val = min_val,
       .max_val = max_val,
       .has_minmax = true,
-      .multiple_of = multiple_of,
-      .has_multiple_of = true,
+      .multiple_of = multiple_of > 1 ? multiple_of : 0,
+      .has_multiple_of = multiple_of > 1,
       .addrspace = POLY_ADDR_ALU,
   };
-  return shape ? poly_uop1(
-                     ctx, param ? POLY_OP_PARAM : POLY_OP_BUFFER, dtype, shape, poly_arg_param(&arg)
-                 )
-               : NULL;
+  (void)param; /* ABI 109 predates v0.15's single variable representation. */
+  return shape ? poly_uop1(ctx, POLY_OP_PARAM, dtype, shape, poly_arg_param(&arg)) : NULL;
 }
 
 bool poly_uop_is_variable(const PolyUOp *u) {
-  return u && u->op == POLY_OP_BUFFER && u->n_src == 1 && u->src[0] &&
-         u->src[0]->op == POLY_OP_STACK && u->src[0]->n_src == 0 && u->arg.kind == POLY_ARG_PARAM &&
-         u->arg.param && u->arg.param->has_minmax && u->arg.param->addrspace == POLY_ADDR_ALU;
+  /* BUFFER is the scalar carrier in legacy PGIR. */
+  return u && (u->op == POLY_OP_PARAM || u->op == POLY_OP_EXTERN || u->op == POLY_OP_BUFFER) &&
+         u->n_src == 1 && u->src[0] && u->src[0]->op == POLY_OP_STACK && u->src[0]->n_src == 0 &&
+         u->arg.kind == POLY_ARG_PARAM && u->arg.param && u->arg.param->has_minmax &&
+         u->arg.param->addrspace == POLY_ADDR_ALU;
 }
 
 bool poly_uop_is_bound_var(const PolyUOp *u) {
+  if (u && u->op == POLY_OP_PARAM && u->arg.kind == POLY_ARG_PARAM)
+    return poly_param_binding(u->arg.param) != NULL;
   return u && u->op == POLY_OP_AFTER && u->n_src == 2 && poly_uop_is_variable(u->src[0]) &&
          u->src[1] && u->src[1]->op == POLY_OP_STORE && u->src[1]->n_src == 2 &&
          u->src[1]->src[0] == u->src[0] && u->src[1]->src[1] &&
@@ -3927,7 +3972,7 @@ PolyUOp *poly_uop_alloc(
 }
 
 const char *poly_uop_expr(const PolyUOp *u) {
-  if (poly_uop_is_bound_var(u)) u = u->src[0];
+  if (u && u->op == POLY_OP_AFTER) u = poly_uop_unbind_var((PolyUOp *)u);
   if (!u || (u->op != POLY_OP_PARAM && u->op != POLY_OP_BUFFER) || u->arg.kind != POLY_ARG_PARAM ||
       !u->arg.param)
     return NULL;
@@ -3935,17 +3980,14 @@ const char *poly_uop_expr(const PolyUOp *u) {
 }
 
 PolyUOp *poly_uop_bind(PolyCtx *ctx, PolyUOp *var, int64_t value) {
-  if (!ctx || !poly_uop_is_variable(var)) return NULL;
-  const PolyParamArg *arg = var->arg.param;
-  bool lo_ok = false, hi_ok = false;
-  int lower = poly_arg_python_numeric_cmp(poly_arg_int(value), arg->min_val, &lo_ok);
-  int upper = poly_arg_python_numeric_cmp(poly_arg_int(value), arg->max_val, &hi_ok);
-  if (!lo_ok || !hi_ok || lower < 0 || upper > 0 ||
-      (arg->has_multiple_of && value % arg->multiple_of != 0))
+  if (!ctx || !poly_uop_is_variable(var) || var->op == POLY_OP_EXTERN || poly_uop_is_bound_var(var))
     return NULL;
-  PolyUOp *val = poly_uop0(ctx, POLY_OP_CONST, var->dtype, poly_arg_int(value));
-  PolyUOp *store = val ? poly_uop_store_val(ctx, var, val) : NULL;
-  return store ? poly_uop2(ctx, POLY_OP_AFTER, var->dtype, var, store, poly_arg_none()) : NULL;
+  PolyParamArg arg = *var->arg.param;
+  arg.binding = &(PolyVarBinding){var, value};
+  return poly_uop_tagged_arg(
+      ctx, POLY_OP_PARAM, var->dtype, var->src, var->n_src, poly_arg_param(&arg), var->tag,
+      var->tag_arg
+  );
 }
 
 PolyUOp *poly_uop_store_val(PolyCtx *ctx, PolyUOp *buf, PolyUOp *value) {

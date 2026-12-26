@@ -2394,13 +2394,15 @@ class Tensor:
                 self._ctx, self._tensor, dims, len(shape)
             )
             if not core:
-                raise RuntimeError('poly_tensor_expand_uop failed')
+                raise ValueError(f'cannot broadcast {self.shape} to {shape}')
             current = self._core_uop_raw(core)
             return self._movement_result(
                 core, _shape_from_uop(self._ctx, current)
             )
         dims, n = _int64_array(shape)
         core = _ffi._lib.poly_tensor_expand(self._ctx, self._tensor, dims, n)
+        if not core:
+            raise ValueError(f'cannot broadcast {self.shape} to {shape}')
         return self._movement_result(core, shape)
 
     def shrink(self, arg):
@@ -3944,10 +3946,7 @@ class Tensor:
             )
             if not tensor:
                 raise RuntimeError('poly_tensor_empty_uop_by_id failed')
-            return Tensor(
-                _ctx=ctx, _tensor=tensor, _shape=shape,
-                _dtype=dtype_name, _device=dev,
-            )
+            return Tensor(_ctx=ctx, _tensor=tensor, _dtype=dtype_name, _device=dev)
 
         shape = tuple(_require_i64(x, 'shape') for x in shape)
         if any(dim < 0 for dim in shape):

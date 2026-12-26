@@ -643,15 +643,13 @@ static int poly_jit_prepare_input_view(
   int rc = 0;
   if (!from || !to) rc = -1;
 
-  /* Current UOp.unbind_all records AFTER(var, STORE(var, CONST)) and rewrites
-   * each bound occurrence to its immutable ALU BUFFER variable. */
+  /* v0.15 UOp.unbind_all splits the runtime value from the graph key. */
   for (int i = 0; rc == 0 && i < n_topo; i++) {
     PolyUOp *u = topo[i];
     if (!poly_uop_is_bound_var(u)) continue;
-    PolyUOp *var = u->src[0];
-    PolyUOp *value_uop = u->src[1]->src[1];
-    int64_t value = 0;
-    if (poly_uop_const_i64(value_uop, &value) != 0 ||
+    PolyUOp *var = poly_uop_unbind_var(u);
+    int64_t value;
+    if (poly_uop_bind_value(u, &value) != 0 ||
         poly_jit_append_var_binding(&bindings, &n_bindings, &cap_bindings, var, value) != 0) {
       rc = -1;
       break;

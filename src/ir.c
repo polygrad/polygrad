@@ -1317,8 +1317,14 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
       bb_param_bound(&buf, u->arg.param->max_val);
       bb_u8(&buf, u->arg.param->has_multiple_of ? 1 : 0);
       bb_i64(&buf, u->arg.param->multiple_of);
-      /* Only ALLOC uses bit 1. Older opcodes keep their original byte. */
-      bb_u8(&buf, u->arg.param->volatile_ | (u->arg.param->bind_on_realize << 1));
+      /* Bit 1 belongs to ALLOC, bit 2 to a bound scalar PARAM. Older
+       * readers reject unknown flags. Unbound records keep their encoding. */
+      const PolyVarBinding *binding = poly_param_binding(u->arg.param);
+      bb_u8(
+          &buf,
+          u->arg.param->volatile_ | (u->arg.param->bind_on_realize << 1) | ((binding != NULL) << 2)
+      );
+      if (binding) bb_i64(&buf, binding->value);
       break;
     case POLY_ARG_CALL_INFO:
       if (!u->arg.call_info || u->arg.call_info->has_grad_fxn || u->arg.call_info->has_aux) {
@@ -1614,6 +1620,7 @@ static int poly_graph_import(
     PolyUOp *u = NULL;
     memset(&arg, 0, sizeof(arg));
     arg.kind = (PolyArgKind)arg_kind;
+    PolyVarBinding binding = {0};
     PolyParamArg param_arg_tmp;
     PolyCallInfo call_info_tmp;
     PolyKernelInfo kernel_info_tmp;
@@ -2143,7 +2150,15 @@ static int poly_graph_import(
       uint8_t has_multiple = br_u8(&r);
       param_arg_tmp.multiple_of = br_i64(&r);
       uint8_t flags = br_u8(&r);
-      if (has_multiple > 1 || flags > (op_val == POLY_OP_ALLOC ? 3 : 1)) goto cleanup_node_arg;
+      int mask = op_val == POLY_OP_ALLOC ? 3 : op_val == POLY_OP_PARAM ? 5 : 1;
+      if (has_multiple > 1 || (flags & ~mask)) goto cleanup_node_arg;
+      if (flags & 4) {
+        if (br_remaining(&r) < 8 || param_arg_tmp.addrspace != POLY_ADDR_ALU ||
+            !param_arg_tmp.has_minmax || param_arg_tmp.device_is_tuple || param_arg_tmp.device)
+          goto cleanup_node_arg;
+        binding.value = br_i64(&r);
+        param_arg_tmp.binding = &binding;
+      }
       param_arg_tmp.has_multiple_of = has_multiple != 0;
       param_arg_tmp.volatile_ = flags & 1;
       param_arg_tmp.bind_on_realize = (flags & 2) != 0;

@@ -602,7 +602,8 @@ static bool append_bind(LinearBind **binds, int *count, int *capacity, int slot,
 
 static PolyUOp *bind_value(PolyCtx *ctx, PolyUOp *bound) {
   if (!poly_uop_is_bound_var(bound)) return NULL;
-  PolyUOp *variable = bound->src[0];
+  PolyUOp *variable = poly_uop_unbind_var(bound);
+  if (variable->op == POLY_OP_PARAM) return variable;
   return poly_uop(
       ctx, POLY_OP_PARAM, variable->dtype, variable->src, variable->n_src, variable->arg
   );
@@ -816,8 +817,9 @@ static bool collect_bindings(
   for (int i = 1; i < big_call->n_src; i++) {
     PolyUOp *bound = big_call->src[i];
     if (!poly_uop_is_bound_var(bound)) continue;
-    PolyUOp *var = bound->src[0], *value = bound->src[1]->src[1], *used = NULL;
-    if (!value || value->op != POLY_OP_CONST || value->arg.kind != POLY_ARG_INT) goto fail;
+    PolyUOp *var = poly_uop_unbind_var(bound), *used = NULL;
+    int64_t value;
+    if (poly_uop_bind_value(bound, &value)) goto fail;
     for (int j = 0; j < n_used_vars; j++)
       if (linear_var_eq(used_vars[j], var)) {
         used = used_vars[j];
@@ -830,9 +832,9 @@ static bool collect_bindings(
     for (int j = 0; j < count; j++)
       if (linear_var_eq(bindings[j].var, used)) existing = j;
     if (existing >= 0) {
-      if (bindings[existing].value != value->arg.i) goto fail;
+      if (bindings[existing].value != value) goto fail;
     } else {
-      bindings[count++] = (PolyVarBinding){used, value->arg.i};
+      bindings[count++] = (PolyVarBinding){used, value};
     }
   }
   *bindings_out = bindings;

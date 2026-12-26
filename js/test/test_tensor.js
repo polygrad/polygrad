@@ -2173,11 +2173,10 @@ async function runTensorTests(pg, createRuntime) {
     for (const value of [-(1n << 63n), -(1n << 40n)-1n, (1n << 32n)+7n,
       (1n << 53n)+1n, (1n << 63n)-1n]) {
       const bound = variable.bind(value)
-      assert(bound && bound.op === pg._core.ops.AFTER)
+      assert(bound && bound.op === pg._core.ops.PARAM)
       const sources = bound.src
-      const stored = sources[1].src
-      assert(sources[1].op === pg._core.ops.STORE)
-      assert(stored[1].toString().includes(String(value)), `lost binding value ${value}: ${stored[1]}`)
+      assert(sources.length === 1 && sources[0].op === pg._core.ops.STACK)
+      assert(bound.toString().includes(`val=${value}`), `lost binding value ${value}: ${bound}`)
       if (pg.device !== 'webgpu') {
         const input = new Tensor(bound)
         const output = input.contiguous()
@@ -2185,7 +2184,7 @@ async function runTensorTests(pg, createRuntime) {
         assert(data.length === 1 && BigInt(data[0]) === value, `binding execution changed ${value}`)
         output.dispose(); input.dispose()
       }
-      for (const item of [...sources, ...stored]) item.dispose()
+      for (const item of sources) item.dispose()
       bound.dispose()
     }
     for (const value of [-(1n << 63n)-1n, 1n << 63n, 1n << 100n, 9007199254740992, 1.25]) {

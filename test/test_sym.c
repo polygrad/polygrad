@@ -891,7 +891,7 @@ TEST(sym, variable_and_bind_use_current_alu_storage_topology) {
   PolyUOp *n =
       poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
   ASSERT_NOT_NULL(n);
-  ASSERT_INT_EQ(n->op, POLY_OP_BUFFER);
+  ASSERT_INT_EQ(n->op, POLY_OP_PARAM);
   ASSERT_TRUE(poly_dtype_eq(n->dtype, POLY_WEAKINT));
   ASSERT_INT_EQ(n->n_src, 1);
   ASSERT_INT_EQ(n->src[0]->op, POLY_OP_STACK);
@@ -903,20 +903,31 @@ TEST(sym, variable_and_bind_use_current_alu_storage_topology) {
   ASSERT_TRUE(n->arg.param->has_minmax);
   ASSERT_INT_EQ(n->arg.param->min_val.i, 1);
   ASSERT_INT_EQ(n->arg.param->max_val.i, 8);
-  ASSERT_TRUE(n->arg.param->has_multiple_of);
-  ASSERT_INT_EQ(n->arg.param->multiple_of, 1);
+  ASSERT_FALSE(n->arg.param->has_multiple_of);
   ASSERT_INT_EQ(n->arg.param->addrspace, POLY_ADDR_ALU);
   ASSERT_TRUE(n->arg.param->name && strcmp(n->arg.param->name, "n") == 0);
 
   PolyUOp *bound = poly_uop_bind(ctx, n, 4);
   ASSERT_NOT_NULL(bound);
-  ASSERT_INT_EQ(bound->op, POLY_OP_AFTER);
-  ASSERT_PTR_EQ(bound->src[0], n);
-  ASSERT_INT_EQ(bound->src[1]->op, POLY_OP_STORE);
-  ASSERT_PTR_EQ(bound->src[1]->src[0], n);
-  ASSERT_INT_EQ(bound->src[1]->src[1]->op, POLY_OP_CONST);
-  ASSERT_TRUE(poly_dtype_eq(bound->src[1]->src[1]->dtype, POLY_WEAKINT));
-  ASSERT_INT_EQ(bound->src[1]->src[1]->arg.i, 4);
+  ASSERT_INT_EQ(bound->op, POLY_OP_PARAM);
+  ASSERT_TRUE(poly_uop_is_variable(bound));
+  ASSERT_TRUE(poly_uop_is_bound_var(bound));
+  ASSERT_INT_EQ(bound->n_src, 1);
+  ASSERT_PTR_EQ(bound->src[0], n->src[0]);
+  ASSERT_PTR_EQ(poly_uop_bind(ctx, n, 4), bound);
+  ASSERT_TRUE(poly_uop_bind(ctx, n, 5) != bound);
+  ASSERT_TRUE(poly_uop_bind(ctx, bound, 5) == NULL);
+  ASSERT_TRUE(poly_uop_bind(ctx, n, 9) == NULL);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, bound), 0);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  ASSERT_PTR_EQ(poly_uop_unbind_var(bound), n);
+  ASSERT_PTR_EQ(
+      poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false), n
+  );
+  int64_t value;
+  ASSERT_INT_EQ(poly_uop_bind_value(bound, &value), 0);
+  ASSERT_INT_EQ(value, 4);
+  poly_uop_release(ctx, bound);
 
   poly_ctx_destroy(ctx);
   PASS();

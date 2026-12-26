@@ -428,7 +428,7 @@ static PolyUOp *debuf(
     PolyUOp *binding
 ) {
   if (!lctx || lctx->failed || !root) return NULL;
-  if (poly_uop_is_variable(root)) {
+  if (root->op == POLY_OP_BUFFER && poly_uop_is_variable(root)) {
     return poly_uop(ctx, POLY_OP_PARAM, root->dtype, root->src, root->n_src, root->arg);
   }
   bool shaped_param = poly_uop_is_shaped_value_param(root);
@@ -525,7 +525,7 @@ static PolyUOp *index_alu_param(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
 static PolyUOp *strip_bound_variable(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)ctx;
   (void)b;
-  return poly_uop_is_bound_var(root) ? root->src[0] : NULL;
+  return poly_uop_is_bound_var(root) ? poly_uop_unbind_var(root) : NULL;
 }
 
 static PolyUOp *handle_after(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -645,6 +645,7 @@ static PolyPatternMatcher *poly_to_define_global(void) {
   PolyRule rules[] = {
       {poly_upat_op(POLY_OP_STORE, NULL, 0, "x"), validate_find_bufs},
       {poly_upat_ops(storage_set, NULL, 0, "buf"), to_define_global_debuf},
+      {poly_upat_op(POLY_OP_PARAM, NULL, 0, "v"), strip_bound_variable},
       {poly_upat_op(POLY_OP_PARAM, NULL, 0, "v"), reset_named_param_slot},
       {poly_upat_op(POLY_OP_PARAM, NULL, 0, "buf"), to_define_global_debuf},
       {poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx"), index_alu_param},

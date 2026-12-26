@@ -191,10 +191,12 @@ static bool key_arg(KeyBytes *b, PolyMap *nodes, PolyArg a) {
          (p->max_val.kind != POLY_ARG_INT && p->max_val.kind != POLY_ARG_FLOAT &&
           p->max_val.kind != POLY_ARG_BOOL && p->max_val.kind != POLY_ARG_BIGINT)))
       return false;
+    const PolyVarBinding *bound = poly_param_binding(p);
     return p && key_int(b, p->slot) && key_dtype(b, p->dtype) && key_string(b, p->name) &&
            key_int(b, p->addrspace) && key_int(b, p->has_axis) &&
            (!p->has_axis || key_int(b, p->axis)) &&
-           key_int(b, p->volatile_ + 2 * p->bind_on_realize) && key_int(b, p->device_is_tuple) &&
+           key_int(b, p->volatile_ + 2 * p->bind_on_realize + 4 * (bound != NULL)) &&
+           (!bound || key_int(b, bound->value)) && key_int(b, p->device_is_tuple) &&
            (p->device_is_tuple ? key_strings(b, p->devices, p->n_devices) : key_string(b, p->device)
            ) &&
            key_int(b, p->has_minmax) &&

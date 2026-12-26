@@ -519,9 +519,8 @@ TEST(shape, reshape_cardinality_and_expand_use_exact_dimensions) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
-  /* Current MovementMixin._broadcast_to uses structural dimension equality
-   * or a literal input singleton (mixin/movement.py:129-148). Allocation
-   * maxima and fixed variable ranges are not semantic dimension identities. */
+  /* v0.15 simplifies point ranges before broadcasting. A nonconstant
+   * dimension still cannot be replaced by its allocation maximum. */
   PolyUOp *bad_reshape =
       poly_uop_reshape(ctx, poly_test_buffer(ctx, POLY_FLOAT32, 6), (int64_t[]){2, 4}, 2);
   ASSERT_NOT_NULL(bad_reshape);
@@ -538,7 +537,12 @@ TEST(shape, reshape_cardinality_and_expand_use_exact_dimensions) {
     );
     PolyUOp *source = poly_test_buffer_var(ctx, POLY_FLOAT32, n, NULL, 0);
     PolyUOp *expanded = poly_uop_expand(ctx, source, (int64_t[]){ranges[i][2]}, 1);
-    ASSERT_TRUE(expanded == NULL);
+    if (ranges[i][0] == ranges[i][1] && (ranges[i][0] == ranges[i][2] || ranges[i][0] == 1)) {
+      ASSERT_NOT_NULL(expanded);
+      ASSERT_TRUE(poly_uop_shape_dim(ctx, source, 0) == poly_uop_const_int(ctx, ranges[i][0]));
+      ASSERT_TRUE(poly_uop_shape_dim(ctx, expanded, 0) == poly_uop_const_int(ctx, ranges[i][2]));
+    } else
+      ASSERT_TRUE(expanded == NULL);
   }
 
   PolyUOp *n =

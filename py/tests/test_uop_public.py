@@ -162,6 +162,35 @@ def test_constant_width_is_on_cast(dtype, x, expected):
     assert fill.tolist() == [[expected]*3]*2
 
 
+def test_bound_param_owns_value_without_a_store():
+    n = UOp.variable('length', -2, 8)
+    assert n.op == Ops.PARAM and n.is_variable and not n.is_bound_var
+    assert n.arg.val is None and n.unbound() == n
+    for value in (0, -2, 5):
+        b = n.bind(value)
+        assert b.op == Ops.PARAM and b.src == n.src
+        assert b.arg.val == value and b.is_variable and b.is_bound_var
+        assert b.unbind() == (n, value)
+        assert n.bind(UOp.const(value)) == b
+        assert b.unbound() == n
+        assert (b.vmin, b.vmax) == (-2, 8)
+        with pytest.raises(AssertionError):
+            b.bind(0)
+    with pytest.raises(AssertionError):
+        n.bind(9)
+    assert n.bind(0).key != n.bind(1).key != n.key
+
+
+def test_point_ranges_simplify_before_broadcast():
+    for lo, hi, size in ((0, 0, 0), (2, 2, 2), (1, 1, 4)):
+        x = Tensor.empty(UOp.variable('n', lo, hi))
+        assert x.shape == (lo,) and isinstance(x.shape[0], int)
+        assert x.expand(size).shape == (size,)
+    for lo, hi, size in ((2, 2, 3), (0, 1, 1), (0, 1, 4)):
+        with pytest.raises(ValueError):
+            Tensor.empty(UOp.variable('n', lo, hi)).expand(size)
+
+
 def test_variable_and_retained_graph():
     n = UOp.variable('n', 1, 5)
     assert n.arg.vmin_vmax == (1, 5) and n.arg.name == 'n'

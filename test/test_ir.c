@@ -693,6 +693,41 @@ TEST(ir, allocation_identity_and_binding_survive_roundtrip) {
   PASS();
 }
 
+TEST(ir, symbolic_parameter_bindings_keep_distinct_values) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *n =
+      poly_uop_variable(ctx, "n", poly_arg_int(-2), poly_arg_int(8), POLY_WEAKINT, 2, false);
+  PolyUOp *values[] = {n, poly_uop_bind(ctx, n, 0), poly_uop_bind(ctx, n, -2)};
+  ASSERT_NOT_NULL(values[1]);
+  ASSERT_NOT_NULL(values[2]);
+  ASSERT_TRUE(poly_uop_bind(ctx, n, 3) == NULL);
+  PolyIrEntrypoint ep = {.name = "forward", .sink = poly_uop_sink_n(ctx, values, 3)};
+  PolyIrSpec spec = {.ctx = ctx, .entrypoints = &ep, .n_entrypoints = 1}, imported;
+  int len = 0;
+  uint8_t *bytes = poly_ir_export(&spec, &len);
+  ASSERT_NOT_NULL(bytes);
+  ASSERT_INT_EQ(poly_ir_import(bytes, len, &imported), 0);
+  PolyUOp *s = imported.entrypoints[0].sink;
+  ASSERT_INT_EQ(s->n_src, 3);
+  for (int i = 0; i < 3; i++) {
+    ASSERT_INT_EQ(s->src[i]->op, POLY_OP_PARAM);
+    ASSERT_PTR_EQ(poly_uop_unbind_var(s->src[i]), s->src[0]);
+    ASSERT_TRUE(poly_arg_eq(s->src[i]->arg, values[i]->arg));
+  }
+  ASSERT_FALSE(poly_uop_is_bound_var(s->src[0]));
+  ASSERT_TRUE(s->src[1] != s->src[2]);
+  int64_t out;
+  ASSERT_INT_EQ(poly_uop_bind_value(s->src[1], &out), 0);
+  ASSERT_INT_EQ(out, 0);
+  ASSERT_INT_EQ(poly_uop_bind_value(s->src[2], &out), 0);
+  ASSERT_INT_EQ(out, -2);
+  poly_ir_spec_free(&imported);
+  poly_ctx_destroy(imported.ctx);
+  free(bytes);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(ir, typed_param_bounds_roundtrip) {
   uint32_t limbs[] = {UINT32_MAX, UINT32_MAX};
   uint32_t lower_limbs[] = {0, 0x80000000};

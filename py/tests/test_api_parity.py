@@ -371,10 +371,10 @@ def test_uop_default_context_factories_match_tensor_owner():
     assert value.ctx == Tensor(2.0)._ctx
     assert value.dtype is dtypes.weakfloat
     assert typed.dtype is dtypes.float32
-    assert value.op_name == typed.op_name == 'CONST'
-    assert variable.op_name == 'BUFFER' and len(variable.src) == 1
-    assert bound.op_name == 'AFTER'
-    assert tuple(s.op_name for s in bound.src) == ('BUFFER', 'STORE')
+    assert value.op_name == 'CONST' and typed.op_name == 'CAST' and typed.src == (value,)
+    assert variable.op_name == bound.op_name == 'PARAM'
+    assert tuple(s.op_name for s in bound.src) == ('STACK',)
+    assert bound.src == variable.src and bound.unbind() == (variable, 3)
     np.testing.assert_equal(Tensor(typed).numpy(), 2.0)
 
 
@@ -961,7 +961,7 @@ def test_realized_contiguous_and_readback_reuse_current_buffer_identity():
     assert source.uop.has_buffer_identity()
 
     out = source.contiguous()
-    assert out is not source
+    assert out is source
     assert out.uop_logical.raw == source_logical
     assert out.uop_physical is not None
     assert out.uop.raw == source_current
