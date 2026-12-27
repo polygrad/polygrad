@@ -734,6 +734,24 @@ TEST_BACKEND(x86, gated_vector_load_selects_one_scalar_address) {
   PASS();
 }
 
+TEST_BACKEND(x86, narrowing_integer_cast_defines_its_register_width) {
+  /* A spilled value reloaded at its old width would change the size of
+   * the immediate expected by a following CMP. */
+  PolyCtx *ctx = poly_ctx_new();
+  PolyDType dtypes[] = {POLY_INT8, POLY_UINT16, POLY_INT32, POLY_INT64};
+  for (int i = 1; i < 4; i++) {
+    PolyUOp *x = poly_uop_variable(ctx, "x", poly_arg_int(0), poly_arg_int(0), dtypes[i], i, false);
+    PolyUOp *move = poly_x86_isel(ctx, poly_uop_cast(ctx, x, dtypes[i - 1]));
+    ASSERT_NOT_NULL(move);
+    ASSERT_INT_EQ(move->op, POLY_OP_INS);
+    ASSERT_INT_EQ(move->arg.i, POLY_X86_MOV);
+    ASSERT_TRUE(poly_dtype_eq(move->dtype, dtypes[i - 1]));
+    ASSERT_TRUE(poly_dtype_eq(move->src[0]->dtype, dtypes[i]));
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, f64_bool_mask_uses_current_int32_immediate) {
   /* tinygrad@2026-08-22/a9069c177a9d renderer/isa/x86.py:227-232,383-385:
    * comparison masks use to_imm, so an int64 literal 1 encodes as int32. */

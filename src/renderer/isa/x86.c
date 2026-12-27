@@ -1443,9 +1443,6 @@ static PolyUOp *rule_x86_pre_isel_cast_noop(PolyCtx *ctx, PolyUOp *u, const Poly
   if ((x86_is_strong_int_dtype(ys) || poly_dtype_is_bool(ys)) && x86_is_strong_int_dtype(xs) &&
       poly_dtype_itemsize(ys) == poly_dtype_itemsize(xs) && y_numel == 1)
     return x86_pre_isel_noop(ctx, u->dtype, y);
-  if (x86_is_strong_int_dtype(ys) && x86_is_strong_int_dtype(xs) &&
-      poly_dtype_itemsize(xs) < poly_dtype_itemsize(ys) && y_numel == 1)
-    return x86_pre_isel_noop(ctx, u->dtype, y);
   return NULL;
 }
 
@@ -2533,6 +2530,9 @@ static PolyUOp *rule_x86_isel_cast_graph(PolyCtx *ctx, PolyUOp *u, const PolyBin
       /* vector extend */
     } else if (!vec && poly_dtype_eq(src->dtype, POLY_INT32) && x86_dtype_itemsize(u->dtype) == 8) {
       op = POLY_X86_MOVSXD;
+    } else if (!vec && x86_is_strong_int_dtype(u->dtype) && x86_dtype_itemsize(u->dtype) < x86_dtype_itemsize(src->dtype)) {
+      /* v0.15 renderer/x86.py. A narrowing move owns the new spill width. */
+      op = POLY_X86_MOV;
     } else if (!vec && x86_dtype_itemsize(u->dtype) > x86_dtype_itemsize(src->dtype)) {
       op = poly_dtype_is_unsigned(src->dtype) || poly_dtype_is_bool(src->dtype) ? POLY_X86_MOVZX
                                                                                 : POLY_X86_MOVSX;
