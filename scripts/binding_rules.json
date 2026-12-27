@@ -1287,6 +1287,7 @@
   "poly_uop_view_as": {"exclude":"C-only"},
   "poly_uop_view_like": {"exclude":"C-only"},
   "poly_uop_variable": {"exclude":"C-only"},
+  "poly_uop_variables": {"manual":["python"]},
   "poly_uop_variable_by_id": {"manual":["python","native","wasm"]},
   "poly_uop_vconst_like": {"exclude":"C-only"},
   "poly_uop_where": {"frontend":"direct"},

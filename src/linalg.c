@@ -80,13 +80,13 @@ static PolyUOp *poly_linalg_slice_last2(
   if (col0 < 0 || col1 < col0 || col1 > shape[ndim - 1]) return NULL;
   PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++) {
-    starts[i] = poly_broadcast_shape_const(ctx, 0);
+    starts[i] = poly_uop_const_int(ctx, 0);
     sizes[i] = poly_uop_shape_dim(ctx, x, i);
   }
-  starts[ndim - 2] = poly_broadcast_shape_const(ctx, row0);
-  sizes[ndim - 2] = poly_broadcast_shape_const(ctx, row1 - row0);
-  starts[ndim - 1] = poly_broadcast_shape_const(ctx, col0);
-  sizes[ndim - 1] = poly_broadcast_shape_const(ctx, col1 - col0);
+  starts[ndim - 2] = poly_uop_const_int(ctx, row0);
+  sizes[ndim - 2] = poly_uop_const_int(ctx, row1 - row0);
+  starts[ndim - 1] = poly_uop_const_int(ctx, col0);
+  sizes[ndim - 1] = poly_uop_const_int(ctx, col1 - col0);
   return poly_uop_shrink_symbolic(ctx, x, starts, sizes, ndim);
 }
 
@@ -103,7 +103,7 @@ static PolyUOp *poly_linalg_broadcast_last(
   if (ndim < tail_ndim || ndim > out_ndim || out_ndim > POLY_MAX_DIMS) return NULL;
   PolyUOp *view[POLY_MAX_DIMS], *out[POLY_MAX_DIMS];
   for (int i = 0; i < out_ndim; i++) {
-    view[i] = i < out_ndim - ndim ? poly_broadcast_shape_const(ctx, 1)
+    view[i] = i < out_ndim - ndim ? poly_uop_const_int(ctx, 1)
                                   : poly_uop_shape_dim(ctx, x, i - (out_ndim - ndim));
     out[i] = i < batch_ndim ? batch[i] : view[i];
   }
@@ -126,9 +126,9 @@ static bool poly_linalg_prepare_system_inputs(
     return false;
   int an = poly_uop_ndim(ctx, *a_io), bn = poly_uop_ndim(ctx, *b_io);
   if (an < 2 || bn < 1 || an > POLY_MAX_DIMS || bn > POLY_MAX_DIMS) return false;
-  PolyUOp *rows = poly_broadcast_shape_const(ctx, rhs_rows);
-  PolyUOp *cols = poly_broadcast_shape_const(ctx, solution_rows);
-  PolyUOp *one = poly_broadcast_shape_const(ctx, 1);
+  PolyUOp *rows = poly_uop_const_int(ctx, rhs_rows);
+  PolyUOp *cols = poly_uop_const_int(ctx, solution_rows);
+  PolyUOp *one = poly_uop_const_int(ctx, 1);
   if (!poly_broadcast_dim_equal(poly_uop_shape_dim(ctx, *a_io, an - 2), rows) ||
       !poly_broadcast_dim_equal(poly_uop_shape_dim(ctx, *a_io, an - 1), cols))
     return false;
@@ -210,7 +210,7 @@ PolyUOp *poly_uop_triangular_solve(
   PolyUOp *solve_shape[POLY_MAX_DIMS], *ones[POLY_MAX_DIMS];
   for (int i = 0; i < solve_ndim; i++) {
     solve_shape[i] = poly_uop_shape_dim(ctx, b, i);
-    ones[i] = poly_broadcast_shape_const(ctx, 1);
+    ones[i] = poly_uop_const_int(ctx, 1);
   }
   PolyUOp *x = poly_uop_expand_symbolic(
       ctx, poly_uop_reshape_symbolic(ctx, zero, ones, solve_ndim), solve_shape, solve_ndim
@@ -1163,8 +1163,8 @@ static PolyUOp *lu_row(PolyCtx *ctx, PolyUOp *x, int64_t k) {
   if (ndim < 2 || ndim > POLY_MAX_DIMS) return NULL;
   PolyUOp *starts[POLY_MAX_DIMS], *sizes[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++) {
-    starts[i] = poly_broadcast_shape_const(ctx, i == ndim - 2 ? k : 0);
-    sizes[i] = i == ndim - 2 ? poly_broadcast_shape_const(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
+    starts[i] = poly_uop_const_int(ctx, i == ndim - 2 ? k : 0);
+    sizes[i] = i == ndim - 2 ? poly_uop_const_int(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
   }
   return poly_uop_shrink_symbolic(ctx, x, starts, sizes, ndim);
 }
@@ -1599,8 +1599,7 @@ static PolyUOp *matrix_norm_root(PolyCtx *ctx, PolyUOp *x, int order, int row, i
   if (!keep || !result) return result;
   PolyUOp *shape[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++)
-    shape[i] =
-        i == row || i == col ? poly_broadcast_shape_const(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
+    shape[i] = i == row || i == col ? poly_uop_const_int(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
   return poly_uop_reshape_symbolic(ctx, result, shape, ndim);
 }
 
@@ -1815,10 +1814,10 @@ static PolyUOp *linalg_min_norm(PolyCtx *ctx, PolyUOp *a, PolyUOp *b, const doub
     PolyUOp *packed[POLY_MAX_DIMS];
     for (int i = 0; i < ndim - 2; i++)
       packed[i] = unpacked[i] = batch[i];
-    packed[ndim - 2] = poly_broadcast_shape_const(ctx, m);
-    unpacked[ndim - 2] = poly_broadcast_shape_const(ctx, n);
+    packed[ndim - 2] = poly_uop_const_int(ctx, m);
+    unpacked[ndim - 2] = poly_uop_const_int(ctx, n);
     unpacked[ndim - 1] = poly_uop_shape_dim(ctx, b, ndim - 1);
-    unpacked[ndim] = poly_broadcast_shape_const(ctx, 2);
+    unpacked[ndim] = poly_uop_const_int(ctx, 2);
     packed[ndim - 1] = poly_uop_mul(ctx, unpacked[ndim - 1], unpacked[ndim]);
     rhs = poly_uop_reshape_symbolic(ctx, rhs, packed, ndim);
     projected = poly_uop_dot(ctx, projected, poly_uop_contiguous(ctx, rhs));

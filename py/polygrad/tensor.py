@@ -469,7 +469,7 @@ class BoundVariable(UOp):
 
     def __init__(self, variable, value):
         self.variable, self.value = variable, value
-        super().__init__(variable._ctx, variable.uop._bind_raw(value))
+        UOp.__init__(self, variable._ctx, variable.uop._bind_raw(value))
 
     @property
     def uop(self):
@@ -1293,14 +1293,14 @@ class Tensor:
         args = Tensor._externs(linear, externs)
         raw = _ffi._lib.poly_tensor_link(linear.ctx, linear.raw, args, len(args))
         if not raw:
-            raise RuntimeError('externs must match the exported graph')
+            raise _ffi.context_exception(linear.ctx, 'externs must match the exported graph')
         return UOp(linear.ctx, raw)
 
     @staticmethod
     def run(linear, externs, do_update_stats=True):
         args = Tensor._externs(linear, externs)
         if _ffi._lib.poly_tensor_run(linear.ctx, linear.raw, args, len(args), do_update_stats):
-            raise RuntimeError('cannot run exported graph')
+            raise _ffi.context_exception(linear.ctx, 'cannot run exported graph')
 
     def realize(self, *lst, do_update_stats=True):
         """Triggers the computation needed to create these Tensor(s).
@@ -1639,10 +1639,14 @@ class Tensor:
             if _ptr_value(x._ctx) != _ptr_value(self._ctx):
                 raise ValueError('Tensor operands must belong to the same Polygrad context')
             return x
-        if isinstance(x, (Variable, BoundVariable)):
+        if isinstance(x, Variable):
             x = x.uop
         if isinstance(x, UOp):
-            return Tensor.const(x, _ctx=self._ctx)
+            node = UOp.const(x, ctx=self._ctx)
+            core = self._core_create(node)
+            out = self._make_result_from_core(core, None)
+            out._root_wrappers = {'current': weakref.ref(node)}
+            return out
         if isinstance(x, np.generic):
             x = x.item()
         if isinstance(x, (bool, int, float)):

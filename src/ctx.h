@@ -119,6 +119,7 @@ struct PolyCtx {
   bool gather_collapse; /* Fixed for the lifetime of the context's schedule cache. */
   PolyFrontendBufferReleaseFn frontend_buffer_release;
   PolyDiagnostic last_error; /* Read only when last_error_severity == 2. */
+  PolyUOp *axis_literals[POLY_MAX_DIMS]; /* Weak, invalidated with CSE before each sweep. */
 };
 
 typedef PolyArenaMark PolyScratchMark;

@@ -1310,6 +1310,26 @@ def test_python_loader_rejects_mismatched_abi_before_declaring_signatures(monkey
     assert _ffi._lib is None
 
 
+@pytest.mark.parametrize("export", [False, True])
+@pytest.mark.parametrize("columns, kernels", [(slice(None), 1), (slice(1, 4), 2)])
+def test_private_slice_keeps_stage_until_scheduling(export, columns, kernels):
+    data = np.arange(256, dtype=np.float32).reshape(16, 16)
+    view = Tensor(data).realize()[2:10, columns]
+    before = GlobalCounters.kernel_count
+    result = view.contiguous() + 1
+    if export:
+        body, args = result.export()
+        assert sum(u.op_name == "STAGE" for u in body.toposort()) == 1
+        linear = Tensor.compile(body)
+        assert len(linear.src) == kernels
+        assert GlobalCounters.kernel_count == before
+        Tensor.run(linear, args)
+    else:
+        result.realize()
+    assert GlobalCounters.kernel_count - before == kernels
+    np.testing.assert_array_equal(result.numpy(), data[2:10, columns] + 1)
+
+
 def test_export_compile_reuses_one_graph_across_storage_and_scalar_bindings():
     import polygrad as tinygrad
     T = tinygrad.Tensor
@@ -1330,7 +1350,7 @@ def test_export_compile_reuses_one_graph_across_storage_and_scalar_bindings():
         assert fn == body and linear.op_name == "LINEAR"
         assert not any(u.op_name == "BUFFER" for u in linear.toposort())
         tinygrad.collect()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="got nothing"):
             T.run(linear, args[:-1])
         with pytest.raises(RuntimeError):
             T.link(linear, (args[0], args[2], args[1]))
@@ -1342,6 +1362,13 @@ def test_export_compile_reuses_one_graph_across_storage_and_scalar_bindings():
         assert y.sum().item() == sum(range(2, size+2))
 
 
+def test_export_requires_concrete_dtype_for_device_storage():
+    x = Tensor([2, 4, 8]).realize().cast(dtypes.weakint)
+    with pytest.raises(RuntimeError, match="cannot realize a weak dtype"):
+        x.export()
+    assert x.cast(dtypes.int32).tolist() == [2, 4, 8]
+
+
 def test_export_schedule_rejects_wrong_buffers_before_any_write():
     x = Tensor([2., 3.]).realize()
     small = Tensor([7.]).realize()
@@ -1350,7 +1377,7 @@ def test_export_schedule_rejects_wrong_buffers_before_any_write():
     linear, args = x.linear_with_externs(y)
     assert linear.op_name == "LINEAR"
     assert len(args) == 2
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="must match its EXTERN"):
         Tensor.run(linear, (*args[:-1], small.uop))
     np.testing.assert_array_equal(x.numpy(), [2., 3.])
     Tensor.run(linear, args)

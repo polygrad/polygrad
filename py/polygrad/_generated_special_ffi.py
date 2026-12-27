@@ -1216,3 +1216,7 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_variable_by_id
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int64, ctypes.c_bool]
+    if only is None or only == 'poly_uop_variables':
+        fn = lib.poly_uop_variables
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]

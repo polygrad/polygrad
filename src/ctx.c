@@ -95,6 +95,7 @@ static PolyCtx *ctx_new_impl(PolyDiagnostic *d) {
     );
   PolyCtx *ctx = poly_compiler_malloc(sizeof(PolyCtx));
   if (!ctx) return ctx_new_failure(d, "OUT_OF_MEMORY", "context allocation failed");
+  memset(ctx->axis_literals, 0, sizeof(ctx->axis_literals));
   ctx->error_scope = NULL;
   ctx->compiler_query_active = false;
   ctx->next_operation_id = 0;

@@ -120,7 +120,7 @@ static PolyUOp *broadcast_to(PolyCtx *ctx, PolyUOp *src, PolyUOp **new_shape, in
 
   if (source_ndim > new_ndim) {
     int n_drop = source_ndim - new_ndim;
-    PolyUOp *one = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
+    PolyUOp *one = poly_uop_const_int(ctx, 1);
     if (!one) return NULL;
     PolyUOp *aligned[POLY_MAX_DIMS];
     for (int i = 0; i < n_drop; i++)
@@ -200,7 +200,7 @@ PolyUOp *poly_uop_expand(PolyCtx *ctx, PolyUOp *src, int64_t *dims, int ndim) {
   if (!ctx || !src || !rank_tuple_valid(dims, ndim)) return NULL;
   PolyUOp *new_shape[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++)
-    new_shape[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(dims[i]));
+    new_shape[i] = poly_uop_const_int(ctx, dims[i]);
   return broadcast_to(ctx, src, new_shape, ndim);
 }
 
@@ -324,8 +324,8 @@ PolyUOp *poly_uop_shrink(PolyCtx *ctx, PolyUOp *src, int64_t (*pairs)[2], int nd
     if (pairs[i][0] < 0 || pairs[i][1] < pairs[i][0] ||
         __builtin_sub_overflow(pairs[i][1], pairs[i][0], &size))
       return NULL;
-    starts[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(pairs[i][0]));
-    sizes[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(size));
+    starts[i] = poly_uop_const_int(ctx, pairs[i][0]);
+    sizes[i] = poly_uop_const_int(ctx, size);
   }
   return poly_uop_shrink_symbolic(ctx, src, starts, sizes, ndim);
 }
@@ -367,15 +367,15 @@ PolyUOp *poly_uop_pad(PolyCtx *ctx, PolyUOp *src, int64_t (*pairs)[2], int ndim)
   PolyUOp *sizes[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++) {
     if (pairs[i][0] < 0 || pairs[i][1] < 0) return NULL;
-    offsets[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(pairs[i][0]));
+    offsets[i] = poly_uop_const_int(ctx, pairs[i][0]);
     PolyUOp *dim = poly_uop_shape_dim(ctx, src, i);
-    if (!dim) dim = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(shape.dims[i]));
+    if (!dim) dim = poly_uop_const_int(ctx, shape.dims[i]);
     int64_t delta;
     if (__builtin_add_overflow(pairs[i][0], pairs[i][1], &delta)) return NULL;
     if (delta == 0) {
       sizes[i] = dim;
     } else {
-      PolyUOp *amount = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(delta));
+      PolyUOp *amount = poly_uop_const_int(ctx, delta);
       sizes[i] = poly_uop2(ctx, POLY_OP_ADD, POLY_WEAKINT, dim, amount, poly_arg_none());
       sizes[i] = poly_graph_rewrite(ctx, sizes[i], poly_symbolic_simple());
     }

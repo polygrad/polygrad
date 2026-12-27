@@ -238,11 +238,25 @@ int poly_uop_contiguous_view_offset(PolyCtx *ctx, PolyUOp *u, int64_t *out) {
   PolyPatternMatcher *pm = poly_pm_concat(poly_pm_mops(), poly_symbolic());
   PolyUOp *rewritten = indexed && pm ? poly_graph_rewrite(ctx, indexed, pm) : NULL;
   poly_pm_destroy(pm);
-  if (!rewritten || rewritten->op != POLY_OP_INDEX || rewritten->n_src != 2 ||
+  if (!rewritten || rewritten->op != POLY_OP_INDEX || rewritten->n_src < 2 ||
       poly_opset_has(POLY_GROUP_MOVEMENT, rewritten->src[0]->op))
     return -1;
 
+  /* v0.15 contiguous_view. A BITCAST can leave an index per axis.
+   * Check the linear address, not the individual coordinates. */
   PolyUOp *index = rewritten->src[1];
+  if (rewritten->n_src > 2) {
+    PolyUOp *base = rewritten->src[0];
+    if (poly_uop_ndim(ctx, base) != rewritten->n_src - 1) return -1;
+    for (int i = 2; i < rewritten->n_src; i++) {
+      PolyUOp *dim = poly_uop_shape_dim(ctx, base, i - 1);
+      if (!dim || !(index = poly_uop_mul(ctx, index, dim)) ||
+          !(index = poly_uop_add(ctx, index, rewritten->src[i])))
+        return -1;
+    }
+    index = poly_graph_rewrite(ctx, index, poly_symbolic());
+    if (!index) return -1;
+  }
   if (index->op == POLY_OP_RANGE) {
     *out = 0;
     return 0;
@@ -953,10 +967,10 @@ static uint32_t cse_hash(const PolyUOp *k) {
     uintptr_t p = (uintptr_t)k->src[i];
     h = hash_mix(h, (uint32_t)(p ^ (sizeof(p) > 4 ? (uint32_t)(p >> 32) : 0)));
   }
-  h = hash_mix(h, poly_arg_hash(k->arg));
+  /* Most shape nodes have neither payload nor tag. NONE hashes to zero. */
+  h = hash_mix(h, k->arg.kind == POLY_ARG_NONE ? 0 : poly_arg_hash(k->arg));
   h = hash_mix(h, (uint32_t)k->tag);
-  h = hash_mix(h, poly_arg_hash(k->tag_arg));
-  return h;
+  return hash_mix(h, k->tag_arg.kind == POLY_ARG_NONE ? 0 : poly_arg_hash(k->tag_arg));
 }
 
 static bool cse_eq(const void *a, const void *b) {
@@ -966,10 +980,10 @@ static bool cse_eq(const void *a, const void *b) {
   if (ka->n_src != kb->n_src) return false;
   for (int i = 0; i < ka->n_src; i++)
     if (ka->src[i] != kb->src[i]) return false;
-  if (!poly_arg_eq(ka->arg, kb->arg)) return false;
-  if (ka->tag != kb->tag) return false;
-  if (!poly_arg_eq(ka->tag_arg, kb->tag_arg)) return false;
-  return true;
+  if (ka->arg.kind != kb->arg.kind || ka->tag_arg.kind != kb->tag_arg.kind || ka->tag != kb->tag)
+    return false;
+  return (ka->arg.kind == POLY_ARG_NONE || poly_arg_eq(ka->arg, kb->arg)) &&
+         (ka->tag_arg.kind == POLY_ARG_NONE || poly_arg_eq(ka->tag_arg, kb->tag_arg));
 }
 
 static bool keep_live_cse(const void *key, void *value, void *data) {
@@ -997,6 +1011,7 @@ int poly_uop_cse_evict_unmarked(PolyCtx *ctx, PolyMap *live) {
   if (!ctx || !ctx->cse || !live) return -1;
   /* The storage record owns the CSE key. Drop every weak reference before
    * disposing any records, without hashing dead nodes or allocating rows. */
+  memset(ctx->axis_literals, 0, sizeof(ctx->axis_literals));
   poly_map_retain(ctx->cse, keep_live_cse, live);
   UOpSweep sweep = {ctx, live};
   poly_map_retain(ctx->uop_storage, keep_live_storage, &sweep);
@@ -1662,7 +1677,7 @@ PolyUOp *poly_uop_static_shape_arg(PolyCtx *ctx, const int64_t *dims, int ndim) 
   if (!ctx || !rank_tuple_valid(dims, ndim)) return NULL;
   PolyUOp *vals[POLY_MAX_DIMS];
   for (int i = 0; i < ndim; i++)
-    vals[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(dims[i]));
+    vals[i] = poly_uop_const_int(ctx, dims[i]);
   return poly_shape_to_shape_arg(ctx, vals, ndim);
 }
 
@@ -1709,9 +1724,8 @@ int poly_uop_broadcast_shape(
     for (int i = 0; i < n_src; i++) {
       int source_ndim = poly_uop_ndim(ctx, src[i]);
       int source_axis = axis - (ndim - source_ndim);
-      PolyUOp *dim = source_axis >= 0
-                         ? poly_uop_shape_dim(ctx, src[i], source_axis)
-                         : poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
+      PolyUOp *dim = source_axis >= 0 ? poly_uop_shape_dim(ctx, src[i], source_axis)
+                                      : poly_uop_const_int(ctx, 1);
       int64_t value = 0;
       bool is_const = dim && poly_uop_const_i64(dim, &value) == 0;
       if (!dim) return -1;
@@ -1724,8 +1738,7 @@ int poly_uop_broadcast_shape(
         return -1;
       }
     }
-    out_dims[axis] =
-        selected ? selected : poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
+    out_dims[axis] = selected ? selected : poly_uop_const_int(ctx, 1);
   }
   return ndim;
 }
@@ -3234,7 +3247,12 @@ PolyUOp *poly_uop_const_double(PolyCtx *ctx, double value) {
 }
 
 PolyUOp *poly_uop_const_int(PolyCtx *ctx, int64_t value) {
-  return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
+  /* v0.15 represents each permutation as a STACK of axis constants. */
+  if (!ctx || (uint64_t)value >= POLY_MAX_DIMS)
+    return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
+  PolyUOp **slot = &ctx->axis_literals[value];
+  if (!*slot) *slot = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
+  return *slot;
 }
 
 static bool uop_base_is_invalid(PolyUOp *u) {
@@ -3969,6 +3987,51 @@ PolyUOp *poly_uop_alloc(
     int64_t slot
 ) {
   return storage(ctx, POLY_OP_ALLOC, device, size, dtype, slot);
+}
+
+static int variable_order(const void *a, const void *b) {
+  const PolyParamArg *x = (*(PolyUOp *const *)a)->arg.param;
+  const PolyParamArg *y = (*(PolyUOp *const *)b)->arg.param;
+  int cmp = strcmp(x->name ? x->name : "", y->name ? y->name : "");
+  return cmp ? cmp : (x->slot > y->slot) - (x->slot < y->slot);
+}
+
+PolyUOp *poly_uop_variables(PolyCtx *ctx, PolyUOp *root) {
+  if (!ctx || !root || !poly_ctx_owns_ptr(ctx, root)) return NULL;
+  int n = 0, count = 0;
+  PolyUOp **nodes = poly_uop_toposort_ex_alloc(ctx, root, &n, NULL, false);
+  if (!nodes) return NULL;
+  PolyUOp *out = NULL;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = nodes[i];
+    if (poly_uop_is_variable(u))
+      u = poly_uop_unbind_var(u);
+    else if (u->op == POLY_OP_RANGE && poly_range_axis_type(u->arg) == POLY_AXIS_DEVICE) {
+      int64_t lo, hi;
+      poly_uop_minmax(ctx, u, &lo, &hi);
+      u = poly_uop_variable(
+          ctx, "_device_num", poly_arg_int(0), poly_arg_int(hi), u->dtype, 1, false
+      );
+      if (!u) goto done;
+    } else if (!poly_uop_is_alu_param(u))
+      continue;
+    nodes[count++] = u;
+  }
+  /* Distinct bindings can normalize to the same symbol. Equal names
+   * alone do not establish equal bounds or identity. */
+  if (count > 1) qsort(nodes, count, sizeof(*nodes), variable_order);
+  int unique = 0, group = 0;
+  for (int i = 0; i < count; i++) {
+    if (unique && variable_order(nodes + unique - 1, nodes + i)) group = unique;
+    int j = group;
+    while (j < unique && nodes[j] != nodes[i])
+      j++;
+    if (j == unique) nodes[unique++] = nodes[i];
+  }
+  out = poly_uop(ctx, POLY_OP_TUPLE, POLY_VOID, nodes, unique, poly_arg_none());
+done:
+  poly_uop_toposort_free(nodes);
+  return out;
 }
 
 const char *poly_uop_expr(const PolyUOp *u) {

@@ -534,6 +534,17 @@ class UOp:
         return self.unbound(), self._bound_value()
 
     @property
+    def expr(self):
+        if self.op not in (Ops.PARAM, Ops.BUFFER, Ops.EXTERN):
+            raise AssertionError('expected a parameter, buffer or external binding')
+        arg = self.arg
+        return f'e{arg.slot}' if self.op == Ops.EXTERN else arg.name or f'p{arg.slot}'
+
+    def variables(self):
+        self._checked()
+        return list(self._wrap(_ffi._lib.poly_uop_variables(self.ctx, self.raw)).src)
+
+    @property
     def is_variable(self):
         return bool(self.raw and _ffi._lib.poly_uop_is_variable(self.raw))
 

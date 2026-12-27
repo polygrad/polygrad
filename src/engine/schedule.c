@@ -198,7 +198,9 @@ static PolyUOp **poly_program_linear_uops(PolyUOp *program, int *n_out) {
 }
 
 static bool poly_call_arg_is_var(PolyUOp *u) {
-  return poly_uop_is_bound_var(u) || (u && u->op == POLY_OP_EXTERN && poly_uop_is_variable(u));
+  if (!u || poly_uop_is_buffer(u)) return false;
+  if (u->op == POLY_OP_CONST) return true;
+  return u->op == POLY_OP_EXTERN ? poly_uop_is_variable(u) : poly_uop_is_bound_var(u);
 }
 
 int poly_call_n_buffer_args(PolyUOp *call) {
@@ -5210,37 +5212,35 @@ static int run_linear_impl(
     }
     if (body->op != POLY_OP_COPY && body->op != POLY_OP_PROGRAM) goto failed;
 
-    int n_args = poly_call_n_buffer_args(call);
-    if (n_args > arg_capacity) {
+    /* One pass over CALL arguments. Scalar externs occupy a slot in the
+     * graph, but only memory arguments need a resolved buffer. */
+    int capacity = call->n_src - 1;
+    if (capacity > arg_capacity) {
       free(outs);
       free(ins);
       free(resolved);
-      outs = poly_linear_scratch_calloc((size_t)n_args, sizeof(*outs));
-      ins = poly_linear_scratch_calloc((size_t)n_args, sizeof(*ins));
-      resolved = poly_linear_scratch_calloc((size_t)n_args, sizeof(*resolved));
-      arg_capacity = n_args;
+      outs = poly_linear_scratch_calloc((size_t)capacity, sizeof(*outs));
+      ins = poly_linear_scratch_calloc((size_t)capacity, sizeof(*ins));
+      resolved = poly_linear_scratch_calloc((size_t)capacity, sizeof(*resolved));
+      arg_capacity = capacity;
       if (!outs || !ins || !resolved) goto failed;
-    } else if (n_args > 0)
-      memset(resolved, 0, (size_t)n_args * sizeof(*resolved));
-    if (poly_call_get_outs_ins(
-            ctx, call, n_args > 0 ? outs : NULL, n_args > 0 ? ins : NULL, n_args
-        ) != 0)
-      goto failed;
-
-    bool ok = true;
+    } else if (capacity > 0)
+      memset(resolved, 0, (size_t)capacity * sizeof(*resolved));
     /* exec_kernel resolves every PARAM slot, but only ProgramInfo.globals
      * materialize storage. Eliminated CALL arguments must not allocate. */
-    for (int src = 1, i = 0; src < call->n_src; src++) {
+    int n_args = 0;
+    for (int src = 1; src < call->n_src; src++) {
       PolyUOp *arg = call->src[src];
       if (poly_call_arg_is_var(arg)) continue;
-      resolved[i].uop = poly_resolve_linear_param(ctx, arg, input_uops, n_input_uops);
-      if (!resolved[i].uop) {
-        linear_argument_error(ctx, call_index, i, arg);
-        ok = false;
-        break;
+      resolved[n_args].uop = poly_resolve_linear_param(ctx, arg, input_uops, n_input_uops);
+      if (!resolved[n_args].uop) {
+        linear_argument_error(ctx, call_index, n_args, arg);
+        goto failed;
       }
-      i++;
+      n_args++;
     }
+    if (poly_call_get_outs_ins(ctx, call, outs, ins, n_args)) goto failed;
+    bool ok = true;
     const PolyProgramInfo *info = body->op == POLY_OP_PROGRAM ? poly_program_info(ctx, body) : NULL;
     int n_buffers = info ? info->n_globals : n_args;
     for (int slot = 0; ok && slot < n_buffers; slot++) {

@@ -174,6 +174,19 @@ def test_constant_width_is_on_cast(dtype, x, expected):
     assert fill.tolist() == [[expected]*3]*2
 
 
+def test_variables_include_exported_slots_and_deduplicate_bound_values():
+    n, b = UOp.variable('n', 1, 8), UOp.variable('b', 1, 8)
+    assert n.expr == n.bind(3).expr == 'n'
+    assert (n.bind(3)+b+n.bind(5)).variables() == [b, n]
+    body, args = (Tensor([1., 2., 3., 4.]).realize()[:n.bind(3)]+1).export()
+    var, = body.variables()
+    assert var.op == Ops.EXTERN and var.is_variable and not var.is_bound_var
+    assert var.expr == f'e{var.arg.slot}' and var.arg.name is None
+    assert args[var.arg.slot].unbind() == (n, 3)
+    with pytest.raises(AssertionError):
+        var.bind(3)
+
+
 def test_bound_param_owns_value_without_a_store():
     n = UOp.variable('length', -2, 8)
     assert n.op == Ops.PARAM and n.is_variable and not n.is_bound_var
@@ -230,7 +243,7 @@ def test_no_cross_context_graphs():
         for f in (lambda: a + b, lambda: a.alu(Ops.ADD, b), lambda: a.substitute({a: b}),
                   lambda: (a+a).replace(src=(a, b)), lambda: b[a], lambda: a.group(b),
                   lambda: a.end(b), lambda: a.sink(b), lambda: a.after(b), lambda: a.call(b),
-                  lambda: a.sum(b), lambda: a.set(1, end=b)):
+                  lambda: a.sum(b), lambda: a.set(1, end=b), lambda: rt.Tensor([2]).ufix(a)):
             with pytest.raises(ValueError):
                 f()
     with pytest.raises(RuntimeError):

@@ -3334,10 +3334,6 @@ static bool broadcast_dim_const(PolyUOp *u, int64_t *value) {
 /* Pinned shape_to_shape_arg turns Python integer dimensions into weakint
  * CONSTs (uop/ops.py:85-89). These are shape values, not int32 Tensor
  * literals. */
-PolyUOp *poly_broadcast_shape_const(PolyCtx *ctx, int64_t value) {
-  return poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
-}
-
 bool poly_broadcast_dim_equal(PolyUOp *a, PolyUOp *b) {
   if (a == b) return true;
   int64_t av = 0, bv = 0;
@@ -3381,10 +3377,8 @@ bool poly_uop_broadcast_pair(
   for (int i = 0; i < nd; i++) {
     int64_t da = (i >= pa) ? sa[i - pa] : 1;
     int64_t db = (i >= pb) ? sb[i - pb] : 1;
-    PolyUOp *dua =
-        i >= pa ? poly_uop_shape_dim(ctx, *a, i - pa) : poly_broadcast_shape_const(ctx, 1);
-    PolyUOp *dub =
-        i >= pb ? poly_uop_shape_dim(ctx, *b, i - pb) : poly_broadcast_shape_const(ctx, 1);
+    PolyUOp *dua = i >= pa ? poly_uop_shape_dim(ctx, *a, i - pa) : poly_uop_const_int(ctx, 1);
+    PolyUOp *dub = i >= pb ? poly_uop_shape_dim(ctx, *b, i - pb) : poly_uop_const_int(ctx, 1);
     if (!dua || !dub) return false;
     int64_t dua_value = 0, dub_value = 0;
     bool dua_const = broadcast_dim_const(dua, &dua_value);
@@ -3398,7 +3392,7 @@ bool poly_uop_broadcast_pair(
       return false;
     }
     if ((dua_const && dua_value == 0) || (dub_const && dub_value == 0)) {
-      exact_shape[i] = poly_broadcast_shape_const(ctx, 0);
+      exact_shape[i] = poly_uop_const_int(ctx, 0);
       out_shape[i] = 0;
     } else if (poly_broadcast_dim_equal(dua, dub) || (dub_const && dub_value == 1)) {
       exact_shape[i] = dua;
@@ -4772,7 +4766,7 @@ static PolyUOp *masked_merge(
 }
 
 static PolyUOp *normalize_index(PolyCtx *ctx, PolyUOp *index, PolyUOp *bound) {
-  PolyUOp *zero = poly_broadcast_shape_const(ctx, 0);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
   return poly_uop_where(
       ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, index, zero), poly_uop_add(ctx, index, bound), index
   );
@@ -4807,12 +4801,10 @@ static PolyUOp *index_advanced(
     }
     PolyUOp *linear = NULL, *valid = NULL;
     for (int i = 0; i < nt; i++) {
-      PolyUOp *term = poly_uop_mul(ctx, indices[i], poly_broadcast_shape_const(ctx, strides[i]));
+      PolyUOp *term = poly_uop_mul(ctx, indices[i], poly_uop_const_int(ctx, strides[i]));
       PolyUOp *ok = poly_uop_alu2(
-          ctx, POLY_OP_AND, poly_uop_ge(ctx, indices[i], poly_broadcast_shape_const(ctx, 0)),
-          poly_uop_alu2(
-              ctx, POLY_OP_CMPLT, indices[i], poly_broadcast_shape_const(ctx, shape[dims[i]])
-          )
+          ctx, POLY_OP_AND, poly_uop_ge(ctx, indices[i], poly_uop_const_int(ctx, 0)),
+          poly_uop_alu2(ctx, POLY_OP_CMPLT, indices[i], poly_uop_const_int(ctx, shape[dims[i]]))
       );
       linear = linear ? poly_uop_add(ctx, linear, term) : term;
       valid = valid ? poly_uop_mul(ctx, valid, ok) : ok;
@@ -4832,13 +4824,12 @@ static PolyUOp *index_advanced(
       valid_shape[vn++] = 1;
     }
     PolyUOp *flat = poly_uop_reshape(ctx, x, flattened, fn);
-    PolyUOp *idx = poly_uop_where(ctx, valid, linear, poly_broadcast_shape_const(ctx, 0));
+    PolyUOp *idx = poly_uop_where(ctx, valid, linear, poly_uop_const_int(ctx, 0));
     /* Recursive single-Tensor indexing normalizes the constructed index too. */
-    idx = idx ? normalize_index(ctx, idx, poly_broadcast_shape_const(ctx, total)) : NULL;
+    idx = idx ? normalize_index(ctx, idx, poly_uop_const_int(ctx, total)) : NULL;
     PolyUOp *out = flat && idx ? index_advanced(ctx, flat, dims, &idx, 1, NULL) : NULL;
     valid = poly_uop_reshape(ctx, valid, valid_shape, vn);
-    return out && valid ? poly_uop_where(ctx, valid, out, poly_broadcast_shape_const(ctx, 0))
-                        : NULL;
+    return out && valid ? poly_uop_where(ctx, valid, out, poly_uop_const_int(ctx, 0)) : NULL;
   }
 
   int64_t pre[POLY_MAX_DIMS], xr[POLY_MAX_DIMS], sum_axes[POLY_MAX_DIMS];
@@ -4872,7 +4863,7 @@ static PolyUOp *index_advanced(
     xr[xn++] = shape[d];
   PolyUOp *reshaped = poly_uop_reshape(ctx, x, xr, xn);
   PolyUOp *selected =
-      reshaped ? poly_uop_where(ctx, mask, reshaped, poly_broadcast_shape_const(ctx, 0)) : NULL;
+      reshaped ? poly_uop_where(ctx, mask, reshaped, poly_uop_const_int(ctx, 0)) : NULL;
   PolyUOp *out = selected ? poly_uop_reduce_axis(ctx, POLY_OP_ADD, selected, sum_axes, nt) : NULL;
   if (!out) return NULL;
   bool permuted = dims[0] != 0 && nt != 1 && !consecutive;
@@ -4965,7 +4956,7 @@ static PolyUOp *index_view(
   int d = 0, fn = 0;
   for (int i = 0; i < n; i++) {
     if (kinds[i] == POLY_INDEX_NONE)
-      final[fn++] = poly_broadcast_shape_const(ctx, 1);
+      final[fn++] = poly_uop_const_int(ctx, 1);
     else {
       if (kinds[i] != POLY_INDEX_INT) final[fn++] = poly_uop_shape_dim(ctx, out, d);
       d++;
@@ -4997,7 +4988,9 @@ static PolyUOp *getitem_root(
           poly_uop_const_i64(poly_uop_shape_dim(ctx, x, d), &size) != 0)
         return NULL;
       dims[nt] = d;
-      tensors[nt++] = kinds[i] == POLY_INDEX_TENSOR ? normalize_index(ctx, t, poly_broadcast_shape_const(ctx, size)) : t;
+      tensors[nt++] = kinds[i] == POLY_INDEX_TENSOR
+                          ? normalize_index(ctx, t, poly_uop_const_int(ctx, size))
+                          : t;
     }
     if (kinds[i] != POLY_INDEX_INT) d++;
   }
@@ -5056,15 +5049,15 @@ static PolyUOp *getitem_root(
     for (int j = 0; j < ndim; j++)
       shape[j] = j == i ? self_shape[i] : 1;
     idx = idx ? poly_uop_reshape(ctx, idx, shape, ndim) : NULL;
-    PolyUOp *s = poly_broadcast_shape_const(ctx, begin[i]),
-            *e = poly_broadcast_shape_const(ctx, begin[i] + extent[i]);
-    PolyUOp *st = poly_broadcast_shape_const(ctx, stride[i]);
+    PolyUOp *s = poly_uop_const_int(ctx, begin[i]),
+            *e = poly_uop_const_int(ctx, begin[i] + extent[i]);
+    PolyUOp *st = poly_uop_const_int(ctx, stride[i]);
     /* Determine reversal in source-dimension space, not including None axes. */
     bool reverse = false;
     for (int f = 0; f < nf; f++)
       reverse |= flip[f] == i;
     PolyUOp *offset =
-        reverse ? poly_uop_sub(ctx, poly_broadcast_shape_const(ctx, begin[i] + extent[i] - 1), idx)
+        reverse ? poly_uop_sub(ctx, poly_uop_const_int(ctx, begin[i] + extent[i] - 1), idx)
                 : poly_uop_sub(ctx, idx, s);
     /* ElementwiseMixin.mod emits FLOORMOD directly for integer operands. */
     PolyUOp *mod = poly_uop_binop(ctx, POLY_OP_FLOORMOD, offset, st);
@@ -5073,7 +5066,7 @@ static PolyUOp *getitem_root(
         poly_uop_alu2(
             ctx, POLY_OP_AND, poly_uop_ge(ctx, idx, s), poly_uop_alu2(ctx, POLY_OP_CMPLT, idx, e)
         ),
-        poly_uop_eq(ctx, mod, poly_broadcast_shape_const(ctx, 0))
+        poly_uop_eq(ctx, mod, poly_uop_const_int(ctx, 0))
     );
     mask = mask ? poly_uop_mul(ctx, mask, part) : part;
     if (!mask) return NULL;
@@ -5299,7 +5292,7 @@ PolyUOp *poly_uop_index_select(PolyCtx *ctx, PolyUOp *x, int dim, PolyUOp *index
   if (ndim <= 0 || !index || !poly_dtype_is_int(index->dtype)) return NULL;
   if (dim < 0) dim += ndim;
   if (dim < 0 || dim >= ndim) return NULL;
-  index = normalize_index(ctx, index, poly_broadcast_shape_const(ctx, shape[dim]));
+  index = normalize_index(ctx, index, poly_uop_const_int(ctx, shape[dim]));
   return index ? index_advanced(ctx, x, &dim, &index, 1, NULL) : NULL;
 }
 
@@ -6319,7 +6312,7 @@ static PolyTensor *rng_tensor_from_words(
  * the ordinary Tensor ALU path owns their later promotion (uop/ops.py:587-590,
  * mixin/elementwise.py:19-29). */
 static PolyTensor *rng_weakint(PolyCtx *ctx, int64_t value) {
-  PolyUOp *u = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(value));
+  PolyUOp *u = poly_uop_const_int(ctx, value);
   return u ? rng_tensor_result(ctx, u, u, POLY_DEVICE_AUTO) : NULL;
 }
 
@@ -7291,8 +7284,7 @@ PolyUOp *poly_reduce_axes_root(
           reduced_axis = true;
           break;
         }
-      out_shape[i] = reduced_axis ? poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1))
-                                  : poly_uop_shape_dim(ctx, x, i);
+      out_shape[i] = reduced_axis ? poly_uop_const_int(ctx, 1) : poly_uop_shape_dim(ctx, x, i);
       if (!out_shape[i]) return NULL;
     }
     reduced = poly_uop_reshape_symbolic(ctx, reduced, out_shape, ndim);
@@ -7485,7 +7477,7 @@ PolyUOp *poly_uop_dot_dtype(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, const PolyDTyp
   }
   if (x_ndim + n_ones_x > POLY_MAX_DIMS || w_ndim + n_ones_x > POLY_MAX_DIMS) return NULL;
   for (int i = 0; i < n_ones_x; i++)
-    xs[xn++] = poly_broadcast_shape_const(ctx, 1);
+    xs[xn++] = poly_uop_const_int(ctx, 1);
   xs[xn++] = K;
   PolyUOp *xr = poly_uop_reshape_symbolic(ctx, x, xs, xn);
   if (!xr) return NULL;
@@ -7495,7 +7487,7 @@ PolyUOp *poly_uop_dot_dtype(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, const PolyDTyp
   for (int i = 0; i < w_ndim - 2; i++)
     ws[wn++] = w_shape[i];
   for (int i = 0; i < n_ones_x; i++)
-    ws[wn++] = poly_broadcast_shape_const(ctx, 1);
+    ws[wn++] = poly_uop_const_int(ctx, 1);
   for (int i = axis_w; i < w_ndim; i++)
     ws[wn++] = w_shape[i];
   PolyUOp *wr = poly_uop_reshape_symbolic(ctx, w, ws, wn);
@@ -10261,7 +10253,7 @@ PolyUOp *poly_uop_repeat_interleave(PolyCtx *ctx, PolyUOp *x, int repeats, int d
   int ins_ndim = ndim + 1;
   for (int i = 0; i <= dim; i++)
     ins[i] = dims[i];
-  ins[dim + 1] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
+  ins[dim + 1] = poly_uop_const_int(ctx, 1);
   if (!ins[dim + 1]) return NULL;
   for (int i = dim + 1; i < ndim; i++)
     ins[i + 1] = dims[i];
@@ -10270,7 +10262,7 @@ PolyUOp *poly_uop_repeat_interleave(PolyCtx *ctx, PolyUOp *x, int repeats, int d
 
   PolyUOp *exp[POLY_MAX_DIMS];
   memcpy(exp, ins, (size_t)ins_ndim * sizeof(*exp));
-  exp[dim + 1] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(repeats));
+  exp[dim + 1] = poly_uop_const_int(ctx, repeats);
   if (!exp[dim + 1]) return NULL;
   r = poly_uop_expand_symbolic(ctx, r, exp, ins_ndim);
   if (!r) return NULL;
@@ -10278,7 +10270,7 @@ PolyUOp *poly_uop_repeat_interleave(PolyCtx *ctx, PolyUOp *x, int repeats, int d
   PolyUOp *flat[POLY_MAX_DIMS];
   for (int i = 0; i < dim; i++)
     flat[i] = dims[i];
-  PolyUOp *factor = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(repeats));
+  PolyUOp *factor = poly_uop_const_int(ctx, repeats);
   flat[dim] = factor ? poly_uop_mul(ctx, dims[dim], factor) : NULL;
   if (!flat[dim]) return NULL;
   for (int i = dim + 1; i < ndim; i++)
@@ -10326,8 +10318,7 @@ PolyUOp *poly_uop_argmax(PolyCtx *ctx, PolyUOp *x, int axis, int keepdim) {
 
   PolyUOp *idx_max = poly_max_axes_root(ctx, idx, &ax, 1, keepdim != 0);
   if (!idx_max) return NULL;
-  PolyUOp *result =
-      poly_uop_sub(ctx, poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(N)), idx_max);
+  PolyUOp *result = poly_uop_sub(ctx, poly_uop_const_int(ctx, N), idx_max);
   return poly_uop_cast(ctx, result, POLY_INT32);
 }
 

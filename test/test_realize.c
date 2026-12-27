@@ -161,6 +161,7 @@ TEST(realize, virtual_weak_realize_noop_but_scheduling_requires_concrete_cast) {
   ASSERT_NOT_NULL(weak_logical);
 
   PolyTensor *realized = NULL;
+  ASSERT_EQ(poly_tensor_export(ctx, &weak, 1), NULL);
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &weak, 1, &realized), 0);
   ASSERT_PTR_EQ(realized, weak);
   PolyUOp *weak_root = poly_tensor_uop_physical(weak), *output = NULL;
@@ -3834,6 +3835,12 @@ TEST(realize, export_rebinds_scalar_without_specializing_the_program) {
     PolyUOp *wrong[] = {bundle->src[1], b, b};
     ASSERT_EQ(poly_tensor_link(ctx, linear, wrong, 3), NULL);
     ASSERT_FALSE(poly_buffer_is_allocated(ctx, y->uop_physical));
+    PolyUOp *linked = poly_tensor_link(ctx, linear, bundle->src + 1, 3);
+    ASSERT_NOT_NULL(linked);
+    PolyUOp *call = linked->src[0];
+    PolyUOp *arg = call->src[call->n_src - 1];
+    ASSERT_INT_EQ(arg->op, POLY_OP_CONST);
+    ASSERT_INT_EQ(arg->arg.i, i);
     ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, 3, true), 0);
     ASSERT_INT_EQ(poly_buffer_read(ctx, y->uop_physical, got, sizeof(got)), 0);
     for (int j = 0; j < 4; j++)
@@ -9584,6 +9591,61 @@ TEST(realize, cached_typed_view_preserves_storage_lifetime_and_failures) {
   ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
   poly_ctx_destroy(ctx);
   ASSERT_INT_EQ(warm_proofs, 0);
+  PASS();
+}
+
+TEST(realize, private_contiguous_slice_is_one_consumer_call) {
+  for (int cast = 0; cast <= 1; cast++)
+    for (int exporting = 0; exporting <= 1; exporting++) {
+      PolyCtx *ctx = poly_ctx_new();
+      ASSERT_NOT_NULL(ctx);
+      poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+      int64_t shape[] = {4, 2}, span[][2] = {{1, 3}, {0, 2}};
+      float values[] = {0, 1, 2, 3, 4, 5, 6, 7};
+      PolyTensor *x = initialized_f32_tensor(ctx, shape, 2, values, POLY_DEVICE_INTERP, NULL);
+      if (cast) x = poly_tensor_bitcast(ctx, x, POLY_INT32);
+      PolyTensor *view = poly_tensor_shrink(ctx, x, span, 2);
+      PolyTensor *stage = poly_tensor_contiguous(ctx, view);
+      PolyTensor *y = poly_tensor_alu1(ctx, POLY_OP_NEG, stage), *result = NULL;
+      ASSERT_NOT_NULL(y);
+      /* As in -view.contiguous(), only the consumer retains the stage. */
+      poly_tensor_release(stage);
+      poly_ctx_reset_counters(ctx);
+      if (exporting) {
+        PolyUOp *bundle = poly_tensor_export(ctx, &y, 1);
+        ASSERT_NOT_NULL(bundle);
+        ASSERT_INT_EQ(bundle->n_src, 3);
+        ASSERT_INT_EQ(count_root_ops(ctx, bundle->src[0], POLY_OP_STAGE), 1);
+        PolyUOp *linear = poly_tensor_compile(ctx, bundle->src[0]);
+        ASSERT_NOT_NULL(linear);
+        ASSERT_INT_EQ(linear->n_src, 1);
+        ASSERT_INT_EQ(poly_tensor_run(ctx, linear, bundle->src + 1, 2, true), 0);
+        result = y;
+      } else
+        ASSERT_INT_EQ(poly_realize_tensors(ctx, &y, 1, &result), 0);
+      PolyCtxStats stats = {0};
+      ASSERT_INT_EQ(poly_ctx_stats(ctx, &stats), 0);
+      if (cast) {
+        int32_t out[4], bits[4];
+        memcpy(bits, values + 2, sizeof(bits));
+        ASSERT_INT_EQ(
+            poly_buffer_read(
+                ctx, (PolyUOp *)poly_uop_get_buffer_identity(poly_tensor_uop(result)), out,
+                sizeof(out)
+            ),
+            0
+        );
+        for (int i = 0; i < 4; i++)
+          ASSERT_INT_EQ(out[i], -bits[i]);
+      } else {
+        float out[4];
+        READ_REALIZED_F32(ctx, poly_tensor_uop(result), out, 4);
+        for (int i = 0; i < 4; i++)
+          ASSERT_FLOAT_EQ(out[i], -values[i + 2], 0);
+      }
+      poly_ctx_destroy(ctx);
+      ASSERT_INT_EQ(stats.kernel_count, 1);
+    }
   PASS();
 }
 

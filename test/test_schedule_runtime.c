@@ -700,8 +700,8 @@ TEST(schedule_runtime, execution_owner_call_access_classification) {
   PASS();
 }
 
-TEST(schedule_runtime, owner_call_arguments_exclude_only_bound_variables) {
-  /* get_call_arg_uops filters bound variables, not every ALU BUFFER/PARAM. */
+TEST(schedule_runtime, owner_call_arguments_exclude_linked_scalars) {
+  /* A scalar extern can link to a CONST or a bound variable. Unbound PARAMs keep a slot. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *var =
       poly_uop_variable(ctx, "offset", poly_arg_int(0), poly_arg_int(4), POLY_WEAKINT, 1, false);
@@ -709,8 +709,14 @@ TEST(schedule_runtime, owner_call_arguments_exclude_only_bound_variables) {
   PolyUOp *a = poly_test_program_param(ctx, POLY_FLOAT32, 1, 0);
   PolyUOp *b = poly_test_program_param(ctx, POLY_FLOAT32, 1, 1);
   PolyUOp *sources[] = {
-      poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none()), bound, a, bound, b, var};
-  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, sources, 6, poly_arg_none());
+      poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none()),
+      bound,
+      a,
+      poly_uop_const_int(ctx, 3),
+      bound,
+      b,
+      var};
+  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, sources, 7, poly_arg_none());
   bool correct = poly_call_n_buffer_args(call) == 3 && poly_call_buffer_arg(call, 0) == a &&
                  poly_call_buffer_arg(call, 1) == b && poly_call_buffer_arg(call, 2) == var &&
                  poly_call_buffer_arg(call, 3) == NULL && poly_call_buffer_arg(call, -1) == NULL;

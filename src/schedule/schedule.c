@@ -786,7 +786,6 @@ static bool collect_used_vars(PolyCtx *ctx, PolyUOp *linear, PolyUOp ***vars_out
   if (linear->n_src > 1 && !seen) return false;
   for (int i = 0; i < linear->n_src; i++) {
     PolyUOp *call = linear->src[i];
-    if (!call || call->op != POLY_OP_CALL || call->n_src < 1) goto fail;
     PolyUOp *ast = call->src[0];
     if (seen) {
       uint32_t hash = poly_ptr_hash(ast);
@@ -816,16 +815,25 @@ fail:
 }
 
 static bool collect_bindings(
+    PolyCtx *ctx,
     PolyUOp *big_call,
-    PolyUOp **used_vars,
-    int n_used_vars,
+    PolyUOp *linear,
     PolyVarBinding **bindings_out,
     int *count_out
 ) {
+  /* EXTERNs are bound at link time. Only a bound scalar in this CALL
+   * needs a search for the PARAMs left after scheduling. */
+  int first = 1;
+  while (first < big_call->n_src && !poly_uop_is_bound_var(big_call->src[first]))
+    first++;
+  if (first >= big_call->n_src) return true;
+  PolyUOp **used_vars = NULL;
+  int n_used_vars = 0;
+  if (!collect_used_vars(ctx, linear, &used_vars, &n_used_vars)) return false;
   PolyVarBinding *bindings = n_used_vars ? calloc((size_t)n_used_vars, sizeof(*bindings)) : NULL;
-  if (n_used_vars && !bindings) return false;
+  if (n_used_vars && !bindings) goto fail;
   int count = 0;
-  for (int i = 1; i < big_call->n_src; i++) {
+  for (int i = first; i < big_call->n_src; i++) {
     PolyUOp *bound = big_call->src[i];
     if (!poly_uop_is_bound_var(bound)) continue;
     PolyUOp *var = poly_uop_unbind_var(bound), *used = NULL;
@@ -848,10 +856,12 @@ static bool collect_bindings(
       bindings[count++] = (PolyVarBinding){used, value};
     }
   }
+  free(used_vars);
   *bindings_out = bindings;
   *count_out = count;
   return true;
 fail:
+  free(used_vars);
   free(bindings);
   return false;
 }
@@ -881,16 +891,9 @@ PolyUOp *poly_create_linear_with_vars(
   linear = poly_copy_from_store(ctx, linear);
   if (!linear) return NULL;
 
-  PolyUOp **used_vars = NULL;
-  int n_used_vars = 0;
-  if (!collect_used_vars(ctx, linear, &used_vars, &n_used_vars)) return NULL;
   PolyVarBinding *bindings = NULL;
   int n_bindings = 0;
-  if (!collect_bindings(big_call, used_vars, n_used_vars, &bindings, &n_bindings)) {
-    free(used_vars);
-    return NULL;
-  }
-  free(used_vars);
+  if (!collect_bindings(ctx, big_call, linear, &bindings, &n_bindings)) return NULL;
 
   /* Current Tinygrad schedule/__init__.py:create_linear_with_vars records the
    * resolved LINEAR and returns LINEAR(), so capture never executes it. */
@@ -985,9 +988,8 @@ static PolyUOp *simplify_copy_kernel(PolyCtx *ctx, PolyUOp *sink) {
 
 /* Current tinygrad schedule/__init__.py:copy_kernel_to_copy_uop. */
 static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *validated) {
-  if (!ctx || !call || call->op != POLY_OP_CALL || call->n_src < 3 || !call->src[0] ||
-      call->src[0]->op != POLY_OP_SINK)
-    return call;
+  if (!ctx || !call || call->op != POLY_OP_CALL || call->n_src < 1 || !call->src[0]) return NULL;
+  if (call->n_src < 3 || call->src[0]->op != POLY_OP_SINK) return call;
   PolyUOp *dst_uop = call->src[1], *src_uop = call->src[2];
   PolyUOp *dst_device = poly_uop_device_uop_cached(ctx, dst_uop, NULL);
   PolyUOp *src_device = poly_uop_device_uop_cached(ctx, src_uop, NULL);

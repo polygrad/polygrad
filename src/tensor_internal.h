@@ -21,7 +21,6 @@ void poly_tensor_capture_rollback(PolyTensorCapture *capture, int count);
 PolyUOp *poly_tensor_view_base(PolyUOp *u);
 PolyUOp *poly_arange_default_int(PolyCtx *ctx, int64_t start, int64_t stop, int64_t step);
 bool poly_broadcast_dim_equal(PolyUOp *a, PolyUOp *b);
-PolyUOp *poly_broadcast_shape_const(PolyCtx *ctx, int64_t value);
 PolyUOp *poly_diagonal_root(PolyCtx *ctx, PolyUOp *x, int64_t offset, int dim1, int dim2);
 PolyUOp *poly_max_axes_root(PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_axes, bool keepdim);
 PolyUOp *poly_full_from_scalar(PolyCtx *ctx, const int64_t *shape, int ndim, PolyUOp *scalar);

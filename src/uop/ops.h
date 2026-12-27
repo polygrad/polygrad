@@ -597,6 +597,9 @@ static inline int poly_param_value_cmp(const PolyParamArg *a, const PolyParamArg
   return (x->value > y->value) - (x->value < y->value);
 }
 
+/* Borrowed tuple of distinct, unbound variables in (name, slot) order. */
+PolyUOp *poly_uop_variables(PolyCtx *ctx, PolyUOp *root);
+
 bool poly_uop_is_variable(const PolyUOp *u);
 
 bool poly_uop_is_bound_var(const PolyUOp *u);

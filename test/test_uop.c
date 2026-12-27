@@ -31,6 +31,29 @@
 #include <unistd.h>
 #endif
 
+TEST(uop, variables_order_symbols_and_collapse_multiple_bindings) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *n =
+      poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
+  PolyUOp *b =
+      poly_uop_variable(ctx, "b", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
+  PolyUOp *values[] = {
+      poly_uop_bind(ctx, n, 3), b, poly_uop_bind(ctx, n, 5),
+      poly_uop_range(ctx, 4, 0, POLY_AXIS_DEVICE), poly_uop_range(ctx, 5, 1, POLY_AXIS_LOOP)};
+  PolyUOp *root = poly_uop_sink_n(ctx, values, 5);
+  PolyUOp *vars = poly_uop_variables(ctx, root);
+  ASSERT_NOT_NULL(vars);
+  ASSERT_INT_EQ(vars->n_src, 3);
+  ASSERT_STR_EQ(poly_uop_expr(vars->src[0]), "_device_num");
+  ASSERT_INT_EQ(vars->src[0]->arg.param->max_val.i, 3);
+  ASSERT_PTR_EQ(vars->src[1], b);
+  ASSERT_PTR_EQ(vars->src[2], n);
+  ASSERT_INT_EQ(poly_uop_variables(ctx, values[4])->n_src, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, kernel_info_options_are_owned_and_do_not_disable_rewriting) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *sink = poly_uop_sink(ctx, NULL, 0);
@@ -3588,6 +3611,25 @@ TEST(uop, ctx_stats_reports_arena_and_scratch_high_water) {
   ASSERT_INT_EQ(after.arena_bytes, during.arena_bytes);
 
   poly_uop_release(ctx, borrowed_buf);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(uop, axis_literals_follow_weak_cse_lifetime) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *live = poly_uop_const_int(ctx, 1);
+  ASSERT_INT_EQ(poly_uop_retain(ctx, live), 0);
+  for (int pass = 0; pass < 3; pass++) {
+    for (int i = -1; i <= POLY_MAX_DIMS; i++) {
+      PolyUOp *cached = poly_uop_const_int(ctx, i);
+      ASSERT_NOT_NULL(cached);
+      ASSERT_TRUE(cached == poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(i)));
+    }
+    ASSERT_TRUE(live == poly_uop_const_int(ctx, 1));
+    ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  }
+  poly_uop_release(ctx, live);
   poly_ctx_destroy(ctx);
   PASS();
 }
