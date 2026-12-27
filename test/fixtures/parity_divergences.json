@@ -25,6 +25,17 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-131",
+      "status": "approved",
+      "stages": ["codegen"],
+      "area": "Conditional integer division on CPU, X86 and Wasm",
+      "tinygrad": "v0.15 protects divisors through value selection before lowering.",
+      "polygrad": "Scalar C uses a conditional expression and Wasm uses a result-typed if to skip trapping instructions. When both exceptional divisors are possible, 32-bit C, X86 and GCC's signed 64-bit remainder use one unsigned comparison for zero and minus one. Clang tests the divisors separately for 64-bit scalars to avoid spilling vector masks. X86 lowers remainder through the guarded quotient before expanding the scalar divide in each lane. Wasm tests q*b != a when rounding a signed floor quotient with a possible zero divisor. This reuses the guarded quotient and avoids a second divide.",
+      "rationale": "Avoid spilling guard values or scalarizing the surrounding floating-point arithmetic. The only arithmetic exception to v0.15 is the signed overflow case in PG-DIV-068.",
+      "approval": "User approved conditional C, X86 and Wasm guards and Wasm floor quotient reuse on 2026-12-27.",
+      "evidence": ["src/codegen/codegen.c:guard_zero_divisor", "src/renderer/cstyle.c:render_alu", "src/renderer/wasm.c:emit_division", "test/test_codegen.c:scalar_divide_preserves_packed_float_work", "test/test_future_passes.c:wasm_floor_reuses_the_guarded_quotient", "test/test_arithmetic_errors.c:symbolic_divisor_is_guarded_on_each_call", "js/test/test_tensor.js"]
+    },
+    {
       "id": "PG-DIV-130",
       "status": "approved",
       "stages": ["tensor"],
@@ -837,7 +848,7 @@
       ],
       "area": "Avoid splitting a proved bounds-safe single-hit ADD gather",
       "tinygrad": "Pinned 6f87158 split_reduceop runs before rangeification/load_collapse. At N=38178, getitem and gather materialize 101 partial values per output and use two kernels even though each output selects at most one element. Researched GitHub HEAD d9597fdd7bdf485cd24957164503076a3d83be30 reproduces this. Partial-sum addition changes selected -0.0 to +0.0 at splittable composite sizes, while smaller and unsplittable prime sizes preserve -0.0. This is a local improvement, not an upstream backport. Split floating-point additions may also quiet signaling NaNs or canonicalize selected NaN sign/payload bits; unsplit indexed reads need not perform those additions.",
-      "polygrad": "Enabled by default. POLY_GATHER_COLLAPSE=0 at context creation bypasses candidate detection and private analysis, retaining the original split policy. Only after the unchanged split policy selects a divisor for a single-axis ADD reduction, run bounded private analysis for supported WHERE/comparison graphs. Clone into a fresh context, abstract buffer dependencies, reject potentially faulting integer arithmetic using the existing domain analysis, reuse rangeification, cleanup and load-collapse rules, and require the specific overflow/bounds-checked single-hit collapse plus removal of the sole reduction without a remaining materialization. Omit the partial-sum buffer and consequent reduction kernel only on that proof. Preserve selected negative floating-point zero and the backend's existing unsplit-read NaN bit behavior in formerly split gathers, including sign, payload and quiet/signaling bits. NaN results must remain NaNs. Unsupported inputs, allocation failures and exhausted budgets retain the existing split, including its zero-sign and NaN-bit behavior. Compare the selected value at the gather boundary. Fused and materialized consumers must behave as if given those same bits. For example, reciprocal of a selected -0.0 is -Inf on the direct path and +Inf after the split adds positive zero. A subsequent sign test can therefore produce distinct finite results. A bitcast may expose the selected NaN representation.",
+      "polygrad": "Enabled by default. POLY_GATHER_COLLAPSE=0 at context creation bypasses candidate detection and private analysis, retaining the original split policy. Only after the unchanged split policy selects a divisor for a single-axis ADD reduction, run bounded private analysis for supported WHERE/comparison graphs. Clone into a fresh context, abstract buffer dependencies, reuse rangeification, cleanup and load-collapse rules, and require the specific overflow/bounds-checked single-hit collapse plus removal of the sole reduction without a remaining materialization. Omit the partial-sum buffer and consequent reduction kernel only on that proof. Preserve selected negative floating-point zero and the backend's existing unsplit-read NaN bit behavior in formerly split gathers, including sign, payload and quiet/signaling bits. NaN results must remain NaNs. Unsupported inputs, allocation failures and exhausted budgets retain the existing split, including its zero-sign and NaN-bit behavior. Compare the selected value at the gather boundary. Fused and materialized consumers must behave as if given those same bits. For example, reciprocal of a selected -0.0 is -Inf on the direct path and +Inf after the split adds positive zero. A subsequent sign test can therefore produce distinct finite results. A bitcast may expose the selected NaN representation.",
       "rationale": "Eliminate the output-size-times-divisor temporary and second memory pass without disabling useful split reductions, adding a gather op, duplicating collapse legality, or retaining a size-dependent zero-sign artifact.",
       "approval": "User 2026-12-11 approved the proposed narrow topology change and selected -0.0 preservation by saying agree? if so - proceed, with cheap admission, isolated recoverable bounded analysis, and computed-input/downstream-fusion qualification. The user then explicitly confirmed proceeding with the necessary analysis prerequisite. After the NaN-bit probe and proposed allowance were presented, the user instructed \"that was false positive. proceed\". This continuation retains direct-gather NaN behavior; the observed bit differences remain documented rather than being described as bitwise equality. No other compiler divergence is authorized.",
       "evidence": [
@@ -847,7 +858,7 @@
         "test/test_rangeify.c:large_gather_avoids_partial_sum_buffer",
         "test/test_rangeify.c:gather_proof_is_private_and_budgeted",
         "test/test_rangeify.c:gather_proof_rejects_dense_multihit_and_wrapping_ranges",
-        "test/test_rangeify.c:gather_proof_preserves_checked_arithmetic",
+        "test/test_rangeify.c:gather_can_skip_unselected_divisions",
         "test/test_gather_query.c:check_disabled",
         "py/tests/test_tensor.py:test_gather_collapse_policy_belongs_to_runtime",
         "js/test/test_wasm_env.js:checkEnvironment",
@@ -864,7 +875,7 @@
         "test/test_threading.c:independent_gather_query_ownership",
         "py/tests/test_tensor.py:test_large_gather_single_kernel_and_signed_zero",
         "py/tests/test_tensor.py:test_large_gather_nan_bits_match_unsplit_read",
-        "py/tests/test_tensor.py:test_large_gather_preserves_computed_integer_faults",
+        "py/tests/test_tensor.py:test_large_gather_can_skip_unselected_divisions",
         "py/tests/test_tensor.py:test_large_gather_fusion_and_wide_bounds",
         "py/tests/test_tensor.py:test_large_gather_keeps_pending_mutations_and_backward_sum",
         "js/test/test_tensor.js:large gather single kernel and signed zero",
@@ -873,9 +884,9 @@
         "references/tinygrad_latest/tinygrad/codegen/simplify.py:reduce_load_collapse",
         "https://github.com/tinygrad/tinygrad/pull/3989",
         "https://github.com/tinygrad/tinygrad/pull/18652",
-        "js/test/test_tensor.js:large gather preserves computed integer faults"
+        "js/test/test_tensor.js:large gather skips unselected divisions"
       ],
-      "close_when": "After adopting a new reference, verify the same single-hit omission and selected-zero/NaN-read semantics and remove the allowance only when the mismatch is gone. Only selected zero signs and NaN sign/payload/quiet-bit differences caused by removing the partial sums are allowed. Beyond consuming those permitted gather bits, no other numeric, NaN classification, Inf, bounds/OOB, negative-index, wide-index, wrapping-cast, checked-arithmetic error, gradient, effect, barrier or mutation-identity difference is authorized. Ordinary dense reductions, backward scatter-adds, multi-hit masks and unproved graphs retain the pinned split. No global threshold, divisor, output-budget or SPLIT_REDUCEOP policy change is allowed. Retain structural, value, allocation/budget and fusion regressions."
+      "close_when": "After adopting a new reference, verify the same single-hit omission and selected-zero/NaN-read semantics and remove the allowance only when the mismatch is gone. Only selected zero signs and NaN sign/payload/quiet-bit differences caused by removing the partial sums are allowed. Beyond consuming those permitted gather bits, no other numeric, NaN classification, Inf, bounds/OOB, negative-index, wide-index, wrapping-cast, integer-result, gradient, effect, barrier or mutation-identity difference is authorized. Ordinary dense reductions, backward scatter-adds, multi-hit masks and unproved graphs retain the pinned split. No global threshold, divisor, output-budget or SPLIT_REDUCEOP policy change is allowed. Retain structural, value, allocation/budget and fusion regressions."
     },
     {
       "id": "PG-DIV-074",
@@ -1143,34 +1154,25 @@
       "status": "approved",
       "stages": [
         "symbolic",
-        "rangeify",
         "codegen",
-        "runtime"
+        "execution"
       ],
-      "area": "Recoverable errors for live invalid fixed-width integer division and remainder",
-      "tinygrad": "The v0.14 pin and the existing November13 ccc9578 snapshot emit raw native C division/remainder. Ordinary zero divisors and signed minimum/-1 can terminate the process. Scalar helper, interpreter and compiled remainder-by-zero behavior differ; neither reference provides this recoverable-error contract. Its WebGPU buffer limiter allows seven inputs plus one output and does not reserve a private arithmetic-status binding.",
-      "polygrad": "A live fixed-width integer division/remainder with zero divisor or signed dtype minimum/-1 fails realization or readback through the existing runtime error path. Symbolic folding retains these live invalid operations, including constants and self-division with no nonzero proof. Supported renderers/interpreter report errors without process termination. A private runner status is separate from public PROGRAM arguments and saved graph metadata. Failed writes poison attempted output storage and its aliases through existing buffer failure handling. Untouched inputs and fresh work on the same caller-serialized Runtime remain usable. WebGPU rangeify reserves one storage-buffer slot per kernel containing a potentially faulting integer division or remainder. When that binding would exceed the kernel buffer budget, existing staging splits elementwise operands, reductions, indirect index expressions or STORE values. This may change kernel boundaries for valid runtime operands when safety cannot be proved statically. Kernels without a checked operation, including floating division and proven-safe integer divisors, keep their existing buffer budget.",
-      "rationale": "An ordinary Tensor input must not kill its Python or Node host. Error handling does not promise rollback, retry of failed output/Model/JIT state, or eager errors from dead lazy expressions. Required custom writes still need explicit SINK dependencies. Padded inactive-coordinate guards remain separate. HIP validation is excluded and potentially faulting HIP kernels fail admission.",
-      "approval": "User 2026-11-29 requested fixing the confirmed issues after the review recommended recoverable zero-divisor errors if consistently testable, then stopped release acceptance and said: stopped. fix issues. also check partial pre-release test results (there are errors there). makes sense to fix them too. User 2026-12-02 approved the bounded WebGPU rangeify scheduling exception (temp/acceptance-scope-20261202/proposed-PG-DIV-068.json) and changelog wording fix by replying: proceed.",
+      "area": "Signed minimum divided by minus one",
+      "tinygrad": "v0.15 defines zero divisors but its CPU C backend still traps on signed int32 and int64 minimum divided by -1, including remainder. v0.14 also trapped on zero divisors.",
+      "polygrad": "Only when both operand ranges admit the overflow pair, guard signed MIN / -1 and MIN % -1 before a trapping instruction. Return the wrapped minimum and zero respectively for floor and truncating operations. The zero-divisor rule follows v0.15.",
+      "rationale": "A native divide can terminate the process even if its result is masked out. The same fixed-width rule must hold for folding, eager execution and replay.",
+      "approval": "User 2026-12-27 approved wrapping this overflow and adopting v0.15 zero-divisor behavior for 0.9.0. Supersedes the error and reserved buffer policy.",
       "evidence": [
-        "src/uop/symbolic.c:poly_uop_integer_division_may_fault",
-        "src/engine/schedule.c:poly_program_checks_arithmetic",
-        "src/engine/jit.c:graph_cuda_supports_call",
-        "src/runtime_wasm.c",
-        "src/runtime_webgpu.c",
-        "test/test_arithmetic_errors.c",
-        "py/tests/test_integer_errors.py",
-        "js/test/test_tensor.js",
-        "js/test/test_webgpu_policy.js",
-        "temp/release-risk-probes-20261129/report.txt",
-        "temp/release-fixes-20261129/reference/nov13-division.json",
-        "references/tinygrad_latest/tinygrad/schedule/rangeify.py:_limit_bufs",
-        "src/schedule/rangeify.c:poly_limit_bufs_count",
-        "src/schedule/rangeify.c:poly_limit_bufs",
-        "test/test_rangeify.c:limit_bufs_webgpu_checked_division_respects_status_slot",
-        "js/test/test_tensor.js:execution WebGPU checked integer division fits baseline limit 8"
+        "src/codegen/codegen.c:guard_zero_divisor",
+        "src/uop/symbolic.c:poly_uop_integer_may_equal",
+        "src/renderer/wasm.c:emit_division",
+        "test/test_arithmetic_errors.c:edge_constants_fold_to_defined_results",
+        "test/test_arithmetic_errors.c:floor_div_neg_one_wraps_typed_minimum",
+        "test/test_codegen.c:integer_division_edges_across_launches",
+        "py/tests/test_integer_errors.py:test_integer_division_and_remainder",
+        "js/test/test_tensor.js:integer division: signed minimum overflow and nearby controls"
       ],
-      "close_when": "Reconsider if the pin adopts an equivalent tested runtime error contract and WebGPU status-buffer accounting. Outside the named invalid arithmetic domain, only WebGPU rangeify staging and kernel-boundary differences needed to fit the private arithmetic-status buffer are permitted, including valid runtime inputs whose division or remainder cannot be proved safe statically. No numeric-result difference, authoring-graph difference, unrelated scheduling difference or unsupported backend is authorized."
+      "close_when": "Remove once the pin returns wrapped MIN and zero for this pair in constants, live tensors and masked lanes without a trap."
     },
     {
       "id": "PG-DIV-064",
@@ -2396,15 +2398,27 @@
     },
     {
       "id": "PG-DIV-010",
-      "status": "approved",
-      "stages": ["rangeify", "codegen"],
+      "status": "resolved",
+      "stages": [
+        "rangeify",
+        "codegen"
+      ],
       "area": "invalid padded integer division and remainder",
-      "tinygrad": "Pinned rangeify can evaluate integer division/remainder of masked zero loads before discarding the invalid result; CPU MOD/cumsum at extent 10 raises SIGFPE with nonzero input divisors.",
-      "polygrad": "Indexing and STAGE fusion guard integer IDIV/MOD/FLOORDIV/FLOORMOD denominators with WHERE(coordinate_valid, original_divisor, typed_one) before backend lowering. Valid coordinates, including real zero divisors, are unchanged.",
-      "rationale": "Invalid padded coordinates must not trap while evaluating a result that will be discarded. This grants no Tensor graph, valid-coordinate arithmetic, or general division-by-zero allowance.",
+      "tinygrad": "v0.14 could trap on padded zero loads. v0.15 protects divisions after final symbolic rewriting, including masked lanes.",
+      "polygrad": "Keep the coordinate gate on INDEX through STAGE fusion. The shared ALU pass and Wasm instruction guards cover both padded and active lanes.",
+      "rationale": "With total integer division, rangeification no longer needs to rewrite the denominator.",
       "approval": "User 2026-09-17: approve guarded padded coordinates, at the shared coordinate-validity boundary.",
-      "evidence": ["src/schedule/indexing.c:poly_guard_padded_divisor", "src/schedule/rangeify.c:substitute_active_ranges", "test/test_rangeify.c:padded_integer_denominator_is_guarded", "test/test_rangeify.c:padded_stage_fusion_guards_integer_denominator", "test/tensor_graph_cases.py:padded_integer_scan_mod", "temp/feedback-20260917-9Dq9AhMD/safety-correspondence.md"],
-      "close_when": "Re-evaluate the exact invalid-coordinate graph and execution probes on Tinygrad pin changes. No backend-specific arithmetic policy is introduced."
+      "evidence": [
+        "references/tinygrad_latest/tinygrad/codegen/__init__.py:guard_zero_divisor",
+        "test/test_rangeify.c:padded_integer_denominator_keeps_index_gate",
+        "test/test_rangeify.c:padded_stage_fusion_preserves_divisor_index",
+        "py/tests/test_correctness.py:test_explicit_pad_integer_division",
+        "test/tensor_graph_cases.py:padded_integer_scan_mod"
+      ],
+      "resolution": {
+        "evidence": "v0.15 c93099d0 and Polygrad guard zero divisors during lowering. Both C rangeify tests preserve index masks without a denominator rewrite. The explicit padding tests execute the guarded operations.",
+        "closed_on": "2026-12-27"
+      }
     },
     {
       "id": "PG-DIV-011",

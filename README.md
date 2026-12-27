@@ -1251,9 +1251,7 @@ numeric form. Budgets above eight are capped. Setters reject integers below
 -1. An invalid environment value produces a diagnostic and uses the
 heuristic. Set the policy before compiling. Existing JIT captures retain
 their programs. Explicit kernel options, positive BEAM and NOOPT take
-precedence over POLY_TUNE. Kernels with potentially faulting integer
-division or remainder skip tuning on synthetic buffers. Real inputs still
-undergo the usual arithmetic checks.
+precedence over POLY_TUNE.
 
 #### Search for a schedule with BEAM
 
@@ -1395,14 +1393,14 @@ when the Model has no error.
 | WebGPU | The exception from the awaited pipeline, dispatch or transfer. Enable shader dumps for WGSL |
 | `LINEAR_CAPACITY_EXCEEDED` | Instruction count and device in `compile.linearize`. See [kernel size](#kernel-size-and-scheduling) |
 
-### Arithmetic errors and failed writes
+### Integer division and failed writes
 
-Integer division or remainder by zero, or a signed minimum value
-divided by −1, raises `ARITHMETIC_DOMAIN` when the operation runs on
-CPU, X86, CUDA, WebGPU or the interpreter. The flag covers both cases. Wasm reports
-`WASM_EXECUTION_TRAP` with the host's message. Other faults can also
-cause a Wasm trap. A computation that never runs need not report an
-error. HIP rejects potentially failing kernels before execution.
+For integer tensors, division by zero gives a quotient of zero and
+leaves the numerator as the remainder. For example, `-7 // 0` gives
+`0` and `-7 % 0` gives `-7`. Dividing the smallest signed value by
+`-1` wraps to that same value with remainder zero. These rules apply
+to floor and truncating operations, including JIT replay. Check the
+divisor explicitly if your application requires nonzero inputs.
 
 After a failed write, recreate the affected Tensor, Model or JIT state.
 Its storage and aliases are unusable. Untouched inputs and fresh

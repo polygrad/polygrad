@@ -1633,15 +1633,16 @@ concrete shapes and chunked prefill. Accumulation and state use float32.
 
 ## Troubleshooting
 
-### Integer arithmetic raises `RuntimeError` on readback
+### Integer division and failed writes
 
-Look for integer division or remainder by zero, or the smallest signed
-integer divided by `-1`. The error appears when Polygrad runs the operation,
-which can be as late as `numpy()`. An unused expression may never run,
-and inactive padding is guarded against these errors.
+A zero divisor gives an integer quotient of zero and the original
+numerator as remainder. The smallest signed integer divided by `-1`
+wraps to itself with remainder zero. Check for these inputs explicitly
+if they are invalid in your application.
 
-Writes may already have reached the device. Recreate the failed outputs
-and any views sharing their storage, including affected Model or JIT state.
+If execution fails for another reason, writes may already have reached
+the device. Recreate failed outputs and any views sharing their storage,
+including affected Model or JIT state.
 You can keep using untouched inputs and the same runtime.
 
 ### Other common problems

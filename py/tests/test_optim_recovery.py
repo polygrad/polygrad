@@ -72,15 +72,21 @@ def test_group_rejects_after_build(monkeypatch, fused):
             for t, ref in zip(tensors, expected):
                 np.testing.assert_array_equal(t.numpy(), ref.numpy())
 
+
+def _failed_cast(rt):
+    # INTERP rejects int(inf) when the kernel runs, after dispatch.
+    return rt.Tensor([3., np.inf]).realize().cast(dtypes.int32).float()
+
+
 def test_optimizer_failed_dispatch_invalidates_writes():
-    with create(device='cpu') as rt, Context(TRAINING=1):
+    with create(device='interp') as rt, Context(TRAINING=1):
         a = rt.Tensor([1.,2.]).realize()
         b = rt.Tensor([3.,4.]).realize()
         alias = a[:1]
         a.grad = rt.Tensor([1.,2.]).realize()
-        b.grad = (rt.Tensor([3,5]).realize() // rt.Tensor([2,0]).realize()).cast(dtypes.float32)
+        b.grad = _failed_cast(rt)
         opt = SGD([a,b], lr=.5)
-        with pytest.raises(RuntimeError, match='division'):
+        with pytest.raises(RuntimeError):
             opt.step()
         # A dispatch has already written a. Restoring its old graph here
         # would expose a partial update through both the parameter and alias.
@@ -89,14 +95,14 @@ def test_optimizer_failed_dispatch_invalidates_writes():
                 tensor.numpy()
 
 def test_rejected_sgd_does_not_run_on_read():
-    with create(device='cpu') as rt, Context(TRAINING=1):
+    with create(device='interp') as rt, Context(TRAINING=1):
         a = rt.Tensor([1., 2.]).realize()
         b = rt.Tensor([3., 4.]).realize()
         alias = a[:1]
         a.grad = rt.Tensor([1., 1.]).realize()
-        b.grad = (rt.Tensor([3, 5]).realize() // rt.Tensor([2, 0]).realize()).cast(dtypes.float32)
+        b.grad = _failed_cast(rt)
         opt = SGD([b, a], lr=.5)
-        with pytest.raises(RuntimeError, match='division'):
+        with pytest.raises(RuntimeError):
             opt.step()
         calls = rt.GlobalCounters.kernel_count
         np.testing.assert_array_equal(alias.numpy(), [1])
@@ -109,7 +115,7 @@ def test_rejected_sgd_does_not_run_on_read():
 
 @pytest.mark.parametrize('reverse,field', [(False, 'v'), (True, 'v'), (True, 'm')])
 def test_rejected_adam_cancels_pending_state(reverse, field):
-    with create(device='cpu') as rt, Context(TRAINING=1):
+    with create(device='interp') as rt, Context(TRAINING=1):
         a = rt.Tensor([1., 2.]).realize()
         b = rt.Tensor([3., 4.]).realize()
         a.grad = rt.Tensor([1., 1.]).realize()
@@ -120,8 +126,8 @@ def test_rejected_adam_cancels_pending_state(reverse, field):
         view = state[:1]
         before = state.numpy().copy()
         a.grad = rt.Tensor([2., 2.]).realize()
-        b.grad = (rt.Tensor([3, 5]).realize() // rt.Tensor([2, 0]).realize()).cast(dtypes.float32)
-        with pytest.raises(RuntimeError, match='division'):
+        b.grad = _failed_cast(rt)
+        with pytest.raises(RuntimeError):
             opt.step()
         calls = rt.GlobalCounters.kernel_count
         np.testing.assert_array_equal(view.numpy(), before[:1])

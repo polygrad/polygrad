@@ -31,10 +31,10 @@ bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype);
  * cannot authorize rewrites. Weak/unsigned arithmetic is exempt. */
 bool poly_uop_signed_arithmetic_fits(PolyCtx *ctx, PolyUOp *u);
 
-/* Live fixed-width integer div/rem must retain possible execution errors.
- * False is a proof that zero and signed minimum/-1 are excluded. Missing
- * context/range information is conservative; weak index algebra is separate. */
-bool poly_uop_integer_division_may_fault(PolyCtx *ctx, PolyUOp *u);
+/* Typed values only. A missing proof or a raw leaf outside its dtype
+ * keeps the execution guard. */
+bool poly_uop_integer_may_equal(PolyCtx *ctx, PolyUOp *u, int64_t value);
+bool poly_uop_division_may_overflow(PolyCtx *ctx, PolyUOp *u);
 
 #ifdef POLY_TESTING
 void poly_test_exact_int_range_alloc_fail(bool fail);

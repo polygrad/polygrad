@@ -552,9 +552,6 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
   if (!ctx) return NULL;
   WgslStrBuf body;
   wsb_init(&body);
-  WgslStrBuf arithmetic_helpers;
-  wsb_init(&arithmetic_helpers);
-  int n_arithmetic_checks = 0;
 
   WgslStrMap names;
   wsm_init(&names, n);
@@ -966,45 +963,7 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
           if (stripped[j]) sources[j] = stripped[j];
         }
       }
-      bool checked = (u->op == POLY_OP_IDIV || u->op == POLY_OP_MOD) &&
-                     poly_uop_integer_division_may_fault(ctx, u);
-      char *expr;
-      if (checked) {
-        /* A function return leaves only this scalar operation, not the shader
-         * invocation: every lane must still reach subsequent workgroup barriers.
-         * Materialize the call at its LINEAR position rather than duplicating
-         * its status write through expression inlining. */
-        const char *tn = wgsl_type_name(u->dtype);
-        bool is_bool = poly_dtype_is_bool(u->dtype);
-        if (!is_bool && u->dtype.bitsize > 32) goto fail;
-        char helper[48];
-        snprintf(helper, sizeof(helper), "poly_checked_arithmetic_%d", n_arithmetic_checks++);
-        wsb_printf(&arithmetic_helpers, "fn %s(a: %s, b: %s) -> %s {\n", helper, tn, tn, tn);
-        if (is_bool) {
-          wsb_puts(
-              &arithmetic_helpers,
-              "  if (!b) { atomicStore(&poly_arithmetic_status, 1u); return false; }\n"
-          );
-          wsb_printf(
-              &arithmetic_helpers, "  return %s;\n}\n", u->op == POLY_OP_IDIV ? "a" : "false"
-          );
-        } else {
-          wsb_puts(&arithmetic_helpers, "  if (b == 0");
-          if (!poly_dtype_is_unsigned(u->dtype))
-            wsb_printf(
-                &arithmetic_helpers, " || (a == %lld && b == -1)", -(1LL << (u->dtype.bitsize - 1))
-            );
-          wsb_puts(
-              &arithmetic_helpers, ") { atomicStore(&poly_arithmetic_status, 1u); return 0; }\n"
-          );
-          wsb_printf(
-              &arithmetic_helpers, "  return a %c b;\n}\n", u->op == POLY_OP_IDIV ? '/' : '%'
-          );
-        }
-        expr = poly_strfmt("%s(%s, %s)", helper, sources[0], sources[1]);
-      } else {
-        expr = render_alu_wgsl(u->op, u->dtype, sources[0], sources[1], sources[2]);
-      }
+      char *expr = render_alu_wgsl(u->op, u->dtype, sources[0], sources[1], sources[2]);
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
       if (!expr) goto fail;
@@ -1016,9 +975,8 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
         expr = typed.buf;
       }
       wgsl_render_value(
-          ctx, &names, &body, u, expr,
-          !checked && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa, "alu", &c_alu,
-          depth
+          ctx, &names, &body, u, expr, u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa,
+          "alu", &c_alu, depth
       );
       continue;
     }
@@ -1071,16 +1029,6 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
       );
     }
   }
-  if (n_arithmetic_checks) {
-    /* This trailing binding belongs to the runner, outside ProgramInfo's
-     * ordinary buffer/scalar slots and the public kernel argument list. */
-    wsb_printf(
-        &out,
-        "@group(0) @binding(%d)\nvar<storage,read_write> poly_arithmetic_status: atomic<u32>;\n",
-        n_bindings + 1
-    );
-    wsb_puts(&out, arithmetic_helpers.buf);
-  }
 
   /* Compute shader entry point.
    * tinygrad: @builtin(workgroup_id) gindex, @builtin(local_invocation_id) lindex
@@ -1102,7 +1050,6 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
   wgsl_bindings_free(bindings, n_bindings);
   free(child_count);
   free(body.buf);
-  free(arithmetic_helpers.buf);
   wsm_destroy(&names);
 
   return out.buf;
@@ -1111,7 +1058,6 @@ fail:
   wgsl_bindings_free(bindings, n_bindings);
   free(child_count);
   free(body.buf);
-  free(arithmetic_helpers.buf);
   wsm_destroy(&names);
   return NULL;
 }

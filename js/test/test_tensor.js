@@ -171,24 +171,23 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
-  await test('diagnostics preserve JIT replay cause', isolatedRuntime(async rt => {
-    const fn = rt.jitAsync((x, y) => x.floorDiv(y))
-    const x = await new rt.Tensor(new Int32Array([8, 12])).realizeAsync()
-    const divisor = await new rt.Tensor(new Int32Array([2, 3])).realizeAsync()
-    const zero = await new rt.Tensor(new Int32Array([0, 0])).realizeAsync()
+  await testIf(backend === 'interp', 'diagnostics preserve JIT replay cause', isolatedRuntime(async rt => {
+    // Converting an infinite input to an integer fails in the interpreter.
+    const fn = rt.jitAsync(x => x.cast('int32'))
+    const x = await new rt.Tensor(new Float32Array([8, 12])).realizeAsync()
+    const bad = await new rt.Tensor(new Float32Array([0, Infinity])).realizeAsync()
     try {
-      await fn(x, divisor)
-      await fn(x, divisor)
+      await fn(x)
+      await fn(x)
       let failure
-      try { await fn(x, zero) } catch (error) { failure = error }
-      const code = executionDevice(rt) === 'wasm' ? 'WASM_EXECUTION_TRAP' : 'ARITHMETIC_DOMAIN'
-      assert(failure && failure.code === code, 'lost JIT cause: ' + failure)
+      try { await fn(bad) } catch (error) { failure = error }
+      assert(failure && failure.code === 'JIT_OPERATION_FAILED', 'lost JIT cause: ' + failure)
       assert(failure.diagnostic.operation === 'poly_jit_run_with_vars')
       const snapshot = JSON.stringify(failure.diagnostic)
       const value = new rt.Tensor([2]).add(3)
       try { assertClose(await value.toArrayAsync(), [5]) } finally { value.dispose() }
       assert(JSON.stringify(failure.diagnostic) === snapshot)
-    } finally { await fn.dispose(); x.dispose(); divisor.dispose(); zero.dispose() }
+    } finally { await fn.dispose(); x.dispose(); bad.dispose() }
   }))
 
   await test('diagnostics preserve verifier cause through realization and readback', isolatedRuntime(async rt => {
@@ -1785,7 +1784,7 @@ async function runTensorTests(pg, createRuntime) {
     }
   }));
 
-  await testIf(pg.device === 'webgpu', 'execution WebGPU checked integer division fits baseline limit 8', async () => {
+  await testIf(pg.device === 'webgpu', 'execution WebGPU integer division fits baseline limit 8', async () => {
     const origRequestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu)
     let requestedLimit = null
     navigator.gpu.requestAdapter = async (...args) => {
@@ -1826,13 +1825,13 @@ async function runTensorTests(pg, createRuntime) {
       const a3 = mk([3, 3, 3, 3]), a4 = mk([4, 4, 4, 4]), a5 = mk([5, 5, 5, 5])
       const a6 = mk([5, 4, 3, 2]), z6 = mk([5, 0, 3, 2])
       await a0.realizeAsync(a1, a2, a3, a4, a5, a6, z6)
-      // 7-input checked division: [25/5, 36/4, 47/3, 58/2] = [5, 9, 15, 29]
+      // 7-input division: [25/5, 36/4, 47/3, 58/2] = [5, 9, 15, 29]
       const q1 = a0.add(a1).add(a2).add(a3).add(a4).add(a5).div(a6, 'trunc')
       assertClose(await q1.toArrayAsync(), [5, 9, 15, 29], 0)
-      // Nested checked division + modulo across 7 inputs: [21/5, 21/4, 21/3, 21/2] = [4, 5, 7, 10]
+      // Nested division + modulo across 7 inputs: [21/5, 21/4, 21/3, 21/2] = [4, 5, 7, 10]
       const q2 = a0.div(a1, 'trunc').add(a2.fmod(a3)).add(a4).add(a5).div(a6, 'trunc')
       assertClose(await q2.toArrayAsync(), [4, 5, 7, 10], 0)
-      // Checked division buried at leaf + 5 more buffers: 10 + 2+3+4+5 + [5,4,3,2] = [29, 28, 27, 26]
+      // Division buried at leaf + 5 more buffers: 10 + 2+3+4+5 + [5,4,3,2] = [29, 28, 27, 26]
       const q3 = a0.div(a1, 'trunc').add(a2).add(a3).add(a4).add(a5).add(a6)
       assertClose(await q3.toArrayAsync(), [29, 28, 27, 26], 0)
       // Safe constant divisor (2): [30/2, 40/2, 50/2, 60/2] = [15, 20, 25, 30]
@@ -1845,12 +1844,9 @@ async function runTensorTests(pg, createRuntime) {
       await f0.realizeAsync(f1, f2, f3, f4, f5, f6)
       const q5 = f0.add(f1).add(f2).add(f3).add(f4).add(f5).div(f6)
       assertClose(await q5.toArrayAsync(), [5, 9, 9.4, 29], 1e-5)
-      // Division by zero on the 7-input checked division still faults cleanly
-      const bad = a0.add(a1).add(a2).add(a3).add(a4).add(a5).div(z6, 'trunc')
-      let divErr = null
-      try { await bad.toArrayAsync() } catch (e) { divErr = e }
-      assert(divErr, 'expected division by zero error on limit-8 WebGPU device')
-      for (const t of [a0, a1, a2, a3, a4, a5, a6, z6, q1, q2, q3, q4, f0, f1, f2, f3, f4, f5, f6, q5, bad])
+      const zero = a0.add(a1).add(a2).add(a3).add(a4).add(a5).div(z6, 'trunc')
+      assertClose(await zero.toArrayAsync(), [5, 0, 15, 29], 0)
+      for (const t of [a0, a1, a2, a3, a4, a5, a6, z6, q1, q2, q3, q4, f0, f1, f2, f3, f4, f5, f6, q5, zero])
         t.dispose()
     } finally {
       if (rt) await rt.dispose()
@@ -8060,13 +8056,9 @@ async function runTensorTests(pg, createRuntime) {
     ['trunc', (x, y) => x.div(y, 'trunc')], ['floor', (x, y) => x.floorDiv(y)],
     ['mod', (x, y) => x.mod(y)], ['fmod', (x, y) => x.fmod(y)],
   ]
-  async function rejectsIntegerExecution(fn, label) {
-    let error = null
-    try { await fn() } catch (e) { error = e }
-    assert(error instanceof Error, `${label}: invalid integer arithmetic must fail`)
-  }
+  const remainderOp = name => name === 'mod' || name === 'fmod'
 
-  await test('large gather preserves computed integer faults', isolatedRuntime(async rt => {
+  await test('large gather skips unselected divisions', isolatedRuntime(async rt => {
     const data = Int32Array.from({length: 38178}, (_, i) => i)
     const denominators = new Int32Array(data.length)
     denominators[2] = denominators[7] = 1
@@ -8078,44 +8070,33 @@ async function runTensorTests(pg, createRuntime) {
         const computed = op(source, divisor)
         const out = computed.gather(0, index)
         try {
-          let error
-          try { await out.toArrayAsync() } catch (e) { error = e }
-          assert(error instanceof Error, `${name}: unselected arithmetic fault was removed`)
-          assert(error.diagnostic && ['ARITHMETIC_DOMAIN', 'WASM_EXECUTION_TRAP'].includes(error.diagnostic.code),
-            `${name}: expected an arithmetic diagnostic`)
+          assertClose(await out.toArrayAsync(), remainderOp(name) ? [0, 0] : [2, 7], 0)
         } finally { out.dispose(); computed.dispose() }
       }
       assertClose(await source.toArrayAsync(), Array.from(data), 0)
     } finally { index.dispose(); divisor.dispose(); source.dispose() }
   }))
 
-  await testIf(['cpu', 'x86', 'interp', 'wasm'].includes(pg.device),
-    'diagnostics: execution cause survives mutation failure', isolatedRuntime(async rt => {
-      for (const [a, b] of [[7, 0], [-2147483648, -1]]) {
-        const x = await new rt.Tensor(new Int32Array([a])).realize()
-        const divisor = await new rt.Tensor(new Int32Array([b])).realize()
-        const update = x.floorDiv(divisor)
-        x.assign(update)
-        let error
-        try { await x.realize() } catch (e) { error = e }
-        assert(error instanceof Error, 'expected arithmetic failure')
-        const d = error.diagnostic
-        assert(d && d.outcome === 2, 'execution may have written')
-        if (executionDevice(rt) === 'wasm') {
-          assert(d.code === 'WASM_EXECUTION_TRAP' && d.native_domain === 'wasm.trap', 'preserve Wasm trap')
-          assert(d.message.length > 0, 'trap message survives C')
-        } else {
-          assert(d.code === 'ARITHMETIC_DOMAIN' && d.phase === 'execute.arithmetic', 'preserve arithmetic flag')
-          assert(d.device === rt.device, 'correct backend owner')
-        }
-        const snapshot = JSON.stringify(d)
-        await rejectsIntegerExecution(() => x.toArray(), 'poisoned output remains unreadable')
-        const control = new rt.Tensor(new Int32Array([5]))
-        assertClose(await control.toArray(), [5], 0)
-        assert(JSON.stringify(d) === snapshot, 'owned error survives later calls')
-        control.dispose(); update.dispose(); divisor.dispose(); x.dispose()
+  await testIf(backend === 'interp', 'diagnostics: failed mutation poisons aliases', isolatedRuntime(async rt => {
+    const x = await new rt.Tensor(new Int32Array([5, 6])).realizeAsync()
+    const view = x.detach()
+    const src = await new rt.Tensor(new Float32Array([1, Infinity])).realizeAsync()
+    const update = src.cast('int32')
+    try {
+      let failure
+      try { await x.assign(update).realizeAsync() } catch (e) { failure = e }
+      assert(failure && failure.diagnostic.outcome === 2, 'missing mutation diagnostic')
+      const snapshot = JSON.stringify(failure.diagnostic)
+      for (const t of [x, view]) {
+        let rejected = false
+        try { await t.toArrayAsync() } catch (_) { rejected = true }
+        assert(rejected, 'failed output remains unreadable')
       }
-    }))
+      const control = new rt.Tensor(new Int32Array([5]))
+      try { assertClose(await control.toArrayAsync(), [5], 0) } finally { control.dispose() }
+      assert(JSON.stringify(failure.diagnostic) === snapshot)
+    } finally { update.dispose(); src.dispose(); view.dispose(); x.dispose() }
+  }))
 
   await testIf(backend === 'wasm', 'diagnostics: Wasm memory trap is not mislabeled arithmetic', isolatedRuntime(async rt => {
     const x = await new rt.Tensor(new Float32Array([1, 2])).realize()
@@ -8207,7 +8188,7 @@ async function runTensorTests(pg, createRuntime) {
     } finally { x.dispose() }
   }))
 
-  await test('integer arithmetic errors: zero divisors and continued Runtime use', isolatedRuntime(async rt => {
+  await test('integer division: zero divisors and continued Runtime use', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const [name, op] of integerDivisionOps) {
       for (const kind of ['tensor', 'literal', 'full', 'computed']) {
@@ -8217,7 +8198,7 @@ async function runTensorTests(pg, createRuntime) {
           : kind === 'computed' ? source.sub(source) : new T(new Int32Array([0, 0]))
         const out = op(x, zero)
         try {
-          await rejectsIntegerExecution(() => out.toArray(), `${name}/${kind}`)
+          assertClose(await out.toArray(), remainderOp(name) ? [7, -7] : [0, 0], 0)
           assertClose(await x.add(1).toArray(), [8, -6], 0)
         } finally {
           out.dispose(); if (zero && typeof zero !== 'number') zero.dispose()
@@ -8227,7 +8208,19 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
-  await test('integer arithmetic errors: signed minimum overflow and nearby controls', isolatedRuntime(async rt => {
+  await test('integer division: unsigned high bits and zero divisors', isolatedRuntime(async rt => {
+    const x = new rt.Tensor(new Uint32Array([0xffffffff, 0x80000000, 0, 7]))
+    const y = new rt.Tensor(new Uint32Array([0, 2, 0, 3]))
+    for (const [name, op] of integerDivisionOps) {
+      const out = op(x, y)
+      try {
+        assertClose(await out.toArrayAsync(), remainderOp(name) ? [0xffffffff, 0, 0, 1] : [0, 0x40000000, 0, 2], 0)
+      } finally { out.dispose() }
+    }
+    x.dispose(); y.dispose()
+  }))
+
+  await test('integer division: signed minimum overflow and nearby controls', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const dtype of ['int8', 'int16', 'int32']) {
       const bits = Number(dtype.slice(3)), minimum = -(2 ** (bits - 1))
@@ -8235,7 +8228,7 @@ async function runTensorTests(pg, createRuntime) {
         const x = new T([minimum], {dtype}), y = new T([-1], {dtype})
         const out = op(x, y)
         try {
-          await rejectsIntegerExecution(() => out.toArray(), `${dtype}/${name}`)
+          assertClose(await out.toArray(), [remainderOp(name) ? 0 : minimum], 0)
           const valid = new T([minimum + 1], {dtype}), divisor = new T([-1], {dtype})
           const control = op(valid, divisor)
           try { assertClose(await control.toArray(), [name === 'mod' || name === 'fmod' ? 0 : -minimum - 1], 0) }
@@ -8245,19 +8238,21 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
-  await test('integer arithmetic errors: captured JIT and failed output storage', isolatedRuntime(async rt => {
+  await test('integer division: JIT replay with zero divisors', isolatedRuntime(async rt => {
     const T = rt.Tensor
     const x = new T(new Int32Array([7, -7])), y = new T(new Int32Array([2, 2]))
     const fn = rt.jit((a, b) => a.div(b, 'trunc'))
     try {
       for (let i = 0; i < 3; i++) assertClose(await (await fn(x, y)).toArray(), [3, -3], 0)
       await y.copyFrom(new Int32Array([0, 0]))
-      await rejectsIntegerExecution(async () => (await fn(x, y)).toArray(), 'JIT replay')
+      assertClose(await (await fn(x, y)).toArray(), [0, 0], 0)
+      await y.copyFrom(new Int32Array([-1, 2]))
+      assertClose(await (await fn(x, y)).toArray(), [-7, -3], 0)
       assertClose(await x.add(1).toArray(), [8, -6], 0)
     } finally { fn.dispose(); y.dispose(); x.dispose() }
   }))
 
-  await test('integer arithmetic errors: mutation and aliases fail closed', isolatedRuntime(async rt => {
+  await test('integer division: mutation updates aliases', isolatedRuntime(async rt => {
     const T = rt.Tensor
     const x = new T(new Int32Array([7, -7, 7, -7, 7]))
     const y = new T(new Int32Array([2, 2, 2, 2, 0]))
@@ -8267,19 +8262,38 @@ async function runTensorTests(pg, createRuntime) {
     const quotient = x.div(y, 'trunc')
     try {
       target.assign(quotient)
-      await rejectsIntegerExecution(() => target.realize(), 'assignment')
-      await rejectsIntegerExecution(() => target.toArray(), 'failed destination')
-      await rejectsIntegerExecution(() => alias.toArray(), 'failed alias')
+      await target.realize()
+      for (const t of [target, alias]) assertClose(await t.toArray(), [3, -3, 3, -3, 0], 0)
       assertClose(await x.add(1).toArray(), [8, -6, 8, -6, 8], 0)
     } finally { quotient.dispose(); alias.dispose(); target.dispose(); y.dispose(); x.dispose() }
   }))
 
-  await test('integer arithmetic errors: live identities and lazy dead values', isolatedRuntime(async rt => {
+  await test('integer division: masked lanes and signed minimum on JIT replay', isolatedRuntime(async rt => {
+    const T = rt.Tensor
+    const a = new T(new Int32Array([-2147483648, -7, 7, 10]))
+    const good = new T(new Int32Array([2, 2, 2, 2]))
+    const edge = new T(new Int32Array([-1, 0, 0, 3]))
+    for (const [name, op] of integerDivisionOps) {
+      const fn = rt.jitAsync((x, d) => op(x, d))
+      try {
+        await fn(a, good)
+        await fn(a, good)
+        const got = await fn(a, edge)
+        assertClose(await got.toArrayAsync(), remainderOp(name) ? [0, -7, 7, 1] : [-2147483648, 0, 0, 3], 0)
+        const masked = edge.ne(0).where(op(a, edge), 7)
+        try { assertClose(await masked.toArrayAsync(), remainderOp(name) ? [0, 7, 7, 1] : [-2147483648, 7, 7, 3], 0) }
+        finally { masked.dispose() }
+      } finally { await fn.dispose() }
+    }
+    a.dispose(); good.dispose(); edge.dispose()
+  }))
+
+  await test('integer division: live identities and lazy dead values', isolatedRuntime(async rt => {
     const T = rt.Tensor
     for (const kind of ['divide-self', 'mod-self', 'minimum-literal']) {
       const x = new T(new Int32Array([kind === 'minimum-literal' ? -2147483648 : 0]))
       const out = kind === 'divide-self' ? x.floorDiv(x) : kind === 'mod-self' ? x.mod(x) : x.floorDiv(-1)
-      try { await rejectsIntegerExecution(() => out.toArray(), kind) }
+      try { assertClose(await out.toArray(), [kind === 'minimum-literal' ? -2147483648 : 0], 0) }
       finally { out.dispose(); x.dispose() }
     }
     const x = new T(new Int32Array([7])), y = new T(new Int32Array([0]))

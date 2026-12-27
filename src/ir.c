@@ -16,6 +16,8 @@
 #include "hashmap.h"
 #include "utils.h"
 #include "engine/schedule.h"
+#include "codegen/codegen.h"
+#include "uop/weak.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -931,9 +933,15 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
   StringTable strings;
   st_init(&strings);
 
+  /* Only programs with integer division need the new executable ABI.
+   * Other compiled programs and portable PGIR stay byte compatible. */
+  uint32_t version = executable ? POLY_PROGRAM_VERSION : POLY_IR_VERSION;
   /* Collect strings from args */
   for (int i = 0; i < n_nodes; i++) {
     PolyArg a = topo[i]->arg;
+    if (executable && (topo[i]->op == POLY_OP_CDIV || topo[i]->op == POLY_OP_CMOD ||
+                       topo[i]->op == POLY_OP_FLOORDIV || topo[i]->op == POLY_OP_FLOORMOD))
+      version = POLY_PROGRAM_GUARDED_DIVISION;
     if (executable && !program_tag_arg_valid(topo[i]->tag_arg)) {
       fprintf(
           stderr, "poly_program_export: node %d has unsupported tag metadata kind %d\n", i,
@@ -1061,7 +1069,7 @@ static uint8_t *poly_graph_export(const PolyIrSpec *spec, int *out_len, bool exe
 
   /* Header (32 bytes) */
   bb_u32(&buf, executable ? PROGRAM_MAGIC : IR_MAGIC);
-  bb_u32(&buf, executable ? POLY_PROGRAM_VERSION : POLY_IR_VERSION);
+  bb_u32(&buf, version);
   bb_u32(&buf, executable ? POLYGRAD_ABI_VERSION : flags);
   bb_u32(&buf, (uint32_t)n_nodes);
   bb_u32(&buf, (uint32_t)strings.n);
@@ -1518,7 +1526,7 @@ static int poly_graph_import(
     return -1;
   }
   uint32_t version = br_u32(&r);
-  if (executable ? version != POLY_PROGRAM_VERSION
+  if (executable ? version != POLY_PROGRAM_VERSION && version != POLY_PROGRAM_GUARDED_DIVISION
                  : version != POLY_IR_VERSION && version != 22 && version != 19) {
     fprintf(
         stderr, "%s: unsupported version %u\n",
@@ -2213,6 +2221,17 @@ static int poly_graph_import(
     /* Bound-program metadata is restored verbatim in its private context. */
     PolyDType dtype = *dtype_table[dtype_idx];
     if (arg.kind == POLY_ARG_DTYPE) arg.dtype = dtype;
+    /* Old executables can carry a private status argument or a trapping
+     * divide. Recompile from the retained SINK only if it needs guards. */
+    if (executable && version == POLY_PROGRAM_VERSION && op_val == POLY_OP_PROGRAM && n_src) {
+      PolyUOp *guarded = poly_prepare_alu(ctx, srcs[0], NULL);
+      if (!guarded) goto cleanup_node_arg;
+      if (guarded != srcs[0]) {
+        srcs[0] = poly_graph_walk_rewrite(ctx, guarded, poly_pm_cast_const(), NULL, NULL, true);
+        if (!srcs[0]) goto cleanup_node_arg;
+        n_src = 1;
+      }
+    }
     if (op_val == POLY_OP_PERMUTE) {
       if (n_src != 1 || arg.kind != POLY_ARG_INT_TUPLE) goto cleanup_node_arg;
       PolyUOp *axes = poly_uop_static_shape_arg(ctx, arg.int_tuple.vals, arg.int_tuple.n);

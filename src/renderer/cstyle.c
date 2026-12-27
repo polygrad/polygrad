@@ -877,13 +877,16 @@ static bool c_scalar_lane_memory(PolyCtx *ctx, PolyUOp **uops, int n) {
  * <, !=, == natively. WHERE/MAX need special handling. */
 static char *render_alu(
     StrMap *names,
-    PolyOps op,
-    PolyDType dtype,
+    bool *use_rem64,
+    PolyCtx *ctx,
+    PolyUOp *u,
     int lanes,
     const char *s0,
     const char *s1,
     const char *s2
 ) {
+  PolyOps op = u->op;
+  PolyDType dtype = u->dtype;
   bool is_vec = lanes > 1;
   PolyDType sdt = dtype;
   switch (op) {
@@ -933,9 +936,32 @@ static char *render_alu(
   case POLY_OP_FDIV:
     return poly_strfmt("(%s/%s)", s0, s1);
   case POLY_OP_IDIV:
-    return poly_strfmt("(%s/%s)", s0, s1);
-  case POLY_OP_MOD:
-    return poly_strfmt("(%s%%%s)", s0, s1);
+  case POLY_OP_MOD: {
+    bool rem = u->op == POLY_OP_MOD;
+    char opchar = rem ? '%' : '/';
+    bool zero = !is_vec && poly_uop_integer_may_equal(ctx, u->src[1], 0);
+    bool wrap = !is_vec && dtype.bitsize >= 32 && poly_uop_division_may_overflow(ctx, u);
+    if (zero && wrap) {
+      if (dtype.bitsize == 64) {
+        if (rem) {
+          *use_rem64 = true;
+          return poly_strfmt("pg_rem64(%s,%s)", s0, s1);
+        }
+        return poly_strfmt("(%s==0?0:(%s==-1?(int64_t)(0ull-%s):(%s/%s)))", s1, s1, s0, s0, s1);
+      }
+      /* For b in {-1,0}, b is a mask. Unsigned subtraction wraps MIN. */
+      if (rem) return poly_strfmt("(((unsigned)%s+1<2)?(%s&~%s):(%s%%%s))", s1, s0, s1, s0, s1);
+      return poly_strfmt("(((unsigned)%s+1<2)?(int)(0u-(%s&%s)):(%s/%s))", s1, s0, s1, s0, s1);
+    }
+    if (zero) return poly_strfmt("(%s==0?%s:(%s%c%s))", s1, rem ? s0 : "0", s0, opchar, s1);
+    if (wrap) {
+      if (rem) return poly_strfmt("(%s==-1?0:(%s%%%s))", s1, s0, s1);
+      return poly_strfmt(
+          "(%s==-1?(%s)(0ull-%s):(%s/%s))", s1, render_ctype(names, dtype, lanes, false), s0, s0, s1
+      );
+    }
+    return poly_strfmt("(%s%c%s)", s0, opchar, s1);
+  }
   case POLY_OP_SHL:
     return poly_strfmt("(%s<<%s)", s0, s1);
   case POLY_OP_SHR:
@@ -1118,9 +1144,6 @@ typedef struct {
 
 char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (!ctx || n < 0 || (n && !uops)) return NULL;
-  bool arithmetic_checks = false;
-  for (int i = 0; i < n; i++)
-    arithmetic_checks |= poly_uop_integer_division_may_fault(ctx, uops[i]);
   /* Raw BF16 storage is not a C arithmetic type. All arithmetic and numeric
    * casts must have passed through the Clang BF16 lowering before rendering. */
   for (int i = 0; i < n; i++) {
@@ -1155,7 +1178,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   RenderParam *params = NULL;
   int param_capacity = 0;
   if (!child_count) goto fail;
-  bool bitcast = false;
+  bool bitcast = false, use_rem64 = false;
   for (int i = 0; i < n; i++) {
     if (uops[i]->op == POLY_OP_PARAM) param_capacity++;
     if (uops[i]->op == POLY_OP_BITCAST && uops[i]->dtype.bitsize == 32) bitcast = true;
@@ -1682,41 +1705,15 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
         sources[j] = stripped[j] ? stripped[j] : source;
       }
       const char *s0 = sources[0], *s1 = sources[1], *s2 = sources[2];
-      bool checked_division = poly_uop_integer_division_may_fault(ctx, u);
-      char *expr = NULL;
-      if (checked_division) {
-        int lanes = render_uop_lanes(ctx, u);
-        StrBuf checked;
-        sb_init(&checked);
-        if (lanes > 1) {
-          const char *dtype_s = render_ctype(&names, u->dtype, lanes, false);
-          sb_printf(&checked, "((%s){", dtype_s);
-        }
-        for (int lane = 0; lane < lanes; lane++) {
-          if (lane) sb_puts(&checked, ",");
-          sb_printf(
-              &checked, "poly_checked_%s((%s)", poly_dtype_is_unsigned(u->dtype) ? "udiv" : "sdiv",
-              s0
-          );
-          if (render_uop_lanes(ctx, u->src[0]) > 1) sb_printf(&checked, "[%d]", lane);
-          sb_printf(&checked, ",(%s)", s1);
-          if (render_uop_lanes(ctx, u->src[1]) > 1) sb_printf(&checked, "[%d]", lane);
-          sb_printf(
-              &checked, ",%d,%d,poly_arithmetic_status)", u->dtype.bitsize, u->op == POLY_OP_MOD
-          );
-        }
-        if (lanes > 1) sb_puts(&checked, "})");
-        expr = checked.buf;
-      } else {
-        expr = render_alu(&names, u->op, u->dtype, render_uop_lanes(ctx, u), s0, s1, s2);
-      }
+      char *expr = render_alu(&names, &use_rem64, ctx, u, render_uop_lanes(ctx, u), s0, s1, s2);
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
       if (!expr) goto fail;
 
-      /* Pinned cstyle.py:232-237 keeps WHERE materialized but directly embeds
-       * a one-use ALU expression in its consumer by default. */
-      if (!checked_division && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
+      /* A guarded divide is also a conditional. Inlining nested guards
+       * duplicates each operand at every level. */
+      bool guarded = (u->op == POLY_OP_CDIV || u->op == POLY_OP_CMOD) && strchr(expr, '?');
+      if (!guarded && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
           !poly_render_alu_needs_temp(u, expr)) {
         smap_set(&names, u, expr);
         continue;
@@ -1815,25 +1812,18 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   sb_puts(&out, "#include <stdint.h>\n");
   sb_puts(&out, "#include <stdbool.h>\n");
   sb_puts(&out, "#include <string.h>\n");
-  if (arithmetic_checks) {
-    /* Only the invalid lane publishes. Atomic publication also covers CPU
-     * THREAD kernels, whose workers share one invocation's private word. */
+
+  /* PG-DIV-131. Clang spills vector masks for the combined 64-bit test.
+   * GCC does better with one branch in mixed float/integer kernels. */
+  if (use_rem64)
     sb_puts(
-        &out, "static int64_t poly_checked_sdiv(int64_t a, int64_t b, int bits, int rem, uint32_t "
-              "*status) {\n"
-              "  int64_t minimum = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));\n"
-              "  if (b == 0 || (a == minimum && b == -1)) { __atomic_fetch_or(status, 1u, "
-              "__ATOMIC_RELAXED); return 0; }\n"
-              "  return rem ? a % b : a / b;\n"
-              "}\n"
-              "static uint64_t poly_checked_udiv(uint64_t a, uint64_t b, int bits, int rem, "
-              "uint32_t *status) {\n"
-              "  (void)bits;\n"
-              "  if (b == 0) { __atomic_fetch_or(status, 1u, __ATOMIC_RELAXED); return 0; }\n"
-              "  return rem ? a % b : a / b;\n"
-              "}\n"
+        &out, "static inline int64_t pg_rem64(int64_t a, int64_t b) {\n"
+              "#ifdef __clang__\n"
+              "  return b == 0 ? a : b == -1 ? 0 : a % b;\n"
+              "#else\n"
+              "  return (uint64_t)b+1 < 2 ? a & ~b : a % b;\n"
+              "#endif\n}\n"
     );
-  }
 
   /* PG-DIV-120. Polygrad's two ABI wrappers share this typed kernel.
    * Inlining can duplicate its loop and turn strided scalar loads into
@@ -1848,8 +1838,6 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     if (i > 0) sb_puts(&out, ", ");
     sb_printf(&out, "%s %s", params[i].type, params[i].name);
   }
-  if (arithmetic_checks)
-    sb_printf(&out, "%suint32_t *poly_arithmetic_status", n_params ? ", " : "");
   sb_puts(&out, ") {\n");
   for (CVector *v = names.vectors; v; v = v->next)
     render_memory_ctype(&out, v);
@@ -1884,8 +1872,6 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_printf(&out, "*(int64_t*)args[%d]", arg_idx);
     }
   }
-  if (arithmetic_checks)
-    sb_printf(&out, "%s(uint32_t*)args[%d]", n_params ? ", " : "", n_buffer_params + var_arg);
   sb_puts(&out, ");\n}\n");
 
   /* _call_core wrapper: same ABI as tinygrad's CPU runtimevars path. The
@@ -1912,8 +1898,6 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       sb_printf(&out, "*(int64_t*)args[%d]", arg_idx);
     }
   }
-  if (arithmetic_checks)
-    sb_printf(&out, "%s(uint32_t*)args[%d]", n_params ? ", " : "", n_buffer_params + var_arg);
   sb_puts(&out, ");\n}\n");
 
   /* cleanup */

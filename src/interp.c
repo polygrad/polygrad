@@ -1,4 +1,3 @@
-#include "error.h"
 /*
  * interp.c -- Interpreter backend for polygrad
  *
@@ -72,9 +71,10 @@ static int64_t interp_floor_div_i64(int64_t a, int64_t b) {
 }
 
 static int64_t interp_floor_mod_i64(int64_t a, int64_t b) {
-  if (b == 0) return 0;
+  if (b == 0) return a;
   if (a == INT64_MIN && b == -1) return 0;
-  return a - interp_floor_div_i64(a, b) * b;
+  int64_t r = a % b;
+  return r && (r < 0) != (b < 0) ? r + b : r;
 }
 
 /* Lane value (scalar) */
@@ -406,20 +406,6 @@ static InterpLane eval_alu(PolyOps op, PolyDType dt, InterpLane *srcs, int n_src
     cu = (uint64_t)ci;
   }
 
-  /* Native compiled kernels report these same execution errors. Reject
-   * before evaluating in C, including narrow signed result overflow. */
-  if ((poly_dtype_is_int(dt) || poly_dtype_is_bool(dt)) && !poly_dtype_is_index(dt) &&
-      dt.bitsize > 0 && dt.bitsize <= 64 &&
-      (op == POLY_OP_IDIV || op == POLY_OP_MOD || op == POLY_OP_FLOORDIV || op == POLY_OP_FLOORMOD
-      )) {
-    int bits = dt.bitsize;
-    int64_t minimum = bits == 64 ? INT64_MIN : -(INT64_C(1) << (bits - 1));
-    if ((is_uns ? bu == 0 : bi == 0 || (ai == minimum && bi == -1))) {
-      *ok = false;
-      return il_int(0);
-    }
-  }
-
   switch (op) {
   /* Unary */
   case POLY_OP_NEG:
@@ -455,12 +441,12 @@ static InterpLane eval_alu(PolyOps op, PolyDType dt, InterpLane *srcs, int n_src
     if (is_uns) return il_uint(bu != 0 ? au / bu : 0);
     return bi == 0 ? il_int(0) : il_int(ai == INT64_MIN && bi == -1 ? INT64_MIN : ai / bi);
   case POLY_OP_MOD:
-    if (is_uns) return il_uint(bu != 0 ? au % bu : 0);
-    return bi == 0 ? il_int(0) : il_int(ai == INT64_MIN && bi == -1 ? 0 : ai % bi);
+    if (is_uns) return il_uint(bu != 0 ? au % bu : au);
+    return bi == 0 ? il_int(ai) : il_int(ai == INT64_MIN && bi == -1 ? 0 : ai % bi);
   case POLY_OP_FLOORDIV:
     return is_uns ? il_uint(bu != 0 ? au / bu : 0) : il_int(interp_floor_div_i64(ai, bi));
   case POLY_OP_FLOORMOD:
-    return is_uns ? il_uint(bu != 0 ? au % bu : 0) : il_int(interp_floor_mod_i64(ai, bi));
+    return is_uns ? il_uint(bu != 0 ? au % bu : au) : il_int(interp_floor_mod_i64(ai, bi));
   case POLY_OP_MAX:
     /* Tinygrad python_alu[MAX] is Python max: keep the first operand on
      * unordered/equal comparisons, as the CPU MAX decomposition does. */
@@ -1245,11 +1231,7 @@ static int interp_region(
             lane_srcs[j] = (src_idx[j] >= 0) ? iv_get(&vals[src_idx[j]], k) : il_int(0);
           bool ok;
           InterpLane value = eval_alu(u->op, alu_dt, lane_srcs, u->n_src, &ok);
-          if (!ok) {
-            bool division = u->op == POLY_OP_IDIV || u->op == POLY_OP_MOD ||
-                            u->op == POLY_OP_FLOORDIV || u->op == POLY_OP_FLOORMOD;
-            return division ? POLY_EXEC_ARITHMETIC : -1;
-          }
+          if (!ok) return -1;
           iv_set(&vals[i], k, interp_truncate_lane(value, u->dtype));
         }
       } else {

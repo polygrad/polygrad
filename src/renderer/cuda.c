@@ -704,7 +704,7 @@ char *poly_render_cuda_for_runner(
   char **param_types = NULL, **param_names = NULL;
   int *param_order = NULL;
   int n_params = 0, param_capacity = 0;
-  bool arithmetic_checks = false, guard_vectors = false;
+  bool guard_vectors = false;
 
   int c_val = 0, c_alu = 0, c_cast = 0;
   int depth = 1;
@@ -723,7 +723,6 @@ char *poly_render_cuda_for_runner(
   /* Pre-scan: count range references for liveness */
   for (int i = 0; i < n; i++) {
     PolyUOp *u = uops[i];
-    arithmetic_checks |= poly_uop_integer_division_may_fault(ctx, u);
     if (u->op == POLY_OP_PARAM) param_capacity++;
     if (u->op == POLY_OP_RANGE) (void)cuda_range_slot(live_ranges, &n_live_ranges, u, true);
     if (u->op == POLY_OP_END) continue;
@@ -1171,37 +1170,7 @@ char *poly_render_cuda_for_runner(
         stripped[j] = poly_render_flatten_operand(u, j, source);
         rendered[j] = stripped[j] ? stripped[j] : source;
       }
-      bool checked_division = poly_uop_integer_division_may_fault(ctx, u);
-      char *expr = NULL;
-      if (checked_division) {
-        /* A failed lane records the error and continues with a safe divisor.
-         * Early returns would strand other threads at a later barrier. */
-        int lanes = cuda_uop_lanes(ctx, u);
-        CudaStrBuf checked;
-        csb_init(&checked);
-        if (lanes > 1) {
-          char vector_type[128];
-          cuda_render_ctype_nonptr(u->dtype, lanes, vector_type, sizeof(vector_type));
-          csb_printf(&checked, "make_%s(", vector_type);
-        }
-        for (int lane = 0; lane < lanes; lane++) {
-          if (lane) csb_puts(&checked, ", ");
-          csb_printf(
-              &checked, "poly_checked_%s((%s)", poly_dtype_is_unsigned(u->dtype) ? "udiv" : "sdiv",
-              rendered[0]
-          );
-          if (cuda_uop_lanes(ctx, u->src[0]) > 1) csb_printf(&checked, ".%s", cuda_lane_name(lane));
-          csb_printf(&checked, ", (%s)", rendered[1]);
-          if (cuda_uop_lanes(ctx, u->src[1]) > 1) csb_printf(&checked, ".%s", cuda_lane_name(lane));
-          csb_printf(
-              &checked, ", %d, %d, poly_arithmetic_status)", u->dtype.bitsize, u->op == POLY_OP_MOD
-          );
-        }
-        if (lanes > 1) csb_puts(&checked, ")");
-        expr = checked.buf;
-      } else {
-        expr = cuda_render_alu(u->op, u->dtype, rendered[0], rendered[1], rendered[2]);
-      }
+      char *expr = cuda_render_alu(u->op, u->dtype, rendered[0], rendered[1], rendered[2]);
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
       if (!expr) goto cleanup;
@@ -1209,8 +1178,8 @@ char *poly_render_cuda_for_runner(
       /* Pinned CStyleLanguage._render: one-consumer non-WHERE ALU remains an
        * expression unless EXPAND_SSA requests explicit statements. */
       bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
-      if (!checked_division && u->op != POLY_OP_WHERE && cuda_child_count(uops, n, u) == 1 &&
-          !expand_ssa && !poly_render_alu_needs_temp(u, expr)) {
+      if (u->op != POLY_OP_WHERE && cuda_child_count(uops, n, u) == 1 && !expand_ssa &&
+          !poly_render_alu_needs_temp(u, expr)) {
         csmap_set(&names, u, expr);
         continue;
       }
@@ -1309,26 +1278,6 @@ char *poly_render_cuda_for_runner(
               "}\n"
     );
   }
-  if (arithmetic_checks) {
-    csb_puts(
-        &out,
-        "__device__ __forceinline__ long long poly_checked_sdiv(long long a, long long b, "
-        "int bits, bool mod, unsigned int *status) {\n"
-        "  long long minimum = bits == 64 ? (-9223372036854775807LL-1LL) : -(1LL << (bits-1));\n"
-        "  bool invalid = b == 0 || (a == minimum && b == -1);\n"
-        "  if (invalid) atomicExch(status, 1u);\n"
-        "  b = invalid ? 1 : b;\n"
-        "  return mod ? a % b : a / b;\n"
-        "}\n"
-        "__device__ __forceinline__ unsigned long long poly_checked_udiv(unsigned long long a, "
-        "unsigned long long b, int bits, bool mod, unsigned int *status) {\n"
-        "  bool invalid = b == 0;\n"
-        "  if (invalid) atomicExch(status, 1u);\n"
-        "  b = invalid ? 1 : b;\n"
-        "  return mod ? a % b : a / b;\n"
-        "}\n"
-    );
-  }
 
   /* Conditional includes for half-precision types */
   {
@@ -1387,8 +1336,6 @@ char *poly_render_cuda_for_runner(
     if (i > 0) csb_puts(&out, ", ");
     csb_printf(&out, "%s %s", param_types[i], param_names[i]);
   }
-  if (arithmetic_checks)
-    csb_printf(&out, "%sunsigned int *poly_arithmetic_status", n_params ? ", " : "");
   csb_puts(&out, ") {\n");
   if (decls.len > 0) csb_puts(&out, decls.buf);
   csb_puts(&out, body.buf);

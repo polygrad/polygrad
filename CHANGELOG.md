@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0 (unreleased)
+
+- **Behavior change** for integer tensors. Division by zero returns zero
+  and the remainder is the numerator. The smallest signed integer divided
+  by `-1` wraps to itself with remainder zero. These cases no longer
+  raise an execution error. Check inputs explicitly if needed. Masked
+  expressions such as `(x != 0).where(10 % x, 7)` now work at zero.
+- Saved programs that contain integer division or remainder use PGPM 11.
+  When loading a PGPM 10 program that needs protection, Polygrad rebuilds
+  the executable from its retained computation. The model format is unchanged.
+
 ## 0.8.3
 
 Upgrade Python and JavaScript together with any custom core builds. The

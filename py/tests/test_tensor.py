@@ -889,7 +889,7 @@ def test_large_gather_nan_bits_match_unsplit_read(device, operation, bits):
 
 @pytest.mark.parametrize('device', ['CPU', 'CPU:X86', 'INTERP', 'CUDA'])
 @pytest.mark.parametrize('operation', ['floor', 'trunc', 'mod', 'fmod'])
-def test_large_gather_preserves_computed_integer_faults(device, operation):
+def test_large_gather_can_skip_unselected_divisions(device, operation):
     if device == 'CUDA' and not Device.cuda_available():
         pytest.skip('poly_cuda_available() returned false')
     with Runtime(device=device) as rt:
@@ -903,11 +903,8 @@ def test_large_gather_preserves_computed_integer_faults(device, operation):
                  'trunc': lambda: source.div(divisor, rounding_mode='trunc'),
                  'mod': lambda: source % divisor,
                  'fmod': lambda: source.fmod(divisor)}[operation]()
-        # Both selected elements are valid. The existing split still evaluates
-        # faulting source positions; this optimization must not remove errors.
-        with pytest.raises(RuntimeError) as error:
-            value.gather(0, index).numpy()
-        assert error.value.code == 'ARITHMETIC_DOMAIN'
+        expected = [2, 7] if operation in ('trunc', 'floor') else [0, 0]
+        np.testing.assert_array_equal(value.gather(0, index).numpy(), expected)
         np.testing.assert_array_equal(source.numpy(), data)
 
 

@@ -2248,22 +2248,6 @@ static bool substitute_active_ranges(
         changed |= src[j] != u->src[j];
       }
       if (changed) {
-        /* PG-DIV-010: fusion can substitute padded indexes into an operation
-         * that originally had only valid ranges. Guard before discarding STAGE. */
-        if (u->n_src == 2 && poly_dtype_is_int(u->dtype) &&
-            (u->op == POLY_OP_IDIV || u->op == POLY_OP_MOD || u->op == POLY_OP_FLOORDIV ||
-             u->op == POLY_OP_FLOORMOD)) {
-          for (int j = 0; j < n; j++) {
-            if (!poly_uop_in_ranges(ctx, u, from[j])) continue;
-            src[1] = poly_guard_padded_divisor(ctx, src[1], &to[j], 1);
-            if (!src[1]) break;
-          }
-          if (!src[1]) {
-            if (src != src_stack) free(src);
-            ok = false;
-            break;
-          }
-        }
         PolyDType dtype = poly_uop_rebuild_dtype(u, src);
         PolyArg arg =
             (u->op == POLY_OP_CAST || u->op == POLY_OP_BITCAST) ? poly_arg_dtype(dtype) : u->arg;
@@ -2766,17 +2750,6 @@ static bool gather_value_candidate(PolyUOp *u, int *left, int depth) {
   case POLY_OP_PARAM:
   case POLY_OP_AFTER:
     return true;
-  case POLY_OP_CDIV:
-  case POLY_OP_CMOD:
-  case POLY_OP_FLOORDIV:
-  case POLY_OP_FLOORMOD: {
-    /* An early rejection only. Casts, padding and signed overflow still
-     * require the actual scalar arithmetic check after rangeification. */
-    if (u->n_src != 2) return false;
-    PolyUOp *den = gather_literal(u->src[1], left);
-    if (!den || den->arg.kind != POLY_ARG_INT || den->arg.i <= 0) return false;
-    break;
-  }
   default:
     break;
   }
@@ -2977,25 +2950,6 @@ static PolyUOp *gather_query_clone(PolyCtx *ctx, GatherQueryGraph *g) {
   return g->copy[g->count - 1];
 }
 
-static bool gather_query_arithmetic_safe(PolyCtx *ctx, PolyUOp *root) {
-  int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &n);
-  if (!topo) return false;
-  bool safe = true;
-  /* Removing partial sums can stop evaluating unselected source positions.
-   * Check after indexing exposes scalar operands (a broadcast constant is not
-   * a scalar interval), before cleanup/collapse can discard those positions.
-   * Reuse the runtime's domain proof entirely inside the private context. */
-  for (int i = 0; i < n; i++) {
-    if (poly_uop_integer_division_may_fault(ctx, topo[i])) {
-      safe = false;
-      break;
-    }
-  }
-  poly_uop_toposort_free(topo);
-  return safe;
-}
-
 /* Before collapse the sole reduction must own the cloned target's range.
  * Afterwards neither that range nor any reduction may remain reachable. */
 static bool gather_query_structure(PolyCtx *ctx, PolyUOp *root, PolyUOp *range, bool collapsed) {
@@ -3058,7 +3012,7 @@ bool poly_gather_collapse_proven(PolyCtx *owner, PolyUOp *reduce, size_t nodes, 
   PolyUOp *store = output ? poly_uop_store_val(scratch, output, copy) : NULL;
   PolyUOp *sink = store ? poly_uop_sink1(scratch, store) : NULL;
   PolyUOp *lowered = sink && !query.failed ? poly_run_rangeify(scratch, sink, false) : NULL;
-  if (!lowered || query.failed || !gather_query_arithmetic_safe(scratch, lowered)) goto done;
+  if (!lowered || query.failed) goto done;
   PolyUOp *simple = poly_graph_rewrite(scratch, lowered, poly_pm_rangeify_cleanup());
   if (!simple || query.failed || !gather_query_structure(scratch, simple, query.range, false))
     goto done;
@@ -3094,14 +3048,7 @@ static bool limit_bufs_boundary(const PolyUOp *u) {
          u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK;
 }
 
-/* On WebGPU also reserve the private status binding for checked arithmetic. */
-static int poly_limit_bufs_count(
-    PolyCtx *ctx,
-    PolyUOp *root,
-    bool check_webgpu_arith,
-    bool *has_checked_div
-) {
-  if (has_checked_div) *has_checked_div = false;
+static int poly_limit_bufs_count(PolyUOp *root) {
   int cap = 32;
   PolyUOp **stack = limit_bufs_realloc(NULL, (size_t)cap * sizeof(*stack));
   PolyMap *visited = poly_map_new(64);
@@ -3123,10 +3070,6 @@ static int poly_limit_bufs_count(
       count++;
       continue;
     }
-
-    if (check_webgpu_arith && has_checked_div && !*has_checked_div &&
-        poly_uop_integer_division_may_fault(ctx, u))
-      *has_checked_div = true;
 
     for (int i = u->n_src - 1; i >= 0; i--) {
       if (!rmap_get(visited, u->src[i])) {
@@ -3358,34 +3301,25 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
       if (!result) goto fail_node;
     }
 
-    if (poly_opset_has(POLY_GROUP_BINARY, u->op) || poly_opset_has(POLY_GROUP_TERNARY, u->op) ||
-        (u->op == POLY_OP_INDEX && n_src >= 2)) {
+    if (poly_opset_has(POLY_GROUP_BINARY, u->op) || poly_opset_has(POLY_GROUP_TERNARY, u->op)) {
       PolyUOp *check_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
       if (!check_node) goto fail_node;
       PolyUOp *root_device;
       if (!poly_try_bufferize_device_hint(ctx, check_node, &root_device)) goto fail_node;
-      bool is_webgpu = limit_bufs_is_webgpu(root_device);
       int max_bufs = poly_limit_bufs_max_for_device(root_device);
-      if (!max_bufs || (u->op == POLY_OP_INDEX && !is_webgpu) ||
-          (n_topo >= 128 && boundaries + (is_webgpu ? 1 : 0) < max_bufs)) {
+      if (!max_bufs || (n_topo >= 128 && boundaries < max_bufs)) {
         if (src_changed) rmap_set(rmap, topo[t], check_node);
         if (ns != ns_buf) free(ns);
         continue;
       }
-      bool has_checked_div = false;
-      int buf_count = poly_limit_bufs_count(ctx, check_node, is_webgpu, &has_checked_div);
+      int buf_count = poly_limit_bufs_count(check_node);
       /* Python raises on failed traversal/allocation. An unknown count is
        * not evidence that this kernel satisfies the device argument limit. */
       if (buf_count < 0) goto fail_node;
 
-      int reserved = (is_webgpu && has_checked_div) ? 1 : 0;
-      /* Policy accepts the full int range. Widen before reserving output/status
-       * slots so INT_MIN - 1 and count + 1 cannot overflow. */
-      if ((u->op != POLY_OP_INDEX || reserved > 0) &&
-          (int64_t)buf_count + reserved > (int64_t)max_bufs - 1) {
-        int start_i = u->op == POLY_OP_INDEX ? 1 : 0;
+      if (buf_count >= max_bufs) {
         bool any_wrapped = false;
-        for (int i = start_i; i < n_src; i++) {
+        for (int i = 0; i < n_src; i++) {
           PolyUOp *s = ns[i];
           if (!poly_opset_has(POLY_GROUP_ELEMENTWISE, s->op)) continue;
           PolyUOp *source_device;
@@ -3401,31 +3335,6 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           result = poly_uop_replace_src(ctx, u, ns);
           if (!result) goto fail_node;
         }
-        /* WebGPU checked-division kernels may carry a REDUCE operand (not in
-         * POLY_GROUP_ELEMENTWISE) that still pushes bindings past max_bufs. */
-        if (reserved > 0) {
-          PolyUOp *post_node = result ? result : check_node;
-          bool post_checked = false;
-          int post_count = poly_limit_bufs_count(ctx, post_node, true, &post_checked);
-          if (post_count < 0) goto fail_node;
-          if ((int64_t)post_count + (post_checked ? 1 : 0) > (int64_t)max_bufs - 1) {
-            bool wrapped_reduce = false;
-            for (int i = start_i; i < n_src; i++) {
-              PolyUOp *s = ns[i];
-              if (s->op != POLY_OP_REDUCE) continue;
-              PolyUOp *source_device;
-              if (!poly_try_bufferize_device_hint(ctx, s, &source_device)) goto fail_node;
-              if (!source_device) continue;
-              ns[i] = limit_bufs_stage(ctx, s, source_device, &next_range);
-              if (!ns[i]) goto fail_node;
-              wrapped_reduce = true;
-            }
-            if (wrapped_reduce) {
-              result = poly_uop_replace_src(ctx, u, ns);
-              if (!result) goto fail_node;
-            }
-          }
-        }
       }
     }
 
@@ -3440,29 +3349,6 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
         if (!ns[1]) goto fail_node;
         result = poly_uop_replace_src(ctx, u, ns);
         if (!result) goto fail_node;
-      } else {
-        PolyUOp *store_node = src_changed ? poly_uop_replace_src(ctx, u, ns) : u;
-        if (!store_node) goto fail_node;
-        PolyUOp *store_device;
-        if (!poly_try_bufferize_device_hint(ctx, ns[0], &store_device)) goto fail_node;
-        int max_bufs =
-            limit_bufs_is_webgpu(store_device) ? poly_limit_bufs_max_for_device(store_device) : 0;
-        if (max_bufs > 0 &&
-            (poly_opset_has(POLY_GROUP_ELEMENTWISE, ns[1]->op) || ns[1]->op == POLY_OP_REDUCE)) {
-          bool has_checked_div = false;
-          int buf_count = poly_limit_bufs_count(ctx, store_node, true, &has_checked_div);
-          if (buf_count < 0) goto fail_node;
-          /* STORE already counts its output buffer in ns[0]; reserve +1 for status. */
-          if (has_checked_div && (int64_t)buf_count + 1 > max_bufs) {
-            PolyUOp *val_device;
-            if (!poly_try_bufferize_device_hint(ctx, ns[1], &val_device)) goto fail_node;
-            if (!val_device) val_device = store_device;
-            ns[1] = limit_bufs_stage(ctx, ns[1], val_device, &next_range);
-            if (!ns[1]) goto fail_node;
-            result = poly_uop_replace_src(ctx, u, ns);
-            if (!result) goto fail_node;
-          }
-        }
       }
     }
 

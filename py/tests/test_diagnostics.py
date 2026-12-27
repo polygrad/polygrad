@@ -92,22 +92,20 @@ def test_import_constructor_preserves_owned_diagnostic(format, exception):
 
 def test_jit_replay_preserves_runtime_cause():
     from polygrad.jit import JitError
-    with Runtime(device='CPU') as rt:
-        fn = rt.jit(lambda x, y: (x // y).realize())
-        x = rt.Tensor(np.array([8, 12], dtype=np.int32)).realize()
-        divisor = rt.Tensor(np.array([2, 3], dtype=np.int32)).realize()
-        fn(x, divisor)
-        fn(x, divisor)
-        zero = rt.Tensor(np.array([0, 0], dtype=np.int32)).realize()
+    with Runtime(device='INTERP') as rt:
+        fn = rt.jit(lambda x: x.cast('int32').realize())
+        x = rt.Tensor([8., 12.]).realize()
+        fn(x)
+        fn(x)
         with pytest.raises(JitError) as caught:
-            fn(x, zero)
-        assert caught.value.diagnostic['code'] == 'ARITHMETIC_DOMAIN'
+            fn(rt.Tensor([8., np.inf]).realize())
+        assert caught.value.diagnostic['code'] == 'JIT_OPERATION_FAILED'
         assert caught.value.diagnostic['operation'] == 'poly_jit_run_with_vars'
         snapshot = dict(caught.value.diagnostic)
         # Failed replay poisons retained output storage, as before diagnostics.
         # The transport must neither retry the captured writes nor repair them.
         with pytest.raises(JitError):
-            fn(x, divisor)
+            fn(x)
         assert (rt.Tensor([3]) + 1).numpy().tolist() == [4]
         assert caught.value.diagnostic == snapshot
         fn.reset()
@@ -277,26 +275,16 @@ def test_cpu_tool_failure_preserves_cause_and_recovery(monkeypatch, tmp_path, mo
         assert caught.value.diagnostic == snapshot
 
 
-@pytest.mark.parametrize('device', ['CPU', 'INTERP', 'X86', 'CUDA'])
-@pytest.mark.parametrize('a,b', [(7, 0), (-(2**31), -1)])
-def test_arithmetic_diagnostic_and_poisoned_mutation(device, a, b):
-    if device == 'CUDA' and (not hasattr(_ffi.get_lib(), 'poly_cuda_available') or
-                             not _ffi.get_lib().poly_cuda_available()):
-        pytest.skip('CUDA driver/runtime initialization did not succeed')
-    if device == 'X86' and not _ffi.get_lib().poly_device_by_name(b'x86'):
-        pytest.skip('core has no X86 execution backend')
-    with Context(DEBUG=0), Runtime(device=device) as rt:
-        x = rt.Tensor(np.array([a], dtype=np.int32)).realize()
-        divisor = rt.Tensor(np.array([b], dtype=np.int32)).realize()
-        x.assign(x // divisor)
+@pytest.mark.parametrize('value', [np.inf, np.nan])
+def test_interpreter_failed_cast_poisons_mutation(value):
+    with Runtime(device='INTERP') as rt:
+        x = rt.Tensor([3, 5], dtype='int32').realize()
+        x.assign(rt.Tensor([7., value]).realize().cast('int32'))
         with pytest.raises(RuntimeError) as caught:
             x.realize()
         d = caught.value.diagnostic
-        assert d['code'] == 'ARITHMETIC_DOMAIN'
-        assert d['phase'] == 'execute.arithmetic'
-        assert d['device'] == device.lower()
+        assert d['code'] == 'OPERATION_FAILED'
         assert d['outcome'] == 2
-        assert 'division or remainder' in d['message']
         # Error reporting does not make partially written mutation storage readable.
         with pytest.raises(RuntimeError):
             x.numpy()

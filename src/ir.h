@@ -16,6 +16,7 @@
 
 #define POLY_IR_VERSION 23
 #define POLY_PROGRAM_VERSION 10
+#define POLY_PROGRAM_GUARDED_DIVISION 11
 
 #ifdef __cplusplus
 extern "C" {

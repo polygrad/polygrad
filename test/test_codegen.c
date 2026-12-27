@@ -1364,6 +1364,31 @@ static PolyUOp *policy_math_chain(
   return poly_test_kernel_sink(ctx, &end, 1, "test");
 }
 
+TEST(codegen, scalar_divide_preserves_packed_float_work) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = poly_c_renderer_caps();
+  caps.has_simd_float = caps.has_simd_int = true;
+  PolyOpt four = {
+      .op = POLY_OPT_UPCAST, .has_axis = true, .axis = 0, .arg_kind = POLY_OPT_ARG_INT, .arg = 4};
+  PolyUOp *r = policy_range(ctx, 65536, 0, POLY_AXIS_WEAK);
+  PolyUOp *buf[4];
+  for (int i = 0; i < 4; i++)
+    buf[i] = poly_uop_index(
+        ctx, poly_test_program_param(ctx, i < 2 ? POLY_FLOAT32 : POLY_INT64, 65536, i), &r, 1
+    );
+  PolyUOp *f = buf[1];
+  for (int i = 0; i < 40; i++)
+    f = poly_uop_add(ctx, poly_uop_mul(ctx, f, buf[1]), buf[1]);
+  PolyUOp *rem = poly_uop_alu2(ctx, POLY_OP_FLOORMOD, buf[2], buf[3]);
+  PolyUOp *store =
+      poly_uop_store(ctx, buf[0], poly_uop_add(ctx, f, poly_uop_cast(ctx, rem, POLY_FLOAT32)));
+  PolyUOp *end = poly_uop_end(ctx, store, &r, 1);
+  bool ok = policy_matches(ctx, poly_test_kernel_sink(ctx, &end, 1, "test"), caps, &four, 1);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(codegen, scheduler_cpu_math_expansion) {
   PolyCtx *ctx = poly_ctx_new();
   PolyRendererCaps caps = poly_c_renderer_caps();
@@ -9201,7 +9226,7 @@ TEST(codegen, signed_wrapping_alu_matches_scalar_and_vector_consumers) {
 }
 
 #ifdef POLY_HAS_CUDA
-TEST(codegen, cuda_checked_division_keeps_private_status_after_parameters) {
+TEST(codegen, cuda_division_guard_is_local_to_each_lane) {
   const PolyDType types[] = {POLY_INT8,  POLY_UINT8,  POLY_INT16, POLY_UINT16,
                              POLY_INT32, POLY_UINT32, POLY_INT64, POLY_UINT64};
   bool correct = true;
@@ -9236,23 +9261,14 @@ TEST(codegen, cuda_checked_division_keeps_private_status_after_parameters) {
         PolyUOp *roots[] = {poly_uop_store(ctx, dest, div), barrier, control};
         PolyUOp *sink = poly_uop_sink(ctx, roots, 3);
         int n = 0;
-        PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+        PolyUOp *guarded = poly_prepare_alu(ctx, sink, NULL);
+        correct &= guarded && (guarded == sink) == safe;
+        PolyUOp **linear = poly_uop_toposort(ctx, guarded, &n);
         char *source = poly_render_cuda(ctx, linear, n, "checked_division", 32);
         correct &= source != NULL;
         if (source) {
-          const char *status = strstr(source, "unsigned int *poly_arithmetic_status) {");
-          correct &= safe ? status == NULL : status != NULL;
-          correct &= strstr(source, "__syncthreads()") != NULL;
-          if (!safe) {
-            const char *parameter = strstr(source, "const int data9_");
-            correct &= parameter && parameter < status;
-            correct &= strstr(source, "atomicExch(status, 1u)") != NULL;
-            correct &= strstr(source, "b = invalid ? 1 : b;") != NULL;
-            correct &= strstr(
-                           source, poly_dtype_is_unsigned(types[t]) ? "poly_checked_udiv(("
-                                                                    : "poly_checked_sdiv(("
-                       ) != NULL;
-          }
+          correct &= !strstr(source, "poly_arithmetic_status") && !strstr(source, "atomicExch");
+          correct &= strstr(source, "__syncthreads()") && strstr(source, "const int data9_");
         }
         free(source);
         poly_ctx_destroy(ctx);
@@ -9263,7 +9279,7 @@ TEST(codegen, cuda_checked_division_keeps_private_status_after_parameters) {
 #endif
 
 #ifdef POLY_HAS_CUDA
-TEST_BACKEND(cuda, checked_integer_division_reports_status_and_retries) {
+TEST_BACKEND(cuda, integer_division_edges_across_launches) {
   if (!poly_cuda_available()) SKIP("CUDA runtime unavailable");
   const PolyDType types[] = {POLY_INT8,  POLY_UINT8,  POLY_INT16, POLY_UINT16,
                              POLY_INT32, POLY_UINT32, POLY_INT64, POLY_UINT64};
@@ -9284,37 +9300,33 @@ TEST_BACKEND(cuda, checked_integer_division_reports_status_and_retries) {
           poly_uop0(ctx, POLY_OP_BARRIER, POLY_VOID, poly_arg_none())};
       PolyUOp *sink = poly_uop_sink(ctx, roots, 2);
       int n = 0;
-      PolyUOp **linear = poly_uop_toposort(ctx, sink, &n);
+      PolyUOp **linear = poly_uop_toposort(ctx, poly_prepare_alu(ctx, sink, NULL), &n);
       char *source = poly_render_cuda(ctx, linear, n, "checked_retry", 1);
       PolyCudaProgram *program = source ? poly_compile_cuda(source, "checked_retry") : NULL;
       correct &= program != NULL;
-      unsigned long long pointers[4] = {0};
-      for (int i = 0; i < 4; i++)
+      unsigned long long pointers[3] = {0};
+      for (int i = 0; i < 3; i++)
         pointers[i] = poly_cuda_alloc(sizeof(uint64_t));
-      bool allocated = pointers[0] && pointers[1] && pointers[2] && pointers[3];
+      bool allocated = pointers[0] && pointers[1] && pointers[2];
       correct &= allocated;
       if (program && allocated) {
-        void *args[] = {&pointers[0], &pointers[1], &pointers[2], &pointers[3]};
+        void *args[] = {&pointers[0], &pointers[1], &pointers[2]};
         for (int retry = 0; retry < (poly_dtype_is_unsigned(types[t]) ? 2 : 3); retry++) {
           uint64_t dividend = retry == 2 ? UINT64_C(1) << (types[t].bitsize - 1) : 7;
           uint64_t divisor = retry == 2 ? UINT64_MAX : retry ? 2 : 0;
           uint64_t result = 0;
-          uint32_t status = 0;
           size_t bytes = (size_t)poly_dtype_itemsize(types[t]);
           correct &= poly_cuda_copy_htod(pointers[0], &result, sizeof(result)) == 0;
           correct &= poly_cuda_copy_htod(pointers[1], &dividend, bytes) == 0;
           correct &= poly_cuda_copy_htod(pointers[2], &divisor, bytes) == 0;
-          correct &= poly_cuda_copy_htod(pointers[3], &status, sizeof(status)) == 0;
-          correct &= poly_cuda_launch(program, args, 4, 1, 1, 1, 1, 1, 1) == 0;
-          correct &= poly_cuda_copy_dtoh(&status, pointers[3], sizeof(status)) == 0;
-          correct &= status == (retry == 1 ? 0u : 1u);
-          if (retry == 1) {
-            correct &= poly_cuda_copy_dtoh(&result, pointers[0], bytes) == 0;
-            correct &= result == (mod ? 1u : 3u);
-          }
+          correct &= poly_cuda_launch(program, args, 3, 1, 1, 1, 1, 1, 1) == 0;
+          correct &= poly_cuda_copy_dtoh(&result, pointers[0], bytes) == 0;
+          correct &= result == (retry == 1   ? (mod ? 1u : 3u)
+                                : retry == 2 ? (mod ? 0 : dividend)
+                                             : (mod ? 7u : 0));
         }
       }
-      for (int i = 0; i < 4; i++)
+      for (int i = 0; i < 3; i++)
         if (pointers[i]) poly_cuda_free(pointers[i]);
       if (program) poly_cuda_program_destroy(program);
       free(source);

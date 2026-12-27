@@ -1200,21 +1200,6 @@ static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount) {
   if (padded != size) {
     for (int i = 0; i < n; i++) {
       PolyUOp *red = topo[i];
-      /* A masked store cannot suppress checked arithmetic executed before it.
-       * One is safe even for signed minimum. Keep the original denominator
-       * on every live lane, including genuine division by zero. */
-      if (poly_uop_integer_division_may_fault(ctx, red) && poly_uop_in_ranges(ctx, red, rng)) {
-        PolyUOp *op = NULL;
-        if (poly_uop_substitute_many(ctx, &red, 1, from, to, count, &op)) goto failed;
-        PolyUOp *one = poly_uop_const_typed(ctx, op->src[1]->dtype, 1);
-        PolyUOp *divisor = one ? poly_uop_where(ctx, valid, op->src[1], one) : NULL;
-        if (!divisor) goto failed;
-        PolyUOp *src[] = {op->src[0], divisor};
-        from[count] = red;
-        to[count] = poly_uop_replace_src(ctx, op, src);
-        if (!to[count++]) goto failed;
-        continue;
-      }
       if (red->op != POLY_OP_REDUCE || !contains_uop(red->src + 1, red->n_src - 1, rng)) continue;
       if (red->arg.kind != POLY_ARG_REDUCE) goto failed;
       if (sched_pad_zero_dot(ctx, red, rng)) continue;
@@ -3036,7 +3021,7 @@ static bool beam_cache_key(
   PolySearchLimits limits = poly_search_limits();
   int fields[] = {
       POLYGRAD_ABI_VERSION,
-      2, /* Per-lane padding identities and checked arithmetic admission. */
+      3, /* Per-lane padding identities and defined div/mod. */
       key->padto,
       limits.uops,
       limits.local,
@@ -3445,17 +3430,14 @@ static PolyUOp *default_schedule(
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n);
   if (!topo) return NULL;
-  bool staged = false, checked = false;
+  bool staged = false;
   for (int i = 0; i < n; i++) {
     staged |= topo[i]->op == POLY_OP_STAGE;
-    checked |= poly_uop_integer_division_may_fault(ctx, topo[i]);
   }
   poly_uop_toposort_free(topo);
   if (staged) return sink;
   /* BEAM asks for an unmodified heuristic seed. */
-  /* Search timing buffers have arbitrary contents, including zero divisors.
-   * Preserve real operand validation on the normal execution path. */
-  int trials = prediction && !checked ? policy.tune : 0;
+  int trials = prediction ? policy.tune : 0;
   if (trials != POLY_TUNE_HEURISTIC && opts.opt_policy == POLY_OPT_HEURISTIC &&
       !(opts.caps.has_local && poly_getenv_flag("NOLOCALS")) && !poly_getenv_flag("IMAGE") &&
       poly_tune_supported(opts.device, trials == POLY_TUNE_STATIC))
@@ -3740,7 +3722,6 @@ PolyUOp *poly_test_beam_compare(
 static PolyUOp *poly_beam_search(PolyCtx *ctx, PolyUOp *sink, int width, PolyRewriteOpts opts) {
   if (width <= 0) return sink;
   /* Synthetic timing buffers cannot provide valid denominators. */
-  if (poly_program_checks_arithmetic(ctx, sink)) return default_schedule(ctx, sink, opts, NULL);
   PolyCompilePolicy policy = poly_compile_policy(ctx);
   int beam_debug = poly_getenv_int("BEAM_DEBUG", 0);
   int compare_debug = beam_debug || poly_debug_at_least(2);
@@ -4364,10 +4345,16 @@ static PolyUOp *rule_floordiv_to_cdiv(PolyCtx *ctx, PolyUOp *root, const PolyBin
     return poly_uop2(ctx, POLY_OP_CDIV, root->dtype, a, den, poly_arg_none());
 
   PolyUOp *trunc = poly_uop2(ctx, POLY_OP_CDIV, root->dtype, a, den, poly_arg_none());
-  PolyUOp *rem = poly_uop2(ctx, POLY_OP_CMOD, root->dtype, a, den, poly_arg_none());
+  /* Wasm has separate div/rem instructions. A nonzero remainder means
+   * a != trunc(a/b)*b, including modular MIN/-1. Reuse the guarded divide. */
+  const PolyRendererCaps *caps = poly_graph_rewrite_userctx();
+  bool reuse = caps && caps->device && !strcmp(caps->device, "WASM") &&
+               poly_uop_integer_may_equal(ctx, den, 0);
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
   PolyDType bt = POLY_BOOL;
-  PolyUOp *rem_ne_zero = poly_uop2(ctx, POLY_OP_CMPNE, bt, rem, zero, poly_arg_none());
+  PolyUOp *rem = reuse ? poly_uop_alu2(ctx, POLY_OP_MUL, trunc, den)
+                       : poly_uop2(ctx, POLY_OP_CMOD, root->dtype, a, den, poly_arg_none());
+  PolyUOp *rem_ne_zero = poly_uop2(ctx, POLY_OP_CMPNE, bt, rem, reuse ? a : zero, poly_arg_none());
   PolyUOp *a_lt_zero = poly_uop2(ctx, POLY_OP_CMPLT, bt, a, zero, poly_arg_none());
   PolyUOp *b_lt_zero = poly_uop2(ctx, POLY_OP_CMPLT, bt, den, zero, poly_arg_none());
   PolyUOp *sign_mismatch = poly_uop2(ctx, POLY_OP_CMPNE, bt, a_lt_zero, b_lt_zero, poly_arg_none());
@@ -6949,6 +6936,79 @@ PolyUOp *poly_apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink) {
   return apply_pm_reduce(ctx, sink, &(ReduceContext){0});
 }
 
+/* v0.15 guard_zero_divisor. Both WHERE arms can execute, so make the
+ * operands safe first. When MIN/-1 is possible, use wrapping negation
+ * and divide by one. Remainder by either 1 or -1 is zero. */
+static PolyUOp *guard_zero_divisor(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  const PolyRendererCaps *caps = poly_graph_rewrite_userctx();
+  PolyUOp *a = u->src[0], *den = u->src[1];
+  PolyDType dt = u->dtype;
+  bool zero = poly_uop_integer_may_equal(ctx, den, 0);
+  /* C scalar and Wasm conditional expressions can bypass the instruction.
+   * For a negative numerator the signed floor adjustment must also be
+   * skipped when the divisor is zero. */
+  bool x86 = caps && caps->has_simd_int;
+  if (caps && caps->device &&
+      (!strcmp(caps->device, "WASM") ||
+       (!x86 && !strcmp(caps->device, "CPU") && poly_uop_max_numel(ctx, u) == 1))) {
+    if (u->op != POLY_OP_FLOORDIV || !zero || poly_dtype_is_unsigned(dt)) return NULL;
+    PolyUOp *z = poly_uop_vconst_like(ctx, a, poly_arg_int(0));
+    return poly_uop3(
+        ctx, POLY_OP_WHERE, dt, poly_uop_alu2(ctx, POLY_OP_CMPEQ, den, z), z, u, poly_arg_none()
+    );
+  }
+  bool wrap = poly_uop_division_may_overflow(ctx, u);
+  if (!zero && !wrap) return NULL;
+  bool rem = u->op == POLY_OP_CMOD || u->op == POLY_OP_FLOORMOD;
+  /* X86 lowers remainder to a - b*q. Do it before guarding q to avoid
+   * carrying a second mask through the scalar divide in every SIMD lane. */
+  bool reconstruct = rem && x86;
+  if (reconstruct) {
+    u = poly_uop_alu2(ctx, u->op == POLY_OP_CMOD ? POLY_OP_CDIV : POLY_OP_FLOORDIV, a, den);
+    rem = false;
+  }
+  PolyUOp *z = poly_uop_vconst_like(ctx, a, poly_arg_int(0));
+  PolyUOp *is_zero = zero ? poly_uop_alu2(ctx, POLY_OP_CMPEQ, den, z) : NULL;
+  PolyUOp *unsafe = is_zero, *num = a;
+  if (wrap && zero && x86) {
+    /* unsigned(b)+1 < 2 recognizes just -1 and 0. For either divisor,
+     * wrapping a*b is already the quotient. Keep the surrounding SIMD. */
+    PolyDType udt = dt.bitsize == 64   ? POLY_UINT64
+                    : dt.bitsize == 32 ? POLY_UINT32
+                    : dt.bitsize == 16 ? POLY_UINT16
+                                       : POLY_UINT8;
+    PolyUOp *d = poly_uop_cast(ctx, den, udt);
+    PolyUOp *shift =
+        poly_uop_alu2(ctx, POLY_OP_ADD, d, poly_uop_vconst_like(ctx, d, poly_arg_int(1)));
+    unsafe =
+        poly_uop_alu2(ctx, POLY_OP_CMPLT, shift, poly_uop_vconst_like(ctx, d, poly_arg_int(2)));
+    num = poly_uop3(
+        ctx, POLY_OP_WHERE, dt, unsafe, poly_uop_alu2(ctx, POLY_OP_MUL, a, den), a, poly_arg_none()
+    );
+  } else {
+    if (wrap) {
+      PolyUOp *neg1 =
+          poly_uop_alu2(ctx, POLY_OP_CMPEQ, den, poly_uop_vconst_like(ctx, den, poly_arg_int(-1)));
+      unsafe = zero ? poly_uop_alu2(ctx, POLY_OP_OR, is_zero, neg1) : neg1;
+      if (!rem)
+        num = poly_uop3(
+            ctx, POLY_OP_WHERE, dt, neg1, poly_uop_alu2(ctx, POLY_OP_SUB, z, a), a, poly_arg_none()
+        );
+    }
+    if (zero && !rem) num = poly_uop3(ctx, POLY_OP_WHERE, dt, is_zero, z, num, poly_arg_none());
+  }
+  PolyUOp *safe = poly_uop3(
+      ctx, POLY_OP_WHERE, dt, unsafe, poly_uop_vconst_like(ctx, den, poly_arg_int(1)), den,
+      poly_arg_none()
+  );
+  PolyUOp *result = poly_uop_replace_src(ctx, u, (PolyUOp *[]){num, safe});
+  if (reconstruct)
+    return poly_uop_alu2(ctx, POLY_OP_SUB, a, poly_uop_alu2(ctx, POLY_OP_MUL, den, result));
+  return zero && rem ? poly_uop3(ctx, POLY_OP_WHERE, dt, is_zero, a, result, poly_arg_none())
+                     : result;
+}
+
 /* Current tinygrad codegen/__init__.py:252-257 makes the operand conversion
  * explicit at the final-program boundary, after index dtype lowering and
  * before decompositions.  Tensor construction intentionally retains the raw
@@ -6963,21 +7023,31 @@ static PolyUOp *rule_cast_float_alu_operand(PolyCtx *ctx, PolyUOp *u, const Poly
   return poly_uop_tagged_arg(ctx, u->op, u->dtype, src, 1, u->arg, u->tag, u->tag_arg);
 }
 
-static _Thread_local PolyPatternMatcher *g_pm_cast_float_alu = NULL;
-static PolyPatternMatcher *poly_pm_cast_float_alu(void) {
-  if (g_pm_cast_float_alu) return g_pm_cast_float_alu;
+static _Thread_local PolyPatternMatcher *g_pm_prepare_alu = NULL;
+static PolyPatternMatcher *poly_pm_prepare_alu(void) {
+  if (g_pm_prepare_alu) return g_pm_prepare_alu;
   PolyOpSet ops = {{0, 0}};
   ops = poly_opset_add(ops, POLY_OP_SIN);
   ops = poly_opset_add(ops, POLY_OP_LOG2);
   ops = poly_opset_add(ops, POLY_OP_EXP2);
   ops = poly_opset_add(ops, POLY_OP_SQRT);
   ops = poly_opset_add(ops, POLY_OP_RECIPROCAL);
+  PolyOpSet div = {{0, 0}};
+  div = poly_opset_add(div, POLY_OP_CDIV);
+  div = poly_opset_add(div, POLY_OP_CMOD);
+  div = poly_opset_add(div, POLY_OP_FLOORDIV);
+  div = poly_opset_add(div, POLY_OP_FLOORMOD);
   PolyRule rules[] = {
+      {poly_upat_ops2(div, poly_upat_any("a"), poly_upat_any("b"), "u"), guard_zero_divisor},
       {poly_upat_ops1(ops, poly_upat_any("x"), "u"), rule_cast_float_alu_operand},
   };
-  g_pm_cast_float_alu =
+  g_pm_prepare_alu =
       poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_pm_cast_float_alu;
+  return g_pm_prepare_alu;
+}
+
+PolyUOp *poly_prepare_alu(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps *caps) {
+  return poly_graph_walk_rewrite(ctx, sink, poly_pm_prepare_alu(), NULL, caps, true);
 }
 
 static bool codegen_barrier_gate(PolyUOp *u) {
@@ -7419,19 +7489,18 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "final symbolic", sink);
   POLY_REWRITE_CHECK("final symbolic");
 
-  /* Current tinygrad codegen/__init__.py:365 runs pm_cast_float_alu here,
-   * immediately before early decompositions.  This is final-program operand
-   * legality, not Tensor-level dtype promotion. */
-  sink = poly_graph_rewrite(ctx, sink, poly_pm_cast_float_alu());
-  poly_debug_stage_graph(ctx, "cast float alu operands", sink);
-  POLY_REWRITE_CHECK("cast float alu operands");
+  /* v0.15 codegen/__init__.py:355-358. Run once after fold_where_closure
+   * and before floor correction. The guarded range can still span zero. */
+  sink = poly_prepare_alu(ctx, sink, &opts.caps);
+  poly_debug_stage_graph(ctx, "prepare alu operands", sink);
+  POLY_REWRITE_CHECK("prepare alu operands");
 
   /* Current tinygrad codegen/__init__.py:364-366 composes symbolic_simple
    * with only the simplifying decomposition rules at this boundary. */
   PolyPatternMatcher *early_decomp =
       poly_pm_concat(poly_symbolic_simple(), poly_get_simplifying_rewrite_patterns(opts.caps));
   if (!early_decomp) return NULL;
-  sink = poly_graph_rewrite(ctx, sink, early_decomp);
+  sink = poly_graph_rewrite_ctx(ctx, sink, early_decomp, &opts.caps);
   poly_pm_destroy(early_decomp);
   poly_debug_stage_graph(ctx, "early decompositions", sink);
   POLY_REWRITE_CHECK("early decompositions");

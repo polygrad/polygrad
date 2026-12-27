@@ -29,8 +29,6 @@ typedef struct {
   PolyUOp *valid;
 } PolyRangeEntry;
 
-/* PG-DIV-010: preserve a real divisor on valid coordinates, one elsewhere. */
-PolyUOp *poly_guard_padded_divisor(PolyCtx *ctx, PolyUOp *divisor, PolyUOp **coords, int n);
 /* Scalar lane selection shared with custom-kernel lowering. */
 PolyUOp *poly_stack_select(PolyCtx *ctx, PolyUOp *selector, PolyUOp **src, int n);
 

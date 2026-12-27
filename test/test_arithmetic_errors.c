@@ -1,10 +1,10 @@
-/* Live integer arithmetic keeps its error domain through symbolic rewriting. */
+/* Integer division has the same edge values at folding, lowering and replay. */
 #include "test_harness.h"
 #include "../src/uop/ops.h"
 #include "../src/uop/symbolic.h"
 #include <limits.h>
 
-TEST(arithmetic_errors, invalid_constants_survive_symbolic_folding) {
+TEST(arithmetic_errors, edge_constants_fold_to_defined_results) {
   PolyCtx *ctx = poly_ctx_new();
   const PolyOps ops[] = {POLY_OP_CDIV, POLY_OP_CMOD, POLY_OP_FLOORDIV, POLY_OP_FLOORMOD};
   const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64, POLY_UINT32};
@@ -17,7 +17,8 @@ TEST(arithmetic_errors, invalid_constants_survive_symbolic_folding) {
         PolyUOp *b = poly_uop_const(ctx, poly_arg_int(overflow ? -1 : 0), types[t]);
         PolyUOp *u = poly_uop2(ctx, ops[o], types[t], a, b, poly_arg_none());
         PolyUOp *rewritten = poly_graph_rewrite(ctx, u, poly_sym());
-        valid &= rewritten && rewritten->op == ops[o];
+        int64_t want = (o & 1) ? (overflow ? 0 : 7) : (overflow ? mins[t] : 0);
+        valid &= rewritten && rewritten->op == POLY_OP_CONST && rewritten->arg.i == want;
       }
     }
   }
@@ -38,8 +39,8 @@ TEST(arithmetic_errors, self_division_requires_nonzero_proof) {
     for (int o = 0; o < 2; o++) {
       PolyUOp *u = poly_uop2(ctx, ops[o], POLY_INT32, x, x, poly_arg_none());
       PolyUOp *rewritten = poly_graph_rewrite(ctx, u, poly_sym());
-      valid &= rewritten && rewritten->op == (positive ? POLY_OP_CONST : ops[o]);
-      if (positive) valid &= rewritten && rewritten->arg.i == (o == 0 ? 1 : 0);
+      valid &= rewritten && rewritten->op == (positive || o ? POLY_OP_CONST : ops[o]);
+      if (positive || o) valid &= rewritten && rewritten->arg.i == (o == 0 ? 1 : 0);
     }
   }
   poly_ctx_destroy(ctx);
@@ -52,11 +53,11 @@ TEST(arithmetic_errors, raw_constants_cannot_prove_normalized_operands_safe) {
   PolyUOp *a = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT8, poly_arg_int(7));
   PolyUOp *b = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT8, poly_arg_int(256));
   PolyUOp *u = poly_uop2(ctx, POLY_OP_CDIV, POLY_UINT8, a, b, poly_arg_none());
-  bool valid = poly_uop_integer_division_may_fault(ctx, u);
+  bool valid = poly_uop_integer_may_equal(ctx, u->src[1], 0);
   a = poly_uop0(ctx, POLY_OP_CONST, POLY_INT8, poly_arg_int(128));
   b = poly_uop0(ctx, POLY_OP_CONST, POLY_INT8, poly_arg_int(-1));
   u = poly_uop2(ctx, POLY_OP_CDIV, POLY_INT8, a, b, poly_arg_none());
-  valid &= poly_uop_integer_division_may_fault(ctx, u);
+  valid &= poly_uop_integer_may_equal(ctx, u->src[0], INT8_MIN);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(valid);
   PASS();
@@ -82,7 +83,7 @@ TEST(arithmetic_errors, nested_raw_constants_cannot_prove_division_safe) {
           ctx, ops[o], POLY_INT32, poly_uop_const(ctx, poly_arg_int(7), POLY_INT32), divisor,
           poly_arg_none()
       );
-      valid &= poly_uop_integer_division_may_fault(ctx, u) == faults[i];
+      valid &= poly_uop_integer_may_equal(ctx, u->src[1], 0) == faults[i];
     }
     /* The same hidden leaf can conceal INT_MIN in the dividend. */
     PolyUOp *dividend = poly_uop2(
@@ -94,7 +95,7 @@ TEST(arithmetic_errors, nested_raw_constants_cannot_prove_division_safe) {
           ctx, ops[o], POLY_INT32, dividend, poly_uop_const(ctx, poly_arg_int(-1), POLY_INT32),
           poly_arg_none()
       );
-      valid &= poly_uop_integer_division_may_fault(ctx, u) == faults[i];
+      valid &= poly_uop_integer_may_equal(ctx, u->src[0], INT32_MIN) == faults[i];
     }
   }
   poly_ctx_destroy(ctx);
@@ -102,7 +103,7 @@ TEST(arithmetic_errors, nested_raw_constants_cannot_prove_division_safe) {
   PASS();
 }
 
-TEST(arithmetic_errors, floor_div_neg_one_preserves_typed_minimum_fault) {
+TEST(arithmetic_errors, floor_div_neg_one_wraps_typed_minimum) {
   PolyCtx *ctx = poly_ctx_new();
   const int values[] = {127, INT8_MIN, 128};
   bool valid = true;
@@ -116,7 +117,7 @@ TEST(arithmetic_errors, floor_div_neg_one_preserves_typed_minimum_fault) {
       valid &= reduced && reduced->op == POLY_OP_CONST && reduced->arg.kind == POLY_ARG_INT &&
                reduced->arg.i == -127;
     else
-      valid &= reduced && reduced->op == POLY_OP_FLOORDIV;
+      valid &= reduced && reduced->op == POLY_OP_CONST && reduced->arg.i == INT8_MIN;
   }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(valid);
@@ -129,18 +130,19 @@ TEST(arithmetic_errors, missing_proof_cannot_omit_division_check) {
       ctx, POLY_OP_CDIV, POLY_INT32, poly_uop_const(ctx, poly_arg_int(7), POLY_INT32),
       poly_uop_const(ctx, poly_arg_int(2), POLY_INT32), poly_arg_none()
   );
-  bool safe = !poly_uop_integer_division_may_fault(ctx, u);
+  bool safe = !poly_uop_integer_may_equal(ctx, u->src[1], 0);
   poly_test_exact_int_range_alloc_fail(true);
-  bool guarded = poly_uop_integer_division_may_fault(ctx, u);
+  bool guarded = poly_uop_integer_may_equal(ctx, u->src[1], 0);
   poly_test_exact_int_range_alloc_fail(false);
-  guarded &= poly_uop_integer_division_may_fault(NULL, u);
+  guarded &= poly_uop_integer_may_equal(NULL, u->src[1], 0);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(safe && guarded);
   PASS();
 }
 
-/* Saved executable PROGRAMs must reconstruct the private checked-call ABI. */
+/* Old PROGRAMs may contain a trapping divide or a private status argument. */
 #ifndef __EMSCRIPTEN__
+#include "../src/ir.h"
 #include "../src/codegen/codegen.h"
 #include "../src/renderer/cstyle.h"
 #include "../src/engine/schedule.h"
@@ -161,7 +163,7 @@ static PolyUOp *arithmetic_saved_program(
   PolyUOp *p[3];
   for (int i = 0; i < 3; i++)
     p[i] = poly_test_program_param(ctx, POLY_INT32, 1, i);
-  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *zero = poly_uop_const_dtype(ctx, poly_arg_int(0), POLY_INT32);
   PolyUOp *a = poly_uop_load(ctx, poly_uop_index(ctx, p[1], &zero, 1));
   PolyUOp *b = safe ? poly_uop_const(ctx, poly_arg_int(2), POLY_INT32)
                     : poly_uop_load(ctx, poly_uop_index(ctx, p[2], &zero, 1));
@@ -171,7 +173,7 @@ static PolyUOp *arithmetic_saved_program(
   int n = 0;
   PolyUOp **ops = NULL;
 #ifdef POLY_HAS_X86
-  if (device == POLY_DEVICE_X86) {
+  if (device == POLY_DEVICE_X86 && !binary) {
     sink = poly_rewrite_x86(ctx, sink);
     ops = poly_linearize_x86_rewritten(ctx, sink, &n);
   } else
@@ -210,27 +212,55 @@ static bool arithmetic_saved_program_runs(
     PolyDevice device,
     bool safe
 ) {
-  const PolyBackendDesc *backend = poly_backend_get(device);
+  if (!program) return false;
+  PolyUOp *linear = poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, program, poly_arg_none());
+  PolyIrEntrypoint entry = {.name = "run", .sink = linear};
+  PolyIrSpec spec = {.ctx = ctx, .entrypoints = &entry, .n_entrypoints = 1};
+  PolyIrSpec imported = {0};
+  int len = 0;
+  uint8_t *bytes = poly_program_graph_export(&spec, &len);
+  if (!bytes) return false;
+  bool valid = bytes[4] == POLY_PROGRAM_GUARDED_DIVISION;
+  bytes[4] = POLY_PROGRAM_VERSION;
+  valid &= poly_program_graph_import(bytes, len, &imported) == 0;
+  free(bytes);
+  if (!valid) return false;
+  ctx = imported.ctx;
+  program = imported.entrypoints[0].sink->src[0];
+  valid = program->n_src == (safe ? 3 : 1);
+  PolyUOp *slots[] = {
+      program, poly_test_program_param(ctx, POLY_INT32, 1, 0),
+      poly_test_program_param(ctx, POLY_INT32, 1, 1),
+      poly_test_program_param(ctx, POLY_INT32, 1, 2)};
+  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, slots, safe ? 3 : 4, poly_arg_none());
   PolyRunner runner = {.program = program, .n_params = safe ? 2 : 3};
-  if (!program || !backend || backend->lower_item(ctx, program, "old_div", &runner) != 0)
-    return false;
+  const PolyBackendDesc *backend = poly_backend_get(device);
+  if (!valid || !backend ||
+      (safe ? backend->lower_item(ctx, program, "old_div", &runner)
+            : poly_time_call_prepare(ctx, call, device, &runner)) != 0) {
+    valid = false;
+    goto done;
+  }
   int32_t out = 0, a = 7, b = 2;
   void *args[] = {&out, &a, &b};
-  bool valid = runner.arithmetic_checks == !safe &&
-               runner.execute(&runner, args, runner.n_params) == 0 && out == 3;
+  valid &= runner.execute(&runner, args, runner.n_params) == 0 && out == 3;
   if (!safe) {
     b = 0;
-    valid &= runner.execute(&runner, args, 3) != 0;
+    valid &= runner.execute(&runner, args, 3) == 0 && out == 0;
     a = INT32_MIN;
     b = -1;
-    valid &= runner.execute(&runner, args, 3) != 0;
-    /* Scratch status resets on every invocation. Ordinary runner failures do
-     * not destroy the compiled handle or the caller's untouched input data. */
+    valid &= runner.execute(&runner, args, 3) == 0 && out == INT32_MIN;
     a = -7;
     b = 2;
     valid &= runner.execute(&runner, args, 3) == 0 && out == -3;
   }
-  backend->free_runner(&runner);
+  if (safe)
+    backend->free_runner(&runner);
+  else
+    poly_time_call_finish(ctx, &runner, device);
+done:
+  poly_ir_spec_free(&imported);
+  poly_ctx_destroy(ctx);
   return valid;
 }
 
@@ -258,20 +288,20 @@ TEST(arithmetic_errors, nested_raw_divisor_is_guarded_in_generated_c) {
           )
       );
       /* Exercise the raw renderer boundary without first normalizing the leaf. */
+      PolyUOp *guarded = poly_prepare_alu(ctx, sink, NULL);
+      bool checked = guarded && guarded != sink;
       int n = 0;
-      PolyUOp **linear = poly_do_linearize(ctx, sink, &n);
+      PolyUOp **linear = poly_do_linearize(ctx, guarded, &n);
       char *source = linear ? poly_render_c(ctx, linear, n, "raw_divisor") : NULL;
-      bool checked = source && strstr(source, "poly_arithmetic_status");
       valid &= source && checked == (i != 0);
       /* A missing guard must fail the assertion, not terminate the test process. */
       PolyProgram *program =
           source && (i == 0 || checked) ? poly_compile_c(source, "raw_divisor") : NULL;
-      uint32_t status = 0;
       int32_t output = 99;
       if (program) {
-        void *args[] = {&output, &status};
-        poly_program_call(program, args, checked ? 2 : 1);
-        valid &= i ? status != 0 : output == (o ? 0 : 7);
+        void *args[] = {&output};
+        poly_program_call(program, args, 1);
+        valid &= output == (i ? (o ? 7 : 0) : (o ? 0 : 7));
         poly_program_destroy(program);
       } else
         valid = false;
@@ -284,7 +314,7 @@ TEST(arithmetic_errors, nested_raw_divisor_is_guarded_in_generated_c) {
   PASS();
 }
 
-TEST(arithmetic_errors, private_status_follows_symbolic_scalar_arguments) {
+TEST(arithmetic_errors, symbolic_divisor_is_guarded_on_each_call) {
   const PolyDevice devices[] = {
       POLY_DEVICE_CPU,
 #ifdef POLY_HAS_X86
@@ -308,20 +338,12 @@ TEST(arithmetic_errors, private_status_follows_symbolic_scalar_arguments) {
     PolyUOp *q = poly_uop2(ctx, POLY_OP_CDIV, POLY_INT32, a, scalar, poly_arg_none());
     PolyUOp *store = poly_uop_store(ctx, poly_uop_index(ctx, out, &zero, 1), q);
     PolyUOp *body = poly_test_kernel_sink(ctx, &store, 1, "scalar_div");
-    int n = 0;
-    PolyUOp **ops = NULL;
 #ifdef POLY_HAS_X86
-    if (devices[d] == POLY_DEVICE_X86) {
+    if (devices[d] == POLY_DEVICE_X86)
       body = poly_rewrite_x86(ctx, body);
-      ops = poly_linearize_x86_rewritten(ctx, body, &n);
-    } else
+    else
 #endif
-      ops = poly_do_linearize(ctx, body, &n);
-    ASSERT_NOT_NULL(ops);
-    PolyUOp *linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, ops, n, poly_arg_none());
-    free(ops);
-    PolyUOp *parts[] = {
-        body, linear, poly_uop0(ctx, POLY_OP_SOURCE, POLY_VOID, poly_arg_str("unused"))};
+      body = poly_prepare_alu(ctx, body, NULL);
     int globals[] = {0, 1}, outs[] = {0}, ins[] = {1};
     PolyProgramInfo info = {
         .name = "scalar_div",
@@ -335,31 +357,31 @@ TEST(arithmetic_errors, private_status_follows_symbolic_scalar_arguments) {
         .vars = &scalar,
         .n_vars = 1};
     PolyUOp *program =
-        poly_uop(ctx, POLY_OP_PROGRAM, POLY_VOID, parts, 3, poly_arg_program_info(&info));
-    int var_index = 0;
-    PolyRunner runner = {.program = program, .n_params = 2, .n_vars = 1, .var_indices = &var_index};
-    const PolyBackendDesc *backend = poly_backend_get(devices[d]);
-    ASSERT_INT_EQ(backend->lower_item(ctx, program, "scalar_div", &runner), 0);
+        poly_uop(ctx, POLY_OP_PROGRAM, POLY_VOID, &body, 1, poly_arg_program_info(&info));
+    PolyUOp *slots[] = {program, out, input, scalar};
+    PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, slots, 4, poly_arg_none());
+    PolyRunner runner;
+    ASSERT_INT_EQ(poly_time_call_prepare(ctx, call, devices[d], &runner), 0);
     int32_t got = 0, numerator = 7;
     int64_t divisor = 2;
     void *args[] = {&got, &numerator, &divisor};
-    valid &= runner.arithmetic_checks && runner.execute(&runner, args, 3) == 0 && got == 3;
+    valid &= runner.execute(&runner, args, 3) == 0 && got == 3;
     divisor = 0;
-    valid &= runner.execute(&runner, args, 3) != 0;
+    valid &= runner.execute(&runner, args, 3) == 0 && got == 0;
     numerator = INT32_MIN;
     divisor = -1;
-    valid &= runner.execute(&runner, args, 3) != 0;
+    valid &= runner.execute(&runner, args, 3) == 0 && got == INT32_MIN;
     numerator = -7;
     divisor = 2;
     valid &= runner.execute(&runner, args, 3) == 0 && got == -3;
-    backend->free_runner(&runner);
+    poly_time_call_finish(ctx, &runner, devices[d]);
     poly_ctx_destroy(ctx);
   }
   ASSERT_TRUE(valid);
   PASS();
 }
 
-TEST(arithmetic_errors, retained_safe_source_has_matching_private_abi) {
+TEST(arithmetic_errors, retained_safe_source_keeps_its_abi) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *program = arithmetic_saved_program(ctx, POLY_DEVICE_CPU, true, NULL, NULL, 0);
   ASSERT_NOT_NULL(program);
@@ -369,7 +391,6 @@ TEST(arithmetic_errors, retained_safe_source_has_matching_private_abi) {
 #ifdef POLY_HAS_CUDA
   ASSERT_TRUE(poly_render_cuda(NULL, linear->src, linear->n_src, "old_div", 1) == NULL);
 #endif
-  ASSERT_FALSE(poly_program_checks_arithmetic(ctx, program));
   ASSERT_TRUE(strstr(program->src[2]->arg.str, "poly_arithmetic_status") == NULL);
   bool valid = arithmetic_saved_program_runs(ctx, program, POLY_DEVICE_CPU, true);
   poly_ctx_destroy(ctx);
@@ -398,7 +419,7 @@ TEST(arithmetic_errors, retained_unchecked_source_is_regenerated) {
 }
 
 #ifdef POLY_HAS_X86
-TEST(arithmetic_errors, x86_private_status_cannot_bind_public_parameters) {
+TEST(arithmetic_errors, x86_unbound_slots_rejected_in_body_and_linear) {
   bool valid = true;
   for (int malformed = 0; malformed < 2; malformed++) {
     PolyCtx *ctx = poly_ctx_new();
@@ -426,11 +447,11 @@ TEST(arithmetic_errors, x86_private_status_cannot_bind_public_parameters) {
       PolyUOp **topo = poly_uop_toposort_alloc(ctx, parts[1], &count);
       PolyUOp *from = NULL;
       for (int i = 0; i < count; i++)
-        if (poly_x86_is_arithmetic_status_param(topo[i])) from = topo[i];
+        if (topo[i]->op == POLY_OP_PARAM) from = topo[i];
       poly_uop_toposort_free(topo);
       ASSERT_NOT_NULL(from);
       PolyParamArg arg = *from->arg.param;
-      arg.slot += 1;
+      arg.slot = 3;
       PolyUOp *to = poly_uop_tagged_arg(
           ctx, from->op, from->dtype, from->src, from->n_src, poly_arg_param(&arg), from->tag,
           from->tag_arg

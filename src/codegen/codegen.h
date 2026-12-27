@@ -226,6 +226,7 @@ PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink);
  * exposing a single internal matcher under a misleading boundary name. */
 PolyUOp *poly_apply_devectorizer2_stage(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps);
 PolyUOp *poly_apply_expand_broadcast_stage(PolyCtx *ctx, PolyUOp *sink);
+PolyUOp *poly_prepare_alu(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps *caps);
 PolyUOp *poly_apply_post_index_symbolic_stage(PolyCtx *ctx, PolyUOp *sink);
 /* Apply pm_reduce with pass-local state (preferred over manual graph_rewrite). */
 PolyUOp *poly_apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink);

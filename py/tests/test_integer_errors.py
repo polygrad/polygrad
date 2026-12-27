@@ -1,4 +1,4 @@
-"""Arithmetic failures must return through the runtime, including JIT/mutation."""
+"""Defined integer division for constants, live inputs, mutation and replay."""
 import os
 from pathlib import Path
 import subprocess
@@ -19,61 +19,51 @@ def exercise(device, operation):
         if operation == 'mod': return a % b
         return a.fmod(b)
 
-    def rejects(fn):
-        try:
-            fn()
-        except RuntimeError:
-            return
-        raise AssertionError('invalid integer arithmetic returned successfully')
+    def expected(nums, dens, dtype):
+        def div(a, b):
+            if b == 0: return 0 if operation in ('floor', 'trunc') else a
+            if a == np.iinfo(dtype).min and b == -1: return a if operation in ('floor', 'trunc') else 0
+            if operation == 'floor': return a // b
+            if operation == 'mod': return a % b
+            q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
+            return q if operation == 'trunc' else a - q * b
+        return np.array([div(int(a), int(b)) for a, b in zip(nums, dens)], dtype=dtype)
 
-    # Each failure may poison its output, but unrelated work and read-only inputs
-    # remain usable in the same caller-serialized runtime.
-    for dtype in ['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64']:
+    for dtype in ('int8','int16','int32','int64','uint8','uint16','uint32','uint64'):
         with Runtime(device=device, logical='always') as rt:
             T = rt.Tensor
-            for source in ['input', 'literal', 'constant', 'computed']:
-                a = T(np.array([7, 9], dtype=dtype)).realize()
-                b = (0 if source == 'literal' else T.full((2,), 0, dtype=dtype)
-                     if source == 'constant' else T(np.array([0, 3], dtype=dtype)).realize())
-                if source == 'computed': b = b - b
-                out = apply(a, b)
-                rejects(out.numpy)
-                rejects(out.numpy)
-                np.testing.assert_array_equal(a.numpy(), [7, 9])
-                np.testing.assert_array_equal((a + 1).numpy(), [8, 10])
-            if dtype.startswith('int'):
-                minimum = -(1 << (int(dtype[3:]) - 1))
-                for literal in [False, True]:
-                    a = T(np.array([minimum, 7], dtype=dtype)).realize()
-                    b = -1 if literal else T(np.array([-1, 3], dtype=dtype)).realize()
-                    rejects(apply(a, b).numpy)
-                # An all-constant graph must retain its live error domain too.
-                rejects(apply(T.full((2,), minimum, dtype=dtype), -1).numpy)
-            rejects(apply(T.full((2,), 7, dtype=dtype), 0).numpy)
+            minimum = int(np.iinfo(dtype).min)
+            maximum = int(np.iinfo(dtype).max)
+            nums = [minimum, -7, 7, minimum, 0, maximum, 7, -7] if minimum else [maximum, 7, 1, 0, 0, maximum, 8, 9]
+            dens = [-1, 0, 0, 1, 0, -3, -2, 2] if minimum else [0, 0, 1, 0, 1, 3, 2, maximum]
+            n = len(nums)
+            a = T(np.array(nums, dtype=dtype)).realize()
+            b = T(np.array(dens, dtype=dtype)).realize()
+            want = expected(nums, dens, dtype)
+            out = apply(a, b)
+            for _ in range(2): np.testing.assert_array_equal(out.numpy(), want)
+            np.testing.assert_array_equal((b != 0).where(apply(a, b), 7).numpy(), np.where(np.array(dens), want, 7))
+            np.testing.assert_array_equal((b // b).numpy(), np.array(dens) != 0)
+            np.testing.assert_array_equal((b % b).numpy(), np.zeros(n, dtype=dtype))
+            for divisor in [0, T.full((n,), 0, dtype=dtype), b-b] + ([-1] if minimum else []):
+                den = divisor if isinstance(divisor, int) else 0
+                np.testing.assert_array_equal(apply(a, divisor).numpy(), expected(nums, [den]*n, dtype))
+                x = minimum if den else 7
+                np.testing.assert_array_equal(apply(T.full((n,), x, dtype=dtype), divisor).numpy(),
+                                              expected([x]*n, [den]*n, dtype))
+            valid = T(np.full(n, 2, dtype=dtype)).realize()
+            fn = rt.jit(lambda x, d: apply(x, d).realize())
+            for divisor in (valid, valid, b, valid, b):
+                np.testing.assert_array_equal(fn(a, divisor).numpy(), want if divisor is b else expected(nums, [2]*n, dtype))
+            dst = T(np.full(n, 99, dtype=dtype)).realize()
+            alias = dst.detach().realize()
+            dst.assign(apply(a, b)).realize()
+            for v in (dst, alias): np.testing.assert_array_equal(v.numpy(), want)
+            np.testing.assert_array_equal(a.numpy(), nums)
+            np.testing.assert_array_equal((T([7,9], dtype=dtype) + 1).numpy(), [8,10])
 
     with Runtime(device=device, logical='always') as rt:
         T = rt.Tensor
-        a = T(np.array([7, -7, 7, -7, 7], dtype=np.int32)).realize()
-        valid = T(np.array([2] * 5, dtype=np.int32)).realize()
-        invalid = T(np.array([2, 2, 2, 2, 0], dtype=np.int32)).realize()
-        expected = {'floor': [3, -4, 3, -4, 3], 'trunc': [3, -3, 3, -3, 3],
-                    'mod': [1, 1, 1, 1, 1], 'fmod': [1, -1, 1, -1, 1]}[operation]
-        fn = rt.jit(lambda x, d: apply(x, d).realize())
-        for _ in range(3): np.testing.assert_array_equal(fn(a, valid).numpy(), expected)
-        rejects(lambda: fn(a, invalid).numpy())
-        np.testing.assert_array_equal(apply(a, valid).numpy(), expected)
-        for self_op in [lambda: invalid // invalid, lambda: invalid % invalid]:
-            rejects(self_op().numpy)
-
-        out = T(np.array([99] * 5, dtype=np.int32)).realize()
-        alias = out.detach().realize()
-        out.assign(apply(a, invalid))
-        rejects(out.realize)
-        rejects(out.numpy)
-        rejects(alias.numpy)
-        np.testing.assert_array_equal(a.numpy(), [7, -7, 7, -7, 7])
-        np.testing.assert_array_equal((a + 1).numpy(), [8, -6, 8, -6, 8])
-
         model = rt.Model(lambda x, d: apply(x, d), inputs={
             'x': T.empty(5, dtype='int32'), 'd': T.empty(5, dtype='int32')})
         restored = rt.Model.load(model.save())
@@ -81,10 +71,11 @@ def exercise(device, operation):
             for current in [model, restored]:
                 np.testing.assert_array_equal(current.forward(
                     x=np.array([7, -7, 7, -7, 7], dtype=np.int32),
-                    d=np.array([2] * 5, dtype=np.int32))['output'], expected)
-                rejects(lambda: current.forward(
+                    d=np.array([2] * 5, dtype=np.int32))['output'], expected([7,-7,7,-7,7],[2]*5,'int32'))
+                np.testing.assert_array_equal(current.forward(
                     x=np.array([7, -7, 7, -7, 7], dtype=np.int32),
-                    d=np.array([2, 2, 2, 2, 0], dtype=np.int32)))
+                    d=np.array([2, 2, 2, 2, 0], dtype=np.int32))['output'],
+                    expected([7,-7,7,-7,7],[2,2,2,2,0],'int32'))
         finally:
             restored.dispose()
             model.dispose()
@@ -92,7 +83,7 @@ def exercise(device, operation):
 
 @pytest.mark.parametrize('device', DEVICES)
 @pytest.mark.parametrize('operation', ['floor', 'trunc', 'mod', 'fmod'])
-def test_integer_errors_preserve_process_and_failed_output_integrity(device, operation):
+def test_integer_division_and_remainder(device, operation):
     # A future raw native division must fail this test rather than kill pytest.
     result = subprocess.run([sys.executable, str(Path(__file__).resolve()), device, operation],
                             capture_output=True, text=True, timeout=180)

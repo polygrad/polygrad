@@ -138,10 +138,10 @@ async function checkArithmetic(pg, asyncMode, policy) {
   const keep = value => { owned.push(value); return value }
   const tensor = (values, dtype = 'int32') => keep(new rt.Tensor(values, {dtype}))
   let checks = 0
-  const rejects = async (run, message) => {
-    let rejected = false
-    try { await run() } catch (_) { rejected = true }
-    assert(rejected, message); checks++
+  const check = async (t, expected) => {
+    const got = (await t.toArrayAsync()).join(',')
+    assert(got === expected, 'expected ' + expected + ', got ' + got)
+    checks++
   }
   try {
     for (const dtype of ['int8','uint8','int16','uint16','int32','uint32']) {
@@ -150,8 +150,8 @@ async function checkArithmetic(pg, asyncMode, policy) {
       for (const op of ['trunc','floor','mod']) {
         const apply = b => keep(op === 'mod' ? a.mod(b) : a.div(b, op))
         const result = apply(bad)
-        await rejects(() => result.realizeAsync(), `${dtype} ${op} accepted a zero divisor`)
-        await rejects(() => result.toArrayAsync(), `${dtype} ${op} published failed output`)
+        await result.realizeAsync()
+        await check(result, op === 'mod' ? '7,0' : '0,3')
         const expected = op === 'mod' ? '0,0' : '7,3'
         assert((await apply(good).toArrayAsync()).join(',') === expected,
           `${dtype} ${op} did not recover in the same runtime`)
@@ -162,24 +162,23 @@ async function checkArithmetic(pg, asyncMode, policy) {
         await low.realizeAsync(); await minusOne.realizeAsync()
         for (const op of ['trunc','mod']) {
           const result = keep(op === 'mod' ? low.mod(minusOne) : low.div(minusOne, op))
-          await rejects(() => result.toArrayAsync(), `${dtype} ${op} accepted MIN/-1`)
+          await check(result, op === "mod" ? "0,0" : minimum + ",7")
         }
       }
     }
     const a = tensor([7,9]), one = tensor([1,1]), bad = tensor([0,1])
     await a.realizeAsync(); await one.realizeAsync(); await bad.realizeAsync()
-    for (const result of [keep(a.div(0,'trunc')), keep(a.mod(0))])
-      await rejects(() => result.toArrayAsync(), 'literal zero divisor was accepted')
+    await check(keep(a.div(0, 'trunc')), '0,0')
+    await check(keep(a.mod(0)), '7,9')
     const padded = keep(keep(a.div(one,'trunc')).pad([[1,1]]))
     assert((await padded.toArrayAsync()).join(',') === '0,7,9,0',
       'invalid padded coordinates reported an arithmetic fault')
 
-    // A later checked dispatch must not reset an earlier error. The long case
-    // crosses the batch's bounded submission boundary while retaining status.
+    // Cross the submission boundary with the result from a zero divisor.
     let chain = keep(a.div(bad,'trunc'))
     const length = !asyncMode && policy === 'batched-reuse' ? 65 : 2
     for (let i = 0; i < length; i++) chain = keep(keep(chain.contiguous()).div(one,'trunc'))
-    await rejects(() => chain.toArrayAsync(), 'a later dispatch erased the batch arithmetic error')
+    await check(chain, '0,9')
 
     const makeModel = () => rt.Model.fromCallableAsync(({a,b}) =>
       ({y:a.div(b,'trunc').contiguous().add(1)}), {inputs:{
@@ -187,19 +186,11 @@ async function checkArithmetic(pg, asyncMode, policy) {
         b:keep(rt.Tensor.empty([2], {dtype:'int32'}))}})
     const model = await makeModel()
     try {
-      await rejects(() => model.forwardAsync({a:new Int32Array([7,9]), b:new Int32Array([0,3])}),
-        'Model aggregate readback published an arithmetic failure')
-      await rejects(() => model.readBufferAsync('y'), 'Model exposed poisoned arithmetic output')
-      await rejects(() => model.forwardAsync({a:new Int32Array([7,9]), b:new Int32Array([1,3])}),
-        'failed Model reused poisoned output storage')
+      const first = await model.forwardAsync({a:new Int32Array([7,9]), b:new Int32Array([0,3])})
+      assert(first.y.join(',') === '1,4', 'incorrect Model output after zero division')
+      const next = await model.forwardAsync({a:new Int32Array([7,9]), b:new Int32Array([1,3])})
+      assert(next.y.join(',') === '8,4', 'incorrect Model output on reuse')
     } finally { await model.dispose() }
-    // Execution errors poison attempted writes. A fresh Model supplies fresh
-    // storage while the Runtime and untouched input tensors remain usable.
-    const fresh = await makeModel()
-    try {
-      const result = await fresh.forwardAsync({a:new Int32Array([7,9]), b:new Int32Array([1,3])})
-      assert(result.y.join(',') === '8,4', 'fresh Model failed after an arithmetic error')
-    } finally { await fresh.dispose() }
     return {arithmetic:true, asyncMode, policy, checks, passed:true}
   } finally {
     for (const value of owned) await value.dispose()

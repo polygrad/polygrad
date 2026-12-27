@@ -6,9 +6,9 @@
 #include "ctx.h"
 #include <stdarg.h>
 
-/* Internal runner outcomes, distinct from preparation failure (-2). They carry
+/* Internal runner outcome, distinct from preparation failure (-2). Carries
  * known causes to the owning caller without writing a shared record in workers. */
-enum { POLY_EXEC_ARITHMETIC = -3, POLY_EXEC_WASM_TRAP = -4 };
+enum { POLY_EXEC_WASM_TRAP = -4 };
 
 typedef struct PolyErrorScope {
   struct PolyErrorScope *previous;

@@ -700,7 +700,7 @@ def test_pad_unroll_each_lane(op, size):
 
 @pytest.mark.parametrize('device', ['CPU', 'CUDA'])
 @pytest.mark.parametrize('budget,size', [('static', 4099), (3, 4096)])
-def test_checked_arithmetic_tuning(device, budget, size):
+def test_integer_division_tuning(device, budget, size):
     if device == 'CUDA' and not Device.cuda_available():
         pytest.skip('poly_cuda_available() returned false')
     with Context(POLY_TUNE=budget, BEAM=0):
@@ -709,8 +709,10 @@ def test_checked_arithmetic_tuning(device, budget, size):
         y = Tensor(b, device=device).realize()
         np.testing.assert_array_equal((x//y).cast('float32').numpy(), np.full(size, 4))
         b[-1] = 0
-        with pytest.raises(RuntimeError, match='division|zero'):
-            (x//Tensor(b, device=device).realize()).cast('float32').numpy()
+        result = (x//Tensor(b, device=device).realize()).cast('float32').numpy()
+        expected = np.full(size, 4)
+        expected[-1] = 0
+        np.testing.assert_array_equal(result, expected)
 
 
 def test_jit_rebinds_input_views():
@@ -917,7 +919,7 @@ def test_indexed_writeback_preserves_distinct_view():
 
 @pytest.mark.parametrize('device', ['CPU', 'CUDA'])
 @pytest.mark.parametrize('remainder', [False, True])
-def test_explicit_pad_checked_arithmetic(device, remainder):
+def test_explicit_pad_integer_division(device, remainder):
     if device == 'CUDA' and not Device.cuda_available():
         pytest.skip('poly_cuda_available() returned false')
     n = 4099
@@ -937,8 +939,9 @@ def test_explicit_pad_checked_arithmetic(device, remainder):
 
     np.testing.assert_array_equal(evaluate(), np.full(n, 1 if remainder else -4))
     b[-1] = 0
-    with pytest.raises(RuntimeError, match='division|zero|remainder'):
-        evaluate()
+    expected = np.full(n, 1 if remainder else -4)
+    expected[-1] = -7 if remainder else 0
+    np.testing.assert_array_equal(evaluate(), expected)
 
 
 @pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])

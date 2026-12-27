@@ -1067,17 +1067,16 @@ static PolyUOp *rule_bitcast_twice(PolyCtx *ctx, PolyUOp *root, const PolyBindin
 /* x+0 -> x, x*1 -> x, x^0 -> x, x//1 -> x */
 /* All use rule_identity — pattern does the matching */
 
-/* x//x -> 1 only when the live division cannot report a domain error. */
+/* 0 // 0 is zero, so x // x needs a nonzero proof. */
 static PolyUOp *rule_div_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
+  if (poly_uop_integer_may_equal(ctx, root->src[1], 0)) return NULL;
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 1);
 }
 
 /* x//-1 -> -x for FLOORDIV, matching tinygrad's `//` rule. For unsigned
  * dtypes an arg of -1 is the all-ones value, not the numeric divisor -1. */
 static PolyUOp *rule_div_neg1(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  if (poly_dtype_is_unsigned(root->dtype) || poly_uop_integer_division_may_fault(ctx, root))
-    return NULL;
+  if (poly_dtype_is_unsigned(root->dtype)) return NULL;
   PolyUOp *x = poly_bind(b, "x");
   int64_t x_min = 0, x_max = 0;
   poly_uop_minmax(ctx, x, &x_min, &x_max);
@@ -1114,7 +1113,6 @@ static PolyUOp *rule_self_comparison(PolyCtx *ctx, PolyUOp *root, const PolyBind
 
 /* x % x -> 0 */
 static PolyUOp *rule_mod_self(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 0);
 }
 
@@ -1175,8 +1173,7 @@ static PolyUOp *rule_bool_or_const(PolyCtx *ctx, PolyUOp *root, const PolyBindin
  */
 static PolyUOp *rule_const_when_minmax_point(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (poly_dtype_eq(root->dtype, POLY_VOID) || poly_uop_integer_division_may_fault(ctx, root))
-    return NULL;
+  if (poly_dtype_eq(root->dtype, POLY_VOID)) return NULL;
   PolyTypedMinMax bounds = poly_uop_typed_minmax(ctx, root);
   /* PyConst equality precedes dtype.const. A floating projection can merge
    * adjacent integer endpoints on wasm32 and cannot carry a uint64 point. */
@@ -1226,7 +1223,7 @@ static PolyUOp *fold_const_alu(PolyCtx *ctx, PolyUOp *a, const PolyBindings *b) 
   int arity = poly_opset_has(POLY_GROUP_UNARY, a->op)    ? 1
               : poly_opset_has(POLY_GROUP_BINARY, a->op) ? 2
                                                          : 3;
-  if (a->n_src != arity || poly_uop_integer_division_may_fault(ctx, a)) return NULL;
+  if (a->n_src != arity) return NULL;
   int lanes = 0;
   bool bare = true, committed = true;
   for (int i = 0; i < a->n_src; i++) {
@@ -1924,31 +1921,25 @@ static bool exact_int_range(PolyCtx *ctx, PolyUOp *root, ExactIntRange *out) {
   return exact_int_range_query(ctx, root, out, false, false);
 }
 
-bool poly_uop_integer_division_may_fault(PolyCtx *ctx, PolyUOp *u) {
-  if (!u || u->n_src != 2 ||
-      (u->op != POLY_OP_CDIV && u->op != POLY_OP_CMOD && u->op != POLY_OP_FLOORDIV &&
-       u->op != POLY_OP_FLOORMOD) ||
-      (!poly_dtype_is_int(u->dtype) && !poly_dtype_is_bool(u->dtype)) ||
-      poly_dtype_is_weak(u->dtype))
+bool poly_uop_integer_may_equal(PolyCtx *ctx, PolyUOp *u, int64_t value) {
+  ExactIntRange r = {0};
+  bool possible = !exact_int_range_query(ctx, u, &r, false, true) ||
+                  (bound_cmp(poly_int_as_arg(&r.lo), bound_int(value)) <= 0 &&
+                   bound_cmp(poly_int_as_arg(&r.hi), bound_int(value)) >= 0);
+  exact_int_range_free(&r);
+  return possible;
+}
+
+/* Only MIN / -1 overflows a signed integer quotient. An unknown
+ * range needs the guard just as an interval containing both operands does. */
+bool poly_uop_division_may_overflow(PolyCtx *ctx, PolyUOp *u) {
+  PolyDType dt = u->dtype;
+  if (!poly_dtype_is_int(dt) || poly_dtype_is_unsigned(dt) || poly_dtype_is_weak(dt) ||
+      poly_dtype_is_bool(dt) || !dt.bitsize || dt.bitsize > 64)
     return false;
-  ExactIntRange a = {0}, b = {0};
-  bool fault = true;
-  if (!exact_int_range_query(ctx, u->src[1], &b, false, true)) goto done;
-  PolyArg bmin = poly_int_as_arg(&b.lo), bmax = poly_int_as_arg(&b.hi);
-  if (bound_cmp(bmin, bound_int(0)) <= 0 && bound_cmp(bmax, bound_int(0)) >= 0) goto done;
-  if (poly_dtype_is_unsigned(u->dtype) || poly_dtype_is_bool(u->dtype) ||
-      bound_cmp(bmin, bound_int(-1)) > 0 || bound_cmp(bmax, bound_int(-1)) < 0) {
-    fault = false;
-    goto done;
-  }
-  if (!exact_int_range_query(ctx, u->src[0], &a, false, true)) goto done;
-  PolyArg minimum = bound_int(dtype_min(u->dtype));
-  fault = bound_cmp(poly_int_as_arg(&a.lo), minimum) <= 0 &&
-          bound_cmp(poly_int_as_arg(&a.hi), minimum) >= 0;
-done:
-  exact_int_range_free(&a);
-  exact_int_range_free(&b);
-  return fault;
+  int64_t min = dt.bitsize == 64 ? INT64_MIN : -(INT64_C(1) << (dt.bitsize - 1));
+  return poly_uop_integer_may_equal(ctx, u->src[1], -1) &&
+         poly_uop_integer_may_equal(ctx, u->src[0], min);
 }
 
 static bool exact_int_minmax_i64(PolyCtx *ctx, PolyUOp *u, int64_t *lo, int64_t *hi) {

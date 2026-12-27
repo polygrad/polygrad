@@ -2167,7 +2167,7 @@ TEST(rangeify, apply_pad_to_where) {
   PASS();
 }
 
-TEST(rangeify, padded_integer_denominator_is_guarded) {
+TEST(rangeify, padded_integer_denominator_keeps_index_gate) {
   PolyOps ops[] = {POLY_OP_IDIV, POLY_OP_MOD, POLY_OP_FLOORDIV, POLY_OP_FLOORMOD};
   for (int i = 0; i < 4; i++) {
     for (int padded = 0; padded < 2; padded++) {
@@ -2187,18 +2187,13 @@ TEST(rangeify, padded_integer_denominator_is_guarded) {
         if (topo[j]->op != ops[i]) continue;
         found++;
         PolyUOp *denominator = topo[j]->src[1];
-        if (padded) {
-          ASSERT_INT_EQ(denominator->op, POLY_OP_WHERE);
-          ASSERT_INT_EQ(denominator->src[1]->op, POLY_OP_INDEX);
-          ASSERT_PTR_EQ(denominator->src[1]->src[0], b);
-          ASSERT_PTR_EQ(denominator->src[2], poly_uop_const_like_int(ctx, denominator, 1));
-          ASSERT_PTR_EQ(denominator->src[0], poly_uop_get_valid(ctx, denominator->src[1]->src[1]));
-        } else {
-          /* Even a valid zero divisor remains untouched: this is padding
-           * safety, not a new integer division-by-zero policy. */
-          ASSERT_INT_EQ(denominator->op, POLY_OP_INDEX);
-          ASSERT_PTR_EQ(denominator->src[0], b);
-        }
+        /* Padding belongs to the coordinates. The final ALU pass handles
+         * every divisor, including the zero returned by an inactive load. */
+        ASSERT_INT_EQ(denominator->op, POLY_OP_INDEX);
+        ASSERT_PTR_EQ(denominator->src[0], b);
+        PolyUOp *gate = poly_uop_get_valid(ctx, denominator->src[1]);
+        ASSERT_NOT_NULL(gate);
+        ASSERT_INT_EQ(gate->op == POLY_OP_CONST, !padded);
       }
       ASSERT_INT_EQ(found, 1);
       poly_uop_toposort_free(topo);
@@ -2209,7 +2204,7 @@ TEST(rangeify, padded_integer_denominator_is_guarded) {
   PASS();
 }
 
-TEST(rangeify, padded_stage_fusion_guards_integer_denominator) {
+TEST(rangeify, padded_stage_fusion_preserves_divisor_index) {
   PolyOps ops[] = {POLY_OP_IDIV, POLY_OP_MOD, POLY_OP_FLOORDIV, POLY_OP_FLOORMOD};
   for (int i = 0; i < 4; i++) {
     PolyCtx *ctx = poly_ctx_new();
@@ -2231,10 +2226,10 @@ TEST(rangeify, padded_stage_fusion_guards_integer_denominator) {
     PolyUOp *out = poly_pm_rewrite(poly_pm_remove_bufferize(), ctx, consumer);
     ASSERT_NOT_NULL(out);
     ASSERT_INT_EQ(out->op, ops[i]);
-    ASSERT_INT_EQ(out->src[1]->op, POLY_OP_WHERE);
-    ASSERT_PTR_EQ(out->src[1]->src[0], valid);
-    ASSERT_PTR_EQ(out->src[1]->src[1], out->src[0]);
-    ASSERT_PTR_EQ(out->src[1]->src[2], poly_uop_const_like_int(ctx, out->src[0], 1));
+    ASSERT_PTR_EQ(out->src[0], out->src[1]);
+    ASSERT_INT_EQ(out->src[1]->op, POLY_OP_INDEX);
+    ASSERT_PTR_EQ(out->src[1]->src[0], p);
+    ASSERT_PTR_EQ(out->src[1]->src[1], index);
     poly_ctx_destroy(ctx);
   }
   PASS();
@@ -6184,7 +6179,7 @@ TEST(rangeify, gather_proof_rejects_dense_multihit_and_wrapping_ranges) {
   PASS();
 }
 
-TEST(rangeify, gather_proof_preserves_checked_arithmetic) {
+TEST(rangeify, gather_can_skip_unselected_divisions) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *data = poly_test_buffer_on_device(ctx, POLY_INT32, 38178, POLY_DEVICE_CPU);
   PolyUOp *divisor = poly_test_buffer_on_device(ctx, POLY_INT32, 38178, POLY_DEVICE_CPU);
@@ -6197,10 +6192,10 @@ TEST(rangeify, gather_proof_preserves_checked_arithmetic) {
       PolyUOp *gather = poly_uop_gather_dim(ctx, computed, 0, indices);
       PolyUOp *red = gather_test_reduction(ctx, gather);
       ASSERT_NOT_NULL(red);
-      ASSERT_INT_EQ(poly_gather_collapse_proven(ctx, red, 4096, 100000), safe);
+      ASSERT_INT_EQ(poly_gather_collapse_proven(ctx, red, 4096, 100000), 1);
       PolyUOp *rewritten = poly_apply_earliest_rewrites(ctx, poly_uop_sink1(ctx, gather));
       ASSERT_NOT_NULL(rewritten);
-      ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), !safe);
+      ASSERT_INT_EQ(count_ops(ctx, rewritten, POLY_OP_CONTIGUOUS), 0);
     }
   }
   poly_ctx_destroy(ctx);
@@ -7023,24 +7018,7 @@ TEST(rangeify, limit_bufs_cpu_default_below_limit) {
   PASS();
 }
 
-static bool test_kernel_checks_arithmetic(PolyCtx *ctx, PolyUOp *call) {
-  if (!call || call->n_src < 1) return false;
-  int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, call->src[0], &n);
-  if (!topo) return true;
-  bool checked = false;
-  for (int i = 0; i < n && !checked; i++)
-    checked = poly_uop_integer_division_may_fault(ctx, topo[i]);
-  poly_uop_toposort_free(topo);
-  return checked;
-}
-
-TEST(rangeify, limit_bufs_webgpu_checked_division_respects_status_slot) {
-  /* WebGPU appends one private poly_arithmetic_status storage buffer whenever
-   * a kernel contains a checked integer division/mod. On baseline WebGPU
-   * adapters with maxStorageBuffersPerShaderStage == 8, every scheduled kernel
-   * must keep n_bufs + checked <= 8 without penalizing floats, safe constant
-   * divisors, or downstream consumers past a staging boundary. */
+TEST(rangeify, limit_bufs_webgpu_division_has_eight_data_bindings) {
   RangeifyEnvSave limit = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
   unsetenv("POLY_MAX_KERNEL_BUFFERS");
 
@@ -7063,13 +7041,13 @@ TEST(rangeify, limit_bufs_webgpu_checked_division_respects_status_slot) {
 
     PolyUOp *expr = NULL;
     if (mode == 0) {
-      /* 7 inputs + checked division at root: (b0+b1+b2+b3+b4+b5) / b6 */
+      /* 7 inputs + division at root: (b0+b1+b2+b3+b4+b5) / b6 */
       PolyUOp *acc = bufs[0];
       for (int i = 1; i < 6; i++)
         acc = poly_uop2(ctx, POLY_OP_ADD, dt, acc, bufs[i], poly_arg_none());
       expr = poly_uop2(ctx, POLY_OP_IDIV, dt, acc, bufs[6], poly_arg_none());
     } else if (mode == 1) {
-      /* Nested checked division + modulo across 7 inputs */
+      /* Nested division + modulo across 7 inputs */
       PolyUOp *q = poly_uop2(ctx, POLY_OP_IDIV, dt, bufs[0], bufs[1], poly_arg_none());
       PolyUOp *r = poly_uop2(ctx, POLY_OP_MOD, dt, bufs[2], bufs[3], poly_arg_none());
       PolyUOp *acc = poly_uop2(ctx, POLY_OP_ADD, dt, q, r, poly_arg_none());
@@ -7077,7 +7055,7 @@ TEST(rangeify, limit_bufs_webgpu_checked_division_respects_status_slot) {
       acc = poly_uop2(ctx, POLY_OP_ADD, dt, acc, bufs[5], poly_arg_none());
       expr = poly_uop2(ctx, POLY_OP_IDIV, dt, acc, bufs[6], poly_arg_none());
     } else if (mode == 2) {
-      /* Checked division buried at leaf + 5 more buffers */
+      /* Division buried at leaf + 5 more buffers */
       PolyUOp *acc = poly_uop2(ctx, POLY_OP_IDIV, dt, bufs[0], bufs[1], poly_arg_none());
       for (int i = 2; i < 7; i++)
         acc = poly_uop2(ctx, POLY_OP_ADD, dt, acc, bufs[i], poly_arg_none());
@@ -7096,14 +7074,14 @@ TEST(rangeify, limit_bufs_webgpu_checked_division_respects_status_slot) {
         acc = poly_uop2(ctx, POLY_OP_ADD, dt, acc, bufs[i], poly_arg_none());
       expr = poly_uop2(ctx, POLY_OP_FDIV, dt, acc, bufs[6], poly_arg_none());
     } else if (mode == 5) {
-      /* REDUCE over 6 inputs followed by checked division by 7th buffer */
+      /* REDUCE over 6 inputs followed by division by 7th buffer */
       PolyUOp *acc = bufs[0];
       for (int i = 1; i < 6; i++)
         acc = poly_uop2(ctx, POLY_OP_ADD, dt, acc, bufs[i], poly_arg_none());
       PolyUOp *red = poly_uop_reshape(ctx, poly_uop_sum_reduce(ctx, acc, 1, 0), vec_shape, 1);
       expr = poly_uop2(ctx, POLY_OP_IDIV, dt, red, bufs[6], poly_arg_none());
     } else {
-      /* Indirect gather whose index has 6 inputs including a checked division */
+      /* Indirect gather whose index has 6 inputs including a division */
       PolyUOp *q = poly_uop2(ctx, POLY_OP_IDIV, dt, bufs[4], bufs[5], poly_arg_none());
       PolyUOp *idx = poly_uop2(ctx, POLY_OP_ADD, dt, bufs[0], bufs[1], poly_arg_none());
       idx = poly_uop2(ctx, POLY_OP_ADD, dt, idx, bufs[2], poly_arg_none());
@@ -7119,25 +7097,11 @@ TEST(rangeify, limit_bufs_webgpu_checked_division_respects_status_slot) {
     PolyUOp *linear = poly_test_create_linear(ctx, sink);
     ASSERT_NOT_NULL(linear);
     int n_kernels = linear->n_src;
-    bool all_fit = true;
-    int checked_kernels = 0;
-    for (int k = 0; k < n_kernels; k++) {
-      PolyUOp *call = linear->src[k];
-      int n_bufs = call->n_src - 1;
-      bool checked = test_kernel_checks_arithmetic(ctx, call);
-      if (checked) checked_kernels++;
-      if (n_bufs + (checked ? 1 : 0) > 8) all_fit = false;
-    }
+    for (int k = 0; k < n_kernels; k++)
+      ASSERT_TRUE(linear->src[k]->n_src - 1 <= 8);
     poly_ctx_destroy(ctx);
-
-    ASSERT_TRUE(all_fit);
-    if (mode == 3 || mode == 4) {
-      ASSERT_INT_EQ(n_kernels, 1);
-      ASSERT_INT_EQ(checked_kernels, 0);
-    } else {
-      ASSERT_TRUE(n_kernels >= 2);
-      ASSERT_TRUE(checked_kernels >= 1);
-    }
+    /* The indexed gather still stages its index. The seven-input arithmetic fits in one kernel. */
+    ASSERT_INT_EQ(n_kernels, mode == 6 ? 2 : 1);
   }
 
   rangeify_restore_env(&limit);

@@ -326,6 +326,25 @@ TEST(decomp, threefry_lowered_when_no_native_support) {
   PASS();
 }
 
+TEST(decomp, wasm_floor_reuses_the_guarded_quotient) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyRendererCaps caps = {.has_int64 = true, .device = "WASM"};
+  PolyPatternMatcher *pm = poly_get_simplifying_rewrite_patterns(caps);
+  for (int wide = 0; wide < 2; wide++) {
+    PolyDType dt = wide ? POLY_INT64 : POLY_INT32;
+    PolyUOp *x = poly_uop_variable(ctx, "x", poly_arg_int(-9), poly_arg_int(8), dt, 1, false);
+    PolyUOp *y = poly_uop_variable(ctx, "y", poly_arg_int(-3), poly_arg_int(5), dt, 1, false);
+    PolyUOp *q = poly_uop_alu2(ctx, POLY_OP_FLOORDIV, x, y);
+    PolyUOp *out = poly_graph_rewrite_ctx(ctx, q, pm, &caps);
+    ASSERT_INT_EQ(count_ops_in(ctx, out, POLY_OP_CDIV), 1);
+    ASSERT_INT_EQ(count_ops_in(ctx, out, POLY_OP_CMOD), 0);
+    ASSERT_INT_EQ(count_ops_in(ctx, out, POLY_OP_MUL), 2);
+    ASSERT_INT_EQ(count_ops_in(ctx, poly_graph_rewrite(ctx, q, pm), POLY_OP_CMOD), 1);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 /* tinygrad@2026-08-22/a9069c177a9d codegen/decomp/op.py lowers uint
  * power-of-two division to SHR from dtype semantics. Non-power-of-two floor
  * modulo retains the signed-correction expression carried by its bounds. */

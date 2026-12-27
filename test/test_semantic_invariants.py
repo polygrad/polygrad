@@ -146,14 +146,13 @@ def check(device, seed, examples, graphs_only):
                     b = rng.integers(1, 5, shape, dtype=np.int32)
                     x, y = t(a).realize(), t(b).realize()
                     if index == 0:
-                        bad = b.copy()
-                        bad.flat[-1] = 0
-                        try:
-                            (x // t(bad).realize()).numpy()
-                        except RuntimeError as error:
-                            assert 'division' in str(error) or 'zero' in str(error), error
-                        else:
-                            raise AssertionError('active zero divisor did not fail')
+                        # A single lane on the ragged edge, also used to time candidate schedules.
+                        div = b.copy()
+                        div.flat[-1] = 0
+                        q, r = a // b, a % b
+                        q.flat[-1], r.flat[-1] = 0, a.flat[-1]
+                        divisor = t(div).realize()
+                        compare((x // divisor, x % divisor), (q, r))
                         runtime.collect()
                     compare((x // y, x % y, x < y, (x * y).sum(-1)),
                             (a // b, a % b, a < b, (a * b).sum(-1, dtype=np.int32)))

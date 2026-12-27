@@ -1174,37 +1174,44 @@ static void emit_scalar_condition_from_dtype(WasmBuf *body, PolyDType cond_dt) {
   }
 }
 
-static void emit_arithmetic_guard(
-    WasmBuf *body,
-    LocalMap *locals,
-    PolyCtx *ctx,
-    PolyUOp *u,
-    int lane
-) {
-  if (!poly_uop_integer_division_may_fault(ctx, u)) return;
+/* Wasm select evaluates both operands. Its result-typed if can bypass the
+ * trapping instruction, with no lane masks carried across the division. */
+static bool emit_division(WasmBuf *body, LocalMap *locals, PolyCtx *ctx, PolyUOp *u, int lane) {
+  if (u->op != POLY_OP_CDIV && u->op != POLY_OP_CMOD) return false;
   PolyDType dt = u->dtype;
   bool wide = dt.bitsize == 64;
-  int lhs = lm_get(locals, u->src[0]), rhs = lm_get(locals, u->src[1]);
-  emit_local_get_lane_for_alu_src(body, rhs, ctx, u->src[1], dt, lane);
-  wb_byte(body, wide ? WASM_OP_I64_EQZ : WASM_OP_I32_EQZ);
-  if (!poly_dtype_is_unsigned(dt)) {
-    emit_local_get_lane_for_alu_src(body, lhs, ctx, u->src[0], dt, lane);
-    wb_byte(body, wide ? WASM_OP_I64_CONST : WASM_OP_I32_CONST);
-    wb_sleb128(body, wide ? INT64_MIN : -(INT64_C(1) << (dt.bitsize - 1)));
-    wb_byte(body, wide ? WASM_OP_I64_EQ : WASM_OP_I32_EQ);
-    emit_local_get_lane_for_alu_src(body, rhs, ctx, u->src[1], dt, lane);
+  bool rem = u->op == POLY_OP_CMOD;
+  bool zero = poly_uop_integer_may_equal(ctx, u->src[1], 0);
+  bool wrap = !rem && dt.bitsize >= 32 && poly_uop_division_may_overflow(ctx, u);
+  if (!zero && !wrap) return false;
+  int a = lm_get(locals, u->src[0]), b = lm_get(locals, u->src[1]);
+  if (zero) {
+    emit_local_get_lane_for_alu_src(body, b, ctx, u->src[1], dt, lane);
+    wb_byte(body, wide ? WASM_OP_I64_EQZ : WASM_OP_I32_EQZ);
+    wb_byte(body, WASM_OP_IF);
+    wb_byte(body, wide ? WASM_TYPE_I64 : WASM_TYPE_I32);
+    emit_local_get_lane_for_alu_src(body, rem ? a : b, ctx, u->src[rem ? 0 : 1], dt, lane);
+    wb_byte(body, WASM_OP_ELSE);
+  }
+  if (wrap) {
+    emit_local_get_lane_for_alu_src(body, b, ctx, u->src[1], dt, lane);
     wb_byte(body, wide ? WASM_OP_I64_CONST : WASM_OP_I32_CONST);
     wb_sleb128(body, -1);
     wb_byte(body, wide ? WASM_OP_I64_EQ : WASM_OP_I32_EQ);
-    wb_byte(body, WASM_OP_I32_AND);
-    wb_byte(body, WASM_OP_I32_OR);
+    wb_byte(body, WASM_OP_IF);
+    wb_byte(body, wide ? WASM_TYPE_I64 : WASM_TYPE_I32);
+    wb_byte(body, wide ? WASM_OP_I64_CONST : WASM_OP_I32_CONST);
+    wb_sleb128(body, 0);
+    emit_local_get_lane_for_alu_src(body, a, ctx, u->src[0], dt, lane);
+    wb_byte(body, wide ? WASM_OP_I64_SUB : WASM_OP_I32_SUB);
+    wb_byte(body, WASM_OP_ELSE);
   }
-  /* The host bridge translates this trap to the ordinary runner error path.
-   * REM(MIN,-1) needs an explicit check even on Wasm, where it need not trap. */
-  wb_byte(body, WASM_OP_IF);
-  wb_byte(body, WASM_BLOCKTYPE_VOID);
-  wb_byte(body, WASM_OP_UNREACHABLE);
-  wb_byte(body, WASM_OP_END);
+  emit_local_get_lane_for_alu_src(body, a, ctx, u->src[0], dt, lane);
+  emit_local_get_lane_for_alu_src(body, b, ctx, u->src[1], dt, lane);
+  emit_alu_scalar(body, u->op, dt, NULL, 0);
+  if (wrap) wb_byte(body, WASM_OP_END);
+  if (zero) wb_byte(body, WASM_OP_END);
+  return true;
 }
 
 static void emit_vector_alu_lane_fallback(
@@ -1226,7 +1233,10 @@ static void emit_vector_alu_lane_fallback(
 
   emit_v128_zero(body);
   for (int lane = 0; lane < n_lanes; lane++) {
-    emit_arithmetic_guard(body, locals, ctx, u, lane);
+    if (emit_division(body, locals, ctx, u, lane)) {
+      emit_v128_replace_lane(body, u->dtype, lane);
+      continue;
+    }
     if (u->op == POLY_OP_RECIPROCAL) {
       if (dst_scalar.bitsize == 64) {
         wb_byte(body, WASM_OP_F64_CONST);
@@ -3862,13 +3872,18 @@ static void build_code_scalar(
       }
       bool vector_alu = wasm_vector_alu_has_direct_simd(ctx, u);
       bool vector_lane_fallback = wasm_vector_alu_needs_lane_fallback(ctx, u);
-      if (!vector_lane_fallback) emit_arithmetic_guard(&body, &locals, ctx, u, 0);
       PolyDType local_dt = wasm_local_value_dtype(u);
       int local_idx = alloc_local(
           local_dt, vector_alu || vector_lane_fallback, &next_i32, &next_i64, &next_f32, &next_f64,
           &next_v128
       );
 
+      if (!vector_alu && !vector_lane_fallback && emit_division(&body, &locals, ctx, u, 0)) {
+        wb_byte(&body, WASM_OP_LOCAL_SET);
+        wb_uleb128(&body, local_idx);
+        lm_set(&locals, u, local_idx);
+        continue;
+      }
       /* RECIPROCAL: push 1.0 first, then src, then div */
       if (!vector_alu && !vector_lane_fallback && u->op == POLY_OP_RECIPROCAL) {
         if (dt_is_f64(u->dtype)) {
@@ -4237,13 +4252,18 @@ static void build_code_simd(
 
     if (poly_opset_has(POLY_GROUP_ALU, u->op)) {
       bool simd_alu = wasm_simd_loop_can_vectorize_alu(u);
-      if (!simd_alu) emit_arithmetic_guard(&body, &locals, ctx, u, 0);
       int local_idx =
           simd_alu ? next_v128++
                    : alloc_local(
                          u->dtype, false, &next_i32, &next_i64, &next_f32, &next_f64, &next_v128
                      );
 
+      if (!simd_alu && emit_division(&body, &locals, ctx, u, 0)) {
+        wb_byte(&body, WASM_OP_LOCAL_SET);
+        wb_uleb128(&body, local_idx);
+        lm_set(&locals, u, local_idx);
+        continue;
+      }
       /* Push sources in renderer stack order, preserving tinygrad MULACC
        * semantics for scalar fallbacks inside mixed SIMD kernels. */
       if (simd_alu)
@@ -4359,7 +4379,6 @@ static void build_code_simd(
 
     if (poly_opset_has(POLY_GROUP_ALU, u->op)) {
       int local_idx;
-      emit_arithmetic_guard(&body, &locals, ctx, u, 0);
       if (poly_dtype_is_float(u->dtype))
         local_idx = is_f64_kernel ? next_f64++ : next_f32++;
       else
