@@ -431,11 +431,8 @@ uint32_t poly_kernel_info_hash(const PolyKernelInfo *info) {
   h = hash_mix(h, (uint32_t)info->n_opts_to_apply);
   for (int i = 0; i < info->n_opts_to_apply; i++)
     h = poly_opt_hash(h, &info->opts_to_apply[i]);
-  if (info->estimates) {
-    h = hash_mix(h, (uint32_t)(uintptr_t)info->estimates->ops);
-    h = hash_mix(h, (uint32_t)(uintptr_t)info->estimates->lds);
-    h = hash_mix(h, (uint32_t)(uintptr_t)info->estimates->mem);
-  }
+  /* Kernel names must survive program export. Estimate pointers are local
+   * to the context and affect equality, but never the generated code. */
   return hash_mix(h, (uint32_t)info->beam);
 }
 

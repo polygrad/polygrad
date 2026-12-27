@@ -885,10 +885,14 @@ PolyUOp *poly_program_from_call(PolyCtx *ctx, PolyUOp *call, const char *name) {
   return poly_program_from_call_body(ctx, call, body, name, poly_uop_device(body));
 }
 
-static PolyUOp *poly_program_with_linear(PolyCtx *ctx, PolyUOp *program, PolyUOp *linear) {
-  if (!ctx || !program || program->op != POLY_OP_PROGRAM || program->n_src < 1 || !linear ||
-      linear->op != POLY_OP_LINEAR)
-    return NULL;
+static PolyUOp *poly_program_with_linear(
+    PolyCtx *ctx, PolyUOp *program, PolyUOp **lines, int count
+) {
+  PolyUOp *linear = poly_program_linear(program);
+  if (linear) {
+    lines = linear->src;
+    count = linear->n_src;
+  }
   PolyUOp *sink = program->src[0];
   if (!sink || sink->op != POLY_OP_SINK || sink->arg.kind != POLY_ARG_KERNEL_INFO ||
       !sink->arg.kernel_info)
@@ -896,20 +900,22 @@ static PolyUOp *poly_program_with_linear(PolyCtx *ctx, PolyUOp *program, PolyUOp
   PolyUOp *estimated_sink = sink;
   if (!sink->arg.kernel_info->estimates) {
     PolyEstimates estimates = {0};
-    if (poly_estimates_from_uops(ctx, linear->src, linear->n_src, true, &estimates) != 0)
+    if (poly_estimates_from_uops(ctx, lines, count, true, &estimates) != 0)
       return NULL;
     PolyKernelInfo kernel_info = *sink->arg.kernel_info;
     kernel_info.estimates = &estimates;
-    estimated_sink = sink->tag || sink->tag_arg.kind != POLY_ARG_NONE
-                         ? poly_uop_tagged_arg(
-                               ctx, POLY_OP_SINK, sink->dtype, sink->src, sink->n_src,
-                               poly_arg_kernel_info(&kernel_info), sink->tag, sink->tag_arg
-                           )
-                         : poly_uop(
-                               ctx, POLY_OP_SINK, sink->dtype, sink->src, sink->n_src,
-                               poly_arg_kernel_info(&kernel_info)
-                           );
+    estimated_sink = poly_uop_tagged_arg(
+        ctx, sink->op, sink->dtype, sink->src, sink->n_src, poly_arg_kernel_info(&kernel_info),
+        sink->tag, sink->tag_arg
+    );
     if (!estimated_sink) return NULL;
+  }
+  if (!linear) {
+    /* Share the annotated SINK between PROGRAM and its instructions. Only
+     * the fresh linearizer array is mutable. An existing LINEAR is interned. */
+    if (count && lines[count - 1] == sink) lines[count - 1] = estimated_sink;
+    linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lines, count, poly_arg_none());
+    if (!linear) return NULL;
   }
 
   if (poly_getenv_int("POLY_TRACE_PROGRAM_ESTIMATES", 0)) {
@@ -1924,7 +1930,7 @@ static PolyUOp *poly_program_complete_metadata(
     if (!program) return NULL;
   }
   if (program->n_src == 2 && poly_program_linear(program) && !poly_program_estimates(program))
-    return poly_program_with_linear(ctx, program, program->src[1]);
+    return poly_program_with_linear(ctx, program, NULL, 0);
   return program;
 }
 
@@ -2128,10 +2134,8 @@ static PolyUOp *poly_prepare_program_for_backend(
       if (!body) return NULL;
       continue;
     }
-    PolyUOp *linear = poly_uop(ctx, POLY_OP_LINEAR, POLY_VOID, lines, count, poly_arg_none());
+    prepared = poly_program_with_linear(ctx, prepared, lines, count);
     free(lines);
-    if (!linear) return NULL;
-    prepared = poly_program_with_linear(ctx, prepared, linear);
     if (!prepared) return NULL;
     break;
   }

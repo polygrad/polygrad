@@ -1710,6 +1710,8 @@ static bool partial_estimates_execute(PolyDevice device, bool graph, bool round_
         ctx, body->op, body->dtype, body->src, body->n_src, poly_arg_kernel_info(&info), body->tag,
         body->tag_arg
     );
+    /* Replacing accounting metadata must preserve the exported entry symbol. */
+    ok &= poly_structural_hash(body) == poly_structural_hash(sources[0]);
     program = poly_uop_replace_src(ctx, program, sources);
     free(sources);
     call = poly_uop2(ctx, POLY_OP_CALL, POLY_VOID, program, out, poly_arg_none());
@@ -2135,6 +2137,10 @@ TEST(schedule_runtime, compile_linear_replaces_compute_body_with_program) {
     ASSERT_TRUE(poly_dtype_eq(program->src[3]->dtype, POLY_UINT8));
   }
   ASSERT_EQ(poly_program_linear(program)->op, POLY_OP_LINEAR);
+  PolyUOp *instructions = poly_program_linear(program);
+  ASSERT_TRUE(instructions->n_src > 0);
+  ASSERT_NOT_NULL(program->src[0]->arg.kernel_info->estimates);
+  ASSERT_PTR_EQ(instructions->src[instructions->n_src - 1], program->src[0]);
   ASSERT_PTR_NEQ(program->src[0], raw_body);
   ASSERT_NOT_NULL(poly_program_info(ctx, program));
 

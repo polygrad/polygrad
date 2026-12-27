@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-28",
-  "basis": "Clang 14 text paths for 107 units. Rechecked diagnostic sites after ordered range reductions.",
+  "basis": "Clang 14 text paths for 107 units. Keep kernel names independent of estimate addresses.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -169,7 +169,7 @@
       "src/engine/jit.h": "8b7b78459d17d01269ebd31b176b317f2cfd433dcbc0c258ced801f82cc398a3",
       "src/engine/realize.c": "2cf6c4da5e86abc40bbd039bf6befcccce5b00531d89eda31e1919fd7c77047f",
       "src/engine/realize.h": "ff3eb6a87412d39bf4a7a97a7fc52d6eef84f07ee3c041963dd6c649ddeaf8f7",
-      "src/engine/schedule.c": "22cba24abfc9adfdc842de33717aea8fd37c80fe1bdc608b969aeba1d0c178b1",
+      "src/engine/schedule.c": "44eaa3cc02c53f8f50dfb3b7f53a7c4267195bb6f1a01f41cb03585b45e3c8f6",
       "src/engine/schedule.h": "fd36aa4ac35c91c58196e3b3495c09493c5dac8136e3739359fddf0355431739",
       "src/error.h": "dad4f535cfe60fa092178d5b47abb63a1af1a4c43976a0b1680d73f595ec12d5",
       "src/frontend.c": "4f4ebbf655f5c95171d7659b01a1299232e250ab2d0c7b2618ab9ffab27d741e",
@@ -308,7 +308,7 @@
       "src/uop/key.c": "3a8e2f5828836b34598b76c27837733ca2446554fce4a5de1039fefdad1b6df7",
       "src/uop/movement.c": "2fe53b35cd219d0af3cb817c177ab6d0bc138f0b81f711851df3b7b197257dd6",
       "src/uop/movement.h": "77aaeaa2f2cded76e9df85dfb91e6dc78ca9a96d0de39fa289187cae979e22bf",
-      "src/uop/ops.c": "de9e3c90a04c53dbeaa9b447d65d938ca682a1d3e91523a8309b295ad31777b2",
+      "src/uop/ops.c": "f67490b1cf6ec32e55b49944b7c00db79f966e55f99a718474032e4c1da6df2a",
       "src/uop/ops.h": "a6f8c4d97b0eec9bb7440b4d912a34c5934fe621fe0aa2611609d32de190bf9e",
       "src/uop/spec.c": "f287ecd9fd363d057aff3acb1f876d9401f5f665a809335232a779b26792d2a5",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/engine/schedule.c",
-      "line": 4481,
+      "line": 4485,
       "column": 7,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
