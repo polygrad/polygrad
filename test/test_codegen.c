@@ -5172,6 +5172,66 @@ TEST(codegen, render_half_single_consumer_chain_preserves_grouping) {
   PASS();
 }
 
+TEST(codegen, c_promotes_half_vector_before_lane_arithmetic) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *slice[3];
+  for (int i = 0; i < 3; i++) {
+    PolyDType dt = i == 1 ? POLY_UINT16 : POLY_FLOAT16;
+    slice[i] = poly_uop3(
+        ctx, POLY_OP_SHRINK, dt, program_param(ctx, dt, 4, i), poly_uop_const_int(ctx, 0),
+        poly_uop_const_int(ctx, 4), poly_arg_none()
+    );
+  }
+  PolyUOp *load = poly_uop_load(ctx, slice[2]), *x[4], *bits[4];
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *idx = poly_uop_cast(ctx, poly_uop_const_int(ctx, i), POLY_INT32);
+    x[i] = poly_uop_index(ctx, load, &idx, 1);
+    bits[i] = poly_uop_bitcast(ctx, x[i], POLY_UINT16);
+  }
+  /* The same lanes feed arithmetic, a raw copy and a bitcast. */
+  PolyUOp *mixed[] = {poly_uop_mul(ctx, x[0], x[1]), poly_uop_add(ctx, x[0], x[1]), x[0], x[1]};
+  PolyUOp *stores[] = {
+      poly_uop_store(ctx, slice[0], poly_uop_stack(ctx, mixed, 4)),
+      poly_uop_store(ctx, slice[1], poly_uop_stack(ctx, bits, 4))};
+  int n = 0;
+  PolyUOp **linear = poly_uop_toposort_alloc(ctx, poly_uop_sink(ctx, stores, 2), &n);
+  char *source = poly_render_c(ctx, linear, n, "half_lanes");
+  ASSERT_NOT_NULL(source);
+  const char *cast = strstr(source, "__builtin_convertvector(val0,");
+  bool once = cast && !strstr(cast + 1, "__builtin_convertvector(");
+  PolyProgram *prog = poly_compile_c(source, "half_lanes");
+  ASSERT_NOT_NULL(prog);
+  uint16_t in[4] = {0x4000, 0x4200, 0x7d55, 0xfeab}, out[4], raw[4];
+  void *args[] = {out, raw, in};
+  poly_program_call(prog, args, 3);
+  bool ok = out[0] == 0x4600 && out[1] == 0x4500 && !memcmp(raw, in, sizeof(in));
+  /* Include signaling NaNs. Arithmetic can quiet them, raw uses cannot. */
+  for (int i = 0; i < 65536; i += 2) {
+    in[0] = (uint16_t)i;
+    in[1] = (uint16_t)(i + 1);
+    poly_program_call(prog, args, 3);
+    ok &= out[2] == in[0] && out[3] == in[1] && !memcmp(raw, in, sizeof(in));
+  }
+  poly_program_destroy(prog);
+  free(source);
+  poly_uop_toposort_free(linear);
+
+  /* Mixing scalar comparisons and a converted vector doubles conversions
+   * on Clang 14. Let the compiler promote these operands together. */
+  mixed[2] =
+      poly_uop_where(ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, x[0], x[1]), mixed[0], mixed[1]);
+  PolyUOp *store = poly_uop_store(ctx, slice[0], poly_uop_stack(ctx, mixed, 4));
+  linear = poly_uop_toposort_alloc(ctx, poly_uop_sink1(ctx, store), &n);
+  source = poly_render_c(ctx, linear, n, "half_compare");
+  ASSERT_NOT_NULL(source);
+  ok &= !strstr(source, "__builtin_convertvector(");
+  free(source);
+  poly_uop_toposort_free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(once && ok);
+  PASS();
+}
+
 TEST(codegen, c_packed_dot_products) {
   /* Mix in one non-dot lane to check that ordinary packed expressions stay inline. */
   for (int mixed = 0; mixed <= 1; ++mixed) {

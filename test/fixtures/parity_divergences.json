@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-133",
+      "status": "approved",
+      "stages": ["codegen"],
+      "area": "CPU C arithmetic on lanes of loaded FP16 vectors",
+      "tinygrad": "ClangRenderer extracts lanes from __fp16 vectors and lets C promote scalar arithmetic to float.",
+      "polygrad": "Convert a loaded vector to float once for lane addition, subtraction, multiplication and division. Keep raw copies and bitcasts on the original load. Leave vectors that also feed lane comparisons to the compiler.",
+      "rationale": "Moving the same C promotion before lane extraction avoids spills and recovers the FP16 training slowdown from 16861305. On Clang 14 and 18, all 49 tested output and gradient hashes per compiler were bit-identical to the scalar promotion path. Copies and bitcasts preserved all 65,536 half patterns, including NaN payloads.",
+      "approval": "User approved general CPU C vector promotion after the Clang 14 and 18 comparison on 2026-12-27.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py:ClangRenderer", "src/renderer/cstyle.c:poly_render_c", "test/test_codegen.c:c_promotes_half_vector_before_lane_arithmetic"],
+      "close_when": "The pin emits equivalent code or scalar promotion matches the arithmetic and training timings without changing stored bits."
+    },
+    {
       "id": "PG-DIV-132",
       "status": "approved",
       "stages": ["tensor", "autograd"],

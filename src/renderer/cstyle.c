@@ -1142,6 +1142,13 @@ typedef struct {
   bool runtime_core_id; /* tinygrad CPU THREAD runtime variable */
 } RenderParam;
 
+/* C promotes __fp16 to float for scalar arithmetic. Keep the original load
+ * for bitcasts, copies and any other use that observes the stored bits. */
+static bool c_half_arithmetic(PolyUOp *u) {
+  return u->dtype.bitsize == 16 && (u->op == POLY_OP_ADD || u->op == POLY_OP_SUB ||
+                                    u->op == POLY_OP_MUL || u->op == POLY_OP_FDIV);
+}
+
 char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   if (!ctx || n < 0 || (n && !uops)) return NULL;
   /* Raw BF16 storage is not a C arithmetic type. All arithmetic and numeric
@@ -1176,12 +1183,31 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
    */
   int *child_count = poly_render_child_counts(uops, n);
   RenderParam *params = NULL;
+  PolyMap *promote = NULL;
   int param_capacity = 0;
   if (!child_count) goto fail;
   bool bitcast = false, use_rem64 = false;
   for (int i = 0; i < n; i++) {
-    if (uops[i]->op == POLY_OP_PARAM) param_capacity++;
-    if (uops[i]->op == POLY_OP_BITCAST && uops[i]->dtype.bitsize == 32) bitcast = true;
+    PolyUOp *u = uops[i];
+    if (u->op == POLY_OP_PARAM) param_capacity++;
+    if (u->op == POLY_OP_BITCAST && u->dtype.bitsize == 32) bitcast = true;
+    if (u->n_src != 2) continue;
+    bool cmp = poly_opset_has(POLY_GROUP_COMPARISON, u->op);
+    if (!cmp && !c_half_arithmetic(u)) continue;
+    for (int j = 0; j < 2; j++) {
+      PolyUOp *x = u->src[j];
+      if (x->op != POLY_OP_INDEX || x->n_src != 2 || x->src[0]->op != POLY_OP_LOAD ||
+          !poly_dtype_eq(x->dtype, POLY_FLOAT16))
+        continue;
+      PolyUOp *load = x->src[0];
+      if (render_uop_lanes(ctx, load) <= 1) continue;
+      if (!promote && !(promote = poly_map_new(16))) goto fail;
+      /* Mixed scalar comparisons and vector arithmetic duplicate conversions
+       * on Clang 14. A comparison takes precedence regardless of use order. */
+      uint32_t hash = poly_ptr_hash(load);
+      if (cmp || !poly_map_get(promote, hash, load, poly_ptr_eq))
+        poly_map_set(promote, hash, load, cmp ? u : load, poly_ptr_eq);
+    }
   }
   /* Match CStyleLanguage's parameter dict without allocating by kernel size. */
   params = calloc((size_t)param_capacity, sizeof(*params));
@@ -1546,6 +1572,13 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
           sb_printf(&body, "%s = (*%s);\n", name, bidx);
         }
       }
+      if (promote && poly_map_get(promote, poly_ptr_hash(u), u, poly_ptr_eq) == u) {
+        const char *ft = render_ctype(&names, POLY_FLOAT32, lanes, false);
+        sb_printf(&decls, "  %s f%s;\n", ft, name);
+        sb_printf(
+            &body, "%*sf%s = __builtin_convertvector(%s, %s);\n", 2 * depth, "", name, name, ft
+        );
+      }
       if (scalar) {
         sb_puts(&decls, "#endif\n");
         sb_puts(&body, "#endif\n");
@@ -1700,8 +1733,15 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char *stripped[3] = {NULL, NULL, NULL};
       const char *sources[3] = {"", "", ""};
       for (int j = 0; j < u->n_src && j < 3; j++) {
-        const char *source = smap_get(&names, u->src[j]);
-        stripped[j] = poly_render_flatten_operand(u, j, source);
+        PolyUOp *x = u->src[j];
+        const char *source = smap_get(&names, x);
+        PolyUOp *load = x->op == POLY_OP_INDEX && x->n_src == 2 ? x->src[0] : NULL;
+        if (promote && load && c_half_arithmetic(u) &&
+            poly_map_get(promote, poly_ptr_hash(load), load, poly_ptr_eq) == load)
+          stripped[j] =
+              poly_strfmt("(f%s[%s])", smap_get(&names, load), smap_get(&names, x->src[1]));
+        else
+          stripped[j] = poly_render_flatten_operand(u, j, source);
         sources[j] = stripped[j] ? stripped[j] : source;
       }
       const char *s0 = sources[0], *s1 = sources[1], *s2 = sources[2];
@@ -1904,6 +1944,7 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
   free(params);
   free(decls.buf);
   free(body.buf);
+  poly_map_destroy(promote);
   free(child_count);
   smap_destroy(&names);
 
@@ -1913,6 +1954,7 @@ fail:
   free(params);
   free(decls.buf);
   free(body.buf);
+  poly_map_destroy(promote);
   free(child_count);
   smap_destroy(&names);
   return NULL;
