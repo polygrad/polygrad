@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+/* NOOP(value, probability, target, log(p), log(1-p)) with an analytic VJP. */
+#define POLY_BCE "binary_crossentropy"
+
 /* Autograd */
 /* SINK of custom-kernel AFTER outputs in source-topological order. Each source
  * is AFTER(data, CALL(SINK,...data...)); host callback lookup stays in bindings.

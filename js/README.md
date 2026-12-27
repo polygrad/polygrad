@@ -465,6 +465,16 @@ Omit the seed for a scalar output to use a gradient of one.
 `output.gradient(x, y, { gradient: seed })` returns gradients for selected targets
 without accumulating them. The seed and targets must belong to the same runtime.
 
+For binary classification, use `z.binaryCrossEntropyLogits(y)` when you have
+logits. A sigmoid can round a prediction to exactly 0 or 1 and lose the
+gradient for a confident mistake. If you already have probabilities,
+`p.binaryCrossEntropy(y)` floors each log at −100. A correct endpoint
+has zero loss and an impossible event costs 100 before reduction.
+The probability derivative includes loss scaling and sums over broadcast
+dimensions. If it overflows float16, this loss contributes zero at that
+input. Float32 overflow saturates at the largest finite magnitude.
+Explicit casts and sums across separate losses can still overflow.
+
 ### Optimizers and gradient lifetime
 
 Use `rt.nn.optim` or its alias `rt.optim` on an explicit runtime.

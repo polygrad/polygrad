@@ -1595,6 +1595,98 @@ TEST(nn, special_math_bce_logits_integral_inputs) {
   PASS();
 }
 
+TEST(nn, binary_crossentropy_saturated_probabilities) {
+  /* Evaluate loss and derivative together. A masked log(0) can still
+   * produce 0/0 during backward, even when the loss itself is finite. */
+  float p[] = {0, 1, .25f, .75f}, labels[] = {0, 1, .5f, .25f};
+  float loss[4], grad[4];
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_uop_buffer_f32(ctx, 4), *y = poly_uop_buffer_f32(ctx, 4);
+  PolyUOp *bce = poly_uop_binary_crossentropy(ctx, x, y, 0);
+  ASSERT_TRUE(bce && bce->op == POLY_OP_NOOP && bce->n_src == 5);
+  PolyUOp *g = poly_uop_grad(ctx, poly_uop_binary_crossentropy(ctx, x, y, 1), x);
+  int n = 0, divisions = 0, logs = 0, barriers = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(ctx, g, &n);
+  for (int i = 0; i < n; i++) {
+    divisions += nodes[i]->op == POLY_OP_FDIV;
+    logs += nodes[i]->op == POLY_OP_LOG2;
+    barriers += nodes[i]->op == POLY_OP_CONTIGUOUS_BACKWARD;
+  }
+  poly_uop_toposort_free(nodes);
+  ASSERT_INT_EQ(divisions, 1);
+  ASSERT_INT_EQ(logs + barriers, 0);
+  PolyUOp *v = poly_uop_buffer_f32(ctx, 4), *d = poly_uop_buffer_f32(ctx, 4);
+  PolyUOp *stores[] = {
+      poly_test_store_to_buffer(ctx, v, bce), poly_test_store_to_buffer(ctx, d, g)};
+  PolyTestBufferView binds[] = {
+      POLY_TEST_HOST_VIEW(x, p), POLY_TEST_HOST_VIEW(y, labels), POLY_TEST_HOST_VIEW(v, loss),
+      POLY_TEST_HOST_VIEW(d, grad)};
+  int rc = poly_test_realize_buffer_views(ctx, poly_uop_sink(ctx, stores, 2), binds, 4);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, 0);
+  for (int i = 0; i < 4; i++) {
+    double want = i < 2 ? 0 : -labels[i] * log(p[i]) - (1 - labels[i]) * log1p(-p[i]);
+    double slope = i < 2 ? 1 - 2 * p[i] : (p[i] - labels[i]) / (p[i] * (1 - p[i]));
+    ASSERT_TRUE(fabs(loss[i] - want) < 1e-6);
+    ASSERT_TRUE(fabs(grad[i] - slope) < 1e-6);
+  }
+  PASS();
+}
+
+TEST(nn, binary_crossentropy_half_gradient_range) {
+  /* Dividing the loss by four makes -1/p fit for p = 2^-17. */
+  uint16_t p[] = {0x0020, 0x0080, 0x0200, 0x3c00}, full[4], mean[4];
+  float labels[] = {1, 1, 1, 1}, loss[4];
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT16, 4), *y = poly_uop_buffer_f32(ctx, 4);
+  PolyUOp *bce = poly_uop_binary_crossentropy(ctx, x, y, 0);
+  PolyUOp *g = poly_uop_grad(ctx, poly_uop_binary_crossentropy(ctx, x, y, 1), x);
+  PolyUOp *h = poly_uop_grad(ctx, poly_uop_binary_crossentropy(ctx, x, y, 2), x);
+  PolyUOp *v = poly_uop_buffer_f32(ctx, 4), *d = poly_test_buffer(ctx, POLY_FLOAT16, 4);
+  PolyUOp *m = poly_test_buffer(ctx, POLY_FLOAT16, 4);
+  PolyUOp *stores[] = {
+      poly_test_store_to_buffer(ctx, v, bce), poly_test_store_to_buffer(ctx, d, g),
+      poly_test_store_to_buffer(ctx, m, h)};
+  PolyTestBufferView binds[] = {
+      POLY_TEST_HOST_VIEW(x, p), POLY_TEST_HOST_VIEW(y, labels), POLY_TEST_HOST_VIEW(v, loss),
+      POLY_TEST_HOST_VIEW(d, full), POLY_TEST_HOST_VIEW(m, mean)};
+  int rc = poly_test_realize_buffer_views(ctx, poly_uop_sink(ctx, stores, 3), binds, 5);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_TRUE(fabs(loss[0] - 19 * log(2.)) < 2e-6);
+  ASSERT_TRUE(fabs(loss[1] - 17 * log(2.)) < 2e-6);
+  ASSERT_TRUE(fabs(loss[2] - 15 * log(2.)) < 2e-6);
+  ASSERT_TRUE(loss[3] == 0);
+  const uint16_t want_full[] = {0, 0, 0xf800, 0xbc00};
+  const uint16_t want_mean[] = {0, 0xf800, 0xf000, 0xb400};
+  for (int i = 0; i < 4; i++) {
+    ASSERT_INT_EQ(full[i], want_full[i]);
+    ASSERT_INT_EQ(mean[i], want_mean[i]);
+  }
+  PASS();
+}
+
+TEST(nn, binary_crossentropy_broadcast_before_half_conversion) {
+  /* Both contributions fit in half separately. Their sum does not. */
+  PolyCtx *ctx = poly_ctx_new();
+  uint16_t p[] = {0x0100, 0x3800}, grad[2]; /* 2^-16 and 1/2 */
+  float labels[] = {.75f, 0, .5f, 0};
+  PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT16, 2), *y = poly_uop_buffer_f32(ctx, 4);
+  PolyUOp *target = poly_uop_reshape(ctx, y, (int64_t[]){2, 2}, 2);
+  PolyUOp *g = poly_uop_grad(ctx, poly_uop_binary_crossentropy(ctx, x, target, 1), x);
+  PolyUOp *d = poly_test_buffer(ctx, POLY_FLOAT16, 2);
+  PolyTestBufferView binds[] = {
+      POLY_TEST_HOST_VIEW(x, p), POLY_TEST_HOST_VIEW(y, labels), POLY_TEST_HOST_VIEW(d, grad)};
+  int rc = poly_test_realize_buffer_views(
+      ctx, poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, d, g)), binds, 3
+  );
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_INT_EQ(grad[0], 0);
+  ASSERT_INT_EQ(grad[1], 0x4400); /* 4 */
+  PASS();
+}
+
 TEST(nn, special_math_hyperbolic_and_bce_integral_inputs) {
   PolyUOp *(*ops[])(PolyCtx *, PolyUOp *) = {poly_uop_atanh,    poly_uop_asinh, poly_uop_acosh,
                                              poly_uop_sinh,     poly_uop_cosh,  poly_uop_softsign,

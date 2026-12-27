@@ -9728,31 +9728,33 @@ static PolyUOp *pointwise_loss_reduce(PolyCtx *ctx, PolyUOp *x, int reduction) {
              : NULL;
 }
 
-/* Pinned mixin/op.py:1696-1708: negation is on Y before multiplication;
- * moving it outside the final sum changes the physical graph and rounding.
- * Integral/boolean operands promote to the common floating dtype before
- * negation/subtraction so unsigned/boolean targets do not wrap or invert. */
 PolyUOp *poly_uop_binary_crossentropy(PolyCtx *ctx, PolyUOp *x, PolyUOp *target, int reduction) {
   if (!ctx || !x || !target || reduction < 0 || reduction > 2) return NULL;
   PolyDType common;
   if (!poly_dtype_least_upper(x->dtype, target->dtype, &common) ||
       !poly_dtype_least_upper_float(common, &common))
     return NULL;
-  if (!poly_dtype_is_float(x->dtype)) {
-    x = poly_uop_elementwise_promote(ctx, x, common);
-    if (!x) return NULL;
-  }
-  if (!poly_dtype_is_float(target->dtype)) {
-    target = poly_uop_elementwise_promote(ctx, target, common);
-    if (!target) return NULL;
-  }
-  PolyUOp *positive =
-      poly_uop_mul(ctx, poly_uop_elementwise_neg(ctx, target), poly_uop_log(ctx, x));
-  PolyUOp *negative = poly_uop_mul(
-      ctx, poly_uop_elementwise_scalar_binop(ctx, POLY_OP_SUB, target, POLY_INT32, 1, true),
-      poly_uop_log(ctx, poly_uop_elementwise_scalar_binop(ctx, POLY_OP_SUB, x, POLY_INT32, 1, true))
+  /* Promote before negation and subtraction, including integral labels. */
+  PolyDType dt = common.bitsize < 32 ? POLY_FLOAT32 : common;
+  PolyUOp *p = poly_uop_elementwise_promote(ctx, x, dt);
+  PolyUOp *y = poly_uop_elementwise_promote(ctx, target, dt);
+  if (!p || !y) return NULL;
+  PolyUOp *one = poly_uop_const_typed(ctx, dt, 1);
+  PolyUOp *floor = poly_uop_const_typed(ctx, dt, -100.);
+  PolyUOp *lp = poly_uop_clamp_tensor(ctx, poly_uop_log(ctx, p), floor, NULL);
+  PolyUOp *lq =
+      poly_uop_clamp_tensor(ctx, poly_uop_log(ctx, poly_uop_sub(ctx, one, p)), floor, NULL);
+  PolyUOp *val = poly_uop_sub(
+      ctx, poly_uop_mul(ctx, poly_uop_elementwise_neg(ctx, y), lp),
+      poly_uop_mul(ctx, poly_uop_sub(ctx, one, y), lq)
   );
-  return pointwise_loss_reduce(ctx, poly_uop_sub(ctx, positive, negative), reduction);
+  if (!val) return NULL;
+  /* The first operand is the executable expression. Keep the arguments and
+   * floored logs for the two derivatives. Rangeify removes the identity. */
+  PolyUOp *args[] = {val, poly_dtype_is_float(x->dtype) ? x : p, y, lp, lq};
+  PolyUOp *f = poly_uop(ctx, POLY_OP_NOOP, dt, args, 5, poly_arg_str(POLY_BCE));
+  PolyUOp *out = pointwise_loss_reduce(ctx, f, reduction);
+  return out ? poly_uop_cast(ctx, out, common) : NULL;
 }
 
 PolyUOp *poly_uop_binary_crossentropy_logits(

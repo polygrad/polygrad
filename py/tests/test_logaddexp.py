@@ -332,6 +332,193 @@ def test_bce_mixed_and_both_integral_dtypes(runtime, x_dtype, t_dtype, out_dtype
         expected = -(wide_t * np.log(wide_x) + (1.0 - wide_t) * np.log(1.0 - wide_x))
         tol = 2e-3 if out_dtype == 'float16' else 1e-6
         np.testing.assert_allclose(y.cast('float64').numpy(), expected, rtol=tol, atol=tol)
+    else:
+        np.testing.assert_array_equal(y.numpy(), [0., 0.])
+
+
+@pytest.mark.parametrize('dtype', ['float16', 'float32', 'float64'])
+def test_bce_probability_limits(runtime, dtype):
+    # Check both derivatives, including the finite contribution from the
+    # complementary log term when the other term reaches its floor.
+    p = np.array([0., 1., 0., 1., 0., 1., 2.**-15, .125, .75], dtype)
+    t = np.array([0., 1., 1., 0., .25, .75, .5, .25, .75], dtype)
+    x, y = runtime.Tensor(p).realize(), runtime.Tensor(t).realize()
+    loss = x.binary_crossentropy(y, reduction='none')
+    dx, dy = loss.sum().gradient(x, y)
+    loss.realize(dx, dy)
+    a, b = p.astype(float), t.astype(float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        lp, ln = np.maximum(np.log(a), -100), np.maximum(np.log1p(-a), -100)
+        slope = np.where(a == 0, 0, -b / a) + np.where(a == 1, 0, (1-b) / (1-a))
+    tol = {'float16': 1e-3, 'float32': 2e-6, 'float64': 1e-12}[dtype]
+    for tensor, expected in ((loss, -b*lp - (1-b)*ln), (dx, slope), (dy, ln-lp)):
+        np.testing.assert_allclose(tensor.numpy(), expected, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize('dtype,prob', [('float16', 2.**-17), ('float32', 2.**-129)])
+def test_bce_scaled_probability_gradient(runtime, dtype, prob):
+    # 1/p overflows, but the upstream scale makes the derivative fit.
+    for n, reduction in ((4, 'mean'), (64, 'mean'), (4, 'sum')):
+        p = runtime.Tensor(np.full(n, prob, dtype)).realize()
+        t = runtime.Tensor(np.ones(n, dtype)).realize()
+        loss = p.binary_crossentropy(t, reduction=reduction)
+        if reduction == 'sum':
+            loss = loss / n
+        grad, = loss.gradient(p)
+        loss.realize(grad)
+        np.testing.assert_array_equal(grad.numpy(), np.full(n, -1. / n / prob, dtype))
+
+
+def test_bce_mixed_precision_gradient_range(runtime):
+    p = runtime.Tensor(np.array([2.**-130, .25, 1.], 'float32')).realize()
+    t = runtime.Tensor(np.array([1., .5, 1.], 'float64')).realize()
+    loss = p.binary_crossentropy(t, reduction='sum')
+    grad, = loss.gradient(p)
+    loss.realize(grad)
+    np.testing.assert_allclose(grad.numpy(), [-np.finfo('float32').max, -4./3, -1.], rtol=2e-6)
+
+
+def test_bce_broadcast_gradient_before_narrowing(runtime):
+    # Both terms fit in half separately. Their sum only fits in float.
+    half = runtime.Tensor(np.array([2.**-16], 'float16')).realize()
+    p = half.float()
+    y = runtime.Tensor(np.array([[.75], [.5]], 'float16')).realize()
+    total = p.binary_crossentropy(y, reduction='sum')
+    wide, narrow = total.gradient(p, half)
+    direct, = half.binary_crossentropy(y, reduction='sum').gradient(half)
+    wide.realize(narrow, direct)
+    np.testing.assert_allclose(wide.numpy(), [-81919.25], rtol=2e-6)
+    np.testing.assert_array_equal(direct.numpy(), [0.])
+    # Casting to float before BCE makes the later half conversion an
+    # ordinary cast, with the same overflow as any other backward pass.
+    np.testing.assert_array_equal(narrow.numpy(), [-np.inf])
+
+
+
+@pytest.mark.parametrize("view", [lambda x: x, lambda x: x.T, lambda x: x.flip(1),
+                                  lambda x: x.contiguous(), lambda x: x.double()])
+def test_bce_explicit_float_gradient(runtime, view):
+    half = runtime.Tensor(np.full((2, 2), 2.**-19, 'float16')).realize()
+    p = view(half.float())
+    y = runtime.Tensor([1.]).realize()
+    wide, narrow = p.binary_crossentropy(y, reduction='sum').gradient(p, half)
+    np.testing.assert_array_equal(wide.numpy(), np.full((2, 2), -2.**19))
+    np.testing.assert_array_equal(narrow.numpy(), np.full((2, 2), -np.inf))
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_bce_shared_probability_views(runtime, wide):
+    T = runtime.Tensor
+    x = T(np.full((2, 2), 2.**-16, "float16")).realize()
+    p = x.float() if wide else x
+
+    def loss(view, label):
+        return view.binary_crossentropy(T(np.full((2, 2), label, "float16")), reduction="sum")
+
+    for view in (p, p.T, p.flip(1)):
+        # Each loss produces a representable derivative. Adding the two
+        # follows ordinary half arithmetic, including overflow.
+        for sign, expected in ((1, -np.inf), (-1, -16384.)):
+            total = loss(p, .75) + sign * loss(view, .5)
+            g, = total.gradient(x)
+            assert g.dtype == x.dtype
+            np.testing.assert_array_equal(g.numpy(), np.full((2, 2), expected))
+        # One derivative overflows at the BCE boundary only for a half input.
+        g, = (loss(p, 1.) - loss(view, .75)).gradient(x)
+        np.testing.assert_array_equal(g.numpy(), np.full((2, 2), -16384. if wide else 49152.))
+    # Ordinary cast gradients retain their original semantics.
+    other, = (x.float() * 2.**17).sum().gradient(x)
+    assert np.isposinf(other.numpy()).all()
+
+
+def test_bce_float_gradient_overflow_after_broadcast(runtime):
+    p = runtime.Tensor([2.**-127]).realize()
+    y = runtime.Tensor(np.ones((4, 1), 'float32')).realize()
+    grad, = p.binary_crossentropy(y, reduction='sum').gradient(p)
+    np.testing.assert_array_equal(grad.numpy(), [-np.finfo('float32').max])
+
+
+@pytest.mark.parametrize("factor", [1., -1., .25, 0., 4.])
+def test_bce_half_overflow_after_scaling(runtime, factor):
+    p = runtime.Tensor(np.array([2.**-19, 2.**-17, 2.**-15, 0., 1.], "float16")).realize()
+    y = runtime.Tensor(np.array([1., 1., 1., 0., 1.], "float16")).realize()
+    loss = p.binary_crossentropy(y, reduction="sum") * factor
+    grad, = loss.gradient(p)
+    loss.realize(grad)
+    assert loss.item() == np.float16(51*np.log(2)*factor)
+    expected = np.array([-2.**19, -2.**17, -2.**15, 1., -1.]) * factor
+    expected[np.abs(expected) >= 65520.] = 0.
+    np.testing.assert_array_equal(grad.numpy(), expected)
+
+
+def test_bce_half_after_broadcast(runtime):
+    p = runtime.Tensor(np.array([2.**-16], "float16")).realize()
+    y = runtime.Tensor(np.array([[.75], [.5]], "float16")).realize()
+    for reduction, expected in (("sum", 0.), ("mean", -40960.)):
+        loss = p.binary_crossentropy(y, reduction=reduction)
+        g, = loss.gradient(p)
+        loss.realize(g)
+        np.testing.assert_array_equal(g.numpy(), [expected])
+
+
+def test_bce_saturated_sigmoid_half(runtime):
+    x = runtime.Tensor(np.array([-16., -12., -11., 8., 17.], "float16")).realize()
+    y = runtime.Tensor(np.ones(5, "float16")).realize()
+    p = x.sigmoid()
+    loss = p.binary_crossentropy(y, reduction="sum") / 64
+    gx, gp = loss.gradient(x, p)
+    loss.realize(p, gx, gp)
+    probs = p.numpy().astype(float)
+    expected = np.divide(-1., probs * 64, out=np.zeros_like(probs), where=probs != 0)
+    expected[np.abs(expected) >= 65520.] = 0.
+    np.testing.assert_allclose(gp.numpy(), expected, rtol=.002)
+    np.testing.assert_allclose(gx.numpy(), expected * probs * (1.-probs), rtol=.002, atol=1e-7)
+    assert np.isfinite(loss.item())
+
+
+def test_bce_curvature_at_saturation(runtime):
+    p = runtime.Tensor([0., 1., .25]).realize()
+    t = runtime.Tensor([0., 1., .5]).realize()
+    grad, = p.binary_crossentropy(t, reduction='sum').gradient(p)
+    second, = grad.sum().gradient(p)
+    np.testing.assert_allclose(second.numpy(), [1., 1., 80./9], rtol=2e-6)
+
+
+def test_bce_broadcast_label_gradient(runtime):
+    p = runtime.Tensor([0., 1., .25, .875]).realize()
+    t = runtime.Tensor([[.1], [.5], [1.]]).realize()
+    grad, = p.binary_crossentropy(t, reduction='sum').gradient(t)
+    # Opposite saturated probabilities cancel before the broadcast reduction.
+    np.testing.assert_allclose(grad.numpy(), np.full((3, 1), np.log(3./7)), atol=1e-6)
+
+
+@pytest.mark.parametrize('dtype', ['float16', 'float32'])
+@pytest.mark.parametrize('jit', [False, True])
+def test_bce_sigmoid_training(runtime, dtype, jit):
+    from polygrad import TinyJit
+
+    # The first update saturates two predictions. The third one still trains.
+    features = np.array([32., -40., 1.], dtype)
+    w = runtime.Tensor(np.zeros_like(features)).realize()
+    y = runtime.Tensor(np.array([1., 0., 1.], dtype)).realize()
+
+    def step(x):
+        loss = (w*x).sigmoid().binary_crossentropy(y)
+        grad, = loss.gradient(w)
+        loss.realize(grad)
+        w.assign(w - .5*grad).realize()
+        return loss
+
+    run = TinyJit(step) if jit else step
+    reference = np.zeros(3)
+    for _ in range(4):
+        z = reference * features
+        expected = np.logaddexp(0., z * [-1., 1., -1.]).mean()
+        reference -= .5 * features * (1/(1+np.exp(-z)) - [1., 0., 1.]) / 3
+        loss = run(runtime.Tensor(features).realize())
+        tol = 2e-3 if dtype == 'float16' else 2e-6
+        np.testing.assert_allclose(loss.item(), expected, rtol=tol, atol=tol)
+        np.testing.assert_allclose(w.numpy(), reference, rtol=tol, atol=tol)
 
 
 def test_isclose_integral_preserves_large_integers_and_prevents_wrap(runtime):

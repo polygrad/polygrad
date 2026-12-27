@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-27",
-  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after the positive-zero selection change.",
+  "reviewed_on": "2026-12-28",
+  "basis": "Clang 14 text paths for 107 units. Rechecked diagnostic sites after the probability loss and gradient change.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -209,8 +209,8 @@
       "src/mixin/creation.h": "bd720570bac3fc5d3d61c02a7156bb37cce8d878fe4571537ea8dc3d4a902480",
       "src/mixin/elementwise.c": "a5b28122e94d646210c54958a0ae8b4c6b682980a1a65b1f37bf325033f6b40c",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
-      "src/mixin/gradient.c": "49017c9ab6ae23069610fec79776bfe6751baa269c81b73df942cebc9cb93948",
-      "src/mixin/gradient.h": "c1ff565e972de34db070db5da801c6504619d7892d1c3362ef6ad1af527839b4",
+      "src/mixin/gradient.c": "7cdd654a27306d360a8ec2b1a73337f69d92f5318042a3b4d9a4eb5eb3f56b78",
+      "src/mixin/gradient.h": "0e33a1c3d7a2e6d12c90deec45d26b793299f919e1803ac33e064f05c99034d4",
       "src/mixin/movement.c": "0444b6610e4ff188b47d9760b08c895c9cec59bfb24f13737887167049bce7d2",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",
       "src/mixin/special_license.h": "f8838c4316ea3166cad7806a396b52d72d43616a9d9cdc429618b3fe31d75b4b",
@@ -299,7 +299,7 @@
       "src/selection.c": "f5196fee99864fc4dce0bac158deef721ecb64792916439358004797b7c41dfe",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "42de9f7154cb691ae7ec95c5b39992a1b15757931f192bd2e60dac0cfae808c1",
-      "src/tensor.c": "9e49cbac7854631604622ec8a125e953d8d504338c51aef39793f0b79fda472d",
+      "src/tensor.c": "914bbe8a23a2aeb222728c9e0deb4a0365343cff9acd98baad491100affd2fc6",
       "src/tensor.h": "db046209232af3545d7a6e09075c9fbbd004095a8f0f6955a0a6b64b26e41a56",
       "src/tensor_internal.h": "03dccf9c955ae35756a01104d2e826e4baa06dcbbbe7e5d92c83902560625357",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
@@ -762,7 +762,7 @@
     },
     {
       "path": "src/mixin/gradient.c",
-      "line": 334,
+      "line": 337,
       "column": 14,
       "message": "Array access (from variable 'from') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -969,7 +969,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9863,
+      "line": 9865,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

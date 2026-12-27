@@ -9567,6 +9567,42 @@ async function runTensorTests(pg, createRuntime) {
     })
   }
 
+  await test('binaryCrossEntropy keeps saturated predictions finite', async () => {
+    const x = new Tensor([-120, 20, 0], {dtype: 'float32'}), y = new Tensor([0, 1, 1])
+    const loss = x.sigmoid().binaryCrossEntropy(y, 'none')
+    const [grad] = loss.sum().gradient(x)
+    assertClose(await loss.toArray(), [0, 0, Math.log(2)])
+    assertClose(await grad.toArray(), [0, 0, -.5])
+    const endpoints = new Tensor([0, 1, 0, 1])
+    const labels = new Tensor([1, 0, .25, .75])
+    assertClose(await endpoints.binaryCrossEntropy(labels, 'none').toArray(), [100, 100, 25, 25])
+    const certain = new Tensor([0, 1], {dtype: 'float32'})
+    const [slope] = certain.binaryCrossEntropy(new Tensor([0, 1]), 'sum').gradient(certain)
+    assertClose(await slope.toArray(), [1, -1])
+  })
+
+  await test('binaryCrossEntropy checks half gradient range after scaling', async () => {
+    const half = a => new Tensor(a, {dtype: 'float16'})
+    const p = half([2 ** -19, 2 ** -17, 2 ** -15, 0, 1])
+    const target = half([1, 1, 1, 0, 1])
+    for (const scale of [1, .25, -1, 0, 4]) {
+      const loss = p.binaryCrossEntropy(target, 'sum').mul(scale)
+      const [grad] = loss.gradient(p)
+      await loss.realizeAsync(grad)
+      assertClose(await grad.cast('float32').toArray(), [0, scale === .25 ? -32768 : 0,
+        scale === 4 ? 0 : -32768 * scale, scale, -scale])
+    }
+  })
+
+  await test('binaryCrossEntropy sums broadcast uses before checking the half range', async () => {
+    const p = new Tensor([2 ** -16], {dtype: 'float16'})
+    const y = new Tensor([[.75], [.5]], {dtype: 'float16'})
+    for (const [mode, expected] of [['sum', 0], ['mean', -40960]]) {
+      const [grad] = p.binaryCrossEntropy(y, mode).gradient(p)
+      assertClose(await grad.cast('float32').toArray(), [expected], 0)
+    }
+  })
+
   await test('binaryCrossEntropy', async () => {
     const pred = new Tensor([0.9, 0.1, 0.8])
     const target = new Tensor([1, 0, 1])

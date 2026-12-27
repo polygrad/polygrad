@@ -19,6 +19,9 @@
 #include "uop/upat.h"
 #include "tensor.h"
 #include "mixin/elementwise.h"
+#include "mixin/gradient.h"
+#include <float.h>
+#include <math.h>
 #include "device.h"
 #include "error.h"
 #include <stdio.h>
@@ -561,6 +564,40 @@ static bool stored_extremum_input(PolyUOp *values) {
          (poly_uop_is_buffer(base) || poly_uop_is_contiguous(base) || base->op == POLY_OP_COPY);
 }
 
+/* The floored log contributes zero below exp(-100). The other term
+ * still contributes at the endpoint. Scale before dividing so that
+ * mean(loss) can have a finite gradient even when 1/p overflows. */
+static PolyUOp *bce_gradient(PolyCtx *ctx, PolyUOp *loss, PolyUOp *g) {
+  PolyUOp *x = loss->src[1], *y = loss->src[2], *p = cast_to(ctx, x, loss->dtype);
+  if (!p) return NULL;
+  PolyUOp *one = ufix_like(ctx, p, 1.), *z = ufix_like(ctx, p, 0.);
+  /* A backend may flush exp(-100) to zero. Test the endpoint explicitly. */
+  PolyUOp *low = poly_uop_eq(ctx, p, z);
+  if (p->op != POLY_OP_CAST || !poly_dtype_eq(p->src[0]->dtype, POLY_FLOAT16)) {
+    PolyUOp *below = poly_uop_binop(ctx, POLY_OP_CMPLT, p, ufix_like(ctx, p, exp(-100.)));
+    low = poly_uop_binop(ctx, POLY_OP_OR, low, below);
+  }
+  PolyUOp *high = poly_uop_eq(ctx, p, one);
+  PolyUOp *a = poly_uop_where(ctx, low, one, p),
+          *b = poly_uop_where(ctx, high, one, poly_uop_sub(ctx, one, p));
+  PolyUOp *v = poly_uop_where(ctx, high, z, a);
+  PolyUOp *num = poly_uop_mul(ctx, g, poly_uop_sub(ctx, v, y)), *den = poly_uop_mul(ctx, a, b);
+  g = num && den ? poly_uop_alu2(ctx, POLY_OP_FDIV, num, den) : NULL;
+  /* Limit this loss's contribution once, after summing broadcast uses of x. */
+  if (!g || !(g = shape_gradient_edge(ctx, x, g))) return NULL;
+  PolyDType dt = x->dtype;
+  if (poly_dtype_eq(dt, POLY_FLOAT16)) {
+    /* 65520 is the first value that rounds to infinity in binary16. */
+    PolyUOp *v = poly_uop_binop(ctx, POLY_OP_MAX, g, poly_uop_elementwise_neg(ctx, g));
+    PolyUOp *fits = poly_uop_binop(ctx, POLY_OP_CMPLT, v, ufix_like(ctx, g, 65520.));
+    g = poly_uop_where(ctx, fits, g, zeros_like(ctx, g));
+  } else if (poly_dtype_eq(dt, POLY_FLOAT32)) {
+    PolyUOp *largest = ufix_like(ctx, g, FLT_MAX);
+    g = poly_uop_clamp_tensor(ctx, g, poly_uop_elementwise_neg(ctx, largest), largest);
+  }
+  return g ? cast_to(ctx, g, dt) : NULL;
+}
+
 /* Core gradient reverse pass. Builds the gradient map from loss backward.
  * When targets/n_targets are provided, only walks nodes on paths to targets
  * (port of tinygrad's _deepwalk). This prevents unsupported ops on
@@ -988,9 +1025,14 @@ static PolyMap *compute_gradient(
       GRAD_ADD(u->src[0], poly_uop_copy_to_device(ctx, g, device));
     } break;
 
-    /* pass-through (no realize barrier on gradient) */
-    case POLY_OP_CONTIGUOUS:
     case POLY_OP_NOOP:
+      if (u->n_src == 5 && poly_arg_eq(u->arg, poly_arg_str(POLY_BCE))) {
+        GRAD_ADD(u->src[1], bce_gradient(ctx, u, g));
+        GRAD_ADD(u->src[2], poly_uop_mul(ctx, g, poly_uop_sub(ctx, u->src[4], u->src[3])));
+        break;
+      }
+      /* fall through */
+    case POLY_OP_CONTIGUOUS:
     case POLY_OP_STAGE:
       GRAD_ADD(u->src[0], g);
       break;
