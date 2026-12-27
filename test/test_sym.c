@@ -3157,6 +3157,19 @@ static int sym_count_ops_in_root(PolyCtx *ctx, PolyUOp *root, PolyOps op) {
   return count;
 }
 
+TEST(sym, repeated_float_add_keeps_both_rounding_points) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", -2, 2, POLY_FLOAT32);
+  PolyUOp *y = Variable(ctx, "y", -33554432, 33554432, POLY_FLOAT32);
+  PolyUOp *sum = poly_uop_add(ctx, poly_uop_add(ctx, y, x), x);
+  PolyUOp *out = poly_graph_rewrite(ctx, sum, poly_symbolic());
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, out, POLY_OP_ADD), 2);
+  ASSERT_INT_EQ(sym_count_ops_in_root(ctx, out, POLY_OP_MUL), 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(sym, unused_reduction_dependency_keeps_loop_end) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buf = poly_test_program_param(ctx, POLY_INT32, 1, 0);

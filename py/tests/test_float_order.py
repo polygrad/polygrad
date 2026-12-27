@@ -13,6 +13,21 @@ def test_fused_division_by_product_factor():
         np.testing.assert_array_equal((product/y).numpy(), [np.nan, np.nan, np.nan, np.nan, 3.])
 
 
+@pytest.mark.parametrize('dtype,bits', [('float16', 11), ('float32', 24), ('float64', 53)])
+def test_repeated_float_add_rounds_each_sum(dtype, bits):
+    # At the precision boundary, adding one twice can differ from adding two.
+    a = np.array([2**bits, -(2**bits + 2)], dtype=dtype)
+    y, x = Tensor(a).realize(), Tensor(np.ones_like(a)).realize()
+    # Half arithmetic can run at float32 width. Compare repeated and distinct
+    # inputs in the same fused expression so the backend uses the same width.
+    z = Tensor(np.ones_like(a)).realize()
+    expected = ((y + x) + z).numpy()
+    if dtype != 'float16':
+        np.testing.assert_array_equal(expected, (a + 1) + 1)
+    np.testing.assert_array_equal(((y + x) + x).numpy(), expected)
+
+
+
 @pytest.mark.parametrize('dtype,large,small', [('float32', 80, -100), ('float64', 600, -800)])
 def test_floating_operand_grouping(dtype, large, small):
     # Each input is a separate buffer. Only the left-associated product overflows.
