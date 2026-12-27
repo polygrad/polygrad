@@ -1873,29 +1873,50 @@ static bool x86_graph_stack_base_lane(PolyUOp *u, PolyUOp **base, int *lane) {
   return true;
 }
 
+/* A value selected by its own comparison has two edges but one use
+ * outside the pair. Do not duplicate work for any other consumer. */
+static bool x86_pack_single_use(X86IselUseCtx *uses, PolyUOp *v) {
+  uintptr_t n = x86_isel_use_count(uses, v);
+  if (n != 2) return n == 1;
+  PolyUOp *cmp = poly_map_get(uses->single_consumer, poly_ptr_hash(v), v, poly_ptr_eq);
+  if (!cmp || !x86_op_is_comparison(cmp->op) || cmp->src[0] == cmp->src[1]) return false;
+  PolyUOp *use = x86_isel_single_consumer(uses, cmp);
+  return use && use->op == POLY_OP_WHERE && use->src[0] == cmp &&
+         (use->src[1] == v || use->src[2] == v);
+}
+
 /* PG-DIV-123. Restore elementwise SIMD only across four independent uses.
  * Selection visits each new operand STACK next, including nested arithmetic. */
 static PolyUOp *x86_pack_f32x4(PolyCtx *ctx, PolyUOp *u) {
-  PolyUOp *first = u->src[0], *src[2], *lanes[4];
+  PolyUOp *first = u->src[0], *src[4], *lanes[4];
   int n = first->n_src;
-  if (!(n == 2 && x86_float_bin_op(first->op, first->dtype, true)) &&
+  bool blend = n == 3 && first->op == POLY_OP_WHERE && x86_op_is_comparison(first->src[0]->op);
+  if (!blend && !(n == 2 && x86_float_bin_op(first->op, first->dtype, true)) &&
       !(n == 1 && (first->op == POLY_OP_SQRT || first->op == POLY_OP_TRUNC)))
     return NULL;
+  X86IselUseCtx *uses = poly_graph_rewrite_userctx();
   for (int i = 0; i < 4; i++) {
     PolyUOp *v = u->src[i];
     if (v->op != first->op || v->n_src != n || !x86_dtype_is_float_bits(v->dtype, 32) ||
-        x86_isel_use_count(poly_graph_rewrite_userctx(), v) != 1)
+        !x86_pack_single_use(uses, v))
+      return NULL;
+    if (blend &&
+        (v->src[0]->op != first->src[0]->op || x86_isel_single_consumer(uses, v->src[0]) != v))
       return NULL;
   }
-  for (int j = 0; j < n; j++) {
+  /* A blend packs both comparison operands followed by the two choices.
+   * Keep the mask in the vector register, without converting it to floats. */
+  for (int j = 0; j < n + blend; j++) {
     for (int i = 0; i < 4; i++) {
-      lanes[i] = u->src[i]->src[j];
+      PolyUOp *v = u->src[i];
+      lanes[i] = blend && j < 2 ? v->src[0]->src[j] : v->src[j - blend];
       if (!x86_dtype_is_float_bits(lanes[i]->dtype, 32) || poly_uop_ndim(ctx, lanes[i]) != 0)
         return NULL;
     }
     if (!(src[j] = poly_uop_stack(ctx, lanes, 4))) return NULL;
   }
-  return poly_uop_replace_src(ctx, first, src);
+  if (blend && !(src[1] = poly_uop_replace_src(ctx, first->src[0], src))) return NULL;
+  return poly_uop_replace_src(ctx, first, src + blend);
 }
 
 static PolyUOp *rule_x86_isel_stack_graph(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {

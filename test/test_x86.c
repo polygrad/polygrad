@@ -880,6 +880,56 @@ TEST_BACKEND(x86, packed_f32_arithmetic_and_shuffles) {
   PASS();
 }
 
+TEST_BACKEND(x86, packed_f32_comparisons_and_selections) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 4, 0);
+  PolyUOp *x = poly_uop_load(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 4, 1));
+  PolyUOp *y = poly_uop_load(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 4, 2));
+  PolyOps ops[] = {POLY_OP_CMPLT, POLY_OP_CMPEQ, POLY_OP_CMPNE};
+  for (int k = 0; k < 4; k++) {
+    PolyUOp *lanes[4];
+    for (int i = 0; i < 4; i++) {
+      PolyUOp *a = x86_lane(ctx, x, i), *b = x86_lane(ctx, y, i);
+      /* The quotient feeds both the comparison and its selection. */
+      PolyUOp *q = poly_uop2(ctx, POLY_OP_FDIV, POLY_FLOAT32, a, b, poly_arg_none());
+      PolyUOp *m = poly_uop2(ctx, ops[k == 3 ? i % 3 : k], POLY_BOOL, q, a, poly_arg_none());
+      lanes[i] = poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, m, q, a, poly_arg_none());
+    }
+    int n = 0, bytes = 0, divides = 0, compares = 0, selects = 0;
+    PolyUOp *store = poly_uop_store_val(ctx, out, poly_uop_stack(ctx, lanes, 4));
+    PolyUOp **lin = poly_linearize_x86_rewritten(ctx, poly_uop_sink1(ctx, store), &n);
+    ASSERT_NOT_NULL(lin);
+    for (int i = 0; i < n; i++) {
+      if (lin[i]->op != POLY_OP_INS) continue;
+      divides += lin[i]->arg.i == POLY_X86_VDIVPS;
+      compares += lin[i]->arg.i == POLY_X86_VCMPPS;
+      selects += lin[i]->arg.i == POLY_X86_VBLENDVPS;
+    }
+    uint8_t *code = poly_render_x86(lin, n, &bytes);
+    ASSERT_NOT_NULL(code);
+    PolyX86Program *prog = poly_compile_x86(code, bytes);
+    ASSERT_NOT_NULL(prog);
+    float a[] = {-0.f, 3.f, -5.f, NAN}, b[] = {-1.f, 2.f, 2.f, 1.f}, res[4];
+    void *args[] = {res, a, b};
+    ASSERT_INT_EQ(poly_x86_program_call(prog, args, 3), 0);
+    poly_x86_program_destroy(prog);
+    free(code);
+    free(lin);
+    for (int i = 0; i < 4; i++) {
+      float q = a[i] / b[i];
+      PolyOps op = ops[k == 3 ? i % 3 : k];
+      bool take = op == POLY_OP_CMPLT ? q < a[i] : op == POLY_OP_CMPEQ ? q == a[i] : q != a[i];
+      float want = take ? q : a[i];
+      ASSERT_TRUE(!memcmp(res + i, &want, sizeof(want)));
+    }
+    ASSERT_INT_EQ(compares, k < 3);
+    ASSERT_INT_EQ(divides, k < 3);
+    if (k < 3) ASSERT_INT_EQ(selects, 1);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, isel_complex_address_scales_current_index) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = poly_uop_variable(ctx, "a", poly_arg_int(0), poly_arg_int(0), POLY_INT32, 1, false);

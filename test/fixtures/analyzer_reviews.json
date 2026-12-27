@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-27",
-  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after excluding scalar parameters from buffer split tags.",
+  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after packing independent FP32 comparisons and selections.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -263,7 +263,7 @@
       "src/renderer/cstyle.c": "9a0db6ec9d536115bc676ce1587d6e2d253a144db237fd983c489b6760898ad7",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "b72770f2205c5c3653d0bcd8ed652a4b57c2ce18f1dcea308770b4ab75757ef8",
-      "src/renderer/isa/x86.c": "e09df6019b18383351af85a306764db5be665da68cc585b60637c4035d510997",
+      "src/renderer/isa/x86.c": "2403c33203c623c89a6a07cf709b6bca28a1fb39c49abe264141ecf8c0c1de26",
       "src/renderer/isa/x86.h": "29b26af180f72fa22b57cc37f315a069f108502306eabd15e2e3e581cb9ca84c",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "2387f9d182ca4d0462abd69d75f323dc3f69d6834b232ee7fd5568c63400650f",
@@ -843,7 +843,7 @@
     },
     {
       "path": "src/renderer/isa/x86.c",
-      "line": 5424,
+      "line": 5445,
       "column": 29,
       "message": "Dereference of null pointer",
       "checker": "core.NullDereference",
