@@ -596,8 +596,8 @@ TEST(sym_future, bool_add_is_or) {
   PASS();
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d symbolic.py:159-161. */
-TEST(sym_future, mul_div_cancel) {
+/* Cancelling the two x2 operands loses NaN for zero and infinite factors. */
+TEST(sym_future, mul_div_preserves_factors) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x =
       poly_uop_variable(ctx, "x", poly_arg_int(-100), poly_arg_int(100), POLY_FLOAT32, 1, false);
@@ -606,10 +606,9 @@ TEST(sym_future, mul_div_cancel) {
   PolyUOp *mul = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, x, x2, poly_arg_none());
   PolyUOp *reciprocal = poly_uop1(ctx, POLY_OP_RECIPROCAL, POLY_FLOAT32, x2, poly_arg_none());
   PolyUOp *div = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, mul, reciprocal, poly_arg_none());
-  PolyUOp *r = simplify(ctx, div);
-  int matched = (r == x);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, div, poly_symbolic_simple()), div);
+  ASSERT_PTR_EQ(simplify(ctx, div), div);
   poly_ctx_destroy(ctx);
-  ASSERT_TRUE(matched);
   PASS();
 }
 

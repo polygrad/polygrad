@@ -5,6 +5,14 @@ import pytest
 from polygrad import Tensor, TinyJit
 
 
+def test_fused_division_by_product_factor():
+    x = Tensor([1., 2., -13., 43., 3.]).realize()
+    y = Tensor([0., np.inf, -np.inf, -0., 2.]).realize()
+    for stored in (False, True):
+        product = (x*y).realize() if stored else x*y
+        np.testing.assert_array_equal((product/y).numpy(), [np.nan, np.nan, np.nan, np.nan, 3.])
+
+
 @pytest.mark.parametrize('dtype,large,small', [('float32', 80, -100), ('float64', 600, -800)])
 def test_floating_operand_grouping(dtype, large, small):
     # Each input is a separate buffer. Only the left-associated product overflows.

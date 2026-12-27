@@ -1025,59 +1025,28 @@ static PolyUOp *rule_double_logical_not(PolyCtx *ctx, PolyUOp *root, const PolyB
   return poly_bind(b, "x");
 }
 
-static bool positive_power_of_two(const PolyInt *value) {
-  if (!value || value->sign <= 0) return false;
-  bool seen = false;
-  for (size_t i = 0; i < value->n_limbs; i++) {
-    uint32_t limb = value->limbs[i];
-    if (limb == 0) continue;
-    if (seen || (limb & (limb - 1)) != 0) return false;
-    seen = true;
-  }
-  return seen;
-}
-
-static bool mask_covers_low_bits(PolyArg mask_arg, const PolyInt *low_bits) {
-  PolyInt mask = {0}, combined = {0}, minus_one = {0};
-  bool ok = poly_int_from_arg(&mask, mask_arg) &&
-            poly_int_bitwise(&combined, POLY_OP_OR, &mask, low_bits) &&
-            poly_int_from_i64(&minus_one, -1) && poly_int_cmp(&combined, &minus_one) == 0;
-  poly_int_free(&mask);
-  poly_int_free(&combined);
-  poly_int_free(&minus_one);
-  return ok;
-}
-
-/* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:138-141. */
+/* The mask must leave every bit above the cut intact. Shifting the
+ * mask avoids allocating a weak integer as wide as the shift count. */
 static PolyUOp *rule_drop_redundant_low_mask(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *x = poly_bind(b, "x");
-  PolyUOp *mask = poly_bind(b, "mask");
-  PolyUOp *amount = root && root->op == POLY_OP_SHR ? poly_bind(b, "k") : poly_bind(b, "c");
-  if (!root || !x || !mask || !amount || mask->op != POLY_OP_CONST || amount->op != POLY_OP_CONST ||
-      !arg_is_exact_integer(mask->arg) || !arg_is_exact_integer(amount->arg))
+  PolyUOp *x = poly_bind(b, "x"), *mask = poly_bind(b, "mask"), *amount = poly_bind(b, "k");
+  int64_t k;
+  if (!arg_is_exact_integer(mask->arg) || !poly_arg_integer_to_i64(amount->arg, &k) || k < 0)
     return NULL;
-
-  PolyInt low = {0}, amount_i = {0}, one = {0}, shifted = {0};
-  bool drop = false;
-  if (!poly_int_from_arg(&amount_i, amount->arg) || !poly_int_from_i64(&one, 1)) goto done;
-  if (root->op == POLY_OP_SHR) {
-    int64_t shift = 0;
-    if (!poly_int_to_i64(&amount_i, &shift) || shift < 0 ||
-        !poly_int_shl(&shifted, &one, (uint64_t)shift) || !poly_int_sub(&low, &shifted, &one))
-      goto done;
-  } else if (root->op == POLY_OP_FLOORDIV) {
-    if (!positive_power_of_two(&amount_i) || !poly_int_sub(&low, &amount_i, &one)) goto done;
+  if (poly_dtype_is_weak(x->dtype)) {
+    PolyInt m = {0}, high = {0};
+    int64_t v;
+    bool all = poly_int_from_arg(&m, mask->arg) && poly_int_shr(&high, &m, k) &&
+               poly_int_to_i64(&high, &v) && v == -1;
+    poly_int_free(&m);
+    poly_int_free(&high);
+    if (!all) return NULL;
   } else {
-    goto done;
+    int bits = x->dtype.bitsize;
+    if (k >= bits || bits > 64) return NULL;
+    uint64_t all = UINT64_MAX >> (64 - bits);
+    if (((~poly_arg_integer_to_u64_mod(mask->arg)) & all) >> k) return NULL;
   }
-  drop = mask_covers_low_bits(mask->arg, &low);
-
-done:
-  poly_int_free(&low);
-  poly_int_free(&amount_i);
-  poly_int_free(&one);
-  poly_int_free(&shifted);
-  return drop ? poly_uop2(ctx, root->op, root->dtype, x, amount, poly_arg_none()) : NULL;
+  return poly_uop2(ctx, root->op, root->dtype, x, amount, poly_arg_none());
 }
 
 /* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:155. */
@@ -1206,7 +1175,8 @@ static PolyUOp *rule_bool_or_const(PolyCtx *ctx, PolyUOp *root, const PolyBindin
  */
 static PolyUOp *rule_const_when_minmax_point(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (poly_uop_integer_division_may_fault(ctx, root)) return NULL;
+  if (poly_dtype_eq(root->dtype, POLY_VOID) || poly_uop_integer_division_may_fault(ctx, root))
+    return NULL;
   PolyTypedMinMax bounds = poly_uop_typed_minmax(ctx, root);
   /* PyConst equality precedes dtype.const. A floating projection can merge
    * adjacent integer endpoints on wasm32 and cannot carry a uint64 point. */
@@ -2297,6 +2267,30 @@ static PolyUOp *rule_after_end_single(PolyCtx *ctx, PolyUOp *root, const PolyBin
   return root && root->n_src == 1 ? root->src[0] : NULL;
 }
 
+/* A singleton RANGE folds to a constant in sym_simple. It no longer
+ * binds a loop in a surrounding END or REDUCE. */
+static PolyUOp *rule_remove_const_ranges(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  if (u->n_src < 2) return NULL;
+  PolyUOp *local[16] = {u->src[0]}, **src = local;
+  int n = 1;
+  for (int i = 1; i < u->n_src; i++) {
+    PolyUOp *x = u->src[i];
+    if (x->op == POLY_OP_CAST && x->n_src == 1) x = x->src[0];
+    if (x->op == POLY_OP_CONST) continue;
+    if (n == 16 && src == local) {
+      src = poly_compiler_malloc(u->n_src * sizeof(*src));
+      if (!src) return NULL;
+      memcpy(src, local, sizeof(local));
+    }
+    src[n++] = u->src[i];
+  }
+  PolyUOp *out =
+      n == u->n_src ? NULL
+                    : poly_uop_tagged_arg(ctx, u->op, u->dtype, src, n, u->arg, u->tag, u->tag_arg);
+  if (src != local) free(src);
+  return out;
+}
+
 static PolyUOp *rule_end_noop(PolyCtx *ctx, PolyUOp *end, const PolyBindings *b) {
   return end->src[0];
 }
@@ -2388,45 +2382,6 @@ static PolyUOp *rule_zero_div_zero(PolyCtx *ctx, PolyUOp *root, const PolyBindin
   /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:157. */
   (void)b;
   return poly_uop_const_like_float(ctx, root, NAN);
-}
-
-static PolyUOp *rule_zero_product_div_zero(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:158. */
-  (void)b;
-  return poly_uop_const_like_float(ctx, root, NAN);
-}
-
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:159-161. */
-static PolyUOp *rule_mul_reciprocal_cancel(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)ctx;
-  (void)root;
-  return poly_bind(b, "x");
-}
-
-/* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:461-463 factors
- * reciprocals so constants fold and repeated factors remain explicit. */
-static PolyUOp *rule_reciprocal_square(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  PolyUOp *x = poly_bind(b, "x");
-  PolyUOp *rx = x ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, x) : NULL;
-  return rx ? poly_uop_binop(ctx, POLY_OP_MUL, rx, rx) : NULL;
-}
-
-static PolyUOp *rule_reciprocal_cube(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  PolyUOp *x = poly_bind(b, "x");
-  PolyUOp *rx = x ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, x) : NULL;
-  PolyUOp *square = rx ? poly_uop_binop(ctx, POLY_OP_MUL, rx, rx) : NULL;
-  return square ? poly_uop_binop(ctx, POLY_OP_MUL, square, rx) : NULL;
-}
-
-static PolyUOp *rule_reciprocal_const_factor(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  PolyUOp *x = poly_bind(b, "x");
-  PolyUOp *c = poly_bind(b, "c");
-  PolyUOp *rx = x ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, x) : NULL;
-  PolyUOp *rc = c ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, c) : NULL;
-  return rx && rc ? poly_uop_binop(ctx, POLY_OP_MUL, rx, rc) : NULL;
 }
 
 static bool pow_const_double(PolyUOp *c, double *out) {
@@ -3444,18 +3399,6 @@ static PolyUOp *rule_combine_one_plus_coefficient(
   return scaled && y ? poly_uop_binop(ctx, POLY_OP_ADD, y, scaled) : scaled;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:240. */
-static PolyUOp *rule_combine_nested_division(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *x = poly_bind(b, "x"), *x2 = poly_bind(b, "x2"), *x3 = poly_bind(b, "x3");
-  if (!x || !x2 || !x3 || x2 == x3) return NULL;
-  PolyUOp *denominator = poly_uop_binop(ctx, POLY_OP_MUL, x2, x3);
-  PolyUOp *reciprocal =
-      denominator
-          ? poly_uop1(ctx, POLY_OP_RECIPROCAL, denominator->dtype, denominator, poly_arg_none())
-          : NULL;
-  return reciprocal ? poly_uop_binop(ctx, POLY_OP_MUL, x, reciprocal) : NULL;
-}
-
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:249-255. */
 static PolyUOp *rule_combine_where_binary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *c = poly_bind(b, "c"), *t = poly_bind(b, "t"), *tt = poly_bind(b, "tt");
@@ -3523,7 +3466,8 @@ static PolyUOp *rule_add_assoc_self(PolyCtx *ctx, PolyUOp *root, const PolyBindi
   (void)root;
   PolyUOp *y = poly_bind(b, "y");
   PolyUOp *x = poly_bind(b, "x");
-  PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
+  if (!poly_dtype_is_int(x->dtype)) return NULL;
+  PolyUOp *two = poly_uop_const_int(ctx, 2);
   PolyUOp *mul = two ? poly_uop_binop(ctx, POLY_OP_MUL, x, two) : NULL;
   return poly_uop_signed_arithmetic_fits(ctx, mul) ? poly_uop_binop(ctx, POLY_OP_ADD, y, mul)
                                                    : NULL;
@@ -3531,16 +3475,6 @@ static PolyUOp *rule_add_assoc_self(PolyCtx *ctx, PolyUOp *root, const PolyBindi
 
 static bool is_scalar_const_uop(PolyUOp *u) {
   return u && u->op == POLY_OP_CONST;
-}
-
-static bool const_uop_is_negative_one(PolyUOp *u) {
-  if (!is_scalar_const_uop(u)) return false;
-  if (u->arg.kind == POLY_ARG_FLOAT) return u->arg.f == -1.0;
-  if (!arg_is_exact_integer(u->arg)) return false;
-  PolyInt value = {0};
-  bool ret = poly_int_from_arg(&value, u->arg) && exact_int_is_i64(&value, -1);
-  poly_int_free(&value);
-  return ret;
 }
 
 static bool match_binary_one_const(PolyUOp *u, PolyUOp **out_x, PolyUOp **out_c) {
@@ -3558,10 +3492,6 @@ static bool match_binary_one_const(PolyUOp *u, PolyUOp **out_x, PolyUOp **out_c)
   return false;
 }
 
-/* Pinned tinygrad/uop/symbolic.py:242:
- *   x*c0 + x*c1 -> x*(c0+c1)
- * Keep this scoped to weak-index shape algebra: reassociating float terms can
- * change rounding, and this dependency group proves only as_shape parity. */
 /* tinygrad symbolic.py:
  *   (x:weakint + c).cast(signed_int) -> x.cast(signed_int) + c.cast(signed_int)
  *
@@ -3593,41 +3523,44 @@ static PolyUOp *rule_cast_index_add_const_to_add_casts(
   return poly_uop2(ctx, POLY_OP_ADD, root->dtype, x_cast, c_cast, poly_arg_none());
 }
 
-/* tinygrad symbolic.py:260-262
- *   x.alu(op, c1).alu(op, c2) -> x.alu(op, c1.alu(op, c2))
- * Implemented structurally for binary associative ops with one const in the
- * inner node and one const at the root, regardless of src ordering. */
-static PolyUOp *rule_assoc_fold_consts(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)b;
-  if (!root || root->n_src != 2) return NULL;
-  if (!poly_opset_has(POLY_GROUP_ASSOCIATIVE, root->op)) return NULL;
-
-  PolyUOp *inner = NULL, *c2 = NULL;
-  if (!match_binary_one_const(root, &inner, &c2)) return NULL;
-  if (!inner || inner->op != root->op || inner->n_src != 2) return NULL;
-
-  PolyUOp *x = NULL, *c1 = NULL;
-  if (!match_binary_one_const(inner, &x, &c1)) return NULL;
-
-  PolyArg operands[2] = {c1->arg, c2->arg};
-  PolyArg folded;
+/* Fold before narrowing. A new signed literal must be representable, and
+ * combining finite coefficients must not introduce infinity or NaN. */
+static PolyUOp *fold_rewrite_const(
+    PolyCtx *ctx,
+    PolyOps op,
+    PolyDType dtype,
+    PolyUOp *c,
+    PolyUOp *d
+) {
+  PolyArg args[] = {c->arg, d ? d->arg : poly_arg_none()}, value;
   PolyInt owned = {0};
-  if (!exec_symbolic_const_alu(root->op, root->dtype, operands, 2, false, &folded, &owned) ||
-      folded.kind == POLY_ARG_INVALID) {
-    poly_int_free(&owned);
-    return NULL;
-  }
-  PolyUOp *fc = poly_uop_const_like(ctx, c1, folded);
-  PolyUOp *ret = poly_uop2(ctx, root->op, root->dtype, x, fc, poly_arg_none());
+  bool valid = exec_symbolic_const_alu(op, dtype, args, d ? 2 : 1, false, &value, &owned) &&
+               value.kind != POLY_ARG_INVALID &&
+               (value.kind != POLY_ARG_FLOAT || isfinite(value.f));
+  if (valid && poly_dtype_is_int(dtype) && !poly_dtype_is_unsigned(dtype) &&
+      !poly_dtype_is_weak(dtype))
+    valid = bound_cmp(value, bound_int(dtype_min(dtype))) >= 0 &&
+            bound_cmp(value, bound_dtype_max(dtype)) <= 0;
+  PolyUOp *out = valid ? poly_uop_const_like(ctx, c, value) : NULL;
   poly_int_free(&owned);
-  return ret;
+  return out;
 }
 
-/* Pinned tinygrad/uop/symbolic.py:261:
- *   (c0 + x) < c1 -> x < (c1 - c0)
- * UPat builds commutative ADD patterns from both source permutations. The
- * matcher below does the same; keep the callback limited to exact constants
- * and use the shared unbounded-integer constant evaluator. */
+static PolyUPat *associative_constants(PolyOps op) {
+  return poly_upat_op2c(
+      op, poly_upat_op2c(op, poly_upat_any("x"), poly_upat_cvar("c1"), NULL), poly_upat_cvar("c2"),
+      NULL
+  );
+}
+
+static PolyUOp *rule_assoc_fold_consts(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  PolyUOp *x = poly_bind(b, "x");
+  if (root->op == POLY_OP_ADD && !poly_dtype_is_int(x->dtype)) return NULL;
+  PolyUOp *c =
+      fold_rewrite_const(ctx, root->op, root->dtype, poly_bind(b, "c1"), poly_bind(b, "c2"));
+  return c ? poly_uop2(ctx, root->op, root->dtype, x, c, poly_arg_none()) : NULL;
+}
+
 static PolyUOp *rule_cmplt_add_const_bound(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *x = poly_bind(b, "x");
   PolyUOp *c0 = poly_bind(b, "c0");
@@ -3637,100 +3570,32 @@ static PolyUOp *rule_cmplt_add_const_bound(PolyCtx *ctx, PolyUOp *root, const Po
       !poly_uop_signed_arithmetic_fits(ctx, root->src[0]))
     return NULL;
 
-  PolyArg operands[2] = {c1->arg, c0->arg};
-  PolyArg folded;
-  PolyInt owned = {0};
-  if (!exec_symbolic_const_alu(POLY_OP_SUB, c1->dtype, operands, 2, false, &folded, &owned) ||
-      folded.kind == POLY_ARG_INVALID) {
-    poly_int_free(&owned);
-    return NULL;
-  }
-  /* Do not create a new typed comparison literal that itself wraps. */
-  bool fits =
-      poly_dtype_is_weak(x->dtype) || (bound_cmp(bound_int(dtype_min(x->dtype)), folded) <= 0 &&
-                                       bound_cmp(folded, bound_dtype_max(x->dtype)) <= 0);
-  PolyUOp *bound = fits ? poly_uop_const_like(ctx, c1, folded) : NULL;
-  poly_int_free(&owned);
+  PolyUOp *bound = fold_rewrite_const(ctx, POLY_OP_SUB, x->dtype, c1, c0);
   return bound ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, x, bound, poly_arg_none()) : NULL;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:274-276. */
-static PolyUOp *rule_cmplt_mul_const_bound(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *x = poly_bind(b, "x"), *c0 = poly_bind(b, "c0"), *c1 = poly_bind(b, "c1");
-  if (!x || !c0 || !c1) return NULL;
-
-  PolyInt coefficient = {0}, bound = {0}, abs_coefficient = {0};
-  PolyInt one = {0}, neg_bound = {0}, quotient = {0}, remainder = {0}, ceil_bound = {0};
-  bool ok = poly_int_from_arg(&coefficient, c0->arg) && poly_int_from_arg(&bound, c1->arg) &&
-            poly_int_from_i64(&one, 1);
-  if (!ok || poly_int_is_zero(&coefficient)) goto done;
-  ok = coefficient.sign > 0 ? poly_int_copy(&abs_coefficient, &coefficient)
-                            : poly_int_neg(&abs_coefficient, &coefficient);
-  if (!ok || poly_int_cmp(&abs_coefficient, &one) <= 0 || !poly_int_neg(&neg_bound, &bound) ||
-      !poly_int_divmod(&quotient, &remainder, &neg_bound, &abs_coefficient, true) ||
-      !poly_int_neg(&ceil_bound, &quotient))
-    goto done;
-
-  PolyUOp *lhs = x;
-  if (coefficient.sign < 0) {
-    PolyUOp *negative_one = poly_uop_const_like_int(ctx, x, -1);
-    lhs = negative_one ? poly_uop_binop(ctx, POLY_OP_MUL, x, negative_one) : NULL;
-  }
-  PolyUOp *rhs = poly_uop_const_like(ctx, c1, poly_int_as_arg(&ceil_bound));
-  PolyUOp *ret =
-      lhs && rhs ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, lhs, rhs, poly_arg_none()) : NULL;
-  poly_int_free(&coefficient);
-  poly_int_free(&bound);
-  poly_int_free(&abs_coefficient);
-  poly_int_free(&one);
-  poly_int_free(&neg_bound);
-  poly_int_free(&quotient);
-  poly_int_free(&remainder);
-  poly_int_free(&ceil_bound);
-  return ret;
-
-done:
-  poly_int_free(&coefficient);
-  poly_int_free(&bound);
-  poly_int_free(&abs_coefficient);
-  poly_int_free(&one);
-  poly_int_free(&neg_bound);
-  poly_int_free(&quotient);
-  poly_int_free(&remainder);
-  poly_int_free(&ceil_bound);
-  return NULL;
-}
-
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:277-279. */
+/* The general lt_folding handles scaled expressions by their common
+ * divisor. Only positive floor divisors can be moved to the bound. */
 static PolyUOp *rule_cmplt_floordiv_const_bound(
     PolyCtx *ctx,
     PolyUOp *root,
     const PolyBindings *b
 ) {
   PolyUOp *x = poly_bind(b, "x"), *d = poly_bind(b, "d"), *c = poly_bind(b, "c");
-  if (!x || !d || !c) return NULL;
-  PolyInt divisor = {0}, limit = {0}, product = {0};
-  if (!poly_int_from_arg(&divisor, d->arg) || !poly_int_from_arg(&limit, c->arg) ||
-      poly_int_is_zero(&divisor) || !poly_int_mul(&product, &limit, &divisor)) {
-    poly_int_free(&divisor);
-    poly_int_free(&limit);
-    poly_int_free(&product);
-    return NULL;
-  }
-  PolyUOp *bound = poly_uop_const_like(ctx, c, poly_int_as_arg(&product));
-  PolyUOp *ret = divisor.sign > 0
-                     ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, x, bound, poly_arg_none())
-                     : poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, bound, x, poly_arg_none());
-  poly_int_free(&divisor);
-  poly_int_free(&limit);
-  poly_int_free(&product);
-  return ret;
+  if (bound_cmp(d->arg, bound_int(0)) <= 0) return NULL;
+  PolyUOp *bound = fold_rewrite_const(ctx, POLY_OP_MUL, POLY_WEAKINT, c, d);
+  return bound ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, x, bound, poly_arg_none()) : NULL;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:286. */
+/* Reversing both sides is valid only when neither negation wraps. */
 static PolyUOp *rule_reverse_negative_compare(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *x = poly_bind(b, "x"), *y = poly_bind(b, "y");
-  return x && y ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, y, x, poly_arg_none()) : NULL;
+  if (!poly_uop_signed_arithmetic_fits(ctx, root->src[0])) return NULL;
+  if (!y)
+    y = fold_rewrite_const(ctx, POLY_OP_NEG, x->dtype, root->src[1], NULL);
+  else if (!poly_uop_signed_arithmetic_fits(ctx, root->src[1]))
+    return NULL;
+  return y ? poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, y, x, poly_arg_none()) : NULL;
 }
 
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:201-212,287-288. */
@@ -3825,47 +3690,6 @@ static PolyUOp *rule_distribute_const_mul_over_add(
   return NULL;
 }
 
-/* Pinned tinygrad/uop/symbolic.py:250:
- *   -1 * (x + c) -> (-x) + (-c)
- *
- * This exact negation rule is intentionally separate from line 251's
- * weakint-only arbitrary-constant distribution. It applies to concrete ints
- * and floats too; the fixed -1 coefficient preserves floating-point
- * operation order while exposing the negated constant. */
-static PolyUOp *rule_distribute_negated_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)b;
-  if (!root || root->op != POLY_OP_MUL || root->n_src != 2) return NULL;
-
-  for (int swap = 0; swap < 2; swap++) {
-    PolyUOp *neg_one = root->src[swap];
-    PolyUOp *add = root->src[swap ^ 1];
-    if (!const_uop_is_negative_one(neg_one) || !add || add->op != POLY_OP_ADD || add->n_src != 2)
-      continue;
-
-    PolyUOp *x = NULL, *c = NULL;
-    if (!match_binary_one_const(add, &x, &c)) continue;
-
-    PolyArg operands[2] = {neg_one->arg, c->arg};
-    PolyArg folded;
-    PolyInt owned = {0};
-    if (!exec_symbolic_const_alu(POLY_OP_MUL, root->dtype, operands, 2, false, &folded, &owned) ||
-        folded.kind == POLY_ARG_INVALID) {
-      poly_int_free(&owned);
-      continue;
-    }
-
-    PolyUOp *neg_x = poly_uop2(ctx, POLY_OP_MUL, root->dtype, x, neg_one, poly_arg_none());
-    PolyUOp *neg_c = poly_uop_const_like(ctx, c, folded);
-    PolyUOp *ret = neg_x && neg_c
-                       ? poly_uop2(ctx, POLY_OP_ADD, root->dtype, neg_x, neg_c, poly_arg_none())
-                       : NULL;
-    poly_int_free(&owned);
-    return ret;
-  }
-
-  return NULL;
-}
-
 /* Pinned tinygrad/uop/symbolic.py:488, in the broader `sym` matcher:
  *   (x:weakint + y) * c -> x*c + y*c
  *
@@ -3894,19 +3718,6 @@ static PolyUOp *rule_sym_distribute_weak_mul_over_add(
     return poly_uop2(ctx, POLY_OP_ADD, root->dtype, lhs, rhs, poly_arg_none());
   }
   return NULL;
-}
-
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:443-444. UPat's repeated
- * child binds only uniform STACK sources; C checks that condition directly. */
-static PolyUOp *sym_reorder_alu_stack(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *xs = poly_bind(b, "xs"), *ys = poly_bind(b, "ys");
-  if (!root || !xs || !ys || xs->n_src <= 0 || ys->n_src <= 0) return NULL;
-  for (int i = 1; i < xs->n_src; i++)
-    if (xs->src[i] != xs->src[0]) return NULL;
-  for (int i = 1; i < ys->n_src; i++)
-    if (ys->src[i] != ys->src[0]) return NULL;
-  PolyUOp *alu = poly_uop_alu2(ctx, root->op, xs->src[0], ys->src[0]);
-  return alu ? poly_uop1(ctx, POLY_OP_STACK, alu->dtype, alu, poly_arg_none()) : NULL;
 }
 
 static bool sym_const_branch(PolyUOp *u) {
@@ -3940,21 +3751,21 @@ static PolyUOp *sym_unary_const_where(PolyCtx *ctx, PolyUOp *root, const PolyBin
   );
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:453,459. */
 static PolyUOp *sym_store_noop(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  (void)b;
-  return poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
+  /* Elide the transfer while retaining effects in the address. */
+  PolyUOp *noop = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
+  return noop ? poly_uop_after(ctx, noop, poly_bind(b, "index")) : NULL;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:454-461 moves a STORE
- * condition into the INDEX validity and stores only the live value. */
+/* Move the condition into INDEX validity, inverting it when the true
+ * branch simply loads the destination. */
 static PolyUOp *sym_gate_store(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)root;
   PolyUOp *index = poly_bind(b, "index");
   PolyUOp *gate = poly_bind(b, "gate");
   PolyUOp *value = poly_bind(b, "value");
-  if (!index || index->n_src < 2 || !gate || !value) return NULL;
+  if (!index || index->n_src != 2 || !gate || !value) return NULL;
+  if (poly_bind(b, "old")) gate = poly_uop_logical_not(ctx, gate);
   PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), index->src[1]->dtype);
   PolyUOp *valid = invalid ? poly_uop3(
                                  ctx, POLY_OP_WHERE, index->src[1]->dtype, gate, index->src[1],
@@ -3966,17 +3777,6 @@ static PolyUOp *sym_gate_store(PolyCtx *ctx, PolyUOp *root, const PolyBindings *
             : NULL;
   return gated_index ? poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, gated_index, value, poly_arg_none())
                      : NULL;
-}
-
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:473 distributes only the
- * exact -1 coefficient; the broader weakint coefficient rule follows it. */
-static PolyUOp *sym_distribute_negated_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *x = poly_bind(b, "x"), *y = poly_bind(b, "y"), *neg_one = poly_bind(b, "neg_one");
-  if (!root || !x || !y || !const_uop_is_negative_one(neg_one)) return NULL;
-  PolyUOp *neg_x = poly_uop2(ctx, POLY_OP_MUL, root->dtype, x, neg_one, poly_arg_none());
-  PolyUOp *neg_y = poly_uop2(ctx, POLY_OP_MUL, root->dtype, y, neg_one, poly_arg_none());
-  return neg_x && neg_y ? poly_uop2(ctx, POLY_OP_ADD, root->dtype, neg_x, neg_y, poly_arg_none())
-                        : NULL;
 }
 
 /* Pinned tinygrad symbolic.py:286-287
@@ -4619,116 +4419,74 @@ PolyUOp *poly_uop_divides(PolyCtx *ctx, PolyUOp *u, int64_t factor) {
   return result;
 }
 
-/* Pinned tinygrad/uop/symbolic.py:174-178 lt_folding. For
- *   sum(non-unit-factor terms) + remainder < c
- * divide the non-unit terms and c by their GCD d when the exact remainder
- * range lies in [0,d). */
+/* v0.15 lt_folding: for d*y+p < c, both endpoints of p must give
+ * the same ceil((c-p)/d). Compute it as -floor((p-c)/d), including
+ * negative thresholds and weak integers wider than int64. */
 static PolyUOp *rule_lt_folding(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)b;
-  if (!ctx || !root || root->op != POLY_OP_CMPLT || root->n_src != 2) return NULL;
-  PolyUOp *x = root->src[0], *c = root->src[1];
-  if (!poly_dtype_eq(x->dtype, POLY_WEAKINT) || c->op != POLY_OP_CONST ||
-      (c->arg.kind != POLY_ARG_INT && c->arg.kind != POLY_ARG_BIGINT))
-    return NULL;
-
-  PolyInt c_value = {0}, divisor = {0}, one = {0}, zero = {0};
-  if (!poly_int_from_arg(&c_value, c->arg) || c_value.sign <= 0 ||
-      !poly_int_copy(&divisor, &c_value) || !poly_int_from_i64(&one, 1) ||
-      !poly_int_from_i64(&zero, 0))
-    goto cleanup;
-
+  PolyUOp *x = root->src[0], *c = root->src[1], *out = NULL;
+  if (!arg_is_exact_integer(c->arg)) return NULL;
   PolyAddTermList terms;
   add_term_list_init(&terms);
-  if (!collect_add_terms(x, &terms) || terms.count == 0) {
-    add_term_list_free(&terms);
-    goto cleanup;
-  }
-  PolyUOp **unit = poly_compiler_calloc((size_t)terms.count, sizeof(*unit));
-  PolyUOp **non_unit = poly_compiler_calloc((size_t)terms.count, sizeof(*non_unit));
-  if (!unit || !non_unit) {
-    free(unit);
-    free(non_unit);
-    add_term_list_free(&terms);
-    goto cleanup;
-  }
-  int n_unit = 0, n_non_unit = 0;
-  bool proved = true;
+  PolyInt divisor = {0}, value = {0}, lo = {0}, hi = {0}, lower = {0}, upper = {0}, threshold = {0};
+  if (!collect_add_terms(x, &terms)) goto done;
+
+  /* Partition the existing term list, keeping the scaled terms in order. */
+  int n = 0;
   for (int i = 0; i < terms.count; i++) {
-    PolyInt factor = {0};
-    if (!lt_uop_const_factor(terms.items[i], &factor)) {
-      proved = false;
-      poly_int_free(&factor);
-      break;
+    PolyUOp *t = terms.items[i], *base, *coefficient;
+    if (t->op != POLY_OP_MUL || !match_binary_one_const(t, &base, &coefficient)) continue;
+    PolyInt f = {0}, gcd = {0};
+    bool ok = poly_int_from_arg(&f, coefficient->arg);
+    if (ok && lt_poly_int_is_one(&f)) {
+      poly_int_free(&f);
+      continue;
     }
-    if (lt_poly_int_is_one(&factor)) {
-      unit[n_unit++] = terms.items[i];
-    } else {
-      PolyInt gcd = {0};
-      non_unit[n_non_unit++] = terms.items[i];
-      if (!lt_poly_int_gcd(&gcd, &divisor, &factor)) {
-        proved = false;
-        poly_int_free(&factor);
-        break;
-      }
-      poly_int_free(&divisor);
-      divisor = gcd;
-    }
-    poly_int_free(&factor);
+    ok = ok && lt_poly_int_gcd(&gcd, &divisor, &f);
+    poly_int_free(&f);
+    poly_int_free(&divisor);
+    divisor = gcd;
+    if (!ok || lt_poly_int_is_one(&divisor)) goto done;
+    terms.items[i] = terms.items[n];
+    terms.items[n++] = t;
   }
-
-  PolyUOp *ret = NULL;
-  if (proved && n_non_unit > 0 && poly_int_cmp(&divisor, &one) > 0) {
-    PolyInt remainder_min = {0}, remainder_max = {0};
-    proved = poly_int_from_i64(&remainder_min, 0) && poly_int_from_i64(&remainder_max, 0);
-    for (int i = 0; proved && i < n_unit; i++) {
-      ExactIntRange range = {0};
-      PolyInt next_min = {0}, next_max = {0};
-      proved = exact_int_range(ctx, unit[i], &range) &&
-               poly_int_add(&next_min, &remainder_min, &range.lo) &&
-               poly_int_add(&next_max, &remainder_max, &range.hi);
-      exact_int_range_free(&range);
-      if (proved) {
-        poly_int_free(&remainder_min);
-        poly_int_free(&remainder_max);
-        remainder_min = next_min;
-        remainder_max = next_max;
-      } else {
-        poly_int_free(&next_min);
-        poly_int_free(&next_max);
-      }
-    }
-    if (proved && poly_int_cmp(&remainder_min, &zero) >= 0 &&
-        poly_int_cmp(&remainder_max, &divisor) < 0) {
-      PolyUOp *non_unit_sum = uop_sum_terms(ctx, x->dtype, non_unit, n_non_unit);
-      PolyUOp *divided = lt_uop_divides(ctx, non_unit_sum, &divisor);
-      PolyInt quotient = {0}, rem = {0};
-      if (divided && poly_int_divmod(&quotient, &rem, &c_value, &divisor, false) &&
-          poly_int_is_zero(&rem)) {
-        PolyUOp *bound = poly_uop_const_like(ctx, c, poly_int_as_arg(&quotient));
-        if (bound)
-          ret = poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, divided, bound, poly_arg_none());
-      }
-      poly_int_free(&quotient);
-      poly_int_free(&rem);
-    }
-    poly_int_free(&remainder_min);
-    poly_int_free(&remainder_max);
+  if (!n || poly_int_is_zero(&divisor) || !poly_int_from_arg(&value, c->arg) ||
+      !poly_int_neg(&lo, &value) || !poly_int_copy(&hi, &lo))
+    goto done;
+  for (int i = n; i < terms.count; i++) {
+    ExactIntRange p = {0};
+    PolyInt next_lo = {0}, next_hi = {0};
+    bool ok = exact_int_range(ctx, terms.items[i], &p) && poly_int_add(&next_lo, &lo, &p.lo) &&
+              poly_int_add(&next_hi, &hi, &p.hi);
+    exact_int_range_free(&p);
+    poly_int_free(&lo);
+    poly_int_free(&hi);
+    lo = next_lo;
+    hi = next_hi;
+    if (!ok) goto done;
   }
-  free(unit);
-  free(non_unit);
+  if (!exact_int_div(&lower, &lo, &divisor, true, false) ||
+      !exact_int_div(&upper, &hi, &divisor, true, false) || poly_int_cmp(&lower, &upper) ||
+      !poly_int_neg(&threshold, &lower))
+    goto done;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *base, *coefficient;
+    if (!match_binary_one_const(terms.items[i], &base, &coefficient)) goto done;
+    PolyUOp *scale = lt_uop_divides(ctx, coefficient, &divisor);
+    if (!scale || !(terms.items[i] = poly_uop_mul(ctx, base, scale))) goto done;
+  }
+  PolyUOp *lhs = uop_sum_terms(ctx, x->dtype, terms.items, n);
+  PolyUOp *bound = poly_uop_const_like(ctx, c, poly_int_as_arg(&threshold));
+  if (lhs && bound) out = poly_uop2(ctx, POLY_OP_CMPLT, root->dtype, lhs, bound, poly_arg_none());
+done:
   add_term_list_free(&terms);
-  poly_int_free(&c_value);
   poly_int_free(&divisor);
-  poly_int_free(&one);
-  poly_int_free(&zero);
-  return ret;
-
-cleanup:
-  poly_int_free(&c_value);
-  poly_int_free(&divisor);
-  poly_int_free(&one);
-  poly_int_free(&zero);
-  return NULL;
+  poly_int_free(&value);
+  poly_int_free(&lo);
+  poly_int_free(&hi);
+  poly_int_free(&lower);
+  poly_int_free(&upper);
+  poly_int_free(&threshold);
+  return out;
 }
 
 static PolyUOp *uop_sum_scaled_bases_raw(
@@ -5742,12 +5500,24 @@ cleanup:
   return ret;
 }
 
-/* WHERE(a, WHERE(b, c, d), d) → WHERE(AND(a, b), c, d).  Ref: tinygrad line 117 */
+static PolyUOp *rule_bool_absorb(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  return poly_uop_alu2(ctx, POLY_OP_AND, poly_bind(b, "y"), poly_bind(b, "x"));
+}
+
+static PolyUOp *rule_gated_nonzero(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  PolyUOp *x = poly_bind(b, "x");
+  return poly_uop_alu2(
+      ctx, POLY_OP_AND, poly_bind(b, "gate"),
+      poly_uop_ne(ctx, x, poly_uop_const_like_int(ctx, x, 0))
+  );
+}
+
 static PolyUOp *rule_nested_where(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *a = poly_bind(b, "a");
   PolyUOp *bb = poly_bind(b, "b");
   PolyUOp *c = poly_bind(b, "c");
   PolyUOp *d = poly_bind(b, "d");
+  if (root->src[1]->src[1] == d) bb = poly_uop_logical_not(ctx, bb);
   PolyUOp *cond = poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, a, bb, poly_arg_none());
   return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, cond, c, d, poly_arg_none());
 }
@@ -5762,26 +5532,14 @@ static PolyUOp *rule_nested_where_or(PolyCtx *ctx, PolyUOp *root, const PolyBind
   return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, cond, c, d, poly_arg_none());
 }
 
-/* tinygrad symbolic.py: clean up singleton GROUP wrappers that appear after
- * store splitting/devectorization. Keeping GROUP(x) structurally distinct adds
- * a spurious late node compared to tinygrad's linearize path. */
-static PolyUOp *rule_group_singleton(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)ctx;
-  (void)b;
-  if (!root || root->op != POLY_OP_GROUP || root->n_src != 1) return NULL;
-  return root->src[0];
-}
-
+/* The SINK may also contain GROUP children from older serialized programs. */
 static bool sink_like_child(PolyUOp *u) {
   return u && (u->op == POLY_OP_NOOP || u->op == POLY_OP_STACK || u->op == POLY_OP_SINK ||
                u->op == POLY_OP_GROUP || u->op == POLY_OP_AFTER);
 }
 
-/* Current tinygrad symbolic.py:431-439 flattens effect-group carriers only in
- * pm_clean_up_group_sink, after the ordinary symbolic rules have finished. */
 static PolyUOp *rule_clean_up_group_sink(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || (root->op != POLY_OP_SINK && root->op != POLY_OP_GROUP)) return NULL;
   int n_src = 0;
   bool changed = false;
   for (int i = 0; i < root->n_src; i++) {
@@ -5791,9 +5549,7 @@ static PolyUOp *rule_clean_up_group_sink(PolyCtx *ctx, PolyUOp *root, const Poly
      * optional flattening before accumulation/allocation can overflow. */
     if (count > UINT16_MAX - n_src) return NULL;
     n_src += count;
-    if (sink_like_child(src)) {
-      changed = true;
-    }
+    changed |= sink_like_child(src);
   }
   if (!changed) return NULL;
   PolyUOp **src = n_src ? poly_compiler_malloc((size_t)n_src * sizeof(*src)) : NULL;
@@ -5861,11 +5617,8 @@ static _Thread_local PolyPatternMatcher *g_pm_remove_invalid = NULL;
 
 PolyPatternMatcher *poly_pm_clean_up_group_sink(void) {
   if (g_pm_clean_up_group_sink) return g_pm_clean_up_group_sink;
-  PolyOpSet sink_group =
-      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_SINK), POLY_OP_GROUP);
   PolyRule rules[] = {
-      {poly_upat_op1(POLY_OP_GROUP, poly_upat_any("x"), NULL), rule_group_singleton},
-      {poly_upat_ops(sink_group, NULL, 0, "root"), rule_clean_up_group_sink},
+      {poly_upat_op(POLY_OP_SINK, NULL, 0, "root"), rule_clean_up_group_sink},
   };
   g_pm_clean_up_group_sink = poly_pm_thread_cache_scoped(
       &g_pm_clean_up_group_sink, poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])))
@@ -5971,6 +5724,16 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
   PolyDType uint32_dtype[] = {POLY_UINT32};
   PolyDType uint64_dtype[] = {POLY_UINT64};
 
+  PolyOpSet point_ops = {{0, 0}};
+  PolyOps point_op_values[] = {
+      POLY_OP_CMPLT,    POLY_OP_CMPEQ, POLY_OP_CMPNE,  POLY_OP_FLOORDIV,
+      POLY_OP_FLOORMOD, POLY_OP_PARAM, POLY_OP_EXTERN, POLY_OP_SPECIAL,
+  };
+  for (size_t i = 0; i < sizeof(point_op_values) / sizeof(point_op_values[0]); i++)
+    point_ops = poly_opset_add(point_ops, point_op_values[i]);
+
+  PolyOpSet end_reduce =
+      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_END), POLY_OP_REDUCE);
   PolyOpSet binary_no_threefry = POLY_GROUP_BINARY;
   binary_no_threefry.bits[POLY_OP_THREEFRY / 64] &= ~((uint64_t)1 << (POLY_OP_THREEFRY % 64));
   PolyOpSet cast_set =
@@ -6039,8 +5802,7 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
       uint64_dtype, 1
   );
 
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:109-191, one C row
-   * per ordered PatternMatcher row. */
+  /* v0.15 sym_simple. C dispatches ALU constant folding by arity. */
   PolyRule rules[] = {
       {poly_upat_ops2c(add_xor_or, poly_upat_any("x"), poly_upat_const_val(poly_arg_int(0)), NULL),
        rule_identity},
@@ -6059,7 +5821,10 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
        ),
        rule_div_neg1},
       {poly_upat_op2c(
-           POLY_OP_XOR, poly_upat_op2c(POLY_OP_XOR, poly_upat_any("x"), poly_upat_any("y"), NULL),
+           POLY_OP_XOR,
+           poly_upat_op2c(
+               POLY_OP_XOR, poly_upat_any("x"), poly_upat_dtype("y", weakint_dtype, 1), NULL
+           ),
            poly_upat_any("y"), NULL
        ),
        rule_xor_cancel},
@@ -6127,12 +5892,6 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            poly_upat_cvar("k"), NULL
        ),
        rule_drop_redundant_low_mask},
-      {poly_upat_op2(
-           POLY_OP_FLOORDIV,
-           poly_upat_op2c(POLY_OP_AND, poly_upat_any("x"), poly_upat_cvar("mask"), NULL),
-           poly_upat_cvar("c"), NULL
-       ),
-       rule_drop_redundant_low_mask},
       {poly_upat_ops2(
            poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CMPEQ), POLY_OP_CMPNE),
            poly_upat_dtype("x", integer_bool_dtypes, 10),
@@ -6156,6 +5915,12 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            poly_upat_ops(constant_fold_value_set, NULL, 0, NULL), "a"
        ),
        rule_const_fold_ternary},
+      {associative_constants(POLY_OP_ADD), rule_assoc_fold_consts},
+      {associative_constants(POLY_OP_MUL), rule_assoc_fold_consts},
+      {associative_constants(POLY_OP_MAX), rule_assoc_fold_consts},
+      {associative_constants(POLY_OP_XOR), rule_assoc_fold_consts},
+      {associative_constants(POLY_OP_OR), rule_assoc_fold_consts},
+      {associative_constants(POLY_OP_AND), rule_assoc_fold_consts},
       {poly_upat_op2(
            POLY_OP_MUL, poly_upat_dtype("x", bool_dtype, 1), poly_upat_dtype("y", bool_dtype, 1),
            NULL
@@ -6176,19 +5941,6 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_const_val(poly_arg_int(0)), NULL), NULL
        ),
        rule_zero_div_zero},
-      {poly_upat_op2c(
-           POLY_OP_MUL,
-           poly_upat_op2c(
-               POLY_OP_MUL, poly_upat_any("x"), poly_upat_const_val(poly_arg_int(0)), NULL
-           ),
-           poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_const_val(poly_arg_int(0)), NULL), NULL
-       ),
-       rule_zero_product_div_zero},
-      {poly_upat_op2c(
-           POLY_OP_MUL, poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_any("x2"), NULL),
-           poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_any("x2"), NULL), NULL
-       ),
-       rule_mul_reciprocal_cancel},
       {poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_const_val(poly_arg_int(0)), NULL),
        rule_mul_zero},
       {poly_upat_ops(cast_set, NULL, 0, "root"), rule_cast_noop},
@@ -6218,22 +5970,10 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            "w"
        ),
        rule_where_const_gate},
-      {poly_upat_op3(
-           POLY_OP_WHERE, poly_upat_any("a"),
-           poly_upat_op3(
-               POLY_OP_WHERE, poly_upat_any("b"), poly_upat_any("c"), poly_upat_any("d"), NULL
-           ),
-           poly_upat_any("d"), NULL
-       ),
-       rule_nested_where},
-      {poly_upat_op3(
-           POLY_OP_WHERE, poly_upat_any("a"), poly_upat_any("c"),
-           poly_upat_op3(
-               POLY_OP_WHERE, poly_upat_any("b"), poly_upat_any("c"), poly_upat_any("d"), NULL
-           ),
-           NULL
-       ),
-       rule_nested_where_or},
+      {poly_upat_ops(point_ops, NULL, 0, "x"), rule_const_when_minmax_point},
+      {poly_upat_op1(POLY_OP_RANGE, poly_upat_or_casted(poly_upat_cvar(NULL)), "x"),
+       rule_const_when_minmax_point},
+      {poly_upat_ops(end_reduce, NULL, 0, "x"), rule_remove_const_ranges},
   };
 
   int n = sizeof(rules) / sizeof(rules[0]);
@@ -6291,19 +6031,25 @@ PolyPatternMatcher *poly_symbolic(void) {
       POLY_UINT8, POLY_UINT16, POLY_UINT32, POLY_UINT64,  POLY_INT8,
       POLY_INT16, POLY_INT32,  POLY_INT64,  POLY_WEAKINT,
   };
+  PolyDType signed_dtypes[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64, POLY_WEAKINT};
   PolyOpSet after_end = {{0, 0}};
   after_end = poly_opset_add(after_end, POLY_OP_AFTER);
   after_end = poly_opset_add(after_end, POLY_OP_END);
-  PolyOpSet point_ops = {{0, 0}};
-  PolyOps point_op_values[] = {
-      POLY_OP_CMPLT, POLY_OP_CMPEQ, POLY_OP_CMPNE, POLY_OP_FLOORDIV,
-      POLY_OP_FLOORMOD, POLY_OP_PARAM, POLY_OP_SPECIAL,
-  };
-  for (size_t i = 0; i < sizeof(point_op_values) / sizeof(point_op_values[0]); i++)
-    point_ops = poly_opset_add(point_ops, point_op_values[i]);
-
   PolyRule rules[] = {
-      /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:228-309, in order. */
+      /* v0.15 uop/symbolic.py, symbolic. */
+      {poly_upat_op2c(
+           POLY_OP_AND,
+           poly_upat_op2c(
+               POLY_OP_OR,
+               poly_upat_op2c(
+                   POLY_OP_CMPEQ, poly_upat_dtype("x", bool_dtype, 1),
+                   poly_upat_const_val(poly_arg_bool(false)), NULL
+               ),
+               poly_upat_any("y"), NULL
+           ),
+           poly_upat_any("x"), NULL
+       ),
+       rule_bool_absorb},
       {poly_upat_op2c(
            POLY_OP_OR, poly_upat_dtype("x", bool_dtype, 1),
            poly_upat_op2c(
@@ -6352,16 +6098,6 @@ PolyPatternMatcher *poly_symbolic(void) {
            poly_upat_any("x"), NULL
        ),
        rule_add_assoc_self},
-      {poly_upat_op2c(
-           POLY_OP_MUL,
-           poly_upat_op2c(
-               POLY_OP_MUL, poly_upat_any("x"),
-               poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_any("x2"), NULL), NULL
-           ),
-           poly_upat_op1(POLY_OP_RECIPROCAL, poly_upat_any("x3"), NULL), NULL
-       ),
-       rule_combine_nested_division},
-      {poly_upat_op(POLY_OP_MUL, NULL, 0, "mul"), rule_distribute_negated_add},
       {poly_upat_op(POLY_OP_MUL, NULL, 0, "mul"), rule_distribute_const_mul_over_add},
       {poly_upat_op3(
            POLY_OP_WHERE,
@@ -6377,6 +6113,43 @@ PolyPatternMatcher *poly_symbolic(void) {
            poly_upat_any("f"), NULL
        ),
        rule_fold_where_closure},
+      {poly_upat_op2c(
+           POLY_OP_CMPEQ,
+           poly_upat_op2c(
+               POLY_OP_CMPEQ,
+               poly_upat_op3(
+                   POLY_OP_WHERE, poly_upat_any("gate"), poly_upat_any("x"),
+                   poly_upat_const_val(poly_arg_int(0)), NULL
+               ),
+               poly_upat_const_val(poly_arg_int(0)), NULL
+           ),
+           poly_upat_const_val(poly_arg_bool(false)), NULL
+       ),
+       rule_gated_nonzero},
+      {poly_upat_op3(
+           POLY_OP_WHERE, poly_upat_any("a"),
+           poly_upat_op3(
+               POLY_OP_WHERE, poly_upat_any("b"), poly_upat_any("c"), poly_upat_any("d"), NULL
+           ),
+           poly_upat_any("d"), NULL
+       ),
+       rule_nested_where},
+      {poly_upat_op3(
+           POLY_OP_WHERE, poly_upat_any("a"),
+           poly_upat_op3(
+               POLY_OP_WHERE, poly_upat_any("b"), poly_upat_any("d"), poly_upat_any("c"), NULL
+           ),
+           poly_upat_any("d"), NULL
+       ),
+       rule_nested_where},
+      {poly_upat_op3(
+           POLY_OP_WHERE, poly_upat_any("a"), poly_upat_any("c"),
+           poly_upat_op3(
+               POLY_OP_WHERE, poly_upat_any("b"), poly_upat_any("c"), poly_upat_any("d"), NULL
+           ),
+           NULL
+       ),
+       rule_nested_where_or},
       {poly_upat_ops2(
            POLY_GROUP_BINARY,
            poly_upat_op3(
@@ -6416,9 +6189,6 @@ PolyPatternMatcher *poly_symbolic(void) {
            NULL
        ),
        rule_combine_complementary_where},
-      {poly_upat_ops(point_ops, NULL, 0, "x"), rule_const_when_minmax_point},
-      {poly_upat_op1(POLY_OP_RANGE, poly_upat_op(POLY_OP_CONST, NULL, 0, NULL), "x"),
-       rule_const_when_minmax_point},
       {poly_upat_op3(
            POLY_OP_WHERE,
            poly_upat_op2(POLY_OP_CMPLT, poly_upat_cvar("a"), poly_upat_any("b"), NULL),
@@ -6432,31 +6202,6 @@ PolyPatternMatcher *poly_symbolic(void) {
        ),
        rule_where_to_max},
       {poly_upat_op2(POLY_OP_MAX, poly_upat_any("x"), poly_upat_any("y"), NULL), rule_max_fold},
-      {poly_upat_op2c(
-           POLY_OP_ADD, poly_upat_op2c(POLY_OP_ADD, poly_upat_any("x"), poly_upat_cvar("c1"), NULL),
-           poly_upat_cvar("c2"), "f"
-       ),
-       rule_assoc_fold_consts},
-      {poly_upat_op2c(
-           POLY_OP_MUL, poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_cvar("c1"), NULL),
-           poly_upat_cvar("c2"), "f"
-       ),
-       rule_assoc_fold_consts},
-      {poly_upat_op2c(
-           POLY_OP_MAX, poly_upat_op2c(POLY_OP_MAX, poly_upat_any("x"), poly_upat_cvar("c1"), NULL),
-           poly_upat_cvar("c2"), "f"
-       ),
-       rule_assoc_fold_consts},
-      {poly_upat_op2c(
-           POLY_OP_OR, poly_upat_op2c(POLY_OP_OR, poly_upat_any("x"), poly_upat_cvar("c1"), NULL),
-           poly_upat_cvar("c2"), "f"
-       ),
-       rule_assoc_fold_consts},
-      {poly_upat_op2c(
-           POLY_OP_AND, poly_upat_op2c(POLY_OP_AND, poly_upat_any("x"), poly_upat_cvar("c1"), NULL),
-           poly_upat_cvar("c2"), "f"
-       ),
-       rule_assoc_fold_consts},
       {poly_upat_op2(
            POLY_OP_FLOORDIV,
            poly_upat_op2(POLY_OP_FLOORDIV, poly_upat_any(NULL), poly_upat_cvar(NULL), NULL),
@@ -6471,14 +6216,6 @@ PolyPatternMatcher *poly_symbolic(void) {
            poly_upat_cvar("c1"), NULL
        ),
        rule_cmplt_add_const_bound},
-      {poly_upat_op2(
-           POLY_OP_CMPLT,
-           poly_upat_op2c(
-               POLY_OP_MUL, poly_upat_dtype("x", weakint_dtype, 1), poly_upat_cvar("c0"), NULL
-           ),
-           poly_upat_cvar("c1"), NULL
-       ),
-       rule_cmplt_mul_const_bound},
       {poly_upat_op2(
            POLY_OP_CMPLT,
            poly_upat_op2(
@@ -6496,13 +6233,22 @@ PolyPatternMatcher *poly_symbolic(void) {
       {poly_upat_op2(
            POLY_OP_CMPLT,
            poly_upat_op2c(
-               POLY_OP_MUL, poly_upat_dtype("x", weakint_dtype, 1),
+               POLY_OP_MUL, poly_upat_dtype("x", signed_dtypes, 5),
                poly_upat_const_val(poly_arg_int(-1)), NULL
            ),
            poly_upat_op2c(
                POLY_OP_MUL, poly_upat_any("y"), poly_upat_const_val(poly_arg_int(-1)), NULL
            ),
            NULL
+       ),
+       rule_reverse_negative_compare},
+      {poly_upat_op2(
+           POLY_OP_CMPLT,
+           poly_upat_op2c(
+               POLY_OP_MUL, poly_upat_dtype("x", signed_dtypes, 5),
+               poly_upat_const_val(poly_arg_int(-1)), NULL
+           ),
+           poly_upat_cvar("c"), NULL
        ),
        rule_reverse_negative_compare},
       {poly_upat_op2(
@@ -6568,8 +6314,6 @@ PolyPatternMatcher *poly_symbolic(void) {
 PolyPatternMatcher *poly_sym(void) {
   if (g_sym) return g_sym;
   PolyDType weakint_dtype[] = {POLY_WEAKINT};
-  PolyUPat *stack_x = poly_upat_op(POLY_OP_STACK, NULL, 0, "xs");
-  PolyUPat *stack_y = poly_upat_op(POLY_OP_STACK, NULL, 0, "ys");
   PolyOpSet unary = poly_opset_add(poly_opset_add(POLY_GROUP_UNARY, POLY_OP_CAST), POLY_OP_BITCAST);
   PolyUPat *const_where = poly_upat_op3(
       POLY_OP_WHERE, poly_upat_any("s"), poly_upat_any("a"), poly_upat_any("b"), NULL
@@ -6577,16 +6321,8 @@ PolyPatternMatcher *poly_sym(void) {
   PolyUPat *store_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
   PolyUPat *load_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
   PolyUPat *gated_load_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
-  PolyUPat *invalid = poly_upat_const_val(poly_arg_invalid());
-  PolyUPat *reduce_const = poly_upat_allow_any_len(poly_upat_op1(
-      POLY_OP_REDUCE, poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_cvar("c"), NULL),
-      "r"
-  ));
-  reduce_const->match_arg = true;
-  reduce_const->arg = poly_arg_reduce(POLY_OP_ADD, 0);
   PolyRule rules[] = {
-      /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:441-475, in order. */
-      {poly_upat_ops2(POLY_GROUP_ALU, stack_x, stack_y, "alu"), sym_reorder_alu_stack},
+      /* v0.15 sym plus the typed WHERE fold (PG-DIV-060). */
       {poly_upat_ops1(unary, const_where, "f"), sym_unary_const_where},
       {poly_upat_op(POLY_OP_POW, NULL, 0, "p"), xpow_rewrite},
       {poly_upat_op2(
@@ -6602,7 +6338,16 @@ PolyPatternMatcher *poly_sym(void) {
            NULL
        ),
        sym_gate_store},
-      {poly_upat_op2(POLY_OP_STORE, poly_upat_any(NULL), invalid, NULL), sym_store_noop},
+      {poly_upat_op2(
+           POLY_OP_STORE, poly_upat_op(POLY_OP_INDEX, NULL, 0, "index"),
+           poly_upat_op3(
+               POLY_OP_WHERE, poly_upat_any("gate"),
+               poly_upat_op1(POLY_OP_LOAD, poly_upat_op(POLY_OP_INDEX, NULL, 0, "index"), "old"),
+               poly_upat_any("value"), NULL
+           ),
+           NULL
+       ),
+       sym_gate_store},
       {poly_upat_op2(
            POLY_OP_STORE, poly_upat_op(POLY_OP_INDEX, NULL, 0, "index"),
            poly_upat_op3(
@@ -6612,26 +6357,6 @@ PolyPatternMatcher *poly_sym(void) {
            NULL
        ),
        sym_gate_store},
-      {poly_upat_op1(
-           POLY_OP_RECIPROCAL,
-           poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_any("x"), NULL), NULL
-       ),
-       rule_reciprocal_square},
-      {poly_upat_op1(
-           POLY_OP_RECIPROCAL,
-           poly_upat_op2c(
-               POLY_OP_MUL,
-               poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_any("x"), NULL),
-               poly_upat_any("x"), NULL
-           ),
-           NULL
-       ),
-       rule_reciprocal_cube},
-      {poly_upat_op1(
-           POLY_OP_RECIPROCAL,
-           poly_upat_op2c(POLY_OP_MUL, poly_upat_any("x"), poly_upat_cvar("c"), NULL), NULL
-       ),
-       rule_reciprocal_const_factor},
       {poly_upat_op2c(
            POLY_OP_MUL, poly_upat_any("x"),
            poly_upat_op1(
@@ -6667,16 +6392,10 @@ PolyPatternMatcher *poly_sym(void) {
            NULL
        ),
        rule_reciprocal_product_sum},
-      {reduce_const, rule_sym_reduce_mul_chain},
       {poly_upat_allow_any_len(
            poly_upat_op1(POLY_OP_REDUCE, poly_upat_op(POLY_OP_MUL, NULL, 0, NULL), "r")
        ),
        rule_sym_reduce_mul_chain},
-      {poly_upat_op2c(
-           POLY_OP_MUL, poly_upat_op2c(POLY_OP_ADD, poly_upat_any("x"), poly_upat_any("y"), NULL),
-           poly_upat_cvar("neg_one"), NULL
-       ),
-       sym_distribute_negated_add},
       {poly_upat_op2c(
            POLY_OP_MUL,
            poly_upat_op2c(

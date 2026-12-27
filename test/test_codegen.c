@@ -8178,11 +8178,10 @@ TEST(codegen, shaped_transcendentals_devectorize_before_decomposition) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyDType dtypes[] = {POLY_BFLOAT16, POLY_FLOAT64};
-  /* PG-DIV-061 retains four floating zero products in each graph. The bf16
-   * hash matches the pin with that one upstream rule applied. f64 also uses
-   * PG-DIV-013's full-mantissa reduction, covered by numerical sweeps. */
-  int expected_nodes[] = {365, 1086};
-  uint64_t expected_hashes[] = {UINT64_C(0x5526ec27de6cb4d5), UINT64_C(0x89af9fd949a3ed32)};
+  /* v0.15 folds adjacent constants before decomposition. Strong scalar
+   * leaves and the PG-DIV-013 f64 reduction determine the C graph here. */
+  int expected_nodes[] = {362, 1085};
+  uint64_t expected_hashes[] = {UINT64_C(0x38938da190d71c4b), UINT64_C(0xb1e1638c62505cab)};
   for (int d = 0; d < 2; d++) {
     PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
     PolyParamArg arg = {.slot = d, .addrspace = POLY_ADDR_GLOBAL};

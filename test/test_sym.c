@@ -158,6 +158,32 @@ TEST(sym, signed_reassociation_preserves_safe_intermediates) {
   PASS();
 }
 
+TEST(sym, reverse_signed_comparison_requires_representable_negation) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_uop_variable(ctx, "x", poly_arg_int(1), poly_arg_int(7), POLY_INT8, 1, false);
+  PolyUOp *y =
+      poly_uop_variable(ctx, "y", poly_arg_int(-128), poly_arg_int(7), POLY_INT8, 1, false);
+  PolyUOp *z = poly_uop_variable(ctx, "z", poly_arg_int(0), poly_arg_int(7), POLY_INT8, 1, false);
+  PolyUOp *neg = poly_uop_const(ctx, poly_arg_int(-1), POLY_INT8);
+  PolyUOp *nx = poly_uop_mul(ctx, x, neg), *ny = poly_uop_mul(ctx, y, neg),
+          *nz = poly_uop_mul(ctx, z, neg);
+  PolyUOp *c = poly_uop_const(ctx, poly_arg_int(-4), POLY_INT8);
+  PolyUOp *four = poly_uop_const(ctx, poly_arg_int(4), POLY_INT8);
+  PolyUOp *unsafe = poly_uop_binop(ctx, POLY_OP_CMPLT, ny, c);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, unsafe, poly_symbolic()), unsafe);
+  unsafe = poly_uop_binop(ctx, POLY_OP_CMPLT, nx, ny);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, unsafe, poly_symbolic()), unsafe);
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, nx, c), poly_symbolic()),
+      poly_uop_binop(ctx, POLY_OP_CMPLT, four, x)
+  );
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, poly_uop_binop(ctx, POLY_OP_CMPLT, nx, nz), poly_symbolic()),
+      poly_uop_binop(ctx, POLY_OP_CMPLT, z, x)
+  );
+  poly_ctx_destroy(ctx);
+}
+
 TEST(sym, signed_wrapping_bounds_reach_exact_queries_and_comparisons) {
   const PolyDType types[] = {POLY_INT8, POLY_INT16, POLY_INT32, POLY_INT64};
   const int64_t minima[] = {INT8_MIN, INT16_MIN, INT32_MIN, INT64_MIN};
@@ -362,6 +388,108 @@ static PolyUOp *Variable(
 
 static bool integer_const_eq(PolyUOp *u, const char *expected);
 
+TEST(sym, store_false_branch_preserves_mask_and_value) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_uop_param(ctx, POLY_FLOAT32, 8, 0, POLY_ADDR_GLOBAL);
+  PolyUOp *i = Variable(ctx, "i", 1, 7, POLY_WEAKINT);
+  PolyUOp *a = Variable(ctx, "a", 0, 1, POLY_BOOL);
+  PolyUOp *addr = poly_uop_index(ctx, buf, &i, 1);
+  PolyUOp *old = poly_uop_load(ctx, addr);
+  PolyUOp *v = Variable(ctx, "v", -2, 4, POLY_FLOAT32);
+  for (int invert = 1; invert >= 0; invert--) {
+    PolyUOp *select = poly_uop_where(ctx, a, invert ? old : v, invert ? v : old);
+    PolyUOp *out = poly_graph_rewrite(ctx, poly_uop_store_val(ctx, addr, select), poly_sym());
+    ASSERT_INT_EQ(out->op, POLY_OP_STORE);
+    ASSERT_PTR_EQ(out->src[1], v);
+    PolyUOp *idx = out->src[0]->src[1];
+    ASSERT_INT_EQ(idx->op, POLY_OP_WHERE);
+    ASSERT_PTR_EQ(idx->src[0], invert ? poly_uop_logical_not(ctx, a) : a);
+    ASSERT_PTR_EQ(idx->src[1], i);
+    ASSERT_INT_EQ(idx->src[2]->arg.kind, POLY_ARG_INVALID);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, arithmetic_on_repeated_lanes_preserves_width) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", 1, 7, POLY_INT32);
+  PolyUOp *y = Variable(ctx, "y", 1, 7, POLY_INT32);
+  PolyUOp *xs = poly_uop_stack(ctx, (PolyUOp *[]){x, x}, 2);
+  PolyUOp *ys = poly_uop_stack(ctx, (PolyUOp *[]){y, y}, 2);
+  PolyUOp *sum = poly_uop_alu2(ctx, POLY_OP_ADD, xs, ys);
+  PolyUOp *out = poly_graph_rewrite(ctx, sum, poly_sym());
+  ASSERT_INT_EQ(out->op, POLY_OP_ADD);
+  ASSERT_INT_EQ(poly_uop_max_numel(ctx, out), 2);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, simple_associative_constants_respect_dtype_and_range) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", 1, 7, POLY_INT32);
+  PolyUOp *f = Variable(ctx, "f", -2, 2, POLY_FLOAT32);
+  PolyUOp *a = poly_uop_alu2(ctx, POLY_OP_XOR, x, poly_uop_const_int(ctx, 3));
+  PolyUOp *chain = poly_uop_alu2(ctx, POLY_OP_XOR, a, poly_uop_const_int(ctx, 5));
+  PolyUOp *folded = simplify(ctx, chain);
+  ASSERT_INT_EQ(folded->op, POLY_OP_XOR);
+  ASSERT_PTR_EQ(folded->src[0], x);
+  ASSERT_INT_EQ(folded->src[1]->arg.i, 6);
+  PolyUOp *sum = poly_uop_add(
+      ctx, poly_uop_add(ctx, f, poly_uop_const_like_float(ctx, f, 1)),
+      poly_uop_const_like_float(ctx, f, 2)
+  );
+  PolyUOp *wide = poly_uop_add(
+      ctx, poly_uop_add(ctx, x, poly_uop_const_int(ctx, INT32_MAX)), poly_uop_const_int(ctx, 1)
+  );
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, sum, poly_symbolic()), sum);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, wide, poly_symbolic()), wide);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, simple_point_bounds_and_constant_range_removal) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", 1, 7, POLY_INT32);
+  PolyUOp *lt = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, poly_uop_const_int(ctx, 9));
+  PolyUOp *point = simplify(ctx, lt);
+  ASSERT_INT_EQ(point->op, POLY_OP_CONST);
+  ASSERT_TRUE(point->arg.b);
+  PolyUOp *end =
+      poly_uop2(ctx, POLY_OP_END, POLY_VOID, x, poly_uop_const_int(ctx, 0), poly_arg_none());
+  PolyUOp *out = simplify(ctx, end);
+  ASSERT_INT_EQ(out->op, POLY_OP_END);
+  ASSERT_INT_EQ(out->n_src, 1);
+  ASSERT_PTR_EQ(out->src[0], x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, symbolic_boolean_absorption_and_complementary_gates) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = Variable(ctx, "a", 0, 1, POLY_BOOL);
+  PolyUOp *b = Variable(ctx, "b", 0, 1, POLY_BOOL);
+  PolyUOp *x = Variable(ctx, "x", 1, 7, POLY_INT32);
+  PolyUOp *y = Variable(ctx, "y", 1, 7, POLY_INT32);
+  PolyUOp *g = poly_uop_alu2(ctx, POLY_OP_OR, poly_uop_logical_not(ctx, a), b);
+  PolyUOp *masked = poly_uop_alu2(ctx, POLY_OP_AND, a, g);
+  PolyUOp *out = poly_graph_rewrite(ctx, masked, poly_symbolic());
+  ASSERT_INT_EQ(out->op, POLY_OP_AND);
+  ASSERT_TRUE((out->src[0] == a && out->src[1] == b) || (out->src[0] == b && out->src[1] == a));
+  PolyUOp *nested = poly_uop_where(ctx, a, poly_uop_where(ctx, b, x, y), x);
+  ASSERT_PTR_EQ(simplify(ctx, nested), nested);
+  out = poly_graph_rewrite(ctx, nested, poly_symbolic());
+  ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
+  ASSERT_INT_EQ(out->src[0]->op, POLY_OP_AND);
+  ASSERT_PTR_EQ(out->src[1], y);
+  ASSERT_PTR_EQ(out->src[2], x);
+  PolyUOp *zero = poly_uop_const_like_int(ctx, x, 0);
+  PolyUOp *gate = poly_uop_ne(ctx, poly_uop_where(ctx, a, x, zero), zero);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, gate, poly_symbolic()), a);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(sym, scheduler_divides_parameter_multiple) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *n =
@@ -427,7 +555,7 @@ TEST(sym, current_symbolic_simple_identity_batch) {
   );
   ASSERT_PTR_EQ(
       simplify(ctx, poly_uop2(ctx, POLY_OP_FLOORDIV, POLY_WEAKINT, masked, eight, poly_arg_none())),
-      poly_uop2(ctx, POLY_OP_FLOORDIV, POLY_WEAKINT, x, eight, poly_arg_none())
+      poly_uop2(ctx, POLY_OP_FLOORDIV, POLY_WEAKINT, masked, eight, poly_arg_none())
   );
   ASSERT_PTR_EQ(
       simplify(ctx, poly_uop2(ctx, POLY_OP_MAX, POLY_BOOL, b, false_uop, poly_arg_none())), b
@@ -620,13 +748,10 @@ TEST(sym, current_symbolic_completion_batch) {
       poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, xf, ry, poly_arg_none()), rz, poly_arg_none()
   );
   out = poly_graph_rewrite(ctx, nested_div, poly_symbolic());
-  ASSERT_INT_EQ(out->op, POLY_OP_MUL);
-  ASSERT_PTR_EQ(out->src[0], xf);
-  ASSERT_INT_EQ(out->src[1]->op, POLY_OP_RECIPROCAL);
-  ASSERT_INT_EQ(out->src[1]->src[0]->op, POLY_OP_MUL);
-  ASSERT_PTR_EQ(out->src[1]->src[0]->src[0], yf);
-  ASSERT_PTR_EQ(out->src[1]->src[0]->src[1], zf);
-
+  ASSERT_PTR_EQ(out, nested_div);
+  ASSERT_PTR_EQ(out->src[0]->src[0], xf);
+  ASSERT_PTR_EQ(out->src[0]->src[1], ry);
+  ASSERT_PTR_EQ(out->src[1], rz);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -681,9 +806,8 @@ TEST(sym, current_sym_completion_batch) {
   PolyUOp *xs = poly_uop(ctx, POLY_OP_STACK, POLY_WEAKINT, xs_src, 2, poly_arg_none());
   PolyUOp *ys = poly_uop(ctx, POLY_OP_STACK, POLY_WEAKINT, ys_src, 2, poly_arg_none());
   PolyUOp *stack_add = poly_uop2(ctx, POLY_OP_ADD, POLY_WEAKINT, xs, ys, poly_arg_none());
-  PolyUOp *lane_add = poly_uop2(ctx, POLY_OP_ADD, POLY_WEAKINT, xi, yi, poly_arg_none());
-  PolyUOp *stack_expected = poly_uop1(ctx, POLY_OP_STACK, POLY_WEAKINT, lane_add, poly_arg_none());
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, stack_add, poly_sym()), stack_expected);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, stack_add, poly_sym()), stack_add);
+  ASSERT_INT_EQ(poly_uop_max_numel(ctx, stack_add), 2);
 
   PolyUOp *weak_two = poly_uop_const(ctx, poly_arg_float(2.0), POLY_WEAKFLOAT);
   PolyUOp *weak_three = poly_uop_const(ctx, poly_arg_float(3.0), POLY_WEAKFLOAT);
@@ -824,7 +948,7 @@ TEST(sym, add_self_keeps_python_literal_weak) {
 }
 
 TEST(sym, where_shared_true_branch_combines_conditions_with_or) {
-  /* Current tinygrad/uop/symbolic.py:189-190 rewrites
+  /* v0.15 symbolic rewrites
    * a.where(c, b.where(c, d)) to (a | b).where(c, d). */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *a = Variable(ctx, "a", 0, 1, POLY_BOOL);
@@ -833,7 +957,8 @@ TEST(sym, where_shared_true_branch_combines_conditions_with_or) {
   PolyUOp *d = Variable(ctx, "d", -4, 4, POLY_FLOAT32);
   PolyUOp *inner = poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, b, c, d, poly_arg_none());
   PolyUOp *root = poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, a, c, inner, poly_arg_none());
-  PolyUOp *out = simplify(ctx, root);
+  ASSERT_PTR_EQ(simplify(ctx, root), root);
+  PolyUOp *out = poly_graph_rewrite(ctx, root, poly_symbolic());
 
   ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
   ASSERT_INT_EQ(out->src[0]->op, POLY_OP_OR);
@@ -1770,10 +1895,7 @@ TEST(sym, singleton_end_is_its_value) {
   PASS();
 }
 
-TEST(sym, symbolic_negated_add_distributes_like_tinygrad) {
-  /* Pinned tinygrad/uop/symbolic.py:250 distributes the exact -1
-   * coefficient for concrete ints and floats. Line 251 separately restricts
-   * arbitrary coefficients to weakint, so concrete (x+1)*2 must remain. */
+TEST(sym, symbolic_preserves_concrete_negated_add) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
@@ -1783,17 +1905,10 @@ TEST(sym, symbolic_negated_add_distributes_like_tinygrad) {
   PolyUOp *two_i = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(2));
   PolyUOp *add_i = poly_uop2(ctx, POLY_OP_ADD, POLY_INT32, x_i, one_i, poly_arg_none());
   PolyUOp *negated_i = poly_uop2(ctx, POLY_OP_MUL, POLY_INT32, add_i, neg_i, poly_arg_none());
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, negated_i, poly_symbolic()), negated_i);
   PolyUOp *scaled_i = poly_uop2(ctx, POLY_OP_MUL, POLY_INT32, add_i, two_i, poly_arg_none());
 
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, negated_i, poly_symbolic_simple()), negated_i);
-  PolyUOp *rewritten_i = poly_graph_rewrite(ctx, negated_i, poly_symbolic());
-  ASSERT_NOT_NULL(rewritten_i);
-  ASSERT_INT_EQ(rewritten_i->op, POLY_OP_ADD);
-  ASSERT_INT_EQ(rewritten_i->n_src, 2);
-  ASSERT_INT_EQ(rewritten_i->src[0]->op, POLY_OP_MUL);
-  ASSERT_PTR_EQ(rewritten_i->src[0]->src[0], x_i);
-  ASSERT_PTR_EQ(rewritten_i->src[0]->src[1], neg_i);
-  ASSERT_PTR_EQ(rewritten_i->src[1], neg_i);
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, scaled_i, poly_symbolic()), scaled_i);
 
   PolyUOp *x_f = Variable(ctx, "x_f", 0, 1186, POLY_FLOAT32);
@@ -1801,14 +1916,7 @@ TEST(sym, symbolic_negated_add_distributes_like_tinygrad) {
   PolyUOp *neg_f = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(-1.0));
   PolyUOp *add_f = poly_uop2(ctx, POLY_OP_ADD, POLY_FLOAT32, x_f, one_f, poly_arg_none());
   PolyUOp *negated_f = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, add_f, neg_f, poly_arg_none());
-  PolyUOp *rewritten_f = poly_graph_rewrite(ctx, negated_f, poly_symbolic());
-  ASSERT_NOT_NULL(rewritten_f);
-  ASSERT_INT_EQ(rewritten_f->op, POLY_OP_ADD);
-  ASSERT_INT_EQ(rewritten_f->n_src, 2);
-  ASSERT_INT_EQ(rewritten_f->src[0]->op, POLY_OP_MUL);
-  ASSERT_PTR_EQ(rewritten_f->src[0]->src[0], x_f);
-  ASSERT_PTR_EQ(rewritten_f->src[0]->src[1], neg_f);
-  ASSERT_PTR_EQ(rewritten_f->src[1], neg_f);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, negated_f, poly_symbolic()), negated_f);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -2652,10 +2760,34 @@ TEST(sym, weak_index_lt_folding_requires_pinned_range_and_gcd_proofs) {
   PolyUOp *loop =
       poly_uop1(ctx, POLY_OP_RANGE, POLY_WEAKINT, two, poly_arg_range(9, POLY_AXIS_LOOP));
   PolyUOp *mul_three = poly_uop2(ctx, POLY_OP_MUL, POLY_WEAKINT, reduce, three, poly_arg_none());
-  PolyUOp *gcd_lhs = poly_uop2(ctx, POLY_OP_ADD, POLY_WEAKINT, mul_three, loop, poly_arg_none());
-  PolyUOp *gcd_cmp = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, gcd_lhs, two, poly_arg_none());
+  /* 3*r+loop<2 is r<1 for loop in [0,1], although 3 does not divide 2. */
+  PolyUOp *cmp = poly_uop_binop(ctx, POLY_OP_CMPLT, poly_uop_add(ctx, mul_three, loop), two);
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, cmp, poly_symbolic()),
+      poly_uop_binop(ctx, POLY_OP_CMPLT, reduce, poly_uop_const_int(ctx, 1))
+  );
+  PolyUOp *gcd_lhs = poly_uop_add(ctx, mul_three, poly_uop_mul(ctx, loop, two));
+  PolyUOp *gcd_cmp = poly_uop_binop(ctx, POLY_OP_CMPLT, gcd_lhs, two);
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, gcd_cmp, poly_symbolic()), gcd_cmp);
 
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, weak_index_lt_folding_uses_both_remainder_bounds) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", -31, 35, POLY_WEAKINT);
+  PolyUOp *p = Variable(ctx, "p", 1, 2, POLY_WEAKINT);
+  PolyUOp *lhs = poly_uop_add(ctx, poly_uop_mul(ctx, x, poly_uop_const_int(ctx, 4)), p);
+  int thresholds[] = {3, -1, 2};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *cmp = poly_uop_binop(ctx, POLY_OP_CMPLT, lhs, poly_uop_const_int(ctx, thresholds[i]));
+    PolyUOp *out = poly_graph_rewrite(ctx, cmp, poly_symbolic());
+    if (i == 2)
+      ASSERT_INT_EQ(out->src[0]->op, POLY_OP_ADD);
+    else
+      ASSERT_PTR_EQ(out, poly_uop_binop(ctx, POLY_OP_CMPLT, x, poly_uop_const_int(ctx, 1 - i)));
+  }
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -4179,34 +4311,54 @@ TEST(sym, zero_division_keeps_float_products) {
   PASS();
 }
 
-TEST(sym, reciprocal_factorization_matches_tinygrad) {
-  /* tinygrad@2026-08-22/a9069c177a9d uop/symbolic.py:461-463. */
+TEST(sym, shifts_drop_only_bits_below_fixed_width_cutoff) {
   PolyCtx *ctx = poly_ctx_new();
-  ASSERT_NOT_NULL(ctx);
-  PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT32, poly_arg_int(0));
-  PolyUOp *c = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(2.0));
-  PolyUOp *rx = poly_uop1(ctx, POLY_OP_RECIPROCAL, POLY_FLOAT32, x, poly_arg_none());
-  PolyUOp *half = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT32, poly_arg_float(0.5));
+  PolyUOp *x = Variable(ctx, "x", 0, 255, POLY_UINT8);
+  PolyUOp *k = poly_uop_const(ctx, poly_arg_int(2), POLY_UINT8);
+  for (int mask = 248; mask <= 252; mask += 4) {
+    PolyUOp *m = poly_uop_const(ctx, poly_arg_int(mask), POLY_UINT8);
+    PolyUOp *input = poly_uop_binop(ctx, POLY_OP_AND, x, m);
+    PolyUOp *out = poly_uop_binop(ctx, POLY_OP_SHR, input, k);
+    ASSERT_PTR_EQ(
+        poly_graph_rewrite(ctx, out, poly_symbolic_simple()),
+        mask == 252 ? poly_uop_binop(ctx, POLY_OP_SHR, x, k) : out
+    );
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
 
-  PolyUOp *xx = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, x, x, poly_arg_none());
-  PolyUOp *xxx = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, xx, x, poly_arg_none());
-  PolyUOp *xc = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, x, c, poly_arg_none());
-  PolyUOp *pair = poly_uop1(ctx, POLY_OP_RECIPROCAL, POLY_FLOAT32, xx, poly_arg_none());
-  PolyUOp *triple = poly_uop1(ctx, POLY_OP_RECIPROCAL, POLY_FLOAT32, xxx, poly_arg_none());
-  PolyUOp *constant = poly_uop1(ctx, POLY_OP_RECIPROCAL, POLY_FLOAT32, xc, poly_arg_none());
+TEST(sym, only_positive_divisors_move_across_less_than) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", -31, 35, POLY_WEAKINT);
+  for (int d = -3; d <= 3; d += 6) {
+    PolyUOp *q = poly_uop_binop(ctx, POLY_OP_FLOORDIV, x, poly_uop_const_int(ctx, d));
+    PolyUOp *cmp = poly_uop_binop(ctx, POLY_OP_CMPLT, q, poly_uop_const_int(ctx, 5));
+    ASSERT_PTR_EQ(
+        poly_graph_rewrite(ctx, cmp, poly_symbolic()),
+        d > 0 ? poly_uop_binop(ctx, POLY_OP_CMPLT, x, poly_uop_const_int(ctx, 15)) : cmp
+    );
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
 
-  PolyUOp *pair_expected = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, rx, rx, poly_arg_none());
-  PolyUOp *triple_expected =
-      poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, pair_expected, rx, poly_arg_none());
-  PolyUOp *constant_expected = poly_uop2(ctx, POLY_OP_MUL, POLY_FLOAT32, rx, half, poly_arg_none());
-
-  ASSERT_TRUE(poly_pm_rewrite(poly_symbolic(), ctx, pair) == NULL);
-  ASSERT_TRUE(poly_pm_rewrite(poly_symbolic(), ctx, triple) == NULL);
-  ASSERT_TRUE(poly_pm_rewrite(poly_symbolic(), ctx, constant) == NULL);
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, pair, poly_sym()), pair_expected);
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, triple, poly_sym()), triple_expected);
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, constant, poly_sym()), constant_expected);
-
+TEST(sym, reciprocal_preserves_product_rounding_order) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", -8, 8, POLY_FLOAT32);
+  PolyUOp *y = Variable(ctx, "y", -4, 4, POLY_FLOAT32);
+  PolyUOp *xx = poly_uop_mul(ctx, x, x);
+  PolyUOp *products[] = {
+      xx, poly_uop_mul(ctx, xx, x), poly_uop_mul(ctx, x, poly_uop_const_like_float(ctx, x, 2))};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *recip = poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, products[i]);
+    ASSERT_TRUE(poly_pm_rewrite(poly_symbolic(), ctx, recip) == NULL);
+    ASSERT_PTR_EQ(poly_graph_rewrite(ctx, recip, poly_sym()), recip);
+  }
+  PolyUOp *a = poly_uop_mul(ctx, x, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, y));
+  PolyUOp *z = Variable(ctx, "z", 1, 5, POLY_FLOAT32);
+  PolyUOp *b = poly_uop_mul(ctx, a, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, z));
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, b, poly_symbolic()), b);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -4832,9 +4984,7 @@ TEST(sym, weak_index_combines_same_base_terms_with_pinned_dtype_topology) {
 }
 
 TEST(sym, symbolic_simple_defers_add_self_combination_to_full_symbolic) {
-  /* Pinned symbolic.py:93-228 versus 237-248: x+x combination is a full
-   * symbolic rule and must not run inside the simple matcher used by late
-   * renderer decomposition. */
+  /* Only full symbolic combines x+x. v0.15 folds adjacent constants earlier. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, POLY_UINT32, poly_arg_int(0));
@@ -4846,7 +4996,7 @@ TEST(sym, symbolic_simple_defers_add_self_combination_to_full_symbolic) {
   );
 
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, pair, poly_symbolic_simple()), pair);
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, nested, poly_symbolic_simple()), nested);
+  PolyUOp *nested_simple = poly_graph_rewrite(ctx, nested, poly_symbolic_simple());
 
   PolyUOp *pair_full = poly_graph_rewrite(ctx, pair, poly_symbolic());
   ASSERT_EQ(pair_full->op, POLY_OP_MUL);
@@ -4854,6 +5004,7 @@ TEST(sym, symbolic_simple_defers_add_self_combination_to_full_symbolic) {
   ASSERT_TRUE(pair_full->src[1]->op == POLY_OP_CONST && pair_full->src[1]->arg.i == 2);
 
   PolyUOp *nested_full = poly_graph_rewrite(ctx, nested, poly_symbolic());
+  ASSERT_PTR_EQ(nested_simple, nested_full);
   ASSERT_EQ(nested_full->op, POLY_OP_ADD);
   ASSERT_PTR_EQ(nested_full->src[0], x);
   ASSERT_TRUE(nested_full->src[1]->op == POLY_OP_CONST && nested_full->src[1]->arg.i == 2);
