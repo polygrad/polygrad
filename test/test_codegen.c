@@ -4221,6 +4221,31 @@ TEST(codegen, reduce_loop_count_exceeds_tensor_rank) {
   PASS();
 }
 
+TEST(codegen, reduce_initializer_does_not_reopen_staged_ranges) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_uop_range(ctx, 3, 0, POLY_AXIS_LOOP);
+  PolyUOp *y = poly_uop_range(ctx, 3, 1, POLY_AXIS_LOOP);
+  PolyUOp *stage = poly_uop2(
+      ctx, POLY_OP_STAGE, POLY_FLOAT32, poly_uop_cast(ctx, x, POLY_FLOAT32), x,
+      poly_arg_bufferize_opts(NULL, POLY_ADDR_LOCAL, false)
+  );
+  PolyUOp *v = poly_uop_index(ctx, stage, &y, 1);
+  PolyUOp *red =
+      poly_uop2(ctx, POLY_OP_REDUCE, POLY_FLOAT32, v, y, poly_arg_reduce(POLY_OP_ADD, 0));
+  PolyUOp *out = poly_apply_pm_reduce(ctx, red);
+  int n = 0, init = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, out, &n);
+  for (int i = 0; i < n; i++) {
+    PolyUOp *u = topo[i];
+    if (u->op == POLY_OP_STORE && u->src[1]->op == POLY_OP_CONST && u->src[0]->op == POLY_OP_BUFFER)
+      init++;
+  }
+  poly_uop_toposort_free(topo);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(init, 1);
+  PASS();
+}
+
 TEST(codegen, reduce_initialization_preserves_all_outer_ranges) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *out = reduce_test_ranges(ctx, 1, 65);
@@ -10177,6 +10202,42 @@ TEST(codegen, wmma_add_is_absorbed_into_accumulator_like_tinygrad) {
   PASS();
 }
 
+TEST(codegen, wmma_add_moves_only_broadcasts_that_preserve_the_output_shape) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {3, 2}, order[] = {1, 0};
+  PolyUOp *a = poly_uop_reshape(ctx, program_param(ctx, POLY_FLOAT16, 6, 0), dims, 2);
+  PolyUOp *b = poly_uop_reshape(ctx, program_param(ctx, POLY_FLOAT16, 6, 1), dims, 2);
+  PolyUOp *acc = poly_uop_reshape(ctx, program_param(ctx, POLY_FLOAT32, 6, 2), dims, 2);
+  PolyUOp *wmma = poly_uop3(
+      ctx, POLY_OP_WMMA, POLY_FLOAT32, a, b, acc,
+      poly_arg_tensor_core((int[]){2, 2, 2}, POLY_FLOAT16, "AMD", 64, NULL, (int[]){0, 0, 0}, false)
+  );
+  bool small = true, large = true;
+  for (int reshape = 0; reshape < 2; reshape++) {
+    PolyUOp *value = reshape ? poly_uop_reshape(ctx, wmma, (int64_t[]){1, 6}, 2) : wmma;
+    PolyUOp *perm = poly_uop_permute(ctx, value, order, 2);
+    int64_t shape[] = {3, reshape ? 6 : 2, reshape ? 1 : 3};
+    PolyUOp *add = program_param(ctx, POLY_FLOAT32, shape[2], 3);
+    PolyUOp *big = poly_uop_reshape(ctx, program_param(ctx, POLY_FLOAT32, 18, 4), shape, 3);
+    PolyUOp *sum = poly_uop_alu2(ctx, POLY_OP_ADD, big, perm);
+    large &= poly_apply_pm_reduce(ctx, sum) == sum;
+    PolyUOp *moved = poly_uop_permute(ctx, poly_uop_expand(ctx, add, shape + 1, 2), order, 2);
+    if (reshape) moved = poly_uop_reshape(ctx, moved, dims, 2);
+    PolyUOp *folded = poly_uop3(
+        ctx, POLY_OP_WMMA, POLY_FLOAT32, a, b, poly_uop_alu2(ctx, POLY_OP_ADD, acc, moved),
+        wmma->arg
+    );
+    if (reshape) folded = poly_uop_reshape(ctx, folded, (int64_t[]){1, 6}, 2);
+    PolyUOp *expected = poly_uop_permute(ctx, folded, order, 2);
+    small &= expected &&
+             poly_apply_pm_reduce(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, perm, add)) == expected;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(large);
+  ASSERT_TRUE(small);
+  PASS();
+}
+
 TEST(codegen, wmma_outer_broadcast_builds_indexed_fragments_like_tinygrad) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
@@ -10248,6 +10309,20 @@ TEST(codegen, owner_barriers_preserve_loop_load_order_and_existing_fences) {
   PolyUOp *fence = poly_uop1(ctx, POLY_OP_BARRIER, POLY_VOID, store, poly_arg_none());
   matches &= raw == poly_uop2(ctx, POLY_OP_AFTER, POLY_FLOAT32, buf, fence, poly_arg_none());
   matches &= raw && poly_test_implicit_barriers(ctx, raw) == NULL;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(matches);
+  PASS();
+}
+
+TEST(codegen, owner_load_insertion_reads_indirect_indices_only) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 3, 0, POLY_AXIS_LOOP);
+  PolyUOp *idx = poly_uop_index(ctx, program_param(ctx, POLY_INT32, 3, 0), &r, 1);
+  PolyUOp *base = program_param(ctx, POLY_FLOAT32, 4, 1);
+  PolyUOp *loaded = poly_uop_load(ctx, idx);
+  PolyUOp *out = poly_test_add_loads(ctx, poly_uop_index(ctx, base, &idx, 1));
+  bool matches =
+      out && out == poly_uop_index(ctx, base, &loaded, 1) && !poly_test_add_loads(ctx, out);
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(matches);
   PASS();
@@ -10453,6 +10528,65 @@ TEST(codegen, boundary_index_reshape_preserves_shape) {
   PASS();
 }
 
+TEST(codegen, local_stages_partition_only_by_live_thread_ranges) {
+  PolyCtx *ctx = poly_ctx_new();
+  int next = 7;
+  bool ok = true;
+  PolyUOp *loop = poly_uop_range(ctx, 3, 1, POLY_AXIS_LOOP);
+  for (int axis = 0; axis < 3; axis++) {
+    PolyUOp *thread = poly_uop_range(
+        ctx, 4, 0, (PolyAxisType[]){POLY_AXIS_WARP, POLY_AXIS_LOCAL, POLY_AXIS_LOOP}[axis]
+    );
+    PolyUOp *value = poly_uop_cast(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, thread, loop), POLY_INT32);
+    for (int reg = 0; reg < 2; reg++) {
+      PolyAddrSpace space = reg ? POLY_ADDR_REG : POLY_ADDR_LOCAL;
+      PolyUOp *stage = poly_uop2(
+          ctx, POLY_OP_STAGE, POLY_INT32, value, loop, poly_arg_bufferize_opts(NULL, space, false)
+      );
+      PolyUOp *out = poly_test_add_local_buffers(ctx, stage, &next);
+      bool shared = !reg && axis < 2;
+      if (!out || poly_uop_ndim(ctx, out) != 1 || poly_uop_max_shape_dims(ctx, out)[0] != 3) {
+        ok = false;
+        continue;
+      }
+      int n = 0, stores = 0, ends = 0;
+      PolyUOp **topo = poly_uop_toposort_alloc(ctx, out, &n);
+      for (int i = 0; i < n; i++) {
+        PolyUOp *node = topo[i];
+        if (node->op == POLY_OP_BUFFER)
+          stores += poly_uop_max_shape_dims(ctx, node)[0] == (shared ? 12 : 3);
+        if (node->op == POLY_OP_END) ends += node->n_src == 2 && node->src[1] == loop;
+      }
+      poly_uop_toposort_free(topo);
+      ok &= stores == 1 && ends == 1 &&
+            (!shared || (out->op == POLY_OP_INDEX && out->src[1] == thread));
+    }
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, local_buffers_canonicalize_each_allocation_once) {
+  PolyCtx *ctx = poly_ctx_new();
+  int next = 7;
+  PolyUOp *dev = poly_device_uop(ctx, POLY_DEVICE_CPU);
+  PolyUOp *x = poly_uop_alloc(ctx, dev, 23, POLY_INT32, 44);
+  PolyUOp *y = poly_uop_alloc(ctx, dev, 23, POLY_INT32, 45);
+  PolyUOp *out =
+      poly_test_add_local_buffers(ctx, poly_uop_sink(ctx, (PolyUOp *[]){x, y, x}, 3), &next);
+  bool ok = out && out->n_src == 3 && out->src[0] == out->src[2] && out->src[0] != out->src[1] &&
+            next == 9;
+  for (int i = 0; ok && i < 2; i++) {
+    PolyUOp *u = out->src[i];
+    ok = u->op == POLY_OP_BUFFER && poly_dtype_eq(u->dtype, POLY_INT32) && u->src[0] == x->src[0] &&
+         (u->arg.param->slot == 7 || u->arg.param->slot == 8) && !u->arg.param->bind_on_realize;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
 TEST(codegen, boundary_scalar_local_uses_storage_dtype_and_distinct_slots) {
   PolyCtx *ctx = poly_ctx_new();
   int next_slot = 0;
@@ -10650,16 +10784,15 @@ TEST(codegen, devectorizer2_indexes_reshaped_stack_into_distinct_memory_lanes) {
 }
 
 TEST(codegen, reduce_local_preserves_group_range_replacement_metadata) {
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:170-184 builds the
-   * final REDUCE loop with x.replace(arg=...),
-   * so dtype, bound source, tag, and tag_arg stay identical to the original
-   * GROUP_REDUCE range and the final INDEX consumes that exact occurrence. */
+  /* In v0.15 fix_group_for_reduce changes only the axis type and leading
+   * identifier. The weak loop must index the exact shared stage. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *bound = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(16));
   PolyUOp *group_srcs[1] = {bound};
   PolyUOp *group = poly_uop_tagged_arg(
-      ctx, POLY_OP_RANGE, POLY_WEAKINT, group_srcs, 1, poly_arg_range(7, POLY_AXIS_GROUP_REDUCE),
-      23, poly_arg_str("group-range")
+      ctx, POLY_OP_RANGE, POLY_WEAKINT, group_srcs, 1,
+      poly_arg_range_ex(7, POLY_AXIS_GROUP_REDUCE, (int64_t[]){4, 9}, 2), 23,
+      poly_arg_str("group-range")
   );
   PolyUOp *value = poly_uop1(ctx, POLY_OP_CAST, POLY_FLOAT32, group, poly_arg_none());
   PolyUOp *reduce_srcs[2] = {value, group};
@@ -10679,11 +10812,15 @@ TEST(codegen, reduce_local_preserves_group_range_replacement_metadata) {
     if (u->op == POLY_OP_STAGE) {
       char *text = poly_uop_str(u);
       ASSERT_NOT_NULL(text);
-      bool has_local_id = strstr(text, "StageOpts(device=7,") != NULL;
+      bool local =
+          strstr(text, "StageOpts(device=None, addrspace=AddrSpace.LOCAL, removable=False)") !=
+          NULL;
       free(text);
-      ASSERT_TRUE(has_local_id);
+      ASSERT_TRUE(local);
+      ASSERT_INT_EQ(u->n_src, 2);
+      ASSERT_PTR_EQ(u->src[1], group);
     }
-    if (u->op == POLY_OP_RANGE && poly_range_axis_type(u->arg) == POLY_AXIS_REDUCE &&
+    if (u->op == POLY_OP_RANGE && poly_range_axis_type(u->arg) == POLY_AXIS_WEAK &&
         poly_range_axis_id(u->arg) == 107) {
       final_range = u;
     }
@@ -10694,6 +10831,9 @@ TEST(codegen, reduce_local_preserves_group_range_replacement_metadata) {
   ASSERT_TRUE(poly_dtype_eq(final_range->dtype, POLY_WEAKINT));
   ASSERT_INT_EQ(final_range->n_src, 1);
   ASSERT_PTR_EQ(final_range->src[0], bound);
+  ASSERT_TRUE(
+      poly_arg_eq(final_range->arg, poly_arg_range_ex(107, POLY_AXIS_WEAK, (int64_t[]){4, 9}, 2))
+  );
   ASSERT_INT_EQ(final_range->tag, 23);
   ASSERT_TRUE(final_range->tag_arg.kind == POLY_ARG_STRING);
   ASSERT_STR_EQ(final_range->tag_arg.str, "group-range");

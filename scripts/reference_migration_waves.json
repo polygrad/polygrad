@@ -224,16 +224,15 @@
     },
     {
       "id": "codegen_wmma_add",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_wmma_add", "rule_count": 3},
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_wmma_add", "rule_count": 2},
       "polygrad": {
         "path": "src/codegen/codegen.c",
         "matcher": "poly_pm_wmma_add",
-        "callbacks": ["wmma_add", "permute_wmma_add", "permute_reshape_wmma_add"]
+        "callbacks": ["wmma_add", "permute_wmma_add"]
       },
       "mapping": [
         {"tinygrad_rule": 0, "polygrad_symbols": ["wmma_add"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["permute_wmma_add"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["permute_reshape_wmma_add"]}
+        {"tinygrad_rule": 1, "polygrad_symbols": ["permute_wmma_add"]}
       ],
       "tests": ["test/test_codegen.c"]
     },
@@ -288,46 +287,46 @@
     },
     {
       "id": "codegen_reduce_local",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_reduce_local", "rule_count": 4},
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_reduce_local", "rule_count": 3},
       "polygrad": {
         "path": "src/codegen/codegen.c",
         "matcher": "poly_pm_reduce_local",
-        "callbacks": [
-          "poly_fix_group_for_reduce", "reduce_ranges_to_acc",
-          "poly_expand_horizontal_reduce", "merge_reduce_ends"
-        ]
+        "callbacks": ["poly_fix_group_for_reduce", "lower_reduce", "merge_reduce_ends"]
       },
       "mapping": [
         {"tinygrad_rule": 0, "polygrad_symbols": ["poly_fix_group_for_reduce"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["reduce_ranges_to_acc"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["poly_expand_horizontal_reduce"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["merge_reduce_ends"]}
+        {"tinygrad_rule": 1, "polygrad_symbols": ["lower_reduce"]},
+        {"tinygrad_rule": 2, "polygrad_symbols": ["merge_reduce_ends"]}
       ],
       "tests": ["test/test_codegen.c"]
     },
     {
       "id": "codegen_add_loads",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_add_loads", "rule_count": 2},
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_add_loads", "rule_count": 3},
       "polygrad": {
         "path": "src/codegen/codegen.c",
         "matcher": "poly_pm_add_loads",
-        "callbacks": ["add_value_loads", "add_store_load"]
+        "callbacks": ["add_loads", "add_loads", "add_loads"]
       },
       "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["add_value_loads"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["add_store_load"]}
+        {"tinygrad_rule": 0, "polygrad_symbols": ["add_loads"]},
+        {"tinygrad_rule": 1, "polygrad_symbols": ["add_loads"]},
+        {"tinygrad_rule": 2, "polygrad_symbols": ["add_loads"]}
       ],
       "tests": ["test/test_codegen.c"]
     },
     {
       "id": "codegen_add_local_buffers",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_add_local_buffers", "rule_count": 1},
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_add_local_buffers", "rule_count": 2},
       "polygrad": {
         "path": "src/codegen/codegen.c",
         "matcher": "poly_pm_add_local_buffers",
-        "callbacks": ["poly_add_local_buffer"]
+        "callbacks": ["poly_add_local_buffer", "allocation_buffer"]
       },
-      "mapping": [{"tinygrad_rule": 0, "polygrad_symbols": ["poly_add_local_buffer"]}],
+      "mapping": [
+        {"tinygrad_rule": 0, "polygrad_symbols": ["poly_add_local_buffer"]},
+        {"tinygrad_rule": 1, "polygrad_symbols": ["allocation_buffer"]}
+      ],
       "tests": ["test/test_codegen.c"]
     },
     {

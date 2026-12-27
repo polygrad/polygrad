@@ -332,15 +332,7 @@ static void poly_debug_stage_graph(PolyCtx *ctx, const char *tag, PolyUOp *u) {
     poly_debug_print_graph(stderr, u, tag);
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:222-225. */
-static PolyUOp *poly_expand_horizontal_reduce(
-    PolyCtx *ctx,
-    PolyUOp *r,
-    const PolyBindings *bindings
-) {
-  (void)bindings;
-  if (!ctx || !r || r->op != POLY_OP_REDUCE || r->n_src < 1 || r->arg.kind != POLY_ARG_REDUCE)
-    return NULL;
+static PolyUOp *horizontal_reduce(PolyCtx *ctx, PolyUOp *r) {
   PolyUOp *inp = r->src[0];
   int n_axes = r->arg.reduce.num_axes;
   PolyShape shape = poly_uop_max_shape_cached(ctx, inp);
@@ -4004,11 +3996,11 @@ PolyUOp *poly_test_beam_search_rejected_comparison(PolyCtx *ctx, PolyUOp *sink) 
 }
 #endif
 
-/* tinygrad/codegen/__init__.py:ReduceContext. Failure is C-only: matcher
+/* Reductions and local storage use one slot sequence. Failure is C-only: matcher
  * callbacks use NULL for no rewrite, so allocation failure needs a separate
  * pass result rather than publishing a partially lowered graph. */
 typedef struct {
-  int acc_num;
+  int next_slot;
   bool failed, warp_sum;
 } ReduceContext;
 
@@ -4052,59 +4044,44 @@ static bool same_range_set(PolyUOp **a, int na, PolyUOp **b, int nb) {
   return true;
 }
 
-/* UOp.replace(arg=(axis_id, *r.arg[1:])) preserves dtype, sources and tags. */
-static PolyUOp *clone_range_axis(PolyCtx *ctx, PolyUOp *r, int64_t axis_id) {
+/* Replacing the leading axis keeps trailing identifiers, sources and tags. */
+static PolyUOp *clone_range_axis(PolyCtx *ctx, PolyUOp *r, int64_t axis_id, PolyAxisType type) {
   if (!r || r->op != POLY_OP_RANGE || r->arg.kind != POLY_ARG_RANGE) return NULL;
-  PolyArg arg = poly_arg_range_ex(
-      axis_id, poly_range_axis_type(r->arg), poly_range_extra(r->arg), poly_range_n_extra(r->arg)
-  );
+  PolyArg arg =
+      poly_arg_range_ex(axis_id, type, poly_range_extra(r->arg), poly_range_n_extra(r->arg));
   return poly_uop_tagged_arg(ctx, r->op, r->dtype, r->src, r->n_src, arg, r->tag, r->tag_arg);
 }
 
-/* tinygrad/codegen/__init__.py:reduce_ranges_to_acc. Loop arity is not Tensor
+/* tinygrad/codegen/__init__.py:lower_reduce. Loop arity is not Tensor
  * rank. Keep the complete range tuple until pm_add_control_flow splits ENDs. */
-static PolyUOp *reduce_ranges_to_acc(PolyCtx *ctx, PolyUOp *red, const PolyBindings *b) {
+static PolyUOp *lower_reduce(PolyCtx *ctx, PolyUOp *red, const PolyBindings *b) {
   (void)b;
   ReduceContext *rctx = current_reduce_ctx();
-  if (!rctx || rctx->failed || red->arg.kind != POLY_ARG_REDUCE || red->n_src < 2) return NULL;
-  int n_topo = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, red->src[0], &n_topo);
+  if (!rctx || rctx->failed || red->arg.kind != POLY_ARG_REDUCE || red->n_src < 1) return NULL;
+  PolyUOp *inp = red->arg.reduce.num_axes ? horizontal_reduce(ctx, red) : red->src[0];
+  if (!inp || red->n_src == 1) return inp;
+  /* v0.15 lower_reduce uses the input's open ranges. Looking through the
+   * full DAG here reopens loops already closed by an inner STAGE. */
+  int n_ranges = 0, n_input = 0;
+  PolyUOp *const *ranges = poly_uop_ranges_view(ctx, red->src[0], &n_ranges);
   PolyUOp **src = NULL, *out = NULL;
-  PolyMap *excluded = NULL;
-  if (!topo || rctx->acc_num == INT_MAX || red->n_src == UINT16_MAX) goto fail;
-  size_t capacity = (size_t)n_topo + 1;
-  if (capacity < (size_t)red->n_src + 1) capacity = (size_t)red->n_src + 1;
+  if (!ranges || rctx->next_slot == INT_MAX || red->n_src == UINT16_MAX) goto fail;
+  size_t capacity = (size_t)(n_ranges > red->n_src ? n_ranges : red->n_src) + 1;
   src = reduce_alloc(capacity, sizeof(*src));
-  excluded = poly_map_new(((size_t)n_topo + red->n_src) * 2);
-  if (!src || !excluded) goto fail;
-  for (int i = 1; i < red->n_src; i++)
-    poly_map_set(excluded, poly_ptr_hash(red->src[i]), red->src[i], red->src[i], poly_ptr_eq);
-  for (int i = 0; i < n_topo; i++) {
-    if (topo[i]->op != POLY_OP_END) continue;
-    /* END.ended_ranges is exactly src[1:], not its active-range closure. */
-    for (int j = 1; j < topo[i]->n_src; j++) {
-      PolyUOp *r = topo[i]->src[j];
-      poly_map_set(excluded, poly_ptr_hash(r), r, r, poly_ptr_eq);
-    }
+  if (!src) goto fail;
+  for (int i = 0; i < n_ranges; i++) {
+    int j = 1;
+    while (j < red->n_src && ranges[i] != red->src[j])
+      j++;
+    if (j == red->n_src) src[++n_input] = ranges[i];
   }
-  int n_input = 0;
-  for (int i = 0; i < n_topo; i++)
-    if (topo[i]->op == POLY_OP_RANGE &&
-        !poly_map_get(excluded, poly_ptr_hash(topo[i]), topo[i], poly_ptr_eq))
-      src[++n_input] = topo[i];
   if (n_input >= UINT16_MAX) goto fail;
-
-  /* placeholder_like flattens storage, then restores a multidimensional
-   * result shape. The accumulator value keeps the strong storage dtype. */
   PolyShape shape = poly_uop_max_shape_cached(ctx, red);
-  int64_t size = poly_shape_numel(shape);
-  if (size < 0) goto fail;
-  PolyDType dtype = poly_dtype_strong(red->dtype);
-  PolyUOp *dim = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(size));
-  PolyParamArg param = {.slot = rctx->acc_num++, .addrspace = POLY_ADDR_REG};
-  PolyUOp *acc = poly_uop1(ctx, POLY_OP_BUFFER, dtype, dim, poly_arg_param(&param));
-  if (acc && shape.ndim > 1) acc = poly_uop_reshape(ctx, acc, shape.dims, shape.ndim);
+  PolyUOp *acc = poly_uop_placeholder(
+      ctx, shape.dims, shape.ndim, red->dtype, rctx->next_slot++, POLY_ADDR_REG, NULL, false
+  );
   if (!acc) goto fail;
+  PolyDType dtype = acc->dtype;
   src[0] = acc;
   PolyUOp *base =
       n_input ? poly_uop(ctx, POLY_OP_AFTER, dtype, src, n_input + 1, poly_arg_none()) : acc;
@@ -4113,8 +4090,6 @@ static PolyUOp *reduce_ranges_to_acc(PolyCtx *ctx, PolyUOp *red, const PolyBindi
   src[1] = init;
   memcpy(src + 2, red->src + 1, (size_t)(red->n_src - 1) * sizeof(*src));
   PolyUOp *initted = poly_uop(ctx, POLY_OP_AFTER, dtype, src, red->n_src + 1, poly_arg_none());
-  PolyUOp *inp =
-      red->arg.reduce.num_axes ? poly_expand_horizontal_reduce(ctx, red, NULL) : red->src[0];
   /* UOp.alu promotes the weak input against the strong REG-backed value. */
   PolyUOp *value = poly_uop2(ctx, red->arg.reduce.op, dtype, initted, inp, poly_arg_none());
   src[0] = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, initted, value, poly_arg_none());
@@ -4122,18 +4097,16 @@ static PolyUOp *reduce_ranges_to_acc(PolyCtx *ctx, PolyUOp *red, const PolyBindi
   PolyUOp *end = poly_uop_tagged_arg(
       ctx, POLY_OP_END, POLY_VOID, src, red->n_src, poly_arg_none(), 0, poly_arg_str("mergeable")
   );
-  out = poly_uop2(ctx, POLY_OP_AFTER, dtype, acc, end, poly_arg_none());
+  out = poly_uop_after(ctx, acc, end);
   /* REDUCE produces a value. In particular an INDEX consumer must never
    * interpret the accumulator's storage handle as its integer result. */
-  if (out) out = poly_uop1(ctx, POLY_OP_LOAD, dtype, out, poly_arg_none());
+  out = poly_uop_load(ctx, out);
   if (!out) goto fail;
   goto done;
 fail:
   rctx->failed = true;
 done:
-  if (excluded) poly_map_destroy(excluded);
   free(src);
-  poly_uop_toposort_free(topo);
   return out;
 }
 
@@ -4212,7 +4185,9 @@ static PolyUOp *merge_reduce_ends(PolyCtx *ctx, PolyUOp *sink, const PolyBinding
         continue;
       if (context && max_axis > INT64_MAX - nr) goto fail;
       for (int k = 0; k < nr; k++) {
-        tr[k] = context ? clone_range_axis(ctx, r[k], max_axis + 1 + k) : r[k];
+        tr[k] = context
+                    ? clone_range_axis(ctx, r[k], max_axis + 1 + k, poly_range_axis_type(r[k]->arg))
+                    : r[k];
         if (!tr[k]) goto fail;
       }
       if (context) max_axis += nr;
@@ -6148,7 +6123,7 @@ PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink) {
   return ret;
 }
 
-/* pm_add_loads (current tinygrad codegen/__init__.py:235-242) */
+/* tinygrad/codegen/__init__.py:pm_add_loads */
 
 static bool codegen_shape_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b);
 
@@ -6161,10 +6136,6 @@ static bool in_memory(PolyUOp *u) {
   PolyAddrSpace space;
   return poly_uop_addrspace(u, &space) &&
          (space == POLY_ADDR_GLOBAL || space == POLY_ADDR_LOCAL || space == POLY_ADDR_REG);
-}
-
-static PolyUOp *maybe_load(PolyCtx *ctx, PolyUOp *u) {
-  return in_memory(u) ? poly_uop_load(ctx, u) : u;
 }
 
 static PolyUOp *expand_value_bitcast(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
@@ -6182,52 +6153,39 @@ static PolyPatternMatcher *poly_pm_preprocess(void) {
   return g_pm_preprocess;
 }
 
-static PolyUOp *add_value_loads(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+static PolyUOp *add_loads(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
-  if (!u || u->n_src <= 0 || is_shape_changing_bitcast(ctx, u)) return NULL;
-
-  PolyUOp **src = malloc((size_t)u->n_src * sizeof(*src));
-  if (!src) return NULL;
-  bool changed = false;
-  for (int i = 0; i < u->n_src; i++) {
-    src[i] = maybe_load(ctx, u->src[i]);
-    if (!src[i]) {
-      free(src);
-      return NULL;
+  if (is_shape_changing_bitcast(ctx, u)) return NULL;
+  /* STORE and INDEX address storage through src[0]. Load only the value
+   * being stored or the coordinates, preserving any store dependencies. */
+  int start = u->op == POLY_OP_STORE || u->op == POLY_OP_INDEX;
+  int end = u->op == POLY_OP_STORE && u->n_src > 2 ? 2 : u->n_src;
+  PolyUOp *local[4], **src = NULL, *out = NULL;
+  for (int i = start; i < end; i++) {
+    if (!in_memory(u->src[i])) continue;
+    if (!src) {
+      src = u->n_src <= 4 ? local : malloc((size_t)u->n_src * sizeof(*src));
+      if (!src) return NULL;
+      memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
     }
-    changed |= src[i] != u->src[i];
+    src[i] = poly_uop_load(ctx, u->src[i]);
+    if (!src[i]) goto done;
   }
-  PolyUOp *ret =
-      changed ? poly_uop_tagged_arg(ctx, u->op, u->dtype, src, u->n_src, u->arg, u->tag, u->tag_arg)
-              : NULL;
-  free(src);
-  return ret;
-}
-
-static PolyUOp *add_store_load(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
-  (void)b;
-  if (!u || u->op != POLY_OP_STORE || u->n_src < 2) return NULL;
-  PolyUOp *value = maybe_load(ctx, u->src[1]);
-  if (!value || value == u->src[1]) return NULL;
-  PolyUOp **src = malloc((size_t)u->n_src * sizeof(*src));
-  if (!src) return NULL;
-  memcpy(src, u->src, (size_t)u->n_src * sizeof(*src));
-  src[1] = value;
-  PolyUOp *ret =
-      poly_uop_tagged_arg(ctx, u->op, u->dtype, src, u->n_src, u->arg, u->tag, u->tag_arg);
-  free(src);
-  return ret;
+  if (src) out = poly_uop_replace_src(ctx, u, src);
+done:
+  if (src && src != local) free(src);
+  return out;
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_add_loads = NULL;
 static PolyPatternMatcher *poly_pm_add_loads(void) {
   if (g_pm_add_loads) return g_pm_add_loads;
-  PolyOpSet ops = poly_opset_add(POLY_GROUP_ELEMENTWISE, POLY_OP_REDUCE);
-  ops = poly_opset_add(ops, POLY_OP_WMMA);
+  PolyOpSet ops = poly_opset_add(POLY_GROUP_ELEMENTWISE, POLY_OP_WMMA);
   ops = poly_opset_add(ops, POLY_OP_STACK);
   PolyRule rules[] = {
-      {poly_upat_allow_any_len(poly_upat_ops(ops, NULL, 0, "x")), add_value_loads},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "x")), add_store_load},
+      {poly_upat_allow_any_len(poly_upat_ops(ops, NULL, 0, "x")), add_loads},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "x")), add_loads},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "x")), add_loads},
   };
   g_pm_add_loads =
       poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
@@ -6252,7 +6210,7 @@ static bool codegen_shape_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   return true;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:108-115. */
+/* tinygrad/codegen/__init__.py:pm_wmma_add */
 static PolyUOp *wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)root;
   PolyUOp *wmma = poly_bind(b, "wmma"), *add = poly_bind(b, "add");
@@ -6276,54 +6234,38 @@ static PolyUOp *reshape_like(PolyCtx *ctx, PolyUOp *value, PolyUOp *shape_owner)
 }
 
 static PolyUOp *permute_wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  PolyUOp *wmma = poly_bind(b, "wmma"), *permute = poly_bind(b, "permute");
-  PolyUOp *add = poly_bind(b, "add");
+  PolyUOp *perm = poly_bind(b, "permute"), *add = poly_bind(b, "add");
+  PolyUOp *value = perm->src[0];
+  PolyUOp *wmma = value->op == POLY_OP_RESHAPE && value->n_src == 2 ? value->src[0] : value;
+  /* Folding a larger result into the accumulator would repeat the WMMA. */
+  if (wmma->op != POLY_OP_WMMA || !codegen_shape_equal(ctx, root, perm)) return NULL;
   int64_t inverse[POLY_MAX_DIMS];
-  int ndim = poly_uop_permute_order(permute, NULL, inverse);
-  if (!wmma || !add || ndim < 0) return NULL;
-  PolyUOp *moved_add = poly_uop_permute(ctx, add, inverse, ndim);
-  PolyUOp *sum =
-      moved_add ? poly_uop2(ctx, POLY_OP_ADD, wmma->dtype, wmma, moved_add, poly_arg_none()) : NULL;
-  return poly_uop_replace_src0(ctx, permute, sum);
-}
-
-static PolyUOp *permute_reshape_wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)root;
-  PolyUOp *wmma = poly_bind(b, "wmma"), *reshape = poly_bind(b, "reshape");
-  PolyUOp *permute = poly_bind(b, "permute"), *add = poly_bind(b, "add");
-  int64_t inverse[POLY_MAX_DIMS];
-  int ndim = poly_uop_permute_order(permute, NULL, inverse);
-  if (!wmma || !reshape || !add || ndim < 0) return NULL;
-  PolyUOp *moved_add = poly_uop_permute(ctx, add, inverse, ndim);
-  moved_add = moved_add ? reshape_like(ctx, moved_add, wmma) : NULL;
-  PolyUOp *sum =
-      moved_add ? poly_uop2(ctx, POLY_OP_ADD, wmma->dtype, wmma, moved_add, poly_arg_none()) : NULL;
-  PolyUOp *reshaped = sum ? reshape_like(ctx, sum, reshape) : NULL;
-  return poly_uop_replace_src0(ctx, permute, reshaped);
+  int ndim = poly_uop_permute_order(perm, NULL, inverse);
+  if (ndim < 0) return NULL;
+  PolyUOp *dims[POLY_MAX_DIMS];
+  for (int i = 0; i < ndim; i++)
+    dims[i] = poly_uop_shape_dim(ctx, root, i);
+  PolyUOp *expanded = poly_uop_expand_symbolic(ctx, add, dims, ndim);
+  PolyUOp *moved = expanded ? poly_uop_permute(ctx, expanded, inverse, ndim) : NULL;
+  if (value != wmma && moved) moved = reshape_like(ctx, moved, wmma);
+  PolyUOp *sum = moved ? poly_uop_alu2(ctx, POLY_OP_ADD, wmma, moved) : NULL;
+  if (value != wmma && sum) sum = reshape_like(ctx, sum, value);
+  return sum ? poly_uop_replace_src0(ctx, perm, sum) : NULL;
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_wmma_add = NULL;
 static PolyPatternMatcher *poly_pm_wmma_add(void) {
   if (g_pm_wmma_add) return g_pm_wmma_add;
   PolyUPat *wmma = poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma"));
-  PolyUPat *permuted_wmma = poly_upat_op2(
-      POLY_OP_PERMUTE, poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma")),
-      poly_upat_any(NULL), "permute"
-  );
-  PolyUPat *reshape_src[2] = {
-      poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "wmma")),
-      poly_upat_any(NULL),
-  };
-  PolyUPat *permuted_reshape_wmma = poly_upat_op2(
-      POLY_OP_PERMUTE, poly_upat_op(POLY_OP_RESHAPE, reshape_src, 2, "reshape"),
+  PolyOpSet inner =
+      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_WMMA), POLY_OP_RESHAPE);
+  PolyUPat *permuted = poly_upat_op2(
+      POLY_OP_PERMUTE, poly_upat_allow_any_len(poly_upat_ops(inner, NULL, 0, NULL)),
       poly_upat_any(NULL), "permute"
   );
   PolyRule rules[] = {
       {poly_upat_op2c(POLY_OP_ADD, wmma, poly_upat_any("add"), NULL), wmma_add},
-      {poly_upat_op2c(POLY_OP_ADD, permuted_wmma, poly_upat_any("add"), NULL), permute_wmma_add},
-      {poly_upat_op2c(POLY_OP_ADD, permuted_reshape_wmma, poly_upat_any("add"), NULL),
-       permute_reshape_wmma_add},
+      {poly_upat_op2c(POLY_OP_ADD, permuted, poly_upat_any("add"), NULL), permute_wmma_add},
   };
   g_pm_wmma_add = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return g_pm_wmma_add;
@@ -6632,35 +6574,75 @@ fail:
 
 static _Thread_local PolyPatternMatcher *g_pm_expand_broadcast = NULL;
 
-/* Current Tinygrad codegen/__init__.py:add_local_buffer. */
-static PolyUOp *poly_add_local_buffer(PolyCtx *ctx, PolyUOp *stage, const PolyBindings *bindings) {
-  (void)bindings;
-  if (!stage || stage->op != POLY_OP_STAGE || stage->n_src < 1 ||
-      stage->arg.kind != POLY_ARG_BUFFERIZE_OPTS)
-    return NULL;
-  PolyShape max_shape = poly_uop_max_shape_cached(ctx, stage);
-  if (max_shape.ndim < 0 || max_shape.ndim > POLY_MAX_DIMS) return NULL;
-  int *next_local_slot = (int *)poly_graph_rewrite_userctx();
-  if (!next_local_slot) return NULL;
-  PolyUOp *buf = poly_uop_placeholder(
-      ctx, max_shape.dims, max_shape.ndim, stage->dtype, (*next_local_slot)++,
-      poly_bufferize_arg_addrspace(stage->arg), NULL, false
-  );
-  if (!buf) return NULL;
-  /* placeholder commits a strong storage dtype, independent of STAGE's value. */
-  PolyUOp *index = poly_uop_index(ctx, buf, stage->src + 1, stage->n_src - 1);
-  PolyUOp *store = index ? poly_uop_store_val(ctx, index, stage->src[0]) : NULL;
-  if (!store) return NULL;
-  if (stage->n_src > 1) {
-    PolyUOp **end_src = malloc((size_t)stage->n_src * sizeof(*end_src));
-    if (!end_src) return NULL;
-    end_src[0] = store;
-    for (int i = 1; i < stage->n_src; i++)
-      end_src[i] = stage->src[i];
-    store = poly_uop(ctx, POLY_OP_END, POLY_VOID, end_src, stage->n_src, poly_arg_none());
-    free(end_src);
+static bool thread_range(PolyUOp *u) {
+  PolyAxisType axis = poly_range_axis_type(u->arg);
+  return u->op == POLY_OP_RANGE &&
+         (axis == POLY_AXIS_LOCAL || axis == POLY_AXIS_WARP || axis == POLY_AXIS_GROUP_REDUCE);
+}
+
+/* Only open thread ranges need separate lanes in workgroup memory.
+ * A range closed by STAGE is already accounted for in stage.max_shape. */
+static int active_threads(PolyCtx *ctx, PolyUOp *u, PolyUOp **threads) {
+  int n = 0, count = 0;
+  PolyUOp *const *ranges = poly_uop_ranges_view(ctx, u, &n);
+  if (n < 0) return -1;
+  for (int i = 0; i < n; i++) {
+    if (!thread_range(ranges[i])) continue;
+    if (count == POLY_MAX_DIMS) return -1;
+    threads[count++] = ranges[i];
   }
-  return store ? poly_uop2(ctx, POLY_OP_AFTER, buf->dtype, buf, store, poly_arg_none()) : NULL;
+  return count;
+}
+
+static PolyUOp *poly_add_local_buffer(PolyCtx *ctx, PolyUOp *stage, const PolyBindings *b) {
+  (void)b;
+  if (!stage->n_src || stage->arg.kind != POLY_ARG_BUFFERIZE_OPTS) return NULL;
+  ReduceContext *slots = current_reduce_ctx();
+  PolyAddrSpace space = poly_bufferize_arg_addrspace(stage->arg);
+  PolyShape shape = poly_uop_max_shape_cached(ctx, stage);
+  int64_t dims[POLY_MAX_DIMS];
+  PolyUOp *idx[POLY_MAX_DIMS];
+  int n = space == POLY_ADDR_LOCAL ? active_threads(ctx, stage, idx) : 0;
+  if (n < 0 || shape.ndim < stage->n_src - 1 || shape.ndim > POLY_MAX_DIMS - n ||
+      slots->next_slot == INT_MAX)
+    goto fail;
+  for (int i = 0; i < n; i++) {
+    int64_t lo, hi;
+    poly_uop_minmax(ctx, idx[i], &lo, &hi);
+    if (hi < 0 || hi == INT64_MAX) goto fail;
+    dims[i] = hi + 1;
+  }
+  for (int i = 0; i < shape.ndim; i++)
+    dims[n + i] = shape.dims[i];
+  for (int i = 1; i < stage->n_src; i++)
+    idx[n + i - 1] = stage->src[i];
+  PolyUOp *buf = poly_uop_placeholder(
+      ctx, dims, n + shape.ndim, stage->dtype, slots->next_slot++, space, NULL, false
+  );
+  PolyUOp *dst = poly_uop_index(ctx, buf, idx, n + stage->n_src - 1);
+  PolyUOp *store = dst ? poly_uop_store_val(ctx, dst, stage->src[0]) : NULL;
+  if (stage->n_src > 1) store = poly_uop_end(ctx, store, stage->src + 1, stage->n_src - 1);
+  PolyUOp *out = poly_uop_after(ctx, buf, store);
+  if (n) out = poly_uop_index(ctx, out, idx, n);
+  if (out) return out;
+fail:
+  slots->failed = true;
+  return NULL;
+}
+
+static PolyUOp *allocation_buffer(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  ReduceContext *slots = current_reduce_ctx();
+  if (slots->next_slot != INT_MAX && u->arg.kind == POLY_ARG_PARAM && u->arg.param) {
+    PolyParamArg arg = *u->arg.param;
+    arg.slot = slots->next_slot++;
+    PolyUOp *out = poly_uop_tagged_arg(
+        ctx, POLY_OP_BUFFER, u->dtype, u->src, u->n_src, poly_arg_param(&arg), u->tag, u->tag_arg
+    );
+    if (out) return out;
+  }
+  slots->failed = true;
+  return NULL;
 }
 
 static PolyPatternMatcher *poly_pm_add_local_buffers(void) {
@@ -6668,6 +6650,7 @@ static PolyPatternMatcher *poly_pm_add_local_buffers(void) {
   if (pm) return pm;
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STAGE, NULL, 0, "x")), poly_add_local_buffer},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_ALLOC, NULL, 0, "x")), allocation_buffer},
   };
   PolyPatternMatcher *add = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   pm = poly_pm_thread_cache(poly_pm_concat(add, poly_pm_mops()));
@@ -6857,16 +6840,16 @@ static PolyUOp *poly_fix_group_for_reduce(
   if (!red || red->op != POLY_OP_REDUCE || red->n_src < 2) return NULL;
   ReduceContext *rctx = current_reduce_ctx();
   if (!rctx || rctx->failed) return NULL;
-  /* GROUP/LOCAL ranges become STAGE dimensions and retain the existing shape
+  /* Thread ranges become STAGE dimensions and retain the existing shape
    * rank limit. Other reduction loops do not become dimensions. */
-  PolyUOp *group_ranges[POLY_MAX_DIMS];
-  PolyUOp **partial_src = NULL, **topo = NULL, *out = NULL;
+  PolyUOp *stage_src[1 + POLY_MAX_DIMS];
+  PolyUOp **partial_src = NULL, *out = NULL;
   int n_group = 0, n_other = 0;
   for (int i = 1; i < red->n_src; i++) {
     PolyUOp *range = red->src[i];
-    if (range->op == POLY_OP_RANGE && poly_range_axis_type(range->arg) == POLY_AXIS_GROUP_REDUCE) {
+    if (thread_range(range)) {
       if (n_group == POLY_MAX_DIMS) goto fail;
-      group_ranges[n_group++] = range;
+      stage_src[++n_group] = range;
     }
   }
   if (n_group == 0) return NULL;
@@ -6876,26 +6859,9 @@ static PolyUOp *poly_fix_group_for_reduce(
   partial_src[0] = red->src[0];
   for (int i = 1; i < red->n_src; i++) {
     PolyUOp *range = red->src[i];
-    if (range->op != POLY_OP_RANGE || poly_range_axis_type(range->arg) != POLY_AXIS_GROUP_REDUCE)
-      partial_src[++n_other] = range;
+    if (!thread_range(range)) partial_src[++n_other] = range;
   }
 
-  int n_topo = 0;
-  topo = poly_uop_toposort_alloc(ctx, red, &n_topo);
-  if (!topo) goto fail;
-  PolyUOp *upstream_locals[POLY_MAX_DIMS];
-  int n_upstream = 0;
-  for (int i = 0; i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    if (!u || u->op != POLY_OP_RANGE || poly_range_axis_type(u->arg) != POLY_AXIS_LOCAL) continue;
-    bool duplicate = false;
-    for (int j = 0; j < n_upstream; j++)
-      duplicate |= upstream_locals[j] == u;
-    if (!duplicate) {
-      if (n_upstream + n_group == POLY_MAX_DIMS) goto fail;
-      upstream_locals[n_upstream++] = u;
-    }
-  }
   PolyUOp *partial = poly_uop_tagged_arg(
       ctx, red->op, red->dtype, partial_src, n_other + 1, red->arg, red->tag, red->tag_arg
   );
@@ -6904,55 +6870,40 @@ static PolyUOp *poly_fix_group_for_reduce(
   /* The selected schedule assigns one whole workgroup to each row.
    * Lower the serial part first. Its accumulator is a one-element register
    * buffer even for a scalar reduction. Keep CUSTOM typed through gpudims. */
-  if (rctx->warp_sum && n_group == 1 && !n_upstream && n_other == 1 &&
-      red->arg.kind == POLY_ARG_REDUCE && red->arg.reduce.op == POLY_OP_ADD &&
-      !red->arg.reduce.num_axes && poly_uop_ndim(ctx, partial) == 0) {
-    PolyUOp *acc = reduce_ranges_to_acc(ctx, partial, NULL);
+  if (rctx->warp_sum && n_group == 1 && n_other == 1 && red->arg.kind == POLY_ARG_REDUCE &&
+      red->arg.reduce.op == POLY_OP_ADD && !red->arg.reduce.num_axes &&
+      poly_uop_ndim(ctx, partial) == 0 &&
+      active_threads(ctx, red, (PolyUOp *[POLY_MAX_DIMS]){0}) == 0) {
+    PolyUOp *acc = lower_reduce(ctx, partial, NULL);
     if (!acc) goto fail;
     PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
     PolyUOp *v = zero ? poly_uop_index(ctx, acc, &zero, 1) : NULL;
     if (!v) goto fail;
     PolyUOp *sum = poly_uop2(
-        ctx, POLY_OP_CUSTOM, red->dtype, v, group_ranges[0], poly_arg_reduce(POLY_OP_ADD, 0)
+        ctx, POLY_OP_CUSTOM, red->dtype, v, stage_src[1], poly_arg_reduce(POLY_OP_ADD, 0)
     );
     if (!sum || !(out = poly_uop_stack(ctx, &sum, 1))) goto fail;
     goto done;
   }
 
-  PolyUOp *stage_src[1 + 2 * POLY_MAX_DIMS] = {partial};
-  int n_stage = 1;
-  for (int i = 0; i < n_upstream; i++)
-    stage_src[n_stage++] = upstream_locals[i];
-  for (int i = 0; i < n_group; i++)
-    stage_src[n_stage++] = group_ranges[i];
-  /* The first grouped range identifies LOCAL storage in BufferizeOpts.device. */
+  stage_src[0] = partial;
   PolyUOp *stage = poly_uop(
-      ctx, POLY_OP_STAGE, red->dtype, stage_src, n_stage,
-      poly_arg_bufferize_opts_int(poly_range_axis_id(group_ranges[0]->arg), POLY_ADDR_LOCAL, true)
+      ctx, POLY_OP_STAGE, red->dtype, stage_src, n_group + 1,
+      poly_arg_bufferize_opts(NULL, POLY_ADDR_LOCAL, false)
   );
+  if (!stage) goto fail;
 
-  PolyUOp *reduce_loop[POLY_MAX_DIMS];
+  PolyUOp *final_src[1 + POLY_MAX_DIMS];
   for (int i = 0; i < n_group; i++) {
-    PolyUOp *range = group_ranges[i];
+    PolyUOp *range = stage_src[i + 1];
     if (poly_range_axis_id(range->arg) > INT64_MAX - 100) goto fail;
-    reduce_loop[i] = poly_uop_tagged_arg(
-        ctx, range->op, range->dtype, range->src, range->n_src,
-        poly_arg_range(poly_range_axis_id(range->arg) + 100, POLY_AXIS_REDUCE), range->tag,
-        range->tag_arg
-    );
+    final_src[i + 1] =
+        clone_range_axis(ctx, range, poly_range_axis_id(range->arg) + 100, POLY_AXIS_WEAK);
+    if (!final_src[i + 1]) goto fail;
   }
 
-  PolyUOp *index_src[1 + 2 * POLY_MAX_DIMS] = {stage};
-  int n_index = 1;
-  for (int i = 0; i < n_upstream; i++)
-    index_src[n_index++] = upstream_locals[i];
-  for (int i = 0; i < n_group; i++)
-    index_src[n_index++] = reduce_loop[i];
-  PolyUOp *index = poly_uop(ctx, POLY_OP_INDEX, red->dtype, index_src, n_index, poly_arg_none());
-
-  PolyUOp *final_src[1 + POLY_MAX_DIMS] = {index};
-  for (int i = 0; i < n_group; i++)
-    final_src[i + 1] = reduce_loop[i];
+  final_src[0] = poly_uop_index(ctx, stage, final_src + 1, n_group);
+  if (!final_src[0]) goto fail;
   out = poly_uop_tagged_arg(
       /* fix_group_for_reduce consumes horizontal axes in the partial reduction. */
       ctx, red->op, red->dtype, final_src, n_group + 1, poly_arg_reduce(red->arg.reduce.op, 0),
@@ -6964,7 +6915,6 @@ fail:
   rctx->failed = true;
 done:
   free(partial_src);
-  poly_uop_toposort_free(topo);
   return out;
 }
 
@@ -6991,11 +6941,7 @@ static PolyPatternMatcher *poly_pm_reduce_local(void) {
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_REDUCE, NULL, 0, "x")),
        poly_fix_group_for_reduce},
-      {poly_upat_allow_any_len(
-           poly_upat_op2c(POLY_OP_REDUCE, poly_upat_any(NULL), poly_upat_any(NULL), "r")
-       ),
-       reduce_ranges_to_acc},
-      {poly_upat_op1(POLY_OP_REDUCE, poly_upat_any(NULL), "r"), poly_expand_horizontal_reduce},
+      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_REDUCE, NULL, 0, "r")), lower_reduce},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_SINK, NULL, 0, "sink")), merge_reduce_ends},
   };
   PolyPatternMatcher *local = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
@@ -7006,18 +6952,17 @@ static PolyPatternMatcher *poly_pm_reduce_local(void) {
   return pm;
 }
 
-static PolyUOp *apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink, bool warp_sum) {
+static PolyUOp *apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink, ReduceContext *slots) {
   static _Thread_local PolyPatternMatcher *remove_reduce = NULL;
   if (!remove_reduce)
     remove_reduce =
         poly_pm_thread_cache(poly_pm_concat(poly_mop_cleanup(), poly_pm_reduce_local()));
-  ReduceContext local_ctx = {.warp_sum = warp_sum};
-  PolyUOp *out = poly_graph_rewrite_ctx(ctx, sink, remove_reduce, &local_ctx);
-  return local_ctx.failed ? NULL : out;
+  PolyUOp *out = poly_graph_rewrite_ctx(ctx, sink, remove_reduce, slots);
+  return slots->failed ? NULL : out;
 }
 
 PolyUOp *poly_apply_pm_reduce(PolyCtx *ctx, PolyUOp *sink) {
-  return apply_pm_reduce(ctx, sink, false);
+  return apply_pm_reduce(ctx, sink, &(ReduceContext){0});
 }
 
 /* Current tinygrad codegen/__init__.py:252-257 makes the operand conversion
@@ -7247,7 +7192,10 @@ PolyUOp *poly_test_devectorizer2(PolyCtx *ctx, PolyUOp *u) {
 }
 
 PolyUOp *poly_test_add_local_buffers(PolyCtx *ctx, PolyUOp *u, int *next_slot) {
-  return poly_graph_rewrite_ctx(ctx, u, poly_pm_add_local_buffers(), next_slot);
+  ReduceContext slots = {.next_slot = *next_slot};
+  PolyUOp *out = poly_graph_rewrite_ctx(ctx, u, poly_pm_add_local_buffers(), &slots);
+  *next_slot = slots.next_slot;
+  return slots.failed ? NULL : out;
 }
 #endif
 
@@ -7454,13 +7402,13 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   POLY_REWRITE_CHECK("expander");
 
   /* Current tinygrad: mop_cleanup+pm_reduce_local. */
-  sink = apply_pm_reduce(ctx, sink, prediction == POLY_TUNE_WARP_SUM);
+  ReduceContext slots = {.warp_sum = prediction == POLY_TUNE_WARP_SUM};
+  sink = apply_pm_reduce(ctx, sink, &slots);
   poly_debug_stage_graph(ctx, "remove reduce", sink);
   POLY_REWRITE_CHECK("remove reduce");
 
-  /* Current Tinygrad codegen/__init__.py:332. */
-  int next_local_slot = 0;
-  sink = poly_graph_rewrite_ctx(ctx, sink, poly_pm_add_local_buffers(), &next_local_slot);
+  sink = poly_graph_rewrite_ctx(ctx, sink, poly_pm_add_local_buffers(), &slots);
+  if (slots.failed) sink = NULL;
   poly_debug_stage_graph(ctx, "add local buffers", sink);
   POLY_REWRITE_CHECK("add local buffers");
 
