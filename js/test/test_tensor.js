@@ -360,14 +360,12 @@ async function runTensorTests(pg, createRuntime) {
       for (const mode of [1, 2, 1]) {
         rt.transcendental = mode
         assert(rt.transcendental === mode, 'transcendental setting lost')
-        if (mode === 2 && rt.device === 'webgpu') {
-          // Pinned transcendental.py xsin introduces uint64 after dtype lowering;
-          // pinned WGSL also rejects it. A failed compile must permit later work.
-          let error
-          try { await x.sin().toArrayAsync() } catch (e) { error = e }
-          assert(error, 'forced WebGPU SIN unexpectedly admitted unsupported uint64')
-        } else {
-          assertClose(await x.sin().toArrayAsync(), [0.25, 0.5, 1, 2].map(Math.sin), 1e-5)
+        assertClose(await x.sin().toArrayAsync(), [0.25, 0.5, 1, 2].map(Math.sin), 1e-5)
+        if (mode === 2) {
+          // Payne-Hanek introduces uint64 temporaries that WebGPU must lower to word pairs.
+          const large = [1024, -1e5, 1e14].map(Math.fround)
+          const phases = await new rt.Tensor(large, {dtype:'float32'}).realizeAsync()
+          assertClose(await phases.sin().toArrayAsync(), large.map(Math.sin), 1e-5)
         }
         assertClose(await x.exp2().toArrayAsync(), [0.25, 0.5, 1, 2].map(v => 2 ** v), 1e-5)
         assertClose(await x.log2().toArrayAsync(), [-2, -1, 0, 1], 1e-5)
