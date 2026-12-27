@@ -4802,6 +4802,20 @@ async function runTensorTests(pg, createRuntime) {
       'gelu should retain the nested current occurrence')
   })
 
+  await test('sigmoid and its gradient stay finite when realized together', async () => {
+    for (const dtype of (supportsF16 ? ['float32', 'float16'] : ['float32'])) {
+      const input = () => new Tensor([-100, -7, 0, 100]).cast(dtype)
+      // The forward value must match separate evaluation bit for bit.
+      const forward = await input().sigmoid().realizeAsync()
+      const x = input(), y = x.sigmoid()
+      const [grad] = y.sum().gradient(x)
+      await y.realizeAsync(grad)
+      assertClose(await y.toArray(), await forward.toArray(), 0)
+      const p = 1 / (1 + Math.exp(7))
+      assertClose(await grad.toArray(), [0, p * (1 - p), 0.25, 0], dtype === 'float16' ? 3e-6 : 1e-7)
+    }
+  })
+
   await test('GELU promotes before cubing and retains the negative tail', async () => {
     const ints = new Tensor([-50000, -2000, 2000, 50000], { dtype: 'int32' })
     assertClose(await ints.gelu().toArray(), [0, 0, 2000, 50000], 0)

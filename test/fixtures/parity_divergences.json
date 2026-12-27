@@ -25,6 +25,23 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-132",
+      "status": "approved",
+      "stages": ["tensor", "autograd"],
+      "area": "Simplify reciprocal products before scheduling the forward result",
+      "tinygrad": "The EXP2 derivative multiplies by the exponential. Realizing a sigmoid with its gradient can separate the reciprocal from this product before simplification, producing zero times infinity.",
+      "polygrad": "Apply the existing symbolic rule x * (y / (1 + x)) = y * (1 - 1 / (1 + x)) at the root of the EXP2 gradient. Keep the original activation dtype and forward graph.",
+      "rationale": "Returning a prediction alongside an optimizer update must not turn a finite update into NaN. Saturated probabilities can still round to zero or one in the working dtype.",
+      "approval": "User requested the isolated gradient simplification on 2026-12-27. No widening or renderer change.",
+      "evidence": ["src/mixin/gradient.c:compute_gradient", "src/uop/symbolic.c:rule_reciprocal_product_scaled_one_minus", "test/test_tensor.c:sigmoid_with_gradient_does_not_multiply_by_the_exponential", "py/tests/test_correctness.py:test_joint_sigmoid_prediction_and_weight_update", "js/test/test_tensor.js"],
+      "graph_pairs": {
+        "grad_quick_gelu": {"tinygrad": "7b0fb68bed3beaba2e21ef4f482a9c22a6a1d8d77181647abda5b0abb2948d64", "polygrad": "9b4a52a6d67661106a6fb212e4162738b68c4c4335d5a30b62e764053c5d5aa5"},
+        "grad_sigmoid": {"tinygrad": "303b99e8abe544e2704bdeeb3e450811e7ac7bd75bf83d12231b73da7e327940", "polygrad": "5701a4cced331c6430273222dc31be123fce4bc19dce3d4d53d8d2f87f3e7ddc"},
+        "grad_silu": {"tinygrad": "bf5ea8c6e2cf03e82fdeb17c36f7ba09402d9251fd02f0bcebb08b7b21f79acf", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"},
+        "grad_swish": {"tinygrad": "bf5ea8c6e2cf03e82fdeb17c36f7ba09402d9251fd02f0bcebb08b7b21f79acf", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"}
+      }
+    },
+    {
       "id": "PG-DIV-131",
       "status": "approved",
       "stages": ["codegen"],

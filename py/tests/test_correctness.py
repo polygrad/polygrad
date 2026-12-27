@@ -141,6 +141,36 @@ def test_equal_first_writes_model_round_trip(initialized_pair):
         model.dispose()
 
 
+@pytest.mark.parametrize('compiled', [False, True])
+@pytest.mark.parametrize('dtype', ['float16', 'float32'])
+def test_joint_sigmoid_prediction_and_weight_update(dtype, compiled):
+    # A saturated example contributes zero. The other three determine the update.
+    inputs = np.array([[-100, 1], [1, 2], [-1, .5], [2, -1]], dtype=dtype)
+    targets = np.array([0, 1, 0, 1], dtype=dtype)
+    data = Tensor(inputs).realize()
+    target = Tensor(targets).realize()
+    w = Tensor([1., .5], dtype=dtype).realize()
+    opt = nn.optim.SGD([w], lr=.1)
+
+    def step(x, t):
+        opt.zero_grad()
+        pred = (x * w).sum(1).sigmoid()
+        loss = (pred - t).square().mean()
+        loss.backward()
+        return loss.realize(pred, *opt.schedule_step()), pred
+
+    train = Jit(step) if compiled else step
+    ref = np.array([1., .5])
+    with Context(TRAINING=1):
+        for _ in range(5):
+            _, prediction = train(data, target)
+            p = 1 / (1 + np.exp(-(inputs @ ref)))
+            ref -= .05 * (inputs.T @ ((p - targets) * p * (1 - p)))
+            tol = 2e-3 if dtype == 'float16' else 2e-7
+            np.testing.assert_allclose(prediction.numpy(), p, atol=tol, rtol=0)
+            np.testing.assert_allclose(w.numpy(), ref, atol=tol, rtol=0)
+
+
 @Context(TRAINING=1)
 def test_pending_step_reads_current_learning_rate():
     from polygrad.nn.optim import SGD

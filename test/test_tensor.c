@@ -444,6 +444,41 @@ TEST(tensor, gradient_target_admission_is_context_and_graph_scoped) {
   PASS();
 }
 
+TEST(tensor, sigmoid_with_gradient_does_not_multiply_by_the_exponential) {
+  for (int half = 0; half < 2; half++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float data[] = {-100.f, -7.f, 0.f, 100.f};
+    PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){4}, 1);
+    if (half) x = poly_tensor_cast(ctx, x, POLY_FLOAT16);
+    PolyTensor *y = poly_tensor_sigmoid(ctx, x);
+    PolyTensor *loss = poly_tensor_sum(ctx, y, (int64_t[]){0}, 1, false);
+    PolyTensor *dx = poly_tensor_gradient(ctx, loss, x);
+    int n = 0, products = 0;
+    PolyUOp **nodes = poly_uop_toposort(ctx, poly_tensor_uop_physical(dx), &n);
+    for (int i = 0; i < n; i++)
+      if (nodes[i]->op == POLY_OP_MUL)
+        products += nodes[i]->src[0]->op == POLY_OP_EXP2 || nodes[i]->src[1]->op == POLY_OP_EXP2;
+    PolyTensor *out[2];
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, (PolyTensor *[]){y, dx}, 2, out), 0);
+    float v[4], g[4];
+    ASSERT_INT_EQ(
+        poly_tensor_read(ctx, poly_tensor_cast(ctx, out[0], POLY_FLOAT32), v, sizeof(v)), 0
+    );
+    ASSERT_INT_EQ(
+        poly_tensor_read(ctx, poly_tensor_cast(ctx, out[1], POLY_FLOAT32), g, sizeof(g)), 0
+    );
+    poly_ctx_destroy(ctx);
+    for (int i = 0; i < 4; i++) {
+      double p = 1.0 / (1.0 + exp(-data[i]));
+      ASSERT_TRUE(isfinite(g[i]));
+      ASSERT_FLOAT_EQ(v[i], p, half ? 3e-6 : 1e-7);
+      ASSERT_FLOAT_EQ(g[i], p * (1 - p), half ? 3e-6 : 1e-7);
+    }
+    ASSERT_INT_EQ(products, 0);
+  }
+  PASS();
+}
+
 TEST(tensor, gradient_traversal_does_not_retain_arena_storage) {
   const PolyLogicalPolicy policies[] = {
       POLY_LOGICAL_NEVER, POLY_LOGICAL_ALWAYS, POLY_LOGICAL_UNTIL_REALIZE};

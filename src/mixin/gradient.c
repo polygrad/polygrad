@@ -1057,6 +1057,12 @@ static PolyMap *compute_gradient(
       /* Current pm_gradient: ret * ctx * math.log(2), left-associated. */
       PolyUOp *g0 = cast_to(ctx, g, u->dtype);
       PolyUOp *gx = mul_grad(ctx, g0, u, u->dtype);
+      /* Simplify x * (y / (1 + x)) while the reciprocal is still visible.
+       * Scheduling the forward value separately can otherwise leave 0 * inf. */
+      if (gx && g0->op == POLY_OP_MUL && g0->src[1]->op == POLY_OP_RECIPROCAL) {
+        PolyUOp *simpler = poly_pm_rewrite(poly_sym(), ctx, gx);
+        if (simpler) gx = simpler;
+      }
       PolyUOp *ln2 = ufix_like(ctx, gx, 0.69314718055994530942);
       gx = ln2 ? poly_uop_mul(ctx, gx, ln2) : NULL;
       if (!gx) GRAD_REVERSE_FAIL();
