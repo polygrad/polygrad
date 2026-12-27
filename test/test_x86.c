@@ -61,6 +61,40 @@ TEST_BACKEND(x86, hardware_features_are_probed_once_across_threads) {
   PASS();
 }
 
+TEST_BACKEND(x86, float_to_uint32_uses_signed_wide_conversion) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_X86);
+  float x[] = {0.5f, 0x1p31f, 0x1p31f + 4096, 0x1.fffffep31f};
+  for (int i = 0; i < 2; i++) {
+    PolyDType dt = i ? POLY_FLOAT64 : POLY_FLOAT32;
+    PolyTensor *a = poly_tensor_from_host(ctx, x, sizeof(x), POLY_FLOAT32, (int64_t[]){4}, 1);
+    a = poly_tensor_cast(ctx, poly_tensor_to_device(ctx, a, POLY_DEVICE_X86), dt);
+    uint32_t y[4];
+    ASSERT_INT_EQ(poly_tensor_read(ctx, poly_tensor_cast(ctx, a, POLY_UINT32), y, sizeof(y)), 0);
+    for (int k = 0; k < 4; k++)
+      ASSERT_TRUE(y[k] == (uint32_t)x[k]);
+
+    PolyUOp *out = poly_test_uop_param(ctx, POLY_UINT32, 1, 0, POLY_ADDR_GLOBAL);
+    PolyUOp *in = poly_test_uop_param(ctx, dt, 1, 1, POLY_ADDR_GLOBAL);
+    PolyUOp *zero = poly_uop_const_int(ctx, 0);
+    PolyUOp *load =
+        poly_uop1(ctx, POLY_OP_LOAD, dt, poly_uop_index(ctx, in, &zero, 1), poly_arg_none());
+    PolyUOp *st = poly_uop_store_val(
+        ctx, poly_uop_index(ctx, out, &zero, 1), poly_uop_cast(ctx, load, POLY_UINT32)
+    );
+    PolyUOp *sink = poly_rewrite_x86(ctx, poly_test_kernel_sink(ctx, &st, 1, "to_uint"));
+    ASSERT_NOT_NULL(sink);
+    int n = 0, wide = 0;
+    PolyUOp **ops = poly_uop_toposort(ctx, sink, &n);
+    for (int j = 0; j < n; j++)
+      wide += ops[j]->op == POLY_OP_CAST && poly_dtype_eq(ops[j]->dtype, POLY_INT64) &&
+              poly_dtype_eq(ops[j]->src[0]->dtype, dt);
+    ASSERT_INT_EQ(wide, 1);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, upstream_narrow_index_and_float_selections) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_X86);

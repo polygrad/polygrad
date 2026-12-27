@@ -1104,7 +1104,9 @@ static PolyUOp *rule_x86_cast_legalize(PolyCtx *ctx, PolyUOp *u, const PolyBindi
     return poly_uop1(ctx, POLY_OP_CAST, dst, i32, u->arg);
   }
 
-  if (poly_dtype_eq(src, POLY_UINT32) && x86_is_float_dtype(dst)) {
+  /* VCVT(T) uses a signed integer operand. The full uint32 range fits in int64. */
+  if ((poly_dtype_eq(src, POLY_UINT32) && x86_is_float_dtype(dst)) ||
+      (x86_is_float_dtype(src) && poly_dtype_eq(dst, POLY_UINT32))) {
     PolyUOp *i64 = poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, y, poly_arg_none());
     return poly_uop1(ctx, POLY_OP_CAST, dst, i64, u->arg);
   }
