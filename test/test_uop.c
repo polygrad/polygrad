@@ -3352,6 +3352,25 @@ TEST(uop, substitute_nested_replacements_rewrite_replacement_graph) {
   PASS();
 }
 
+TEST(uop, substitute_recursive_cycles_and_shared_results) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *y = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *z = poly_test_buffer(ctx, POLY_FLOAT32, 1);
+  PolyUOp *from[] = {x, y}, *to[] = {y, x}, *out = NULL;
+  ASSERT_INT_EQ(poly_uop_substitute_many(ctx, &x, 1, from, to, 2, &out), -1);
+  ASSERT_INT_EQ(poly_uop_substitute_many_walk(ctx, &x, 1, from, to, 2, &out), 0);
+  ASSERT_PTR_EQ(out, y);
+  to[1] = poly_uop_add(ctx, x, z);
+  ASSERT_INT_EQ(poly_uop_substitute_many(ctx, &x, 1, from, to, 2, &out), -1);
+  to[1] = z;
+  PolyUOp *shared = poly_uop_add(ctx, x, y);
+  ASSERT_INT_EQ(poly_uop_substitute_many(ctx, &shared, 1, from, to, 2, &out), 0);
+  ASSERT_PTR_EQ(out, poly_uop_add(ctx, z, z));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, substitute_many_walk_is_single_pass) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_test_buffer(ctx, POLY_FLOAT32, 1);

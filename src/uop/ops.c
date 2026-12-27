@@ -4289,15 +4289,14 @@ static bool substitute_iter(
     PolyUOp *root,
     PolyMap *sub_map,
     PolyMap *memo,
-    bool enter_calls,
-    PolyUOp **out
+    bool enter_calls
 ) {
-  if (!ctx || !root || !memo || !out) return false;
-
-  PolyMap *visiting = poly_map_new(256);
   SubFrame *stack = NULL;
   int n_stack = 0, cap_stack = 0;
-  bool ok = visiting && sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){root, NULL, 0});
+  /* A pending key detects cycles in recursive substitutions. Only this
+   * traversal can see the marker. Failure discards the entire memo. */
+  void *const pending = &stack;
+  bool ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){root, NULL, 0});
 
   while (ok && n_stack > 0) {
     SubFrame f = stack[--n_stack];
@@ -4309,19 +4308,21 @@ static bool substitute_iter(
     uint32_t h = poly_ptr_hash(u);
 
     if (f.stage == 0) {
-      if (poly_map_get(memo, h, u, poly_ptr_eq)) continue;
-      if (poly_map_get(visiting, h, u, poly_ptr_eq)) {
+      void *entry = poly_map_get(memo, h, u, poly_ptr_eq);
+      if (entry) {
+        ok = entry != pending;
+        continue;
+      }
+      if (sub_map && !poly_map_try_set(memo, h, u, pending, poly_ptr_eq)) {
         ok = false;
         break;
       }
-      poly_map_set(visiting, h, u, (void *)(uintptr_t)1, poly_ptr_eq);
 
       PolyUOp *sub = sub_map ? poly_map_get(sub_map, h, u, poly_ptr_eq) : NULL;
       if (sub) {
         PolyUOp *cached = poly_map_get(memo, poly_ptr_hash(sub), sub, poly_ptr_eq);
         if (cached) {
-          poly_map_set(memo, h, u, cached, poly_ptr_eq);
-          poly_map_remove(visiting, h, u, poly_ptr_eq);
+          ok = cached != pending && poly_map_try_set(memo, h, u, cached, poly_ptr_eq);
           continue;
         }
         ok = sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){u, sub, 2}) &&
@@ -4337,7 +4338,10 @@ static bool substitute_iter(
          * direct consumer of body still rewrites its own view while the body
          * inside CALL/FUNCTION and any later reads remain pinned. */
         PolyUOp *body = u->src[0];
-        poly_map_set(memo, poly_ptr_hash(body), body, body, poly_ptr_eq);
+        if (!poly_map_try_set(memo, poly_ptr_hash(body), body, body, poly_ptr_eq)) {
+          ok = false;
+          break;
+        }
         first_src = 1;
       }
       for (int i = u->n_src - 1; ok && i >= first_src; i--) {
@@ -4351,12 +4355,7 @@ static bool substitute_iter(
     if (f.stage == 2) {
       PolyUOp *mapped =
           f.link ? poly_map_get(memo, poly_ptr_hash(f.link), f.link, poly_ptr_eq) : NULL;
-      if (!mapped) {
-        ok = false;
-        break;
-      }
-      poly_map_set(memo, h, u, mapped, poly_ptr_eq);
-      poly_map_remove(visiting, h, u, poly_ptr_eq);
+      ok = mapped && mapped != pending && poly_map_try_set(memo, h, u, mapped, poly_ptr_eq);
       continue;
     }
 
@@ -4374,7 +4373,7 @@ static bool substitute_iter(
     for (int i = 0; i < u->n_src; i++) {
       PolyUOp *src = u->src[i];
       PolyUOp *mapped = src ? poly_map_get(memo, poly_ptr_hash(src), src, poly_ptr_eq) : NULL;
-      if (!mapped) {
+      if (!mapped || mapped == pending) {
         if (new_srcs != src_buf) free(new_srcs);
         ok = false;
         break;
@@ -4400,15 +4399,9 @@ static bool substitute_iter(
            sub_stack_push(&stack, &n_stack, &cap_stack, (SubFrame){result, NULL, 0});
       continue;
     }
-    poly_map_set(memo, h, u, result, poly_ptr_eq);
-    poly_map_remove(visiting, h, u, poly_ptr_eq);
+    ok = poly_map_try_set(memo, h, u, result, poly_ptr_eq);
   }
 
-  if (ok) {
-    *out = poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq);
-    if (!*out) ok = false;
-  }
-  if (visiting) poly_map_destroy(visiting);
   free(stack);
   return ok;
 }
@@ -4473,53 +4466,32 @@ int poly_uop_substitute_many_ex(
   }
   /* walk=True replacements are final. Seed the rewrite memo directly
    * so an exact match needs neither a traversal nor a second table. */
-  PolyMap *sub_map = walk ? NULL : poly_map_new((size_t)n * 2 + 16);
-  PolyMap *memo = poly_map_new(walk ? (size_t)n * 2 + 16 : 256);
+  PolyMap *sub_map = walk ? NULL : poly_map_try_new((size_t)n * 2 + 16);
+  PolyMap *memo = poly_map_try_new((size_t)n * 2 + 32);
   PolyMap *bindings = walk ? memo : sub_map;
-  if (!bindings || !memo) {
-    poly_map_destroy(sub_map);
-    poly_map_destroy(memo);
-    return -1;
-  }
-
+  int rc = -1;
+  if (!bindings || !memo) goto cleanup;
   for (int i = 0; i < n; i++) {
     if (!from[i] || !to[i] || from[i] == to[i]) continue;
-    poly_map_set(bindings, poly_ptr_hash(from[i]), from[i], to[i], poly_ptr_eq);
+    if (!poly_map_try_set(bindings, poly_ptr_hash(from[i]), from[i], to[i], poly_ptr_eq))
+      goto cleanup;
   }
-
-  int rc = 0;
-  if (poly_map_len(bindings) == 0) {
-    for (int i = 0; i < n_roots; i++) {
-      if (!roots[i]) {
-        rc = -1;
-        break;
-      }
-      out[i] = roots[i];
-    }
-  } else {
-    for (int i = 0; rc == 0 && i < n_roots; i++) {
-      PolyUOp *root = roots[i];
-      if (!root) {
-        rc = -1;
-        break;
-      }
-      PolyUOp *rewritten = poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq);
-      if (!rewritten &&
-          (!substitute_iter(ctx, root, sub_map, memo, enter_calls, &rewritten) || !rewritten)) {
-        rc = -1;
-        break;
-      }
-    }
-    /* Pinned UOp.sink(*roots).substitute(...) owns one shared RewriteContext
-     * and reads every SINK source only after the complete ordered traversal.
-     * By default a later CALL/FUNCTION overwrites memo[body] = body in-place, while any
-     * earlier parent wrapping body already materialized its rewritten copy. */
-    for (int i = 0; rc == 0 && i < n_roots; i++) {
-      out[i] = poly_map_get(memo, poly_ptr_hash(roots[i]), roots[i], poly_ptr_eq);
-      if (!out[i]) rc = -1;
-    }
+  bool empty = poly_map_len(bindings) == 0;
+  for (int i = 0; i < n_roots; i++) {
+    PolyUOp *root = roots[i];
+    if (!root) goto cleanup;
+    if (!empty && !poly_map_get(memo, poly_ptr_hash(root), root, poly_ptr_eq) &&
+        !substitute_iter(ctx, root, sub_map, memo, enter_calls))
+      goto cleanup;
   }
-
+  /* UOp.sink(*roots).substitute reads all sources after the ordered traversal.
+   * A later opaque CALL can pin its body even if an earlier parent changed. */
+  for (int i = 0; i < n_roots; i++) {
+    out[i] = empty ? roots[i] : poly_map_get(memo, poly_ptr_hash(roots[i]), roots[i], poly_ptr_eq);
+    if (!out[i]) goto cleanup;
+  }
+  rc = 0;
+cleanup:
   poly_map_destroy(sub_map);
   poly_map_destroy(memo);
   return rc;

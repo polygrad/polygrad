@@ -306,6 +306,7 @@ static PolyUOp *poly_transform_to_call_empty_buffer_like(
     tuple_count = device->arg.string_tuple.n;
     if (tuple_count <= 0) return NULL;
     int axis = -1;
+    if (tctx && !tctx->axis_memo && !(tctx->axis_memo = poly_map_try_new(64))) return NULL;
     if (poly_uop_axis_cached(ctx, like, tctx ? tctx->axis_memo : NULL, &axis)) {
       if (axis < 0 || axis >= shape.ndim) return NULL;
       multi_axis = axis;
@@ -487,8 +488,10 @@ static PolyUOp *split_storage(PolyCtx *ctx, PolyUOp *sink, PolyOps slot_op) {
     src = poly_compiler_malloc((size_t)n_src * sizeof(*src));
     if (!src) goto done;
   }
-  /* Reuse the argument slots for temporary parameters. Substitution must
-   * succeed before the original storage arguments can be published. */
+  /* Use the argument slots for temporary parameters. As in v0.15 create_linear,
+   * static PARAM views are final replacements. A symbolic SHRINK can refer
+   * to another argument in its upper bounds and needs recursive substitution. */
+  bool walk = !exporting;
   int locals = 0;
   for (int i = 0; i < buffers.n; i++) {
     PolyUOp *u = buffers.items[i];
@@ -511,10 +514,11 @@ static PolyUOp *split_storage(PolyCtx *ctx, PolyUOp *sink, PolyOps slot_op) {
       src[1 + i] = as_extern(ctx, u, i - locals);
     }
     if (!src[1 + i]) goto done;
+    if (src[1 + i]->op != POLY_OP_PARAM && src[1 + i]->op != POLY_OP_RESHAPE) walk = false;
   }
   PolyUOp *function = sink;
   if (buffers.n && poly_uop_substitute_many_ex(
-                       ctx, &sink, 1, buffers.items, src + 1, buffers.n, false, exporting, &function
+                       ctx, &sink, 1, buffers.items, src + 1, buffers.n, walk, exporting, &function
                    ) != 0)
     goto done;
 
@@ -1527,6 +1531,12 @@ static PolyUOp *callify_early(
   return ret;
 }
 
+/* Shape literals have no device, storage bindings or effects. */
+static bool literal_shape(const PolyUOp *u) {
+  return (u->op == POLY_OP_CONST && !u->n_src) ||
+         (poly_dtype_is_weak(u->dtype) && poly_uop_literal_stack(u));
+}
+
 /* One postorder walk for the three transform_to_call passes. Store only
  * suspended parents and completed siblings. Even a generated CONTIGUOUS or
  * DISK view is a continuation, never a recursive traversal on the C stack. */
@@ -1549,7 +1559,7 @@ static PolyUOp *callify_rewrite(
   PolyUOp *ret = NULL;
   for (;;) {
     if (!u) goto fail;
-    ret = poly_map_get(memo, poly_ptr_hash(u), u, poly_ptr_eq);
+    ret = literal_shape(u) ? u : poly_map_get(memo, poly_ptr_hash(u), u, poly_ptr_eq);
     /* Do not stop at AFTER. Its STORE can share inputs with another root. */
     if (!ret && pass == CALLIFY_EARLY &&
         (!u->n_src || poly_uop_has_buffer_identity(u) || u->op == POLY_OP_PROGRAM ||
@@ -1656,10 +1666,9 @@ static PolyUOp *callify_sink(
 
   PolyTransformToCallCtx tctx = {
       .requested_bases = poly_map_try_new((size_t)n * 2 + 16),
-      .original_uops = poly_map_try_new(256),
-      .axis_memo = poly_map_try_new(256),
+      .original_uops = poly_map_try_new((size_t)n * 2 + 32),
   };
-  if (!tctx.requested_bases || !tctx.original_uops || !tctx.axis_memo)
+  if (!tctx.requested_bases || !tctx.original_uops)
     return poly_transform_to_call_fail(&tctx, out_uops, n);
   for (int i = 0; i < n; i++) {
     PolyUOp *base = poly_uop_base(uops[i]);
@@ -2633,6 +2642,7 @@ static PolyUOp *stage_view(PolyCtx *ctx, PolyUOp *src) {
 }
 
 static int collect_buffer(PolyUOp *u, void *data) {
+  if (literal_shape(u)) return u->n_src;
   BufferCollector *collector = data;
   if (collector->exporting) {
     /* Export keeps views in the graph even if a previous schedule cached
