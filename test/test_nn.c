@@ -2389,9 +2389,7 @@ TEST(nn, c5_full) {
 /* C2c: RNG determinism + cross-backend parity */
 
 TEST(nn, c2c_rand_bitpattern_8) {
-  /* Current Tinygrad 2026-08-22/a9069c177a9d Tensor._next_counter and
-   * RandMixin._rand use storage-backed uint32 seed/counter Tensors, update the
-   * counter through AFTER/STORE, and emit two packed THREEFRY operations. */
+  /* v0.15 writes the new counter and clones the contiguous draw. */
   const uint32_t expected_bits[8] = {
       UINT32_C(0x3efa31a0), UINT32_C(0x3eb22b7c), UINT32_C(0x3f28c97e), UINT32_C(0x3f22effe),
       UINT32_C(0x3ef13c94), UINT32_C(0x3e10dd30), UINT32_C(0x3e8e61ec), UINT32_C(0x3d4c9dc0),
@@ -2412,9 +2410,14 @@ TEST(nn, c2c_rand_bitpattern_8) {
     if (topo[i]->op == POLY_OP_COPY) copy++;
   }
   ASSERT_INT_EQ(threefry_u64, 2);
-  ASSERT_INT_EQ(after, 1);
-  ASSERT_INT_EQ(store, 1);
+  ASSERT_INT_EQ(after, 2);
+  ASSERT_INT_EQ(store, 2);
   ASSERT_INT_EQ(copy, 2);
+  ASSERT_INT_EQ(r->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(r->n_src, 2);
+  ASSERT_INT_EQ(r->src[0]->op, POLY_OP_ALLOC);
+  ASSERT_INT_EQ(r->src[1]->op, POLY_OP_STORE);
+  ASSERT_PTR_EQ(r->src[1]->src[0], r->src[0]);
   poly_uop_toposort_free(topo);
   PolyUOp *out = poly_uop_buffer_f32(ctx, 8);
   PolyUOp *sink = poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, r));

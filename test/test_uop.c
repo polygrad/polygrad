@@ -384,10 +384,11 @@ TEST(nn, rmsnorm_float_accumulation_graph) {
     PolyUOp *scale = poly_uop_rsqrt(
         ctx, poly_uop_add(ctx, mean, poly_uop_const_typed(ctx, POLY_WEAKFLOAT, 1e-6))
     );
-    PolyUOp *expected = poly_uop_cast(ctx, poly_uop_mul(ctx, xf, scale), types[i]);
-    ASSERT_TRUE(poly_uop_rmsnorm_apply(ctx, x, NULL, 1e-6) == expected);
+    PolyUOp *ret = poly_uop_mul(ctx, xf, scale);
+    ASSERT_PTR_EQ(poly_uop_rmsnorm_apply(ctx, x, NULL, 1e-6), poly_uop_cast(ctx, ret, types[i]));
     PolyUOp *w = poly_uop_reshape(ctx, poly_test_buffer(ctx, POLY_FLOAT32, 2), (int64_t[]){2}, 1);
-    ASSERT_TRUE(poly_uop_rmsnorm_apply(ctx, x, w, 1e-6) == poly_uop_mul(ctx, expected, w));
+    PolyUOp *weighted = poly_uop_mul(ctx, ret, w);
+    ASSERT_PTR_EQ(poly_uop_rmsnorm_apply(ctx, x, w, 1e-6), poly_uop_cast(ctx, weighted, types[i]));
   }
   poly_ctx_destroy(ctx);
   PASS();
