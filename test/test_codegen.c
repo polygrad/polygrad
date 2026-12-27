@@ -11319,9 +11319,32 @@ TEST(codegen, move_where_on_load_preserves_cast_and_existing_valid) {
   PASS();
 }
 
+TEST(codegen, late_gater_keeps_effects_inside_combined_predicate) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *i = poly_uop1(
+      ctx, POLY_OP_SPECIAL, POLY_WEAKINT, poly_uop_const_int(ctx, 8), poly_arg_str("gidx0")
+  );
+  PolyUOp *a = poly_uop_alu2(ctx, POLY_OP_CMPLT, i, poly_uop_const_int(ctx, 4));
+  PolyUOp *b = poly_uop_alu2(ctx, POLY_OP_CMPNE, i, poly_uop_const_int(ctx, 1));
+  PolyUOp *bad = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *masked = poly_uop3(ctx, POLY_OP_WHERE, i->dtype, a, i, bad, poly_arg_none());
+  PolyUOp *effect = poly_uop_sink1(ctx, poly_uop_const_int(ctx, 5));
+  PolyUOp *ordered = poly_uop_after(ctx, masked, effect);
+  PolyUOp *both = poly_uop3(ctx, POLY_OP_WHERE, i->dtype, b, ordered, bad, poly_arg_none());
+  PolyUOp *out = poly_graph_rewrite(ctx, both, poly_pm_move_gates_from_index());
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
+  ASSERT_PTR_EQ(out->src[0], poly_uop_alu2(ctx, POLY_OP_AND, b, a));
+  ASSERT_PTR_EQ(out->src[1], poly_uop_after(ctx, i, effect));
+  ASSERT_PTR_EQ(out->src[2], bad);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, late_gater_vector_alternatives_have_no_movement_ops) {
-  /* v0.14.0 gater.py uses vconst_like after movement lowering: a vector
-   * alternative is STACK(zero, ...), never EXPAND(zero, shape). */
+  /* Invalid must survive through gate propagation. After lowering, the
+   * alternative must be a flat STACK, never an EXPAND. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 8, 0);
@@ -11347,7 +11370,13 @@ TEST(codegen, late_gater_vector_alternatives_have_no_movement_ops) {
             ctx, POLY_OP_WHERE, POLY_FLOAT32, gate, out,
             poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL), poly_arg_none()
         );
-        out = poly_graph_rewrite(ctx, where, poly_pm_move_gates_from_index());
+        ASSERT_PTR_EQ(poly_graph_rewrite(ctx, where, poly_pm_move_gates_from_index()), where);
+        PolyUOp *final = poly_graph_rewrite(ctx, where, poly_pm_remove_invalid());
+        ASSERT_NOT_NULL(final);
+        ASSERT_INT_EQ(final->op, POLY_OP_WHERE);
+        ASSERT_PTR_EQ(final->src[0], gate);
+        ASSERT_PTR_EQ(final->src[1], out);
+        ASSERT_PTR_EQ(final->src[2], out->src[1]);
       }
       if (!out || out->op != POLY_OP_LOAD || out->n_src != 3) {
         correct = false;
@@ -11420,24 +11449,18 @@ TEST(codegen, late_gater_merges_where_into_existing_load_gate) {
   PolyUOp *reverse =
       poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, gate, alt, reverse_load, poly_arg_none());
   rewritten = poly_graph_rewrite(ctx, reverse, poly_pm_move_gates_from_index());
-  ASSERT_NOT_NULL(rewritten);
-  ASSERT_INT_EQ(rewritten->op, POLY_OP_LOAD);
-  ASSERT_INT_EQ(rewritten->n_src, 3);
-  ASSERT_PTR_EQ(rewritten->src[0], idx);
-  ASSERT_INT_EQ(rewritten->src[1]->op, POLY_OP_CONST);
-  ASSERT_TRUE(poly_dtype_eq(rewritten->src[1]->dtype, POLY_FLOAT32));
-  ASSERT_INT_EQ(rewritten->src[1]->arg.kind, POLY_ARG_FLOAT);
+  /* v0.15 only folds an immediate load with the identical predicate.
+   * The inverse gate and its distinct true value must both survive. */
+  ASSERT_PTR_EQ(rewritten, reverse);
+  ASSERT_PTR_EQ(rewritten->src[1], alt);
+  ASSERT_PTR_EQ(rewritten->src[2]->src[2], not_gate);
   ASSERT_FLOAT_EQ(rewritten->src[1]->arg.f, 7.0, 0.0);
-  ASSERT_PTR_EQ(rewritten->src[2], not_gate);
 
   poly_ctx_destroy(ctx);
   PASS();
 }
 
-TEST(codegen, late_gater_only_moves_the_matched_coordinate) {
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/late/gater.py:14-17 matches
-   * the first gated coordinate of an arbitrary-length INDEX. A three-axis
-   * INDEX keeps the other two coordinates gated. */
+TEST(codegen, late_gater_only_ungates_coordinates_with_the_same_predicate) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 1, 0);
@@ -11465,8 +11488,23 @@ TEST(codegen, late_gater_only_moves_the_matched_coordinate) {
   ASSERT_INT_EQ(rewritten->src[0]->op, POLY_OP_INDEX);
   ASSERT_INT_EQ(rewritten->src[0]->n_src, 4);
   ASSERT_INT_EQ(rewritten->src[0]->src[1]->op, POLY_OP_CONST);
-  ASSERT_PTR_EQ(rewritten->src[0]->src[2], coords[1]);
-  ASSERT_PTR_EQ(rewritten->src[0]->src[3], coords[2]);
+  for (int j = 0; j < 3; j++)
+    ASSERT_PTR_EQ(rewritten->src[0]->src[j + 1], coords[j]->src[1]);
+
+  PolyUOp *other = poly_uop_logical_not(ctx, gate);
+  index_src[2] =
+      poly_uop3(ctx, POLY_OP_WHERE, POLY_WEAKINT, other, special, invalid, poly_arg_none());
+  PolyUOp *mixed = poly_uop_replace_src(ctx, index, index_src);
+  PolyUOp *store = poly_uop2(
+      ctx, POLY_OP_STORE, POLY_VOID, mixed, poly_uop_const_float(ctx, 3.0), poly_arg_none()
+  );
+  rewritten = poly_graph_rewrite(ctx, store, poly_pm_move_gates_from_index());
+  ASSERT_NOT_NULL(rewritten);
+  ASSERT_INT_EQ(rewritten->n_src, 3);
+  ASSERT_PTR_EQ(rewritten->src[2], gate);
+  ASSERT_PTR_EQ(rewritten->src[0]->src[1], coords[0]->src[1]);
+  ASSERT_PTR_EQ(rewritten->src[0]->src[2], index_src[2]);
+  ASSERT_PTR_EQ(rewritten->src[0]->src[3], coords[2]->src[1]);
 
   PolyUOp *image_index_src[3] = {buf, coords[0], coords[1]};
   PolyUOp *image_index =
@@ -11485,8 +11523,7 @@ TEST(codegen, late_gater_only_moves_the_matched_coordinate) {
 }
 
 TEST(codegen, late_gater_has_no_index_source_cap) {
-  /* Tinygrad's allow_any_len row handles a 65-coordinate INDEX and moves only
-   * its matched first coordinate; Polygrad must not impose a fixed C cap. */
+  /* All 65 axes share the predicate. The matcher cannot assume an index rank. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *buf = program_param(ctx, POLY_FLOAT32, 1, 0);
@@ -11513,7 +11550,7 @@ TEST(codegen, late_gater_has_no_index_source_cap) {
   ASSERT_INT_EQ(rewritten->src[0]->n_src, 66);
   ASSERT_INT_EQ(rewritten->src[0]->src[1]->op, POLY_OP_CONST);
   for (int i = 2; i < 66; i++)
-    ASSERT_PTR_EQ(rewritten->src[0]->src[i], index_src[i]);
+    ASSERT_PTR_EQ(rewritten->src[0]->src[i], index_src[i]->src[1]);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -12617,6 +12654,30 @@ TEST(codegen, python_image_transform_executes_float_vector_like_tinygrad) {
   for (int i = 4; i < 8; i++)
     ASSERT_FLOAT_EQ(output[i], 0.0f, 1e-6);
 
+  free(lin);
+
+  /* Reading and writing different pixels still uses one read/write buffer. */
+  PolyUOp *second =
+      poly_uop3(ctx, POLY_OP_SHRINK, POLY_FLOAT32, out, lanes, lanes, poly_arg_none());
+  PolyUOp *first = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, out_shrink, poly_arg_none());
+  PolyUOp *copy = poly_uop_store_val(ctx, second, first);
+  sink = poly_test_kernel_sink(ctx, &copy, 1, "same_buffer_copy4");
+  rewritten = poly_full_rewrite_to_sink_ex(ctx, sink, opts);
+  ASSERT_NOT_NULL(rewritten);
+  ASSERT_TRUE(poly_type_verify_program(ctx, rewritten));
+  topo = poly_uop_toposort(ctx, rewritten, &n_topo);
+  int params = 0;
+  for (int i = 0; i < n_topo; i++)
+    if (topo[i]->op == POLY_OP_PARAM) {
+      ASSERT_FALSE(poly_uop_is_image_shape(ctx, topo[i]));
+      params++;
+    }
+  ASSERT_INT_EQ(params, 1);
+  lin = poly_do_linearize(ctx, rewritten, &n_lin);
+  ASSERT_NOT_NULL(lin);
+  ASSERT_INT_EQ(poly_interp_eval(ctx, lin, n_lin, args, 1), 0);
+  for (int i = 0; i < 8; i++)
+    ASSERT_FLOAT_EQ(output[i], input[i % 4], 0.0);
   free(lin);
   poly_ctx_destroy(ctx);
   if (saved_image_copy) {

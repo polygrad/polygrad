@@ -5419,7 +5419,7 @@ static PolyUOp *rule_remove_invalid_gate(PolyCtx *ctx, PolyUOp *where, const Pol
   (void)b;
   PolyUOp *cond = NULL, *value = NULL;
   if (!invalid_gate_parts(where, &cond, &value, NULL)) return NULL;
-  PolyUOp *zero = poly_uop_const_like_int(ctx, where, 0);
+  PolyUOp *zero = poly_uop_vconst_like(ctx, where, poly_arg_int(0));
   return zero ? poly_uop3(ctx, POLY_OP_WHERE, where->dtype, cond, value, zero, where->arg) : NULL;
 }
 
@@ -5499,7 +5499,7 @@ static PolyUPat *upat_invalid_index(void) {
 }
 
 /* Tinygrad v0.15 uop/symbolic.py:pm_data_invalid. */
-static PolyPatternMatcher *poly_pm_data_invalid(void) {
+PolyPatternMatcher *poly_pm_data_invalid(void) {
   if (g_pm_data_invalid) return g_pm_data_invalid;
   PolyOpSet unary = poly_opset_union(
       POLY_GROUP_UNARY,

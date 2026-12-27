@@ -5833,7 +5833,7 @@ PolyPatternMatcher *poly_get_transcendental_patterns(PolyRendererCaps caps) {
   return transcendental_patterns(caps, poly_get_transcendental() >= 2);
 }
 
-/* Current expander2 (tinygrad/codegen/__init__.py:42-90).
+/* v0.15 expander (tinygrad/codegen/__init__.py).
  *
  * Current Tinygrad gives each UPCAST/UNROLL RANGE its own tensor-shape axis.
  * RANGE expansion therefore produces a scalar-dtype STACK reshaped onto that
@@ -5843,9 +5843,9 @@ typedef struct {
   int64_t *axis_ids;
   int *shape_axes;
   int count;
-} Expander2Context;
+} ExpanderContext;
 
-static int expander2_axis(const Expander2Context *ectx, int64_t axis_id) {
+static int expander_axis(const ExpanderContext *ectx, int64_t axis_id) {
   if (!ectx) return -1;
   for (int i = 0; i < ectx->count; i++)
     if (ectx->axis_ids[i] == axis_id) return ectx->shape_axes[i];
@@ -5855,8 +5855,8 @@ static int expander2_axis(const Expander2Context *ectx, int64_t axis_id) {
 static PolyUOp *poly_expand_range(PolyCtx *ctx, PolyUOp *r, const PolyBindings *b) {
   (void)b;
   if (!r || r->op != POLY_OP_RANGE || !poly_arg_is_range(r->arg)) return NULL;
-  Expander2Context *ectx = (Expander2Context *)poly_graph_rewrite_userctx();
-  int axis = expander2_axis(ectx, poly_range_axis_id(r->arg));
+  ExpanderContext *ectx = (ExpanderContext *)poly_graph_rewrite_userctx();
+  int axis = expander_axis(ectx, poly_range_axis_id(r->arg));
   if (axis < 0 || !ectx || axis >= ectx->count) return NULL;
 
   int64_t vmin = 0, vmax = 0;
@@ -5952,7 +5952,7 @@ static PolyUOp *poly_expand_reduce(PolyCtx *ctx, PolyUOp *r, const PolyBindings 
  * temporary WMMA metadata, then restores output fragment axes. */
 static PolyUOp *poly_contract_axis(
     PolyCtx *ctx,
-    Expander2Context *ectx,
+    ExpanderContext *ectx,
     PolyUOp *u,
     int64_t (*pairs)[2],
     int n_pairs
@@ -5963,14 +5963,14 @@ static PolyUOp *poly_contract_axis(
   int64_t perm[POLY_MAX_DIMS];
   int n_head = 0;
   for (int i = 0; i < n_pairs; i++) {
-    int axis = expander2_axis(ectx, pairs[i][0]);
+    int axis = expander_axis(ectx, pairs[i][0]);
     if (axis < 0 || axis >= ndim || tail[axis]) return NULL;
     tail[axis] = true;
   }
   for (int axis = 0; axis < ndim; axis++)
     if (!tail[axis]) perm[n_head++] = axis;
   for (int i = 0; i < n_pairs; i++)
-    perm[n_head + i] = expander2_axis(ectx, pairs[i][0]);
+    perm[n_head + i] = expander_axis(ectx, pairs[i][0]);
   PolyUOp *permuted = poly_uop_permute(ctx, u, perm, ndim);
   if (!permuted) return NULL;
 
@@ -5991,7 +5991,7 @@ static PolyUOp *poly_contract_axis(
 
 static PolyUOp *poly_unroll_axis(
     PolyCtx *ctx,
-    Expander2Context *ectx,
+    ExpanderContext *ectx,
     PolyUOp *u,
     int64_t (*pairs)[2],
     int n_pairs
@@ -6012,14 +6012,14 @@ static PolyUOp *poly_unroll_axis(
   int ordered[POLY_MAX_DIMS], inverse[POLY_MAX_DIMS];
   int at = 0;
   for (int i = 0; i < n_pairs; i++) {
-    int axis = expander2_axis(ectx, pairs[i][0]);
+    int axis = expander_axis(ectx, pairs[i][0]);
     if (axis < 0 || axis >= out_ndim || tail[axis]) return NULL;
     tail[axis] = true;
   }
   for (int axis = 0; axis < out_ndim; axis++)
     if (!tail[axis]) ordered[at++] = axis;
   for (int i = 0; i < n_pairs; i++)
-    ordered[at++] = expander2_axis(ectx, pairs[i][0]);
+    ordered[at++] = expander_axis(ectx, pairs[i][0]);
   if (at != out_ndim) return NULL;
   for (int i = 0; i < out_ndim; i++)
     inverse[ordered[i]] = i;
@@ -6034,7 +6034,7 @@ static PolyUOp *poly_expand_wmma(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b
   if (!u || u->op != POLY_OP_WMMA || u->n_src != 3 || u->arg.kind != POLY_ARG_TENSOR_CORE ||
       !u->arg.tensor_core.has_upcast_axes)
     return NULL;
-  Expander2Context *ectx = (Expander2Context *)poly_graph_rewrite_userctx();
+  ExpanderContext *ectx = (ExpanderContext *)poly_graph_rewrite_userctx();
   if (!ectx) return NULL;
   PolyUOp *in0 = poly_contract_axis(
       ctx, ectx, u->src[0], u->arg.tensor_core.upcast_axes[0], u->arg.tensor_core.n_upcast_axes[0]
@@ -6058,26 +6058,25 @@ static PolyUOp *poly_expand_wmma(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b
               : NULL;
 }
 
-static _Thread_local PolyPatternMatcher *g_pm_expander2 = NULL;
-static PolyPatternMatcher *poly_pm_expander2(void) {
-  if (g_pm_expander2) return g_pm_expander2;
+static _Thread_local PolyPatternMatcher *g_pm_expander = NULL;
+static PolyPatternMatcher *poly_pm_expander(void) {
+  if (g_pm_expander) return g_pm_expander;
   PolyRule rules[] = {
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_REDUCE, NULL, 0, "r")), poly_expand_reduce},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_RANGE, NULL, 0, "r")), poly_expand_range},
       {poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "u")), poly_expand_wmma},
   };
-  g_pm_expander2 =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_pm_expander2;
+  g_pm_expander = poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  return g_pm_expander;
 }
 
-static _Thread_local PolyPatternMatcher *g_expander2 = NULL;
-static PolyPatternMatcher *poly_expander2(void) {
-  if (g_expander2) return g_expander2;
-  PolyPatternMatcher *expanded = poly_pm_concat(poly_pm_expander2(), poly_pm_flatten_range());
-  g_expander2 = poly_pm_thread_cache(poly_pm_concat(expanded, poly_mop_cleanup()));
+static _Thread_local PolyPatternMatcher *g_expander = NULL;
+static PolyPatternMatcher *poly_expander(void) {
+  if (g_expander) return g_expander;
+  PolyPatternMatcher *expanded = poly_pm_concat(poly_pm_expander(), poly_pm_flatten_range());
+  g_expander = poly_pm_thread_cache(poly_pm_concat(expanded, poly_mop_cleanup()));
   poly_pm_destroy(expanded);
-  return g_expander2;
+  return g_expander;
 }
 
 PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink) {
@@ -6086,7 +6085,7 @@ PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink) {
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n_topo);
   if (!topo && n_topo != 0) return NULL;
 
-  Expander2Context ectx = {0};
+  ExpanderContext ectx = {0};
   ectx.axis_ids = n_topo ? malloc((size_t)n_topo * sizeof(*ectx.axis_ids)) : NULL;
   ectx.shape_axes = n_topo ? malloc((size_t)n_topo * sizeof(*ectx.shape_axes)) : NULL;
   if (n_topo && (!ectx.axis_ids || !ectx.shape_axes)) {
@@ -6117,7 +6116,7 @@ PolyUOp *poly_apply_expander2(PolyCtx *ctx, PolyUOp *sink) {
   }
   poly_uop_toposort_free(topo);
 
-  PolyUOp *ret = poly_graph_rewrite_ctx(ctx, sink, poly_expander2(), &ectx);
+  PolyUOp *ret = poly_graph_rewrite_ctx(ctx, sink, poly_expander(), &ectx);
   free(ectx.axis_ids);
   free(ectx.shape_axes);
   return ret;
@@ -6755,30 +6754,15 @@ static PolyPatternMatcher *poly_devectorizer2(void) {
   return g_pm_devectorizer2;
 }
 
-/* Current tinygrad codegen/__init__.py:134-137 ew_devectorizer applies the
- * same shape-based expansion only to remaining elementwise UOps after memory
- * coalescing. LOAD/STORE must stay shaped so the renderer performs the
- * coalesced access. */
-static _Thread_local PolyPatternMatcher *g_ew_devectorizer = NULL;
-static PolyPatternMatcher *poly_ew_devectorizer(void) {
-  if (g_ew_devectorizer) return g_ew_devectorizer;
-  PolyRule rules[] = {
-      {poly_upat_allow_any_len(poly_upat_ops(POLY_GROUP_ELEMENTWISE, NULL, 0, "b")),
-       poly_do_devectorize},
-  };
-  g_ew_devectorizer =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_ew_devectorizer;
-}
-
 /* After devectorization only definitions and pointer views (e.g. CALL
  * arguments) can still have boolean storage. Keep the existing single walk. */
 static PolyPatternMatcher *early_symbolic(void) {
   static _Thread_local PolyPatternMatcher *pm;
   if (pm) return pm;
   PolyOpSet storage = poly_opset_add(POLY_GROUP_DEFINES, POLY_OP_BITCAST);
-  PolyRule rule = {poly_upat_allow_any_len(poly_upat_ops(storage, NULL, 0, NULL)), byte_storage};
-  PolyPatternMatcher *extra = poly_pm_new(&rule, 1);
+  PolyRule rules[] = {
+      {poly_upat_allow_any_len(poly_upat_ops(storage, NULL, 0, NULL)), byte_storage}};
+  PolyPatternMatcher *extra = poly_pm_new(rules, 1);
   pm = poly_pm_thread_cache(poly_pm_concat(poly_sym(), extra));
   poly_pm_destroy(extra);
   return pm;
@@ -7372,7 +7356,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "postopt symbolic", sink);
   POLY_REWRITE_CHECK("postopt symbolic");
 
-  /* Current expander2 owns RANGE/REDUCE/WMMA expansion. Grouped reduction is
+  /* Current expander owns RANGE/REDUCE/WMMA expansion. Grouped reduction is
    * encoded by apply_opts and consumed by pm_reduce_local; there is no extra
    * graph-wide group-for-reduce pass here. */
   sink = poly_apply_expander2(ctx, sink);
@@ -7419,9 +7403,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "devectorize2", sink);
   POLY_REWRITE_CHECK("devectorize2");
 
-  /* Current tinygrad codegen/__init__.py:340-346 simplifies scalar address
-   * lanes, globally coalesces adjacent LOAD/STORE occurrences, then performs
-   * the remaining elementwise/image devectorization. */
+  /* v0.15 simplifies addresses before collecting adjacent accesses. */
   sink = poly_graph_rewrite(ctx, sink, early_symbolic());
   poly_debug_stage_graph(ctx, "early symbolic", sink);
   POLY_REWRITE_CHECK("early symbolic");
@@ -7429,19 +7411,9 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "memory coalescing", sink);
   POLY_REWRITE_CHECK("memory coalescing");
 
-  PolyPatternMatcher *symbolic_ew = poly_pm_concat(poly_symbolic_simple(), poly_ew_devectorizer());
-  PolyPatternMatcher *add_images =
-      symbolic_ew ? poly_pm_concat(symbolic_ew, poly_pm_simplify_add_image()) : NULL;
-  poly_pm_destroy(symbolic_ew);
-  if (!add_images) return NULL;
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:344-346 passes
-   * `ctx=({}, ren)` through this combined bottom-up fixed point. */
-  PolyImageRewriteCtx image_ctx = {.caps = opts.caps};
-  sink = poly_graph_rewrite_ctx_ex(ctx, sink, add_images, &image_ctx, true);
-  poly_image_rewrite_ctx_destroy(&image_ctx);
-  poly_pm_destroy(add_images);
+  sink = poly_add_images(ctx, sink, opts.caps);
   poly_debug_stage_graph(ctx, "add images", sink);
-  POLY_REWRITE_CHECK("remaining elementwise devectorization");
+  POLY_REWRITE_CHECK("add images");
 
   sink = poly_apply_post_index_symbolic_stage(ctx, sink);
   poly_debug_stage_graph(ctx, "final symbolic", sink);

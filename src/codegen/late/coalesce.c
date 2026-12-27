@@ -1,7 +1,8 @@
-/* Tinygrad 2026-08-22/a9069c177a9d codegen/late/coalesce.py. */
+/* Tinygrad v0.15 codegen/late/coalesce.py. */
 
 #include "codegen/late/coalesce.h"
 #include "codegen/codegen.h"
+#include "compiler_query.h"
 #include "uop/ops.h"
 #include "uop/symbolic.h"
 #include "utils.h"
@@ -398,68 +399,26 @@ PolyPatternMatcher *poly_indexing_simplify(void) {
   return g_indexing_simplify;
 }
 
-static bool image_ctx_lookup(
-    const PolyImageRewriteCtx *ctx,
-    int64_t slot,
-    int64_t *height,
-    int64_t *width
-) {
-  if (!ctx) return false;
-  for (int i = 0; i < ctx->count; i++) {
-    if (ctx->slots[i] != slot) continue;
-    if (height) *height = ctx->heights[i];
-    if (width) *width = ctx->widths[i];
-    return true;
-  }
-  return false;
-}
+/* A PARAM slot has one image shape across all accesses. Images can be
+ * read-only or write-only, so a slot used both ways must stay a buffer. */
+typedef struct {
+  int64_t slot;
+  bool loaded, stored;
+  PolyImageDim shape;
+} ImageParam;
 
-static bool image_ctx_store(PolyImageRewriteCtx *ctx, int64_t slot, int64_t height, int64_t width) {
-  if (!ctx) return false;
-  for (int i = 0; i < ctx->count; i++) {
-    if (ctx->slots[i] != slot) continue;
-    ctx->heights[i] = height;
-    ctx->widths[i] = width;
-    return true;
-  }
-  if (ctx->count == ctx->capacity) {
-    int next = ctx->capacity ? ctx->capacity * 2 : 8;
-    int64_t *slots = malloc((size_t)next * sizeof(*slots));
-    int64_t *heights = malloc((size_t)next * sizeof(*heights));
-    int64_t *widths = malloc((size_t)next * sizeof(*widths));
-    if (!slots || !heights || !widths) {
-      free(slots);
-      free(heights);
-      free(widths);
-      return false;
-    }
-    if (ctx->count) {
-      memcpy(slots, ctx->slots, (size_t)ctx->count * sizeof(*slots));
-      memcpy(heights, ctx->heights, (size_t)ctx->count * sizeof(*heights));
-      memcpy(widths, ctx->widths, (size_t)ctx->count * sizeof(*widths));
-    }
-    free(ctx->slots);
-    free(ctx->heights);
-    free(ctx->widths);
-    ctx->slots = slots;
-    ctx->heights = heights;
-    ctx->widths = widths;
-    ctx->capacity = next;
-  }
-  ctx->slots[ctx->count] = slot;
-  ctx->heights[ctx->count] = height;
-  ctx->widths[ctx->count] = width;
-  ctx->count++;
-  return true;
-}
+typedef struct {
+  const char *arch;
+  ImageParam *params;
+  int count;
+} ImageCtx;
 
-void poly_image_rewrite_ctx_destroy(PolyImageRewriteCtx *ctx) {
-  if (!ctx) return;
-  free(ctx->slots);
-  free(ctx->heights);
-  free(ctx->widths);
-  ctx->slots = ctx->heights = ctx->widths = NULL;
-  ctx->count = ctx->capacity = 0;
+static ImageParam *image_param(ImageCtx *images, PolyUOp *buf) {
+  if (!images || !buf || buf->op != POLY_OP_PARAM) return NULL;
+  int64_t slot = poly_program_buffer_slot(buf);
+  for (int i = 0; i < images->count; i++)
+    if (images->params[i].slot == slot) return &images->params[i];
+  return NULL;
 }
 
 static bool image_coord_out_of_bounds(
@@ -764,37 +723,24 @@ static PolyUOp *poly_transform_to_image(
     const PolyBindings *bindings
 ) {
   (void)bindings;
-  PolyImageRewriteCtx *image_ctx = poly_graph_rewrite_userctx();
-  if (!image_ctx || !poly_getenv_flag("IMAGE") || !image_target_supported(image_ctx->caps.device) ||
-      !shrink || shrink->op != POLY_OP_SHRINK || shrink->n_src != 3 ||
-      shrink->src[0]->op != POLY_OP_PARAM)
-    return NULL;
+  if (shrink->n_src != 3) return NULL;
+  ImageCtx *images = poly_graph_rewrite_userctx();
+  ImageParam *param = image_param(images, shrink->src[0]);
+  if (!param || (param->loaded && param->stored)) return NULL;
   int64_t lanes = 0;
   if (poly_uop_const_i64(shrink->src[2], &lanes) != 0 || lanes != 4) return NULL;
 
   PolyUOp *buf = shrink->src[0];
-  int64_t slot = poly_program_buffer_slot(buf);
   PolyUOp *valid = poly_uop_get_valid(ctx, shrink->src[1]);
   PolyUOp *x = poly_uop_get_idx(ctx, shrink->src[1]);
   if (!valid || !x) return NULL;
 
-  PolyImageDim *dims = NULL;
-  int n_dims = 0;
-  int64_t known_height = 0, known_width = 0;
-  if (image_ctx_lookup(image_ctx, slot, &known_height, &known_width)) {
-    dims = malloc(sizeof(*dims));
-    if (!dims) return NULL;
-    dims[0] = (PolyImageDim){known_height, known_width};
-    n_dims = 1;
-  } else {
-    dims = poly_image_valid_dims(
-        buf->dtype, poly_uop_max_numel(ctx, buf), image_ctx->caps.arch, &n_dims
-    );
-  }
-  if (!dims || n_dims == 0) {
-    free(dims);
-    return NULL;
-  }
+  int n_dims = 1;
+  PolyImageDim *dims =
+      param->shape.height
+          ? &param->shape
+          : poly_image_valid_dims(buf->dtype, poly_uop_max_numel(ctx, buf), images->arch, &n_dims);
+  if (!dims) return NULL;
 
   int best_drop = -1, best_complexity = INT_MAX;
   int64_t best_height = 0, best_width = 0;
@@ -815,8 +761,9 @@ static PolyUOp *poly_transform_to_image(
       best_idx = candidate;
     }
   }
-  free(dims);
-  if (!best_idx || !image_ctx_store(image_ctx, slot, best_height, best_width)) return NULL;
+  if (dims != &param->shape) free(dims);
+  if (!best_idx) return NULL;
+  param->shape = (PolyImageDim){best_height, best_width};
 
   PolyUOp *shape_src[3] = {
       poly_uop_const_int(ctx, best_height), poly_uop_const_int(ctx, best_width),
@@ -884,8 +831,8 @@ static PolyUOp *poly_image_store_to_float(
 static _Thread_local PolyPatternMatcher *g_pm_simplify_add_image = NULL;
 PolyPatternMatcher *poly_pm_simplify_add_image(void) {
   if (g_pm_simplify_add_image) return g_pm_simplify_add_image;
-  /* Tinygrad 2026-08-22/a9069c177a9d
-   * codegen/late/coalesce.py:95-101, in source order. */
+  /* C LOADs carry their own dtype. Preserve the half result when converting
+   * an address to a float image. */
   PolyNamedRule rules[] = {
       POLY_RULE(poly_upat_op(POLY_OP_SHRINK, NULL, 0, "shrink"), poly_transform_to_image),
       POLY_RULE(poly_upat_op(POLY_OP_LOAD, NULL, 0, "load"), poly_image_load_to_float),
@@ -894,4 +841,35 @@ PolyPatternMatcher *poly_pm_simplify_add_image(void) {
   g_pm_simplify_add_image =
       poly_pm_thread_cache(poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return g_pm_simplify_add_image;
+}
+
+PolyUOp *poly_add_images(PolyCtx *ctx, PolyUOp *sink, PolyRendererCaps caps) {
+  ImageCtx images = {.arch = caps.arch};
+  if (poly_getenv_flag("IMAGE") && image_target_supported(caps.device)) {
+    int n = 0, count = 0;
+    PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n);
+    if (!topo) return NULL;
+    for (int i = 0; i < n; i++)
+      count += topo[i]->op == POLY_OP_PARAM;
+    images.params = poly_compiler_calloc(count, sizeof(*images.params));
+    if (count && !images.params) {
+      poly_uop_toposort_free(topo);
+      return NULL;
+    }
+    for (int i = 0; i < n; i++) {
+      PolyUOp *u = topo[i];
+      if (u->op == POLY_OP_PARAM) images.params[images.count++].slot = poly_program_buffer_slot(u);
+      if ((u->op != POLY_OP_LOAD && u->op != POLY_OP_STORE) || !u->n_src) continue;
+      ImageParam *param = image_param(&images, poly_uop_buf_uop(ctx, u->src[0]));
+      if (!param) continue;
+      if (u->op == POLY_OP_LOAD)
+        param->loaded = true;
+      else
+        param->stored = true;
+    }
+    poly_uop_toposort_free(topo);
+  }
+  sink = poly_graph_rewrite_ctx_ex(ctx, sink, poly_pm_simplify_add_image(), &images, true);
+  free(images.params);
+  return sink;
 }

@@ -3,6 +3,8 @@
 
 #include "uop/upat.h"
 
+PolyPatternMatcher *poly_pm_data_invalid(void);
+
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:parse_valid. */
 bool poly_parse_valid(
     PolyCtx *ctx,

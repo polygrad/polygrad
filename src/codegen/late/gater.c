@@ -1,8 +1,8 @@
-/* Current Tinygrad 2026-08-22/a9069c177a9d codegen/late/gater.py. */
-
 #include "codegen/late/gater.h"
 #include "uop/ops.h"
 
+#include "uop/symbolic.h"
+#include "compiler_query.h"
 #include <stdlib.h>
 
 /* Preserves Polygrad's C-only metadata while applying Tinygrad UOp.replace. */
@@ -12,141 +12,93 @@ static PolyUOp *gater_rebuild(PolyCtx *ctx, PolyUOp *u, PolyUOp **src, int n_src
              : poly_uop(ctx, u->op, u->dtype, src, n_src, u->arg);
 }
 
-/* C matcher for `gate.where(idx, Invalid)`. */
-static bool gater_invalid_where(PolyUOp *u, PolyUOp **gate, PolyUOp **index) {
-  if (!u || u->op != POLY_OP_WHERE || u->n_src != 3 || !u->src[2] ||
-      u->src[2]->op != POLY_OP_CONST || u->src[2]->arg.kind != POLY_ARG_INVALID ||
-      !poly_dtype_is_bool(u->src[0]->dtype) || !poly_dtype_is_int(u->src[1]->dtype))
-    return false;
-  if (gate) *gate = u->src[0];
-  if (index) *index = u->src[1];
-  return true;
+/* Tinygrad v0.15 codegen/late/gater.py. */
+static bool invalid_gate(PolyUOp *u) {
+  return u->op == POLY_OP_WHERE && u->n_src == 3 && u->src[2]->op == POLY_OP_CONST &&
+         u->src[2]->arg.kind == POLY_ARG_INVALID;
 }
 
-/* Tinygrad gater.py:5-12 has a distinct two-coordinate image-shaped rule. */
-static PolyUOp *ungated_image_index(PolyCtx *ctx, PolyUOp *mop, PolyUOp **gate_out) {
-  if (!mop || mop->op != POLY_OP_INDEX || mop->n_src != 3) return NULL;
-  PolyUOp *gate_y = NULL, *gate_x = NULL, *idx_y = NULL, *idx_x = NULL;
-  if (!gater_invalid_where(mop->src[1], &gate_y, &idx_y) ||
-      !gater_invalid_where(mop->src[2], &gate_x, &idx_x) || gate_y != gate_x)
-    return NULL;
-  PolyUOp *src[3] = {mop->src[0], idx_y, idx_x};
-  if (gate_out) *gate_out = gate_y;
-  return gater_rebuild(ctx, mop, src, 3);
+static PolyUOp *move_after_gate(PolyCtx *ctx, PolyUOp *after, const PolyBindings *b) {
+  (void)b;
+  if (after->n_src < 2 || !invalid_gate(after->src[0])) return NULL;
+  PolyUOp *w = after->src[0], *local[4];
+  PolyUOp **src =
+      after->n_src <= 4 ? local : poly_compiler_malloc((size_t)after->n_src * sizeof(*src));
+  if (!src) return NULL;
+  for (int i = 0; i < after->n_src; i++)
+    src[i] = i == 0 ? w->src[1] : after->src[i];
+  PolyUOp *value = poly_uop_replace_src(ctx, after, src);
+  if (src != local) free(src);
+  return value ? poly_uop_replace_src(ctx, w, (PolyUOp *[]){w->src[0], value, w->src[2]}) : NULL;
 }
 
-/* Tinygrad gater.py:14-17 matches only src[1] and retains src[2:]. */
-static PolyUOp *ungated_first_index(PolyCtx *ctx, PolyUOp *mop, PolyUOp **gate_out) {
-  if (!mop || (mop->op != POLY_OP_INDEX && mop->op != POLY_OP_SHRINK) || mop->n_src < 2)
+static PolyUOp *merge_invalid_gates(PolyCtx *ctx, PolyUOp *w, const PolyBindings *b) {
+  (void)b;
+  if (!invalid_gate(w) || !invalid_gate(w->src[1])) return NULL;
+  PolyUOp *inner = w->src[1];
+  PolyUOp *gate = poly_uop_alu2(ctx, POLY_OP_AND, w->src[0], inner->src[0]);
+  return gate ? poly_uop_replace_src0(ctx, inner, gate) : NULL;
+}
+
+/* Once the memory operation checks a predicate, every coordinate guarded by
+ * that same predicate is valid. Other predicates stay on their coordinates. */
+static PolyUOp *move_index_gate(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  PolyUOp *mop = u->src[0];
+  if ((mop->op != POLY_OP_INDEX && mop->op != POLY_OP_SHRINK) || mop->n_src < 2 ||
+      !invalid_gate(mop->src[1]))
     return NULL;
-  PolyUOp *gate = NULL, *idx = NULL;
-  if (!gater_invalid_where(mop->src[1], &gate, &idx)) return NULL;
-  PolyUOp **src = malloc((size_t)mop->n_src * sizeof(*src));
+  PolyUOp *gate = mop->src[1]->src[0], *local[4];
+  PolyUOp **src = mop->n_src <= 4 ? local : poly_compiler_malloc((size_t)mop->n_src * sizeof(*src));
   if (!src) return NULL;
   src[0] = mop->src[0];
-  src[1] = idx;
-  for (int i = 2; i < mop->n_src; i++)
-    src[i] = mop->src[i];
-  PolyUOp *ret = gater_rebuild(ctx, mop, src, mop->n_src);
-  free(src);
-  if (ret && gate_out) *gate_out = gate;
-  return ret;
+  for (int i = 1; i < mop->n_src; i++) {
+    PolyUOp *coord = mop->src[i];
+    src[i] = invalid_gate(coord) && coord->src[0] == gate ? coord->src[1] : coord;
+  }
+  PolyUOp *address = poly_uop_replace_src(ctx, mop, src);
+  if (src != local) free(src);
+  PolyUOp *value =
+      u->op == POLY_OP_STORE ? u->src[1] : poly_uop_vconst_like(ctx, u, poly_arg_int(0));
+  return address && value ? gater_rebuild(ctx, u, (PolyUOp *[]){address, value, gate}, 3) : NULL;
 }
 
-static PolyUOp *move_gated_image_index_to_load(PolyCtx *ctx, PolyUOp *load, const PolyBindings *b) {
+/* Moving an alternative through CAST(LOAD) would narrow the alternative. */
+static PolyUOp *move_where_load(PolyCtx *ctx, PolyUOp *where, const PolyBindings *b) {
   (void)b;
-  if (!load || load->op != POLY_OP_LOAD || load->n_src < 1 || load->n_src >= 3) return NULL;
-  PolyUOp *gate = NULL;
-  PolyUOp *ungated = ungated_image_index(ctx, load->src[0], &gate);
-  if (!ungated || !gate) return NULL;
-  PolyUOp *alt = load->n_src >= 2 ? load->src[1] : poly_uop_vconst_like(ctx, load, poly_arg_int(0));
-  if (!alt) return NULL;
-  PolyUOp *src[3] = {ungated, alt, gate};
-  return gater_rebuild(ctx, load, src, 3);
-}
-
-static PolyUOp *move_gated_image_index_to_store(
-    PolyCtx *ctx,
-    PolyUOp *store,
-    const PolyBindings *b
-) {
-  (void)b;
-  if (!store || store->op != POLY_OP_STORE || store->n_src != 2) return NULL;
-  PolyUOp *gate = NULL;
-  PolyUOp *ungated = ungated_image_index(ctx, store->src[0], &gate);
-  if (!ungated || !gate) return NULL;
-  PolyUOp *src[3] = {ungated, store->src[1], gate};
-  return gater_rebuild(ctx, store, src, 3);
-}
-
-/* Tinygrad gater.py:14-16 moves one gated coordinate to LOAD's gate. */
-static PolyUOp *move_gated_index_to_load(PolyCtx *ctx, PolyUOp *load, const PolyBindings *b) {
-  (void)b;
-  if (!load || load->op != POLY_OP_LOAD || load->n_src < 1 || load->n_src >= 3) return NULL;
-  PolyUOp *gate = NULL;
-  PolyUOp *ungated = ungated_first_index(ctx, load->src[0], &gate);
-  if (!ungated || !gate) return NULL;
-  PolyUOp *alt = load->n_src >= 2 ? load->src[1] : poly_uop_vconst_like(ctx, load, poly_arg_int(0));
-  if (!alt) return NULL;
-  PolyUOp *src[3] = {ungated, alt, gate};
-  return gater_rebuild(ctx, load, src, 3);
-}
-
-/* Tinygrad gater.py:17 moves one gated coordinate to STORE's gate. */
-static PolyUOp *move_gated_index_to_store(PolyCtx *ctx, PolyUOp *store, const PolyBindings *b) {
-  (void)b;
-  if (!store || store->op != POLY_OP_STORE || store->n_src != 2) return NULL;
-  PolyUOp *gate = NULL;
-  PolyUOp *ungated = ungated_first_index(ctx, store->src[0], &gate);
-  if (!ungated || !gate) return NULL;
-  PolyUOp *src[3] = {ungated, store->src[1], gate};
-  return gater_rebuild(ctx, store, src, 3);
-}
-
-/* Only match an immediate LOAD. A cast between WHERE and LOAD can
- * change which alternative values are representable (v0.15 gater.py). */
-static PolyUOp *move_where_load(PolyCtx *ctx, PolyUOp *load, PolyUOp *alt) {
-  PolyUOp *fallback;
-  if (alt->op == POLY_OP_CONST)
-    fallback = poly_uop_vconst_like(ctx, load, alt->arg.kind == POLY_ARG_INVALID ? poly_arg_int(0) : alt->arg);
-  else
-    fallback = poly_uop_cast(ctx, alt, load->dtype);
-  PolyUOp *src[] = {load->src[0], fallback, load->src[2]};
-  return fallback ? gater_rebuild(ctx, load, src, 3) : NULL;
-}
-
-static PolyUOp *move_where_gated_load(PolyCtx *ctx, PolyUOp *where, const PolyBindings *b) {
-  (void)b;
-  if (!where || where->op != POLY_OP_WHERE || where->n_src != 3) return NULL;
-  PolyUOp *load = where->src[1];
-  if (load->op != POLY_OP_LOAD || load->n_src != 3 || load->src[2] != where->src[0]) return NULL;
-  return move_where_load(ctx, load, where->src[2]);
-}
-
-static PolyUOp *move_where_reverse_gated_load(PolyCtx *ctx, PolyUOp *where, const PolyBindings *b) {
-  (void)b;
-  if (!where || where->op != POLY_OP_WHERE || where->n_src != 3) return NULL;
-  PolyUOp *load = where->src[2];
-  if (load->op != POLY_OP_LOAD || load->n_src != 3 || poly_uop_logical_not_input(load->src[2]) != where->src[0]) return NULL;
-  return move_where_load(ctx, load, where->src[1]);
+  PolyUOp *load = where->src[1], *alt = where->src[2];
+  if (load->op != POLY_OP_LOAD || load->n_src != 3 || load->src[2] != where->src[0] ||
+      invalid_gate(where))
+    return NULL;
+  PolyUOp *fallback = alt->op == POLY_OP_CONST ? poly_uop_vconst_like(ctx, load, alt->arg)
+                                               : poly_uop_cast(ctx, alt, load->dtype);
+  return fallback
+             ? poly_uop_replace_src(ctx, load, (PolyUOp *[]){load->src[0], fallback, load->src[2]})
+             : NULL;
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_move_gates_from_index = NULL;
 PolyPatternMatcher *poly_pm_move_gates_from_index(void) {
   if (g_pm_move_gates_from_index) return g_pm_move_gates_from_index;
   PolyRule rules[] = {
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_LOAD, NULL, 0, "load")),
-       move_gated_image_index_to_load},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "store")),
-       move_gated_image_index_to_store},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_LOAD, NULL, 0, "load")),
-       move_gated_index_to_load},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, "store")),
-       move_gated_index_to_store},
-      {poly_upat_op(POLY_OP_WHERE, NULL, 0, "w"), move_where_gated_load},
-      {poly_upat_op(POLY_OP_WHERE, NULL, 0, "w"), move_where_reverse_gated_load},
+      {poly_upat_allow_any_len(
+           poly_upat_op1(POLY_OP_AFTER, poly_upat_op(POLY_OP_WHERE, NULL, 0, NULL), NULL)
+       ),
+       move_after_gate},
+      {poly_upat_op(POLY_OP_WHERE, NULL, 0, NULL), merge_invalid_gates},
+      {poly_upat_op1(POLY_OP_LOAD, poly_upat_any(NULL), NULL), move_index_gate},
+      {poly_upat_op2(POLY_OP_STORE, poly_upat_any(NULL), poly_upat_any(NULL), NULL),
+       move_index_gate},
+      {poly_upat_op3(
+           POLY_OP_WHERE, poly_upat_any(NULL), poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL),
+           poly_upat_any(NULL), NULL
+       ),
+       move_where_load},
   };
-  g_pm_move_gates_from_index =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
+  PolyPatternMatcher *local = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
+  g_pm_move_gates_from_index = poly_pm_thread_cache_scoped(
+      &g_pm_move_gates_from_index, poly_pm_concat(poly_pm_data_invalid(), local)
+  );
+  poly_pm_destroy(local);
   return g_pm_move_gates_from_index;
 }
