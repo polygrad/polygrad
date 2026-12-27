@@ -6031,8 +6031,8 @@ async function runTensorTests(pg, createRuntime) {
 
   await testIf(supportsF16, 'half cast rounds the same in a fused expression and in storage', async () => {
     const values = [0, -0, 2 ** -25, 2 ** -24, 3 * 2 ** -25, 1 + 2 ** -11, 1 + 3 * 2 ** -11,
-      65505, 65519, 65520, -65520, NaN]
-    const expected = [0, -0, 0, 2 ** -24, 2 ** -23, 1, 1 + 2 ** -9, 65504, 65504, Infinity, -Infinity, NaN]
+      -40959.625, 65505, 65519, 65520, -65520, NaN]
+    const expected = [0, -0, 0, 2 ** -24, 2 ** -23, 1, 1 + 2 ** -9, -40960, 65504, 65504, Infinity, -Infinity, NaN]
     for (const stored of [false, true]) {
       const x = new Tensor(Float32Array.from(values)).half()
       if (stored) await x.realize()

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-28",
-  "basis": "Clang 14 text paths for 107 units. Keep floating constants grouped. The four symbolic diagnostic sites are unchanged.",
+  "basis": "Clang 14 text paths for 107 units. The emulated WebGPU half cast keeps the same 76 diagnostics as the reviewed build.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -139,8 +139,8 @@
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
       "src/codegen/codegen.c": "0f63a44d2a4e06277e93aceac5dba072365d99e57da8be321b04f4d57cc2b140",
       "src/codegen/codegen.h": "d055403ab9ff358972544080bcd5bb2131ecd84533119c5bc98fa17dabdf63ec",
-      "src/codegen/decomp/dtype.c": "70a379a9ed097888de6f4187d8bf8574d42eafb465c615bd38ec4d8a2c59cabb",
-      "src/codegen/decomp/dtype.h": "c72e10c59c57c43d0453989cd98939334cc42f1e0d48cc9d362e375dbad1e834",
+      "src/codegen/decomp/dtype.c": "4e90a8b08eb29e55ec59a70189e2d9c7007025727ad860c901d4c4ad2252debc",
+      "src/codegen/decomp/dtype.h": "9b1fd6078541024ed99614136b8813c5e0e74a84d0ae363e263e0811dab6d8ec",
       "src/codegen/gpudims.c": "851995bacd9d37819b029639ea6d66e99f323123cf49855d1529f27d6928e325",
       "src/codegen/late/coalesce.c": "986e47edc15faae054ccd78d0f810918e468c2d9c40be27718fbfcd2467225c7",
       "src/codegen/late/coalesce.h": "c937262572c3471e3a144c9fe1bebdc0e825b8e3a81ef634ea828b3447948021",

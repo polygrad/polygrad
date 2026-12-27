@@ -6719,6 +6719,28 @@ TEST(codegen, python311_f16_dtype_decomposition_keeps_native_transcendental) {
   PASS();
 }
 
+TEST(codegen, emulated_half_cast_preserves_rounding_step) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_cast(ctx, x, POLY_FLOAT16));
+  for (int gpu = 0; gpu < 2; gpu++) {
+    PolyDTypeDecompsContext dctx = {.caps = {.device = gpu ? "WEBGPU" : "WASM"}};
+    PolyUOp *wide = poly_graph_rewrite_ctx(ctx, sink, poly_pm_dtype_decomps(), &dctx);
+    int n = 0, rounded = 0;
+    PolyUOp **nodes = poly_uop_toposort_alloc(ctx, wide, &n);
+    for (int i = 0; i < n; i++) {
+      PolyUOp *sub = nodes[i];
+      if (sub->op != POLY_OP_SUB || sub->src[0]->op != POLY_OP_ADD) continue;
+      /* Only the shader needs protection against cancelling (x + bias) - bias. */
+      rounded += (sub->src[1] != sub->src[0]->src[1]) == gpu;
+    }
+    poly_uop_toposort_free(nodes);
+    ASSERT_INT_EQ(rounded, 1);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, float_dtype_decomposition_uses_shaped_load_store_lanes) {
   /* Current f2f_load/f2f_store use max_numel and ordinary INDEX, so a
    * two-element SHRINK becomes STACK(two scalar loads) or GROUP(two scalar

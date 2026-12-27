@@ -7,6 +7,7 @@
 typedef struct {
   PolyDType from;
   PolyDType to;
+  bool may_reassociate;
 } PolyFloatDecompContext;
 
 typedef struct {
