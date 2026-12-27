@@ -500,6 +500,15 @@ TEST(sym, symbolic_boolean_absorption_and_complementary_gates) {
   ASSERT_INT_EQ(out->src[0]->op, POLY_OP_AND);
   ASSERT_PTR_EQ(out->src[1], y);
   ASSERT_PTR_EQ(out->src[2], x);
+  PolyUOp *f = Variable(ctx, "f", -2, 2, POLY_FLOAT32);
+  PolyUOp *z = poly_uop_const_float(ctx, 0.);
+  PolyUOp *gated = poly_uop_where(ctx, a, poly_uop_where(ctx, b, z, f), z);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, gated, poly_symbolic()), gated);
+  PolyUOp *shared = poly_uop_where(ctx, a, poly_uop_where(ctx, b, f, z), z);
+  out = poly_graph_rewrite(ctx, shared, poly_symbolic());
+  ASSERT_INT_EQ(out->src[0]->op, POLY_OP_AND);
+  ASSERT_PTR_EQ(out->src[1], f);
+  ASSERT_PTR_EQ(out->src[2], z);
   PolyUOp *zero = poly_uop_const_like_int(ctx, x, 0);
   PolyUOp *gate = poly_uop_ne(ctx, poly_uop_where(ctx, a, x, zero), zero);
   ASSERT_PTR_EQ(poly_graph_rewrite(ctx, gate, poly_symbolic()), a);

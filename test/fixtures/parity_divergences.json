@@ -25,6 +25,18 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-134",
+      "status": "approved",
+      "stages": ["symbolic"],
+      "area": "Nested selections with a shared floating positive zero",
+      "tinygrad": "v0.15 folds a.where(b.where(d, x), d) into (a & !b).where(x, d).",
+      "polygrad": "Leave these two selections intact when d is a floating +0 constant. Keep the existing rules for integers, negative zero and a shared false branch.",
+      "rationale": "The negated condition slows CPU reductions over masked gradients. Keeping the two masks recovered the measured tanh gradient cost without changing arithmetic order or result bits.",
+      "approval": "User approved the narrow floating zero exception after verification on 2026-12-27.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/symbolic.py:symbolic", "src/uop/symbolic.c:rule_nested_where", "test/test_sym.c:symbolic_boolean_absorption_and_complementary_gates"],
+      "close_when": "The upstream rewrite retains the masks or no longer regresses masked floating reductions."
+    },
+    {
       "id": "PG-DIV-133",
       "status": "approved",
       "stages": ["codegen"],

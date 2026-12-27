@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-27",
-  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after packing independent FP32 comparisons and selections.",
+  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after the positive-zero selection change.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -312,7 +312,7 @@
       "src/uop/ops.h": "a6f8c4d97b0eec9bb7440b4d912a34c5934fe621fe0aa2611609d32de190bf9e",
       "src/uop/spec.c": "f287ecd9fd363d057aff3acb1f876d9401f5f665a809335232a779b26792d2a5",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "54b95a61a31ec3fb4bda418b38679ce3356931f1d662e2e392a9ef8a5219aebf",
+      "src/uop/symbolic.c": "b1a593b1d5e592430c55369cea139c03b349f66184f5c6975b427cf920516d65",
       "src/uop/symbolic.h": "d9d3c114b20bebc130f4b5712592b61344b7975ad41de97cababbf85bfccebbb",
       "src/uop/upat.c": "c1c3d957254333912acc129a06d51b50c8b440b84982dc23ff68e0545a14ccaa",
       "src/uop/upat.h": "faed415d22c7a5d7de874984fb69c5dec7140bb613b834e9121d359237217213",
@@ -996,7 +996,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5397,
+      "line": 5402,
       "column": 19,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -1005,7 +1005,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5399,
+      "line": 5404,
       "column": 17,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",

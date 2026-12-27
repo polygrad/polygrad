@@ -2576,7 +2576,7 @@ static bool where_on_load_can_move(PolyCtx *ctx, PolyUOp *clause, PolyUOp *idx) 
   return can_move;
 }
 
-static bool load_zero(PolyUOp *u, PolyDType dtype) {
+static bool is_positive_zero(PolyUOp *u, PolyDType dtype) {
   /* Invalid loads supply +0. Check the result dtype after any cast. */
   return u && u->op == POLY_OP_CONST && poly_arg_is_positive_zero(dtype, u->arg);
 }
@@ -2658,7 +2658,7 @@ static PolyUOp *where_on_load(PolyCtx *ctx, PolyUOp *cond, PolyUOp *index, PolyU
 static PolyUOp *where_on_load_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 ||
-      !load_zero(root->src[2], root->dtype))
+      !is_positive_zero(root->src[2], root->dtype))
     return NULL;
   PolyUOp *or_cast = root->src[1];
   PolyUOp *index = or_cast;
@@ -2670,7 +2670,7 @@ static PolyUOp *where_on_load_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindin
 static PolyUOp *where_on_load_reverse_rule(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->op != POLY_OP_WHERE || root->n_src != 3 ||
-      !load_zero(root->src[1], root->dtype))
+      !is_positive_zero(root->src[1], root->dtype))
     return NULL;
   PolyUOp *or_cast = root->src[2];
   PolyUOp *index = or_cast;
@@ -5352,7 +5352,12 @@ static PolyUOp *rule_nested_where(PolyCtx *ctx, PolyUOp *root, const PolyBinding
   PolyUOp *bb = poly_bind(b, "b");
   PolyUOp *c = poly_bind(b, "c");
   PolyUOp *d = poly_bind(b, "d");
-  if (root->src[1]->src[1] == d) bb = poly_uop_logical_not(ctx, bb);
+  if (root->src[1]->src[1] == d) {
+    /* Keep both zero masks available for vectorization. Combining them
+     * introduces a negation and slows masked float reductions (PG-DIV-134). */
+    if (poly_dtype_is_float(d->dtype) && is_positive_zero(d, d->dtype)) return NULL;
+    bb = poly_uop_logical_not(ctx, bb);
+  }
   PolyUOp *cond = poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, a, bb, poly_arg_none());
   return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, cond, c, d, poly_arg_none());
 }
