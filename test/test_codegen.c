@@ -6762,12 +6762,60 @@ TEST(codegen, float_store_decomp_negative_fnuz_bias) {
   PASS();
 }
 
+TEST(codegen, emulated_long_uses_one_word_pair_per_expression) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *u = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT64, poly_arg_int(INT64_C(0x100000002)));
+  PolyUOp *shift = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT32, poly_arg_int(4));
+  PolyUOp *x = poly_uop2(ctx, POLY_OP_SHL, POLY_UINT64, u, shift, poly_arg_none());
+  PolyUOp *split = poly_pm_rewrite(poly_pm_long_decomp(), ctx, poly_uop_cast(ctx, x, POLY_UINT32));
+  ASSERT_NOT_NULL(split);
+  ASSERT_INT_EQ(split->op, POLY_OP_INDEX);
+  ASSERT_INT_EQ(split->src[0]->op, POLY_OP_BITCAST);
+  ASSERT_INT_EQ(split->src[0]->src[0]->op, POLY_OP_STACK);
+  ASSERT_PTR_EQ(split->src[0]->src[0]->src[0], x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(codegen, emulates_words_introduced_by_sine_reduction) {
+  /* v0.15 runs dtype decomposition after transcendental lowering. Float
+   * Payne-Hanek introduces ulong arithmetic even with no ulong inputs. */
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_uop_param(ctx, POLY_FLOAT32, 1, 0, POLY_ADDR_GLOBAL);
+  PolyUOp *in = poly_test_uop_param(ctx, POLY_FLOAT32, 1, 1, POLY_ADDR_GLOBAL);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *addr = poly_uop_index(ctx, in, &zero, 1);
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, addr, poly_arg_none());
+  PolyUOp *sine = poly_uop1(ctx, POLY_OP_SIN, POLY_FLOAT32, load, poly_arg_none());
+  PolyUOp *store = poly_uop_store_val(ctx, poly_uop_index(ctx, out, &zero, 1), sine);
+  PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "emulated_sin");
+  PolyRewriteOpts opts = {.caps = {.device = "PYTHON", .has_sin = false, .has_int64 = false}};
+  PolyUOp *result = poly_full_rewrite_to_sink_ex(ctx, sink, opts);
+  ASSERT_NOT_NULL(result);
+  int n = 0;
+  PolyUOp **ops = poly_do_linearize(ctx, result, &n);
+  ASSERT_NOT_NULL(ops);
+  ASSERT_INT_EQ(count_lin_ops(ops, n, POLY_OP_SIN), 0);
+  for (int i = 0; i < n; i++) {
+    ASSERT_FALSE(poly_dtype_eq(ops[i]->dtype, POLY_INT64));
+    ASSERT_FALSE(poly_dtype_eq(ops[i]->dtype, POLY_UINT64));
+  }
+  float values[] = {0.5f, 1024.f, -1e5f, 1e14f}, y;
+  for (int i = 0; i < 4; i++) {
+    void *args[] = {&y, values + i};
+    ASSERT_INT_EQ(poly_interp_eval(ctx, ops, n, args, 2), 0);
+    ASSERT_FLOAT_EQ(y, sinf(values[i]), 1e-6);
+  }
+  free(ops);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, dtype_decomposition_matchers_match_current_row_counts) {
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py has 12 long,
-   * 11 float, and 2 outer dtype-decomposition rows. */
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_long_decomp()), 12);
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_float_decomp()), 11);
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_dtype_decomps()), 2);
+  /* Tinygrad v0.15 plus the bounded AND index rule (PG-DIV-072). */
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_long_decomp()), 10);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_float_decomp()), 9);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_dtype_decomps()), 1);
   PASS();
 }
 

@@ -1,15 +1,17 @@
-/* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py. */
+/* Tinygrad v0.15 codegen/decomp/dtype.py. */
 
 #include "codegen/decomp/dtype.h"
 #include "bigint.h"
+#include "compiler_query.h"
 #include "uop/ops.h"
+#include "uop/weak.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* ***** long as two ints *****
- * Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py:9-86,138-167. */
+ * Tinygrad v0.15 codegen/decomp/dtype.py:l2i, pm_long_decomp. */
 
 typedef struct {
   PolyUOp *lo;
@@ -22,39 +24,6 @@ static bool l2i_is_long(PolyDType dt) {
 
 static PolyDType l2i_dt(PolyDType dt) {
   return poly_dtype_eq(dt, POLY_UINT64) ? POLY_UINT32 : POLY_INT32;
-}
-
-static PolyUOp *l2i_clone(
-    PolyCtx *ctx,
-    PolyOps op,
-    PolyDType dtype,
-    PolyUOp **src,
-    int n_src,
-    PolyArg arg,
-    int32_t tag,
-    PolyArg tag_arg
-) {
-  return (tag != 0 || tag_arg.kind != POLY_ARG_NONE)
-             ? poly_uop_tagged_arg(ctx, op, dtype, src, n_src, arg, tag, tag_arg)
-             : poly_uop(ctx, op, dtype, src, n_src, arg);
-}
-
-static bool l2i_lane(PolyUOp *u, int *lane, PolyDType *dtype) {
-  if (!u || u->tag_arg.kind != POLY_ARG_DTYPE ||
-      (!poly_dtype_eq(u->tag_arg.dtype, POLY_INT32) && !poly_dtype_eq(u->tag_arg.dtype, POLY_UINT32)
-      ) ||
-      (u->tag != 0 && u->tag != 1))
-    return false;
-  if (lane) *lane = u->tag;
-  if (dtype) *dtype = u->tag_arg.dtype;
-  return true;
-}
-
-static PolyUOp *l2i_rtag(PolyCtx *ctx, PolyUOp *u, int lane, PolyDType dtype) {
-  if (!u || (lane != 0 && lane != 1)) return NULL;
-  return poly_uop_tagged_arg(
-      ctx, u->op, u->dtype, u->src, u->n_src, u->arg, lane, poly_arg_dtype(dtype)
-  );
 }
 
 static PolyUOp *l2i_const(PolyCtx *ctx, PolyDType dt, uint32_t bits) {
@@ -423,12 +392,52 @@ static PolyUOp *l2i_cast_from_long(PolyCtx *ctx, PolyDType target, PolyUOp *a0, 
   return l2i_cast(ctx, l2i_binary(ctx, POLY_OP_MUL, POLY_FLOAT32, sum, scale), target);
 }
 
-static PolyUOp *split_l2i_inputs(PolyCtx *ctx, PolyUOp **uops, int n_uops) {
-  PolyUOp *sink = poly_uop(ctx, POLY_OP_SINK, POLY_VOID, uops, n_uops, poly_arg_none());
-  return sink ? poly_graph_rewrite_ctx_ex(
-                    ctx, sink, poly_pm_long_decomp(), poly_graph_rewrite_userctx(), true
-                )
-              : NULL;
+/* Tinygrad v0.15 l2i_words. A single BITCAST(STACK(x)) represents both
+ * halves. The enclosing graph rewrite shares this node across consumers. */
+static L2IPair l2i_words(PolyCtx *ctx, PolyUOp *x) {
+  if (!l2i_is_long(x->dtype)) return (L2IPair){x, NULL};
+  PolyUOp *p = l2i_bitcast(ctx, poly_uop_stack(ctx, &x, 1), l2i_dt(x->dtype));
+  if (!p) return (L2IPair){0};
+  PolyUOp *lo = poly_uop_const_int(ctx, 0), *hi = poly_uop_const_int(ctx, 1);
+  return (L2IPair){poly_uop_index(ctx, p, &lo, 1), poly_uop_index(ctx, p, &hi, 1)};
+}
+
+static PolyUOp *l2i_stack(PolyCtx *ctx, L2IPair words) {
+  return words.lo && words.hi ? poly_uop_stack(ctx, (PolyUOp *[]){words.lo, words.hi}, 2) : NULL;
+}
+
+static PolyUOp *long_commit_weak(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
+  (void)b;
+  if (x->n_src < 2) return NULL;
+  PolyUOp *wide = NULL;
+  for (int i = 0; i < x->n_src; i++)
+    if (l2i_is_long(x->src[i]->dtype)) {
+      wide = x->src[i];
+      break;
+    }
+  if (!wide) return NULL;
+  PolyUOp *local[3],
+      **src = x->n_src <= 3 ? local : poly_compiler_malloc((size_t)x->n_src * sizeof(*src));
+  if (!src) return NULL;
+  bool changed = false;
+  for (int i = 0; i < x->n_src; i++) {
+    PolyUOp *s = x->src[i];
+    src[i] = s->op == POLY_OP_CONST && poly_dtype_is_weak(s->dtype)
+                 ? poly_commit_weak(ctx, s, wide->dtype)
+                 : s;
+    changed |= src[i] != s;
+  }
+  PolyUOp *ret = changed ? poly_uop_replace_src(ctx, x, src) : NULL;
+  if (src != local) free(src);
+  return ret;
+}
+
+static PolyUOp *l2i_address(PolyCtx *ctx, PolyUOp *idx, int lane) {
+  PolyUOp *i = poly_reindex(ctx, idx, lane, 2);
+  return i ? poly_uop_tagged_arg(
+                 ctx, i->op, l2i_dt(idx->dtype), i->src, i->n_src, i->arg, i->tag, i->tag_arg
+             )
+           : NULL;
 }
 
 static PolyUOp *long_define(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
@@ -440,7 +449,9 @@ static PolyUOp *long_define(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   PolyParamArg arg = *x->arg.param;
   arg.dtype = l2i_dt(x->dtype);
   PolyUOp *src[] = {shape};
-  return l2i_clone(ctx, x->op, arg.dtype, src, 1, poly_arg_param(&arg), x->tag, x->tag_arg);
+  return poly_uop_tagged_arg(
+      ctx, x->op, arg.dtype, src, 1, poly_arg_param(&arg), x->tag, x->tag_arg
+  );
 }
 
 static PolyUOp *long_index(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
@@ -471,187 +482,96 @@ static PolyUOp *long_index(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
       return index;
     }
   }
-  int lane = 0;
-  PolyDType dtype;
-  if (!l2i_is_long(x->dtype) || !l2i_lane(x, &lane, &dtype)) return NULL;
-  PolyUOp *index = poly_reindex(ctx, x, lane, 2);
-  return index ? l2i_clone(
-                     ctx, index->op, dtype, index->src, index->n_src, index->arg, 0, poly_arg_none()
-                 )
-               : NULL;
+  return NULL;
 }
 
 static PolyUOp *long_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
-  PolyUOp *idx = poly_bind(b, "idx"), *val = poly_bind(b, "val");
-  if (!idx || !val || !l2i_is_long(idx->dtype) || val->tag != 0 ||
-      val->tag_arg.kind != POLY_ARG_NONE)
-    return NULL;
-  PolyDType dtype = l2i_dt(idx->dtype);
-  PolyUOp *src0[] = {l2i_rtag(ctx, idx, 0, dtype), l2i_rtag(ctx, val, 0, dtype)};
-  PolyUOp *src1[] = {l2i_rtag(ctx, idx, 1, dtype), l2i_rtag(ctx, val, 1, dtype)};
-  if (!src0[0] || !src0[1] || !src1[0] || !src1[1]) return NULL;
+  (void)b;
+  PolyUOp *idx = st->src[0];
+  L2IPair pair = l2i_words(ctx, st->src[1]);
+  PolyUOp *lo = l2i_address(ctx, idx, 0), *hi = l2i_address(ctx, idx, 1);
+  if (!lo || !hi || !pair.lo || !pair.hi) return NULL;
   PolyUOp *stores[] = {
-      l2i_clone(ctx, st->op, st->dtype, src0, 2, st->arg, st->tag, st->tag_arg),
-      l2i_clone(ctx, st->op, st->dtype, src1, 2, st->arg, st->tag, st->tag_arg),
-  };
-  return stores[0] && stores[1] ? poly_uop_group(ctx, stores, 2) : NULL;
+      poly_uop_replace_src(ctx, st, (PolyUOp *[]){lo, pair.lo}),
+      poly_uop_replace_src(ctx, st, (PolyUOp *[]){hi, pair.hi})};
+  return poly_uop_group(ctx, stores, 2);
 }
 
 static PolyUOp *long_comparison(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  if (!a || !l2i_is_long(a->dtype) || x->n_src != 2) return NULL;
-  PolyDType dtype = l2i_dt(a->dtype);
-  PolyUOp *words[] = {
-      l2i_rtag(ctx, x->src[0], 0, dtype),
-      l2i_rtag(ctx, x->src[0], 1, dtype),
-      l2i_rtag(ctx, x->src[1], 0, dtype),
-      l2i_rtag(ctx, x->src[1], 1, dtype),
-  };
-  PolyUOp *split = split_l2i_inputs(ctx, words, 4);
-  return split && split->n_src == 4
-             ? l2i_compare(ctx, x->op, split->src[0], split->src[1], split->src[2], split->src[3])
-             : NULL;
-}
-
-static PolyUOp *long_cast_long(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  int lane = 0;
-  if (!a || !l2i_is_long(x->dtype) || !l2i_is_long(a->dtype) || !l2i_lane(x, &lane, NULL))
-    return NULL;
-  PolyDType dtype = l2i_dt(x->dtype), source_dtype = l2i_dt(a->dtype);
-  PolyUOp *words[] = {
-      l2i_rtag(ctx, a, 0, source_dtype),
-      l2i_rtag(ctx, a, 1, source_dtype),
-  };
-  PolyUOp *split = split_l2i_inputs(ctx, words, 2);
-  L2IPair pair = split && split->n_src == 2 ? l2i_alu(ctx, POLY_OP_BITCAST, dtype, split->src, 2)
-                                            : (L2IPair){NULL, NULL};
-  return lane ? pair.hi : pair.lo;
-}
-
-static PolyUOp *long_const(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   (void)b;
-  int lane = 0;
-  PolyDType dtype;
-  if (!l2i_lane(x, &lane, &dtype)) return NULL;
-  PolyUOp *c = x->op == POLY_OP_CAST ? x->src[0] : x;
-  if (c->arg.kind != POLY_ARG_INT && c->arg.kind != POLY_ARG_BIGINT) return NULL;
-  uint64_t bits = poly_arg_integer_to_u64_mod(c->arg);
-  return l2i_const(ctx, dtype, lane ? (uint32_t)(bits >> 32) : (uint32_t)bits);
-}
-
-static PolyUOp *long_cast_to(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  int lane = 0;
-  if (!a || !l2i_is_long(x->dtype) || l2i_is_long(a->dtype) || !l2i_lane(x, &lane, NULL))
-    return NULL;
-  /* A weak integer literal can contain both words before it has a width. */
-  if (a->op == POLY_OP_CONST && poly_dtype_eq(a->dtype, POLY_WEAKINT)) return long_const(ctx, x, b);
-  PolyUOp *inputs[] = {a};
-  PolyUOp *split = split_l2i_inputs(ctx, inputs, 1);
-  L2IPair pair = split && split->n_src == 1 ? l2i_cast_to_long(ctx, x->dtype, split->src[0])
-                                            : (L2IPair){NULL, NULL};
-  return lane ? pair.hi : pair.lo;
+  L2IPair a = l2i_words(ctx, x->src[0]), d = l2i_words(ctx, x->src[1]);
+  return a.hi && d.hi ? l2i_compare(ctx, x->op, a.lo, a.hi, d.lo, d.hi) : NULL;
 }
 
 static PolyUOp *long_cast_from(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  if (!a || l2i_is_long(x->dtype) || !l2i_is_long(a->dtype) || a->tag != 0 ||
-      a->tag_arg.kind != POLY_ARG_NONE)
-    return NULL;
-  PolyDType dtype = l2i_dt(a->dtype);
-  PolyUOp *words[] = {l2i_rtag(ctx, a, 0, dtype), l2i_rtag(ctx, a, 1, dtype)};
-  PolyUOp *split = split_l2i_inputs(ctx, words, 2);
-  return split && split->n_src == 2
-             ? l2i_cast_from_long(ctx, x->dtype, split->src[0], split->src[1])
-             : NULL;
-}
-
-static PolyUOp *long_shift(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a"), *amount = poly_bind(b, "b");
-  int lane = 0;
-  if (!a || !amount || !l2i_is_long(x->dtype) || !l2i_lane(x, &lane, NULL)) return NULL;
-  PolyDType dtype = l2i_dt(x->dtype);
-  PolyUOp *words[] = {
-      l2i_rtag(ctx, a, 0, dtype),
-      l2i_rtag(ctx, a, 1, dtype),
-      l2i_rtag(ctx, amount, 0, dtype),
-  };
-  PolyUOp *split = split_l2i_inputs(ctx, words, 3);
-  L2IPair pair = split && split->n_src == 3 ? l2i_alu(ctx, x->op, dtype, split->src, 3)
-                                            : (L2IPair){NULL, NULL};
-  return lane ? pair.hi : pair.lo;
-}
-
-static PolyUOp *long_where(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  PolyUOp *condition = poly_bind(b, "c"), *a = poly_bind(b, "a"), *other = poly_bind(b, "b");
-  int lane = 0;
-  if (!condition || !a || !other || !l2i_is_long(x->dtype) || !l2i_lane(x, &lane, NULL))
-    return NULL;
-  PolyDType dtype = l2i_dt(x->dtype);
-  PolyUOp *words[] = {
-      condition,
-      l2i_rtag(ctx, a, 0, dtype),
-      l2i_rtag(ctx, a, 1, dtype),
-      l2i_rtag(ctx, other, 0, dtype),
-      l2i_rtag(ctx, other, 1, dtype),
-  };
-  PolyUOp *split = split_l2i_inputs(ctx, words, 5);
-  L2IPair pair = split && split->n_src == 5 ? l2i_alu(ctx, x->op, dtype, split->src, 5)
-                                            : (L2IPair){NULL, NULL};
-  return lane ? pair.hi : pair.lo;
-}
-
-static PolyUOp *long_alu(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   (void)b;
-  int lane = 0;
-  if (!l2i_is_long(x->dtype) || !l2i_lane(x, &lane, NULL)) return NULL;
-  PolyDType dtype = l2i_dt(x->dtype);
-  int count = x->n_src * 2;
-  PolyUOp **words = malloc((size_t)count * sizeof(*words));
-  if (!words) return NULL;
-  for (int i = 0; i < x->n_src; i++) {
-    words[2 * i] = l2i_rtag(ctx, x->src[i], 0, dtype);
-    words[2 * i + 1] = l2i_rtag(ctx, x->src[i], 1, dtype);
-  }
-  PolyUOp *split = split_l2i_inputs(ctx, words, count);
-  free(words);
-  L2IPair pair = split && split->n_src == count ? l2i_alu(ctx, x->op, dtype, split->src, count)
-                                                : (L2IPair){NULL, NULL};
-  return lane ? pair.hi : pair.lo;
+  if (l2i_is_long(x->dtype)) return NULL;
+  L2IPair pair = l2i_words(ctx, x->src[0]);
+  return pair.hi ? l2i_cast_from_long(ctx, x->dtype, pair.lo, pair.hi) : NULL;
 }
 
-static PolyUOp *long_load(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
+static PolyUOp *long_load(PolyCtx *ctx, PolyUOp *p, const PolyBindings *b) {
   PolyUOp *idx = poly_bind(b, "idx");
-  int lane = 0;
-  PolyDType dtype;
-  if (!idx || !l2i_is_long(x->dtype) || !l2i_lane(x, &lane, &dtype)) return NULL;
-  PolyUOp *rewritten = poly_graph_rewrite_ctx_ex(
-      ctx, idx, poly_pm_long_decomp(), poly_graph_rewrite_userctx(), true
-  );
-  PolyUOp *reindexed = rewritten ? poly_reindex(ctx, rewritten, lane, 2) : NULL;
-  if (!reindexed) return NULL;
-  reindexed = l2i_clone(
-      ctx, reindexed->op, reindexed->dtype, reindexed->src, reindexed->n_src, reindexed->arg, 0,
-      poly_arg_none()
-  );
-  return reindexed ? poly_uop1(ctx, POLY_OP_LOAD, dtype, reindexed, x->arg) : NULL;
+  PolyUOp *lo = l2i_address(ctx, idx, 0), *hi = l2i_address(ctx, idx, 1);
+  if (!lo || !hi) return NULL;
+  L2IPair pair = {
+      poly_uop1(ctx, POLY_OP_LOAD, p->dtype, lo, poly_arg_none()),
+      poly_uop1(ctx, POLY_OP_LOAD, p->dtype, hi, poly_arg_none())};
+  return l2i_stack(ctx, pair);
 }
 
-static _Thread_local PolyPatternMatcher *g_pm_long_decomp = NULL;
+static PolyUOp *long_const(PolyCtx *ctx, PolyUOp *p, const PolyBindings *b) {
+  (void)b;
+  PolyUOp *c = p->src[0]->src[0];
+  if (c->op == POLY_OP_CAST && c->n_src == 1) c = c->src[0];
+  if (c->op != POLY_OP_CONST || (c->arg.kind != POLY_ARG_INT && c->arg.kind != POLY_ARG_BIGINT))
+    return NULL;
+  uint64_t bits = poly_arg_integer_to_u64_mod(c->arg);
+  L2IPair pair = {
+      l2i_const(ctx, p->dtype, (uint32_t)bits), l2i_const(ctx, p->dtype, (uint32_t)(bits >> 32))};
+  return l2i_stack(ctx, pair);
+}
+
+static PolyUOp *long_cast_to(PolyCtx *ctx, PolyUOp *p, const PolyBindings *b) {
+  PolyUOp *x = poly_bind(b, "x");
+  if (l2i_is_long(x->src[0]->dtype)) return NULL;
+  return l2i_stack(ctx, l2i_cast_to_long(ctx, x->dtype, x->src[0]));
+}
+
+static PolyUOp *long_alu(PolyCtx *ctx, PolyUOp *p, const PolyBindings *b) {
+  PolyUOp *x = poly_bind(b, "x");
+  if (x->n_src > 3) return NULL;
+  PolyUOp *words[6];
+  int n = 0;
+  for (int i = 0; i < x->n_src; i++) {
+    PolyUOp *a = x->src[i];
+    if (a->op == POLY_OP_CONST && poly_dtype_is_weak(a->dtype))
+      a = poly_commit_weak(ctx, a, x->dtype);
+    if (!a) return NULL;
+    L2IPair w = l2i_words(ctx, a);
+    if (!w.lo) return NULL;
+    words[n++] = w.lo;
+    if (w.hi) words[n++] = w.hi;
+  }
+  return l2i_stack(
+      ctx, l2i_alu(ctx, x->op == POLY_OP_CAST ? POLY_OP_BITCAST : x->op, p->dtype, words, n)
+  );
+}
+
+static PolyUPat *l2i_pair(PolyUPat *x) {
+  PolyDType longs[] = {POLY_INT64, POLY_UINT64}, words[] = {POLY_INT32, POLY_UINT32};
+  PolyUPat *stack = poly_upat_op1(POLY_OP_STACK, poly_upat_set_dtype(x, longs, 2), NULL);
+  return poly_upat_set_dtype(poly_upat_op1(POLY_OP_BITCAST, stack, "p"), words, 2);
+}
 
 PolyPatternMatcher *poly_pm_long_decomp(void) {
-  if (g_pm_long_decomp) return g_pm_long_decomp;
+  static _Thread_local PolyPatternMatcher *pm;
+  if (pm) return pm;
   PolyDType longs[] = {POLY_INT64, POLY_UINT64};
-  PolyOpSet shifts = poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_SHL), POLY_OP_SHR);
-  PolyOpSet alu = POLY_GROUP_ALU;
-  for (PolyOps op = 0; op < POLY_OP_COUNT; op++)
-    if (poly_opset_has(POLY_GROUP_COMPARISON, op) || op == POLY_OP_SHL || op == POLY_OP_SHR ||
-        op == POLY_OP_WHERE)
-      alu.bits[op / 64] &= ~((uint64_t)1 << (op % 64));
-  alu = poly_opset_add(alu, POLY_OP_BITCAST);
-
+  PolyOpSet literals =
+      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CONST), POLY_OP_CAST);
   PolyNamedRule rules[] = {
+      POLY_RULE(poly_upat_any("u"), long_commit_weak),
       POLY_RULE(
           poly_upat_set_dtype(
               poly_upat_ops1(POLY_GROUP_DEFINES, poly_upat_any("sz"), "x"), longs, 2
@@ -661,7 +581,8 @@ PolyPatternMatcher *poly_pm_long_decomp(void) {
       POLY_RULE(poly_upat_op(POLY_OP_INDEX, NULL, 0, "x"), long_index),
       POLY_RULE(
           poly_upat_op2(
-              POLY_OP_STORE, poly_upat_dtype("idx", longs, 2), poly_upat_any("val"), "st"
+              POLY_OP_STORE, poly_upat_dtype("idx", longs, 2), poly_upat_dtype("val", longs, 2),
+              "st"
           ),
           long_store
       ),
@@ -671,42 +592,16 @@ PolyPatternMatcher *poly_pm_long_decomp(void) {
           ),
           long_comparison
       ),
-      POLY_RULE(
-          poly_upat_set_dtype(
-              poly_upat_op1(POLY_OP_CAST, poly_upat_dtype("a", longs, 2), "x"), longs, 2
-          ),
-          long_cast_long
-      ),
-      POLY_RULE(
-          poly_upat_set_dtype(poly_upat_op1(POLY_OP_CAST, poly_upat_any("a"), "x"), longs, 2),
-          long_cast_to
-      ),
       POLY_RULE(poly_upat_op1(POLY_OP_CAST, poly_upat_dtype("a", longs, 2), "x"), long_cast_from),
-      POLY_RULE(
-          poly_upat_set_dtype(
-              poly_upat_ops2(shifts, poly_upat_any("a"), poly_upat_any("b"), "x"), longs, 2
-          ),
-          long_shift
-      ),
-      POLY_RULE(
-          poly_upat_set_dtype(
-              poly_upat_op3(
-                  POLY_OP_WHERE, poly_upat_any("c"), poly_upat_any("a"), poly_upat_any("b"), "x"
-              ),
-              longs, 2
-          ),
-          long_where
-      ),
-      POLY_RULE(poly_upat_set_dtype(poly_upat_ops(alu, NULL, 0, "x"), longs, 2), long_alu),
-      POLY_RULE(
-          poly_upat_set_dtype(poly_upat_op1(POLY_OP_LOAD, poly_upat_any("idx"), "x"), longs, 2),
-          long_load
-      ),
-      POLY_RULE(poly_upat_op(POLY_OP_CONST, NULL, 0, "x"), long_const),
+      POLY_RULE(l2i_pair(poly_upat_op1(POLY_OP_LOAD, poly_upat_any("idx"), NULL)), long_load),
+      POLY_RULE(l2i_pair(poly_upat_ops(literals, NULL, 0, NULL)), long_const),
+      POLY_RULE(l2i_pair(poly_upat_op1(POLY_OP_CAST, poly_upat_any("a"), "x")), long_cast_to),
+      POLY_RULE(l2i_pair(poly_upat_ops(POLY_GROUP_ELEMENTWISE, NULL, 0, "x")), long_alu),
   };
-  g_pm_long_decomp =
-      poly_pm_thread_cache(poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_pm_long_decomp;
+  pm = poly_pm_thread_cache_scoped(
+      &pm, poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(*rules)))
+  );
+  return pm;
 }
 
 static PolyFloatDecompContext *float_ctx(void) {
@@ -1226,13 +1121,6 @@ static PolyUOp *float_cast(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
              : f2f_clamp(ctx, wide, fctx->from);
 }
 
-static PolyUOp *float_const(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  (void)b;
-  PolyFloatDecompContext *fctx = float_ctx();
-  if (!fctx || !dtype_is(x->dtype, fctx->from)) return NULL;
-  return poly_uop0(ctx, POLY_OP_CONST, fctx->to, x->arg);
-}
-
 static PolyUOp *float_op(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   (void)b;
   PolyFloatDecompContext *fctx = float_ctx();
@@ -1250,26 +1138,16 @@ static bool tagged_float(PolyUOp *idx, PolyDType dtype) {
   return idx && idx->tag_arg.kind == POLY_ARG_DTYPE && dtype_is(idx->tag_arg.dtype, dtype);
 }
 
-static PolyUOp *float_store_bitcast(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
-  PolyFloatDecompContext *fctx = float_ctx();
-  PolyUOp *idx = poly_bind(b, "idx"), *val = poly_bind(b, "val");
-  if (!fctx || !idx || !val || val->n_src != 1 || !dtype_is(val->dtype, fctx->from) ||
-      !tagged_float(idx, fctx->from))
-    return NULL;
-  PolyUOp **src = malloc((size_t)st->n_src * sizeof(*src));
-  if (!src) return NULL;
-  memcpy(src, st->src, (size_t)st->n_src * sizeof(*src));
-  src[0] = idx;
-  src[1] = bitcast(ctx, val->src[0], f2f_dt(fctx->from));
-  PolyUOp *ret = src[1] ? replace(ctx, st, st->dtype, src) : NULL;
-  free(src);
-  return ret;
-}
-
 static PolyUOp *float_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
   PolyFloatDecompContext *fctx = float_ctx();
   PolyUOp *idx = poly_bind(b, "idx"), *val = poly_bind(b, "val");
   if (!fctx || !idx || !val) return NULL;
+  /* A bitcast already provides the stored bits, including NaN payloads. */
+  if (val->op == POLY_OP_BITCAST && val->n_src == 1 && dtype_is(val->dtype, fctx->from) &&
+      tagged_float(idx, fctx->from)) {
+    PolyUOp *bits = bitcast(ctx, val->src[0], f2f_dt(fctx->from));
+    return bits ? poly_uop_replace_src(ctx, st, (PolyUOp *[]){idx, bits}) : NULL;
+  }
   if (idx->op == POLY_OP_CAST && idx->n_src == 1) idx = idx->src[0];
   if (dtype_is(fctx->from, POLY_FLOAT16) && dtype_is(idx->dtype, fctx->from) &&
       dtype_is(val->dtype, fctx->from) && (val->op == POLY_OP_CAST || val->op == POLY_OP_STACK))
@@ -1290,16 +1168,13 @@ PolyPatternMatcher *poly_pm_float_decomp(void) {
   /* Backport tinygrad 6dfca0b79e (#18278): AFTER carries storage, not an
    * arithmetic value. Casting its first source destroys accumulator identity. */
   PolyOpSet float_ops = poly_opset_add(POLY_GROUP_ALU, POLY_OP_STACK);
-  float_ops = poly_opset_add(float_ops, POLY_OP_INDEX);
+  /* C stores the result dtype on literals as well as derived operations. */
+  float_ops = poly_opset_add(poly_opset_add(float_ops, POLY_OP_INDEX), POLY_OP_CONST);
   PolyUPat *load = poly_upat_allow_any_len(poly_upat_op(POLY_OP_LOAD, NULL, 0, "ld"));
   PolyUPat *bitcast_load_src[] = {load};
   PolyUPat *float_src = poly_upat_dtype("x", floats, 8);
   PolyUPat *any_src = poly_upat_any("x");
   PolyUPat *cast_src[] = {poly_upat_any("val")};
-  PolyUPat *store_bitcast_src[] = {
-      poly_upat_any("idx"),
-      poly_upat_op1(POLY_OP_BITCAST, poly_upat_any(NULL), "val"),
-  };
   PolyUPat *store_src[] = {poly_upat_any("idx"), poly_upat_dtype("val", floats, 8)};
   PolyOpSet index_ops = poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_INDEX);
   index_ops = poly_opset_add(index_ops, POLY_OP_SHRINK);
@@ -1311,36 +1186,12 @@ PolyPatternMatcher *poly_pm_float_decomp(void) {
       {poly_upat_op1(POLY_OP_BITCAST, float_src, "bc"), float_bitcast_from},
       {poly_upat_op1(POLY_OP_BITCAST, any_src, "bc"), float_bitcast_to},
       {poly_upat_op(POLY_OP_CAST, cast_src, 1, "x"), float_cast},
-      {poly_upat_set_dtype(poly_upat_op(POLY_OP_CONST, NULL, 0, "x"), floats, 8), float_const},
       {poly_upat_allow_any_len(poly_upat_ops(float_ops, NULL, 0, "x")), float_op},
-      {poly_upat_op(POLY_OP_STORE, store_bitcast_src, 2, "st"), float_store_bitcast},
       {poly_upat_op(POLY_OP_STORE, store_src, 2, "st"), float_store},
   };
   g_pm_float_decomp =
       poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return g_pm_float_decomp;
-}
-
-static PolyUOp *detect_dtype_decomp(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  (void)ctx;
-  (void)b;
-  PolyDTypeDecompsContext *dctx = poly_graph_rewrite_userctx();
-  if (!dctx || !x) return NULL;
-  if (dtype_is(x->dtype, POLY_INT64) || dtype_is(x->dtype, POLY_UINT64))
-    dctx->seen_long = true;
-  else if (dtype_is(x->dtype, POLY_FP8E4M3))
-    dctx->seen_fp8 |= 1u << 0;
-  else if (dtype_is(x->dtype, POLY_FP8E4M3FNUZ))
-    dctx->seen_fp8 |= 1u << 1;
-  else if (dtype_is(x->dtype, POLY_FP8E5M2))
-    dctx->seen_fp8 |= 1u << 2;
-  else if (dtype_is(x->dtype, POLY_FP8E5M2FNUZ))
-    dctx->seen_fp8 |= 1u << 3;
-  else if (dtype_is(x->dtype, POLY_FLOAT16))
-    dctx->seen_float16 = true;
-  else if (dtype_is(x->dtype, POLY_BFLOAT16))
-    dctx->seen_bfloat16 = true;
-  return NULL;
 }
 
 static bool dtype_needs_emulation(const PolyDTypeDecompsContext *dctx, PolyDType dtype) {
@@ -1353,50 +1204,43 @@ static PolyUOp *do_dtype_decomps(PolyCtx *ctx, PolyUOp *sink, const PolyBindings
   (void)b;
   PolyDTypeDecompsContext *dctx = poly_graph_rewrite_userctx();
   if (!dctx || !sink || sink->op != POLY_OP_SINK) return NULL;
+  /* Match the SINK as a whole. A shared producer can occur under more
+   * than one SINK and may already have been visited in this rewrite. */
+  const PolyDType ordered[] = {POLY_INT64,       POLY_FP8E4M3, POLY_FP8E4M3FNUZ, POLY_FP8E5M2,
+                               POLY_FP8E5M2FNUZ, POLY_FLOAT16, POLY_BFLOAT16};
+  enum { N = sizeof(ordered) / sizeof(*ordered) };
+  bool present[N] = {false};
+  int n = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, sink, &n);
+  if (!topo) return NULL;
+  for (int i = 0; i < n; i++) {
+    PolyDType d = topo[i]->dtype;
+    if (d.bitsize == 64)
+      present[0] |= l2i_is_long(d);
+    else if (d.bitsize == 8 || d.bitsize == 16)
+      for (int j = 1; j < N; j++)
+        if (d.priority == ordered[j].priority && dtype_is(d, ordered[j])) present[j] = true;
+  }
+  poly_uop_toposort_free(topo);
+
   PolyUOp *ret = sink;
-  unsigned char long_ctx = 0;
-  if (dctx->seen_long && dtype_needs_emulation(dctx, POLY_INT64))
-    ret = poly_graph_rewrite_ctx_ex(ctx, ret, poly_pm_long_decomp(), &long_ctx, true);
-  const PolyDType fp8s[] = {
-      POLY_FP8E4M3,
-      POLY_FP8E4M3FNUZ,
-      POLY_FP8E5M2,
-      POLY_FP8E5M2FNUZ,
-  };
-  for (int i = 0; ret && i < 4; i++) {
-    if (!(dctx->seen_fp8 & (1u << i)) || !dtype_needs_emulation(dctx, fp8s[i])) continue;
-    /* Upstream 988651638: half loses the smallest e5m2fnuz normals. */
-    PolyFloatDecompContext float_ctx = {.from = fp8s[i], .to = POLY_FLOAT32};
-    ret = poly_graph_rewrite_ctx_ex(ctx, ret, poly_pm_float_decomp(), &float_ctx, true);
+  for (int j = 0; ret && j < N; j++) {
+    if (!present[j] || !dtype_needs_emulation(dctx, ordered[j])) continue;
+    PolyFloatDecompContext target = {.from = ordered[j], .to = POLY_FLOAT32};
+    PolyPatternMatcher *pm = j == 0 ? poly_pm_long_decomp() : poly_pm_float_decomp();
+    ret = poly_graph_rewrite_ctx_ex(ctx, ret, pm, &target, true);
   }
-  if (ret && dctx->seen_float16 && dtype_needs_emulation(dctx, POLY_FLOAT16)) {
-    PolyFloatDecompContext float_ctx = {.from = POLY_FLOAT16, .to = POLY_FLOAT32};
-    ret = poly_graph_rewrite_ctx_ex(ctx, ret, poly_pm_float_decomp(), &float_ctx, true);
-  }
-  if (ret && dctx->seen_bfloat16 && dtype_needs_emulation(dctx, POLY_BFLOAT16)) {
-    PolyFloatDecompContext float_ctx = {.from = POLY_BFLOAT16, .to = POLY_FLOAT32};
-    ret = poly_graph_rewrite_ctx_ex(ctx, ret, poly_pm_float_decomp(), &float_ctx, true);
-  }
-  dctx->seen_long = dctx->seen_float16 = dctx->seen_bfloat16 = false;
-  dctx->seen_fp8 = 0;
   return ret != sink ? ret : NULL;
 }
 
-static _Thread_local PolyPatternMatcher *g_pm_dtype_decomps = NULL;
-
 PolyPatternMatcher *poly_pm_dtype_decomps(void) {
-  if (g_pm_dtype_decomps) return g_pm_dtype_decomps;
-  PolyDType emulated[] = {
-      POLY_FP8E4M3, POLY_FP8E5M2,  POLY_FP8E4M3FNUZ, POLY_FP8E5M2FNUZ,
-      POLY_FLOAT16, POLY_BFLOAT16, POLY_INT64,       POLY_UINT64,
-  };
+  static _Thread_local PolyPatternMatcher *pm;
+  if (pm) return pm;
   PolyNamedRule rules[] = {
-      POLY_RULE(poly_upat_dtype("x", emulated, 8), detect_dtype_decomp),
       POLY_RULE(
           poly_upat_allow_any_len(poly_upat_op(POLY_OP_SINK, NULL, 0, "sink")), do_dtype_decomps
       ),
   };
-  g_pm_dtype_decomps =
-      poly_pm_thread_cache(poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_pm_dtype_decomps;
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new_named(rules, 1));
+  return pm;
 }

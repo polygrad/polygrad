@@ -7505,29 +7505,14 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
       poly_pm_concat(poly_symbolic_simple(), poly_get_simplifying_rewrite_patterns(opts.caps));
   if (!early_decomp) return NULL;
   sink = poly_graph_rewrite_ctx(ctx, sink, early_decomp, &opts.caps);
-  poly_pm_destroy(early_decomp);
+  if (!sink) poly_pm_destroy(early_decomp);
   poly_debug_stage_graph(ctx, "early decompositions", sink);
   POLY_REWRITE_CHECK("early decompositions");
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:369 and
-   * codegen/decomp/dtype.py:206-212 discover unsupported dtypes from the
-   * graph, then lower them from lowest priority to highest. */
-  PolyPatternMatcher *dtype_and_weak =
-      poly_pm_concat(poly_pm_dtype_decomps(), poly_pm_commit_weak());
-  if (!dtype_and_weak) return NULL;
-  PolyDTypeDecompsContext dtype_ctx = {.caps = opts.caps, .emulated_mask = emulated_mask};
-  sink = poly_graph_rewrite_ctx(ctx, sink, dtype_and_weak, &dtype_ctx);
-  poly_pm_destroy(dtype_and_weak);
-  poly_debug_stage_graph(ctx, "decomp dtypes", sink);
-  POLY_REWRITE_CHECK("decomp dtypes");
-
-  /* Current tinygrad codegen/__init__.py:370-374 retains the early matcher,
-   * then appends late op and transcendental rules for one rewrite closure. */
-  PolyPatternMatcher *late_decomp =
-      poly_pm_concat(poly_symbolic_simple(), poly_get_simplifying_rewrite_patterns(opts.caps));
+  /* Reuse the early decomposition rules in the late matcher. */
   PolyPatternMatcher *with_late =
-      late_decomp ? poly_pm_concat(late_decomp, poly_get_late_rewrite_patterns(opts.caps)) : NULL;
-  poly_pm_destroy(late_decomp);
-  late_decomp =
+      poly_pm_concat(early_decomp, poly_get_late_rewrite_patterns(opts.caps));
+  poly_pm_destroy(early_decomp);
+  PolyPatternMatcher *late_decomp =
       with_late ? poly_pm_concat(
                       with_late,
                       transcendental_patterns(opts.caps, ctx->compile_policy->transcendental >= 2)
@@ -7536,15 +7521,33 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_pm_destroy(with_late);
   if (!late_decomp) return NULL;
   sink = poly_graph_rewrite_ctx(ctx, sink, late_decomp, &opts.caps);
+  if (!sink) poly_pm_destroy(late_decomp);
   poly_debug_stage_graph(ctx, "late decompositions", sink);
   POLY_REWRITE_CHECK("late decompositions");
+
+  /* v0.15 lowers dtypes after transcendental functions. Payne-Hanek
+   * range reduction introduces uint64 even for float32 inputs. */
+  PolyPatternMatcher *dtype_and_weak =
+      poly_pm_concat(poly_pm_dtype_decomps(), poly_pm_commit_weak());
+  if (!dtype_and_weak) {
+    poly_pm_destroy(late_decomp);
+    return NULL;
+  }
+  PolyDTypeDecompsContext dtype_ctx = {.caps = opts.caps, .emulated_mask = emulated_mask};
+  sink = poly_graph_rewrite_ctx(ctx, sink, dtype_and_weak, &dtype_ctx);
+  poly_pm_destroy(dtype_and_weak);
+  poly_debug_stage_graph(ctx, "decomp dtypes", sink);
+  if (!sink) poly_pm_destroy(late_decomp);
+  POLY_REWRITE_CHECK("decomp dtypes");
 
   /* 12. Final rewrite. Current shaped STACK/INDEX/SHRINK is renderer IR. */
   sink = poly_graph_rewrite(ctx, sink, poly_pm_move_gates_from_index());
   poly_debug_stage_graph(ctx, "move gates from index", sink);
   /* Current tinygrad codegen/__init__.py:378-379 composes the complete final
    * closure, including Invalid removal. */
-  PolyPatternMatcher *final_matcher = poly_pm_concat(poly_pm_commit_weak(), late_decomp);
+  PolyPatternMatcher *final_matcher =
+      sink ? poly_pm_concat(poly_pm_commit_weak(), late_decomp) : NULL;
+  poly_pm_destroy(late_decomp);
   if (opts.extra_matcher && final_matcher) {
     PolyPatternMatcher *with_extra = poly_pm_concat(final_matcher, opts.extra_matcher);
     poly_pm_destroy(final_matcher);
@@ -7563,7 +7566,6 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   if (!final_matcher) return NULL;
   sink = poly_graph_rewrite(ctx, sink, final_matcher);
   poly_pm_destroy(final_matcher);
-  poly_pm_destroy(late_decomp);
   poly_debug_stage_graph(ctx, "final rewrite", sink);
   POLY_REWRITE_CHECK("final rewrite");
 
