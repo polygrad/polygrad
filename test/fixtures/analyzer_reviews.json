@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-27",
-  "basis": "Clang 14 text paths for 107 units. Rechecked moved diagnostics and the validated axis permutation in index_lane.",
+  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after the v0.15 dtype and CPU half changes.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -137,10 +137,10 @@
       "src/bigint.h": "1eaf520fbafdbe147cbffef1cf10153e5add242fbdf001556809fcd2ca7b10da",
       "src/bundle.c": "33f5950685df0ea12d3b21c766e2f428884218638d9c16b83969ffcf0ea5f7f9",
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
-      "src/codegen/codegen.c": "e12b3ce456722f8033d7b8bab3d9f20021c09b5d2bfe2b4db59375fa82fafe4f",
+      "src/codegen/codegen.c": "0f63a44d2a4e06277e93aceac5dba072365d99e57da8be321b04f4d57cc2b140",
       "src/codegen/codegen.h": "d055403ab9ff358972544080bcd5bb2131ecd84533119c5bc98fa17dabdf63ec",
-      "src/codegen/decomp/dtype.c": "1084fe04becce76fca2dbca2b457dcbbc7169798104326cc4536ec53bc0c6e2b",
-      "src/codegen/decomp/dtype.h": "8af2dbab4872edc2864b1ba3826c7832337fabe1e1d11f39d1bf954c9de78c78",
+      "src/codegen/decomp/dtype.c": "70a379a9ed097888de6f4187d8bf8574d42eafb465c615bd38ec4d8a2c59cabb",
+      "src/codegen/decomp/dtype.h": "c72e10c59c57c43d0453989cd98939334cc42f1e0d48cc9d362e375dbad1e834",
       "src/codegen/gpudims.c": "851995bacd9d37819b029639ea6d66e99f323123cf49855d1529f27d6928e325",
       "src/codegen/late/coalesce.c": "986e47edc15faae054ccd78d0f810918e468c2d9c40be27718fbfcd2467225c7",
       "src/codegen/late/coalesce.h": "c937262572c3471e3a144c9fe1bebdc0e825b8e3a81ef634ea828b3447948021",
@@ -260,7 +260,7 @@
       "src/placer.c": "054c63330ecf5857293693a6984634b7d3a4ecf0b6f8d808355527003eac8282",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
-      "src/renderer/cstyle.c": "e6cf672d434bcc952176c89d73e96755d81991526b7e6fca1d533352a9a7bc02",
+      "src/renderer/cstyle.c": "9a0db6ec9d536115bc676ce1587d6e2d253a144db237fd983c489b6760898ad7",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "b72770f2205c5c3653d0bcd8ed652a4b57c2ce18f1dcea308770b4ab75757ef8",
       "src/renderer/isa/x86.c": "e09df6019b18383351af85a306764db5be665da68cc585b60637c4035d510997",
