@@ -6381,6 +6381,15 @@ TEST(pe, tensor_gelu_family_builds_both_roots_from_exact_occurrences) {
       poly_tensor_create_with_roots(ctx, logical, physical, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
   ASSERT_NOT_NULL(src);
 
+  /* Integer x**3 can wrap and flip the sigmoid to the opposite tail. */
+  PolyUOp *integer = poly_uop_cast(ctx, logical, POLY_INT32);
+  PolyUOp *promoted = poly_uop_cast(ctx, integer, POLY_WEAKFLOAT);
+  PolyUOp *cube = poly_uop_mul(ctx, poly_uop_mul(ctx, promoted, promoted), promoted);
+  PolyUOp *result = poly_uop_gelu(ctx, integer);
+  ASSERT_NOT_NULL(result);
+  ASSERT_TRUE(poly_dtype_eq(result->dtype, POLY_WEAKFLOAT));
+  ASSERT_TRUE(poly_uop_reachable(ctx, result, cube));
+
   PolyUOp *expected_gelu_logical = poly_uop_gelu(ctx, logical);
   PolyUOp *expected_gelu_physical = poly_uop_gelu(ctx, physical);
   PolyTensor *gelu = poly_tensor_gelu(ctx, src);

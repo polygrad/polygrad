@@ -1545,27 +1545,23 @@ PolyUOp *poly_uop_leaky_relu_tensor(PolyCtx *ctx, PolyUOp *x, PolyUOp *slope) {
 }
 
 PolyUOp *poly_uop_gelu(PolyCtx *ctx, PolyUOp *x) {
-  /* Pinned tanh GELU:
-   * 0.5*x*(1 + (sqrt(2/pi)*(x + 0.044715*x**3)).tanh())
-   * (mixin/elementwise.py:761-776). Keep every source operation's own ufix
-   * and promotion boundary: integer x**3 remains integer until multiplied by
-   * the floating coefficient. */
-  if (!ctx || !x) return NULL;
-  PolyUOp *half_x = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_MUL, x, POLY_FLOAT32, 0.5, true);
-  PolyUOp *x3 = poly_uop_elementwise_scalar_binop(ctx, POLY_OP_POW, x, POLY_INT32, 3.0, false);
-  PolyUOp *cubic =
-      x3 ? poly_uop_elementwise_scalar_binop(ctx, POLY_OP_MUL, x3, POLY_FLOAT32, 0.044715, true)
-         : NULL;
-  PolyUOp *inner = cubic ? poly_uop_binop(ctx, POLY_OP_ADD, x, cubic) : NULL;
-  PolyUOp *scaled = inner ? poly_uop_elementwise_scalar_binop(
-                                ctx, POLY_OP_MUL, inner, POLY_FLOAT32, sqrt(2.0 / M_PI), true
-                            )
-                          : NULL;
-  PolyUOp *tanh = scaled ? poly_uop_tanh(ctx, scaled) : NULL;
-  PolyUOp *one_plus =
-      tanh ? poly_uop_elementwise_scalar_binop(ctx, POLY_OP_ADD, tanh, POLY_INT32, 1.0, true)
-           : NULL;
-  return half_x && one_plus ? poly_uop_binop(ctx, POLY_OP_MUL, half_x, one_plus) : NULL;
+  /* v0.15 x * sigmoid(z). Use exp(-|z|) so neither side overflows,
+   * including in the derivative. Promote before cubing to prevent integer wrap. */
+  if (x && !poly_dtype_is_float(x->dtype)) x = poly_uop_cast(ctx, x, POLY_WEAKFLOAT);
+  PolyDType result;
+  x = special_float(ctx, x, &result);
+  if (!x) return NULL;
+  PolyDType dt = x->dtype;
+  PolyUOp *cubic = poly_uop_mul(ctx, poly_uop_mul(ctx, x, x), x);
+  PolyUOp *z = poly_uop_mul(
+      ctx, cdt(ctx, dt, sqrt(8.0 / M_PI)),
+      poly_uop_add(ctx, x, poly_uop_mul(ctx, cdt(ctx, dt, 0.044715), cubic))
+  );
+  PolyUOp *neg = poly_uop_alu2(ctx, POLY_OP_CMPLT, z, cdt(ctx, dt, 0));
+  PolyUOp *e = poly_uop_exp(ctx, poly_uop_where(ctx, neg, z, poly_uop_elementwise_neg(ctx, z)));
+  PolyUOp *one = cdt(ctx, dt, 1);
+  PolyUOp *sigmoid = poly_uop_div(ctx, poly_uop_where(ctx, neg, e, one), poly_uop_add(ctx, one, e));
+  return poly_uop_cast(ctx, poly_uop_mul(ctx, x, sigmoid), result);
 }
 
 PolyUOp *poly_uop_quick_gelu(PolyCtx *ctx, PolyUOp *x) {

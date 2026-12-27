@@ -7677,6 +7677,8 @@ class TestMaterializationParity:
         np.testing.assert_array_equal(ints.sign().numpy(), [-1, 0, 1])
         np.testing.assert_array_equal(ints.abs().numpy(), [2, 0, 3])
         assert ints.gelu().dtype is dtypes.weakfloat
+        np.testing.assert_array_equal(
+            Tensor([-50000, -2000, 2000, 50000], dtype='int32').gelu().numpy(), [0., 0., 2000., 50000.])
         assert ints.quick_gelu().dtype is dtypes.weakfloat
         int_values = np.array([-2, 0, 3], dtype=np.float32)
         np.testing.assert_allclose(
@@ -7710,18 +7712,16 @@ class TestMaterializationParity:
             np.testing.assert_array_equal(grad_input.grad.numpy(), np.zeros_like(values))
 
     def test_saturated_float16_gelu_family_backward(self):
-        # Pinned mixin/elementwise.py:751-759 constructs these composites;
-        # symbolic.py:478-480 stabilizes the reciprocal products, and
-        # cstyle.py:40-43,62-63,194,232-237 defines the exact half rendering.
+        # PG-DIV-018. Compare final binary16 bits including the sign of underflow.
         inputs = [-10.0, -8.0, -7.0, -6.0, -5.0]
         expected_bits = {
-            'gelu': np.array([0x0000, 0x0000, 0x0000, 0x0000, 0x0000], dtype=np.uint16),
+            'gelu': np.array([0x8000, 0x8000, 0x8000, 0x8000, 0x801A], dtype=np.uint16),
             'quick_gelu': np.array(
                 [0x0000, 0x0000, 0x0000, 0x8D8A, 0x9636], dtype=np.uint16
             ),
         }
         expected_lists = {
-            'gelu': [-0.0, -0.0, -0.0, -0.0, -0.0],
+            'gelu': [-0.0, -0.0, -0.0, -0.0, -4 * 2**-24],
             'quick_gelu': [
                 -0.0,
                 -0.0,
@@ -7749,21 +7749,7 @@ class TestMaterializationParity:
             activated.sum().backward()
             gradient = np.asarray(x.grad.numpy(), dtype=np.float16)
             assert np.isfinite(gradient).all()
-            if method == 'gelu':
-                # PG-DIV-018 changes the tanh derivative: a small nonzero
-                # gradient must survive even when the half forward rounds to
-                # zero. Compare the analytic tanh-GELU derivative, allowing
-                # three half subnormal units for rounded intermediate ALUs.
-                values = np.asarray(inputs, dtype=np.float64)
-                scale = np.sqrt(2/np.pi)
-                u = scale * (values + .044715*values**3)
-                analytic = .5*(1+np.tanh(u)) + .5*values*(1-np.tanh(u)**2)*scale*(1+3*.044715*values**2)
-                np.testing.assert_allclose(gradient.astype(np.float64), analytic,
-                                           rtol=0, atol=3*2**-24)
-                if x.device == 'INTERP':
-                    np.testing.assert_array_equal(gradient.view(np.uint16), [0, 0, 0, 0, 0x801C])
-            else:
-                np.testing.assert_array_equal(gradient.view(np.uint16), wanted)
+            np.testing.assert_array_equal(gradient.view(np.uint16), wanted)
             assert activated.tolist() == wanted_list
 
     def test_unbatched_nll_and_normalize_infinite_orders(self):

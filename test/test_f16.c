@@ -761,49 +761,29 @@ TEST(f16, bf16_chain_matches_native_or_emulated_renderer_rounding) {
 }
 
 TEST(f16, saturated_gelu_family_backward) {
-  /* Exact final-f16-STORE references are recorded by the backend probes.
-   * Tensor.tolist() instead inserts CAST(f32) before realization and therefore
-   * has a distinct, also pinned, observation boundary. Shared symbolic
-   * stabilization is symbolic.py:478-480; renderer-supported ops and dtype
-   * legalization then intentionally produce backend-specific stored bits.
-   * PG-DIV-018: GELU references use the approved tanh composition on the
-   * pinned backends. PG-DIV-084 preserves the CUDA quick-GELU product
-   * 1.702 * (x * sigmoid * (1 - sigmoid)). At -5, flattening this product
-   * as in the pin rounds the final half to 0x9636 instead of 0x9637. */
+  /* PG-DIV-018. Round the derivative of x*sigmoid(z) once to binary16.
+   * z=sqrt(8/pi)*(x+0.044715*x^3), d(-5)=-1.5463619875e-6.
+   * Quick GELU keeps its backend-specific final STORE rounding (PG-DIV-084). */
   uint16_t input_data[5] = {
       f32_to_f16_bits(-10.0f), f32_to_f16_bits(-8.0f), f32_to_f16_bits(-7.0f),
       f32_to_f16_bits(-6.0f),  f32_to_f16_bits(-5.0f),
   };
-  uint16_t expected_cpu[2][5] = {
-      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801cu},
-      {0x0000u, 0x0000u, 0x0000u, 0x8d8au, 0x9636u},
-  };
-  uint16_t expected_x86[2][5] = {
-      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801bu},
-      {0x0000u, 0x0000u, 0x0000u, 0x8d89u, 0x9637u},
-  };
-  uint16_t expected_cuda[2][5] = {
-      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801bu},
-      {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9637u},
-  };
-  uint16_t expected_hip[2][5] = {
-      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801bu},
-      {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9636u},
-  };
-  uint16_t expected_interp[2][5] = {
-      {0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x801cu},
-      {0x800bu, 0x8103u, 0x84ccu, 0x8d8du, 0x9634u},
-  };
+  const uint16_t gelu[5] = {0x8000u, 0x8000u, 0x8000u, 0x8000u, 0x801au};
+  const uint16_t cpu[5] = {0x0000u, 0x0000u, 0x0000u, 0x8d8au, 0x9636u};
+  const uint16_t x86[5] = {0x0000u, 0x0000u, 0x0000u, 0x8d89u, 0x9637u};
+  const uint16_t cuda[5] = {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9637u};
+  const uint16_t hip[5] = {0x0000u, 0x0000u, 0x0000u, 0x8d88u, 0x9636u};
+  const uint16_t interp[5] = {0x800bu, 0x8103u, 0x84ccu, 0x8d8du, 0x9634u};
   PolyDevice device = poly_device_default();
-  uint16_t(*expected)[5] = expected_cpu;
+  const uint16_t *quick_gelu = cpu;
   if (device == POLY_DEVICE_INTERP)
-    expected = expected_interp;
+    quick_gelu = interp;
   else if (device == POLY_DEVICE_X86)
-    expected = expected_x86;
+    quick_gelu = x86;
   else if (device == POLY_DEVICE_CUDA)
-    expected = expected_cuda;
+    quick_gelu = cuda;
   else if (device == POLY_DEVICE_HIP)
-    expected = expected_hip;
+    quick_gelu = hip;
 
   for (int quick = 0; quick < 2; quick++) {
     PolyCtx *ctx = poly_ctx_new();
@@ -831,7 +811,7 @@ TEST(f16, saturated_gelu_family_backward) {
     ASSERT_INT_EQ(rc, 0);
     for (int i = 0; i < 5; i++) {
       ASSERT_TRUE(isfinite(f16_bits_to_f32(output_data[i])));
-      ASSERT_INT_EQ(output_data[i], expected[quick][i]);
+      ASSERT_INT_EQ(output_data[i], (quick ? quick_gelu : gelu)[i]);
     }
   }
   PASS();

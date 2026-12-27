@@ -4799,6 +4799,16 @@ async function runTensorTests(pg, createRuntime) {
       'gelu should retain the nested current occurrence')
   })
 
+  await test('GELU promotes before cubing and retains the negative tail', async () => {
+    const ints = new Tensor([-50000, -2000, 2000, 50000], { dtype: 'int32' })
+    assertClose(await ints.gelu().toArray(), [0, 0, 2000, 50000], 0)
+    const x = new Tensor([-6, -5], { dtype: 'float32' })
+    const [grad] = x.gelu().sum().gradient(x)
+    const [a, b] = await grad.toArray()
+    assert(Math.abs(a + 7.70997393e-10) < 1e-14 && Math.abs(b + 1.54636199e-6) < 1e-11,
+      'GELU derivative must survive sigmoid saturation')
+  })
+
   await test('quick gelu', async () => {
     // Pinned tinygrad/mixin/elementwise.py:752-753:
     // quick_gelu(x) = x * sigmoid(1.702*x).
