@@ -1089,6 +1089,26 @@ TEST(shape, unequal_width_bitcast_preserves_current_symbolic_last_axis) {
   PASS();
 }
 
+TEST(shape, as_shape_commits_constant_casts_before_returning_dimensions) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(12), POLY_INT32, 1, false);
+  PolyUOp *narrow = poly_uop_cast(ctx, poly_uop_const_int(ctx, 257), POLY_UINT8);
+  PolyUOp *wide = poly_uop_cast(ctx, narrow, POLY_INT32);
+  PolyUOp *items[2];
+  int64_t value;
+  ASSERT_INT_EQ(poly_uop_as_shape(ctx, narrow, items, 1), 1);
+  ASSERT_INT_EQ(poly_uop_const_i64(items[0], &value), 0);
+  ASSERT_INT_EQ(value, 1);
+  PolyUOp *shape = poly_uop_stack(ctx, (PolyUOp *[]){wide, n}, 2);
+  ASSERT_INT_EQ(poly_uop_as_shape(ctx, shape, items, 2), 2);
+  ASSERT_INT_EQ(poly_uop_const_i64(items[0], &value), 0);
+  ASSERT_INT_EQ(value, 1);
+  ASSERT_PTR_EQ(items[1], n);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(shape, scalar_param_shape_uses_full_pinned_symbolic_canonicalization) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

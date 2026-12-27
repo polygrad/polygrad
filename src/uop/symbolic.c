@@ -1197,37 +1197,21 @@ static PolyUOp *rule_max_fold(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b
   return NULL;
 }
 
-static bool const_lane_arg(PolyUOp *u, int lane, PolyArg *out) {
-  if (!u || !out || lane < 0) return false;
-  if (u->op == POLY_OP_CONST) {
-    *out = u->arg;
-    return true;
+/* v0.15 constants are either bare or carry an explicit CAST. An
+ * Invalid lane has no width and can occur in either spelling. */
+static bool literal_form(PolyUOp *u, bool committed) {
+  bool stack = u->op == POLY_OP_STACK;
+  int n = stack ? u->n_src : 1;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *s = stack ? u->src[i] : u;
+    if (committed) {
+      if (stack && s->op == POLY_OP_CONST && s->arg.kind == POLY_ARG_INVALID) continue;
+      if (s->op != POLY_OP_CAST || s->n_src != 1 || poly_dtype_is_weak(s->dtype)) return false;
+      s = s->src[0];
+    }
+    if (s->op != POLY_OP_CONST) return false;
   }
-  if (u->op != POLY_OP_STACK) return false;
-  if (lane < u->n_src && u->src[lane] && u->src[lane]->op == POLY_OP_CONST) {
-    *out = u->src[lane]->arg;
-    return true;
-  }
-  if (u->arg.kind == POLY_ARG_INT_TUPLE && lane < u->arg.int_tuple.n) {
-    *out = poly_arg_int(u->arg.int_tuple.vals[lane]);
-    return true;
-  }
-  return false;
-}
-
-/* tinygrad@2026-08-22/a9069c177a9d symbolic.py::const_arg represents CONST
- * as one scalar and STACK(CONST, ...) as a tuple. */
-static int const_arg_lane_count(PolyUOp *u, bool *is_tuple) {
-  if (!u) return -1;
-  if (u->op == POLY_OP_CONST) {
-    if (is_tuple) *is_tuple = false;
-    return 1;
-  }
-  if (u->op != POLY_OP_STACK) return -1;
-  for (int i = 0; i < u->n_src; i++)
-    if (!u->src[i] || u->src[i]->op != POLY_OP_CONST) return -1;
-  if (is_tuple) *is_tuple = true;
-  return u->n_src;
+  return n > 0;
 }
 
 static bool numeric_negative_shift_arg(PolyArg a) {
@@ -1237,209 +1221,98 @@ static bool numeric_negative_shift_arg(PolyArg a) {
   return false;
 }
 
-/* Pinned UOp.const routes every folded lane through DType.const
- * (uop/ops.py:553-561, dtype.py:92-100). Keep that normalization local to
- * vector folding; non-finite floats cannot become integer CONST arguments. */
-static bool normalize_vector_const_arg(PolyDType dtype, PolyArg val, PolyArg *out) {
-  if (!out) return false;
-  if (val.kind == POLY_ARG_INVALID) {
-    *out = val;
-    return true;
-  }
-  if (poly_dtype_is_float(dtype)) {
-    if (val.kind == POLY_ARG_FLOAT)
-      *out = val;
-    else if (val.kind == POLY_ARG_INT)
-      *out = poly_arg_float((double)val.i);
-    else if (val.kind == POLY_ARG_BIGINT)
-      *out = poly_arg_float(poly_arg_integer_to_double(val));
-    else if (val.kind == POLY_ARG_BOOL)
-      *out = poly_arg_float(val.b ? 1.0 : 0.0);
-    else
-      return false;
-    return true;
-  }
-  if (poly_dtype_is_bool(dtype)) {
-    bool b;
-    if (val.kind == POLY_ARG_BOOL)
-      b = val.b;
-    else if (val.kind == POLY_ARG_INT)
-      b = val.i != 0;
-    else if (val.kind == POLY_ARG_BIGINT)
-      b = val.bigint.n_limbs != 0;
-    else if (val.kind == POLY_ARG_FLOAT)
-      b = val.f != 0.0;
-    else
-      return false;
-    *out = poly_arg_bool(b);
-    return true;
-  }
-  if (poly_dtype_is_int(dtype)) {
-    if (val.kind == POLY_ARG_BIGINT) {
-      *out = val;
-      return true;
+static PolyUOp *fold_const_alu(PolyCtx *ctx, PolyUOp *a, const PolyBindings *b) {
+  (void)b;
+  int arity = poly_opset_has(POLY_GROUP_UNARY, a->op)    ? 1
+              : poly_opset_has(POLY_GROUP_BINARY, a->op) ? 2
+                                                         : 3;
+  if (a->n_src != arity || poly_uop_integer_division_may_fault(ctx, a)) return NULL;
+  int lanes = 0;
+  bool bare = true, committed = true;
+  for (int i = 0; i < a->n_src; i++) {
+    PolyUOp *s = a->src[i];
+    if (s->op == POLY_OP_STACK) {
+      if (!s->n_src || s->n_src > 128 || (lanes && s->n_src != lanes)) return NULL;
+      lanes = s->n_src;
     }
-    int64_t i;
-    if (val.kind == POLY_ARG_INT)
-      i = val.i;
-    else if (val.kind == POLY_ARG_BOOL)
-      i = val.b ? 1 : 0;
-    else if (val.kind == POLY_ARG_FLOAT) {
-      if (!isfinite(val.f) || val.f < -0x1p63 || val.f >= 0x1p63) return false;
-      i = (int64_t)val.f;
-    } else {
-      return false;
-    }
-    *out = poly_arg_int(i);
-    return true;
+    bare = bare && literal_form(s, false);
+    committed = committed && literal_form(s, true);
+    if (!bare && !committed) return NULL;
   }
-  *out = val;
-  return true;
-}
-
-static PolyUOp *build_const_alu_fold(PolyCtx *ctx, PolyUOp *root, PolyOps op, int n_ops) {
-  if (!root || n_ops < 1 || n_ops > 3) return NULL;
-  bool has_tuple = false;
-  int n_lanes = 1;
-  for (int i = 0; i < n_ops; i++) {
-    bool is_tuple = false;
-    int lanes = const_arg_lane_count(root->src[i], &is_tuple);
-    if (lanes < 0) return NULL;
-    if (is_tuple) {
-      has_tuple = true;
-      if (lanes > n_lanes) n_lanes = lanes;
-    }
-  }
-  if (!has_tuple) return NULL;
-  if (n_lanes < 0 || n_lanes > 128) return NULL;
-  for (int i = 0; i < n_ops; i++) {
-    bool is_tuple = false;
-    int lanes = const_arg_lane_count(root->src[i], &is_tuple);
-    if (lanes < 0 || (is_tuple && lanes != n_lanes)) return NULL;
-  }
-
   PolyUOp *elts[128];
-  PolyDType lane_dt = root->dtype;
-  PolyDType exec_dt = lane_dt;
-  if ((op == POLY_OP_CMPLT || op == POLY_OP_CMPNE || op == POLY_OP_CMPEQ) && root->n_src >= 1)
-    exec_dt = root->src[0]->dtype;
-  for (int lane = 0; lane < n_lanes; lane++) {
-    PolyArg lane_ops[3];
-    for (int i = 0; i < n_ops; i++) {
-      if (!const_lane_arg(root->src[i], lane, &lane_ops[i])) return NULL;
+  PolyDType dt = (a->op == POLY_OP_CMPLT || a->op == POLY_OP_CMPNE || a->op == POLY_OP_CMPEQ)
+                     ? a->src[0]->dtype
+                     : a->dtype;
+  for (int lane = 0; lane < (lanes ? lanes : 1); lane++) {
+    PolyArg operands[3];
+    for (int i = 0; i < a->n_src; i++) {
+      PolyUOp *s = a->src[i];
+      if (s->op == POLY_OP_STACK) s = s->src[lane];
+      operands[i] = s->op == POLY_OP_CAST ? s->src[0]->arg : s->arg;
     }
-    if ((op == POLY_OP_SHL || op == POLY_OP_SHR) && n_ops >= 2 &&
-        numeric_negative_shift_arg(lane_ops[1]))
+    if ((a->op == POLY_OP_SHL || a->op == POLY_OP_SHR) && numeric_negative_shift_arg(operands[1]))
       return NULL;
-    /* tinygrad ops.py:1192-1197 recursively defaults fixed-width vector lanes
-     * to truncating execution. weakint has no truncate entry and remains
-     * unbounded; refuse a lane fold that PolyArg cannot represent. */
-    bool truncate_lane = !poly_dtype_is_index(exec_dt);
-    PolyArg lane_result;
+    /* Bare, out-of-range literals remain mathematical. Committed ones
+     * evaluate at their stated width. Weak indices never wrap. */
+    bool truncate = !poly_dtype_is_weak(dt) && (lanes || committed);
+    if (!truncate && a->n_src == 2 && poly_dtype_is_int(dt) && !poly_dtype_is_weak(dt) &&
+        a->op != POLY_OP_POW) {
+      truncate = true;
+      for (int i = 0; i < 2; i++)
+        truncate &= bound_cmp(bound_int(dtype_min(dt)), operands[i]) <= 0 &&
+                    bound_cmp(operands[i], bound_dtype_max(dt)) <= 0;
+    }
+    PolyArg value;
     PolyInt owned = {0};
-    if (!exec_symbolic_const_alu(
-            op, exec_dt, lane_ops, n_ops, truncate_lane, &lane_result, &owned
-        )) {
-      poly_int_free(&owned);
-      return NULL;
+    PolyUOp *out = NULL;
+    if (exec_symbolic_const_alu(a->op, dt, operands, a->n_src, truncate, &value, &owned) &&
+        !(a->op == POLY_OP_POW && truncate && value.kind == POLY_ARG_INVALID)) {
+      if (committed)
+        out = poly_uop_const_dtype(ctx, value, a->dtype);
+      else if (!lanes)
+        out = poly_uop_const_like(ctx, a, value);
+      else if (value.kind == POLY_ARG_INVALID)
+        out = poly_uop0(ctx, POLY_OP_CONST, a->dtype, value);
+      else
+        out = poly_uop_const(ctx, value, a->dtype);
     }
-    if (op == POLY_OP_POW && truncate_lane && lane_result.kind == POLY_ARG_INVALID) goto lane_fail;
-    PolyArg normalized;
-    if (!normalize_vector_const_arg(lane_dt, lane_result, &normalized)) goto lane_fail;
-    elts[lane] = poly_uop0(ctx, POLY_OP_CONST, lane_dt, normalized);
     poly_int_free(&owned);
-    continue;
-  lane_fail:
-    poly_int_free(&owned);
-    return NULL;
+    if (!lanes || !out) return out;
+    elts[lane] = out;
   }
-  /* Current tinygrad represents lane-wise constants as STACK(CONST, ...).
-   * Keeping child CONST lanes here also preserves Invalid lanes instead of
-   * turning them into scalar zero. */
-  return poly_uop_stack(ctx, elts, n_lanes);
+  return poly_uop_stack(ctx, elts, lanes);
 }
 
-static bool const_alu_has_lanes(PolyUOp *root, int n_ops) {
-  if (!root) return false;
-  for (int i = 0; i < n_ops; i++) {
-    bool is_tuple = false;
-    if (const_arg_lane_count(root->src[i], &is_tuple) >= 0 && is_tuple) return true;
-  }
-  return false;
-}
-
-/* Constant folding: Unary(CONST/STACK) -> CONST/STACK */
-static PolyUOp *rule_const_fold_unary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  if (const_arg_lane_count(a->src[0], NULL) < 0) return NULL;
-  if (const_alu_has_lanes(a, 1)) return build_const_alu_fold(ctx, a, a->op, 1);
-  PolyArg operand = a->src[0]->arg;
-  PolyArg result;
-  PolyInt owned = {0};
-  if (!exec_symbolic_const_alu(a->op, a->dtype, &operand, 1, false, &result, &owned)) return NULL;
-  PolyUOp *ret = poly_uop_const_like(ctx, a, result);
-  poly_int_free(&owned);
-  return ret;
-}
-
-/* Constant folding: Binary(CONST/STACK, CONST/STACK) -> CONST/STACK */
-static PolyUOp *rule_const_fold_binary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  if (poly_uop_integer_division_may_fault(ctx, a)) return NULL;
-  for (int i = 0; i < 2; i++)
-    if (const_arg_lane_count(a->src[i], NULL) < 0) return NULL;
-  if (const_alu_has_lanes(a, 2)) return build_const_alu_fold(ctx, a, a->op, 2);
-  if ((a->op == POLY_OP_SHL || a->op == POLY_OP_SHR) && numeric_negative_shift_arg(a->src[1]->arg))
+/* Round the weak operand before the operation, never after it. */
+static PolyUOp *commit_mixed_constants(PolyCtx *ctx, PolyUOp *a, const PolyBindings *b) {
+  (void)b;
+  PolyDType dt;
+  if (!poly_uop_promo_dtype(a->src, 2, &dt) || poly_dtype_is_weak(dt)) return NULL;
+  int i = poly_dtype_is_weak(a->src[0]->dtype) ? 0 : 1;
+  if (!poly_dtype_is_weak(a->src[i]->dtype) || !literal_form(a->src[i], false) ||
+      !literal_form(a->src[1 - i], true))
     return NULL;
-  PolyArg operands[2] = {a->src[0]->arg, a->src[1]->arg};
-  PolyDType exec_dtype = a->dtype;
-  if ((a->op == POLY_OP_CMPLT || a->op == POLY_OP_CMPNE || a->op == POLY_OP_CMPEQ) && a->n_src >= 1)
-    exec_dtype = a->src[0]->dtype;
-  PolyArg result;
-  PolyInt owned = {0};
-  /* Concrete, in-range integer operands produce a fixed-width result. Keep
-   * the pin's raw-constant algebra for out-of-range literals, and its separate
-   * negative-power folding contract. Weak index arithmetic stays unbounded. */
-  bool truncate =
-      poly_dtype_is_int(a->dtype) && !poly_dtype_is_weak(a->dtype) && a->op != POLY_OP_POW;
-  for (int i = 0; truncate && i < 2; i++)
-    truncate = bound_cmp(bound_int(dtype_min(exec_dtype)), operands[i]) <= 0 &&
-               bound_cmp(operands[i], bound_dtype_max(exec_dtype)) <= 0;
-  if (!exec_symbolic_const_alu(a->op, exec_dtype, operands, 2, truncate, &result, &owned))
-    return NULL;
-  PolyUOp *ret = poly_uop_const_like(ctx, a, result);
-  poly_int_free(&owned);
-  return ret;
+  PolyUOp *src[] = {a->src[0], a->src[1]};
+  src[i] = poly_uop_ccast(ctx, src[i], dt);
+  return src[i] && src[i] != a->src[i] ? poly_uop_replace_src(ctx, a, src) : NULL;
 }
 
-/* Constant folding: Ternary(CONST/STACK, ...) -> CONST/STACK */
-static PolyUOp *rule_const_fold_ternary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  PolyUOp *a = poly_bind(b, "a");
-  for (int i = 0; i < 3; i++)
-    if (const_arg_lane_count(a->src[i], NULL) < 0) return NULL;
-  if (const_alu_has_lanes(a, 3)) return build_const_alu_fold(ctx, a, a->op, 3);
-  PolyArg operands[3] = {a->src[0]->arg, a->src[1]->arg, a->src[2]->arg};
-  PolyArg result;
-  PolyInt owned = {0};
-  if (!exec_symbolic_const_alu(a->op, a->dtype, operands, 3, false, &result, &owned)) return NULL;
-  PolyUOp *ret = poly_uop_const_like(ctx, a, result);
-  poly_int_free(&owned);
-  return ret;
-}
-
-/* CAST(CONST) -> CONST with new dtype */
+/* Normalize the literal at the cast width, preserving its v0.15 CAST boundary. */
 static PolyUOp *rule_cast_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  /* Current tinygrad/uop/symbolic.py:145-147 matches the destination against
-   * dtypes.all, which excludes weakint/weakfloat.  A single weak CAST is
-   * consumer provenance for pm_lower_weak and must survive here. */
+  /* A cast to a weak dtype remains unresolved until pm_lower_weak. */
   if (poly_dtype_is_weak(root->dtype)) return NULL;
   PolyUOp *c = root->src[0];
+  if (c->op == POLY_OP_CAST) c = c->src[0];
   if (poly_dtype_is_int(root->dtype) && c->arg.kind == POLY_ARG_FLOAT && !isfinite(c->arg.f))
     return poly_uop0(
         ctx, POLY_OP_REWRITE_ERROR, POLY_VOID,
         poly_arg_str("cannot cast non-finite constant to integer")
     );
+  if (poly_dtype_is_weak(c->dtype) && c->arg.kind != POLY_ARG_INVALID) {
+    PolyUOp *canon = poly_uop_const_dtype(ctx, c->arg, root->dtype);
+    return canon == root ? NULL : canon;
+  }
   return poly_uop_const_like(ctx, root, c->arg);
 }
 
@@ -1455,7 +1328,8 @@ static PolyUOp *rule_bitcast_const(PolyCtx *ctx, PolyUOp *root, const PolyBindin
   else if (c->op != POLY_OP_CONST || src.kind == POLY_ARG_INVALID)
     return NULL;
   return poly_exec_bitcast_const(c->dtype, root->dtype, src, &value)
-             ? poly_uop_const_like(ctx, root, value)
+             ? (c->op == POLY_OP_CAST ? poly_uop_const_dtype(ctx, value, root->dtype)
+                                      : poly_uop_const_like(ctx, root, value))
              : NULL;
 }
 
@@ -2495,16 +2369,17 @@ static PolyUOp *rule_simplify_pow_const_exp(PolyCtx *ctx, PolyUOp *root, const P
   return yy;
 }
 
-/* tinygrad symbolic.py:
- *   c**x -> exp2(x * log2(c))          if c > 0
- */
+static PolyUOp *rule_pow_one(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
+  (void)b;
+  return poly_uop_const_like_dtype(ctx, root, poly_arg_int(1), root->dtype);
+}
+
 static PolyUOp *rule_simplify_pow_const_base(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   PolyUOp *c = poly_bind(b, "c");
   PolyUOp *x = poly_bind(b, "x");
   if (!c || !x) return NULL;
   double cv = 0.0;
   if (!pow_const_double(c, &cv) || !isfinite(cv)) return NULL;
-  if (cv == 1.0) return poly_uop_const_like_int(ctx, root, 1);
   if (cv <= 0.0 || !poly_dtype_is_float(root->dtype)) return NULL;
   PolyUOp *scale = poly_uop_const_like_float(ctx, x, log2(cv));
   PolyUOp *arg = poly_uop2(ctx, POLY_OP_MUL, x->dtype, x, scale, poly_arg_none());
@@ -3718,37 +3593,6 @@ static PolyUOp *rule_sym_distribute_weak_mul_over_add(
     return poly_uop2(ctx, POLY_OP_ADD, root->dtype, lhs, rhs, poly_arg_none());
   }
   return NULL;
-}
-
-static bool sym_const_branch(PolyUOp *u) {
-  if (const_arg_lane_count(u, NULL) >= 0) return true;
-  if (u->op == POLY_OP_CAST && u->n_src == 1) return const_arg_lane_count(u->src[0], NULL) >= 0;
-  if (u->op != POLY_OP_STACK || u->n_src == 0) return false;
-  for (int i = 0; i < u->n_src; i++)
-    if (!sym_const_branch(u->src[i])) return false;
-  return true;
-}
-
-/* Upstream f439d4cbf folds a unary operation over constant WHERE branches,
- * leaving nonconstant selections intact. C stores typed constants directly,
- * so commit weak branches to the WHERE width before applying the outer op:
- * half_where(0, .3).float() must round .3 to half before widening it. */
-static PolyUOp *sym_unary_const_where(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)b;
-  PolyUOp *where = root->src[0];
-  if (!sym_const_branch(where->src[1]) || !sym_const_branch(where->src[2])) return NULL;
-  PolyUOp *branches[2];
-  for (int i = 0; i < 2; i++) {
-    PolyUOp *value = poly_commit_weak(ctx, where->src[i + 1], where->dtype);
-    if (!value) return NULL;
-    branches[i] = poly_uop_tagged_arg(
-        ctx, root->op, root->dtype, &value, 1, root->arg, root->tag, root->tag_arg
-    );
-    if (!branches[i]) return NULL;
-  }
-  return poly_uop3(
-      ctx, POLY_OP_WHERE, root->dtype, where->src[0], branches[0], branches[1], poly_arg_none()
-  );
 }
 
 static PolyUOp *sym_store_noop(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -5742,6 +5586,10 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
       poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_ADD), POLY_OP_XOR), POLY_OP_OR
   );
   PolyOpSet shifts = poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_SHL), POLY_OP_SHR);
+  PolyOpSet alu =
+      poly_opset_union(poly_opset_union(POLY_GROUP_UNARY, binary_no_threefry), POLY_GROUP_TERNARY);
+  PolyOpSet committed =
+      poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CAST), POLY_OP_STACK);
   PolyOpSet constant_fold_value_set =
       poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CONST), POLY_OP_STACK);
 
@@ -5902,19 +5750,30 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
            poly_upat_op1(POLY_OP_CAST, poly_upat_cvar("c"), "root"), strong_dtypes, 13
        ),
        rule_cast_const},
-      {poly_upat_ops1(POLY_GROUP_UNARY, poly_upat_ops(constant_fold_value_set, NULL, 0, NULL), "a"),
-       rule_const_fold_unary},
-      {poly_upat_ops2(
-           binary_no_threefry, poly_upat_ops(constant_fold_value_set, NULL, 0, NULL),
-           poly_upat_ops(constant_fold_value_set, NULL, 0, NULL), "a"
+      {poly_upat_set_dtype(
+           poly_upat_op1(
+               POLY_OP_CAST,
+               poly_upat_set_dtype(
+                   poly_upat_op1(POLY_OP_CAST, poly_upat_cvar(NULL), NULL), strong_dtypes, 13
+               ),
+               NULL
+           ),
+           strong_dtypes, 13
        ),
-       rule_const_fold_binary},
-      {poly_upat_ops3(
-           POLY_GROUP_TERNARY, poly_upat_ops(constant_fold_value_set, NULL, 0, NULL),
-           poly_upat_ops(constant_fold_value_set, NULL, 0, NULL),
-           poly_upat_ops(constant_fold_value_set, NULL, 0, NULL), "a"
+       rule_cast_const},
+      {poly_upat_repeat_src(
+           poly_upat_ops(alu, NULL, 0, NULL), poly_upat_ops(constant_fold_value_set, NULL, 0, NULL)
        ),
-       rule_const_fold_ternary},
+       fold_const_alu},
+      {poly_upat_repeat_src(
+           poly_upat_ops(alu, NULL, 0, NULL), poly_upat_ops(committed, NULL, 0, NULL)
+       ),
+       fold_const_alu},
+      {poly_upat_ops2c(
+           binary_no_threefry, poly_upat_ops(committed, NULL, 0, NULL),
+           poly_upat_ops(constant_fold_value_set, NULL, 0, NULL), NULL
+       ),
+       commit_mixed_constants},
       {associative_constants(POLY_OP_ADD), rule_assoc_fold_consts},
       {associative_constants(POLY_OP_MUL), rule_assoc_fold_consts},
       {associative_constants(POLY_OP_MAX), rule_assoc_fold_consts},
@@ -5955,6 +5814,8 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
        rule_cast_bool},
       {poly_upat_op2(POLY_OP_POW, poly_upat_any("x"), poly_upat_cvar("c"), NULL),
        rule_simplify_pow_const_exp},
+      {poly_upat_op2(POLY_OP_POW, poly_upat_const_val(poly_arg_int(1)), poly_upat_any(NULL), NULL),
+       rule_pow_one},
       {poly_upat_op2(POLY_OP_POW, poly_upat_cvar("c"), poly_upat_any("x"), NULL),
        rule_simplify_pow_const_base},
       {threefry_unpack_low, rule_threefry_unpack_low},
@@ -6307,23 +6168,19 @@ PolyPatternMatcher *poly_symbolic(void) {
   poly_pm_destroy(local);
   poly_pm_destroy(with_commutative);
   poly_pm_destroy(with_local);
-  g_symbolic = poly_pm_thread_cache_scoped(&g_symbolic, with_divmod);
+  PolyPatternMatcher *all = poly_pm_concat(with_divmod, poly_pm_uncast_const());
+  poly_pm_destroy(with_divmod);
+  g_symbolic = poly_pm_thread_cache_scoped(&g_symbolic, all);
   return g_symbolic;
 }
 
 PolyPatternMatcher *poly_sym(void) {
   if (g_sym) return g_sym;
   PolyDType weakint_dtype[] = {POLY_WEAKINT};
-  PolyOpSet unary = poly_opset_add(poly_opset_add(POLY_GROUP_UNARY, POLY_OP_CAST), POLY_OP_BITCAST);
-  PolyUPat *const_where = poly_upat_op3(
-      POLY_OP_WHERE, poly_upat_any("s"), poly_upat_any("a"), poly_upat_any("b"), NULL
-  );
   PolyUPat *store_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
   PolyUPat *load_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
   PolyUPat *gated_load_index = poly_upat_op(POLY_OP_INDEX, NULL, 0, "index");
   PolyRule rules[] = {
-      /* v0.15 sym plus the typed WHERE fold (PG-DIV-060). */
-      {poly_upat_ops1(unary, const_where, "f"), sym_unary_const_where},
       {poly_upat_op(POLY_OP_POW, NULL, 0, "p"), xpow_rewrite},
       {poly_upat_op2(
            POLY_OP_STORE, store_index, poly_upat_op1(POLY_OP_LOAD, load_index, NULL), NULL

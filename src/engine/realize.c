@@ -144,7 +144,7 @@ static PolyUOp *poly_transform_to_call_canonical_shape_dim(
   if (!value) value = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(shape.dims[dim]));
   if (value && !poly_dtype_eq(value->dtype, POLY_WEAKINT))
     value = poly_uop1(ctx, POLY_OP_CAST, POLY_WEAKINT, value, poly_arg_none());
-  return value ? poly_graph_rewrite(ctx, value, poly_symbolic()) : NULL;
+  return poly_uop_ssimplify(ctx, value);
 }
 
 static bool poly_transform_to_call_same_exact_shape(

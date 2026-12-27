@@ -1318,7 +1318,7 @@ TEST(wasm, render_optional_size_output) {
 }
 
 TEST(wasm, current_casted_literal_executes_without_extra_conversion) {
-  /* Current tinygrad pm_casted_consts leaves CAST(int, CONST(weakint)) for
+  /* v0.15 pm_cast_const leaves CAST(int, CONST(weakint)) for
    * the renderer. Wasm aliases the identical i32 value class. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
@@ -2796,12 +2796,9 @@ TEST(wasm, full_rewrite_retains_native_u64_threefry_buffers) {
     if (topo[i]->op == POLY_OP_PARAM) {
       ASSERT_INT_EQ(topo[i]->dtype.bitsize, 64);
       ASSERT_INT_EQ(topo[i]->n_src, 1);
-      /* tinygrad@2026-08-22/a9069c177a9d full_rewrite_to_sink commits the
-       * placeholder extent to the renderer index dtype. */
-      ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_CAST);
-      ASSERT_INT_EQ(topo[i]->src[0]->n_src, 1);
-      ASSERT_INT_EQ(topo[i]->src[0]->src[0]->op, POLY_OP_CONST);
-      ASSERT_INT_EQ(topo[i]->src[0]->src[0]->arg.i, 1);
+      ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_CONST);
+      ASSERT_TRUE(poly_dtype_eq(topo[i]->src[0]->dtype, POLY_WEAKINT));
+      ASSERT_INT_EQ(topo[i]->src[0]->arg.i, 1);
     }
   }
   ASSERT_TRUE(n_long > 0);

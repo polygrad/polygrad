@@ -1953,6 +1953,10 @@ TEST(sched, estimates_match_tinygrad_edge_semantics) {
   PolyUOp *traffic_uops[] = {range8, idx0, load0, idx1_expr, idx1, load1, store, end};
   ASSERT_INT_EQ(poly_estimates_from_uops(ctx, traffic_uops, 8, true, &est), 0);
   ASSERT_INT_EQ(poly_estimates_infer(&est, NULL, 0, &ops, &lds, &mem), 0);
+  /* v0.15 Estimates.from_uops keeps static accounting in host integers. */
+  ASSERT_INT_EQ(est.ops->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(est.lds->op, POLY_OP_CONST);
+  ASSERT_INT_EQ(est.mem->op, POLY_OP_CONST);
   ASSERT_TRUE(ops == 0 && lds == 96 && mem == 64);
 
   PolyUOp *n =

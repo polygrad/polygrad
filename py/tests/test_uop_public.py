@@ -118,6 +118,9 @@ def test_large_integer_arguments_are_not_narrowed_by_ctypes():
 def test_replace_substitute_and_simplify():
     a, b = UOp.const(2), UOp.const(3)
     expr = a + b
+    assert UOp.const(257).cast(dtypes.uint8).cast(dtypes.int).ssimplify() == 1
+    assert UOp.const(0.3).cast(dtypes.half).cast(dtypes.float).ssimplify() == 0.300048828125
+    assert UOp.const(2**64-1, dtype=dtypes.uint64).ssimplify() == 2**64-1
     assert expr.replace() is expr
     assert expr.replace(src=(a, a)).ssimplify() == 4
     assert expr.replace(op=Ops.MUL).ssimplify() == 6

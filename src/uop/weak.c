@@ -1,8 +1,8 @@
 /*
  * uop/weak.c — weak dtype commit and lowering
  *
- * Mirrors v0.15 uop/weak.py. C represents committed literals directly
- * as typed CONSTs in kernel IR.
+ * Mirrors v0.15 uop/weak.py. A typed compiler literal and an explicit
+ * CAST of a weak literal must reach the renderer at the same width.
  */
 
 #include "compiler_query.h"
@@ -35,23 +35,6 @@ PolyUOp *poly_commit_weak(PolyCtx *ctx, PolyUOp *u, PolyDType dtype) {
   if (poly_dtype_eq(u->dtype, dtype)) return u;
   if (u->op == POLY_OP_CONST) return poly_uop_const(ctx, u->arg, dtype);
   return poly_uop1(ctx, POLY_OP_CAST, dtype, u, poly_arg_none());
-}
-
-static bool least_upper_src_dtype(
-    PolyUOp **src,
-    int n_src,
-    int start,
-    PolyDType initial,
-    PolyDType *out
-) {
-  PolyDType dtype = initial;
-  for (int i = start; i < n_src; i++) {
-    PolyDType next = POLY_VOID;
-    if (!poly_dtype_least_upper(dtype, src[i]->dtype, &next)) return false;
-    dtype = next;
-  }
-  *out = dtype;
-  return true;
 }
 
 /* Current Polygrad equivalent of tinygrad/uop/ops.py:dtype_from_uop for the
@@ -92,9 +75,8 @@ static PolyUOp *absorb_weak_src(PolyCtx *ctx, PolyUOp *u) {
 static PolyUOp *commit_weak_srcs(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
   if (!u || !has_weak_src(u)) return NULL;
-  PolyDType dtype = u->src[0]->dtype;
-  if (!least_upper_src_dtype(u->src, u->n_src, 1, dtype, &dtype) || poly_dtype_is_weak(dtype))
-    return NULL;
+  PolyDType dtype;
+  if (!poly_uop_promo_dtype(u->src, u->n_src, &dtype) || poly_dtype_is_weak(dtype)) return NULL;
   return commit_srcs_at(ctx, u, dtype);
 }
 
@@ -224,8 +206,7 @@ static PolyUOp *lower_weak_alu_resource(PolyCtx *ctx, PolyUOp *u, const PolyBind
 }
 
 /* Visit a shared expression once. Weak literals take their width from
- * the consuming edge. In C this includes the shape of a PARAM. Resolve
- * arithmetic only after all weak expressions lower. */
+ * the consuming edge. Storage extents are metadata, not ALU inputs. */
 static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   if (!has_weak_src(u) || (u->op == POLY_OP_CAST && u->src[0]->op == POLY_OP_CONST)) return NULL;
   PolyUOp *local[16],
@@ -240,7 +221,7 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
     PolyUOp *x = absorb_weak_src(ctx, u->src[i]);
     if (!x) goto done;
     if (poly_dtype_is_weak(x->dtype)) {
-      if (x->op == POLY_OP_CONST)
+      if (x->op == POLY_OP_CONST && !poly_opset_has(POLY_GROUP_DEFINES, u->op))
         x = poly_commit_weak(ctx, x, default_dtype(ctx, x));
       else
         whole = false;
@@ -256,7 +237,8 @@ static PolyUOp *lower_weak_node(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b)
   }
   PolyDType dtype = dtype_from_uop(u, src, u->n_src);
   if (poly_opset_has(POLY_GROUP_BINARY, u->op) &&
-      !least_upper_src_dtype(src, u->n_src, 0, default_dtype(ctx, u), &dtype))
+      (!poly_uop_promo_dtype(src, u->n_src, &dtype) ||
+       !poly_dtype_least_upper(default_dtype(ctx, u), dtype, &dtype)))
     goto done;
   dtype = poly_dtype_strong(dtype);
   for (int i = u->op == POLY_OP_WHERE ? 1 : 0; i < u->n_src; i++) {
@@ -321,4 +303,84 @@ PolyPatternMatcher *poly_pm_lower_weak(void) {
   g_pm_lower_weak =
       poly_pm_thread_cache(poly_pm_new_named(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
   return g_pm_lower_weak;
+}
+
+/* A literal can be bare only if a concrete sibling still determines
+ * the operands' common dtype and the result remains concrete. */
+static bool derived_dtype(PolyUOp *u, PolyUOp **src, PolyDType *meet) {
+  return poly_opset_has(POLY_GROUP_BROADCASTABLE, u->op) && u->n_src &&
+         poly_uop_promo_dtype(src, u->n_src, meet) && !poly_dtype_is_weak(*meet) &&
+         !poly_dtype_is_weak(dtype_from_uop(u, src, u->n_src));
+}
+
+static PolyUOp *uncast_const(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  PolyUOp *src[3];
+  if (u->n_src > 3) return NULL;
+  bool changed = false;
+  for (int i = 0; i < u->n_src; i++) {
+    PolyUOp *s = src[i] = u->src[i];
+    if (poly_dtype_is_weak(s->dtype)) continue;
+    if (s->op == POLY_OP_CAST && s->n_src == 1 && s->src[0]->op == POLY_OP_CONST &&
+        poly_dtype_is_weak(s->src[0]->dtype))
+      src[i] = s->src[0];
+    changed |= src[i] != s;
+  }
+  PolyDType dt, before;
+  if (!changed || !derived_dtype(u, src, &dt) || !poly_uop_promo_dtype(u->src, u->n_src, &before) ||
+      !poly_dtype_eq(dt, before))
+    return NULL;
+  return poly_uop_replace_src(ctx, u, src);
+}
+
+PolyPatternMatcher *poly_pm_uncast_const(void) {
+  static _Thread_local PolyPatternMatcher *pm;
+  if (pm) return pm;
+  PolyUPat *p = poly_upat_ops(POLY_GROUP_BROADCASTABLE, NULL, 0, "u");
+  if (p) p->early_reject = poly_opset_add(p->early_reject, POLY_OP_CAST);
+  PolyNamedRule rules[] = {POLY_RULE(p, uncast_const)};
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new_named(rules, 1));
+  return pm;
+}
+
+/* One literal may feed consumers at different widths in the same graph.
+ * Finalize each edge once, after all decompositions. */
+static PolyUOp *cast_consts(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+  (void)b;
+  if (poly_opset_has(POLY_GROUP_DEFINES, u->op)) return NULL;
+  PolyDType dt;
+  bool derived = derived_dtype(u, u->src, &dt);
+  PolyUOp *local[16], **src = u->n_src > 16 ? poly_compiler_malloc(u->n_src * sizeof(*src)) : local;
+  if (!src) return NULL;
+  bool changed = false;
+  for (int i = 0; i < u->n_src; i++) {
+    PolyUOp *c = src[i] = u->src[i];
+    if (c->op != POLY_OP_CONST || c->arg.kind == POLY_ARG_INVALID) continue;
+    if (poly_dtype_is_weak(c->dtype)) {
+      if (u->op == POLY_OP_CAST) continue;
+      src[i] =
+          derived ? poly_uop_ccast(ctx, c, dt) : poly_uop_cconst(ctx, c, default_dtype(ctx, c));
+    } else {
+      PolyUOp *weak = poly_uop0(ctx, POLY_OP_CONST, poly_dtype_weak(c->dtype), c->arg);
+      src[i] = weak ? poly_uop_cconst(ctx, weak, c->dtype) : NULL;
+    }
+    if (!src[i]) {
+      changed = false;
+      break;
+    }
+    changed |= src[i] != c;
+  }
+  PolyUOp *out = changed ? poly_uop_replace_src(ctx, u, src) : NULL;
+  if (src != local) free(src);
+  return out;
+}
+
+PolyPatternMatcher *poly_pm_cast_const(void) {
+  static _Thread_local PolyPatternMatcher *pm;
+  if (pm) return pm;
+  PolyUPat *p = poly_upat_any("u");
+  if (p) p->early_reject = poly_opset_add(p->early_reject, POLY_OP_CONST);
+  PolyNamedRule rules[] = {POLY_RULE(p, cast_consts)};
+  pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new_named(rules, 1));
+  return pm;
 }

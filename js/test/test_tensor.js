@@ -9767,12 +9767,13 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await b.grad.toArray(), [2, 2])
   })
   await test('surface owners uint64 scalar and full literals', async () => {
-    const value = (1n << 64n) - 1n
-    const x = new Tensor(value, { dtype: 'uint64' })
-    const got = await x.div(1n, 'trunc').toArray()
-    assert(BigInt(got[0]) === value)
-    const full = await x.fullLike(value).toArray()
-    assert(BigInt(full[0]) === value)
+    for (const value of [(1n << 64n) - 1n, 1n << 32n, 0x0123456789abcdefn]) {
+      const x = new Tensor(value, { dtype: 'uint64' })
+      const got = await x.div(1n, 'trunc').toArray()
+      assert(BigInt(got[0]) === value, `uint64 division returned ${got[0]} for ${value}`)
+      const full = await x.fullLike(value).toArray()
+      assert(BigInt(full[0]) === value, `uint64 fullLike returned ${full[0]} for ${value}`)
+    }
   })
   await test('surface owners shape helpers and padding', async () => {
     const x = new Tensor([1, 2, 3], { dtype: 'float32' })

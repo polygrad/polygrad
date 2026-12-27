@@ -529,11 +529,24 @@ static PolyUOp *long_cast_long(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) 
   return lane ? pair.hi : pair.lo;
 }
 
+static PolyUOp *long_const(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
+  (void)b;
+  int lane = 0;
+  PolyDType dtype;
+  if (!l2i_lane(x, &lane, &dtype)) return NULL;
+  PolyUOp *c = x->op == POLY_OP_CAST ? x->src[0] : x;
+  if (c->arg.kind != POLY_ARG_INT && c->arg.kind != POLY_ARG_BIGINT) return NULL;
+  uint64_t bits = poly_arg_integer_to_u64_mod(c->arg);
+  return l2i_const(ctx, dtype, lane ? (uint32_t)(bits >> 32) : (uint32_t)bits);
+}
+
 static PolyUOp *long_cast_to(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   PolyUOp *a = poly_bind(b, "a");
   int lane = 0;
   if (!a || !l2i_is_long(x->dtype) || l2i_is_long(a->dtype) || !l2i_lane(x, &lane, NULL))
     return NULL;
+  /* A weak integer literal can contain both words before it has a width. */
+  if (a->op == POLY_OP_CONST && poly_dtype_eq(a->dtype, POLY_WEAKINT)) return long_const(ctx, x, b);
   PolyUOp *inputs[] = {a};
   PolyUOp *split = split_l2i_inputs(ctx, inputs, 1);
   L2IPair pair = split && split->n_src == 1 ? l2i_cast_to_long(ctx, x->dtype, split->src[0])
@@ -623,17 +636,6 @@ static PolyUOp *long_load(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
       poly_arg_none()
   );
   return reindexed ? poly_uop1(ctx, POLY_OP_LOAD, dtype, reindexed, x->arg) : NULL;
-}
-
-static PolyUOp *long_const(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
-  (void)b;
-  int lane = 0;
-  PolyDType dtype;
-  if (!l2i_lane(x, &lane, &dtype) ||
-      (x->arg.kind != POLY_ARG_INT && x->arg.kind != POLY_ARG_BIGINT))
-    return NULL;
-  uint64_t bits = poly_arg_integer_to_u64_mod(x->arg);
-  return l2i_const(ctx, dtype, lane ? (uint32_t)(bits >> 32) : (uint32_t)bits);
 }
 
 static _Thread_local PolyPatternMatcher *g_pm_long_decomp = NULL;

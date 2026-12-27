@@ -6996,28 +6996,6 @@ static PolyPatternMatcher *poly_pm_cast_float_alu(void) {
   return g_pm_cast_float_alu;
 }
 
-/* Current tinygrad/codegen/__init__.py:285-287.  Program literals are
- * spelled CAST(strong_dtype, CONST(weak_kind, value)); the walk is single-pass
- * so the newly created weak literal is not visited again. */
-static PolyUOp *rule_casted_const(PolyCtx *ctx, PolyUOp *c, const PolyBindings *b) {
-  (void)b;
-  if (!c || c->op != POLY_OP_CONST || poly_dtype_is_weak(c->dtype)) return NULL;
-  PolyDType weak = poly_dtype_weak(c->dtype);
-  PolyUOp *literal = poly_uop0(ctx, POLY_OP_CONST, weak, c->arg);
-  return literal ? poly_uop1(ctx, POLY_OP_CAST, c->dtype, literal, poly_arg_dtype(c->dtype)) : NULL;
-}
-
-static _Thread_local PolyPatternMatcher *g_pm_casted_consts = NULL;
-static PolyPatternMatcher *poly_pm_casted_consts(void) {
-  if (g_pm_casted_consts) return g_pm_casted_consts;
-  PolyRule rules[] = {
-      {poly_upat_op(POLY_OP_CONST, NULL, 0, "c"), rule_casted_const},
-  };
-  g_pm_casted_consts =
-      poly_pm_thread_cache(poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0]))));
-  return g_pm_casted_consts;
-}
-
 static bool codegen_barrier_gate(PolyUOp *u) {
   return u && u->op != POLY_OP_BARRIER;
 }
@@ -7547,7 +7525,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   /* Current tinygrad/codegen/__init__.py:381-393: freeze literal spelling,
    * materialize implicit local-memory ordering, inject control flow, and only
    * then allocate slots for unnamed PARAMs. */
-  sink = poly_graph_walk_rewrite(ctx, sink, poly_pm_casted_consts(), NULL, NULL, true);
+  sink = poly_graph_walk_rewrite(ctx, sink, poly_pm_cast_const(), NULL, NULL, true);
   poly_debug_stage_graph(ctx, "casted consts", sink);
   POLY_REWRITE_CHECK("casted consts");
 

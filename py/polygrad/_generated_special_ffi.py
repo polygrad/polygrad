@@ -1184,6 +1184,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_uop_sort
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    if only is None or only == 'poly_uop_ssimplify':
+        fn = lib.poly_uop_ssimplify
+        fn.restype = ctypes.c_void_p
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     if only is None or only == 'poly_uop_substitute':
         fn = lib.poly_uop_substitute
         fn.restype = ctypes.c_void_p

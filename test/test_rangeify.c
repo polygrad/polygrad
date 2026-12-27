@@ -1708,8 +1708,7 @@ TEST(rangeify, partial_reshape_matches_fully_canonical_symbolic_suffixes) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
-  /* Pinned tinygrad/schedule/rangeify.py:68-77 compares movement suffixes
-   * after as_shape has run the complete symbolic matcher. */
+  /* Compare movement suffixes after v0.15 symbolic simplification. */
   PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_INT32, 1, false);
   PolyUOp *y = poly_uop_variable(ctx, "y", poly_arg_int(1), poly_arg_int(8), POLY_INT32, 1, false);
   PolyUOp *one = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
@@ -1717,7 +1716,7 @@ TEST(rangeify, partial_reshape_matches_fully_canonical_symbolic_suffixes) {
   PolyUOp *two = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
   PolyUOp *three = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(3));
   PolyUOp *five = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(5));
-  PolyUOp *left[5] = {
+  PolyUOp *left[6] = {
       poly_uop_binop(ctx, POLY_OP_ADD, n, n),
       poly_uop_binop(ctx, POLY_OP_ADD, poly_uop_binop(ctx, POLY_OP_ADD, n, one), two),
       poly_uop_binop(ctx, POLY_OP_MUL, two, poly_uop_binop(ctx, POLY_OP_ADD, n, one)),
@@ -1726,19 +1725,21 @@ TEST(rangeify, partial_reshape_matches_fully_canonical_symbolic_suffixes) {
           poly_uop_binop(ctx, POLY_OP_MUL, n, three)
       ),
       poly_uop_binop(ctx, POLY_OP_ADD, poly_uop_binop(ctx, POLY_OP_ADD, y, n), n),
+      poly_uop_binop(ctx, POLY_OP_MUL, n, two),
   };
-  PolyUOp *right[5] = {
+  PolyUOp *right[6] = {
       poly_uop_binop(ctx, POLY_OP_MUL, n, two),
       poly_uop_binop(ctx, POLY_OP_ADD, n, three),
       poly_uop_binop(ctx, POLY_OP_ADD, poly_uop_binop(ctx, POLY_OP_MUL, n, two), two),
       poly_uop_binop(ctx, POLY_OP_MUL, n, five),
       poly_uop_binop(ctx, POLY_OP_ADD, y, poly_uop_binop(ctx, POLY_OP_MUL, n, two)),
+      poly_uop_binop(ctx, POLY_OP_MUL, n, three),
   };
-  bool accepted[5] = {true, true, false, false, true};
+  bool accepted[6] = {true, true, false, true, true, false};
   PolyUOp *base = poly_uop_reshape(ctx, poly_uop_buffer_f32(ctx, 3), (int64_t[]){3, 1}, 2);
   ASSERT_NOT_NULL(base);
 
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 6; i++) {
     PolyUOp *expand_shape_src[] = {three, left[i]};
     PolyUOp *expanded = poly_uop_expand_symbolic(ctx, base, expand_shape_src, 2);
     PolyUOp *reshape_shape_src[] = {three, right[i]};

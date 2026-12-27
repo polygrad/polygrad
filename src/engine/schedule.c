@@ -320,25 +320,29 @@ static PolyUOp *estimate_const(PolyCtx *ctx, int64_t value) {
 
 static PolyUOp *estimate_i64(PolyCtx *ctx, PolyUOp *value) {
   if (!ctx || !value) return NULL;
-  PolyDType scalar = value->dtype;
-  if (poly_dtype_eq(scalar, POLY_INT64)) return value;
+  value = poly_uop_ssimplify(ctx, value);
+  if (!value || poly_dtype_eq(value->dtype, POLY_INT64)) return value;
+  if (value->op == POLY_OP_CONST && value->arg.kind == POLY_ARG_INT)
+    return estimate_const(ctx, value->arg.i);
   return poly_uop1(ctx, POLY_OP_CAST, POLY_INT64, value, poly_arg_none());
 }
 
-static PolyUOp *estimate_binary(PolyCtx *ctx, PolyOps op, PolyUOp *a, PolyUOp *b) {
-  if (!ctx || !a || !b) return NULL;
-  return poly_uop2(ctx, op, POLY_INT64, a, b, poly_arg_none());
-}
-
-/* Like Estimates.from_uops, retain symbolic arithmetic. Conservative vmin/vmax
- * (notably BITCAST's full dtype range) cannot prove an actual count invalid.
- * poly_estimates_infer checks bound values and signed-64 arithmetic overflow. */
+/* Estimates.from_uops counts static work in host integers. Keep symbolic
+ * bounds and overflowing arithmetic for checked inference at execution. */
 static PolyUOp *estimate_add(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  return estimate_binary(ctx, POLY_OP_ADD, a, b);
+  int64_t x, y, sum;
+  if (!poly_uop_const_i64(a, &x) && !poly_uop_const_i64(b, &y) &&
+      !__builtin_add_overflow(x, y, &sum))
+    return estimate_const(ctx, sum);
+  return a && b ? poly_uop2(ctx, POLY_OP_ADD, POLY_INT64, a, b, poly_arg_none()) : NULL;
 }
 
 static PolyUOp *estimate_mul(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
-  return estimate_binary(ctx, POLY_OP_MUL, a, b);
+  int64_t x, y, product;
+  if (!poly_uop_const_i64(a, &x) && !poly_uop_const_i64(b, &y) &&
+      !__builtin_mul_overflow(x, y, &product))
+    return estimate_const(ctx, product);
+  return a && b ? poly_uop2(ctx, POLY_OP_MUL, POLY_INT64, a, b, poly_arg_none()) : NULL;
 }
 
 static bool estimate_i64_product(int64_t a, int64_t b, int64_t *out) {
@@ -347,6 +351,8 @@ static bool estimate_i64_product(int64_t a, int64_t b, int64_t *out) {
 
 static PolyUOp *estimate_min(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!ctx || !a || !b) return NULL;
+  int64_t x, y;
+  if (!poly_uop_const_i64(a, &x) && !poly_uop_const_i64(b, &y)) return x < y ? a : b;
   PolyUOp *lt = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, a, b, poly_arg_none());
   return lt ? poly_uop3(ctx, POLY_OP_WHERE, POLY_INT64, lt, a, b, poly_arg_none()) : NULL;
 }
@@ -373,6 +379,7 @@ static bool estimate_not_end(PolyUOp *u) {
 
 static PolyUOp *estimate_without_specials(PolyCtx *ctx, PolyUOp *expr) {
   if (!ctx || !expr) return NULL;
+  if (expr->op == POLY_OP_CONST) return expr;
   int n_topo = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, expr, &n_topo);
   if (!topo) return NULL;
@@ -1332,7 +1339,7 @@ static void poly_runner_apply_program_launch_info(
     int *sizes[] = {&runner->grid[dim], &runner->block[dim]};
     for (int i = 0; i < 2; i++) {
       if (!*exprs[i]) continue;
-      PolyUOp *fixed = poly_graph_rewrite(ctx, *exprs[i], poly_symbolic());
+      PolyUOp *fixed = poly_uop_ssimplify(ctx, *exprs[i]);
       int64_t value = 0;
       if (fixed && fixed->op == POLY_OP_CONST && poly_launch_arg_to_i64(fixed->arg, &value) &&
           value > 0 && value <= INT32_MAX) {
@@ -1364,7 +1371,7 @@ static bool runtime_estimates_simplify(PolyCtx *ctx, PolyEstimates *out, const P
   PolyUOp *src[] = {in->ops, in->lds, in->mem};
   PolyUOp **dst[] = {&out->ops, &out->lds, &out->mem};
   for (int i = 0; i < 3; i++) {
-    PolyUOp *simplified = src[i] ? poly_graph_rewrite(ctx, src[i], poly_symbolic()) : NULL;
+    PolyUOp *simplified = poly_uop_ssimplify(ctx, src[i]);
     if (!simplified || poly_uop_retain(ctx, simplified) != 0) {
       runtime_estimates_release(ctx, out);
       return false;
@@ -4004,10 +4011,8 @@ static PolyUOp *poly_optimize_local_size(
   for (int d = 0; d < 3; d++) {
     int64_t size = info->global_size[d];
     if (info->global_exprs[d]) {
-      PolyUOp *value = poly_graph_rewrite(ctx, info->global_exprs[d], poly_symbolic());
+      PolyUOp *value = poly_uop_ssimplify(ctx, info->global_exprs[d]);
       if (!value) return NULL;
-      if (value->op == POLY_OP_CAST && value->n_src == 1 && poly_dtype_is_int(value->dtype))
-        value = value->src[0];
       /* all_int admission: a symbolic upper bound is not a fixed launch. */
       if (value->op != POLY_OP_CONST || !poly_arg_integer_to_i64(value->arg, &size)) return program;
     }

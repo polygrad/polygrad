@@ -7161,8 +7161,13 @@ TEST(realize, poly_jit_replays_raw_tensor_realize_with_new_input) {
   PolyUOp *captured = poly_jit_captured_linear(jit);
   ASSERT_NOT_NULL(captured);
   ASSERT_INT_EQ(captured->op, POLY_OP_LINEAR);
-  /* Current compiled ADD has output/input PROGRAM PARAMs plus replay PARAM 0. */
-  ASSERT_INT_EQ(count_shaped_value_params(ctx, captured), 3);
+  /* The replay input and PROGRAM slot 0 now intern the same weak extent.
+   * Check both scopes, including both PROGRAM operands, independently. */
+  ASSERT_INT_EQ(captured->n_src, 1);
+  ASSERT_INT_EQ(captured->src[0]->n_src, 3);
+  ASSERT_INT_EQ(captured->src[0]->src[0]->op, POLY_OP_PROGRAM);
+  ASSERT_INT_EQ(count_shaped_value_params(ctx, captured->src[0]->src[0]), 2);
+  ASSERT_INT_EQ(count_shaped_value_params(ctx, captured), 2);
   bool saw_input_param = false, saw_fixed_output = false, saw_captured_input = false;
   for (int k = 0; k < captured->n_src; k++) {
     PolyUOp *call = captured->src[k];
@@ -7172,6 +7177,10 @@ TEST(realize, poly_jit_replays_raw_tensor_realize_with_new_input) {
       PolyUOp *arg = call->src[i];
       if (is_shaped_value_param(arg)) {
         ASSERT_INT_EQ(arg->arg.param->slot, 0);
+        ASSERT_INT_EQ(arg->src[0]->op, POLY_OP_CONST);
+        ASSERT_TRUE(poly_dtype_eq(arg->src[0]->dtype, POLY_WEAKINT));
+        ASSERT_INT_EQ(arg->src[0]->arg.i, 3);
+        ASSERT_TRUE(poly_uop_reachable(ctx, call->src[0], arg));
         saw_input_param = true;
       }
       const PolyUOp *identity = poly_uop_get_buffer_identity(arg);

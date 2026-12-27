@@ -353,6 +353,7 @@ int poly_uop_broadcast_shape(
     PolyUOp **out_dims,
     int max_dims
 );
+PolyUOp *poly_uop_ssimplify(PolyCtx *ctx, PolyUOp *u);
 /* Current tinygrad UOp.as_shape: one non-STACK UOp is one dimension and STACK
  * exposes its ordered sources. Items are symbolically simplified UOps so C
  * consumers retain exact symbolic shape expressions. Returns item count or -1. */
@@ -611,6 +612,8 @@ bool poly_uop_is_alu_param(const PolyUOp *u);
 const char *poly_uop_expr(const PolyUOp *u);
 
 PolyUOp *poly_uop_bind(PolyCtx *ctx, PolyUOp *var, int64_t value);
+
+bool poly_uop_promo_dtype(PolyUOp **src, int n_src, PolyDType *out);
 
 /* Current tinygrad uop/ops.py:dtype_from_uop and _rebuild_dtype.  The first
  * returns false for operations whose dtype remains explicitly owned by the

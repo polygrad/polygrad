@@ -383,7 +383,7 @@ static PolyUOp *canonical_shape_dim(PolyCtx *ctx, int64_t max_dim, PolyUOp *dim_
       dim_uop ? dim_uop : poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(max_dim));
   /* Current UOp._shape keeps symbolic dimension dtypes and applies ssimplify;
    * it does not cast int dimensions to weakint (uop/ops.py:427-434). */
-  return dim ? poly_graph_rewrite(ctx, dim, poly_symbolic()) : NULL;
+  return poly_uop_ssimplify(ctx, dim);
 }
 
 /* Tinygrad compares prod(ps) and prod(marg) as integers when the shapes
@@ -412,7 +412,7 @@ static PolyUOp *exact_shape_product(
     product = poly_uop_binop(ctx, POLY_OP_MUL, product, dim);
     if (!product) return NULL;
   }
-  return poly_graph_rewrite(ctx, product, poly_symbolic());
+  return poly_uop_ssimplify(ctx, product);
 }
 
 PolyShape poly_uop_max_shape_cached(PolyCtx *ctx, const PolyUOp *u) {
@@ -998,7 +998,7 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
     } else if (u->n_src >= 1 && u->src[0]) {
       /* Pinned tinygrad/uop/ops.py:697-700: a scalar shape source uses the
        * same full ssimplify path as each STACK lane. */
-      PolyUOp *dim = poly_graph_rewrite(ctx, u->src[0], poly_symbolic());
+      PolyUOp *dim = poly_uop_ssimplify(ctx, u->src[0]);
       if (!dim) return make_entry_none(ctx);
       int64_t value = 0;
       if (poly_uop_const_i64(dim, &value) == 0)
@@ -1268,7 +1268,7 @@ static ShapeCacheEntry *compute_and_cache(PolyCtx *ctx, PolyUOp *u) {
           bytes
               ? poly_uop2(ctx, POLY_OP_FLOORDIV, POLY_WEAKINT, bytes, output_size, poly_arg_none())
               : NULL;
-      scaled = scaled ? poly_graph_rewrite(ctx, scaled, poly_symbolic()) : NULL;
+      scaled = poly_uop_ssimplify(ctx, scaled);
       if (!scaled) return make_entry_none(ctx);
       int64_t vmin = 0, vmax = 0;
       poly_uop_minmax(ctx, scaled, &vmin, &vmax);

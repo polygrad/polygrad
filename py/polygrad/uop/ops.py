@@ -512,9 +512,8 @@ class UOp:
         return self._wrap(_ffi._lib.poly_uop_simplify(self.ctx, self.raw))
 
     def ssimplify(self):
-        result = self.simplify()
-        if result.op == Ops.CAST and result.src[0].op == Ops.CONST:
-            return result.dtype.const(result.src[0].val)
+        self._checked()
+        result = self._wrap(_ffi._lib.poly_uop_ssimplify(self.ctx, self.raw))
         return result.val if result.op == Ops.CONST else result
 
     def unbound(self):

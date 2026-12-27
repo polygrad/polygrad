@@ -232,7 +232,7 @@
       "cold": {
         "modules": [
           {
-            "sha256": "27fc7ef569b175881776be9868ee31548ab98e6afc718d834ab4f604776b3fb9",
+            "sha256": "d684115fb306804751851c1afcb1e31ebd43e3f6475a4609f8a1687c0e21ff64",
             "bytes": 1375,
             "opcodes": {
               "block": 3,
@@ -317,7 +317,7 @@
       "cold": {
         "modules": [
           {
-            "sha256": "d712d0b76695076d30dc52ec46f3ed89ff53a05767f5d762378e1891f4b4dac4",
+            "sha256": "980bb9a1deb1c80f49e19651c5a0b16ffb83169a48198d0bb419dcac03a5ccbc",
             "bytes": 3532,
             "opcodes": {
               "block": 4,

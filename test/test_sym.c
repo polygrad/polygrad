@@ -11,6 +11,7 @@
 #include "../src/uop/weak.h"
 #include "../src/uop/ops.h"
 #include "../src/uop/symbolic.h"
+#include "../src/mixin/creation.h"
 #include "../src/mixin/elementwise.h"
 #include <limits.h>
 #include <math.h>
@@ -32,9 +33,18 @@ TEST(sym, correctness_where_cast_keeps_intermediate_rounding) {
     );
     PolyUOp *cast = poly_uop_cast(ctx, where, POLY_FLOAT32);
     PolyUOp *out = poly_graph_rewrite(ctx, cast, poly_sym());
-    PolyUOp *branch = out && out->op == POLY_OP_WHERE ? out->src[reverse ? 1 : 2] : NULL;
-    valid &= branch && branch->op == POLY_OP_CONST && poly_dtype_eq(branch->dtype, POLY_FLOAT32) &&
+    ASSERT_PTR_EQ(out, cast);
+    out = poly_graph_rewrite(ctx, out, poly_pm_commit_weak());
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(out->op, POLY_OP_CAST);
+    ASSERT_INT_EQ(out->src[0]->op, POLY_OP_WHERE);
+    PolyUOp *branch = out->src[0]->src[reverse ? 1 : 2];
+    valid &= branch->op == POLY_OP_CONST && poly_dtype_eq(branch->dtype, POLY_FLOAT16) &&
              branch->arg.kind == POLY_ARG_FLOAT && branch->arg.f == 0.300048828125;
+    PolyUOp *select = poly_uop_const(ctx, poly_arg_bool(reverse), POLY_BOOL);
+    PolyUOp *chosen = poly_uop_substitute(ctx, out, &cond, &select, 1);
+    PolyUOp *expected = poly_uop_const(ctx, poly_arg_float(0.300048828125), POLY_FLOAT32);
+    valid &= poly_graph_rewrite(ctx, chosen, poly_sym()) == expected;
   }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(valid);
@@ -68,10 +78,17 @@ TEST(sym, correctness_where_bitcast_keeps_half_bits) {
   );
   PolyUOp *bits = poly_uop1(ctx, POLY_OP_BITCAST, POLY_UINT16, where, poly_arg_none());
   PolyUOp *out = poly_graph_rewrite(ctx, bits, poly_sym());
-  bool valid = out && out->op == POLY_OP_WHERE && poly_dtype_eq(out->dtype, POLY_UINT16) &&
-               out->src[1]->op == POLY_OP_CONST && out->src[2]->op == POLY_OP_CONST &&
-               poly_arg_integer_to_u64_mod(out->src[1]->arg) == 0x34cd &&
-               poly_arg_integer_to_u64_mod(out->src[2]->arg) == 0x8000;
+  ASSERT_PTR_EQ(out, bits);
+  out = poly_graph_rewrite(ctx, out, poly_pm_commit_weak());
+  ASSERT_NOT_NULL(out);
+  bool valid = true;
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *select = poly_uop_const(ctx, poly_arg_bool(i), POLY_BOOL);
+    PolyUOp *chosen = poly_uop_substitute(ctx, out, &cond, &select, 1);
+    PolyUOp *value = poly_graph_rewrite(ctx, chosen, poly_sym());
+    valid &= value && value->op == POLY_OP_CONST && poly_dtype_eq(value->dtype, POLY_UINT16) &&
+             poly_arg_integer_to_u64_mod(value->arg) == (i ? 0x34cd : 0x8000);
+  }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(valid);
   PASS();
@@ -814,12 +831,7 @@ TEST(sym, current_sym_completion_batch) {
   PolyUOp *raw_where =
       poly_uop3(ctx, POLY_OP_WHERE, POLY_WEAKFLOAT, cond, weak_two, weak_three, poly_arg_none());
   PolyUOp *cast_where = poly_uop1(ctx, POLY_OP_CAST, POLY_FLOAT32, raw_where, poly_arg_none());
-  PolyUOp *cast_expected = poly_uop3(
-      ctx, POLY_OP_WHERE, POLY_FLOAT32, cond,
-      poly_uop_const(ctx, poly_arg_float(2.0), POLY_FLOAT32),
-      poly_uop_const(ctx, poly_arg_float(3.0), POLY_FLOAT32), poly_arg_none()
-  );
-  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, cast_where, poly_sym()), cast_expected);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, cast_where, poly_sym()), cast_where);
 
   PolyUOp *pow = poly_uop2(ctx, POLY_OP_POW, POLY_FLOAT32, x, y, poly_arg_none());
   PolyUOp *pow_out = poly_graph_rewrite(ctx, pow, poly_sym());
@@ -1098,6 +1110,49 @@ TEST(sym, lower_weak_commits_current_alu_param_metadata) {
   );
   ASSERT_INT_EQ(lowered->src[0]->arg.param->min_val.i, 1);
   ASSERT_INT_EQ(lowered->src[0]->arg.param->max_val.i, 8);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, constant_edges_keep_committed_widths) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyPatternMatcher *pm = poly_symbolic_simple();
+  PolyUOp *a = poly_uop_const_dtype(ctx, poly_arg_int(255), POLY_UINT8);
+  PolyUOp *b = poly_uop_const_dtype(ctx, poly_arg_int(2), POLY_UINT8);
+  PolyUOp *one = poly_uop_const_dtype(ctx, poly_arg_int(1), POLY_UINT8);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, a, b), pm), one);
+  PolyUOp *pair = poly_uop_stack(ctx, (PolyUOp *[]){a, b}, 2);
+  PolyUOp *sum = poly_uop_alu2(ctx, POLY_OP_ADD, pair, poly_uop_stack(ctx, (PolyUOp *[]){b, a}, 2));
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, sum, pm), poly_uop_stack(ctx, (PolyUOp *[]){one, one}, 2));
+  PolyUOp *h = poly_uop_const_dtype(ctx, poly_arg_float(0.3), POLY_FLOAT16);
+  PolyUOp *wide = poly_uop_cast(ctx, h, POLY_FLOAT32);
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, wide, pm),
+      poly_uop_const_dtype(ctx, poly_arg_float(0.300048828125), POLY_FLOAT32)
+  );
+  PolyUOp *bits = poly_uop1(ctx, POLY_OP_BITCAST, POLY_UINT16, h, poly_arg_none());
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, bits, pm),
+      poly_uop_const_dtype(ctx, poly_arg_int(0x34cd), POLY_UINT16)
+  );
+  PolyUOp *base = poly_uop_const_dtype(ctx, poly_arg_float(1.0), POLY_FLOAT16);
+  PolyUOp *tie = poly_uop_const(ctx, poly_arg_float(0x1p-11), POLY_WEAKFLOAT);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, base, tie), pm), base);
+  /* Rounding the sum instead of the weak operand would leave a residual. */
+  PolyUOp *neg = poly_uop_const(ctx, poly_arg_float(-0.3), POLY_WEAKFLOAT);
+  PolyUOp *zero = poly_uop_const_dtype(ctx, poly_arg_float(0), POLY_FLOAT16);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, h, neg), pm), zero);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, neg, h), pm), zero);
+  PolyUOp *hv = poly_uop_stack(ctx, (PolyUOp *[]){h, h}, 2);
+  PolyUOp *nv = poly_uop_stack(ctx, (PolyUOp *[]){neg, neg}, 2);
+  PolyUOp *mixed = poly_uop_alu2(ctx, POLY_OP_ADD, hv, nv);
+  PolyUOp *committed = poly_uop_cast(ctx, nv, POLY_FLOAT16);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, mixed, pm), poly_uop_alu2(ctx, POLY_OP_ADD, hv, committed));
+  PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(5), POLY_INT32, 1, false);
+  PolyUOp *p = poly_uop_alu2(ctx, POLY_OP_POW, poly_uop_const_int(ctx, 1), n);
+  ASSERT_PTR_EQ(
+      poly_graph_rewrite(ctx, p, pm), poly_uop_const_dtype(ctx, poly_arg_int(1), POLY_INT32)
+  );
   poly_ctx_destroy(ctx);
   PASS();
 }

@@ -149,7 +149,7 @@ static inline int64_t poly_program_buffer_slot(const PolyUOp *u) {
 static inline int64_t poly_program_buffer_size(const PolyUOp *u) {
   if (!u) return 1;
   const PolyUOp *size = u->n_src == 1 ? u->src[0] : NULL;
-  /* pm_casted_consts spells a concrete shape as CAST(int, CONST(weakint)). */
+  /* Storage extents can be bare or explicitly cast. */
   if (size && size->op == POLY_OP_CAST && size->n_src == 1) size = size->src[0];
   if (size && size->op == POLY_OP_CONST && size->arg.kind == POLY_ARG_INT && size->arg.i > 0)
     return size->arg.i;

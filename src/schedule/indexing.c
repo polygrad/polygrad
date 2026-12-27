@@ -1811,8 +1811,8 @@ static bool poly_create_bufferize_and_index_srcs(
   return true;
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d
- * schedule/indexing.py:convert_pad_to_where_to_keep_behavior_local. */
+/* v0.15 codegen/rangeify.py:gate_index. A strong zero would allow
+ * uncast_const to remove the value's width before reduce collapse. */
 static PolyUOp *poly_convert_pad_to_where_to_keep_behavior_local(
     PolyIndexingCtx *ictx,
     PolyUOp *u,
@@ -1822,7 +1822,7 @@ static PolyUOp *poly_convert_pad_to_where_to_keep_behavior_local(
   if (!re || u->n_src == 0) return NULL;
   PolyUOp *valid = re->valid;
   if (!valid) valid = poly_uop0(ictx->ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
-  PolyUOp *zero = poly_uop_const_like_int(ictx->ctx, new_src[0], 0);
+  PolyUOp *zero = poly_uop_const(ictx->ctx, poly_arg_int(0), poly_dtype_weak(u->dtype));
   return poly_uop3(ictx->ctx, POLY_OP_WHERE, u->dtype, valid, new_src[0], zero, poly_arg_none());
 }
 

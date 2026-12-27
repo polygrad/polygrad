@@ -222,7 +222,7 @@ static PolyUOp *non_native_float_comparison(
 static PolyUOp *non_native_float_cast_to(PolyCtx *ctx, PolyUOp *y, const PolyBindings *bindings) {
   (void)bindings;
   PolyUOp *x = y->src[0];
-  if (poly_dtype_eq(x->dtype, POLY_FLOAT32)) return NULL;
+  if (poly_dtype_eq(x->dtype, POLY_FLOAT32) || x->op == POLY_OP_CONST) return NULL;
   PolyUOp *f32 = poly_uop1(ctx, POLY_OP_CAST, POLY_FLOAT32, x, poly_arg_none());
   return poly_uop1(ctx, POLY_OP_CAST, y->dtype, f32, poly_arg_none());
 }

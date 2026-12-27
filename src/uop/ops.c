@@ -1745,6 +1745,18 @@ int poly_uop_broadcast_shape(
   return ndim;
 }
 
+/* v0.15 UOp.ssimplify returns a host scalar for CAST(CONST).
+ * Keep dynamic expressions intact. The matcher has already committed
+ * concrete literals, but a cast to weakint can still change the value. */
+PolyUOp *poly_uop_ssimplify(PolyCtx *ctx, PolyUOp *u) {
+  if (!ctx || !u || !poly_ctx_owns_ptr(ctx, u)) return NULL;
+  if (u->op == POLY_OP_CONST) return u;
+  u = poly_graph_rewrite(ctx, u, poly_symbolic());
+  if (u && u->op == POLY_OP_CAST && u->n_src == 1 && u->src[0]->op == POLY_OP_CONST)
+    return poly_dtype_is_weak(u->dtype) ? poly_uop_const(ctx, u->src[0]->arg, u->dtype) : u->src[0];
+  return u;
+}
+
 int poly_uop_as_shape(PolyCtx *ctx, PolyUOp *shape_arg, PolyUOp **items, int max_items) {
   if (!ctx || !shape_arg || max_items < 0) return -1;
   int n = shape_arg->op == POLY_OP_STACK ? shape_arg->n_src : 1;
@@ -1752,9 +1764,7 @@ int poly_uop_as_shape(PolyCtx *ctx, PolyUOp *shape_arg, PolyUOp **items, int max
   for (int i = 0; i < n; i++) {
     PolyUOp *item = shape_arg->op == POLY_OP_STACK ? shape_arg->src[i] : shape_arg;
     if (!item || !poly_dtype_is_int(item->dtype)) return -1;
-    /* UOp.as_shape returns CONST.val directly; only symbolic lanes need
-     * ssimplify. Avoid a rewriter traversal for every static shape bound. */
-    items[i] = item->op == POLY_OP_CONST ? item : poly_graph_rewrite(ctx, item, poly_symbolic());
+    items[i] = poly_uop_ssimplify(ctx, item);
     if (!items[i]) return -1;
   }
   return n;
@@ -3264,7 +3274,7 @@ static bool uop_base_is_invalid(PolyUOp *u) {
   return u && u->op == POLY_OP_CONST && u->arg.kind == POLY_ARG_INVALID;
 }
 
-static bool promo_dtype(PolyUOp **src, int n_src, PolyDType *out) {
+bool poly_uop_promo_dtype(PolyUOp **src, int n_src, PolyDType *out) {
   if (!src || n_src <= 0 || !src[0] || !out) return false;
   PolyDType dtype = src[0]->dtype;
   for (int i = 1; i < n_src; i++)
@@ -3366,13 +3376,13 @@ bool poly_dtype_from_uop(
     return poly_dtype_least_upper_float(src[0]->dtype, out);
   case POLY_OP_WHERE:
     if (n_src != 3 || !poly_dtype_is_bool(src[0]->dtype)) return false;
-    return promo_dtype(src + 1, 2, out);
+    return poly_uop_promo_dtype(src + 1, 2, out);
   case POLY_OP_STACK:
     if (n_src == 0) {
       *out = POLY_VOID;
       return true;
     }
-    return promo_dtype(src, n_src, out);
+    return poly_uop_promo_dtype(src, n_src, out);
   case POLY_OP_WMMA:
     if (n_src < 3) return false;
     *out = src[2]->dtype;
@@ -3410,7 +3420,7 @@ bool poly_dtype_from_uop(
     *out = src[0]->dtype;
     return true;
   }
-  if (poly_opset_has(POLY_GROUP_BROADCASTABLE, op)) return promo_dtype(src, n_src, out);
+  if (poly_opset_has(POLY_GROUP_BROADCASTABLE, op)) return poly_uop_promo_dtype(src, n_src, out);
   if (poly_opset_has(POLY_GROUP_MOVEMENT, op)) {
     if (n_src <= 0) return false;
     *out = src[0]->dtype;

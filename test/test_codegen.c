@@ -4426,7 +4426,7 @@ TEST(codegen, reduce_accumulator_uses_tinygrad_placeholder_topology) {
   }
   ASSERT_INT_EQ(accumulator_stores, 2);
 
-  /* Current pm_casted_consts only commits the weak shape literal. */
+  /* Storage sizes stay weak through the final literal pass. */
   PolyRewriteOpts opts = {
       .optimize = false,
   };
@@ -4444,12 +4444,9 @@ TEST(codegen, reduce_accumulator_uses_tinygrad_placeholder_topology) {
   }
   ASSERT_NOT_NULL(final_acc);
   ASSERT_INT_EQ(final_acc->n_src, 1);
-  ASSERT_INT_EQ(final_acc->src[0]->op, POLY_OP_CAST);
-  ASSERT_TRUE(poly_dtype_eq(final_acc->src[0]->dtype, POLY_INT32));
-  ASSERT_INT_EQ(final_acc->src[0]->n_src, 1);
-  ASSERT_INT_EQ(final_acc->src[0]->src[0]->op, POLY_OP_CONST);
-  ASSERT_TRUE(poly_dtype_eq(final_acc->src[0]->src[0]->dtype, POLY_WEAKINT));
-  ASSERT_INT_EQ(final_acc->src[0]->src[0]->arg.i, 1);
+  ASSERT_INT_EQ(final_acc->src[0]->op, POLY_OP_CONST);
+  ASSERT_TRUE(poly_dtype_eq(final_acc->src[0]->dtype, POLY_WEAKINT));
+  ASSERT_INT_EQ(final_acc->src[0]->arg.i, 1);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -4631,8 +4628,7 @@ TEST(codegen, store_broadcast_is_devectorized_like_current_tinygrad) {
 /* Renderer tests */
 
 TEST(codegen, renderers_size_register_buffer_from_casted_shape_const) {
-  /* Current cstyle.py:169-173 renders BUFFER storage with max_numel().  The
-   * final pm_casted_consts pass wraps its concrete shape CONST in CAST. */
+  /* The renderer also accepts explicitly committed buffer sizes. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *weak_twelve = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(12));
@@ -6958,6 +6954,12 @@ TEST(codegen, renderer_float_final_matchers_match_current_topology) {
   ASSERT_TRUE(poly_dtype_eq(f32_to_bf16_rewritten->dtype, POLY_BFLOAT16));
   ASSERT_TRUE(poly_dtype_eq(f32_to_bf16_rewritten->src[0]->dtype, POLY_FLOAT32));
 
+  /* A BF16 literal is rendered as unsigned storage bits. Introducing a
+   * float cast here cycles with constant folding in the final matcher. */
+  PolyUOp *lit = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(-0.0));
+  PolyUOp *bf16_lit = poly_uop_cast(ctx, lit, POLY_BFLOAT16);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, bf16_lit, poly_clang_renderer_extra_matcher()), bf16_lit);
+
   PolyUOp *clang_f32_to_bf16 =
       poly_graph_rewrite(ctx, f32_to_bf16, poly_clang_renderer_extra_matcher());
   ASSERT_NOT_NULL(clang_f32_to_bf16);
@@ -7492,40 +7494,44 @@ TEST(codegen, webgpu_decomposes_u64_threefry_buffers_to_u32_lanes) {
 }
 
 TEST(codegen, webgpu_decomposes_exact_uint64_bigint_const_to_u32_lanes) {
-  /* Pinned pm_long_decomp selects low/high uint32 lanes from the exact Python
-   * CONST arg (uop/decompositions.py:528-529). */
-  PolyCtx *ctx = poly_ctx_new();
-  PolyInt value = {0};
-  ASSERT_TRUE(poly_int_from_decimal(&value, "18446744073709550593"));
-  PolyUOp *constant = poly_uop0(ctx, POLY_OP_CONST, POLY_UINT64, poly_int_as_arg(&value));
-  poly_int_free(&value);
+  /* v0.15 pm_long_decomp splits the value before the general CAST.
+   * Check both compiler-created constants and the public CAST(CONST). */
+  for (int committed = 0; committed < 2; committed++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyInt value = {0};
+    ASSERT_TRUE(poly_int_from_decimal(&value, "18446744073709550593"));
+    PolyUOp *constant = committed
+                            ? poly_uop_const_dtype(ctx, poly_int_as_arg(&value), POLY_UINT64)
+                            : poly_uop0(ctx, POLY_OP_CONST, POLY_UINT64, poly_int_as_arg(&value));
+    poly_int_free(&value);
 
-  PolyUOp *out = program_param(ctx, POLY_UINT64, 1, 0);
-  PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
-  PolyUOp *index = poly_uop2(ctx, POLY_OP_INDEX, POLY_UINT64, out, zero, poly_arg_none());
-  PolyUOp *sink = poly_uop_sink1(
-      ctx, poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, index, constant, poly_arg_none())
-  );
+    PolyUOp *out = program_param(ctx, POLY_UINT64, 1, 0);
+    PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
+    PolyUOp *index = poly_uop2(ctx, POLY_OP_INDEX, POLY_UINT64, out, zero, poly_arg_none());
+    PolyUOp *sink = poly_uop_sink1(
+        ctx, poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, index, constant, poly_arg_none())
+    );
 
-  PolyUOp *rewritten = poly_rewrite_webgpu(ctx, sink);
-  ASSERT_NOT_NULL(rewritten);
-  int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, rewritten, &n);
-  ASSERT_NOT_NULL(topo);
-  bool saw_low = false, saw_high = false;
-  for (int i = 0; i < n; i++) {
-    PolyUOp *u = topo[i];
-    if (u->op != POLY_OP_CAST || !poly_dtype_eq(u->dtype, POLY_UINT32) || u->n_src != 1 ||
-        u->src[0]->op != POLY_OP_CONST || !poly_dtype_eq(u->src[0]->dtype, POLY_WEAKINT))
-      continue;
-    uint64_t lane = poly_arg_integer_to_u64_mod(u->src[0]->arg);
-    if (lane == UINT64_C(4294966273)) saw_low = true;
-    if (lane == UINT64_C(4294967295)) saw_high = true;
+    PolyUOp *rewritten = poly_rewrite_webgpu(ctx, sink);
+    ASSERT_NOT_NULL(rewritten);
+    int n = 0;
+    PolyUOp **topo = poly_uop_toposort_alloc(ctx, rewritten, &n);
+    ASSERT_NOT_NULL(topo);
+    bool saw_low = false, saw_high = false;
+    for (int i = 0; i < n; i++) {
+      PolyUOp *u = topo[i];
+      if (u->op != POLY_OP_CAST || !poly_dtype_eq(u->dtype, POLY_UINT32) || u->n_src != 1 ||
+          u->src[0]->op != POLY_OP_CONST || !poly_dtype_eq(u->src[0]->dtype, POLY_WEAKINT))
+        continue;
+      uint64_t lane = poly_arg_integer_to_u64_mod(u->src[0]->arg);
+      if (lane == UINT64_C(4294966273)) saw_low = true;
+      if (lane == UINT64_C(4294967295)) saw_high = true;
+    }
+    ASSERT_TRUE(saw_low);
+    ASSERT_TRUE(saw_high);
+    poly_uop_toposort_free(topo);
+    poly_ctx_destroy(ctx);
   }
-  ASSERT_TRUE(saw_low);
-  ASSERT_TRUE(saw_high);
-  poly_uop_toposort_free(topo);
-  poly_ctx_destroy(ctx);
   PASS();
 }
 
@@ -8504,7 +8510,7 @@ TEST(codegen, wgsl_float_literals_stay_in_range) {
 TEST(codegen, renderers_inline_current_casted_literals) {
   /* Current tinygrad renderer/cstyle.py:26-47,238-241 renders
    * CAST(strong, CONST(weak/bool)) as the destination-typed literal itself.
-   * pm_casted_consts deliberately leaves this topology for every renderer. */
+   * pm_cast_const leaves this topology for every renderer. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(32));
@@ -11766,6 +11772,44 @@ TEST(codegen, default_dtype_lowering_keeps_integer_bound_policy) {
   PASS();
 }
 
+TEST(codegen, weak_padding_does_not_change_integer_reduction_width) {
+  /* arange collapses a padded sum of ones into a RANGE. The zero must
+   * not own the width of the one, which survives after the pad folds. */
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_arange_int(ctx, 0, 15, 1, POLY_INT32, POLY_DEVICE_CPU);
+  PolyTensor *eight = poly_tensor_full_from_value(
+      ctx, poly_uop_const_int(ctx, 8), NULL, 0, POLY_DEVICE_CPU, POLY_WEAKINT, false, false
+  );
+  PolyTensor *rem = poly_tensor_alu2(ctx, POLY_OP_FLOORMOD, x, eight);
+  PolyTensor *out = poly_tensor_cast(ctx, rem, POLY_UINT64);
+  uint64_t values[15];
+  bool valid = out && poly_tensor_read(ctx, out, values, sizeof(values)) == 0;
+  if (valid)
+    for (int i = 0; i < 15; i++)
+      valid &= values[i] == (uint64_t)i % 8;
+  poly_tensor_release(out);
+  poly_tensor_release(rem);
+  poly_tensor_release(eight);
+  poly_tensor_release(x);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
+TEST(codegen, weak_literal_keeps_the_consumers_width) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *v = poly_uop_variable(ctx, "v", poly_arg_int(0), poly_arg_int(10), POLY_UINT32, 1, true);
+  PolyUOp *four = poly_uop_const_int_dtype(ctx, 4, POLY_UINT32);
+  PolyUOp *sum = poly_uop2(ctx, POLY_OP_ADD, POLY_UINT32, v, four, poly_arg_none());
+  PolyUOp *out = poly_graph_rewrite(ctx, sum, poly_symbolic());
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(out->op, POLY_OP_ADD);
+  ASSERT_PTR_EQ(out->src[1], four->src[0]);
+  ASSERT_TRUE(poly_dtype_eq(out->dtype, POLY_UINT32));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, weak_owner_stacked_casts_resolve_each_kind) {
   /* weak.py:pm_lower_weak resolves both kind conversions; a lone weak
    * cast remains for its consumer. Float-to-integer bounds can require int64. */
@@ -12700,7 +12744,8 @@ TEST(codegen, lower_weak_comparison_legalizes_mixed_integer_operands) {
   ASSERT_INT_EQ(lowered_buf32->arg.kind, POLY_ARG_PARAM);
   ASSERT_INT_EQ(lowered_buf32->arg.param->slot, 0);
   ASSERT_INT_EQ(lowered_buf32->src[0]->op, POLY_OP_CONST);
-  ASSERT_TRUE(poly_dtype_eq(lowered_buf32->src[0]->dtype, POLY_INT32));
+  ASSERT_PTR_EQ(lowered_buf32->src[0], buf32->src[0]);
+  ASSERT_TRUE(poly_dtype_eq(lowered_buf32->src[0]->dtype, POLY_WEAKINT));
   ASSERT_INT_EQ(root->src[1]->op, POLY_OP_LOAD);
   ASSERT_TRUE(poly_dtype_eq(root->src[1]->dtype, POLY_INT64));
   ASSERT_INT_EQ(root->src[1]->src[0]->src[0]->arg.param->slot, 1);
@@ -12790,12 +12835,16 @@ TEST(codegen, final_renderer_matcher_recommits_weak_values) {
     if (poly_dtype_is_weak(topo[i]->dtype)) {
       weak_literals++;
       ASSERT_INT_EQ(topo[i]->op, POLY_OP_CONST);
-      bool casted = false;
       for (int j = 0; j < n_topo; j++)
-        if (topo[j]->op == POLY_OP_CAST && topo[j]->n_src == 1 && topo[j]->src[0] == topo[i] &&
-            !poly_dtype_is_weak(topo[j]->dtype))
-          casted = true;
-      ASSERT_TRUE(casted);
+        for (int k = 0; k < topo[j]->n_src; k++)
+          if (topo[j]->src[k] == topo[i]) {
+            if (topo[j]->op == POLY_OP_PARAM) {
+              ASSERT_PTR_EQ(topo[i], bound);
+            } else {
+              ASSERT_INT_EQ(topo[j]->op, POLY_OP_CAST);
+              ASSERT_FALSE(poly_dtype_is_weak(topo[j]->dtype));
+            }
+          }
     }
     if (topo[i]->op == POLY_OP_ADD && poly_dtype_eq(topo[i]->dtype, POLY_FLOAT32)) add = topo[i];
   }

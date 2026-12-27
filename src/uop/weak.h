@@ -12,6 +12,8 @@
 
 PolyPatternMatcher *poly_pm_commit_weak(void);
 PolyPatternMatcher *poly_pm_lower_weak(void);
+PolyPatternMatcher *poly_pm_uncast_const(void);
+PolyPatternMatcher *poly_pm_cast_const(void);
 
 /* tinygrad/uop/weak.py:commit_weak. */
 PolyUOp *poly_commit_weak(PolyCtx *ctx, PolyUOp *u, PolyDType dtype);
