@@ -788,15 +788,14 @@ TEST(model, capture_rejects_execution_and_undeclared_writes) {
   PASS();
 }
 
-TEST(model, integer_controls_validate_before_writes_and_survive_import) {
+static void check_integer_controls(PolyDevice device, int *_passed, int *_failed) {
   PolyCtx *ctx = poly_ctx_new();
-  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_INTERP);
+  poly_ctx_set_preferred_device(ctx, device);
   PolyModel *m = poly_model_new(ctx, NULL);
   PolyUOp *p =
       poly_uop_variable(ctx, "position", poly_arg_int(0), poly_arg_int(6), POLY_WEAKINT, 2, false);
   PolyTensor *x = poly_model_input(m, "x", POLY_FLOAT32, (int64_t[]){1}, 1);
-  PolyTensor *position =
-      poly_tensor_create_with_roots(ctx, p, p, POLY_TENSOR_VALUE, POLY_DEVICE_INTERP);
+  PolyTensor *position = poly_tensor_create_with_roots(ctx, p, p, POLY_TENSOR_VALUE, device);
   PolyTensor *y = poly_tensor_alu2(ctx, POLY_OP_ADD, x, position);
   ASSERT_NOT_NULL(y);
   ASSERT_EQ(poly_model_output(m, "y", y), POLY_STATUS_OK);
@@ -843,7 +842,7 @@ TEST(model, integer_controls_validate_before_writes_and_survive_import) {
     ASSERT_EQ(poly_ir_import_into(ctx, ir, cut, &partial), -1);
     ASSERT_EQ(partial.import_roots, NULL);
   }
-  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, POLY_DEVICE_INTERP, NULL);
+  PolyModel *loaded = poly_model_from_ir_into(ctx, ir, ir_len, NULL, 0, device, NULL);
   ASSERT_NOT_NULL(loaded);
   c[0].value = 6;
   ASSERT_EQ(poly_model_call_with_controls(loaded, "forward", &io, 1, c, 1), 0);
@@ -858,6 +857,16 @@ TEST(model, integer_controls_validate_before_writes_and_survive_import) {
   poly_ctx_destroy(ctx);
   PASS();
 }
+
+TEST(model, integer_controls_validate_before_writes_and_survive_import) {
+  check_integer_controls(POLY_DEVICE_INTERP, _passed, _failed);
+}
+
+#ifdef POLY_HAS_X86
+TEST_BACKEND(x86, integer_controls_survive_import) {
+  check_integer_controls(POLY_DEVICE_X86, _passed, _failed);
+}
+#endif
 
 TEST(model, staged_controls_reject_unused_and_objective_declarations) {
   for (int objective = 0; objective < 2; objective++) {

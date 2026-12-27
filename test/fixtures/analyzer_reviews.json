@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-27",
-  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after the v0.15 dtype and CPU half changes.",
+  "basis": "Clang 14 text paths for 107 units. Rechecked source locations after excluding scalar parameters from buffer split tags.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -291,7 +291,7 @@
       "src/schedule/multi.h": "a903365a97e9ef424ca693743ff7f75af75744a3bd6ddf30feafc0710f419990",
       "src/schedule/partition.c": "9e5e7b1afadb9085c3e5ef20f635e3843d075d8bc002834eedf66a38e6cbe192",
       "src/schedule/partition.h": "b0c3238d630a057dfc621b85c0704324f64e54a01732658b9e524a2814a40491",
-      "src/schedule/rangeify.c": "c8299e39d6f4e9773600913b3dac59af7f9f7b61b9f31a5edfcd927f24a9c111",
+      "src/schedule/rangeify.c": "82477802923c02ee318fc8a062d7d792edb47868e7c1fe5859cc2586847735fd",
       "src/schedule/rangeify.h": "39b9acfdb27cdfed9024d2bca4a853356442eb1196561e02068ae80c1fe05de9",
       "src/schedule/reduction.h": "17304bb5fb21157ca1bfadf2c3f686042743e57e841172ae967474f165c0c775",
       "src/schedule/schedule.c": "e806514ccd3a931a9df8858e176e6a8314650a519f9e528d7cf593fb96d9f6f3",

@@ -3501,13 +3501,11 @@ static PolyUOp *poly_apply_copy_to_store(PolyCtx *ctx, PolyUOp *sink) {
 
 static PolyUOp *add_param_range_tag(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
-  if (!root || (root->op != POLY_OP_RANGE && root->op != POLY_OP_PARAM)) return NULL;
+  /* Only mark nodes the split pass replaces. Scalar PARAMs survive
+   * splitting and a leftover tag would look like an assigned register. */
+  if (!root || (root->op != POLY_OP_RANGE && !poly_uop_is_shaped_value_param(root))) return NULL;
   int32_t tag = root->op == POLY_OP_RANGE ? POLY_RANGEIFY_RANGE_TAG : POLY_RANGEIFY_PARAM_TAG;
   if (root->tag == tag) return NULL;
-  /* Current tinygrad rangeify.py:pm_add_param_range_tags marks every
-   * pre-split PARAM and RANGE with tag=(). The split pass rewrites only those
-   * tagged occurrences and creates untagged replacements, preventing a
-   * bottom-up fixed point from debuffering or renumbering them again. */
   return poly_uop_tagged(ctx, root->op, root->dtype, root->src, root->n_src, root->arg, tag);
 }
 
