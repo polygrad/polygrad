@@ -5,6 +5,21 @@ import pytest
 from polygrad import Tensor, TinyJit
 
 
+@pytest.mark.parametrize('dtype,bits,exponent', [('float32', 24, 80), ('float64', 53, 600)])
+def test_float_constant_stays_with_its_operand(dtype, bits, exponent):
+    def filled(value):
+        return Tensor(np.full(4, value, dtype=dtype)).realize()
+
+    a, b = filled(2.**bits), filled(-2.**bits)
+    for result in ((a + 1) - a, (a + 1) + b, b + (a + 1)):
+        np.testing.assert_array_equal(result.numpy(), 0.)
+    # Moving the constant to the end would hide the overflow.
+    scale = 2.**exponent
+    x, y = filled(scale), filled(1/scale)
+    for result in ((x * scale) * y, y * (x * scale)):
+        np.testing.assert_array_equal(result.numpy(), np.inf)
+
+
 def test_fused_division_by_product_factor():
     x = Tensor([1., 2., -13., 43., 3.]).realize()
     y = Tensor([0., np.inf, -np.inf, -0., 2.]).realize()

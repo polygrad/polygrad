@@ -4523,29 +4523,28 @@ TEST(sym, move_const_to_end_matches_commutative_outer_orientation) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
-  /* Pinned tinygrad/uop/symbolic.py:286-287 uses commutative UPat matching:
-   *   y op (x op c) -> (x op y) op c
-   * The nested same-op subtree can therefore be either outer operand. */
+  /* v0.15 symbolic.py:316-318. Either outer operand can contain the
+   * constant. Only a factor of -1 can move in floating-point arithmetic. */
   PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT16, poly_arg_int(0));
   PolyUOp *y = poly_uop0(ctx, POLY_OP_PARAM, POLY_FLOAT16, poly_arg_int(1));
-  PolyUOp *c = poly_uop_const_like_float(ctx, x, -1.0);
-  ASSERT_NOT_NULL(x);
-  ASSERT_NOT_NULL(y);
-  ASSERT_NOT_NULL(c);
-
-  PolyOps ops[] = {POLY_OP_ADD, POLY_OP_MUL};
-  for (int i = 0; i < 2; i++) {
-    PolyUOp *inner = poly_uop2(ctx, ops[i], POLY_FLOAT16, x, c, poly_arg_none());
-    PolyUOp *expression = poly_uop2(ctx, ops[i], POLY_FLOAT16, y, inner, poly_arg_none());
-    PolyUOp *expected = poly_uop2(
-        ctx, ops[i], POLY_FLOAT16, poly_uop2(ctx, ops[i], POLY_FLOAT16, x, y, poly_arg_none()), c,
-        poly_arg_none()
-    );
-    PolyUOp *rewritten = poly_graph_rewrite(ctx, expression, poly_symbolic());
-    PolyUOp *canonical_expected = poly_graph_rewrite(ctx, expected, poly_symbolic());
-    ASSERT_NOT_NULL(rewritten);
-    ASSERT_NOT_NULL(canonical_expected);
-    ASSERT_PTR_EQ(rewritten, canonical_expected);
+  for (int i = 0; i < 3; i++) {
+    PolyOps op = i == 0 ? POLY_OP_ADD : POLY_OP_MUL;
+    PolyUOp *c = poly_uop_const_like_float(ctx, x, i == 1 ? 3.0 : -1.0);
+    PolyUOp *inner = poly_uop2(ctx, op, POLY_FLOAT16, x, c, poly_arg_none());
+    for (int swap = 0; swap < 2; swap++) {
+      PolyUOp *expr = poly_uop2(ctx, op, POLY_FLOAT16, swap ? y : inner, swap ? inner : y,
+                                poly_arg_none());
+      PolyUOp *out = poly_graph_rewrite(ctx, expr, poly_symbolic());
+      ASSERT_NOT_NULL(out);
+      ASSERT_INT_EQ(out->op, op);
+      PolyUOp *outer = i == 2 ? c : y;
+      ASSERT_TRUE(out->src[0] == outer || out->src[1] == outer);
+      PolyUOp *nested = out->src[out->src[0] == outer ? 1 : 0];
+      ASSERT_INT_EQ(nested->op, op);
+      PolyUOp *other = outer == c ? y : c;
+      ASSERT_TRUE((nested->src[0] == x && nested->src[1] == other) ||
+                  (nested->src[0] == other && nested->src[1] == x));
+    }
   }
 
   poly_ctx_destroy(ctx);

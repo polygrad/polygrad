@@ -613,6 +613,10 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await a.mul(b.mul(c)).toArrayAsync(), Array(4).fill(2 ** 60), 0)
     assertClose(await a.add(neg.add(one)).toArrayAsync(), Array(4).fill(0), 0)
     assertClose(await a.add(neg).add(one).toArrayAsync(), Array(4).fill(1), 0)
+    for (const result of [a.add(1).add(neg), neg.add(a.add(1))])
+      assertClose(await result.toArrayAsync(), Array(4).fill(0), 0)
+    for (const result of [a.mul(2 ** 50).mul(c), c.mul(a.mul(2 ** 50))])
+      assert((await result.toArrayAsync()).every(v => v === Infinity))
   }))
 
   await testIf(pg.device !== 'webgpu', 'correctness regressions: floating identities retain nonfinite inputs', isolatedRuntime(async rt => {

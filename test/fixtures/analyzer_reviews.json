@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-28",
-  "basis": "Clang 14 text paths for 107 units. Keep kernel names independent of estimate addresses.",
+  "basis": "Clang 14 text paths for 107 units. Keep floating constants grouped. The four symbolic diagnostic sites are unchanged.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -312,7 +312,7 @@
       "src/uop/ops.h": "a6f8c4d97b0eec9bb7440b4d912a34c5934fe621fe0aa2611609d32de190bf9e",
       "src/uop/spec.c": "f287ecd9fd363d057aff3acb1f876d9401f5f665a809335232a779b26792d2a5",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "b1a593b1d5e592430c55369cea139c03b349f66184f5c6975b427cf920516d65",
+      "src/uop/symbolic.c": "de9e64c7e046c1846731675b25028632a5b7401f82876073bceeb2e8db957264",
       "src/uop/symbolic.h": "d9d3c114b20bebc130f4b5712592b61344b7975ad41de97cababbf85bfccebbb",
       "src/uop/upat.c": "c1c3d957254333912acc129a06d51b50c8b440b84982dc23ff68e0545a14ccaa",
       "src/uop/upat.h": "faed415d22c7a5d7de874984fb69c5dec7140bb613b834e9121d359237217213",

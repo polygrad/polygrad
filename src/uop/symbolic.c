@@ -3614,11 +3614,8 @@ static PolyUOp *sym_gate_store(PolyCtx *ctx, PolyUOp *root, const PolyBindings *
                      : NULL;
 }
 
-/* Pinned tinygrad symbolic.py:286-287
- *   (x + c) + y -> (x + y) + c
- *   (x * c) * y -> (x * y) * c
- * UPat tries both source permutations for commutative ADD/MUL, so the nested
- * same-op node may be either outer source. */
+/* tinygrad/uop/symbolic.py:315-318. Moving a float constant can change
+ * rounding or hide intermediate overflow. Multiplication by -1 is exact. */
 static PolyUOp *rule_move_const_to_end(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)b;
   if (!root || root->n_src != 2) return NULL;
@@ -3632,6 +3629,9 @@ static PolyUOp *rule_move_const_to_end(PolyCtx *ctx, PolyUOp *root, const PolyBi
     PolyUOp *x = NULL;
     PolyUOp *c = NULL;
     if (!match_binary_one_const(inner, &x, &c)) continue;
+    if (!poly_dtype_is_int(x->dtype) &&
+        !(root->op == POLY_OP_MUL && poly_arg_python_numeric_eq(c->arg, poly_arg_int(-1))))
+      continue;
     PolyUOp *xy = poly_uop2(ctx, root->op, root->dtype, x, y, poly_arg_none());
     if (!poly_uop_signed_arithmetic_fits(ctx, xy)) continue;
     return poly_uop2(ctx, root->op, root->dtype, xy, c, poly_arg_none());
