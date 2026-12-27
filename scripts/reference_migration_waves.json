@@ -345,64 +345,36 @@
       "tests": ["test/test_codegen.c"]
     },
     {
-      "id": "uop_cast_weak",
-      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_cast_weak", "rule_count": 2},
-      "polygrad": {
-        "path": "src/uop/weak.c",
-        "matcher": "poly_pm_cast_weak",
-        "callbacks": ["cast_weak_srcs", "commit_weak_cast_const"]
-      },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["cast_weak_srcs"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["commit_weak_cast_const"]}
-      ],
-      "tests": ["test/test_codegen.c", "test/test_pat.c"]
-    },
-    {
       "id": "uop_commit_weak",
-      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_commit_weak", "rule_count": 2},
+      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_commit_weak", "rule_count": 3},
       "polygrad": {
         "path": "src/uop/weak.c",
         "matcher": "poly_pm_commit_weak",
-        "callbacks": ["commit_weak_srcs", "commit_weak_store"]
+        "callbacks": ["commit_weak_srcs", "commit_weak_store", "cast_weak_srcs"]
       },
       "mapping": [
         {"tinygrad_rule": 0, "polygrad_symbols": ["commit_weak_srcs"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["commit_weak_store"]}
+        {"tinygrad_rule": 1, "polygrad_symbols": ["commit_weak_store"]},
+        {"tinygrad_rule": 2, "polygrad_symbols": ["cast_weak_srcs"]}
       ],
       "tests": ["test/test_codegen.c", "test/test_pat.c"]
     },
     {
       "id": "uop_lower_weak",
-      "divergence_id": "PG-DIV-057", "stage": "codegen",
-      "notes": "The added AFTER value-lowering rule has no pinned counterpart; retain the four original mappings.",
-      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_lower_weak", "rule_count": 4},
+      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_lower_weak", "rule_count": 5},
       "polygrad": {
         "path": "src/uop/weak.c",
         "matcher": "poly_pm_lower_weak",
-        "callbacks": ["lower_weak_after_value", "lower_weak_const", "lower_stacked_weak_casts", "lower_weak_alu_resource", "lower_weak_node"]
+        "callbacks": ["narrow_image_index", "narrow_gated_long_index", "lower_stacked_weak_casts", "lower_weak_alu_resource", "lower_weak_node"]
       },
       "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["lower_weak_const"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["lower_stacked_weak_casts"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["lower_weak_alu_resource"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["lower_weak_node"]}
+        {"tinygrad_rule": 0, "polygrad_symbols": ["narrow_image_index"]},
+        {"tinygrad_rule": 1, "polygrad_symbols": ["narrow_gated_long_index"]},
+        {"tinygrad_rule": 2, "polygrad_symbols": ["lower_stacked_weak_casts"]},
+        {"tinygrad_rule": 3, "polygrad_symbols": ["lower_weak_alu_resource"]},
+        {"tinygrad_rule": 4, "polygrad_symbols": ["lower_weak_node"]}
       ],
       "tests": ["test/test_codegen.c", "test/test_pat.c"]
-    },
-    {
-      "id": "uop_lower_index_dtype",
-      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_lower_index_dtype", "rule_count": 2},
-      "polygrad": {
-        "path": "src/uop/weak.c",
-        "matcher": "poly_pm_lower_index_dtype",
-        "callbacks": ["poly_lower_weak_srcs", "narrow_gated_long_index"]
-      },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["poly_lower_weak_srcs"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["narrow_gated_long_index"]}
-      ],
-      "tests": ["test/test_codegen.c"]
     },
     {
       "id": "uop_move_where_on_load",

@@ -1432,7 +1432,7 @@ static PolyUOp *rule_cast_const(PolyCtx *ctx, PolyUOp *root, const PolyBindings 
   (void)b;
   /* Current tinygrad/uop/symbolic.py:145-147 matches the destination against
    * dtypes.all, which excludes weakint/weakfloat.  A single weak CAST is
-   * consumer provenance for pm_lower_index_dtype and must survive here. */
+   * consumer provenance for pm_lower_weak and must survive here. */
   if (poly_dtype_is_weak(root->dtype)) return NULL;
   PolyUOp *c = root->src[0];
   if (poly_dtype_is_int(root->dtype) && c->arg.kind == POLY_ARG_FLOAT && !isfinite(c->arg.f))

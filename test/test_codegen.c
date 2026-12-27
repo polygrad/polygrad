@@ -3711,7 +3711,7 @@ static VecKernel make_vec_copy_with_weak_index_expr(int n) {
       poly_uop1(ctx, POLY_OP_RANGE, POLY_WEAKINT, bound, poly_arg_range(0, POLY_AXIS_LOOP));
 
   /* tinygrad carries address expressions as weakint through most of codegen,
-   * then pm_lower_index_dtype narrows them to a concrete integer dtype. This
+   * then pm_lower_weak narrows them to a concrete integer dtype. This
    * test mirrors that path; explicit user casts to int64 are intentionally not
    * stripped by tinygrad and are not part of this invariant. */
   PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(0));
@@ -11508,9 +11508,55 @@ TEST(codegen, lower_index_dtype_preserves_rank10_index_sources) {
   PASS();
 }
 
-TEST(codegen, lower_index_dtype_memoizes_repeated_weak_source) {
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/weak.py:60-68 uses the
-   * lower-index rewrite's ctx dict to lower one repeated weak source once. */
+TEST(codegen, weak_image_coords_narrow_each_axis_without_moving_gates) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyParamArg arg = {.slot = 0, .dtype = POLY_FLOAT32, .addrspace = POLY_ADDR_GLOBAL};
+  PolyUOp *shape = poly_uop_static_shape_arg(ctx, (int64_t[]){2, 3, 4}, 3);
+  PolyUOp *image = poly_uop1(ctx, POLY_OP_PARAM, POLY_FLOAT32, shape, poly_arg_param(&arg));
+  PolyUOp *x =
+      poly_uop_variable(ctx, "x", poly_arg_int(-11), poly_arg_int(13), POLY_INT64, 1, true);
+  PolyUOp *gate =
+      poly_uop_alu2(ctx, POLY_OP_CMPLT, x, poly_uop_const(ctx, poly_arg_int(4), POLY_INT64));
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *masked = poly_uop3(ctx, POLY_OP_WHERE, POLY_INT64, gate, x, invalid, poly_arg_none());
+  PolyUOp *narrow = poly_uop_cast(ctx, x, POLY_INT32);
+  PolyUOp *valid =
+      poly_uop3(ctx, POLY_OP_WHERE, POLY_INT32, gate, narrow, invalid, poly_arg_none());
+  for (int axis = 0; axis < 2; axis++) {
+    PolyUOp *coords[] = {x, x};
+    coords[axis] = masked;
+    PolyUOp *idx = poly_uop_index(ctx, image, coords, 2);
+    PolyUOp *out = poly_graph_rewrite(ctx, idx, poly_pm_lower_weak());
+    ASSERT_NOT_NULL(out);
+    ASSERT_PTR_EQ(out->src[1 + axis], valid);
+    ASSERT_PTR_EQ(out->src[2 - axis], narrow);
+    ASSERT_TRUE(poly_uop_is_image_shape(ctx, out->src[0]));
+    ASSERT_INT_EQ(out->src[0]->arg.param->slot, 0);
+  }
+  PolyUOp *flat = program_param(ctx, POLY_FLOAT32, 24, 0);
+  PolyUOp *index = poly_uop_index(ctx, flat, &x, 1);
+  PolyUOp *out = poly_graph_rewrite(ctx, index, poly_pm_lower_weak());
+  ASSERT_NOT_NULL(out);
+  ASSERT_PTR_EQ(out->src[1], x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(codegen, weak_const_takes_its_width_at_the_consumer) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *lit = poly_uop_const_int(ctx, 7);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, lit, poly_pm_lower_weak()), lit);
+  PolyUOp *pair = poly_uop_sink_n(ctx, (PolyUOp *[]){lit, lit}, 2);
+  PolyUOp *out = poly_graph_rewrite(ctx, pair, poly_pm_lower_weak());
+  ASSERT_NOT_NULL(out);
+  ASSERT_PTR_EQ(out->src[0], poly_uop_const(ctx, poly_arg_int(7), POLY_INT32));
+  ASSERT_PTR_EQ(out->src[1], out->src[0]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(codegen, lower_index_dtype_shares_repeated_weak_source) {
+  /* All uses share one lowered value in the ordinary rewrite memo. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
@@ -11522,13 +11568,8 @@ TEST(codegen, lower_index_dtype_memoizes_repeated_weak_source) {
     src[i] = shared;
   PolyUOp *sink = poly_uop(ctx, POLY_OP_SINK, POLY_VOID, src, 64, poly_arg_none());
 
-  PolyPatternMatcher *lower = poly_pm_concat(poly_symbolic_simple(), poly_pm_lower_index_dtype());
-  PolyMap *lower_cache = poly_map_new(16);
-  ASSERT_NOT_NULL(lower);
-  ASSERT_NOT_NULL(lower_cache);
-  PolyUOp *lowered = poly_graph_rewrite_ctx(ctx, sink, lower, lower_cache);
+  PolyUOp *lowered = poly_apply_post_index_symbolic_stage(ctx, sink);
   ASSERT_NOT_NULL(lowered);
-  ASSERT_INT_EQ(poly_map_len(lower_cache), 1);
   ASSERT_INT_EQ(lowered->op, POLY_OP_SINK);
   ASSERT_INT_EQ(lowered->n_src, 64);
   ASSERT_INT_EQ(lowered->src[0]->op, POLY_OP_CONST);
@@ -11538,8 +11579,6 @@ TEST(codegen, lower_index_dtype_memoizes_repeated_weak_source) {
   for (int i = 1; i < lowered->n_src; i++)
     ASSERT_PTR_EQ(lowered->src[i], lowered->src[0]);
 
-  poly_map_destroy(lower_cache);
-  poly_pm_destroy(lower);
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -11547,7 +11586,7 @@ TEST(codegen, lower_index_dtype_memoizes_repeated_weak_source) {
 TEST(codegen, weak_cast_const_survives_symbolic_until_consumer_lowering) {
   /* Current tinygrad symbolic.py:145-147 restricts CAST(CONST) folding to
    * concrete dtypes.all. weak.py:54-76 preserves a lone weak CAST and lets a
-   * concrete consumer absorb its inner value during pm_lower_index_dtype. */
+   * concrete consumer absorb its inner value during pm_lower_weak. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *four = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(4));
@@ -11567,9 +11606,8 @@ TEST(codegen, weak_cast_const_survives_symbolic_until_consumer_lowering) {
   PolyUOp *lowered = poly_apply_post_index_symbolic_stage(ctx, sink);
   ASSERT_NOT_NULL(lowered);
   ASSERT_INT_EQ(lowered->op, POLY_OP_SINK);
-  ASSERT_INT_EQ(lowered->n_src, 2);
-  ASSERT_PTR_EQ(lowered->src[0], noop);
-  ASSERT_PTR_EQ(lowered->src[1], four);
+  ASSERT_INT_EQ(lowered->n_src, 1);
+  ASSERT_PTR_EQ(lowered->src[0], four);
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -11577,17 +11615,13 @@ TEST(codegen, weak_cast_const_survives_symbolic_until_consumer_lowering) {
 
 TEST(codegen, default_dtype_lowering_keeps_integer_bound_policy) {
   PolyCtx *ctx = poly_ctx_new();
-  PolyUOp *f = poly_graph_rewrite(ctx, poly_uop_const_float(ctx, 1.25), poly_pm_lower_weak());
-  PolyUOp *i = poly_graph_rewrite(ctx, poly_uop_const_int(ctx, 1), poly_pm_lower_weak());
-  ASSERT_NOT_NULL(f);
-  ASSERT_INT_EQ(f->op, POLY_OP_CAST);
-  ASSERT_INT_EQ(f->n_src, 1);
+  PolyUOp *inputs[] = {poly_uop_const_float(ctx, 1.25), poly_uop_const_int(ctx, 1)};
+  PolyUOp *sink = poly_graph_rewrite(ctx, poly_uop_sink_n(ctx, inputs, 2), poly_pm_lower_weak());
+  ASSERT_NOT_NULL(sink);
   ASSERT_PTR_EQ(
-      f->src[0], poly_uop_const(ctx, poly_arg_float(1.25), poly_dtype_strong(POLY_WEAKFLOAT))
+      sink->src[0], poly_uop_const(ctx, poly_arg_float(1.25), poly_dtype_strong(POLY_WEAKFLOAT))
   );
-  ASSERT_NOT_NULL(i);
-  ASSERT_INT_EQ(i->op, POLY_OP_CAST);
-  ASSERT_PTR_EQ(i->src[0], poly_uop_const(ctx, poly_arg_int(1), POLY_INT32));
+  ASSERT_PTR_EQ(sink->src[1], poly_uop_const(ctx, poly_arg_int(1), POLY_INT32));
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -11628,7 +11662,7 @@ TEST(codegen, weak_owner_cast_width_is_a_floor) {
     PolyUOp *a = poly_uop_const(ctx, values[i], weak[i]);
     PolyUOp *b = poly_uop_const(ctx, poly_arg_int(1), weak[i]);
     PolyUOp *root = poly_uop_cast(ctx, poly_uop_alu2(ctx, POLY_OP_ADD, a, b), target[i]);
-    PolyUOp *out = poly_pm_rewrite(poly_pm_cast_weak(), ctx, root);
+    PolyUOp *out = poly_pm_rewrite(poly_pm_commit_weak(), ctx, root);
     PolyUOp *expected = poly_uop_cast(
         ctx,
         poly_uop_alu2(
@@ -11670,7 +11704,7 @@ TEST(codegen, weak_owner_store_commit_preserves_effects) {
 }
 
 TEST(codegen, lower_weak_const_creates_untagged_literal) {
-  /* pm_lower_weak creates a fresh UOp.const, not a tagged replacement. */
+  /* Committing the literal for this edge preserves the tagged source. */
   PolyCtx *ctx = poly_ctx_new();
   PolyDType types[] = {POLY_WEAKINT, POLY_WEAKFLOAT};
   PolyArg values[] = {poly_arg_int(7), poly_arg_float(0.6931471825)};
@@ -11678,11 +11712,10 @@ TEST(codegen, lower_weak_const_creates_untagged_literal) {
     PolyUOp *root = poly_uop_tagged_arg(
         ctx, POLY_OP_CONST, types[i], NULL, 0, values[i], 91, poly_arg_str("literal")
     );
-    PolyUOp *out = poly_graph_rewrite(ctx, root, poly_pm_lower_weak());
+    ASSERT_PTR_EQ(poly_graph_rewrite(ctx, root, poly_pm_lower_weak()), root);
+    PolyUOp *out = poly_graph_rewrite(ctx, poly_uop_sink_n(ctx, &root, 1), poly_pm_lower_weak());
     ASSERT_NOT_NULL(out);
-    ASSERT_INT_EQ(out->op, POLY_OP_CAST);
-    ASSERT_INT_EQ(out->tag, 0);
-    ASSERT_INT_EQ(out->tag_arg.kind, POLY_ARG_NONE);
+    ASSERT_INT_EQ(out->op, POLY_OP_SINK);
     ASSERT_INT_EQ(out->src[0]->op, POLY_OP_CONST);
     ASSERT_INT_EQ(out->src[0]->tag, 0);
     ASSERT_INT_EQ(out->src[0]->tag_arg.kind, POLY_ARG_NONE);
@@ -11759,7 +11792,7 @@ TEST(codegen, emulated_long_masked_address_only_narrows_proven_low_bits) {
 }
 
 TEST(codegen, lower_gated_index_preserves_tag_and_width_boundary) {
-  /* pm_lower_index_dtype narrows through n-1 <= INT32_MAX and replaces
+  /* pm_lower_weak narrows through n-1 <= INT32_MAX and replaces
    * INDEX/SHRINK without erasing their identity tags or SHRINK extent. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *shape = poly_shape_to_shape_arg(ctx, NULL, 0);
@@ -11780,7 +11813,7 @@ TEST(codegen, lower_gated_index_preserves_tag_and_width_boundary) {
           ctx, ops[i], POLY_FLOAT32, sources, n_src, poly_arg_none(), 93, poly_arg_str("address")
       );
       ASSERT_NOT_NULL(root);
-      PolyUOp *out = poly_graph_rewrite(ctx, root, poly_pm_lower_index_dtype());
+      PolyUOp *out = poly_graph_rewrite(ctx, root, poly_pm_lower_weak());
       ASSERT_NOT_NULL(out);
       ASSERT_INT_EQ(out->op, ops[i]);
       ASSERT_INT_EQ(out->n_src, n_src);
@@ -12533,7 +12566,7 @@ TEST(codegen, lower_weak_comparison_legalizes_mixed_integer_operands) {
   ASSERT_INT_EQ(root->src[1]->src[0]->src[0]->arg.param->slot, 1);
 
   /* The weak wrappers are the provenance for this legalization. Pinned
-   * pm_lower_index_dtype leaves a raw mixed concrete comparison untouched so
+   * pm_lower_weak leaves a raw mixed concrete comparison untouched so
    * validation can reject it; do not normalize arbitrary malformed IR. */
   PolyUOp *raw_compare = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, load32, load64, poly_arg_none());
   PolyUOp *raw_sink = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, raw_compare, poly_arg_none());
@@ -12566,10 +12599,8 @@ TEST(codegen, lower_weak_comparison_legalizes_mixed_integer_operands) {
   PASS();
 }
 
-/* Current tinygrad codegen/__init__.py:378-379 composes pm_commit_weak and
- * pm_cast_weak before renderer.extra_matcher in one fixed-point matcher.  A
- * renderer rule may therefore mint a weak literal and rely on the matcher
- * restarting at pm_commit_weak before the graph reaches the renderer. */
+/* A value minted by the renderer must pass through pm_commit_weak again
+ * before the final literal casts. */
 static PolyUOp *test_renderer_mint_weak_from_neg(
     PolyCtx *ctx,
     PolyUOp *root,
@@ -12670,7 +12701,7 @@ TEST(codegen, weak_stack_rederives_dtype_from_committed_lanes) {
 }
 
 TEST(codegen, lower_index_dtype_matches_pinned_range_bound_patterns) {
-  /* Pinned pm_lower_index_dtype matches a weak-wrapped RANGE bound regardless
+  /* Pinned pm_lower_weak matches a weak-wrapped RANGE bound regardless
    * of the RANGE's current dtype. Weak bounds choose int/long by overflow; an
    * explicitly concrete RANGE<long> with a concrete bound is unchanged. */
   PolyCtx *ctx = poly_ctx_new();
@@ -12721,8 +12752,6 @@ TEST(codegen, lower_index_dtype_matches_pinned_range_bound_patterns) {
   poly_ctx_destroy(ctx);
   PASS();
 }
-
-/* August pm_lower_index_dtype coverage lives in the weak-lowering and gated-index tests above. */
 
 TEST(codegen, linearize_webgpu_reduce_emits_tinygrad_sized_shared_barrier) {
   /* tinygrad emits shared memory for this reduce, but with one local axis:

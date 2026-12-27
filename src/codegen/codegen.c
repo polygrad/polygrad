@@ -6828,22 +6828,22 @@ PolyUOp *poly_apply_expand_broadcast_stage(PolyCtx *ctx, PolyUOp *sink) {
 
 PolyUOp *poly_apply_post_index_symbolic_stage(PolyCtx *ctx, PolyUOp *sink) {
   if (!ctx || !sink) return sink;
-  PolyPatternMatcher *simple_lower =
-      poly_pm_concat(poly_symbolic_simple(), poly_pm_lower_index_dtype());
-  PolyPatternMatcher *lower_index =
-      simple_lower ? poly_pm_concat(simple_lower, poly_indexing_simplify()) : NULL;
-  poly_pm_destroy(simple_lower);
-  if (!lower_index) return NULL;
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:354 supplies
-   * one ctx dict for weak-source lowering across this complete rewrite. */
-  PolyMap *lower_cache = poly_map_new(256);
-  if (!lower_cache) {
-    poly_pm_destroy(lower_index);
-    return NULL;
-  }
-  sink = poly_graph_rewrite_ctx(ctx, sink, lower_index, lower_cache);
-  poly_map_destroy(lower_cache);
-  poly_pm_destroy(lower_index);
+  /* v0.15 commits weak operands while indexing is still symbolic. Mixing
+   * symbolic rewrites into lowering remakes weak casts on gated coordinates. */
+  PolyPatternMatcher *indexes = poly_pm_concat(poly_sym(), poly_indexing_simplify());
+  PolyPatternMatcher *commit = indexes ? poly_pm_concat(indexes, poly_pm_commit_weak()) : NULL;
+  poly_pm_destroy(indexes);
+  if (!commit) return NULL;
+  sink = poly_graph_rewrite(ctx, sink, commit);
+  poly_pm_destroy(commit);
+  if (!sink) return NULL;
+  poly_debug_stage_graph(ctx, "extra symbolic", sink);
+  PolyPatternMatcher *lower = poly_pm_concat(poly_pm_lower_weak(), poly_indexing_simplify());
+  if (!lower) return NULL;
+  sink = poly_graph_rewrite(ctx, sink, lower);
+  poly_pm_destroy(lower);
+  if (!sink) return NULL;
+  poly_debug_stage_graph(ctx, "lower all index dtypes", sink);
   return poly_graph_rewrite(ctx, sink, poly_symbolic());
 }
 
@@ -7517,35 +7517,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "add images", sink);
   POLY_REWRITE_CHECK("remaining elementwise devectorization");
 
-  /* Current tinygrad codegen/__init__.py:349-359 keeps indexing_simplify in
-   * both the weak-index symbolic cleanup and the lowering fixed point. */
-  PolyPatternMatcher *symbolic_index = poly_pm_concat(poly_sym(), poly_indexing_simplify());
-  if (!symbolic_index) return NULL;
-  sink = poly_graph_rewrite(ctx, sink, symbolic_index);
-  poly_pm_destroy(symbolic_index);
-  poly_debug_stage_graph(ctx, "extra symbolic", sink);
-  POLY_REWRITE_CHECK("extra symbolic");
-
-  PolyPatternMatcher *symbolic_lower =
-      poly_pm_concat(poly_symbolic_simple(), poly_pm_lower_index_dtype());
-  PolyPatternMatcher *lower_index =
-      symbolic_lower ? poly_pm_concat(symbolic_lower, poly_indexing_simplify()) : NULL;
-  poly_pm_destroy(symbolic_lower);
-  if (!lower_index) return NULL;
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:354 supplies
-   * one ctx dict for weak-source lowering across this complete rewrite. */
-  PolyMap *lower_cache = poly_map_new(256);
-  if (!lower_cache) {
-    poly_pm_destroy(lower_index);
-    return NULL;
-  }
-  sink = poly_graph_rewrite_ctx(ctx, sink, lower_index, lower_cache);
-  poly_map_destroy(lower_cache);
-  poly_pm_destroy(lower_index);
-  poly_debug_stage_graph(ctx, "lower all index dtypes", sink);
-  POLY_REWRITE_CHECK("lower all index dtypes");
-
-  sink = poly_graph_rewrite(ctx, sink, poly_symbolic());
+  sink = poly_apply_post_index_symbolic_stage(ctx, sink);
   poly_debug_stage_graph(ctx, "final symbolic", sink);
   POLY_REWRITE_CHECK("final symbolic");
 
@@ -7601,9 +7573,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
   poly_debug_stage_graph(ctx, "move gates from index", sink);
   /* Current tinygrad codegen/__init__.py:378-379 composes the complete final
    * closure, including Invalid removal. */
-  PolyPatternMatcher *weak_final = poly_pm_concat(poly_pm_commit_weak(), poly_pm_cast_weak());
-  PolyPatternMatcher *final_matcher = weak_final ? poly_pm_concat(weak_final, late_decomp) : NULL;
-  poly_pm_destroy(weak_final);
+  PolyPatternMatcher *final_matcher = poly_pm_concat(poly_pm_commit_weak(), late_decomp);
   if (opts.extra_matcher && final_matcher) {
     PolyPatternMatcher *with_extra = poly_pm_concat(final_matcher, opts.extra_matcher);
     poly_pm_destroy(final_matcher);

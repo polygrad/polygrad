@@ -1774,7 +1774,7 @@ TEST(sched, custom_kernel_set_accumulator_noopt_executes) {
   PolyUOp *r = poly_uop_range_by_id(ctx, rows, 1, POLY_AXIS_REDUCE);
   PolyUOp *out_idx[1] = {c};
   /* Pinned `c * 64` coerces the scalar through c.const_like, so the complete
-   * pre-lowering expression remains weak-derived until pm_lower_index_dtype. */
+   * pre-lowering expression remains weak-derived until pm_lower_weak. */
   PolyUOp *rows_const = poly_uop_const_typed(ctx, c->dtype, rows);
   PolyUOp *offset =
       poly_uop_alu2(ctx, POLY_OP_ADD, poly_uop_alu2(ctx, POLY_OP_MUL, c, rows_const), r);

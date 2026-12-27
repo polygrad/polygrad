@@ -261,7 +261,7 @@ double poly_dtype_float_max(PolyDType dt) {
 
 bool poly_dtype_is_index(PolyDType dt) {
   /* Polygrad stores DTypes by value, so non-canonical weak metadata can reach
-   * the current pm_lower_index_dtype boundary. Name and priority identify it. */
+   * the current pm_lower_weak boundary. Name and priority identify it. */
   return dtype_is_weakint_like(dt);
 }
 
