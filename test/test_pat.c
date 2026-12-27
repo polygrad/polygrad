@@ -680,6 +680,31 @@ static PolyUOp *test_rewrite_div_self(PolyCtx *ctx, PolyUOp *root, const PolyBin
   return poly_uop_const_like_int(ctx, poly_bind(b, "x"), 1);
 }
 
+TEST(pat, concat_allocates_one_index_per_opcode) {
+  PolyUPat *p = poly_upat_op(POLY_OP_CONST, NULL, 0, "x");
+  PolyRule r[5];
+  for (int i = 0; i < 5; i++)
+    r[i] = (PolyRule){p, test_rewrite_identity};
+  PolyPatternMatcher *part = poly_pm_new(r, 5);
+  ASSERT_NOT_NULL(part);
+  poly_test_pm_index_fail_after(0);
+  PolyPatternMatcher *failed = poly_pm_concat(part, part);
+  poly_test_pm_index_fail_after(1);
+  PolyPatternMatcher *joined = poly_pm_concat(part, part);
+  poly_test_pm_index_fail_after(-1);
+  poly_pm_destroy(part);
+  ASSERT_TRUE(!failed);
+  ASSERT_NOT_NULL(joined);
+  ASSERT_INT_EQ(poly_pm_rule_count(joined), 10);
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *n = poly_uop_const_int(ctx, 19);
+  ASSERT_PTR_EQ(poly_pm_rewrite(joined, ctx, n), n);
+  poly_ctx_destroy(ctx);
+  poly_pm_destroy(joined);
+  poly_upat_free(p);
+  PASS();
+}
+
 TEST(pat, pm_concat) {
   PolyUPat *p1 =
       poly_upat_op2c(POLY_OP_ADD, poly_upat_any("x"), poly_upat_const_val(poly_arg_int(0)), NULL);

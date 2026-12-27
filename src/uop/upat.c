@@ -742,12 +742,10 @@ static bool pm_add_op(PolyPatternMatcher *pm, int op, int rule_idx) {
   return true;
 }
 
-static PolyPatternMatcher *poly_pm_new_impl(
-    const PolyRule *rules,
-    const char *const *names,
-    int n_rules
-) {
-  if (n_rules < 0 || (n_rules > 0 && !rules)) return NULL;
+static PolyPatternMatcher *pm_alloc(int n_rules) {
+  if (n_rules < 0 || (size_t)n_rules > SIZE_MAX / sizeof(PolyRule) ||
+      (poly_active_compiler_query && poly_active_compiler_query->failed))
+    return NULL;
   PolyPatternMatcher *pm = poly_compiler_calloc(1, sizeof(PolyPatternMatcher));
   if (!pm) return NULL;
   if (!query_pattern_own(pm, true)) {
@@ -761,63 +759,37 @@ static PolyPatternMatcher *poly_pm_new_impl(
       pm_destroy_one(pm);
       return NULL;
     }
-    memcpy(pm->rules, rules, (size_t)n_rules * sizeof(PolyRule));
   }
   pm->n_rules = n_rules;
   pm->stats_enabled = !poly_active_compiler_query && pm_stats_env_enabled();
   pm->trace_fp = poly_active_compiler_query ? NULL : pm_trace_open(&pm->trace_owned);
-  for (int i = 0; i < n_rules; i++)
-    pm->stats[i].name = (names && names[i]) ? names[i] : "<unnamed>";
+  return pm;
+}
 
-  for (int i = 0; i < n_rules; i++) {
-    PolyUPat *p = rules[i].pat;
-    if (!p || (poly_active_compiler_query && poly_active_compiler_query->failed)) {
-      poly_pm_destroy(pm);
-      return NULL;
-    }
-    if (!p->has_ops) {
-      /* Pattern matches any op — add to all op lists */
-      for (int j = 0; j < POLY_OP_COUNT; j++) {
-        if (!pm_add_op(pm, j, i)) {
-          poly_pm_destroy(pm);
-          return NULL;
-        }
-      }
-    } else {
-      for (int j = 0; j < POLY_OP_COUNT; j++) {
-        if (poly_opset_has(p->ops, (PolyOps)j) && !pm_add_op(pm, j, i)) {
-          poly_pm_destroy(pm);
-          return NULL;
-        }
-      }
-    }
+static PolyPatternMatcher *pm_new(const PolyRule *rules, const PolyNamedRule *named, int n) {
+  if (n && !rules && !named) return NULL;
+  PolyPatternMatcher *pm = pm_alloc(n);
+  if (!pm) return NULL;
+  for (int i = 0; i < n; i++) {
+    pm->rules[i] = named ? (PolyRule){named[i].pat, named[i].fn} : rules[i];
+    pm->stats[i].name = named && named[i].name ? named[i].name : "<unnamed>";
+    PolyUPat *p = pm->rules[i].pat;
+    if (!p) goto fail;
+    for (int j = 0; j < POLY_OP_COUNT; j++)
+      if ((!p->has_ops || poly_opset_has(p->ops, (PolyOps)j)) && !pm_add_op(pm, j, i)) goto fail;
   }
   return pm;
+fail:
+  poly_pm_destroy(pm);
+  return NULL;
 }
 
 PolyPatternMatcher *poly_pm_new(const PolyRule *rules, int n_rules) {
-  return poly_pm_new_impl(rules, NULL, n_rules);
+  return pm_new(rules, NULL, n_rules);
 }
 
 PolyPatternMatcher *poly_pm_new_named(const PolyNamedRule *rules, int n_rules) {
-  if (n_rules < 0 || (n_rules > 0 && !rules)) return NULL;
-  if (n_rules == 0) return poly_pm_new_impl(NULL, NULL, 0);
-
-  PolyRule *plain = poly_compiler_malloc((size_t)n_rules * sizeof(PolyRule));
-  const char **names = poly_compiler_malloc((size_t)n_rules * sizeof(const char *));
-  if (!plain || !names) {
-    free(plain);
-    free(names);
-    return NULL;
-  }
-  for (int i = 0; i < n_rules; i++) {
-    plain[i] = (PolyRule){.pat = rules[i].pat, .fn = rules[i].fn};
-    names[i] = rules[i].name;
-  }
-  PolyPatternMatcher *pm = poly_pm_new_impl(plain, names, n_rules);
-  free(plain);
-  free(names);
-  return pm;
+  return pm_new(NULL, rules, n_rules);
 }
 
 static void upat_thread_cache_register_pattern(PolyUPat *pat) {
@@ -974,31 +946,32 @@ void poly_pm_reset_rule_stats(PolyPatternMatcher *pm) {
 }
 
 PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b) {
-  if (!a || !b) return NULL;
-  if (a->n_rules > INT_MAX - b->n_rules) return NULL;
-  int total = a->n_rules + b->n_rules;
-  if ((size_t)total > SIZE_MAX / sizeof(PolyRule) ||
-      (size_t)total > SIZE_MAX / sizeof(const char *))
-    return NULL;
-  PolyRule *combined = total > 0 ? poly_compiler_malloc((size_t)total * sizeof(PolyRule)) : NULL;
-  const char **names =
-      total > 0 ? poly_compiler_malloc((size_t)total * sizeof(const char *)) : NULL;
-  if (total > 0 && (!combined || !names)) {
-    free(combined);
-    free(names);
-    return NULL;
+  if (!a || !b || a->n_rules > INT_MAX - b->n_rules) return NULL;
+  PolyPatternMatcher *pm = pm_alloc(a->n_rules + b->n_rules);
+  if (!pm) return NULL;
+  /* Matchers already index their rules by opcode. Append the two lists in
+   * priority order, rebasing only the right indices. Counters start at zero. */
+  for (int i = 0; i < pm->n_rules; i++) {
+    PolyPatternMatcher *part = i < a->n_rules ? a : b;
+    int j = i < a->n_rules ? i : i - a->n_rules;
+    pm->rules[i] = part->rules[j];
+    pm->stats[i].name = part->stats[j].name;
   }
-  if (a->n_rules > 0) memcpy(combined, a->rules, (size_t)a->n_rules * sizeof(PolyRule));
-  if (b->n_rules > 0)
-    memcpy(combined + a->n_rules, b->rules, (size_t)b->n_rules * sizeof(PolyRule));
-  for (int i = 0; i < a->n_rules; i++)
-    names[i] = (a->stats && a->stats[i].name) ? a->stats[i].name : NULL;
-  for (int i = 0; i < b->n_rules; i++)
-    names[a->n_rules + i] = (b->stats && b->stats[i].name) ? b->stats[i].name : NULL;
-  PolyPatternMatcher *result = poly_pm_new_impl(combined, names, total);
-  free(combined);
-  free(names);
-  return result;
+  for (int op = 0; op < POLY_OP_COUNT; op++) {
+    int left = a->by_op[op].n, right = b->by_op[op].n;
+    if (!(left + right)) continue;
+    int *idx = pm_index_realloc(NULL, (size_t)(left + right) * sizeof(int));
+    if (!idx) {
+      poly_pm_destroy(pm);
+      return NULL;
+    }
+    if (left) memcpy(idx, a->by_op[op].indices, (size_t)left * sizeof(int));
+    for (int j = 0; j < right; j++)
+      idx[left + j] = b->by_op[op].indices[j] + a->n_rules;
+    pm->by_op[op].indices = idx;
+    pm->by_op[op].n = pm->by_op[op].cap = left + right;
+  }
+  return pm;
 }
 
 /* graph_rewrite (top-down unified_rewrite) */
