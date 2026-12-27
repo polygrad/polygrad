@@ -2446,14 +2446,14 @@ TEST(realize, tensor_assign_targets_exact_moved_physical_occurrence) {
 TEST(realize, tensor_assign_copies_between_devices_and_rejects_dtype_mismatch) {
   PolyCtx *ctx = poly_ctx_new();
 
-  PolyUOp *target_buf = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *target_buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
   float target_data[] = {1.0f};
   poly_buffer_set(ctx, target_buf, target_data, sizeof(target_data), POLY_DEVICE_CPU);
   PolyTensor *target_cpu =
       physical_tensor_from_uop(ctx, target_buf, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
   ASSERT_NOT_NULL(target_cpu);
 
-  PolyUOp *value_buf = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *value_buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);
   float value_data[] = {5.0f};
   poly_buffer_set(ctx, value_buf, value_data, sizeof(value_data), POLY_DEVICE_CPU);
   PolyTensor *value_cpu =
@@ -2468,7 +2468,7 @@ TEST(realize, tensor_assign_copies_between_devices_and_rejects_dtype_mismatch) {
   ASSERT_PTR_EQ(copy->src[0], value_cuda->uop_physical);
   ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_device_uop(ctx, POLY_DEVICE_CPU));
 
-  PolyUOp *value64_buf = poly_test_buffer(ctx, POLY_FLOAT64, 1);
+  PolyUOp *value64_buf = poly_test_buffer_on_device(ctx, POLY_FLOAT64, 1, POLY_DEVICE_CPU);
   double value64_data[] = {5.0};
   poly_buffer_set(ctx, value64_buf, value64_data, sizeof(value64_data), POLY_DEVICE_CPU);
   PolyTensor *value64_cpu =
