@@ -317,7 +317,7 @@
       "cold": {
         "modules": [
           {
-            "sha256": "bc429c52a05b339f8cd77fca9d9c458ec32f20556e28f155888bac96fa0a21f4",
+            "sha256": "d712d0b76695076d30dc52ec46f3ed89ff53a05767f5d762378e1891f4b4dac4",
             "bytes": 3532,
             "opcodes": {
               "block": 4,

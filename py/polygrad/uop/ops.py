@@ -784,11 +784,15 @@ class UOp:
         raw = _ffi._lib.poly_uop_set(self.ctx, self.raw, value.raw, arr, len(ranges))
         return UOp(self.ctx, raw) if raw else None
 
-    def group(self, *srcs):
-        all_srcs = (self,) + tuple(s for s in srcs if s is not None)
-        arr = self._input_array(all_srcs)
-        raw = _ffi._lib.poly_uop_group(self.ctx, arr, len(all_srcs))
-        return UOp(self.ctx, raw) if raw else None
+    def group(*srcs):
+        nodes = tuple(s for s in srcs if s is not None)
+        ctx = nodes[0].ctx if nodes else _factory_context(None)
+        arr = nodes[0]._input_array(nodes) if nodes else None
+        # The singleton shortcut in UOp.group precedes filtering None.
+        if len(srcs) > 1 and len(nodes) == 1:
+            return UOp(ctx, _ffi._lib.poly_uop_group(ctx, None, 0)).after(*nodes)
+        raw = _ffi._lib.poly_uop_group(ctx, arr, len(nodes))
+        return nodes[0]._wrap(raw) if nodes else UOp(ctx, raw)
 
     def end(self, *ranges):
         arr = self._input_array(ranges)

@@ -706,22 +706,25 @@
     },
     {
       "id": "PG-DIV-078",
-      "status": "approved",
+      "status": "resolved",
       "approval": "User 2026-12-13 approved PG-DIV-078 as scoped to preserving all-Invalid STACK lane shapes through masked scalarization in devectorizer2. Ordinary symbolic folding stays unchanged.",
       "stages": ["codegen"],
       "area": "Preserve all-Invalid STACK lanes in devectorizer2",
-      "tinygrad": "The leading invalid_pat.broadcast() rule in symbolic_simple folds STACK(Invalid, ...) to a scalar. Reshaping six such lanes to (2, 3) then raises ValueError during devectorize2.",
-      "polygrad": "Only devectorizer2 omits that first rule. Preserve the address shape through masked lane scalarization. Ordinary symbolic folding, mixed lanes and the remaining matcher order are unchanged.",
+      "tinygrad": "v0.14 folded an all-Invalid STACK to a scalar. v0.15 expands the Invalid value to the original shape.",
+      "polygrad": "Preserve the broadcast shape during symbolic folding and use the same matcher in devectorizer2.",
       "rationale": "A masked memory access needs its lane shape even when every coordinate is invalid.",
       "evidence": [
         "references/tinygrad_latest/tinygrad/uop/symbolic.py:pm_data_invalid",
         "references/tinygrad_latest/tinygrad/codegen/__init__.py:devectorizer2",
-        "src/uop/symbolic.c:poly_symbolic_simple_shaped",
+        "src/uop/symbolic.c:rule_remove_invalid_stack",
         "src/codegen/codegen.c:poly_devectorizer2_stage",
-        "test/test_codegen.c:devectorizer2_omits_only_invalid_broadcast",
+        "test/test_codegen.c:invalid_broadcast_preserves_shape_before_devectorization",
         "test/test_codegen.c:devectorizer2_preserves_all_invalid_reshaped_lanes"
       ],
-      "close_when": "The pinned devectorizer preserves reshaped all-Invalid address lanes without this exception."
+      "resolution": {
+        "evidence": "v0.15 c93099d0 and the C regression both scalarize a 2 by 3 all-Invalid load without reading memory. Removed the matcher exception.",
+        "closed_on": "2026-12-27"
+      }
     },
     {
       "id": "PG-DIV-077",

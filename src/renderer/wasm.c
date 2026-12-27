@@ -3240,7 +3240,7 @@ static void build_code_scalar(
             base, vector, &n_locals_i32, &n_locals_i64, &n_locals_f32, &n_locals_f64, &n_locals_v128
         );
     }
-    if (u->op == POLY_OP_STACK)
+    if (u->op == POLY_OP_STACK && u->n_src)
       count_local(
           wasm_local_value_dtype(u), wasm_uop_value_is_v128(ctx, u), &n_locals_i32, &n_locals_i64,
           &n_locals_f32, &n_locals_f64, &n_locals_v128
@@ -3431,6 +3431,8 @@ static void build_code_scalar(
 
     /* --- STACK: construct packed value from scalar lanes --- */
     if (u->op == POLY_OP_STACK) {
+      /* The empty STACK in an effect group carries no runtime value. */
+      if (!u->n_src) continue;
       if (u->n_src == 1) {
         int src_local = lm_get(&locals, u->src[0]);
         if (src_local >= 0) lm_set(&locals, u, src_local);
@@ -3452,7 +3454,7 @@ static void build_code_scalar(
           reg_vectors.block++;
         }
       }
-      if (!emitted_fused && wasm_uop_value_is_v128(ctx, u) && u->n_src > 0) {
+      if (!emitted_fused && wasm_uop_value_is_v128(ctx, u)) {
         emit_v128_zero(&body);
         for (int j = 0; j < u->n_src; j++) {
           int sj = lm_get(&locals, u->src[j]);
@@ -3462,24 +3464,10 @@ static void build_code_scalar(
           emit_v128_replace_lane(&body, value_dtype, j);
         }
       } else if (!emitted_fused) {
-        if (u->n_src > 0) {
-          int src_local = lm_get(&locals, u->src[0]);
-          wb_byte(&body, WASM_OP_LOCAL_GET);
-          wb_uleb128(&body, src_local);
-          emit_cast_stack_value(&body, u->src[0]->dtype, u->dtype);
-        } else if (dt_is_f64(u->dtype)) {
-          wb_byte(&body, WASM_OP_F64_CONST);
-          wb_f64(&body, 0.0);
-        } else if (poly_dtype_is_float(u->dtype)) {
-          wb_byte(&body, WASM_OP_F32_CONST);
-          wb_f32(&body, 0.0f);
-        } else if (dt_is_i64(u->dtype)) {
-          wb_byte(&body, WASM_OP_I64_CONST);
-          wb_sleb128(&body, 0);
-        } else {
-          wb_byte(&body, WASM_OP_I32_CONST);
-          wb_sleb128(&body, 0);
-        }
+        int src_local = lm_get(&locals, u->src[0]);
+        wb_byte(&body, WASM_OP_LOCAL_GET);
+        wb_uleb128(&body, src_local);
+        emit_cast_stack_value(&body, u->src[0]->dtype, u->dtype);
       }
       wb_byte(&body, WASM_OP_LOCAL_SET);
       wb_uleb128(&body, local_idx);

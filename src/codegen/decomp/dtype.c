@@ -494,9 +494,7 @@ static PolyUOp *long_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
       l2i_clone(ctx, st->op, st->dtype, src0, 2, st->arg, st->tag, st->tag_arg),
       l2i_clone(ctx, st->op, st->dtype, src1, 2, st->arg, st->tag, st->tag_arg),
   };
-  return stores[0] && stores[1]
-             ? poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, stores, 2, poly_arg_none())
-             : NULL;
+  return stores[0] && stores[1] ? poly_uop_group(ctx, stores, 2) : NULL;
 }
 
 static PolyUOp *long_comparison(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
@@ -1133,8 +1131,7 @@ static PolyUOp *f2f_store(
     if (!value || !(stores[i] = replace(ctx, store, store->dtype, (PolyUOp *[]){address, value})))
       goto done;
   }
-  ret = lanes == 1 ? single
-                   : poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, stores, (int)lanes, poly_arg_none());
+  ret = poly_uop_group(ctx, stores, (int)lanes);
 done:
   if (stores != &single) free(stores);
   return ret;

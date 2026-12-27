@@ -73,6 +73,35 @@ static int wasm_run_c_f32_buffer(
   return 0;
 }
 
+TEST(wasm, grouped_stores_match_plain_stores) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_uop_param(ctx, POLY_INT32, 2, 0, POLY_ADDR_GLOBAL);
+  PolyUOp *stores[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *coord = poly_uop_const_int(ctx, i);
+    stores[i] = poly_uop_store_val(
+        ctx, poly_uop_index(ctx, out, &coord, 1),
+        poly_uop_const(ctx, poly_arg_int(i + 1), POLY_INT32)
+    );
+  }
+  PolyUOp *group = poly_uop_group(ctx, stores, 2);
+  PolyUOp *sinks[] = {poly_uop_sink(ctx, stores, 2), poly_uop_sink1(ctx, group)};
+  uint8_t *wasm[2];
+  int size[2];
+  for (int i = 0; i < 2; i++) {
+    int n = 0;
+    PolyUOp **linear = poly_uop_toposort_ex_alloc(ctx, sinks[i], &n, NULL, false);
+    wasm[i] = poly_render_wasm(ctx, linear, n, &size[i], true);
+    free(linear);
+  }
+  bool match = wasm[0] && wasm[1] && size[0] == size[1] && !memcmp(wasm[0], wasm[1], size[0]);
+  free(wasm[0]);
+  free(wasm[1]);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(match);
+  PASS();
+}
+
 TEST(wasm, vector_store_requires_destination_type) {
   bool correct = true;
   for (int convert = 0; convert <= 1; convert++) {

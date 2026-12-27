@@ -197,17 +197,17 @@ static PolyUOp **poly_program_linear_uops(PolyUOp *program, int *n_out) {
   return linear->src;
 }
 
-static bool poly_call_arg_is_var(PolyUOp *u) {
-  if (!u || poly_uop_is_buffer(u)) return false;
-  if (u->op == POLY_OP_CONST) return true;
-  return u->op == POLY_OP_EXTERN ? poly_uop_is_variable(u) : poly_uop_is_bound_var(u);
+/* tinygrad.codegen.hcq2.get_call_arg_uops */
+static bool call_arg_is_scalar(PolyUOp *u) {
+  PolyAddrSpace space;
+  return poly_uop_addrspace(u, &space) && space == POLY_ADDR_ALU;
 }
 
 int poly_call_n_buffer_args(PolyUOp *call) {
   if (!call || call->op != POLY_OP_CALL || call->n_src < 1) return 0;
   int n = 0;
   for (int i = 1; i < call->n_src; i++)
-    if (!poly_call_arg_is_var(call->src[i])) n++;
+    if (!call_arg_is_scalar(call->src[i])) n++;
   return n;
 }
 
@@ -215,7 +215,7 @@ PolyUOp *poly_call_buffer_arg(PolyUOp *call, int param_idx) {
   if (!call || call->op != POLY_OP_CALL || param_idx < 0) return NULL;
   int seen = 0;
   for (int i = 1; i < call->n_src; i++) {
-    if (poly_call_arg_is_var(call->src[i])) continue;
+    if (call_arg_is_scalar(call->src[i])) continue;
     if (seen++ == param_idx) return call->src[i];
   }
   return NULL;
@@ -5231,7 +5231,7 @@ static int run_linear_impl(
     int n_args = 0;
     for (int src = 1; src < call->n_src; src++) {
       PolyUOp *arg = call->src[src];
-      if (poly_call_arg_is_var(arg)) continue;
+      if (call_arg_is_scalar(arg)) continue;
       resolved[n_args].uop = poly_resolve_linear_param(ctx, arg, input_uops, n_input_uops);
       if (!resolved[n_args].uop) {
         linear_argument_error(ctx, call_index, n_args, arg);

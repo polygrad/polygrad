@@ -101,6 +101,7 @@ static bool verify_shared_uop(PolyCtx *ctx, PolyUOp *u) {
     return true;
   case POLY_OP_AFTER: {
     if (u->n_src < 1 || !matches_dtype(u->src[0], u->dtype)) return false;
+    if (u->src[0]->op == POLY_OP_STACK && !u->src[0]->n_src) return true;
     PolyAddrSpace space;
     return poly_opset_has(POLY_GROUP_MOVEMENT, u->src[0]->op) ||
            poly_opset_has(POLY_GROUP_DEFINES, u->src[0]->op) ||
@@ -436,6 +437,7 @@ static bool verify_kernel_graph_uop(PolyCtx *ctx, PolyUOp *u) {
   case POLY_OP_AFTER: {
     if (u->n_src < 1 || !matches_dtype(u->src[0], u->dtype)) return false;
     PolyOps op = u->src[0]->op;
+    if (op == POLY_OP_STACK && !u->src[0]->n_src) return true;
     PolyAddrSpace space;
     return poly_opset_has(POLY_GROUP_MOVEMENT, op) || op == POLY_OP_PARAM || op == POLY_OP_AFTER ||
            op == POLY_OP_BUFFER || op == POLY_OP_MSTACK || op == POLY_OP_MSELECT ||

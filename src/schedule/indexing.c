@@ -1845,23 +1845,23 @@ static PolyUOp *poly_convert_reduce_to_reduce_with_ranges(
   );
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d
- * schedule/indexing.py:convert_stack_to_where. */
+/* v0.15 codegen/rangeify.py:_stack_select. Split at the highest differing
+ * bit, including for a shorter final group. Each level shares one test. */
 PolyUOp *poly_stack_select(PolyCtx *ctx, PolyUOp *selector, PolyUOp **src, int n) {
   if (!ctx || !selector || !src || n <= 0) return NULL;
-  /* Keep the pinned equality chain; custom kernels must use the same lane
-   * mapping as ordinary STACK rangeification. */
-  PolyUOp *ret = src[n - 1];
-  for (int i = n - 2; i >= 0; i--) {
-    PolyUOp *choice = rangeify_index_const(ctx, i);
-    PolyUOp *cond = poly_uop2(ctx, POLY_OP_CMPEQ, POLY_BOOL, selector, choice, poly_arg_none());
-    ret = poly_uop3(ctx, POLY_OP_WHERE, ret->dtype, cond, src[i], ret, poly_arg_none());
-    if (!ret) return NULL;
-  }
-  return ret;
+  if (n == 1) return src[0];
+  int half = 1;
+  while (half <= (n - 1) / 2)
+    half *= 2;
+  PolyUOp *rem =
+      poly_uop_binop(ctx, POLY_OP_FLOORMOD, selector, rangeify_index_const(ctx, 2LL * half));
+  PolyUOp *test = poly_uop_binop(ctx, POLY_OP_CMPLT, rem, rangeify_index_const(ctx, half));
+  PolyUOp *a = poly_stack_select(ctx, selector, src, half);
+  PolyUOp *b = poly_stack_select(ctx, selector, src + half, n - half);
+  return test && a && b ? poly_uop_where(ctx, test, a, b) : NULL;
 }
 
-static PolyUOp *poly_convert_stack_to_where(PolyIndexingCtx *ictx, PolyUOp *u, PolyUOp **new_src) {
+PolyUOp *poly_convert_stack_to_where(PolyIndexingCtx *ictx, PolyUOp *u, PolyUOp **new_src) {
   PolyRangeEntry *re = poly_range_map_get(ictx, u);
   if (!re || re->n_out == 0 || poly_dtype_eq(u->dtype, POLY_VOID) || u->n_src == 0) return NULL;
   return poly_stack_select(ictx->ctx, re->out_rngs[0], new_src, u->n_src);

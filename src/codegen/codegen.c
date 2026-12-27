@@ -4230,7 +4230,7 @@ static PolyUOp *merge_reduce_ends(PolyCtx *ctx, PolyUOp *sink, const PolyBinding
         e->used = true;
       }
       if (n_body > 1) {
-        src[0] = poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, body, n_body, poly_arg_none());
+        src[0] = poly_uop_group(ctx, body, n_body);
         memcpy(src + 1, tr, (size_t)nr * sizeof(*src));
         mapped = nr ? poly_uop(ctx, POLY_OP_END, POLY_VOID, src, nr + 1, poly_arg_none()) : src[0];
       }
@@ -6252,18 +6252,6 @@ static bool codegen_shape_equal(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   return true;
 }
 
-static PolyUOp *codegen_base(PolyUOp *u) {
-  while (u && u->n_src > 0 &&
-         (poly_opset_has(POLY_GROUP_MOVEMENT, u->op) || u->op == POLY_OP_DETACH))
-    u = u->src[0];
-  return u;
-}
-
-static bool codegen_base_is_invalid(PolyUOp *u) {
-  PolyUOp *base = codegen_base(u);
-  return base && base->op == POLY_OP_CONST && base->arg.kind == POLY_ARG_INVALID;
-}
-
 /* Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:108-115. */
 static PolyUOp *wmma_add(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
   (void)root;
@@ -6484,54 +6472,6 @@ static PolyUOp *poly_empty_index(PolyCtx *ctx, PolyUOp *idx, const PolyBindings 
   return idx && idx->op == POLY_OP_INDEX && idx->n_src == 1 ? idx->src[0] : NULL;
 }
 
-/* Current tinygrad codegen/__init__.py::devectorizer2.  Once a shaped
- * coordinate has been expanded, INDEX owns one scalar memory occurrence per
- * STACK lane.  Keeping the STACK inside INDEX leaves a shaped address for the
- * old dtype-vector pass and aliases every lane to zero. */
-static PolyUOp *poly_index_buffer_stack(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *b) {
-  (void)b;
-  if (!idx || idx->op != POLY_OP_INDEX || idx->n_src != 2) return NULL;
-  PolyUOp *buf = idx->src[0], *stack = idx->src[1];
-  if (!buf || (buf->op != POLY_OP_PARAM && buf->op != POLY_OP_BUFFER) || !stack ||
-      stack->op != POLY_OP_STACK)
-    return NULL;
-  PolyUOp **lanes = stack->n_src ? malloc((size_t)stack->n_src * sizeof(*lanes)) : NULL;
-  if (stack->n_src && !lanes) return NULL;
-  for (int i = 0; i < stack->n_src; i++) {
-    /* Tinygrad uses x.replace: lane expansion must retain INDEX metadata. */
-    PolyUOp *src[] = {buf, stack->src[i]};
-    lanes[i] = poly_uop_replace_src(ctx, idx, src);
-    if (!lanes[i]) {
-      free(lanes);
-      return NULL;
-    }
-  }
-  PolyUOp *ret = poly_uop_stack(ctx, lanes, stack->n_src);
-  free(lanes);
-  return ret;
-}
-
-static PolyUOp *poly_index_buffer_reshape(PolyCtx *ctx, PolyUOp *idx, const PolyBindings *b) {
-  (void)b;
-  if (!idx || idx->op != POLY_OP_INDEX || idx->n_src != 2) return NULL;
-  PolyUOp *buf = idx->src[0], *reshape = idx->src[1];
-  if (!buf || (buf->op != POLY_OP_PARAM && buf->op != POLY_OP_BUFFER) || !reshape ||
-      reshape->op != POLY_OP_RESHAPE || reshape->n_src < 1)
-    return NULL;
-  PolyUOp *indexed = poly_uop_index(ctx, buf, &reshape->src[0], 1);
-  return indexed ? poly_uop_reshape_symbolic(ctx, indexed, reshape->src + 1, reshape->n_src - 1)
-                 : NULL;
-}
-
-static PolyUOp *poly_reshape_void(PolyCtx *ctx, PolyUOp *reshape, const PolyBindings *b) {
-  (void)ctx;
-  (void)b;
-  return reshape && reshape->op == POLY_OP_RESHAPE && poly_dtype_eq(reshape->dtype, POLY_VOID) &&
-                 reshape->n_src > 0
-             ? reshape->src[0]
-             : NULL;
-}
-
 static PolyUOp *poly_reshape_single_to_scalar(
     PolyCtx *ctx,
     PolyUOp *reshape,
@@ -6547,21 +6487,47 @@ static PolyUOp *poly_reshape_single_to_scalar(
   return poly_uop_index(ctx, reshape->src[0], &zero, 1);
 }
 
-static PolyUOp *poly_expand_scalar_to_stack(PolyCtx *ctx, PolyUOp *expand, const PolyBindings *b) {
-  (void)b;
-  if (!expand || expand->op != POLY_OP_EXPAND || expand->n_src < 1 ||
-      poly_uop_ndim(ctx, expand->src[0]) != 0)
-    return NULL;
-  PolyShape out_shape = poly_uop_max_shape_cached(ctx, expand);
-  int64_t n = poly_shape_numel(out_shape);
-  if (out_shape.ndim != 1 || n < 0 || n > UINT16_MAX || out_shape.dims[0] != n) return NULL;
-  PolyUOp **src = n ? malloc((size_t)n * sizeof(*src)) : NULL;
-  if (n && !src) return NULL;
-  for (int64_t i = 0; i < n; i++)
-    src[i] = expand->src[0];
-  PolyUOp *ret = poly_uop_stack(ctx, src, (int)n);
-  free(src);
-  return ret;
+/* v0.15 index_lanes. Walk one row-major lane through the shape ops.
+ * EXPAND prepends axes. PERMUTE maps coordinates back to their source. */
+static PolyUOp *index_lane(PolyCtx *ctx, PolyUOp *x, int64_t lane) {
+  while (x->op == POLY_OP_RESHAPE || x->op == POLY_OP_EXPAND || x->op == POLY_OP_PERMUTE) {
+    PolyUOp *base = x->src[0];
+    PolyShape in = poly_uop_max_shape_cached(ctx, base);
+    if (in.ndim < 0) return NULL;
+    if (x->op == POLY_OP_RESHAPE) {
+      int i = 0;
+      while (i < in.ndim && !poly_uop_const_i64(poly_uop_shape_dim(ctx, base, i), NULL))
+        i++;
+      if (i != in.ndim) break;
+    } else if (x->op == POLY_OP_EXPAND) {
+      int64_t n = poly_shape_numel(in);
+      if (n <= 0) return NULL;
+      lane %= n;
+    } else {
+      int64_t order[POLY_MAX_DIMS], pos[POLY_MAX_DIMS];
+      if (poly_uop_permute_order(x, order, NULL) != in.ndim) return NULL;
+      for (int i = in.ndim - 1; i >= 0; i--) {
+        int64_t n = in.dims[order[i]];
+        if (n <= 0) return NULL;
+        pos[order[i]] = lane % n;
+        lane /= n;
+      }
+      lane = 0;
+      for (int i = 0; i < in.ndim; i++)
+        lane = lane * in.dims[i] + pos[i];
+    }
+    x = base;
+  }
+  PolyShape shape = poly_uop_max_shape_cached(ctx, x);
+  if (shape.ndim < 0) return NULL;
+  if (!shape.ndim) return x;
+  PolyUOp *coords[POLY_MAX_DIMS];
+  for (int i = shape.ndim - 1; i >= 0; i--) {
+    if (shape.dims[i] <= 0) return NULL;
+    coords[i] = poly_uop_const_int(ctx, lane % shape.dims[i]);
+    lane /= shape.dims[i];
+  }
+  return poly_uop_index(ctx, x, coords, shape.ndim);
 }
 
 static PolyUOp *poly_do_devectorize(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
@@ -6572,7 +6538,7 @@ static PolyUOp *poly_do_devectorize(PolyCtx *ctx, PolyUOp *u, const PolyBindings
   int ndim = poly_uop_ndim(ctx, u);
   if (ndim <= 0 || ndim > POLY_MAX_DIMS) return NULL;
   for (int i = 0; i < u->n_src; i++)
-    if (!codegen_base_is_invalid(u->src[i]) && !codegen_shape_equal(ctx, u->src[i], u)) return NULL;
+    if (!codegen_shape_equal(ctx, u->src[i], u)) return NULL;
 
   int64_t dims[POLY_MAX_DIMS];
   PolyUOp *shape[POLY_MAX_DIMS];
@@ -6593,16 +6559,8 @@ static PolyUOp *poly_do_devectorize(PolyCtx *ctx, PolyUOp *u, const PolyBindings
     return NULL;
   }
   for (size_t lane = 0; lane < n_values; lane++) {
-    size_t rem = lane;
-    PolyUOp *coords[POLY_MAX_DIMS];
-    for (int axis = ndim - 1; axis >= 0; axis--) {
-      int64_t coord = dims[axis] ? (int64_t)(rem % (size_t)dims[axis]) : 0;
-      if (dims[axis]) rem /= (size_t)dims[axis];
-      coords[axis] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(coord));
-    }
     for (int i = 0; i < u->n_src; i++) {
-      src[i] = codegen_base_is_invalid(u->src[i]) ? codegen_base(u->src[i])
-                                                  : poly_uop_index(ctx, u->src[i], coords, ndim);
+      src[i] = index_lane(ctx, u->src[i], (int64_t)lane);
       if (!src[i]) goto fail;
     }
     PolyDType dtype = u->dtype;
@@ -6615,9 +6573,7 @@ static PolyUOp *poly_do_devectorize(PolyCtx *ctx, PolyUOp *u, const PolyBindings
 
   PolyUOp *ret = NULL;
   if (u->op == POLY_OP_STORE) {
-    ret = n_values == 1
-              ? values[0]
-              : poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, values, (int)n_values, poly_arg_none());
+    ret = poly_uop_group(ctx, values, (int)n_values);
   } else {
     PolyUOp *stack = poly_uop_stack(ctx, values, (int)n_values);
     ret = stack ? poly_uop_reshape_symbolic(ctx, stack, shape, ndim) : NULL;
@@ -6735,27 +6691,21 @@ static PolyPatternMatcher *poly_pm_expand_broadcast(void) {
 
 static PolyUOp *poly_index_stack_value(PolyCtx *ctx, PolyUOp *index, const PolyBindings *b) {
   (void)b;
-  if (index->n_src < 2 || index->src[0]->op != POLY_OP_STACK) return NULL;
+  if (index->n_src != 2 || index->src[0]->op != POLY_OP_STACK) return NULL;
   PolyUOp *stack = index->src[0], *selector = index->src[1];
-  if (!stack->n_src || poly_uop_ndim(ctx, selector) != 0) return NULL;
-  if (index->n_src > 2) {
-    PolyUOp **lanes = malloc((size_t)stack->n_src * sizeof(*lanes));
-    if (!lanes) return NULL;
-    bool valid = true;
-    for (int i = 0; i < stack->n_src; i++) {
-      lanes[i] = poly_uop_index(ctx, stack->src[i], index->src + 2, index->n_src - 2);
-      valid &= lanes[i] != NULL;
-    }
-    PolyUOp *sliced = valid ? poly_uop_stack(ctx, lanes, stack->n_src) : NULL;
-    free(lanes);
-    return sliced ? poly_uop_index(ctx, sliced, &selector, 1) : NULL;
-  }
-  if (poly_uop_ndim(ctx, stack) != 1) return NULL;
-  PolyUOp *value = poly_stack_select(ctx, selector, stack->src, stack->n_src);
-  /* Selecting a lane must retain reads/writes in every lane, even if the
-   * selector is constant or its range excludes some lanes (e4131331c). */
-  PolyUOp *src[] = {value, stack, selector};
-  return value ? poly_uop(ctx, POLY_OP_AFTER, value->dtype, src, 3, poly_arg_none()) : NULL;
+  if (!stack->n_src || poly_uop_ndim(ctx, selector) || poly_uop_ndim(ctx, stack) != 1) return NULL;
+  PolyUOp *key = poly_uop_get_idx(ctx, selector);
+  PolyUOp *value = poly_stack_select(ctx, key, stack->src, stack->n_src);
+  if (key != selector || selector->arg.kind == POLY_ARG_INVALID)
+    value = poly_uop_where(
+        ctx, poly_uop_get_valid(ctx, selector), value,
+        poly_uop_const(ctx, poly_arg_int(0), stack->dtype)
+    );
+  /* PG-DIV-057. Pruning unreachable values must keep the original lane
+   * and selector effects, even for a constant or bounded selector. */
+  return value
+             ? poly_uop3(ctx, POLY_OP_AFTER, value->dtype, value, stack, selector, poly_arg_none())
+             : NULL;
 }
 
 /* v0.15 renderer.with_storage. A pointer BITCAST owns its interpretation.
@@ -6805,33 +6755,19 @@ static PolyPatternMatcher *poly_devectorizer2(void) {
   PolyOpSet shaped =
       poly_opset_add(poly_opset_add(POLY_GROUP_ELEMENTWISE, POLY_OP_LOAD), POLY_OP_STORE);
   PolyRule rules[] = {
-      {poly_upat_allow_any_len(poly_upat_ops(shaped, NULL, 0, "u")), poly_do_devectorize},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL)), bool_access},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_STORE, NULL, 0, NULL)), bool_access},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")), poly_empty_index},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_WMMA, NULL, 0, "u")), poly_do_stack_wmma},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")),
-       poly_index_buffer_stack},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx")),
-       poly_index_buffer_reshape},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_RESHAPE, NULL, 0, "reshape")),
-       poly_reshape_void},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_RESHAPE, NULL, 0, "reshape")),
-       poly_reshape_single_to_scalar},
-      {poly_upat_allow_any_len(poly_upat_op(POLY_OP_EXPAND, NULL, 0, "expand")),
-       poly_expand_scalar_to_stack},
+      {poly_upat_ops(shaped, NULL, 0, "u"), poly_do_devectorize},
+      {poly_upat_op(POLY_OP_INDEX, NULL, 0, "idx"), poly_empty_index},
+      {poly_upat_op(POLY_OP_WMMA, NULL, 0, "u"), poly_do_stack_wmma},
+      {poly_upat_op(POLY_OP_RESHAPE, NULL, 0, "reshape"), poly_reshape_single_to_scalar},
+      {poly_upat_op(POLY_OP_INDEX, NULL, 0, "x"), poly_index_stack_value},
+      {poly_upat_ops(
+           poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_LOAD), POLY_OP_STORE), NULL,
+           0, "x"
+       ),
+       bool_access},
   };
   PolyPatternMatcher *specific = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
-  PolyPatternMatcher *movement = poly_pm_concat(poly_mop_cleanup(), poly_pm_mops());
-  /* Run value selection before mop_cleanup's constant-lane extraction,
-   * which is intended for shape tuples and does not preserve lane effects. */
-  PolyRule stack_rule[] = {{poly_upat_op(POLY_OP_INDEX, NULL, 0, NULL), poly_index_stack_value}};
-  PolyPatternMatcher *stack = poly_pm_new(stack_rule, 1);
-  PolyPatternMatcher *first = poly_pm_concat(stack, movement);
-  g_pm_devectorizer2 = poly_pm_thread_cache(poly_pm_concat(first, specific));
-  poly_pm_destroy(first);
-  poly_pm_destroy(stack);
-  poly_pm_destroy(movement);
+  g_pm_devectorizer2 = poly_pm_thread_cache(poly_pm_concat(poly_pm_mops(), specific));
   poly_pm_destroy(specific);
   return g_pm_devectorizer2;
 }
@@ -6872,7 +6808,7 @@ static PolyPatternMatcher *poly_devectorizer2_stage(void) {
    * graph_rewrite fixed point.  In particular indexing_simplify must see an
    * INDEX produced by devectorizer2 before the rewrite leaves this stage. */
   PolyPatternMatcher *symbolic_devectorizer =
-      poly_pm_concat(poly_symbolic_simple_shaped(), poly_devectorizer2());
+      poly_pm_concat(poly_symbolic_simple(), poly_devectorizer2());
   g_devectorizer2_stage =
       poly_pm_thread_cache(poly_pm_concat(symbolic_devectorizer, poly_indexing_simplify()));
   poly_pm_destroy(symbolic_devectorizer);

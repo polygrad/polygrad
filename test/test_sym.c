@@ -2038,6 +2038,68 @@ TEST(sym, nested_where_lifts_invalid_before_zero_branch_merge) {
   PASS();
 }
 
+TEST(sym, invalid_operands_preserve_effects_and_load_fallback) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = Variable(ctx, "x", 1, 10, POLY_WEAKINT);
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *idx = poly_uop2(ctx, POLY_OP_INDEX, POLY_WEAKINT, x, invalid, poly_arg_none());
+  PolyPatternMatcher *pm = poly_symbolic_simple();
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *cmp =
+        poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, i ? x : invalid, i ? invalid : x, poly_arg_none());
+    ASSERT_PTR_EQ(poly_pm_rewrite(pm, ctx, cmp), invalid);
+    PolyUOp *store =
+        poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, i ? idx : x, i ? x : invalid, poly_arg_none());
+    PolyUOp *out = poly_pm_rewrite(pm, ctx, store);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(out->op, POLY_OP_AFTER);
+    ASSERT_INT_EQ(out->n_src, 3);
+    ASSERT_INT_EQ(out->src[0]->op, POLY_OP_NOOP);
+    ASSERT_PTR_EQ(out->src[1], store->src[0]);
+    ASSERT_PTR_EQ(out->src[2], store->src[1]);
+  }
+  PolyUOp *load = poly_uop2(ctx, POLY_OP_LOAD, POLY_WEAKINT, idx, x, poly_arg_none());
+  ASSERT_PTR_EQ(poly_pm_rewrite(pm, ctx, load), x);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(sym, invalid_reduce_separates_inner_and_outer_gates) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 8, 0, POLY_AXIS_REDUCE);
+  PolyUOp *s = poly_uop_range(ctx, 4, 1, POLY_AXIS_LOOP);
+  PolyUOp *a =
+      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, r, poly_uop_const_int(ctx, 4), poly_arg_none());
+  PolyUOp *b =
+      poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, s, poly_uop_const_int(ctx, 2), poly_arg_none());
+  PolyUOp *both = poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, a, b, poly_arg_none());
+  PolyUOp *x = poly_uop_const_int_dtype(ctx, 7, POLY_INT32);
+  PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
+  PolyUOp *gated = poly_uop3(ctx, POLY_OP_WHERE, x->dtype, both, x, invalid, poly_arg_none());
+  PolyOps ops[] = {POLY_OP_ADD, POLY_OP_MUL, POLY_OP_MAX};
+  int64_t identities[] = {0, 1, INT32_MIN};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *red = poly_uop2(ctx, POLY_OP_REDUCE, x->dtype, gated, r, poly_arg_reduce(ops[i], 0));
+    PolyUOp *out = poly_pm_rewrite(poly_symbolic_simple(), ctx, red);
+    ASSERT_NOT_NULL(out);
+    ASSERT_INT_EQ(out->op, POLY_OP_WHERE);
+    ASSERT_PTR_EQ(out->src[0], b);
+    ASSERT_PTR_EQ(out->src[2], poly_uop_const_int_dtype(ctx, identities[i], x->dtype));
+    PolyUOp *inner = out->src[1];
+    ASSERT_INT_EQ(inner->op, POLY_OP_REDUCE);
+    ASSERT_PTR_EQ(inner->src[1], r);
+    ASSERT_INT_EQ(inner->src[0]->op, POLY_OP_WHERE);
+    ASSERT_PTR_EQ(inner->src[0]->src[0], a);
+    ASSERT_PTR_EQ(inner->src[0]->src[1], x);
+    ASSERT_PTR_EQ(inner->src[0]->src[2], out->src[2]);
+    PolyUOp *horizontal =
+        poly_uop1(ctx, POLY_OP_REDUCE, x->dtype, gated, poly_arg_reduce(ops[i], 1));
+    ASSERT_FALSE(poly_pm_rewrite(poly_symbolic_simple(), ctx, horizontal));
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(sym, comparison_preserves_invalid_gate) {
   /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:79-82 applies the
    * GroupOp.Binary rule to comparisons and retains the Invalid false lane. */
@@ -2064,8 +2126,7 @@ TEST(sym, comparison_preserves_invalid_gate) {
 }
 
 TEST(sym, invalid_condition_and_broadcast_poison_value) {
-  /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:73,84 makes a direct
-   * Invalid condition or broadcast collapse to the scalar sentinel. */
+  /* A poisoned condition is scalar. Poisoned lanes still carry their shape. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_WEAKINT);
@@ -2077,7 +2138,11 @@ TEST(sym, invalid_condition_and_broadcast_poison_value) {
 
   PolyUOp *src[4] = {invalid, invalid, invalid, invalid};
   PolyUOp *broadcast = poly_uop(ctx, POLY_OP_STACK, POLY_BOOL, src, 4, poly_arg_none());
-  ASSERT_TRUE(poly_graph_rewrite(ctx, broadcast, poly_symbolic()) == invalid);
+  PolyUOp *out = poly_graph_rewrite(ctx, broadcast, poly_symbolic());
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(out->op, POLY_OP_EXPAND);
+  ASSERT_INT_EQ(poly_uop_numel(ctx, out), 4);
+  ASSERT_PTR_EQ(poly_uop_base(out), poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL));
 
   poly_ctx_destroy(ctx);
   PASS();
@@ -2747,6 +2812,27 @@ TEST(sym, after_preserves_read_snapshot_and_constant_value_effects) {
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(keeps_read);
   ASSERT_TRUE(keeps_write);
+  PASS();
+}
+
+TEST(sym, dead_end_only_closes_effects_using_its_ranges) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 8, 0, POLY_AXIS_LOOP);
+  PolyUOp *s = poly_uop_range(ctx, 4, 1, POLY_AXIS_LOOP);
+  PolyUOp *n = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
+  PolyUOp *one = poly_uop_const_int(ctx, 1);
+  PolyUOp *uses = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, s, r, poly_arg_none());
+  PolyUOp *other = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, s, one, poly_arg_none());
+  PolyUOp *dead = poly_uop_end(ctx, n, &r, 1);
+  PolyUOp *empty = poly_uop_end(ctx, poly_uop_after(ctx, n, r), &r, 1);
+  PolyUOp *alive = poly_uop_end(ctx, poly_uop_after(ctx, n, uses), &r, 1);
+  PolyUOp *unrelated = poly_uop3(ctx, POLY_OP_AFTER, POLY_VOID, n, other, r, poly_arg_none());
+  PolyUOp *outer = poly_uop_end(ctx, unrelated, &r, 1);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, dead, poly_symbolic()), n);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, empty, poly_symbolic()), n);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, alive, poly_symbolic()), alive);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, outer, poly_symbolic()), poly_uop_after(ctx, n, other));
+  poly_ctx_destroy(ctx);
   PASS();
 }
 

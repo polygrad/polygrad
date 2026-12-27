@@ -2297,6 +2297,30 @@ static PolyUOp *rule_after_end_single(PolyCtx *ctx, PolyUOp *root, const PolyBin
   return root && root->n_src == 1 ? root->src[0] : NULL;
 }
 
+static PolyUOp *rule_end_noop(PolyCtx *ctx, PolyUOp *end, const PolyBindings *b) {
+  return end->src[0];
+}
+
+/* v0.15 dead_end: a bare range in AFTER(NOOP, ...) orders no work.
+ * An effect using an ended range must still run inside that loop. */
+static PolyUOp *rule_dead_end(PolyCtx *ctx, PolyUOp *end, const PolyBindings *b) {
+  PolyUOp *a = end->src[0];
+  for (int i = 1; i < a->n_src; i++) {
+    PolyUOp *s = a->src[i];
+    for (int j = 1; j < end->n_src; j++)
+      if (s != end->src[j] && poly_uop_in_ranges(ctx, s, end->src[j])) return NULL;
+  }
+  PolyUOp *local[16];
+  PolyUOp **src = a->n_src <= 16 ? local : poly_compiler_malloc(a->n_src * sizeof(*src));
+  if (!src) return NULL;
+  int n = 0;
+  for (int i = 0; i < a->n_src; i++)
+    if (a->src[i]->op != POLY_OP_RANGE) src[n++] = a->src[i];
+  PolyUOp *out = n == 1 ? src[0] : poly_uop(ctx, POLY_OP_AFTER, a->dtype, src, n, poly_arg_none());
+  if (src != local) free(src);
+  return out;
+}
+
 /* Preserve the AFTER value source and effect dependencies. An unused REDUCE
  * still closes its ranges around its effects (68955b886); other values flatten
  * by one source level. Deduplicate the dependencies in order. */
@@ -3189,7 +3213,7 @@ PolyPatternMatcher *poly_pm_drop_and_clauses(void) {
 }
 
 /*
- * Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:70-96
+ * Tinygrad v0.15 uop/symbolic.py:89-115
  * `pm_data_invalid`.
  *
  * Invalid is a masked-index sentinel, not an ordinary constant. Lift it
@@ -3198,14 +3222,9 @@ PolyPatternMatcher *poly_pm_drop_and_clauses(void) {
  *   ALU(WHERE(gate, x, Invalid), y)
  *     -> WHERE(gate, ALU(x, y), Invalid)
  */
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:75. */
 static PolyUOp *rule_propagate_invalid_stack(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)ctx;
-  (void)b;
-  if (!root || root->op != POLY_OP_STACK || root->n_src <= 0) return NULL;
-  for (int i = 0; i < root->n_src; i++)
-    if (!is_invalid_const_uop(root->src[i])) return NULL;
-  return root->src[0];
+  /* Invalid has no width. Keep the address lanes until scalarization. */
+  return root->n_src ? poly_uop_const_like_dtype(ctx, root, poly_arg_invalid(), POLY_BOOL) : NULL;
 }
 
 static PolyUOp *rule_propagate_invalid_unary(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -3238,11 +3257,42 @@ static PolyUOp *rule_propagate_invalid_binary(PolyCtx *ctx, PolyUOp *root, const
     return poly_uop3(ctx, POLY_OP_WHERE, root->dtype, cond, inner, invalid, poly_arg_none());
   }
 
-  if (!poly_opset_has(POLY_GROUP_COMPARISON, root->op)) {
-    if (is_invalid_const_uop(root->src[0])) return root->src[0];
-    if (is_invalid_const_uop(root->src[1])) return root->src[1];
+  return is_invalid_const_uop(root->src[0]) ? root->src[0] : root->src[1];
+}
+
+/* v0.15 lift_reduce_gate. Only tests that depend on a reduced range
+ * belong inside the loop. Missing lanes contribute the reduction identity. */
+static PolyUOp *rule_lift_reduce_gate(PolyCtx *ctx, PolyUOp *red, const PolyBindings *b) {
+  if (red->arg.kind != POLY_ARG_REDUCE || red->arg.reduce.num_axes) return NULL;
+  PolyUOp *x = poly_bind(b, "x"),
+          *identity = poly_uop_identity_element(ctx, red->arg.reduce.op, red->dtype);
+  if (!identity || !(identity = poly_uop_const_like_dtype(ctx, x, identity->arg, red->dtype)))
+    return NULL;
+  int n;
+  PolyUOp **clauses = poly_uop_split(poly_bind(b, "cond"), POLY_OP_AND, &n);
+  if (!clauses) return NULL;
+  PolyUOp *gate[2] = {NULL, NULL}, *out = NULL;
+  for (int i = 0; i < n; i++) {
+    bool inside = false;
+    for (int j = 1; j < red->n_src && !inside; j++) {
+      int count;
+      PolyUOp *const *ranges = poly_uop_ranges_view(ctx, red->src[j], &count);
+      if (count < 0) goto done;
+      for (int k = 0; k < count && !inside; k++)
+        inside = poly_uop_in_ranges(ctx, clauses[i], ranges[k]);
+    }
+    gate[inside] =
+        gate[inside]
+            ? poly_uop2(ctx, POLY_OP_AND, POLY_BOOL, gate[inside], clauses[i], poly_arg_none())
+            : clauses[i];
+    if (!gate[inside]) goto done;
   }
-  return NULL;
+  PolyUOp *inner = gate[1] ? poly_uop_where(ctx, gate[1], x, identity) : x;
+  if (inner) out = poly_uop_replace_src0(ctx, red, inner);
+  if (out && gate[0]) out = poly_uop_where(ctx, gate[0], out, identity);
+done:
+  free(clauses);
+  return out;
 }
 
 static PolyUOp *rule_propagate_invalid_where(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
@@ -3448,26 +3498,16 @@ static PolyUOp *rule_where_to_max(PolyCtx *ctx, PolyUOp *root, const PolyBinding
   return poly_uop_binop(ctx, POLY_OP_MAX, root->src[0]->src[0], root->src[0]->src[1]);
 }
 
-static PolyUOp *strip_casted_index_ptr(PolyUOp *u) {
-  while (u && u->op == POLY_OP_CAST && u->n_src >= 1)
-    u = u->src[0];
-  return (u && u->op == POLY_OP_INDEX && u->n_src >= 2) ? u : NULL;
-}
-
-/* Tinygrad symbolic.py load/store folding:
- *   LOAD(INDEX(buf, Invalid)) -> const_like(0)
- *   STORE(INDEX(buf, Invalid), ...) -> NOOP
- * This is what removes dead masked lanes after devectorization. */
 static PolyUOp *rule_fold_invalid_load_store(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b) {
-  (void)b;
-  if (!root || (root->op != POLY_OP_LOAD && root->op != POLY_OP_STORE) || root->n_src < 1)
-    return NULL;
-  PolyUOp *idx = strip_casted_index_ptr(root->src[0]);
-  if (!idx || !is_invalid_const_uop(idx->src[1])) return NULL;
-  if (root->op == POLY_OP_STORE) return poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
-  if (poly_dtype_eq(root->dtype, POLY_BOOL)) return poly_uop_const_like_bool(ctx, root, false);
-  if (poly_dtype_is_float(root->dtype)) return poly_uop_const_like_float(ctx, root, 0.0);
-  return poly_uop_const_like_int(ctx, root, 0);
+  if (root->op == POLY_OP_LOAD)
+    return root->n_src > 1 ? root->src[1]
+                           : poly_uop_const_like_dtype(ctx, root, poly_arg_int(0), root->dtype);
+  /* Dropping the write must not drop effects computing its address or value. */
+  PolyUOp *noop = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
+  return noop ? poly_uop3(
+                    ctx, POLY_OP_AFTER, POLY_VOID, noop, root->src[0], root->src[1], poly_arg_none()
+                )
+              : NULL;
 }
 
 /* Current tinygrad/uop/symbolic.py:238: x+x -> x*2. Python literal 2 enters
@@ -5734,7 +5774,7 @@ static PolyUOp *rule_group_singleton(PolyCtx *ctx, PolyUOp *root, const PolyBind
 
 static bool sink_like_child(PolyUOp *u) {
   return u && (u->op == POLY_OP_NOOP || u->op == POLY_OP_STACK || u->op == POLY_OP_SINK ||
-               u->op == POLY_OP_GROUP);
+               u->op == POLY_OP_GROUP || u->op == POLY_OP_AFTER);
 }
 
 /* Current tinygrad symbolic.py:431-439 flattens effect-group carriers only in
@@ -5811,7 +5851,6 @@ static PolyUOp *rule_remove_invalid_stack(PolyCtx *ctx, PolyUOp *stack, const Po
 /* Build the symbolic_simple PatternMatcher */
 
 static _Thread_local PolyPatternMatcher *g_symbolic_simple = NULL;
-static _Thread_local PolyPatternMatcher *g_symbolic_simple_shaped = NULL;
 static _Thread_local PolyPatternMatcher *g_symbolic = NULL;
 static _Thread_local PolyPatternMatcher *g_sym = NULL;
 static _Thread_local PolyPatternMatcher *g_pm_data_invalid = NULL;
@@ -5862,16 +5901,13 @@ static PolyUPat *upat_invalid_index(void) {
   ));
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:74-96. */
+/* Tinygrad v0.15 uop/symbolic.py:pm_data_invalid. */
 static PolyPatternMatcher *poly_pm_data_invalid(void) {
   if (g_pm_data_invalid) return g_pm_data_invalid;
   PolyOpSet unary = poly_opset_union(
       POLY_GROUP_UNARY,
       poly_opset_add(poly_opset_add((PolyOpSet){{0, 0}}, POLY_OP_CAST), POLY_OP_BITCAST)
   );
-  PolyOpSet binary_non_comparison = POLY_GROUP_BINARY;
-  binary_non_comparison.bits[0] &= ~POLY_GROUP_COMPARISON.bits[0];
-  binary_non_comparison.bits[1] &= ~POLY_GROUP_COMPARISON.bits[1];
   PolyRule rules[] = {
       {poly_upat_repeat_src(poly_upat_op(POLY_OP_STACK, NULL, 0, NULL), upat_invalid()),
        rule_propagate_invalid_stack},
@@ -5881,8 +5917,10 @@ static PolyPatternMatcher *poly_pm_data_invalid(void) {
        rule_propagate_invalid_binary},
       {poly_upat_ops2(POLY_GROUP_BINARY, poly_upat_any("y"), upat_invalid_gate(), "alu"),
        rule_propagate_invalid_binary},
-      {poly_upat_ops2c(binary_non_comparison, upat_invalid(), poly_upat_any(NULL), NULL),
+      {poly_upat_ops2c(POLY_GROUP_BINARY, upat_invalid(), poly_upat_any(NULL), NULL),
        rule_propagate_invalid_binary},
+      {poly_upat_allow_any_len(poly_upat_op1(POLY_OP_REDUCE, upat_invalid_gate(), "red")),
+       rule_lift_reduce_gate},
       {poly_upat_op3(POLY_OP_WHERE, upat_invalid(), poly_upat_any(NULL), poly_upat_any(NULL), NULL),
        rule_propagate_invalid_where},
       {poly_upat_op3(
@@ -5901,6 +5939,8 @@ static PolyPatternMatcher *poly_pm_data_invalid(void) {
            POLY_OP_WHERE, poly_upat_any("a"), poly_upat_any("b"), upat_invalid_gate(), NULL
        ),
        rule_propagate_invalid_where},
+      {poly_upat_op2(POLY_OP_STORE, poly_upat_any(NULL), upat_invalid(), NULL),
+       rule_fold_invalid_load_store},
       {poly_upat_op2(POLY_OP_STORE, upat_invalid_index(), poly_upat_any(NULL), NULL),
        rule_fold_invalid_load_store},
       {poly_upat_allow_any_len(poly_upat_op1(POLY_OP_LOAD, upat_invalid_index(), "x")),
@@ -6207,17 +6247,6 @@ PolyPatternMatcher *poly_symbolic_simple(void) {
   return g_symbolic_simple;
 }
 
-PolyPatternMatcher *poly_symbolic_simple_shaped(void) {
-  /* PG-DIV-078: keep the lanes until devectorizer2 scalarizes a masked
-   * access. The ordinary matcher must still start with Invalid.broadcast(). */
-  if (!g_symbolic_simple_shaped)
-    g_symbolic_simple_shaped = poly_pm_thread_cache_scoped(
-        &g_symbolic_simple_shaped,
-        poly_pm_without_first(poly_symbolic_simple(), rule_propagate_invalid_stack)
-    );
-  return g_symbolic_simple_shaped;
-}
-
 /* Tinygrad 2026-08-22/a9069c177a9d uop/symbolic.py:214-219. */
 static PolyPatternMatcher *poly_commutative(void) {
   if (g_commutative) return g_commutative;
@@ -6511,7 +6540,19 @@ PolyPatternMatcher *poly_symbolic(void) {
       {poly_upat_op1(POLY_OP_CAST, poly_upat_any("x"), "cast"),
        rule_cast_index_add_const_to_add_casts},
       {poly_upat_op(POLY_OP_AFTER, NULL, 0, "x"), rule_after_canonicalize},
+      {poly_upat_allow_any_len(poly_upat_op1(
+           POLY_OP_END,
+           poly_upat_allow_any_len(
+               poly_upat_op1(POLY_OP_AFTER, poly_upat_op(POLY_OP_NOOP, NULL, 0, "n"), "a")
+           ),
+           "e"
+       )),
+       rule_dead_end},
       {poly_upat_ops1(after_end, poly_upat_any("s"), NULL), rule_after_end_single},
+      {poly_upat_allow_any_len(
+           poly_upat_op1(POLY_OP_END, poly_upat_op(POLY_OP_NOOP, NULL, 0, "n"), NULL)
+       ),
+       rule_end_noop},
   };
   PolyPatternMatcher *local = poly_pm_new(rules, (int)(sizeof(rules) / sizeof(rules[0])));
   PolyPatternMatcher *with_commutative = poly_pm_concat(poly_symbolic_simple(), poly_commutative());

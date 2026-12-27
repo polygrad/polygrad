@@ -2014,9 +2014,7 @@ TEST(rangeify, apply_data_stack_to_selector_where) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
-  /* Current tinygrad schedule/indexing.py:121-129 converts a data STACK into
-   * WHERE(selector == source_index, source, fallback). The STACK must not
-   * survive as a scalar/vector constructor in the scheduled tensor kernel. */
+  /* v0.15 splits a data STACK with one test per selector bit. */
   PolyUOp *a = poly_test_buffer(ctx, POLY_FLOAT32, 2);
   PolyUOp *b = poly_test_buffer(ctx, POLY_FLOAT32, 2);
   PolyUOp *values[] = {a, b};
@@ -2032,7 +2030,8 @@ TEST(rangeify, apply_data_stack_to_selector_where) {
   ASSERT_NOT_NULL(result);
   ASSERT_INT_EQ(count_ops(ctx, result, POLY_OP_STACK), 0);
   ASSERT_INT_EQ(count_ops(ctx, result, POLY_OP_WHERE), 1);
-  ASSERT_INT_EQ(count_ops(ctx, result, POLY_OP_CMPEQ), 1);
+  ASSERT_INT_EQ(count_ops(ctx, result, POLY_OP_CMPLT), 1);
+  ASSERT_INT_EQ(count_ops(ctx, result, POLY_OP_FLOORMOD), 1);
 
   PolyRangeEntry *re = poly_range_map_get(ictx, stacked);
   ASSERT_NOT_NULL(re);

@@ -3346,7 +3346,12 @@ async function runTensorTests(pg, createRuntime) {
       const i = pg.uop.range(c.numel(), 0)
       const storeC = c.index(i).store(a.index(i).add(b.index(i)))
       const storeD = d.index(i).store(a.index(i).mul(b.index(i)))
-      return storeC.group(storeD).end(i).sink({ arg: new pg.uop.KernelInfo('addmul') })
+      const grouped = storeC.group(storeD)
+      const [empty, first, second] = grouped.src
+      const ops = grouped.ffi.__polygradOps
+      assert(grouped.op === ops.AFTER && empty.op === ops.STACK && empty.src.length === 0)
+      assert(first.op === ops.STORE && second.op === ops.STORE)
+      return grouped.end(i).sink({ arg: new pg.uop.KernelInfo('addmul') })
     }
     function backwardAddmul(gradC, gradD, call) {
       callbackCall = call

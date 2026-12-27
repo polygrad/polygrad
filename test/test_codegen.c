@@ -21,6 +21,8 @@
 #include "../src/uop/weak.h"
 #include "../src/utils.h"
 #include "../src/kernels/kernels.h"
+#include "../src/schedule/indexing.h"
+#include "../src/uop/movement.h"
 #include "../src/schedule/rangeify.h"
 #include "../src/device.h"
 #include "../src/mixin/creation.h"
@@ -4059,12 +4061,15 @@ TEST(codegen, reduce_merge_applies_independent_groups_atomically) {
   int n_end = 0, n_group = 0, n_range = 0;
   for (int i = 0; i < n_topo; i++) {
     n_end += topo[i]->op == POLY_OP_END;
-    n_group += topo[i]->op == POLY_OP_GROUP;
+    n_group += topo[i]->op == POLY_OP_AFTER && topo[i]->src[0]->op == POLY_OP_STACK &&
+               !topo[i]->src[0]->n_src;
     n_range += topo[i]->op == POLY_OP_RANGE;
     if (topo[i]->op == POLY_OP_END) {
       ASSERT_INT_EQ(topo[i]->n_src, 2);
-      ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_GROUP);
-      ASSERT_INT_EQ(topo[i]->src[0]->n_src, 2);
+      ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_AFTER);
+      ASSERT_INT_EQ(topo[i]->src[0]->src[0]->op, POLY_OP_STACK);
+      ASSERT_INT_EQ(topo[i]->src[0]->src[0]->n_src, 0);
+      ASSERT_INT_EQ(topo[i]->src[0]->n_src, 3);
       ASSERT_INT_EQ(topo[i]->src[1]->op, POLY_OP_RANGE);
     }
   }
@@ -4257,8 +4262,10 @@ TEST(codegen, reduce_merge_discovers_tagged_ends_without_registration) {
   for (int i = 0; i < n; i++) {
     if (topo[i]->op != POLY_OP_END) continue;
     ends++;
-    ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_GROUP);
-    ASSERT_INT_EQ(topo[i]->src[0]->n_src, 2);
+    ASSERT_INT_EQ(topo[i]->src[0]->op, POLY_OP_AFTER);
+    ASSERT_INT_EQ(topo[i]->src[0]->src[0]->op, POLY_OP_STACK);
+    ASSERT_INT_EQ(topo[i]->src[0]->src[0]->n_src, 0);
+    ASSERT_INT_EQ(topo[i]->src[0]->n_src, 3);
     ASSERT_TRUE(topo[i]->src[1] == r);
   }
   ASSERT_INT_EQ(ends, 1);
@@ -6640,9 +6647,11 @@ TEST(codegen, float_dtype_decomposition_uses_shaped_load_store_lanes) {
     );
     PolyUOp *store_out = poly_graph_rewrite_ctx_ex(ctx, store, poly_pm_float_decomp(), &fctx, true);
     ASSERT_NOT_NULL(store_out);
-    ASSERT_INT_EQ(store_out->op, POLY_OP_GROUP);
-    ASSERT_INT_EQ(store_out->n_src, 2);
-    for (int i = 0; i < store_out->n_src; i++) {
+    ASSERT_INT_EQ(store_out->op, POLY_OP_AFTER);
+    ASSERT_INT_EQ(store_out->src[0]->op, POLY_OP_STACK);
+    ASSERT_INT_EQ(store_out->src[0]->n_src, 0);
+    ASSERT_INT_EQ(store_out->n_src, 3);
+    for (int i = 1; i < store_out->n_src; i++) {
       ASSERT_INT_EQ(store_out->src[i]->op, POLY_OP_STORE);
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[0]), 1);
       ASSERT_INT_EQ(poly_uop_max_numel(ctx, store_out->src[i]->src[1]), 1);
@@ -10315,6 +10324,53 @@ TEST(codegen, owner_linear_cleanup_rejects_graph_conditionals) {
   PASS();
 }
 
+TEST(codegen, stack_selection_slices_before_dynamic_axis) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *lanes[6];
+  for (int j = 0; j < 6; j++)
+    lanes[j] = poly_uop_const_int(ctx, j);
+  PolyUOp *rows[] = {poly_uop_stack(ctx, lanes, 3), poly_uop_stack(ctx, lanes + 3, 3)};
+  PolyUOp *i = poly_uop_range(ctx, 2, 0, POLY_AXIS_LOOP);
+  PolyUOp *indices[] = {i, lanes[1]};
+  PolyUOp *x = poly_uop_index(ctx, poly_uop_stack(ctx, rows, 2), indices, 2);
+  PolyUOp *out = poly_graph_rewrite(ctx, x, poly_mop_cleanup());
+  PolyUOp *column = poly_uop_stack(ctx, (PolyUOp *[]){lanes[1], lanes[4]}, 2);
+  ASSERT_PTR_EQ(out, poly_uop_index(ctx, column, &i, 1));
+  PolyUOp *gate = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, i, lanes[1], poly_arg_none());
+  PolyUOp *masked =
+      poly_uop_where(ctx, gate, i, poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL));
+  PolyUOp *read = poly_uop_index(ctx, column, &masked, 1);
+  PolyUOp *value = poly_apply_devectorizer2_stage(ctx, read, (PolyRendererCaps){0});
+  ASSERT_NOT_NULL(value);
+  ASSERT_INT_EQ(value->op, POLY_OP_AFTER);
+  ASSERT_PTR_EQ(value->src[1], column);
+  value = value->src[0];
+  ASSERT_INT_EQ(value->op, POLY_OP_WHERE);
+  ASSERT_PTR_EQ(value->src[2], lanes[0]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(codegen, stack_selection_splits_on_highest_bit) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *lanes[5];
+  for (int j = 0; j < 5; j++)
+    lanes[j] = poly_uop_const_int(ctx, j);
+  PolyUOp *i = poly_uop_range(ctx, 5, 0, POLY_AXIS_LOOP);
+  PolyUOp *tree = poly_stack_select(ctx, i, lanes, 5);
+  ASSERT_INT_EQ(tree->op, POLY_OP_WHERE);
+  ASSERT_INT_EQ(tree->src[0]->op, POLY_OP_CMPLT);
+  ASSERT_INT_EQ(tree->src[0]->src[0]->op, POLY_OP_FLOORMOD);
+  ASSERT_PTR_EQ(tree->src[0]->src[1], lanes[4]);
+  ASSERT_PTR_EQ(tree->src[2], lanes[4]);
+  for (int j = 0; j < 5; j++) {
+    PolyUOp *selected = poly_uop_substitute(ctx, tree, &i, &lanes[j], 1);
+    ASSERT_PTR_EQ(poly_graph_rewrite(ctx, selected, poly_symbolic()), lanes[j]);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, boundary_index_stack_preserves_metadata) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *buf =
@@ -10326,11 +10382,15 @@ TEST(codegen, boundary_index_stack_preserves_metadata) {
   PolyUOp *idx = poly_uop_tagged_arg(
       ctx, POLY_OP_INDEX, POLY_FLOAT32, src, 2, poly_arg_none(), 17, poly_arg_int(23)
   );
-  PolyUOp *out = poly_test_devectorizer2(ctx, idx);
+  /* v0.15 keeps a shaped address intact. LOAD scalarizes the address. */
+  ASSERT_TRUE(!poly_test_devectorizer2(ctx, idx));
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, idx, poly_arg_none());
+  PolyUOp *out = poly_apply_devectorizer2_stage(ctx, load, (PolyRendererCaps){0});
   bool ok = out && out->op == POLY_OP_STACK && out->n_src == 4;
   for (int i = 0; ok && i < 4; i++) {
     PolyUOp *lane_src[] = {buf, coords[i]};
-    ok = out->src[i] == poly_uop_replace_src(ctx, idx, lane_src);
+    ok = out->src[i]->op == POLY_OP_LOAD &&
+         out->src[i]->src[0] == poly_uop_replace_src(ctx, idx, lane_src);
   }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
@@ -10383,10 +10443,12 @@ TEST(codegen, boundary_index_reshape_preserves_shape) {
     coords[i] = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(i));
   PolyUOp *stack = poly_uop_stack(ctx, coords, 4);
   PolyUOp *shape = poly_uop_reshape(ctx, stack, (int64_t[]){2, 2}, 2);
-  PolyUOp *out = poly_test_devectorizer2(ctx, poly_uop_index(ctx, buf, &shape, 1));
-  PolyUOp *expected =
-      poly_uop_reshape(ctx, poly_uop_index(ctx, buf, &stack, 1), (int64_t[]){2, 2}, 2);
-  bool ok = out == expected && poly_uop_ndim(ctx, out) == 2;
+  PolyUOp *addr = poly_uop_index(ctx, buf, &shape, 1);
+  ASSERT_TRUE(!poly_test_devectorizer2(ctx, addr));
+  PolyUOp *load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, addr, poly_arg_none());
+  PolyUOp *out = poly_apply_devectorizer2_stage(ctx, load, (PolyRendererCaps){0});
+  bool ok = out && out->op == POLY_OP_RESHAPE && poly_uop_ndim(ctx, out) == 2 &&
+            out->src[1] == shape->src[1];
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();
@@ -10513,22 +10575,19 @@ TEST(codegen, devectorizer2_composes_complete_pm_mops_like_current_tinygrad) {
   PASS();
 }
 
-TEST(codegen, devectorizer2_omits_only_invalid_broadcast) {
+TEST(codegen, invalid_broadcast_preserves_shape_before_devectorization) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
-  PolyPatternMatcher *ordinary = poly_symbolic_simple();
-  PolyPatternMatcher *shaped = poly_symbolic_simple_shaped();
-  ASSERT_NOT_NULL(ordinary);
-  ASSERT_NOT_NULL(shaped);
-  ASSERT_INT_EQ(poly_pm_rule_count(ordinary), poly_pm_rule_count(shaped) + 1);
   PolyUOp *invalid = poly_uop_const(ctx, poly_arg_invalid(), POLY_BOOL);
   PolyUOp *valid = poly_uop_const(ctx, poly_arg_bool(true), POLY_BOOL);
   PolyUOp *all = poly_uop_stack(ctx, (PolyUOp *[]){invalid, invalid}, 2);
   PolyUOp *mixed = poly_uop_stack(ctx, (PolyUOp *[]){invalid, valid}, 2);
-  ASSERT_PTR_EQ(poly_pm_rewrite(ordinary, ctx, all), invalid);
-  ASSERT_TRUE(!poly_pm_rewrite(shaped, ctx, all));
-  ASSERT_TRUE(!poly_pm_rewrite(ordinary, ctx, mixed));
-  ASSERT_TRUE(!poly_pm_rewrite(shaped, ctx, mixed));
+  PolyUOp *out = poly_pm_rewrite(poly_symbolic_simple(), ctx, all);
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(out->op, POLY_OP_EXPAND);
+  ASSERT_PTR_EQ(poly_uop_base(out), invalid);
+  ASSERT_INT_EQ(poly_uop_numel(ctx, out), 2);
+  ASSERT_TRUE(!poly_pm_rewrite(poly_symbolic_simple(), ctx, mixed));
   poly_ctx_destroy(ctx);
   PASS();
 }
@@ -10560,9 +10619,7 @@ TEST(codegen, devectorizer2_indexes_reshaped_stack_into_distinct_memory_lanes) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
 
-  /* Current tinygrad codegen/__init__.py:149-153 first moves RESHAPE out of
-   * INDEX(PARAM, ...), then expands STACK coordinates into distinct scalar
-   * INDEX nodes.  This is the address topology consumed by memory_coalescing. */
+  /* Each lane must reach memory coalescing with its own address. */
   PolyUOp *buf = poly_test_uop_param(ctx, POLY_FLOAT32, 4, 0, POLY_ADDR_GLOBAL);
   PolyUOp *coords[4];
   for (int i = 0; i < 4; i++)
@@ -11506,14 +11563,14 @@ TEST(codegen, weak_cast_const_survives_symbolic_until_consumer_lowering) {
   PolyUOp *noop = poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none());
   PolyUOp *end_src[2] = {noop, weak};
   PolyUOp *end = poly_uop(ctx, POLY_OP_END, POLY_VOID, end_src, 2, poly_arg_none());
-  PolyUOp *sink = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, end, poly_arg_none());
+  /* END(NOOP, ...) is dead in v0.15. Keep a live consumer of the same cast. */
+  PolyUOp *sink = poly_uop2(ctx, POLY_OP_SINK, POLY_VOID, end, weak, poly_arg_none());
   PolyUOp *lowered = poly_apply_post_index_symbolic_stage(ctx, sink);
   ASSERT_NOT_NULL(lowered);
   ASSERT_INT_EQ(lowered->op, POLY_OP_SINK);
-  ASSERT_INT_EQ(lowered->src[0]->op, POLY_OP_END);
-  ASSERT_INT_EQ(lowered->src[0]->n_src, 2);
-  ASSERT_PTR_EQ(lowered->src[0]->src[0], noop);
-  ASSERT_PTR_EQ(lowered->src[0]->src[1], four);
+  ASSERT_INT_EQ(lowered->n_src, 2);
+  ASSERT_PTR_EQ(lowered->src[0], noop);
+  ASSERT_PTR_EQ(lowered->src[1], four);
 
   poly_ctx_destroy(ctx);
   PASS();

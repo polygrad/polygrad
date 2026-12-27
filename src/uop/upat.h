@@ -124,8 +124,6 @@ void poly_pm_query_cleanup(void);
 void poly_pm_destroy(PolyPatternMatcher *pm);
 PolyUOp *poly_pm_rewrite(PolyPatternMatcher *pm, PolyCtx *ctx, PolyUOp *uop);
 PolyPatternMatcher *poly_pm_concat(PolyPatternMatcher *a, PolyPatternMatcher *b);
-/* Clone the remaining rules only if the expected callback is first. */
-PolyPatternMatcher *poly_pm_without_first(const PolyPatternMatcher *pm, PolyRewriteFn expected);
 int poly_pm_rule_count(const PolyPatternMatcher *pm);
 int poly_pm_get_rule_stats(const PolyPatternMatcher *pm, int idx, PolyRuleStats *out);
 void poly_pm_reset_rule_stats(PolyPatternMatcher *pm);
@@ -194,8 +192,6 @@ bool poly_exec_bitcast_const(PolyDType from, PolyDType to, PolyArg value, PolyAr
 /* Symbolic simplification rules */
 
 PolyPatternMatcher *poly_symbolic_simple(void);
-/* Preserve all-Invalid STACK shapes until address lanes are scalarized. */
-PolyPatternMatcher *poly_symbolic_simple_shaped(void);
 PolyPatternMatcher *poly_symbolic(void);
 /* Pinned tinygrad's broader codegen-stage `sym` matcher. */
 PolyPatternMatcher *poly_sym(void);

@@ -700,25 +700,21 @@ TEST(schedule_runtime, execution_owner_call_access_classification) {
   PASS();
 }
 
-TEST(schedule_runtime, owner_call_arguments_exclude_linked_scalars) {
-  /* A scalar extern can link to a CONST or a bound variable. Unbound PARAMs keep a slot. */
+TEST(schedule_runtime, owner_call_arguments_ignore_alu_values) {
+  /* tinygrad.codegen.hcq2.get_call_arg_uops preserves order and duplicate storage. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *var =
       poly_uop_variable(ctx, "offset", poly_arg_int(0), poly_arg_int(4), POLY_WEAKINT, 1, false);
   PolyUOp *bound = poly_uop_bind(ctx, var, 2);
   PolyUOp *a = poly_test_program_param(ctx, POLY_FLOAT32, 1, 0);
   PolyUOp *b = poly_test_program_param(ctx, POLY_FLOAT32, 1, 1);
-  PolyUOp *sources[] = {
-      poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none()),
-      bound,
-      a,
-      poly_uop_const_int(ctx, 3),
-      bound,
-      b,
-      var};
-  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, sources, 7, poly_arg_none());
+  PolyUOp *sink = poly_uop0(ctx, POLY_OP_SINK, POLY_VOID, poly_arg_none());
+  PolyUOp *sources[] = {sink,  bound, a,   poly_uop_const_int(ctx, 3),
+                        bound, b,     var, poly_uop_add(ctx, var, poly_uop_const_int(ctx, 1)),
+                        a,     sink};
+  PolyUOp *call = poly_uop(ctx, POLY_OP_CALL, POLY_VOID, sources, 10, poly_arg_none());
   bool correct = poly_call_n_buffer_args(call) == 3 && poly_call_buffer_arg(call, 0) == a &&
-                 poly_call_buffer_arg(call, 1) == b && poly_call_buffer_arg(call, 2) == var &&
+                 poly_call_buffer_arg(call, 1) == b && poly_call_buffer_arg(call, 2) == a &&
                  poly_call_buffer_arg(call, 3) == NULL && poly_call_buffer_arg(call, -1) == NULL;
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(correct);

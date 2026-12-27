@@ -2126,6 +2126,42 @@ TEST(uop, image_index_dtype_is_inferred_from_param_shape) {
   PASS();
 }
 
+TEST(uop, group_keeps_ordered_stores_and_masked_effects) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *buf = poly_test_uop_param(ctx, POLY_INT32, 2, 0, POLY_ADDR_GLOBAL);
+  PolyUOp *stores[2];
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *coord = poly_uop_const_int(ctx, i);
+    stores[i] = poly_uop_store_val(
+        ctx, poly_uop_index(ctx, buf, &coord, 1),
+        poly_uop_const(ctx, poly_arg_int(i + 1), POLY_INT32)
+    );
+    ASSERT_NOT_NULL(stores[i]);
+  }
+  PolyUOp *empty = poly_uop_group(ctx, NULL, 0);
+  ASSERT_NOT_NULL(empty);
+  ASSERT_INT_EQ(empty->op, POLY_OP_STACK);
+  ASSERT_INT_EQ(empty->n_src, 0);
+  ASSERT_PTR_EQ(poly_uop_group(ctx, stores, 1), stores[0]);
+  PolyUOp *masked =
+      poly_uop_after(ctx, poly_uop0(ctx, POLY_OP_NOOP, POLY_VOID, poly_arg_none()), stores[0]);
+  PolyUOp *effects[] = {masked, stores[1]};
+  PolyUOp *group = poly_uop_group(ctx, effects, 2);
+  ASSERT_NOT_NULL(group);
+  ASSERT_INT_EQ(group->op, POLY_OP_AFTER);
+  ASSERT_INT_EQ(group->n_src, 3);
+  ASSERT_PTR_EQ(group->src[0], empty);
+  ASSERT_PTR_EQ(group->src[1], masked);
+  ASSERT_PTR_EQ(group->src[2], stores[1]);
+  PolyUOp *sink = poly_graph_rewrite(ctx, poly_uop_sink(ctx, &group, 1), poly_sym());
+  ASSERT_INT_EQ(sink->op, POLY_OP_SINK);
+  ASSERT_INT_EQ(sink->n_src, 2);
+  ASSERT_PTR_EQ(sink->src[0], stores[0]);
+  ASSERT_PTR_EQ(sink->src[1], stores[1]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, addrspace_recursive_property_handles_shared_dags) {
   /* tinygrad@2026-08-22/a9069c177a9d uop/ops.py:866-878 caches this
    * immutable recursive property. Reusing each ADD twice must stay linear. */
@@ -2140,6 +2176,20 @@ TEST(uop, addrspace_recursive_property_handles_shared_dags) {
   PolyAddrSpace addrspace = POLY_ADDR_GLOBAL;
   ASSERT_TRUE(poly_uop_addrspace(value, &addrspace));
   ASSERT_INT_EQ(addrspace, POLY_ADDR_ALU);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(uop, mop_cleanup_merges_shrink_offsets_without_changing_sizes) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *base = poly_uop_placeholder(
+      ctx, (int64_t[]){8, 10}, 2, POLY_FLOAT32, 0, POLY_ADDR_GLOBAL, NULL, false
+  );
+  PolyUOp *inner = poly_uop_shrink(ctx, base, (int64_t[][2]){{1, 7}, {2, 9}}, 2);
+  PolyUOp *outer = poly_uop_shrink(ctx, inner, (int64_t[][2]){{2, 5}, {1, 4}}, 2);
+  PolyUOp *want = poly_uop_shrink(ctx, base, (int64_t[][2]){{3, 6}, {3, 6}}, 2);
+  ASSERT_NOT_NULL(want);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, outer, poly_mop_cleanup()), want);
   poly_ctx_destroy(ctx);
   PASS();
 }

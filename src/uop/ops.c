@@ -34,11 +34,19 @@ bool poly_uop_addrspace(const PolyUOp *u, PolyAddrSpace *out) {
   return true;
 }
 
-/* tinygrad@2026-08-22/a9069c177a9d uop/ops.py:866-878 uses
- * @recursive_property. UOps are immutable, so construction-time evaluation
- * is the equivalent C cache and avoids repeated walks of shared DAGs. */
+/* v0.15 UOp.addrspace. A void effect has no storage of its own.
+ * Cache the recursive property once per immutable node. */
 static void cache_uop_addrspace(PolyUOp *u) {
-  if (!u) return;
+  u->addrspace_cached = true;
+  if (!u->dtype.bitsize || u->op == POLY_OP_SPECIAL || u->op == POLY_OP_RANGE ||
+      u->op == POLY_OP_LOAD || u->op == POLY_OP_CONST) {
+    u->addrspace_cache = POLY_ADDR_ALU;
+    return;
+  }
+  if (u->op == POLY_OP_BINARY) {
+    u->addrspace_cache = POLY_ADDR_GLOBAL;
+    return;
+  }
   u->addrspace_cached = false;
   if (poly_opset_has(POLY_GROUP_DEFINES, u->op)) {
     if (u->arg.kind != POLY_ARG_PARAM || !u->arg.param) return;
@@ -46,15 +54,9 @@ static void cache_uop_addrspace(PolyUOp *u) {
     u->addrspace_cached = true;
     return;
   }
-  if (u->op == POLY_OP_SPECIAL || u->op == POLY_OP_RANGE || u->op == POLY_OP_LOAD ||
-      u->op == POLY_OP_CONST) {
-    u->addrspace_cache = POLY_ADDR_ALU;
-    u->addrspace_cached = true;
-    return;
-  }
   if (u->op == POLY_OP_INDEX || u->op == POLY_OP_CAST || u->op == POLY_OP_AFTER ||
-      u->op == POLY_OP_REDUCE || u->op == POLY_OP_STORE || u->op == POLY_OP_MSTACK ||
-      u->op == POLY_OP_MSELECT || u->op == POLY_OP_END || u->op == POLY_OP_UNSHARD ||
+      u->op == POLY_OP_REDUCE || u->op == POLY_OP_MSTACK || u->op == POLY_OP_MSELECT ||
+      u->op == POLY_OP_END || u->op == POLY_OP_UNSHARD ||
       poly_opset_has(POLY_GROUP_MOVEMENT, u->op)) {
     if (u->n_src > 0 && u->src[0]->addrspace_cached) {
       u->addrspace_cache = u->src[0]->addrspace_cache;
@@ -62,7 +64,7 @@ static void cache_uop_addrspace(PolyUOp *u) {
     }
     return;
   }
-  if (u->op == POLY_OP_STACK || u->op == POLY_OP_WMMA || u->op == POLY_OP_GROUP ||
+  if (u->op == POLY_OP_STACK || u->op == POLY_OP_WMMA ||
       poly_opset_has(POLY_GROUP_ELEMENTWISE, u->op)) {
     bool found = false;
     PolyAddrSpace common = POLY_ADDR_GLOBAL;
@@ -4105,26 +4107,29 @@ PolyUOp *poly_uop_set(PolyCtx *ctx, PolyUOp *addr, PolyUOp *value, PolyUOp **ran
   return poly_uop_after(ctx, addr->src[0], effect);
 }
 
+static PolyUOp *effect_with_body(PolyCtx *ctx, PolyOps op, PolyUOp *body, PolyUOp **args, int n) {
+  if (!ctx || !body || n < 0 || n >= UINT16_MAX || (n && !args)) return NULL;
+  PolyUOp *local[16], **src = n < 16 ? local : poly_compiler_malloc((n + 1) * sizeof(*src));
+  if (!src) return NULL;
+  src[0] = body;
+  for (int i = 0; i < n; i++)
+    src[i + 1] = args[i];
+  PolyUOp *out = poly_uop(ctx, op, POLY_VOID, src, n + 1, poly_arg_none());
+  if (src != local) free(src);
+  return out;
+}
+
+/* v0.15 UOp.group orders effects on an empty STACK. No value or storage
+ * is introduced, including when a masked STORE reduces to AFTER(NOOP,...). */
 PolyUOp *poly_uop_group(PolyCtx *ctx, PolyUOp **srcs, int n_src) {
-  if (!ctx || n_src <= 0 || !srcs) return NULL;
-  return poly_uop(ctx, POLY_OP_GROUP, POLY_VOID, srcs, n_src, poly_arg_none());
+  if (!ctx || n_src < 0 || n_src >= UINT16_MAX || (n_src && !srcs)) return NULL;
+  if (n_src == 1) return srcs[0];
+  PolyUOp *empty = poly_uop_stack(ctx, NULL, 0);
+  return n_src ? effect_with_body(ctx, POLY_OP_AFTER, empty, srcs, n_src) : empty;
 }
 
 PolyUOp *poly_uop_end(PolyCtx *ctx, PolyUOp *body, PolyUOp **ranges, int n_ranges) {
-  if (!ctx || !body || n_ranges < 0 || (n_ranges > 0 && !ranges)) return NULL;
-  PolyUOp **src = poly_compiler_malloc((size_t)(n_ranges + 1) * sizeof(PolyUOp *));
-  if (!src) return NULL;
-  src[0] = body;
-  for (int i = 0; i < n_ranges; i++) {
-    if (!ranges[i]) {
-      free(src);
-      return NULL;
-    }
-    src[1 + i] = ranges[i];
-  }
-  PolyUOp *ret = poly_uop(ctx, POLY_OP_END, POLY_VOID, src, n_ranges + 1, poly_arg_none());
-  free(src);
-  return ret;
+  return effect_with_body(ctx, POLY_OP_END, body, ranges, n_ranges);
 }
 
 PolyUOp *poly_uop_sink(PolyCtx *ctx, PolyUOp **srcs, int n_src) {

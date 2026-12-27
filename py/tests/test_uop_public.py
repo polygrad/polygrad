@@ -236,6 +236,18 @@ def test_variable_and_retained_graph():
         out.permute(0, 1)
 
 
+def test_group_uses_empty_stack_and_keeps_effect_order():
+    x = UOp.const(2)
+    a, b = x + 1, x + 3
+    empty = UOp.group()
+    assert empty.op is Ops.STACK and not empty.src and empty.dtype == dtypes.void
+    assert UOp.group(None) == empty and a.group() is a
+    assert a.group(None).src == (empty, a)
+    group = UOp.group(a, None, b)
+    assert group.op is Ops.AFTER and group.src == (empty, a, b)
+    assert group.dtype == dtypes.void
+
+
 def test_no_cross_context_graphs():
     a = UOp.const(1)
     with create(device='CPU') as rt:
