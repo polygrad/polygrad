@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "reviewed_on": "2026-12-28",
-  "basis": "Clang 14 text paths for 107 units. Rechecked diagnostic sites after the probability loss and gradient change.",
+  "basis": "Clang 14 text paths for 107 units. Rechecked diagnostic sites after ordered range reductions.",
   "context": {
     "sources": [
       "src/alu.c",
@@ -308,7 +308,7 @@
       "src/uop/key.c": "3a8e2f5828836b34598b76c27837733ca2446554fce4a5de1039fefdad1b6df7",
       "src/uop/movement.c": "2fe53b35cd219d0af3cb817c177ab6d0bc138f0b81f711851df3b7b197257dd6",
       "src/uop/movement.h": "77aaeaa2f2cded76e9df85dfb91e6dc78ca9a96d0de39fa289187cae979e22bf",
-      "src/uop/ops.c": "b64a9d99cd4d8cb2be96464b0640110edd01597c9b94e0ad36d734d132f1c79a",
+      "src/uop/ops.c": "de9e3c90a04c53dbeaa9b447d65d938ca682a1d3e91523a8309b295ad31777b2",
       "src/uop/ops.h": "a6f8c4d97b0eec9bb7440b4d912a34c5934fe621fe0aa2611609d32de190bf9e",
       "src/uop/spec.c": "f287ecd9fd363d057aff3acb1f876d9401f5f665a809335232a779b26792d2a5",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",

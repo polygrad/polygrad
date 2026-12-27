@@ -348,11 +348,11 @@ def test_store_dependency_before_empty_custom_loop(device):
 @pytest.mark.parametrize('options', [None, (), 'upcast'])
 def test_kernel_info_options_preserve_semantic_passes(options):
     from types import SimpleNamespace
-    from polygrad.uop.ops import UOp, KernelInfo
+    from polygrad.uop.ops import AxisType, UOp, KernelInfo
     with Runtime(device='cpu') as rt:
         options = (SimpleNamespace(op=2, axis=0, arg=2),) if options == 'upcast' else options
         def kernel(out, x):
-            r = UOp.range(out.ctx, 4)
+            r = UOp.range(out.ctx, 4, 0, AxisType.WEAK)
             return out[r].store(x[r] + 1.).end(r).sink(arg=KernelInfo(opts_to_apply=options))
         out = rt.Tensor.empty(4).custom_kernel(rt.Tensor([1., 2., 3., 4.]), fxn=kernel)[0]
         np.testing.assert_array_equal(out.numpy(), [2., 3., 4., 5.])

@@ -121,7 +121,7 @@ async function runTensorTests(pg, createRuntime) {
 
   await test('diagnostics synthetic verifier failure has an owned snapshot', isolatedRuntime(async rt => {
     // A deliberately invalid kernel graph, independent of any scheduler bug.
-    const invalid = rt.uop.range(2, 77), valid = rt.uop.constant(2)
+    const invalid = rt.uop.range(2, 77, rt.uop.AxisType.WEAK), valid = rt.uop.constant(2)
     const {ffi, ctx} = rt._core
     assert(!ffi.poly_type_verify_kernel_graph(ctx, invalid.raw))
     const snapshot = ffi.poly_ctx_error_copy(ctx)
@@ -723,12 +723,18 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('UOp.range defaults to an ordered loop', isolatedRuntime(async rt => {
+    const {range, AxisType} = rt.uop
+    assert(range(4, 3).key === range(4, 3, AxisType.LOOP).key)
+    assert(range(4, 3).key !== range(4, 3, AxisType.WEAK).key)
+  }))
+
   await test('customKernel options retain compiler passes', isolatedRuntime(async rt => {
     for (const opts of [null, [], [{op: 2, axis: 0, arg: 2}]]) {
       const out = rt.Tensor.empty([4], {dtype: 'float32'})
       const x = new rt.Tensor([1, 2, 3, 4], {dtype: 'float32'})
       const result = out.customKernel(x, (d, a) => {
-        const r = rt.uop.range(4, 0)
+        const r = rt.uop.range(4, 0, rt.uop.AxisType.WEAK)
         return d.index(r).store(a.index(r).add(1)).end(r).sink(
           new rt.uop.KernelInfo({opts_to_apply: opts}))
       })[0]
@@ -3276,7 +3282,7 @@ async function runTensorTests(pg, createRuntime) {
       let result = null, error = null
       try {
         result = output.customKernel(input, (out, value) => {
-          const i = pg.uop.range(4, 0)
+          const i = pg.uop.range(4, 0, pg.uop.AxisType.WEAK)
           return out.index(i).store(value.index(i)).end(i).sink(
             new pg.uop.KernelInfo('invalid_vector_store')
           )

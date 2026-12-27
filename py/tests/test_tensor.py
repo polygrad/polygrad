@@ -2647,7 +2647,7 @@ print('leaving_live_instance')
         import polygrad
 
         def kernel(out, value):
-            i = UOp.range(out.ctx, 4, 0)
+            i = UOp.range(out.ctx, 4, 0, AxisType.WEAK)
             return out[i].store(value[i]).end(i).sink(
                 arg=KernelInfo(name='invalid_vector_store')
             )

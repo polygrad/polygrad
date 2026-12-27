@@ -210,7 +210,7 @@ class UOp {
     return raw ? new UOp(uop.ctx, uop.ffi, raw) : null
   }
 
-  static range(ctx, ffi, bound, axisId = 0, axisType = AxisType.WEAK) {
+  static range(ctx, ffi, bound, axisId = 0, axisType = AxisType.LOOP) {
     const raw = bound instanceof UOp
       ? ffi.poly_uop_range_expr_by_id(ctx, bound._forContext(ctx, ffi).raw, Number(axisId), Number(axisType))
       : ffi.poly_uop_range_by_id(ctx, Number(bound), Number(axisId), Number(axisType))
@@ -501,7 +501,7 @@ function createBoundUopNamespace(runtime) {
     KernelInfo,
     _disposeAll: disposeAll,
     wrap,
-    range(bound, axisId = 0, axisType = AxisType.WEAK) {
+    range(bound, axisId = 0, axisType = AxisType.LOOP) {
       return UOp.range(ctx, ffi, bound, axisId, axisType)
     },
     variable(name, min, max, dtype = 'weakint', multipleOf = 1, param = false) {

@@ -129,8 +129,9 @@ def test_serialized_model_failure_survives_constructor_cleanup(format, phase):
 
 
 def test_synthetic_verifier_snapshot_is_independent_of_reservoir():
+    from polygrad.uop.ops import AxisType
     with Runtime(device='CPU') as rt:
-        invalid = UOp.range(rt._ctx, 2, 77)
+        invalid = UOp.range(rt._ctx, 2, 77, AxisType.WEAK)
         assert _ffi._lib.poly_type_verify_kernel_graph.restype is ctypes.c_bool
         assert not _ffi._lib.poly_type_verify_kernel_graph(rt._ctx, invalid.raw)
         error = _ffi.context_exception(rt._ctx, 'verification failed')

@@ -4240,7 +4240,8 @@ PolyUOp *poly_uop_reduce(
       to[n_subs] = rr;
       n_subs++;
       src[i + 1] = rr;
-    } else if (axis_type == POLY_AXIS_REDUCE || axis_type == POLY_AXIS_GROUP_REDUCE || axis_type == POLY_AXIS_UNROLL) {
+    } else if (axis_type == POLY_AXIS_LOOP || axis_type == POLY_AXIS_REDUCE ||
+               axis_type == POLY_AXIS_GROUP_REDUCE || axis_type == POLY_AXIS_UNROLL) {
       src[i + 1] = ranges[i];
     } else {
       free(src);

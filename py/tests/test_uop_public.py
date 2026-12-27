@@ -93,7 +93,8 @@ def test_reduce_arg_ranges_and_errors():
     i, j = UOp.range(3, 0), UOp.range(4, 1)
     x = (i + j).cast(dtypes.int32)
     for op in (Ops.ADD, Ops.MUL, Ops.MAX, Ops.AND, Ops.OR):
-        assert x.reduce(i, j, arg=op) == x.reduce(i, j, op=op.name)
+        reduced = x.reduce(i, j, arg=op)
+        assert reduced == x.reduce(i, j, op=op.name) and reduced.src[1:] == (i, j)
     with pytest.raises(TypeError, match="only one"):
         x.reduce(i, arg=Ops.ADD, op="MAX")
     for invalid in ("ADD", int(Ops.ADD), (), (Ops.ADD,), (Ops.ADD, False)):
@@ -266,12 +267,14 @@ def test_no_cross_context_graphs():
 
 
 def test_pinned_kernel_range_and_legacy_context():
-    assert UOp.range(4, 0).arg == (0, AxisType.WEAK)
+    assert UOp.range(4, 0).arg == (AxisType.LOOP, 0)
+    assert UOp.range(4, 0).key.hex() == '2201874061b69062838851897956e2b6c940c22df5e557f3f012a72ea3e833c9'
+    assert UOp.range(4, 3, AxisType.WEAK).arg == (AxisType.WEAK, 3)
     original = UOp.const(1).ctx
     with create(device='CPU') as rt:
         assert UOp.range(rt._ctx, 4, axis_id=1) == UOp.range(4, 1, ctx=rt._ctx)
         assert UOp.range(rt._ctx, bound=4, axis_id=1) == UOp.range(4, 1, ctx=rt._ctx)
-        assert UOp.range(rt._ctx, 4, 1, axis_type=AxisType.LOOP).arg == (1, AxisType.LOOP)
+        assert UOp.range(rt._ctx, 4, 1, axis_type=AxisType.LOOP).arg == (AxisType.LOOP, 1)
         def add(c, a, b):
             i = UOp.range(c.numel(), 0)
             assert i.ctx == UOp.const(1).ctx == c.ctx

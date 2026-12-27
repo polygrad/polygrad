@@ -4598,6 +4598,19 @@ TEST(uop, no_range_expr_r_plus_3) {
   PASS();
 }
 
+TEST(uop, reduce_keeps_ordered_loop) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *r = poly_uop_range(ctx, 4, 0, POLY_AXIS_LOOP);
+  PolyUOp *red = poly_uop_reduce(ctx, POLY_OP_ADD, r, &r, 1);
+  ASSERT_NOT_NULL(red);
+  ASSERT_PTR_EQ(red->src[0], r);
+  ASSERT_PTR_EQ(red->src[1], r);
+  PolyUOp *active[1];
+  ASSERT_EQ(poly_uop_ranges(ctx, red, active, 1), 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(uop, no_range_reduce_ends_range) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *r = make_range(ctx, 5, 0);

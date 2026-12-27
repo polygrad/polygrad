@@ -397,7 +397,7 @@ class UOp:
         if kind == b'dtype': return self.dtype
         if kind == b'op': return Ops(a)
         if kind == b'reduce': return Ops(a), b
-        if kind == b'range': return a, AxisType(b)
+        if kind == b'range': return AxisType(b), a
         if kind in (b'storage', b'volatile'):
             return AddrSpace(a + 1), None if b == -1 else b, ctypes.string_at(data).decode() if data.value else None, kind == b'volatile', bool(f.value)
         if kind in (b'stage', b'stage_tuple', b'stage_int'):
@@ -629,7 +629,7 @@ class UOp:
         return UOp._range(*args, ctx=ctx, **kwargs)
 
     @staticmethod
-    def _range(end=..., axis_id=0, axis_type=AxisType.WEAK, *arg, dtype=dtypes.weakint, src=(), ctx=None, bound=...):
+    def _range(end=..., axis_id=0, axis_type=AxisType.LOOP, *arg, dtype=dtypes.weakint, src=(), ctx=None, bound=...):
         if arg or src or dtype != dtypes.weakint:
             raise NotImplementedError('extended range arguments require a typed RANGE builder')
         bound = _required_arg(end, bound, "end", "bound")
