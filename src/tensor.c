@@ -5004,8 +5004,8 @@ static PolyUOp *getitem_root(
     if (!x) return NULL;
   }
 
-  /* Undo view operations on the assigned value and construct the same
-   * per-dimension mask as _getitem's basic write path. No CPU index readback. */
+  /* Restore the assigned slice and its support with identical movements.
+   * Padding inserts zero into the value and false into its mask. */
   int64_t self_shape[POLY_MAX_DIMS], reshape[POLY_MAX_DIMS], begin[POLY_MAX_DIMS],
       extent[POLY_MAX_DIMS];
   int64_t stride[POLY_MAX_DIMS], flip[POLY_MAX_DIMS], padding[POLY_MAX_DIMS][2];
@@ -5026,55 +5026,29 @@ static PolyUOp *getitem_root(
     m++;
   }
   if (m != ndim) return NULL;
-  PolyUOp *vb = poly_uop_reshape(ctx, x, reshape, ndim), *mask = NULL;
-  for (int i = 0; vb && i < ndim; i++) {
-    int64_t shape[POLY_MAX_DIMS];
-    if (poly_tensor_static_shape(ctx, vb, shape) != ndim) return NULL;
-    if (stride[i] != 1) {
-      if (ndim + 1 > POLY_MAX_DIMS || shape[i] > INT64_MAX / stride[i]) return NULL;
-      vb = poly_unsqueeze_axis(ctx, vb, i + 1);
-      int64_t pad[POLY_MAX_DIMS][2] = {{0}};
-      pad[i + 1][1] = stride[i] - 1;
-      vb = vb ? poly_uop_pad(ctx, vb, pad, ndim + 1) : NULL;
-      shape[i] *= stride[i];
-      vb = vb ? poly_uop_reshape(ctx, vb, shape, ndim) : NULL;
-      int64_t shrink[POLY_MAX_DIMS][2];
-      for (int j = 0; j < ndim; j++) {
-        shrink[j][0] = 0;
-        shrink[j][1] = j == i ? extent[i] : shape[j];
-      }
-      vb = vb ? poly_uop_shrink(ctx, vb, shrink, ndim) : NULL;
-    }
-    PolyUOp *idx = poly_arange_default_int(ctx, 0, self_shape[i], 1);
+  PolyUOp *parts[] = {poly_uop_reshape(ctx, x, reshape, ndim),
+                       poly_uop_full_int_dtype(ctx, reshape, ndim, 1, POLY_BOOL)};
+  for (int i = 0; i < ndim; i++) {
+    if (stride[i] == 1) continue;
+    if (ndim == POLY_MAX_DIMS || reshape[i] > INT64_MAX / stride[i]) return NULL;
+    int64_t pad[POLY_MAX_DIMS][2] = {{0}}, shrink[POLY_MAX_DIMS][2] = {{0}};
+    pad[i + 1][1] = stride[i] - 1;
+    reshape[i] *= stride[i];
     for (int j = 0; j < ndim; j++)
-      shape[j] = j == i ? self_shape[i] : 1;
-    idx = idx ? poly_uop_reshape(ctx, idx, shape, ndim) : NULL;
-    PolyUOp *s = poly_uop_const_int(ctx, begin[i]),
-            *e = poly_uop_const_int(ctx, begin[i] + extent[i]);
-    PolyUOp *st = poly_uop_const_int(ctx, stride[i]);
-    /* Determine reversal in source-dimension space, not including None axes. */
-    bool reverse = false;
-    for (int f = 0; f < nf; f++)
-      reverse |= flip[f] == i;
-    PolyUOp *offset =
-        reverse ? poly_uop_sub(ctx, poly_uop_const_int(ctx, begin[i] + extent[i] - 1), idx)
-                : poly_uop_sub(ctx, idx, s);
-    /* ElementwiseMixin.mod emits FLOORMOD directly for integer operands. */
-    PolyUOp *mod = poly_uop_binop(ctx, POLY_OP_FLOORMOD, offset, st);
-    PolyUOp *part = poly_uop_alu2(
-        ctx, POLY_OP_AND,
-        poly_uop_alu2(
-            ctx, POLY_OP_AND, poly_uop_ge(ctx, idx, s), poly_uop_alu2(ctx, POLY_OP_CMPLT, idx, e)
-        ),
-        poly_uop_eq(ctx, mod, poly_uop_const_int(ctx, 0))
-    );
-    mask = mask ? poly_uop_mul(ctx, mask, part) : part;
-    if (!mask) return NULL;
+      shrink[j][1] = j == i ? extent[i] : reshape[j];
+    for (int k = 0; k < 2; k++) {
+      PolyUOp *v = parts[k] ? poly_unsqueeze_axis(ctx, parts[k], i + 1) : NULL;
+      v = v ? poly_uop_pad(ctx, v, pad, ndim + 1) : NULL;
+      v = v ? poly_uop_reshape(ctx, v, reshape, ndim) : NULL;
+      parts[k] = v ? poly_uop_shrink(ctx, v, shrink, ndim) : NULL;
+    }
+    reshape[i] = extent[i];
   }
-  vb = vb ? poly_uop_flip(ctx, vb, flip, nf) : NULL;
-  vb = vb ? poly_uop_pad(ctx, vb, padding, ndim) : NULL;
-  if (!mask) mask = poly_uop0(ctx, POLY_OP_CONST, POLY_BOOL, poly_arg_bool(true));
-  return vb ? poly_uop_where(ctx, mask, vb, self) : NULL;
+  for (int k = 0; k < 2; k++) {
+    PolyUOp *v = parts[k] ? poly_uop_flip(ctx, parts[k], flip, nf) : NULL;
+    if (!v || !(parts[k] = poly_uop_pad(ctx, v, padding, ndim))) return NULL;
+  }
+  return poly_uop_where(ctx, parts[1], parts[0], self);
 }
 
 static PolyTensor *tensor_getitem_impl(
@@ -5220,29 +5194,9 @@ static int tensor_setitem(
     poly_tensor_release(view);
     if (same) return 0;
   }
-  PolyTensor *computed = NULL;
-  if (replace && v->op == POLY_OP_AFTER && v->n_src >= 2 && v->src[1]->op == POLY_OP_STORE &&
-      v->src[1]->n_src == 2) {
-    /* Tensor.__setitem__ unwraps the pending +=/-= write before functional
-     * replacement. Embedding its STORE would assign through the old slice
-     * again and disconnect the computed value's gradient. */
-    PolyUOp *logical = value->uop_logical;
-    if (logical) {
-      if (logical->op != POLY_OP_AFTER || logical->n_src < 2 ||
-          logical->src[1]->op != POLY_OP_STORE || logical->src[1]->n_src != 2)
-        return -1;
-      logical = logical->src[1]->src[1];
-    }
-    computed = poly_tensor_create_result(
-        ctx, &value, 1, logical, v->src[1]->src[1], POLY_TENSOR_VALUE, value->device
-    );
-    if (!computed) return -1;
-    value = computed;
-  }
   PolyTensor *out = tensor_getitem_impl(
       ctx, self, kinds, starts, sizes, steps, indices, n, (replace || advanced) ? value : NULL
   );
-  if (computed) poly_tensor_release(computed);
   if (!out) return -1;
   int result = -1;
   if (replace)

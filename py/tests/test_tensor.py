@@ -5820,6 +5820,49 @@ class TestIndexedOwners:
         x[1:7:2] = Tensor([10., 20., 30.])
         np.testing.assert_array_equal(x.numpy(), [0, 10, 2, 20, 4, 30, 6, 7])
 
+    @pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+    @pytest.mark.parametrize('row_first', [False, True])
+    def test_setitem_uses_pending_random_draw(self, logical, row_first):
+        with Runtime(device='CPU', logical=logical) as rt:
+            z, row = rt.Tensor.rand(8, 8), rt.Tensor.rand(8)
+            z[:3] = row
+            (row if row_first else z).realize()
+            rt.Tensor.rand(8).realize()
+            np.testing.assert_array_equal(z.numpy()[:3], np.broadcast_to(row.numpy(), (3, 8)))
+
+    @pytest.mark.parametrize('partial', [False, True])
+    def test_setitem_consumes_written_row_once(self, partial):
+        row, z = Tensor([1., 2., 3., 4.]).realize(), Tensor.ones(3, 4)
+        if partial:
+            row[1:3] = Tensor([5., 6.])
+        else:
+            row.assign(row + 1)
+        z[:2] = row
+        row.realize()
+        expected = [1., 5., 6., 4.] if partial else [2., 3., 4., 5.]
+        np.testing.assert_array_equal(z.numpy(), [expected, expected, [1.] * 4])
+        np.testing.assert_array_equal(row.numpy(), expected)
+
+    def test_setitem_preserves_pending_row_gradient(self):
+        data = Tensor([1., 2., 3., 4.]).realize()
+        z, row = Tensor.ones(3, 4), data * 2
+        row.assign(row + 1)
+        z[:2] = row
+        dr, dx = z.sum().gradient(row, data)
+        np.testing.assert_array_equal(dr.numpy(), [2.] * 4)
+        np.testing.assert_array_equal(dx.numpy(), [4.] * 4)
+        np.testing.assert_array_equal(z.numpy(), [[3., 5., 7., 9.]] * 2 + [[1.] * 4])
+
+    def test_setitem_fuses_unstored_row(self):
+        with Runtime(device='CPU') as rt:
+            data = rt.Tensor([1., 2., 3., 4.]).realize()
+            z = rt.Tensor(np.ones((3, 4), np.float32)).realize() * 2
+            z[:2] = data * 2 + 1
+            before = rt.GlobalCounters.kernel_count
+            z.realize()
+            assert rt.GlobalCounters.kernel_count - before == 1
+            np.testing.assert_array_equal(z.numpy(), [[3., 5., 7., 9.]] * 2 + [[2.] * 4])
+
     def test_advanced_setitem_last_duplicate_wins(self):
         x = Tensor([0., 1., 2., 3.])
         x[Tensor([1, 1, 3])] = Tensor([7., 8., 9.])

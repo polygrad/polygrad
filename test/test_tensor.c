@@ -6952,6 +6952,48 @@ TEST(tensor, indexed_write_replaces_uninitialized_value) {
   PASS();
 }
 
+TEST(tensor, functional_slice_uses_both_pending_random_roots) {
+  for (int policy = POLY_LOGICAL_NEVER; policy <= POLY_LOGICAL_UNTIL_REALIZE; policy++) {
+    PolyCtx *ctx = poly_ctx_new();
+    ASSERT_INT_EQ(poly_ctx_set_logical_policy(ctx, (PolyLogicalPolicy)policy), 0);
+    int dt = poly_dtype_id_by_name("float32");
+    float got[64];
+    PolyTensor *x = poly_tensor_full_float_by_id(
+        ctx, (int64_t[]){8, 8}, 2, 1, dt, POLY_DEVICE_CPU, true, false
+    );
+    PolyTensor *v = poly_tensor_rand(ctx, (int64_t[]){8}, 1, POLY_FLOAT32, POLY_DEVICE_CPU, 1);
+    ASSERT_NOT_NULL(v);
+    float row[8];
+    PolyUOp *zero = poly_uop_const_int(ctx, 0);
+    ASSERT_NOT_NULL(x);
+    ASSERT_INT_EQ(
+        poly_tensor_setitem(
+            ctx, x, (int[]){POLY_INDEX_SLICE, POLY_INDEX_SLICE}, (PolyUOp *[]){zero, zero},
+            (PolyUOp *[]){poly_uop_const_int(ctx, 3), poly_uop_const_int(ctx, 8)},
+            (int64_t[]){1, 1}, (PolyTensor *[]){NULL, NULL}, 2, v
+        ),
+        0
+    );
+    ASSERT_INT_EQ(x->uop_physical->op, POLY_OP_WHERE);
+    ASSERT_INT_EQ(x->uop_physical->src[0]->op, POLY_OP_PAD);
+    ASSERT_TRUE(poly_dtype_eq(x->uop_physical->src[0]->dtype, POLY_BOOL));
+    ASSERT_TRUE(poly_uop_reachable(ctx, x->uop_physical, v->uop_physical));
+    if (policy != POLY_LOGICAL_NEVER)
+      ASSERT_TRUE(poly_uop_reachable(ctx, x->uop_logical, v->uop_logical));
+    PolyTensor *loss = poly_tensor_sum(ctx, x, (int64_t[]){0, 1}, 2, false);
+    PolyTensor *grad = poly_tensor_gradient(ctx, loss, v);
+    float dv[8];
+    ASSERT_INT_EQ(poly_tensor_read(ctx, grad, dv, sizeof(dv)), 0);
+    for (int i = 0; i < 8; i++) ASSERT_FLOAT_EQ(dv[i], 3, 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, x, got, sizeof(got)), 0);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, v, row, sizeof(row)), 0);
+    poly_ctx_destroy(ctx);
+    for (int i = 0; i < 64; i++)
+      ASSERT_FLOAT_EQ(got[i], (i < 24 ? row[i % 8] : 1), 0);
+  }
+  PASS();
+}
+
 TEST(tensor, indexed_write_uses_empty_destination) {
   PolyCtx *ctx = poly_ctx_new();
   float values[] = {7, 9}, got[4];

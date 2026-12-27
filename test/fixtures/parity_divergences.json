@@ -25,6 +25,22 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-130",
+      "status": "approved",
+      "stages": ["tensor"],
+      "area": "Boolean masks for functional slice writes",
+      "tinygrad": "v0.15 computes destination membership from coordinate ranges and remainders.",
+      "polygrad": "Apply the same padding, stride and flip to a boolean mask and the assigned values. Preserve a pending STORE on the right-hand side. Assigning a row with a pending write takes two kernels, as in v0.15.",
+      "rationale": "This keeps the written row differentiable, uses each random draw once and avoids a second indexing formula. The reversed case also uses the native FLIP in PG-DIV-128.",
+      "approval": "User approved the boolean mask and exact graph comparisons on 2026-12-27.",
+      "evidence": ["src/tensor.c:getitem_root", "test/test_tensor.c:functional_slice_uses_both_pending_random_roots", "py/tests/test_tensor.py:test_setitem_preserves_pending_row_gradient", "js/test/test_tensor.js"],
+      "graph_pairs": {
+        "indexed_owner_write_advanced": {"tinygrad": "ee93eb9f697c10f952228cadf1587d30bfd4a1588245509801bc6209cf409921", "polygrad": "c19af6335a24bef3f9a4cb7c0125497711794e699a2b32b835d487c19b186b59"},
+        "indexed_owner_write_lazy": {"tinygrad": "bb363542ce9b29882fd958e505ac55389e9c4564ee7e104c40bbe5dd4e0c6219", "polygrad": "79613c09e4e2fd703c7218f11bbdfe9221c7609d10554e6c374bdd1a9ab8a4f4"},
+        "indexed_owner_write_permuted": {"tinygrad": "beeb832ddec47bc57023b5824c3f7b346c2c1b0c720a884704dfbf9783fef3d9", "polygrad": "62592c9b82206952889b1b677ebb3f25c187c66f6e59d4b5b3df3c0aaec59a87"}
+      }
+    },
+    {
       "id": "PG-DIV-129",
       "status": "approved",
       "stages": ["execution"],
@@ -51,7 +67,6 @@
         "default_dtype_float64_indexed_write": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
         "default_dtype_float64_sort": {"tinygrad": "592547e2ab4c494c4c615afe97df3a8b908fcbf5978fc09e493407e43a4db338", "polygrad": "131bb5de284d650ec656ec0bf444331a4707db7a3b96d3f3e1f3dbf2c0fc6243"},
         "flip": {"tinygrad": "0083648c46d198dc8fa7774a442ed407a8ee81817de1bca8a607d4e41dc7a005", "polygrad": "8e13b7f90d9eb69f89ab654ed84e13bf0ce9159440d6714250037983423d7953"},
-        "indexed_owner_write_lazy": {"tinygrad": "bb363542ce9b29882fd958e505ac55389e9c4564ee7e104c40bbe5dd4e0c6219", "polygrad": "7057dfad9984b4c8ba48cefe201aaa8f33179254fe44afe8fd66e3e7c085eb7e"},
         "indexed_owner_write_strided": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
         "sort_integral_first_axis": {"tinygrad": "bda1d626076bf326c3e6e8e39dadfcbb42686f92a790db1805f5c56a9053f1e0", "polygrad": "2d966f7f1d9ec8673ef9624c8b8835b98890e344f60395de612d0440ccecb626"},
         "spatial_owner_transpose": {"tinygrad": "3692314df5eb71df641effe31640a42e4eed4ecb540933066dbb3afe04c815fb", "polygrad": "f2bd95c259540914d537674a8044f5ac436bec7144ee314503114245ed728054"},

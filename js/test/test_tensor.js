@@ -434,6 +434,13 @@ async function runTensorTests(pg, createRuntime) {
     }
   }))
 
+  await test('indexed write uses the same pending random draw', isolatedRuntime(async rt => {
+    const z = rt.Tensor.ones(3, 2), row = rt.Tensor.rand(2)
+    z.setitem({stop: 2}, row)
+    const result = await z.toArrayAsync(), values = await row.toArrayAsync()
+    assertClose(result, [...values, ...values, 1, 1], 0)
+  }))
+
   await test('indexed writes keep empty storage and reject repeated rows', isolatedRuntime(async rt => {
     const T = rt.Tensor, rows = new T([[1, 2], [3, 4]], {dtype:'float32'})
     const x = await T.empty([2, 3, 2], {dtype:'float32'}).realizeAsync()
