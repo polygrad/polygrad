@@ -7560,6 +7560,37 @@ TEST(codegen, webgpu_decomposes_exact_uint64_bigint_const_to_u32_lanes) {
   PASS();
 }
 
+TEST(codegen, emulated_division_keeps_zero_guard_before_word_splitting) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *zero = poly_uop_const_int(ctx, 0), *addr[3];
+  for (int i = 0; i < 3; i++)
+    addr[i] = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_UINT64, 1, i), &zero, 1);
+  PolyUOp *q =
+      poly_uop_alu2(ctx, POLY_OP_CDIV, poly_uop_load(ctx, addr[1]), poly_uop_load(ctx, addr[2]));
+  PolyUOp *store = poly_uop_store(ctx, addr[0], q);
+  PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "word_div");
+  int previous = poly_get_emulated_dtypes();
+  ASSERT_INT_EQ(poly_set_emulated_dtypes(1 << poly_dtype_id_by_name("long")), 0);
+  PolyRewriteOpts opts = {.caps = poly_c_renderer_caps(), .device = POLY_DEVICE_CPU};
+  PolyUOp *lowered = poly_full_rewrite_to_sink_ex(ctx, sink, opts);
+  poly_set_emulated_dtypes(previous);
+  ASSERT_NOT_NULL(lowered);
+  int n = 0;
+  PolyUOp **ops = poly_do_linearize(ctx, lowered, &n);
+  ASSERT_NOT_NULL(ops);
+  /* No native divide remains for the C renderer to guard. */
+  ASSERT_INT_EQ(count_lin_ops(ops, n, POLY_OP_CDIV), 0);
+  uint64_t out = 1, a = UINT64_MAX, b = 0;
+  void *args[] = {&out, &a, &b};
+  bool valid = poly_interp_eval(ctx, ops, n, args, 3) == 0 && out == 0;
+  b = 3;
+  valid &= poly_interp_eval(ctx, ops, n, args, 3) == 0 && out == a / b;
+  free(ops);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  PASS();
+}
+
 TEST(codegen, webgpu_decomposes_long_divmod_without_shift32) {
   struct {
     PolyDType dtype;

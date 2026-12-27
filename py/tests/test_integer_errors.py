@@ -90,6 +90,19 @@ def test_integer_division_and_remainder(device, operation):
     assert result.returncode == 0, f'exit={result.returncode}\n{result.stdout}\n{result.stderr}'
 
 
+@pytest.mark.parametrize("dtype,mode", [("int64", "trunc"), ("uint64", "floor")])
+def test_word_division_replay_with_zero(dtype, mode):
+    import numpy as np
+    from polygrad import Context, Runtime
+
+    with Runtime(device="CPU") as rt, Context(EMULATED_DTYPES="long"):
+        divide = rt.jit(lambda x, d: x.div(d, rounding_mode=mode).realize())
+        x = rt.Tensor([7, 13, 9, 24], dtype=dtype).realize()
+        for d in (1, 2, 0, 3):
+            y = rt.Tensor([d, 2, d, 3], dtype=dtype).realize()
+            np.testing.assert_array_equal(divide(x, y).numpy(), [7 // d if d else 0, 6, 9 // d if d else 0, 8])
+
+
 if __name__ == '__main__':
     import resource
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

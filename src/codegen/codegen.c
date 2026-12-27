@@ -6948,6 +6948,8 @@ static PolyUOp *guard_zero_divisor(PolyCtx *ctx, PolyUOp *u, const PolyBindings 
   /* C scalar and Wasm conditional expressions can bypass the instruction.
    * For a negative numerator the signed floor adjustment must also be
    * skipped when the divisor is zero. */
+  /* Word decomposition removes the divide before native guards can run. */
+  if (caps && dt.bitsize == 64 && !caps->has_int64) caps = NULL;
   bool x86 = caps && caps->has_simd_int;
   if (caps && caps->device &&
       (!strcmp(caps->device, "WASM") ||
@@ -7491,6 +7493,8 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
 
   /* v0.15 codegen/__init__.py:355-358. Run once after fold_where_closure
    * and before floor correction. The guarded range can still span zero. */
+  if (emulated_mask && (emulated_mask & (1 << poly_dtype_id_by_name("long"))))
+    opts.caps.has_int64 = false;
   sink = poly_prepare_alu(ctx, sink, &opts.caps);
   poly_debug_stage_graph(ctx, "prepare alu operands", sink);
   POLY_REWRITE_CHECK("prepare alu operands");
