@@ -4339,6 +4339,37 @@ TEST(tensor, function_builds_ordered_logical_and_physical_value_calls) {
   PASS();
 }
 
+TEST(tensor, function_captures_pending_update_with_bound_scalar_once) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  PolyTensor *w = logical_policy_tensor_from_f32(ctx, (float[]){1, 2}, 2, shape, 1);
+  PolyTensor *x = logical_policy_tensor_from_f32(ctx, (float[]){10, 20}, 2, shape, 1);
+  PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(4), POLY_INT32, 1, false);
+  PolyUOp *two = poly_uop_bind(ctx, n, 2);
+  PolyTensor *step =
+      poly_tensor_create_with_roots(ctx, two, two, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  step = poly_tensor_cast(ctx, step, POLY_FLOAT32);
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, w, poly_tensor_alu2(ctx, POLY_OP_ADD, w, step)), w);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, x, w), *out = NULL;
+  ASSERT_INT_EQ(
+      poly_tensor_function(
+          ctx, &sum, 1, &x->uop_logical, &x->uop_physical, 1, "add_weight", true, true, false, &out
+      ),
+      0
+  );
+  /* The caller owns the pending write. The function only reads its result. */
+  PolyUOp *fn = out->uop_physical->src[0];
+  ASSERT_INT_EQ(fn->n_src, 3);
+  ASSERT_PTR_EQ(fn->src[2], w->uop_physical);
+  float data[2];
+  ASSERT_INT_EQ(read_tensor_f32(ctx, out, data, 2), 0);
+  ASSERT_FLOAT_EQ(data[1], 24, 0);
+  ASSERT_INT_EQ(read_tensor_f32(ctx, w, data, 2), 0);
+  ASSERT_FLOAT_EQ(data[1], 4, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, function_uses_pre_body_input_occurrences) {
   /* Tinygrad 2026-08-22/a9069c177a9d function.py:43-46 snapshots call_uops
    * before executing a body that may assign into a captured Tensor. */

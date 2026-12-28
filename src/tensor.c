@@ -1319,16 +1319,21 @@ static bool tensor_function_frame_push(
   return true;
 }
 
-static bool tensor_function_contains_op(PolyUOp *root, PolyOps op) {
+static bool tensor_function_implicit_storage(PolyUOp *root) {
   int n = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(NULL, root, &n);
+  PolyUOp **topo = poly_uop_toposort_ex_alloc(NULL, root, &n, NULL, false);
   if (!topo) return false;
   bool found = false;
-  for (int i = 0; i < n; i++)
-    if (topo[i] && topo[i]->op == op) {
-      found = true;
+  for (int i = 0; i < n; i++) {
+    /* A bound variable has slot -1. Only positional PARAMs put the
+     * computation inside the function. Capture a caller's write intact. */
+    if (topo[i]->op == POLY_OP_PARAM &&
+        !(poly_uop_is_variable(topo[i]) && topo[i]->arg.param->slot == -1)) {
+      found = false;
       break;
     }
+    if (topo[i]->op == POLY_OP_BUFFER) found = true;
+  }
   poly_uop_toposort_free(topo);
   return found;
 }
@@ -1392,8 +1397,7 @@ static PolyUOp *tensor_function_capture_match(PolyTensorFunctionCapture *capture
   if (!capture || !u) return NULL;
   bool direct = u->op == POLY_OP_BUFFER;
   bool boundary = (u->op == POLY_OP_AFTER || poly_uop_is_contiguous(u)) &&
-                  !tensor_function_contains_op(u, POLY_OP_PARAM) &&
-                  tensor_function_contains_op(u, POLY_OP_BUFFER);
+                  tensor_function_implicit_storage(u);
   if (!direct && !boundary) return NULL;
   PolyUOp *buf = tensor_function_buf_uop(u);
   if (!buf || tensor_function_is_invalid_output(capture, buf)) return NULL;
@@ -1562,10 +1566,13 @@ static int tensor_function_build_surface(
     if (!rewritten) goto done;
     subbed[i] = rewritten;
   }
-  if (!allow_implicit && capture.n_call_uops > n_explicit) {
-    rc = -2;
-    goto done;
-  }
+  /* v0.15 gates implicit buffers, not pending AFTER or STAGE values. */
+  if (!allow_implicit)
+    for (int i = n_explicit; i < capture.n_call_uops; ++i)
+      if (capture.call_uops[i]->op == POLY_OP_BUFFER || capture.call_uops[i]->op == POLY_OP_ALLOC) {
+        rc = -2;
+        goto done;
+      }
 
   PolyUOp *body = poly_uop(ctx, POLY_OP_TUPLE, POLY_VOID, subbed, n_roots, poly_arg_none());
   PolyUOp **function_src = malloc((size_t)(capture.n_call_uops + 1) * sizeof(*function_src));

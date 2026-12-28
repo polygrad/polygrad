@@ -148,6 +148,32 @@ def test_function_implicit_capture_is_explicitly_gated():
         accepted(Tensor([1.0, 2.0]).realize()).numpy(), [11.0, 22.0])
 
 
+@pytest.mark.parametrize("precompile", [False, True])
+def test_implicit_symbolic_assign_runs_once(precompile):
+    weight = Tensor([1., 2., 3.]).realize()
+    weight.assign(weight + Tensor(UOp.variable("n", 1, 4).bind(2)))
+
+    @function(allow_implicit=True, precompile=precompile)
+    def add(x):
+        return x + weight
+
+    x = Tensor([10., 20., 30.]).realize()
+    a, b = add(x), add(x * 2)
+    a.realize(b)
+    np.testing.assert_array_equal(a.numpy(), [13., 24., 35.])
+    np.testing.assert_array_equal(b.numpy(), [23., 44., 65.])
+    np.testing.assert_array_equal(add(x).numpy(), [13., 24., 35.])
+    np.testing.assert_array_equal(weight.numpy(), [3., 4., 5.])
+
+
+def test_implicit_pending_values_are_not_raw_buffers():
+    a = Tensor([1, 2, 3])
+    a += 1
+    c = Tensor([2, 2, 2]).contiguous()
+    add = function(lambda b: a + b + c)
+    np.testing.assert_array_equal(add(Tensor([10, 20, 30]).realize()).numpy(), [14, 25, 36])
+
+
 def test_precompiled_view_needs_only_a_physical_root():
     from polygrad import Runtime, dtypes
     with Runtime(device="CPU", logical="never") as rt:

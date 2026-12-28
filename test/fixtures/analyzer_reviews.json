@@ -299,7 +299,7 @@
       "src/selection.c": "f5196fee99864fc4dce0bac158deef721ecb64792916439358004797b7c41dfe",
       "src/selftest.c": "d8872903eb43362687f669d82c4fdf4bef740ae5f4943dbb8f7f00a470dfc02b",
       "src/shape.c": "4d1764fa3c2c76a350184a437d16f6d7214419d535b458db1460e4269670eb1f",
-      "src/tensor.c": "b68fc0c476c116e3ba383384ade068e9d08bd51ebe1c799761497dc38676be63",
+      "src/tensor.c": "de5dc2cb896757e123c6f405891c62563f4d21f10a304bf903f54120f2eb2fcb",
       "src/tensor.h": "db046209232af3545d7a6e09075c9fbbd004095a8f0f6955a0a6b64b26e41a56",
       "src/tensor_internal.h": "03dccf9c955ae35756a01104d2e826e4baa06dcbbbe7e5d92c83902560625357",
       "src/tokenizer.c": "9dd82291032cee78f3f2a576ea5ce84432861a1eac657a0302bd731a5b0476cc",
@@ -951,7 +951,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9612,
+      "line": 9619,
       "column": 16,
       "message": "Assigned value is garbage or undefined",
       "checker": "core.uninitialized.Assign",
@@ -960,7 +960,7 @@
     },
     {
       "path": "src/tensor.c",
-      "line": 9865,
+      "line": 9872,
       "column": 22,
       "message": "The left operand of '>' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",
