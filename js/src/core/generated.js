@@ -452,6 +452,7 @@ module.exports = (Module, callWithInt64, callWithArrays, callTensorOutputs) => (
   poly_uop_cosh: (a0, a1) => Module._poly_uop_cosh((a0 || 0), (a1 || 0)),
   poly_uop_cross_entropy: (a0, a1, a2, a3) => Module._poly_uop_cross_entropy((a0 || 0), (a1 || 0), (a2 || 0), Number(a3)),
   poly_uop_cumalu: (a0, a1, a2, a3) => Module._poly_uop_cumalu((a0 || 0), (a1 || 0), Number(a2), Number(a3)),
+  poly_uop_custom_gradient_bind: (a0, a1) => Module._poly_uop_custom_gradient_bind((a0 || 0), (a1 || 0)),
   poly_uop_custom_gradient_outputs: (a0, a1) => Module._poly_uop_custom_gradient_outputs((a0 || 0), (a1 || 0)),
   poly_uop_detach: (a0, a1) => Module._poly_uop_detach((a0 || 0), (a1 || 0)),
   poly_uop_digamma: (a0, a1) => Module._poly_uop_digamma((a0 || 0), (a1 || 0)),

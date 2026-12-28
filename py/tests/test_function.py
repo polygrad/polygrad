@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from polygrad import Tensor, UOp, dtypes, function
+from polygrad.uop.ops import KernelInfo
 
 
 def _op_counts(*roots):
@@ -374,3 +375,71 @@ def test_equal_call_results_are_distinct_gradient_targets(precompile):
     for result, value in zip((a + 3 * b).sum().gradient(a, b, x), (1, 3, 8)):
         np.testing.assert_array_equal(result.numpy(), [value, value])
     np.testing.assert_array_equal((a + 3 * a).sum().gradient(a)[0].numpy(), [4, 4])
+
+
+def test_custom_kernel_stops_at_discrete_or_detached_input():
+    def kernel(out, a):
+        return out[0].store(a[0].cast(out.dtype)).sink(arg=KernelInfo(name="copy"))
+
+    x = Tensor([3.5])
+    for v in (x < 4, x.int(), x.detach()):
+        y = Tensor.empty(1).custom_kernel(v.contiguous(), fxn=kernel)[0]
+        np.testing.assert_array_equal((y + x).sum().gradient(x)[0].numpy(), [1.])
+
+
+@pytest.mark.parametrize('precompile', [False, True])
+@pytest.mark.parametrize('n', [1, 2])
+def test_function_custom_kernel_gradients(precompile, n):
+    def kernel(*args):
+        *outputs, x = args
+        i = UOp.range(x.shape[0], 0)
+        return UOp.group(*(o[i].store(x[i] * float(k + 2)) for k, o in enumerate(outputs))).end(i).sink(
+            arg=KernelInfo(name='scale'))
+
+    def grad(*grads, call=None):
+        if call is None:
+            grads = grads[:-1]
+        dx = sum(Tensor(g) * float(k + 2) for k, g in enumerate(grads))
+        return (None,) * n + (dx.uop,)
+
+    @function(precompile=precompile, precompile_backward=True)
+    def scale(x):
+        outs = [Tensor.invalids(*x.shape, dtype=x.dtype) for _ in range(n)]
+        return tuple(Tensor.custom_kernel(*outs, x, fxn=kernel, grad_fxn=grad)[:n])
+
+    x = Tensor([1., 2., 3.]).realize()
+    outs = scale(x)
+    dx, = sum(out.sum() for out in outs).gradient(x)
+    np.testing.assert_array_equal(dx.numpy(), [2 if n == 1 else 5] * 3)
+    for k, out in enumerate(outs):
+        np.testing.assert_array_equal(out.numpy(), np.arange(1, 4) * (k + 2))
+
+
+@pytest.mark.parametrize('precompile', [False, True])
+@pytest.mark.parametrize('realize', [False, True])
+def test_custom_kernel_writes_caller_storage_but_keeps_local_storage_private(precompile, realize):
+    def write(out, src):
+        i = UOp.range(src.shape[0], 0)
+        return out[i].store(src[i] * 2.).end(i).sink(arg=KernelInfo(name='write'))
+
+    state = Tensor.empty(3)
+    if realize:
+        state.realize()
+
+    @function(precompile=precompile, allow_implicit=True)
+    def update(x):
+        return Tensor.custom_kernel(state, x, fxn=write)[0]
+
+    @function(precompile=precompile)
+    def local(x):
+        return Tensor.custom_kernel(Tensor.empty_like(x), x, fxn=write)[0]
+
+    a, b = Tensor([1., 2., 3.]).realize(), Tensor([3., 4., 5.]).realize()
+    update(a).realize()
+    np.testing.assert_array_equal(state.numpy(), [2, 4, 6])
+    lhs, rhs = local(a), local(b)
+    Tensor.realize(lhs, rhs)
+    np.testing.assert_array_equal(lhs.numpy(), [2, 4, 6])
+    np.testing.assert_array_equal(rhs.numpy(), [6, 8, 10])
+    update(b).realize()
+    np.testing.assert_array_equal(state.numpy(), [6, 8, 10])

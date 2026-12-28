@@ -31,27 +31,6 @@
 
 /* Local helpers */
 
-PolyUOp *poly_uop_custom_gradient_outputs(PolyCtx *ctx, PolyUOp *root) {
-  if (!ctx || !root) return NULL;
-  int count = 0, selected = 0;
-  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &count);
-  if (!topo) return NULL;
-  for (int i = 0; i < count; i++) {
-    PolyUOp *after = topo[i];
-    if (after->op != POLY_OP_AFTER || after->n_src != 2) continue;
-    PolyUOp *call = after->src[1];
-    if (call->op != POLY_OP_CALL || !call->n_src || call->src[0]->op != POLY_OP_SINK) continue;
-    for (int j = 1; j < call->n_src; j++)
-      if (call->src[j] == after->src[0]) {
-        topo[selected++] = after;
-        break;
-      }
-  }
-  PolyUOp *out = poly_uop_sink_n(ctx, topo, selected);
-  free(topo);
-  return out;
-}
-
 /* Current pm_gradient writes ordinary Python literals into ElementwiseMixin
  * expressions. UOp.ufix creates a weak CONST and _broadcasted keeps the
  * promoted literal weak (mixin/gradient.py:49-62,
@@ -197,74 +176,126 @@ void poly_test_grad_target_walk_fail_alloc(bool fail) {
 }
 #endif
 
-/* Compute the subset of topo[] that lies on paths from any target to root.
- * Skips DETACH nodes. Caller frees the filtered array; NULL means failure,
- * while a non-NULL array with zero entries is a valid empty walk. */
+/* v0.15 compute_gradient: seed the needed set with continuous targets.
+ * Only their differentiable consumers enter the reverse walk. */
+static bool discrete(PolyUOp *u) {
+  return poly_dtype_is_int(u->dtype) || poly_dtype_is_bool(u->dtype);
+}
+
 static PolyUOp **deepwalk(
-    PolyCtx *ctx,
     PolyUOp **topo,
     int n_topo,
     PolyUOp **targets,
     int n_targets,
     int *n_out
 ) {
-  PolyMap *target_set = poly_map_new((size_t)n_targets * 2 + 16);
-  if (!target_set) return NULL;
-  for (int i = 0; i < n_targets; i++)
-    poly_map_set(target_set, poly_ptr_hash(targets[i]), targets[i], targets[i], poly_ptr_eq);
-
-  /* Forward pass: mark nodes whose sources lead to any target */
-  PolyMap *in_path = poly_map_new((size_t)n_topo * 2 + 16);
-  if (!in_path) {
-    poly_map_destroy(target_set);
-    return NULL;
-  }
-  for (int i = 0; i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    /* _deepwalk marks ancestors of targets, not targets merely by identity.
-     * Keep DETACH in the path map but exclude it from the reverse walk. */
-    bool on_path = false;
-    for (int j = 0; j < u->n_src; j++) {
-      PolyUOp *s = u->src[j];
-      if (poly_map_get(target_set, poly_ptr_hash(s), s, poly_ptr_eq) ||
-          poly_map_get(in_path, poly_ptr_hash(s), s, poly_ptr_eq)) {
-        on_path = true;
-        break;
-      }
-    }
-    if (on_path) poly_map_set(in_path, poly_ptr_hash(u), u, u, poly_ptr_eq);
-  }
-
-  PolyUOp **result = malloc((size_t)n_topo * sizeof(PolyUOp *));
+  *n_out = 0;
 #ifdef POLY_TESTING
-  if (target_walk_fail_alloc) {
-    free(result);
-    result = NULL;
-  }
+  if (target_walk_fail_alloc) return NULL;
 #endif
-  if (!result) {
-    poly_map_destroy(target_set);
-    poly_map_destroy(in_path);
-    *n_out = 0;
+  PolyUOp **walk = malloc((size_t)n_topo * sizeof(*walk));
+  if (!walk) return NULL;
+  PolyMap *needed = poly_map_new((size_t)n_topo * 2 + 16);
+  if (!needed) {
+    free(walk);
     return NULL;
   }
-  int count = 0;
+  for (int i = 0; i < n_targets; i++)
+    if (!discrete(targets[i]))
+      poly_map_set(needed, poly_ptr_hash(targets[i]), targets[i], targets[i], poly_ptr_eq);
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *u = topo[i];
-    if (u->op != POLY_OP_DETACH && poly_map_get(in_path, poly_ptr_hash(u), u, poly_ptr_eq))
-      result[count++] = u;
+    if (u->op == POLY_OP_DETACH || discrete(u)) continue;
+    for (int j = 0; j < u->n_src; j++) {
+      PolyUOp *src = u->src[j];
+      if (!poly_map_get(needed, poly_ptr_hash(src), src, poly_ptr_eq)) continue;
+      poly_map_set(needed, poly_ptr_hash(u), u, u, poly_ptr_eq);
+      walk[(*n_out)++] = u;
+      break;
+    }
   }
-
-  poly_map_destroy(target_set);
-  poly_map_destroy(in_path);
-  *n_out = count;
-  return result;
+  poly_map_destroy(needed);
+  return walk;
 }
 
 static bool grad_walk_contains(PolyUOp **walk, int n_walk, PolyUOp *u) {
   for (int i = 0; i < n_walk; i++)
     if (walk[i] == u) return true;
   return false;
+}
+
+static PolyUOp *custom_outputs(
+    PolyCtx *ctx,
+    PolyUOp **topo,
+    int count,
+    PolyUOp **walk,
+    int n_walk
+) {
+  int selected = 0;
+  for (int i = 0; i < count; i++) {
+    PolyUOp *after = topo[i];
+    if (after->op != POLY_OP_AFTER || after->n_src != 2) continue;
+    PolyUOp *call = after->src[1];
+    if (call->op != POLY_OP_CALL || !call->n_src || call->src[0]->op != POLY_OP_SINK) continue;
+    if (walk && !grad_walk_contains(walk, n_walk, call)) continue;
+    for (int j = 1; j < call->n_src; j++)
+      if (call->src[j] == after->src[0]) {
+        topo[selected++] = after;
+        break;
+      }
+  }
+  PolyUOp *out = poly_uop_sink_n(ctx, topo, selected);
+  free(topo);
+  return out;
+}
+
+PolyUOp *poly_uop_custom_gradient_outputs(PolyCtx *ctx, PolyUOp *root) {
+  if (!ctx || !root) return NULL;
+  int count = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, root, &count);
+  return topo ? custom_outputs(ctx, topo, count, NULL, 0) : NULL;
+}
+
+/* Host gradients must see the actual input expressions, never callee-local
+ * PARAMs. Leave each opaque kernel body and the forward graph intact. */
+static PolyUOp *bind_gradient_call(PolyCtx *ctx, PolyUOp *u, const PolyBindings *bindings) {
+  if (u->op == POLY_OP_FUNCTION) {
+    PolyUOp *body = poly_uop_resolve_function(ctx, u);
+    if (!body) *(bool *)poly_graph_rewrite_userctx() = true;
+    return body;
+  }
+  if (u->n_src != 1 || u->src[0]->op != POLY_OP_TUPLE || u->arg.kind != POLY_ARG_INT ||
+      u->arg.i < 0 || u->arg.i >= u->src[0]->n_src)
+    return NULL;
+  PolyUOp *value = u->src[0]->src[u->arg.i];
+  /* An output can itself be a target, distinct from its input or a sibling. */
+  return poly_uop_tagged_arg(ctx, POLY_OP_NOOP, u->dtype, &value, 1, u->arg, u->tag, u->tag_arg);
+}
+
+PolyUOp *poly_uop_custom_gradient_bind(PolyCtx *ctx, PolyUOp *scope) {
+  if (!ctx || !scope || scope->op != POLY_OP_SINK || !scope->n_src) return NULL;
+  static _Thread_local PolyPatternMatcher *pm;
+  if (!pm) {
+    PolyRule rules[] = {
+        {poly_upat_op(POLY_OP_FUNCTION, NULL, 0, "fn"), bind_gradient_call},
+        {poly_upat_op(POLY_OP_GETTUPLE, NULL, 0, "out"), bind_gradient_call}};
+    pm = poly_pm_thread_cache_scoped(&pm, poly_pm_new(rules, 2));
+    if (!pm) return NULL;
+  }
+  bool failed = false;
+  PolyUOp *bound = poly_graph_rewrite_ctx_ex2(ctx, scope, pm, &failed, true, false);
+  if (!bound || failed) return NULL;
+  int n = 0, n_walk = 0;
+  PolyUOp **topo = poly_uop_toposort_alloc(ctx, bound->src[0], &n);
+  if (!topo) return NULL;
+  PolyUOp **walk = deepwalk(topo, n, bound->src + 1, bound->n_src - 1, &n_walk);
+  if (!walk) {
+    free(topo);
+    return NULL;
+  }
+  PolyUOp *outputs = custom_outputs(ctx, topo, n, walk, n_walk);
+  free(walk);
+  return outputs ? poly_uop_sink_n(ctx, (PolyUOp *[]){bound, outputs}, 2) : NULL;
 }
 
 /* v0.15 call_gradient orders free Variables before numbered inputs.
@@ -572,7 +603,7 @@ static PolyMap *compute_gradient(
   int n_walk = n_topo;
   bool walk_owned = false;
   if (targets && n_targets > 0) {
-    walk = deepwalk(ctx, topo, n_topo, targets, n_targets, &n_walk);
+    walk = deepwalk(topo, n_topo, targets, n_targets, &n_walk);
     walk_owned = true;
     if (!walk) {
       poly_ctx_scratch_rewind(ctx, scratch);

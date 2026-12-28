@@ -732,10 +732,14 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_full_uint_by_id
         fn.restype = ctypes.c_void_p
         fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_int, ctypes.c_uint64, ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_bool]
-    if only is None or only == 'poly_tensor_function':
-        fn = lib.poly_tensor_function
+    if only is None or only == 'poly_tensor_function_at':
+        fn = lib.poly_tensor_function_at
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_char_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p)]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_char_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_bool, ctypes.POINTER(ctypes.c_void_p)]
+    if only is None or only == 'poly_tensor_function_begin':
+        fn = lib.poly_tensor_function_begin
+        fn.restype = ctypes.c_int64
+        fn.argtypes = [ctypes.c_void_p]
     if only is None or only == 'poly_tensor_getitem':
         fn = lib.poly_tensor_getitem
         fn.restype = ctypes.c_void_p

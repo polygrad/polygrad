@@ -38,13 +38,14 @@ function createBoundFunction(runtime) {
       }
       try {
         visit([this === runtime ? null : this, args])
+        const start = ffi.poly_tensor_function_begin(ctx)
         const ret = fn.apply(this, args)
         const results = Array.isArray(ret) ? ret : [ret]
         if (!results.length || results.some(t => !(t instanceof runtime.Tensor) || !t._tensor)) {
           throw new TypeError('function must return a live Tensor or a nonempty Tensor array from this runtime')
         }
-        const cores = ffi.poly_tensor_function(ctx, results.map(t => t._tensor), logical, physical,
-          fn.name || 'function', allowImplicit, precompile, precompileBackward)
+        const cores = ffi.poly_tensor_function_at(ctx, results.map(t => t._tensor), logical, physical,
+          fn.name || 'function', allowImplicit, precompile, precompileBackward, start)
         const outputs = []
         try {
           for (let i = 0; i < cores.length; i++) outputs.push(results[i]._makeResultFromCore(cores[i]))

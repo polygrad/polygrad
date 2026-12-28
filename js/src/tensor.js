@@ -534,11 +534,17 @@ function createBoundTensorClass(runtime) {
     return out
   }
   const customKernelGradFxns = new Map()
-  const customGradRecordsFor = (ctx, root) => {
-    const rootRaw = rawUop(root)
-    if (!rootRaw) return []
-    const outputs = ffi.poly_uop_custom_gradient_outputs(ctx, rootRaw)
+  const customGradRecordsFor = (ctx, root, targets, keep) => {
+    let outputs = ffi.poly_uop_custom_gradient_outputs(ctx, root)
     if (!outputs) throw new Error('custom gradient discovery failed')
+    if (!Number(ffi.poly_uop_n_src(outputs))) return [root, targets, []]
+    const args = ffi.poly_uop_sink_ex(ctx, [root, ...targets], null, true)
+    const pair = keep(ffi.poly_uop_custom_gradient_bind(ctx, args))
+    if (!pair) throw new Error('custom gradient binding failed')
+    const scope = ffi.poly_uop_src(pair, 0)
+    outputs = ffi.poly_uop_src(pair, 1)
+    root = ffi.poly_uop_src(scope, 0)
+    targets = targets.map((_, i) => ffi.poly_uop_src(scope, i + 1))
     const byCall = new Map()
     for (let i = 0; i < Number(ffi.poly_uop_n_src(outputs)); i++) {
       const after = ffi.poly_uop_src(outputs, i)
@@ -557,7 +563,7 @@ function createBoundTensorClass(runtime) {
         entry.active.push({ after, arg, call })
       }
     }
-    return Array.from(byCall.values())
+    return [root, targets, Array.from(byCall.values())]
   }
   const gradResultRaw = (grad) => {
     if (grad == null) return null
@@ -3751,8 +3757,8 @@ function createBoundTensorClass(runtime) {
 
     _gradientRoots(root, initialGrad, targetUops, callbacks, keep) {
       const { ffi } = this._rt._core
-      const customRecords = customGradRecordsFor(this._ctx, root)
-      let gradUops
+      let gradUops, customRecords
+      ;[root, targetUops, customRecords] = customGradRecordsFor(this._ctx, root, targetUops, keep)
       if (customRecords.length) {
         // tinygrad splits AFTER(data, CALL) into a direct data edge and a
         // callback edge carrying the exact upstream at that AFTER. The core
@@ -3802,16 +3808,10 @@ function createBoundTensorClass(runtime) {
           const call = new UOp(this._ctx, ffi, activeCall, false)
           const callArgs = call.src.slice(1)
           if (!rec.gradFxn) {
-            const needsCallGrad = callArgs.some(arg => targetUops.some(target =>
-              ffi.poly_uop_reachable(this._ctx, rawUop(arg), rawUop(target))
-            ))
-            if (needsCallGrad) {
-              if (!Array.isArray(callbacks)) return null
-              const bodyOp = call.src[0].op
-              const bodyName = Object.keys(ops).find(name => ops[name] === bodyOp) || String(bodyOp)
-              throw new Error(`expected TUPLE body for gradient, got Ops.${bodyName}`)
-            }
-            continue
+            if (!Array.isArray(callbacks)) return null
+            const bodyOp = call.src[0].op
+            const bodyName = Object.keys(ops).find(name => ops[name] === bodyOp) || String(bodyOp)
+            throw new Error(`expected TUPLE body for gradient, got Ops.${bodyName}`)
           }
           let returned
           const body = uopKey(ffi.poly_uop_src(activeCall, 0))

@@ -1195,7 +1195,8 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     poly_device_name: (device) => coreDeviceName(device),
     poly_device_is_host_addressable: (device) =>
       Boolean(Module._poly_device_is_host_addressable(device)),
-    poly_tensor_function: (ctx, results, logical, physical, name, allowImplicit, precompile, precompileBackward) => {
+    poly_tensor_function_begin: (ctx) => Module._poly_tensor_function_begin(ctx),
+    poly_tensor_function_at: (ctx, results, logical, physical, name, allowImplicit, precompile, precompileBackward, start) => {
       const n = results.length, m = physical.length
       const ptr = malloc((2*n + 2*m) * 4)
       let namePtr = 0
@@ -1203,7 +1204,7 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
       try {
         namePtr = allocString(name)
         heap32().set([...results, ...logical.map(x => x || 0), ...physical, ...Array(n).fill(0)], ptr >>> 2)
-        const rc = Module._poly_tensor_function(ctx, ptr, n, logicalPtr, physicalPtr, m,
+        const rc = Module._poly_tensor_function_at(ctx, start, ptr, n, logicalPtr, physicalPtr, m,
           namePtr, +allowImplicit, +precompile, +precompileBackward, outputsPtr)
         const outputs = readPtrArray(outputsPtr, n)
         if (rc !== 0) {

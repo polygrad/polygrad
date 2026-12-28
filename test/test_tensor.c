@@ -4370,6 +4370,35 @@ TEST(tensor, function_captures_pending_update_with_bound_scalar_once) {
   PASS();
 }
 
+TEST(tensor, function_distinguishes_caller_and_local_allocations) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  PolyTensor *state = poly_tensor_alloc(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  int64_t start = poly_tensor_function_begin(ctx);
+  PolyTensor *tmp = poly_tensor_alloc(ctx, POLY_FLOAT32, shape, 1, POLY_DEVICE_CPU);
+  PolyTensor *out[2], *values[] = {state, tmp};
+  ASSERT_INT_EQ(
+      poly_tensor_function_at(
+          ctx, start, values, 2, NULL, NULL, 0, "storage", false, true, false, out
+      ),
+      -2
+  );
+  ASSERT_INT_EQ(
+      poly_tensor_function_at(
+          ctx, start, values, 2, NULL, NULL, 0, "storage", true, true, false, out
+      ),
+      0
+  );
+  PolyUOp *fn = out[0]->uop_physical->src[0];
+  ASSERT_INT_EQ(fn->n_src, 2);
+  ASSERT_INT_EQ(out[0]->uop_logical->src[0]->n_src, 2);
+  ASSERT_PTR_EQ(fn->src[1], state->uop_physical);
+  ASSERT_INT_EQ(fn->src[0]->src[0]->op, POLY_OP_PARAM);
+  ASSERT_INT_EQ(fn->src[0]->src[1]->op, POLY_OP_BUFFER);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, function_nested_precompiled_results_lower_before_codegen) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t shape[] = {2};

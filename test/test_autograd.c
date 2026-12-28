@@ -59,6 +59,37 @@ TEST(autograd, custom_output_discovery_deduplicates_in_dependency_order) {
   PASS();
 }
 
+TEST(autograd, custom_gradient_scope_binds_parameter_and_stops_discrete_paths) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_uop_const_typed(ctx, POLY_FLOAT32, 3),
+          *out = poly_uop_const_typed(ctx, POLY_FLOAT32, 0);
+  PolyUOp *p = poly_uop_param(ctx, 0, x), *sink = poly_uop_sink_n(ctx, &p, 1);
+  ASSERT_NOT_NULL(p);
+  PolyUOp *args[] = {
+      p, poly_uop_cast(ctx, p, POLY_INT32),
+      poly_uop1(ctx, POLY_OP_DETACH, p->dtype, p, poly_arg_none())};
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *call = poly_uop_call(ctx, sink, (PolyUOp *[]){out, args[i]}, 2);
+    PolyUOp *after = poly_uop2(ctx, POLY_OP_AFTER, out->dtype, out, call, poly_arg_none());
+    PolyUOp *tuple = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, after, poly_arg_none());
+    PolyUOp *fn = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, tuple, x, poly_arg_none());
+    PolyUOp *y = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, fn, poly_arg_int(0));
+    PolyUOp *scope = poly_uop_sink_n(ctx, (PolyUOp *[]){y, x}, 2);
+    PolyUOp *bound = poly_uop_custom_gradient_bind(ctx, scope);
+    ASSERT_NOT_NULL(bound);
+    ASSERT_EQ(bound->n_src, 2);
+    ASSERT_PTR_EQ(bound->src[0]->src[1], x);
+    ASSERT_EQ(bound->src[1]->n_src, i == 0 ? 1 : 0);
+    if (!i) {
+      PolyUOp *active = bound->src[1]->src[0]->src[1];
+      ASSERT_PTR_EQ(active->src[0], sink);
+      ASSERT_PTR_EQ(active->src[2], x);
+    }
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 /* Autograd e2e tests compile concrete scheduled kernels, not the earlier
  * pre-codegen kernel graph returned by poly_get_kernel_graph(). */
 static PolyUOp *single_scheduled_root(PolyCtx *ctx, PolyUOp *sink) {

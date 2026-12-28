@@ -1341,89 +1341,6 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
   return result;
 }
 
-/* Pinned schedule/allreduce.py:6-18 chooses the naive branch for every
- * two-device collective unless RING/ALL2ALL is explicitly forced, and for
- * small collectives on any device count. Keep the unported ring/all-to-all
- * branches fail-closed instead of allowing raw ALLREDUCE to reach codegen. */
-static PolyUOp *rangeify_resolve_function(PolyCtx *ctx, PolyUOp *call) {
-  if (!ctx || !call || call->op != POLY_OP_FUNCTION || call->n_src < 1 || !call->src[0] ||
-      call->src[0]->op != POLY_OP_TUPLE)
-    return NULL;
-  PolyUOp *body = call->src[0];
-  int n_topo = 0;
-  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, body, &n_topo, NULL, false);
-  if (!topo) return NULL;
-
-  PolyMap *sub_map = poly_map_new(n_topo < 16 ? 16 : (uint32_t)n_topo);
-  PolyMap *memo = poly_map_new(n_topo < 16 ? 16 : (uint32_t)n_topo);
-  if (!sub_map || !memo) {
-    if (sub_map) poly_map_destroy(sub_map);
-    if (memo) poly_map_destroy(memo);
-    poly_uop_toposort_free(topo);
-    return NULL;
-  }
-
-  bool ok = true;
-  for (int i = 0; ok && i < n_topo; i++) {
-    PolyUOp *param = topo[i];
-    if (!param || param->op != POLY_OP_PARAM) continue;
-    int64_t slot = -1;
-    if (param->arg.kind == POLY_ARG_PARAM && param->arg.param)
-      slot = param->arg.param->slot;
-    else if (param->arg.kind == POLY_ARG_INT)
-      slot = param->arg.i;
-    if (slot < 0) continue;
-    if (slot >= call->n_src - 1) {
-      ok = false;
-      break;
-    }
-    PolyUOp *arg = call->src[1 + slot];
-    int param_axis = -1, arg_axis = -1;
-    bool param_has_axis = poly_uop_axis(ctx, param, &param_axis);
-    bool arg_has_axis = poly_uop_axis(ctx, arg, &arg_axis);
-    if (param_has_axis != arg_has_axis || (param_has_axis && param_axis != arg_axis) ||
-        !(arg = poly_uop_param_argument(ctx, param, arg))) {
-      ok = false;
-      break;
-    }
-    poly_map_set(sub_map, poly_ptr_hash(param), param, arg, poly_ptr_eq);
-  }
-
-  for (int i = 0; ok && i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    PolyUOp *result = poly_map_get(sub_map, poly_ptr_hash(u), u, poly_ptr_eq);
-    if (!result) {
-      PolyUOp *src_stack[16];
-      PolyUOp **src =
-          u->n_src > 16 ? poly_compiler_malloc((size_t)u->n_src * sizeof(*src)) : src_stack;
-      if (!src) {
-        ok = false;
-        break;
-      }
-      bool changed = false;
-      for (int s = 0; s < u->n_src; s++) {
-        PolyUOp *mapped = poly_map_get(memo, poly_ptr_hash(u->src[s]), u->src[s], poly_ptr_eq);
-        src[s] = mapped ? mapped : u->src[s];
-        if (src[s] != u->src[s]) changed = true;
-      }
-      result = changed ? rangeify_clone_preserving_metadata(ctx, u, src, u->n_src) : u;
-      if (src != src_stack) free(src);
-    }
-    if (!result) {
-      ok = false;
-      break;
-    }
-    if (result != u) poly_map_set(memo, poly_ptr_hash(u), u, result, poly_ptr_eq);
-  }
-
-  PolyUOp *ret = ok ? poly_map_get(memo, poly_ptr_hash(body), body, poly_ptr_eq) : NULL;
-  if (ok && !ret) ret = body;
-  poly_map_destroy(sub_map);
-  poly_map_destroy(memo);
-  poly_uop_toposort_free(topo);
-  return ret;
-}
-
 /* Pinned schedule/rangeify.py:150-164 runs FUNCTION resolution and DETACH
  * removal through the same bottom-up graph_rewrite.  The generic C driver
  * already has the corresponding fixed-point/replacement traversal: after a
@@ -1440,7 +1357,7 @@ static PolyUOp *resolve_function_match(PolyCtx *ctx, PolyUOp *call, const PolyBi
     EarlyRewrites *state = poly_graph_rewrite_userctx();
     return state && state->scheduling ? poly_tensor_lower_precompiled(ctx, call) : NULL;
   }
-  PolyUOp *body = rangeify_resolve_function(ctx, call);
+  PolyUOp *body = poly_uop_resolve_function(ctx, call);
   /* Arguments now give PARAMs concrete devices/views. Select before the
    * earliest pass decomposes the exposed contractions. Default-off is a no-op. */
   return body ? poly_kernel_select(ctx, body) : NULL;
@@ -1566,6 +1483,10 @@ static PolyUOp *earliest_gettuple(PolyCtx *ctx, PolyUOp *g, const PolyBindings *
   return g->src[0]->src[g->arg.i];
 }
 
+/* Pinned schedule/allreduce.py:6-18 chooses the naive branch for every
+ * two-device collective unless RING/ALL2ALL is explicitly forced, and for
+ * small collectives on any device count. Keep the unported ring/all-to-all
+ * branches fail-closed instead of allowing raw ALLREDUCE to reach codegen. */
 static PolyUOp *earliest_allreduce(PolyCtx *ctx, PolyUOp *red, const PolyBindings *bindings) {
   (void)bindings;
   return poly_create_allreduce_function(ctx, red);

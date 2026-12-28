@@ -5581,6 +5581,18 @@ static napi_value napi_poly_uop_cumalu(napi_env env, napi_callback_info info) {
   NAPI_CALL(env, napi_get_value_int32(env, v3, &a3));
   return make_external(env, poly_uop_cumalu(a0, a1, a2, a3));
 }
+static napi_value napi_poly_uop_custom_gradient_bind(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  if (argc != 2) {
+    napi_throw_type_error(env, NULL, "poly_uop_custom_gradient_bind: wrong argument count");
+    return NULL;
+  }
+  PolyCtx *a0 = get_external_nullable(env, argv[0]);
+  PolyUOp *a1 = get_external_nullable(env, argv[1]);
+  return make_external(env, poly_uop_custom_gradient_bind(a0, a1));
+}
 static napi_value napi_poly_uop_custom_gradient_outputs(napi_env env, napi_callback_info info) {
   napi_value argv[2];
   size_t argc = 2;

@@ -1127,15 +1127,21 @@ class Tensor:
         return grads
 
     @staticmethod
-    def _custom_grad_records_for(ctx, root):
-        root_raw = _uop_raw(root)
-        if not root_raw:
-            return []
+    def _custom_grad_records_for(ctx, root, targets, keep):
         ctx_key = _ptr_value(ctx)
         lib = _ffi._lib
-        outputs = lib.poly_uop_custom_gradient_outputs(ctx, root_raw)
+        outputs = lib.poly_uop_custom_gradient_outputs(ctx, root)
         if not outputs:
             raise RuntimeError('custom gradient discovery failed')
+        if not lib.poly_uop_n_src(outputs):
+            return root, targets, ()
+        args = (_ffi._ptr * (1 + len(targets)))(root, *targets)
+        pair = keep(lib.poly_uop_custom_gradient_bind(ctx, lib.poly_uop_sink_n(ctx, args, len(args))))
+        if not pair:
+            raise RuntimeError('custom gradient binding failed')
+        scope, outputs = lib.poly_uop_src(pair, 0), lib.poly_uop_src(pair, 1)
+        root = lib.poly_uop_src(scope, 0)
+        targets = tuple(lib.poly_uop_src(scope, i + 1) for i in range(len(targets)))
         by_call = {}
         for i in range(lib.poly_uop_n_src(outputs)):
             after = lib.poly_uop_src(outputs, i)
@@ -1152,7 +1158,7 @@ class Tensor:
             active = rec_active[1]
             if all(_ptr_value(existing[0]) != _ptr_value(after) for existing in active):
                 active.append((after, arg, call))
-        return [(rec, tuple(active)) for rec, active in by_call.values()]
+        return root, targets, by_call.values()
 
     @staticmethod
     def _grad_result_raw(grad):
@@ -4128,7 +4134,9 @@ class Tensor:
 
     def _gradient_roots(self, root, initial_grad, target_roots, callbacks, keep):
         """Apply the same reverse pass to either root domain, including callbacks."""
-        custom_records = Tensor._custom_grad_records_for(self._ctx, root)
+        root, target_roots, custom_records = Tensor._custom_grad_records_for(
+            self._ctx, root, target_roots, keep
+        )
         if custom_records:
             # Pinned tinygrad differentiates AFTER(data, CALL) along two
             # independent edges: ctx flows directly to data, and the same exact
@@ -4185,20 +4193,9 @@ class Tensor:
                 call = UOp(self._ctx, active_call)
                 call_args = call.src[1:]
                 if rec['grad_fxn'] is None:
-                    needs_call_grad = any(
-                        _ffi._lib.poly_uop_reachable(
-                            self._ctx, _uop_raw(arg), target_root
-                        )
-                        for arg in call_args for target_root in target_roots
-                    )
-                    if needs_call_grad:
-                        if not isinstance(callbacks, list):
-                            return None
-                        body_op = call.src[0].op_name
-                        raise AssertionError(
-                            f'expected TUPLE body for gradient, got Ops.{body_op}'
-                        )
-                    continue
+                    if not isinstance(callbacks, list):
+                        return None
+                    raise AssertionError(f'expected TUPLE body for gradient, got Ops.{call.src[0].op_name}')
                 body = _ffi._lib.poly_uop_src(active_call, 0)
                 if isinstance(callbacks, list):
                     returned = (rec['grad_fxn'](*upstreams, call=call) if len(upstreams) > 1

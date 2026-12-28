@@ -1818,14 +1818,24 @@ static napi_value napi_poly_tensor_device(napi_env env, napi_callback_info info)
   return out;
 }
 
-static napi_value napi_poly_tensor_function(napi_env env, napi_callback_info info) {
-  napi_value argv[8];
-  size_t argc = 8;
+static napi_value napi_poly_tensor_function_begin(napi_env env, napi_callback_info info) {
+  napi_value ctx, out;
+  size_t argc = 1;
+  NAPI_CALL(env, napi_get_cb_info(env, info, &argc, &ctx, NULL, NULL));
+  NAPI_CALL(env, napi_create_int64(env, poly_tensor_function_begin(get_external(env, ctx)), &out));
+  return out;
+}
+
+static napi_value napi_poly_tensor_function_at(napi_env env, napi_callback_info info) {
+  napi_value argv[9];
+  size_t argc = 9;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
-  if (argc != 8) {
-    napi_throw_type_error(env, NULL, "poly_tensor_function expects eight arguments");
+  if (argc != 9) {
+    napi_throw_type_error(env, NULL, "poly_tensor_function_at expects nine arguments");
     return NULL;
   }
+  int64_t start;
+  NAPI_CALL(env, napi_get_value_int64(env, argv[8], &start));
   uint32_t counts[3];
   for (int i = 0; i < 3; i++) {
     NAPI_CALL(env, napi_get_array_length(env, argv[i + 1], &counts[i]));
@@ -1859,8 +1869,8 @@ static napi_value napi_poly_tensor_function(napi_env env, napi_callback_info inf
     }
   }
   PolyTensor **outputs = (PolyTensor **)(slots + n + 2 * m);
-  int rc = poly_tensor_function(
-      get_external(env, argv[0]), (PolyTensor **)slots, (int)n, (PolyUOp **)(slots + n),
+  int rc = poly_tensor_function_at(
+      get_external(env, argv[0]), start, (PolyTensor **)slots, (int)n, (PolyUOp **)(slots + n),
       (PolyUOp **)(slots + n + m), (int)m, name, flags[0], flags[1], flags[2], outputs
   );
   free(name);

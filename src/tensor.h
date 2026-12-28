@@ -205,6 +205,24 @@ int poly_tensor_function(
     PolyTensor **outputs
 );
 
+/* Take the allocation boundary before running a function body. Pass it
+ * to _at so caller-owned empty tensors and local temporaries stay distinct. */
+int64_t poly_tensor_function_begin(PolyCtx *ctx);
+int poly_tensor_function_at(
+    PolyCtx *ctx,
+    int64_t start,
+    PolyTensor **results,
+    int n_results,
+    PolyUOp **logical_inputs,
+    PolyUOp **physical_inputs,
+    int n_inputs,
+    const char *name,
+    bool allow_implicit,
+    bool precompile,
+    bool precompile_backward,
+    PolyTensor **outputs
+);
+
 PolyTensor *poly_tensor_alu1(PolyCtx *ctx, PolyOps op, PolyTensor *src);
 
 PolyTensor *poly_tensor_alu2(PolyCtx *ctx, PolyOps op, PolyTensor *a, PolyTensor *b);

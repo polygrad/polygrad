@@ -592,6 +592,8 @@ PolyUOp *poly_uop_view_as(
 );
 PolyUOp *poly_uop_view_like(PolyCtx *ctx, PolyUOp *storage, PolyUOp *like);
 PolyUOp *poly_uop_param_argument(PolyCtx *ctx, PolyUOp *param, PolyUOp *arg);
+/* Bind the value body to this call's arguments without entering nested bodies. */
+PolyUOp *poly_uop_resolve_function(PolyCtx *ctx, PolyUOp *call);
 PolyUOp *poly_uop_param_like(PolyCtx *ctx, int slot, PolyUOp *like, const char *name);
 PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like);
 

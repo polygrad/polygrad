@@ -1280,6 +1280,7 @@ typedef struct {
   int cap_params;
   PolyMap *memo;
   PolyMap *invalid_outputs;
+  int64_t start;
   bool failed;
 } PolyTensorFunctionCapture;
 
@@ -1319,7 +1320,14 @@ static bool tensor_function_frame_push(
   return true;
 }
 
-static bool tensor_function_implicit_storage(PolyUOp *root) {
+static bool function_input_storage(PolyUOp *u, int64_t start) {
+  if (u->op == POLY_OP_ALLOC) return u->arg.param->bind_on_realize && u->arg.param->slot < start;
+  if (u->op != POLY_OP_BUFFER) return false;
+  /* The portable root stores the same allocation slot in UNIQUE. */
+  return u->n_src != 1 || u->src[0]->op != POLY_OP_UNIQUE || u->src[0]->arg.i < start;
+}
+
+static bool tensor_function_implicit_storage(PolyUOp *root, int64_t start) {
   int n = 0;
   PolyUOp **topo = poly_uop_toposort_ex_alloc(NULL, root, &n, NULL, false);
   if (!topo) return false;
@@ -1332,7 +1340,7 @@ static bool tensor_function_implicit_storage(PolyUOp *root) {
       found = false;
       break;
     }
-    if (topo[i]->op == POLY_OP_BUFFER) found = true;
+    if (function_input_storage(topo[i], start)) found = true;
   }
   poly_uop_toposort_free(topo);
   return found;
@@ -1343,9 +1351,9 @@ static bool tensor_function_implicit_storage(PolyUOp *root) {
  * CONTIGUOUS walks the first-source chain to the first storage definition. */
 static PolyUOp *tensor_function_buf_uop(PolyUOp *u) {
   if (!u) return NULL;
-  if (u->op == POLY_OP_BUFFER || u->op == POLY_OP_PARAM) return u;
+  if (poly_uop_is_buffer(u) || u->op == POLY_OP_PARAM) return u;
   if (u->op == POLY_OP_AFTER && u->n_src > 0) return tensor_function_buf_uop(u->src[0]);
-  while (u && u->n_src > 0 && u->op != POLY_OP_BUFFER && u->op != POLY_OP_PARAM &&
+  while (u && u->n_src > 0 && !poly_uop_is_buffer(u) && u->op != POLY_OP_PARAM &&
          u->op != POLY_OP_STAGE && u->op != POLY_OP_MSTACK) {
     if (u->op == POLY_OP_FUNCTION || u->op == POLY_OP_CALL) return NULL;
     u = u->src[0];
@@ -1391,9 +1399,16 @@ static bool tensor_function_is_invalid_output(PolyTensorFunctionCapture *capture
 
 static PolyUOp *tensor_function_capture_match(PolyTensorFunctionCapture *capture, PolyUOp *u) {
   if (!capture || !u) return NULL;
-  bool direct = u->op == POLY_OP_BUFFER;
+  /* Callee bodies are opaque to export. Local allocations become buffer
+   * templates here so each scheduled instantiation binds its own storage. */
+  bool direct = function_input_storage(u, capture->start);
+  if (!direct && u->op == POLY_OP_ALLOC && u->arg.param->bind_on_realize) {
+    PolyUOp *buf = poly_uop(capture->ctx, POLY_OP_BUFFER, u->dtype, u->src, u->n_src, u->arg);
+    if (!buf) capture->failed = true;
+    return buf;
+  }
   bool boundary = (u->op == POLY_OP_AFTER || poly_uop_is_contiguous(u)) &&
-                  tensor_function_implicit_storage(u);
+                  tensor_function_implicit_storage(u, capture->start);
   if (!direct && !boundary) return NULL;
   PolyUOp *buf = tensor_function_buf_uop(u);
   if (!buf || tensor_function_is_invalid_output(capture, buf)) return NULL;
@@ -1491,7 +1506,7 @@ static bool tensor_function_collect_storage(
     }
     for (int i = 0; i < n; i++) {
       PolyUOp *u = topo[i];
-      if (u->op == POLY_OP_BUFFER) implicit = true;
+      if (poly_uop_is_buffer(u)) implicit = true;
       if (u->op != POLY_OP_STORE || u->n_src != 2) continue;
       PolyUOp *value = u->src[1];
       while (value &&
@@ -1528,6 +1543,7 @@ static int tensor_function_build_surface(
   PolyTensorFunctionCapture capture = {
       .ctx = ctx,
       .invalid_outputs = poly_map_new(32),
+      .start = occurrence,
   };
   PolyUOp **subbed = NULL;
   int rc = -1;
@@ -1604,8 +1620,32 @@ done:
   return rc;
 }
 
+int64_t poly_tensor_function_begin(PolyCtx *ctx) {
+  return poly_ctx_next_unique_id(ctx);
+}
+
 int poly_tensor_function(
     PolyCtx *ctx,
+    PolyTensor **results,
+    int n_results,
+    PolyUOp **input_logical_roots,
+    PolyUOp **input_physical_roots,
+    int n_inputs,
+    const char *name,
+    bool allow_implicit,
+    bool precompile,
+    bool precompile_backward,
+    PolyTensor **outputs
+) {
+  return poly_tensor_function_at(
+      ctx, poly_tensor_function_begin(ctx), results, n_results, input_logical_roots,
+      input_physical_roots, n_inputs, name, allow_implicit, precompile, precompile_backward, outputs
+  );
+}
+
+int poly_tensor_function_at(
+    PolyCtx *ctx,
+    int64_t occurrence,
     PolyTensor **results,
     int n_results,
     PolyUOp **input_logical_roots,
@@ -1650,7 +1690,6 @@ int poly_tensor_function(
     physical_inputs[selected] = physical;
     selected++;
   }
-  int64_t occurrence = poly_ctx_next_unique_id(ctx);
   rc = tensor_function_build_surface(
       ctx, physical_roots, n_results, physical_inputs, selected, name, allow_implicit, precompile,
       precompile_backward, occurrence, physical_out

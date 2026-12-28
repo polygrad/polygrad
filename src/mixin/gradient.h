@@ -16,6 +16,9 @@ extern "C" {
  * is AFTER(data, CALL(SINK,...data...)); host callback lookup stays in bindings.
  * The caller must retain this graph if it crosses a collection safe point. */
 PolyUOp *poly_uop_custom_gradient_outputs(PolyCtx *ctx, PolyUOp *root);
+/* Bind SINK(loss, targets...) in caller scope for host callbacks. Returns
+ * SINK(bound scope, active outputs). Retain across callback safe points. */
+PolyUOp *poly_uop_custom_gradient_bind(PolyCtx *ctx, PolyUOp *scope);
 /* Reverse-mode gradient of loss w.r.t. wrt.
  * Returns a UOp expression for d(loss)/d(wrt), or NULL on unsupported path. */
 PolyUOp *poly_uop_grad(PolyCtx *ctx, PolyUOp *loss, PolyUOp *wrt);

@@ -624,6 +624,8 @@ def bind(lib):
     lib.poly_uop_cross_entropy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.poly_uop_cumalu.restype = ctypes.c_void_p
     lib.poly_uop_cumalu.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    lib.poly_uop_custom_gradient_bind.restype = ctypes.c_void_p
+    lib.poly_uop_custom_gradient_bind.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_custom_gradient_outputs.restype = ctypes.c_void_p
     lib.poly_uop_custom_gradient_outputs.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     lib.poly_uop_detach.restype = ctypes.c_void_p

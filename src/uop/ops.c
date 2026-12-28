@@ -3828,6 +3828,54 @@ PolyUOp *poly_uop_param_argument(PolyCtx *ctx, PolyUOp *param, PolyUOp *arg) {
   return poly_uop_flatten(ctx, poly_uop_pad_symbolic(ctx, arg, offset, size, a.ndim));
 }
 
+PolyUOp *poly_uop_resolve_function(PolyCtx *ctx, PolyUOp *call) {
+  if (!ctx || !call || call->op != POLY_OP_FUNCTION || call->n_src < 1 || !call->src[0] ||
+      call->src[0]->op != POLY_OP_TUPLE)
+    return NULL;
+  PolyUOp *body = call->src[0];
+  int n_topo = 0;
+  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, body, &n_topo, NULL, false);
+  if (!topo) return NULL;
+
+  PolyUOp **args = malloc((size_t)n_topo * sizeof(*args)), *resolved = NULL;
+  int n = 0;
+  bool ok = args != NULL;
+  for (int i = 0; ok && i < n_topo; i++) {
+    PolyUOp *param = topo[i];
+    if (!param || param->op != POLY_OP_PARAM) continue;
+    int64_t slot = -1;
+    if (param->arg.kind == POLY_ARG_PARAM && param->arg.param)
+      slot = param->arg.param->slot;
+    else if (param->arg.kind == POLY_ARG_INT)
+      slot = param->arg.i;
+    if (slot < 0) continue;
+    if (slot >= call->n_src - 1) {
+      ok = false;
+      break;
+    }
+    PolyUOp *arg = call->src[1 + slot];
+    int param_axis = -1, arg_axis = -1;
+    bool param_has_axis = poly_uop_axis(ctx, param, &param_axis);
+    bool arg_has_axis = poly_uop_axis(ctx, arg, &arg_axis);
+    if (param_has_axis != arg_has_axis || (param_has_axis && param_axis != arg_axis) ||
+        !(arg = poly_uop_param_argument(ctx, param, arg))) {
+      ok = false;
+      break;
+    }
+    topo[n] = param;
+    args[n++] = arg;
+  }
+  /* Simultaneous substitution leaves nested function and kernel bodies
+   * in their own PARAM scope, even when they share a slot with this one. */
+  if (ok && !n)
+    resolved = body;
+  else if (ok && poly_uop_substitute_many_walk(ctx, &body, 1, topo, args, n, &resolved))
+    resolved = NULL;
+  free(args);
+  poly_uop_toposort_free(topo);
+  return resolved;
+}
+
 PolyUOp *poly_uop_param(PolyCtx *ctx, int slot, PolyUOp *like) {
   return poly_uop_param_like(ctx, slot, like, NULL);
 }

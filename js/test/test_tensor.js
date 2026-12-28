@@ -3519,6 +3519,26 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await y.grad.toArray(), [1, 1, 1, 1])
   })
 
+  await test('precompiled customKernel binds caller storage and differentiates its input', async () => {
+    function identity(out, x) {
+      const i = pg.uop.range(out.numel(), 0)
+      return out.index(i).store(x.index(i)).end(i).sink({ arg: new pg.uop.KernelInfo('identity') })
+    }
+    const state = Tensor.empty([3], {dtype:'float32'})
+    const copy = pg.function(x => state.customKernel(x, {
+      fxn: identity, gradFxn: g => [null, g]
+    })[0], {precompile:true, allowImplicit:true})
+    const x = new Tensor([2, 4, 6], {dtype:'float32'})
+    const y = copy(x)
+    const [grad] = y.sum().gradient(x)
+    assertClose(await grad.toArray(), [1, 1, 1], 0)
+    await y.realize()
+    assertClose(await state.toArray(), [2, 4, 6], 0)
+    const fixed = Tensor.empty([3], {dtype:'float32'}).customKernel(x.detach(), identity)[0]
+    const [direct] = x.add(fixed).sum().gradient(x)
+    assertClose(await direct.toArray(), [1, 1, 1], 0)
+  })
+
   await test('customKernel duplicate output alias passes one accumulated upstream', async () => {
     function identityKernel(out0, out1, x) {
       out0 = out0.flatten(); out1 = out1.flatten(); x = x.flatten()

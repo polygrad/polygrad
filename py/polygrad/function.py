@@ -64,6 +64,9 @@ class _function:
                 raise RuntimeError('function input lacks a physical root')
             inputs.append((ctx, logical, physical))
 
+        if not inputs:
+            from . import _default_ctx
+        start = _ffi._lib.poly_tensor_function_begin(inputs[0][0] if inputs else _default_ctx)
         _function.depth += 1
         try:
             ret = self.fxn(*args, **kwargs)
@@ -90,8 +93,8 @@ class _function:
                         if inputs else None)
         output_arr = (_ffi._ptr * len(results))()
         name = getattr(self.fxn, '__qualname__', None) or type(self.fxn).__qualname__
-        rc = _ffi._lib.poly_tensor_function(
-            ctx, result_arr, len(results), logical_arr, physical_arr, len(inputs),
+        rc = _ffi._lib.poly_tensor_function_at(
+            ctx, start, result_arr, len(results), logical_arr, physical_arr, len(inputs),
             name.encode('utf-8'), self.allow_implicit,
             self.precompile, self.precompile_backward, output_arr,
         )
