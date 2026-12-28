@@ -2199,9 +2199,11 @@ static PolyUOp *separate_results(
     PolyUOp *u = t->uop_physical, *buf = poly_tensor_view_base(u);
     if (!buf || buf->op != POLY_OP_BUFFER) continue;
     if (!seen && !(seen = poly_map_try_new((size_t)n * 2))) goto done;
-    uint32_t h = poly_ptr_hash(old);
-    if (!poly_map_get(seen, h, old, poly_ptr_eq)) {
-      if (!poly_map_try_set(seen, h, old, u, poly_ptr_eq)) goto done;
+    /* Distinct result selectors can lower to the same precompiled output. */
+    PolyUOp *key = old->op == POLY_OP_GETTUPLE ? u : old;
+    uint32_t h = poly_ptr_hash(key);
+    if (!poly_map_get(seen, h, key, poly_ptr_eq)) {
+      if (!poly_map_try_set(seen, h, key, u, poly_ptr_eq)) goto done;
       continue;
     }
     /* A precompiled body writes through CALL. A contiguous subrange of

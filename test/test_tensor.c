@@ -4401,6 +4401,26 @@ TEST(tensor, function_nested_precompiled_results_lower_before_codegen) {
   PASS();
 }
 
+TEST(tensor, function_shares_computation_but_distinguishes_gradient_targets) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = logical_policy_tensor_from_f32(ctx, (float[]){1, 2}, 2, (int64_t[]){2}, 1);
+  PolyTensor *twice = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x), *out[2];
+  for (int i = 0; i < 2; i++)
+    ASSERT_INT_EQ(
+        poly_tensor_function(
+            ctx, &twice, 1, &x->uop_logical, &x->uop_physical, 1, "twice", false, true, false,
+            &out[i]
+        ),
+        0
+    );
+  ASSERT_PTR_NEQ(out[0]->uop_physical, out[1]->uop_physical);
+  ASSERT_PTR_EQ(out[0]->uop_physical->src[0], out[1]->uop_physical->src[0]);
+  ASSERT_PTR_NEQ(out[0]->uop_logical, out[1]->uop_logical);
+  ASSERT_PTR_EQ(out[0]->uop_logical->src[0], out[1]->uop_logical->src[0]);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, function_uses_pre_body_input_occurrences) {
   /* Tinygrad 2026-08-22/a9069c177a9d function.py:43-46 snapshots call_uops
    * before executing a body that may assign into a captured Tensor. */

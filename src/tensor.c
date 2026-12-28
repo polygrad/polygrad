@@ -1369,14 +1369,10 @@ static int tensor_function_find_call_uop(PolyTensorFunctionCapture *capture, Pol
   return -1;
 }
 
-static bool tensor_function_add_call_uop(
-    PolyTensorFunctionCapture *capture,
-    PolyUOp *call_uop,
-    PolyUOp *param_like
-) {
-  if (!capture || !call_uop || !param_like) return false;
+static bool tensor_function_add_call_uop(PolyTensorFunctionCapture *capture, PolyUOp *call_uop) {
+  if (!capture || !call_uop) return false;
   if (tensor_function_find_call_uop(capture, call_uop) >= 0) return true;
-  PolyUOp *param = tensor_function_param_like(capture->ctx, capture->n_call_uops, param_like);
+  PolyUOp *param = tensor_function_param_like(capture->ctx, capture->n_call_uops, call_uop);
   if (!param) return false;
   if (!tensor_function_vec_push(
           &capture->call_uops, &capture->n_call_uops, &capture->cap_call_uops, call_uop
@@ -1405,7 +1401,7 @@ static PolyUOp *tensor_function_capture_match(PolyTensorFunctionCapture *capture
    * buf_uop is consulted only for invalid-output exclusion. Distinct views or
    * CONTIGUOUS values over one storage remain distinct ordered inputs. */
   if (tensor_function_find_call_uop(capture, u) >= 0) return NULL;
-  if (!tensor_function_add_call_uop(capture, u, u)) {
+  if (!tensor_function_add_call_uop(capture, u)) {
     capture->failed = true;
     return NULL;
   }
@@ -1466,13 +1462,7 @@ static PolyUOp *tensor_function_capture_implicit(
         src[i] = mapped ? mapped : u->src[i];
         if (src[i] != u->src[i]) changed = true;
       }
-      PolyUOp *result = u;
-      if (changed)
-        result = (u->tag != 0 || u->tag_arg.kind != POLY_ARG_NONE)
-                     ? poly_uop_tagged_arg(
-                           capture->ctx, u->op, u->dtype, src, u->n_src, u->arg, u->tag, u->tag_arg
-                       )
-                     : poly_uop(capture->ctx, u->op, u->dtype, src, u->n_src, u->arg);
+      PolyUOp *result = changed ? poly_uop_replace_src(capture->ctx, u, src) : u;
       if (src != src_stack) free(src);
       if (!result) {
         capture->failed = true;
@@ -1486,22 +1476,23 @@ static PolyUOp *tensor_function_capture_implicit(
                          : poly_map_get(capture->memo, poly_ptr_hash(root), root, poly_ptr_eq);
 }
 
-static void tensor_function_collect_invalid_outputs(
+static bool tensor_function_collect_storage(
     PolyTensorFunctionCapture *capture,
     PolyUOp **roots,
     int n_roots
 ) {
-  if (!capture || !roots || n_roots <= 0) return;
+  bool implicit = false;
   for (int r = 0; r < n_roots; r++) {
     int n = 0;
-    PolyUOp **topo = poly_uop_toposort_alloc(capture->ctx, roots[r], &n);
+    PolyUOp **topo = poly_uop_toposort_ex_alloc(capture->ctx, roots[r], &n, NULL, false);
     if (!topo) {
       capture->failed = true;
-      return;
+      return false;
     }
     for (int i = 0; i < n; i++) {
       PolyUOp *u = topo[i];
-      if (!u || u->op != POLY_OP_STORE || u->n_src != 2) continue;
+      if (u->op == POLY_OP_BUFFER) implicit = true;
+      if (u->op != POLY_OP_STORE || u->n_src != 2) continue;
       PolyUOp *value = u->src[1];
       while (value &&
              (poly_opset_has(POLY_GROUP_MOVEMENT, value->op) || value->op == POLY_OP_UNSHARD ||
@@ -1515,6 +1506,7 @@ static void tensor_function_collect_invalid_outputs(
     }
     poly_uop_toposort_free(topo);
   }
+  return implicit;
 }
 
 static int tensor_function_build_surface(
@@ -1527,6 +1519,7 @@ static int tensor_function_build_surface(
     bool allow_implicit,
     bool precompile,
     bool precompile_backward,
+    int64_t occurrence,
     PolyUOp **out_roots
 ) {
   if (!ctx || !roots || n_roots <= 0 || !out_roots || n_inputs < 0 ||
@@ -1534,34 +1527,29 @@ static int tensor_function_build_surface(
     return -1;
   PolyTensorFunctionCapture capture = {
       .ctx = ctx,
-      .memo = poly_map_new(256),
       .invalid_outputs = poly_map_new(32),
   };
-  PolyUOp **from = NULL, **subbed = NULL;
-  int from_n = 0, from_cap = 0;
+  PolyUOp **subbed = NULL;
   int rc = -1;
-  if (!capture.memo || !capture.invalid_outputs) goto done;
+  if (!capture.invalid_outputs) goto done;
 
-  for (int i = 0; i < n_inputs; i++) {
-    PolyUOp *input = ordered_inputs[i];
-    if (!input || tensor_function_find_call_uop(&capture, input) >= 0) continue;
-    if (!tensor_function_add_call_uop(&capture, input, input) ||
-        !tensor_function_vec_push(&from, &from_n, &from_cap, input))
-      goto done;
-  }
+  for (int i = 0; i < n_inputs; i++)
+    if (!tensor_function_add_call_uop(&capture, ordered_inputs[i])) goto done;
   int n_explicit = capture.n_call_uops;
   subbed = malloc((size_t)n_roots * sizeof(*subbed));
   if (!subbed) goto done;
-  if (from_n > 0 &&
-      poly_uop_substitute_many(ctx, roots, n_roots, from, capture.params, from_n, subbed) != 0)
+  if (n_explicit && poly_uop_substitute_many(
+                        ctx, roots, n_roots, capture.call_uops, capture.params, n_explicit, subbed
+                    ) != 0)
     goto done;
-  if (from_n == 0)
+  if (!n_explicit)
     for (int i = 0; i < n_roots; i++)
       subbed[i] = roots[i];
 
-  tensor_function_collect_invalid_outputs(&capture, subbed, n_roots);
-  if (capture.failed) goto done;
-  for (int i = 0; i < n_roots; i++) {
+  /* Only buffers in this scope can become implicit inputs. */
+  bool implicit = tensor_function_collect_storage(&capture, subbed, n_roots);
+  if (capture.failed || (implicit && !(capture.memo = poly_map_new(32)))) goto done;
+  for (int i = 0; implicit && i < n_roots; i++) {
     PolyUOp *rewritten = tensor_function_capture_implicit(&capture, subbed[i]);
     if (!rewritten) goto done;
     subbed[i] = rewritten;
@@ -1597,14 +1585,17 @@ static int tensor_function_build_surface(
   );
   free(function_src);
   if (!function) goto done;
+  /* Distinguish gradient targets without duplicating the shared FUNCTION. */
   for (int i = 0; i < n_roots; i++) {
-    out_roots[i] = poly_uop1(ctx, POLY_OP_GETTUPLE, subbed[i]->dtype, function, poly_arg_int(i));
+    out_roots[i] = poly_uop_tagged_arg(
+        ctx, POLY_OP_GETTUPLE, subbed[i]->dtype, &function, 1, poly_arg_int(i), 0,
+        poly_arg_int(occurrence)
+    );
     if (!out_roots[i]) goto done;
   }
   rc = 0;
 
 done:
-  free(from);
   free(subbed);
   free(capture.call_uops);
   free(capture.params);
@@ -1631,19 +1622,14 @@ int poly_tensor_function(
   if (build_logical < 0 ||
       (n_inputs > 0 && (!input_physical_roots || (build_logical && !input_logical_roots))))
     return -1;
-  PolyUOp **logical_roots =
-      build_logical ? calloc((size_t)n_results, sizeof(*logical_roots)) : NULL;
-  PolyUOp **physical_roots = calloc((size_t)n_results, sizeof(*physical_roots));
-  PolyUOp **logical_inputs =
-      build_logical && n_inputs > 0 ? calloc((size_t)n_inputs, sizeof(*logical_inputs)) : NULL;
-  PolyUOp **physical_inputs =
-      n_inputs > 0 ? calloc((size_t)n_inputs, sizeof(*physical_inputs)) : NULL;
-  PolyUOp **logical_out = build_logical ? calloc((size_t)n_results, sizeof(*logical_out)) : NULL;
-  PolyUOp **physical_out = calloc((size_t)n_results, sizeof(*physical_out));
+  size_t count = (size_t)n_results * 2 + n_inputs;
+  PolyUOp **physical_roots = malloc((build_logical ? 2 : 1) * count * sizeof(*physical_roots));
+  if (!physical_roots) return -1;
+  PolyUOp **physical_out = physical_roots + n_results, **physical_inputs = physical_out + n_results;
+  PolyUOp **logical_roots = build_logical ? physical_roots + count : NULL;
+  PolyUOp **logical_out = build_logical ? logical_roots + n_results : NULL;
+  PolyUOp **logical_inputs = build_logical ? logical_out + n_results : NULL;
   int rc = -1;
-  if ((build_logical && (!logical_roots || !logical_out)) || !physical_roots || !physical_out ||
-      (n_inputs > 0 && (!physical_inputs || (build_logical && !logical_inputs))))
-    goto done;
   for (int i = 0; i < n_results; i++) {
     outputs[i] = NULL;
     if (!poly_tensor_roots_owned_by_ctx(ctx, results[i])) goto done;
@@ -1664,15 +1650,16 @@ int poly_tensor_function(
     physical_inputs[selected] = physical;
     selected++;
   }
+  int64_t occurrence = poly_ctx_next_unique_id(ctx);
   rc = tensor_function_build_surface(
       ctx, physical_roots, n_results, physical_inputs, selected, name, allow_implicit, precompile,
-      precompile_backward, physical_out
+      precompile_backward, occurrence, physical_out
   );
   if (rc != 0) goto done;
   if (build_logical) {
     rc = tensor_function_build_surface(
         ctx, logical_roots, n_results, logical_inputs, selected, name, true, precompile,
-        precompile_backward, logical_out
+        precompile_backward, occurrence, logical_out
     );
     if (rc != 0) goto done;
   }
@@ -1690,12 +1677,7 @@ int poly_tensor_function(
   rc = 0;
 
 done:
-  free(logical_roots);
   free(physical_roots);
-  free(logical_inputs);
-  free(physical_inputs);
-  free(logical_out);
-  free(physical_out);
   return rc;
 }
 

@@ -364,3 +364,13 @@ def test_function_keeps_distinct_implicit_occurrences_over_one_buffer():
 def test_function_rejects_unimplemented_custom_gradient():
     with pytest.raises(NotImplementedError, match='grad_fxn callbacks'):
         function(lambda x: x, grad_fxn=lambda *_: None)
+
+
+@pytest.mark.parametrize('precompile', [False, True])
+def test_equal_call_results_are_distinct_gradient_targets(precompile):
+    twice = function(lambda x: x * 2, precompile=precompile)
+    x = Tensor([1., 2.]).realize()
+    a, b = twice(x), twice(x)
+    for result, value in zip((a + 3 * b).sum().gradient(a, b, x), (1, 3, 8)):
+        np.testing.assert_array_equal(result.numpy(), [value, value])
+    np.testing.assert_array_equal((a + 3 * a).sum().gradient(a)[0].numpy(), [4, 4])

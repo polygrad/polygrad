@@ -10044,6 +10044,15 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await a.toArray(), [12, 14], 0)
     assertClose(await b.toArray(), [2, 4], 0)
   })
+  await test('separate function calls have distinct gradient targets', async () => {
+    const twice = pg.function(x => x.mul(2), {precompile:true})
+    const x = new Tensor([1, 2], {dtype:'float32'})
+    const a = twice(x), b = twice(x)
+    const [da, db, dx] = a.add(b.mul(3)).sum().gradient(a, b, x)
+    assertClose(await da.toArray(), [1, 1], 0)
+    assertClose(await db.toArray(), [3, 3], 0)
+    assertClose(await dx.toArray(), [8, 8], 0)
+  })
   await test('frontend parity function precompiled gradients', async () => {
     for (const precompile of [false, true]) {
       for (const precompileBackward of [false, true]) {
