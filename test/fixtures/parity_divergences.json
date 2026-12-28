@@ -25,6 +25,22 @@
   },
   "entries": [
     {
+      "id": "PG-DIV-140",
+      "status": "approved",
+      "stages": ["graph"],
+      "area": "Forward output representation of two function models in 0.9.0",
+      "tinygrad": "v0.15 returns AFTER(ALLOC, CALL) with an output argument and a STORE in the function body.",
+      "polygrad": "Select the result of FUNCTION(TUPLE(...), inputs) with GETTUPLE. Only the two complete forward graph pairs below are approved.",
+      "graph_pairs": {
+        "function_mlp": {"tinygrad": "30bb9136ac85e88e2e2b8e359c90666209ea2401f61a33a649742334b5bfdbd1", "polygrad": "71803f567826705e1374de1683cfbf8a858f5b2c2b5de98fb151283412db887b"},
+        "beautiful_mnist": {"tinygrad": "912d9cc92bee0d2eea2e83d153c22db01057bd064f45e6f3943609509075b09a", "polygrad": "d61472d57c0d5fcd3e837dd6730d29823ee64d42bdc6704731ea3daea0563235"}
+      },
+      "rationale": "The computation and input bindings match, including sharing, across 53 and 357 nodes respectively. Keeping value outputs preserves independent writes and lets unread siblings retain their gradients. Forward values, losses, gradients, updates and JIT results remain checked.",
+      "approval": "User approved the two exact forward graph pairs for 0.9.0 on 2026-12-28.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py:call_with_outputs", "src/tensor.c:tensor_function_build_surface", "test/tinygrad_compat_cases.py:case_function_mlp", "test/tinygrad_compat_cases.py:case_beautiful_mnist", "test/compare_tinygrad_compat.py:compare_case", "py/tests/test_release_gates.py:test_compat_graph_allowance_does_not_hide_other_changes"],
+      "close_when": "Retire both pairs when the explicit CALL output port lands with sibling writes and gradients preserved."
+    },
+    {
       "id": "PG-DIV-139",
       "status": "approved",
       "stages": ["tensor", "autograd", "renderer"],
