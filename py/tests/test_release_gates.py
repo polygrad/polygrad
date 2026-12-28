@@ -119,6 +119,21 @@ def test_external_dependency_symlinks_are_ignored(tmp_path, path):
     assert result.returncode == 0
 
 
+def test_compat_uop_review_locks_both_graphs():
+    checker = runpy.run_path(str(ROOT / 'test/compare_tinygrad_compat.py'))
+    compare, digest = checker['compare_uops'], checker['graph_compare'].graph_digest
+    tg, pg = {'key': 'abc', 'order': ['SHRINK']}, {'key': 'def', 'order': ['FLIP']}
+    row = dict(id='test', status='approved', stages=['tensor'],
+               graph_pairs={'uop.flip': {'tinygrad': digest(tg), 'polygrad': digest(pg)}})
+    assert compare({'flip': tg}, {'flip': pg}, {'test': row}) == {'flip': 'test'}
+    for a, b in [(tg, dict(pg, key='bad')), (dict(tg, order=[]), pg)]:
+        with pytest.raises(RuntimeError, match='flip'):
+            compare({'flip': a}, {'flip': b}, {'test': row})
+    row['status'] = 'resolved'
+    with pytest.raises(RuntimeError, match='flip'):
+        compare({'flip': tg}, {'flip': pg}, {'test': row})
+
+
 def test_compat_graph_allowance_does_not_hide_other_changes():
     import copy
     checker = runpy.run_path(str(ROOT / 'test/compare_tinygrad_compat.py'))

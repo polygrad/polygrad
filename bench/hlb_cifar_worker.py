@@ -84,7 +84,7 @@ def jit_state(name, jit):
     return {
         "name": name,
         "cnt": cnt,
-        "captured": bool(captured),
+        "captured": captured is not None if is_tinygrad else captured,
         "replay_count": int(getattr(jit, "replay_count", max(0, cnt - 2))),
     }
 
@@ -170,7 +170,7 @@ if bool(int(os.getenv("HLB_TRACK_JIT", "1"))):
                     )
                 exact_step_values.append({
                     "step": len(exact_step_values),
-                    "loss": exact_array_record(result.numpy()),
+                    "loss": exact_array_record(result[0].numpy()),
                     "lr": [
                         exact_array_record(scheduler.optimizer.lr.numpy())
                         for scheduler in call_args[2]
@@ -233,23 +233,6 @@ def state_arrays_and_summary(model):
     return state, arrays, summary
 
 
-def canonical_tensor_dtype(dtype):
-    name = getattr(dtype, "name", str(dtype))
-    return {
-        "bool": "bool",
-        "char": "int8",
-        "uchar": "uint8",
-        "short": "int16",
-        "ushort": "uint16",
-        "int": "int32",
-        "uint": "uint32",
-        "long": "int64",
-        "ulong": "uint64",
-        "half": "float16",
-        "float": "float32",
-        "double": "float64",
-    }.get(name, name)
-
 
 capture_forward = bool(int(os.getenv("HLB_CAPTURE_FORWARD", "1")))
 immediate_input_out = os.getenv("HLB_IMMEDIATE_INPUT_OUT")
@@ -299,7 +282,7 @@ if capture_forward or initial_state_out or capture_final_state or model_state_pa
                         f"state shape mismatch for {name}: "
                         f"model={tuple(value.shape)} archive={data.shape}"
                     )
-                model_dtype = canonical_tensor_dtype(value.dtype)
+                model_dtype = np.dtype(value.dtype.fmt).name if value.dtype.fmt else value.dtype.name
                 if model_dtype != data.dtype.name:
                     raise RuntimeError(
                         f"state dtype mismatch for {name}: "

@@ -24,12 +24,13 @@ def kernel_argument(node):
     # including estimates; a scalar acquiring optimization options fails closed.
     if ENGINE == 'tinygrad':
         info = node.arg
-        assert not info.axis_types and not info.applied_opts
+        assert info.kernel and not info.applied_opts
+        assert info.optimized == (info.estimates is not None)
         assert info.opts_to_apply in (None, ())
         estimates = None if info.estimates is None else [info.estimates.ops, info.estimates.lds, info.estimates.mem]
         assert estimates is None or all(isinstance(v, int) for v in estimates)
         return dict(axis_types=[], applied_opts=[], opts_to_apply=None if info.opts_to_apply is None else [],
-                    dont_use_locals=info.dont_use_locals, beam=info.beam, estimates=estimates)
+                    dont_use_locals=False, beam=info.beam, estimates=estimates)
     fields = (ctypes.c_int64 * 7)()
     assert bridge.test_debug_kernel_info(node.raw, fields) == 0, 'unsupported KernelInfo metadata'
     return dict(axis_types=[], applied_opts=[], opts_to_apply=[] if fields[1] else None,
@@ -38,14 +39,15 @@ def kernel_argument(node):
 
 def capture(tensor, phase):
     if ENGINE == 'tinygrad':
-        from tinygrad.tensor import transform_to_call
-        from tinygrad.schedule import create_linear_with_vars
-        from tinygrad.engine.realize import compile_linear
-        # Unlike Tensor.schedule_linear, this observes the schedule without
-        # replacing frontend roots. Ordinary numpy/step below still executes it.
-        linear, variables = create_linear_with_vars(transform_to_call(graph.UOp.sink(tensor.uop))[0])
-        assert not variables
-        compiled = compile_linear(linear)
+        # Export replaces live roots. Run the same compiled calls with their
+        # externs before reading the result, as Tensor.realize does.
+        import ir_backport
+        from tinygrad.codegen import create_linear
+        from tinygrad import Device
+        ir_backport.require_abi(json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text()))
+        fn, externs = tensor.export()
+        assert not any(u.is_bound_var for u in externs)
+        linear, compiled = create_linear(fn), Tensor.compile(fn)
     else:
         from polygrad.uop.ops import UOp
         lib, ctx = graph._ffi._lib, tensor._ctx
@@ -63,11 +65,18 @@ def capture(tensor, phase):
     assert len(linear.src) == len(compiled.src)
     kernels = []
     for call, compiled_call in zip(linear.src, compiled.src):
+        # v0.15 represents the LR upload as a cross-device STORE.
+        if ENGINE == 'tinygrad' and graph.op_name(call.src[0]) == 'STORE':
+            dst, src = call.src[0].src
+            assert phase == 'update' and (dst.device, src.device) == ('CPU', 'PYTHON')
+            continue
         if graph.op_name(call.src[0]) == 'COPY':
             continue
         assert graph.op_name(call.src[0]) == 'SINK'
         program = compiled_call.src[0]
         assert graph.op_name(program) == 'PROGRAM'
+        if ENGINE == 'tinygrad':
+            program = ir_backport.before_packing(call.src[0], Device["CPU"].renderer, program)
         lowered = next(s for s in program.src if graph.op_name(s) == 'LINEAR')
         kernels.append({stage: graph.canonical_graph(root, kernel_argument) for stage, root in (
             ('scheduled', call.src[0]), ('rewritten', program.src[0]), ('linear', lowered))})
@@ -89,7 +98,8 @@ def capture(tensor, phase):
             kernels[-1]['linearized'] = [graph.op_name(u) for u in sequence]
             print(f'LINEARIZE_END {phase}', flush=True)
     assert len(kernels) == 1, f'expected one compute kernel, got {len(kernels)}'
-    return kernels[0]
+    execute = (lambda: Tensor.run(compiled, externs)) if ENGINE == 'tinygrad' else tensor.realize
+    return kernels[0], execute
 
 
 def run(mode):
@@ -128,15 +138,20 @@ def run(mode):
         y = x ** 2
         y.backward()
         result['counters']['build'] = GlobalCounters.kernel_count - before
-        if mode == 'graphs': result['graphs']['forward'] = capture(y, 'forward')
-        y_value = phase('forward', lambda: float(y.numpy()))
-        if mode == 'graphs': result['graphs']['backward'] = capture(x.grad, 'backward')
-        gradient = phase('backward', lambda: float(x.grad.numpy()))
+        def read(name, tensor):
+            if mode == 'graphs':
+                result['graphs'][name], execute = capture(tensor, name)
+                phase(name, execute)
+                return float(tensor.numpy())
+            return phase(name, lambda: float(tensor.numpy()))
+
+        y_value = read('forward', y)
+        gradient = read('backward', x.grad)
         if mode == 'graphs':
             scheduled = opt.schedule_step()
             assert len(scheduled) == 1
-            result['graphs']['update'] = capture(scheduled[0], 'update')
-            phase('update', scheduled[0].realize)
+            result['graphs']['update'], execute = capture(scheduled[0], 'update')
+            phase('update', execute)
         else:
             phase('update', opt.step)
     result['values'] = [y_value, gradient, float(x.numpy())]

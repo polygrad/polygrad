@@ -87,20 +87,28 @@ PolyPatternMatcher *matcher(void) {
 
 
 @pytest.mark.parametrize('group_id,divergence,counts', [
-    ('uop_symbolic_simple_local', 'PG-DIV-061', (50, 49)),
-    ('uop_sym_local', 'PG-DIV-060', (17, 17)),
-    ('uop_lower_weak', 'PG-DIV-057', (4, 5)),
+    ('uop_symbolic_simple_local', None, (55, 55)),
+    ('uop_sym_local', None, (10, 10)),
+    ('uop_lower_weak', None, (5, 5)),
+    ('codegen_simplify_add_image', None, (2, 2)),
+    ('long_dtype_decomposition', 'PG-DIV-072', (9, 10)),
 ])
-def test_current_matcher_backports_keep_pin_inventory_and_exact_approval(group_id, divergence, counts):
+def test_current_matchers_keep_pin_inventory_and_exact_approval(group_id, divergence, counts):
     config = json.loads((migration.ROOT / 'scripts/reference_migration_waves.json').read_text())
     register = json.loads((migration.ROOT / 'test/fixtures/parity_divergences.json').read_text())
     target = migration.ROOT / config['target_ref']
     group = next(row for row in config['rule_groups'] if row['id'] == group_id)
     result = migration.validate_rule_group(group, target, register)
     assert result['status'] == 'pass', result['errors']
-    assert result['divergence_id'] == divergence
+    assert result.get('divergence_id') == divergence
     assert (len(result['tinygrad_rules']), len(result['polygrad_callbacks'])) == counts
     assert [row['tinygrad_rule'] for row in result['resolved_mapping']] == list(range(counts[0]))
+    for callbacks in (group['polygrad']['callbacks'][1:], [*group['polygrad']['callbacks'], 'unrelated_callback']):
+        changed = copy.deepcopy(group)
+        changed['polygrad']['callbacks'] = callbacks
+        assert migration.validate_rule_group(changed, target, register)['status'] == 'fail'
+    if divergence is None:
+        return
     for field, value in (('status', 'open_debt'), ('stages', [])):
         revoked = copy.deepcopy(register)
         next(row for row in revoked['entries'] if row['id'] == divergence)[field] = value
@@ -108,10 +116,7 @@ def test_current_matcher_backports_keep_pin_inventory_and_exact_approval(group_i
     missing = copy.deepcopy(register)
     missing['entries'] = [row for row in missing['entries'] if row['id'] != divergence]
     assert migration.validate_rule_group(group, target, missing)['status'] == 'fail'
-    for callbacks in (group['polygrad']['callbacks'][1:], [*group['polygrad']['callbacks'], 'unrelated_callback']):
-        changed = copy.deepcopy(group)
-        changed['polygrad']['callbacks'] = callbacks
-        assert migration.validate_rule_group(changed, target, register)['status'] == 'fail'
+
 
 
 def test_graph_corpus_includes_generated_registrations_without_running_cases(tmp_path):
@@ -192,7 +197,7 @@ def test_pinned_symbol_hash_preserves_existing_review_identity():
     symbols = migration.python_symbols(
         migration.ROOT / "references/tinygrad_latest/tinygrad/codegen/__init__.py"
     )
-    assert symbols["ReduceContext"] == "72d4289d648ce7eb05636fa91986ca7a759ac6a2d694955ff861ef2cb7d7f2cc"
+    assert symbols["lower_reduce"] == "5dc10e49650bc46b40b211545f7c7f984d3eb3d88609ec3933b9e4946823c301"
 
 
 def test_migration_make_targets_use_pinned_interpreter():

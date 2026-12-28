@@ -263,7 +263,7 @@ See [Python runtimes](py/README.md#devices-and-runtimes),
 
 ## Current limits
 
-- Python packages target Linux. Polygrad follows tinygrad 0.14.0 for
+- Python packages target Linux. Polygrad follows tinygrad 0.15.0 for
   shared APIs. Some operations and devices differ. Multi-GPU execution
   and distributed training are unsupported.
 - HIP support is unverified for this release. If you use HIP, compare
@@ -988,7 +988,7 @@ Reconstruct each matrix with `(u * s.unsqueeze(-2)) @ vh`. In JavaScript,
 `const [u, s, vh] = x.svd(false)` returns the same factors. Both APIs
 default to full matrices, including for batches.
 
-SVD uses the [pinned QR and Jacobi algorithm](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/mixin/op.py#L1822-L1875)
+SVD uses the [pinned QR and Jacobi algorithm](https://github.com/tinygrad/tinygrad/blob/c93099d08dd844e304a6aceeaf74ef57faa5d2ed/tinygrad/mixin/op.py#L1841-L1908)
 with per-matrix scaling, at least float32 working precision, direct updates
 to paired columns, size-dependent sweeps and a second QR to complete the basis
 for rank-deficient inputs.
@@ -1433,8 +1433,8 @@ Debug verbosity controls weight-loading debug messages.
 
 Polygrad implements tinygrad's compiler concepts in C, including UOps, rewrites, LINEAR schedules,
 PROGRAMs, JIT capture/replay and backend lowering. The pinned reference is
-[tinygrad v0.14.0](https://github.com/tinygrad/tinygrad/tree/v0.14.0), commit
-`6f87158d77f66a36d5f8bbe915170b24e2acabe8`.
+[tinygrad v0.15.0](https://github.com/tinygrad/tinygrad/tree/v0.15.0), commit
+`c93099d08dd844e304a6aceeaf74ef57faa5d2ed`.
 
 For Python code using the shared API, you can change the first line below to
 `import tinygrad as polygrad`. Both versions select the same elements and
@@ -1515,11 +1515,8 @@ deferred uses and JIT replays.
 
 The [Python example](py/README.md#inspect-the-computation) shows how to
 trace a Tensor's inputs with the supported subset of tinygrad's UOp API.
-The [Tensor](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_014_baseline.json),
-[operation](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json) and
-[NN/optimizer](https://github.com/polygrad/polygrad/blob/main/test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json) baselines
-keep nonpassing cases explicit, including unsupported Python compiler-private
-helpers.
+The [compatibility checks](#tinygrad-compatibility) list known failures,
+including tests that import Python compiler internals.
 
 ### Numerical behavior and limits
 
@@ -1660,7 +1657,7 @@ PATH, installed C/C++ headers, and external static/shared clients.
 
 `make test-readme` checks local links, runs the Python and Node examples,
 parses JSON and checks shell syntax. It compares the gather example with
-the clean v0.14.0 checkout at `references/tinygrad_latest` using `PARITY_PY`.
+the clean v0.15.0 checkout at `references/tinygrad_latest` using `PARITY_PY`.
 The download example requires `README_NETWORK=1` and `huggingface_hub`.
 Browser examples are skipped in this command. Use `make test-readme-browser`
 for the model and replay examples.
@@ -1822,39 +1819,45 @@ It runs shared model programs to compare graphs, outputs, gradients,
 optimizer updates and JIT replay. The report lists missing, differing and
 Polygrad-only public Tensor members under `tensor_api`.
 
-The default upstream selection is `backend/test_ops.py`. Each output directory
-must be new.
+To reproduce the upstream CPU checks on a fresh Linux x86-64 checkout,
+install Git, Clang 18, Make and uv. Use a clean copy of the pin.
+The commands below assume `references/tinygrad_latest` does not yet exist.
 
 ```bash
-make test-upstream-runner
-make test-compat-tinygrad-upstream UPSTREAM_COMPAT_DIR=temp/upstream-run-001
-# Select other full files or exact pytest nodeids explicitly:
-make test-compat-tinygrad-upstream UPSTREAM_COMPAT_DIR=temp/upstream-run-002 \
-  UPSTREAM_COMPAT_TESTS='test/null/test_dtype.py test/unit/test_conv.py'
-# Reproduce the reviewed compatibility baseline (known failures remain visible):
-make test-compat-tinygrad-upstream-ratchet UPSTREAM_COMPAT_DIR=temp/upstream-ratchet-001
-# Separate CPU ops lane with the explicit, source-locked NIR-only adaptation:
-make test-compat-tinygrad-ops UPSTREAM_COMPAT_DIR=temp/upstream-ops-001
-# Ratchet the separately reviewed CPU ops baseline:
-make test-compat-tinygrad-ops UPSTREAM_COMPAT_DIR=temp/upstream-ops-002 \
-  UPSTREAM_COMPAT_ARGS='--baseline test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json'
-# NN and optimizer files, with source-locked CPU helper adaptation:
-make test-compat-tinygrad-nn UPSTREAM_COMPAT_DIR=temp/upstream-nn-001
-# Backend dtype diagnostics, including forced emulation (needs BF16-capable Clang):
-make test-compat-tinygrad-dtype UPSTREAM_COMPAT_DIR=temp/upstream-dtype-001
-# Diagnostic refresh of all selected cases per engine, in three serial lanes:
-make test-compat-tinygrad-suite UPSTREAM_COMPAT_DIR=temp/upstream-suite-001
+git clone --branch v0.15.0 --depth 1 https://github.com/tinygrad/tinygrad.git references/tinygrad_latest
+test "$(git -C references/tinygrad_latest rev-parse HEAD)" = c93099d08dd844e304a6aceeaf74ef57faa5d2ed
+export UV_PYTHON_INSTALL_DIR="$PWD/references/.uv-python"
+uv python install 3.11.12
+uv venv --managed-python --python 3.11.12 references/.venv-tinygrad-py311
+export PARITY_PY="$PWD/references/.venv-tinygrad-py311/bin/python"
+uv pip install --python "$PARITY_PY" --extra-index-url https://download.pytorch.org/whl/cpu torch==2.10.0+cpu
+uv pip install --python "$PARITY_PY" pytest==8.3.5 numpy==2.4.6 hypothesis==6.131.9 scipy==1.17.1 z3-solver==4.15.3.0
 ```
 
-Reports record hashes, providers, results and collection errors. Missing
-dependencies or incomplete runs fail. CPU operation and neural network
-tests use adapters for the pinned helpers. The dtype checks use the core's
-emulation controls and preserve upstream assertions, including the old
-FP8 flush-to-zero expectation superseded by PG-DIV-032.
+Each run executes both engines locally. Use a new output directory for
+each run. No previous results are needed.
 
-The ratchet compares results and test conditions to a baseline. A pass
-can include known failures. Review the individual outcomes before
-changing the baseline. See the [runner](scripts/tinygrad_upstream.py).
+```bash
+make test-upstream-runner PYTHON="$PARITY_PY"
+run=$(mktemp -d)
+make test-compat-tinygrad-upstream-ratchet UPSTREAM_COMPAT_DIR="$run/tensor"
+make test-compat-tinygrad-ops UPSTREAM_COMPAT_DIR="$run/ops" \
+  UPSTREAM_COMPAT_ARGS='--timeout 3600 --baseline scripts/tinygrad_upstream.json'
+make test-compat-tinygrad-nn UPSTREAM_COMPAT_DIR="$run/nn"
+```
+
+The [reviewed checks](scripts/tinygrad_upstream.json) pin the environment,
+source files and test membership. Every test must pass unless its name,
+outcome and failure signature match a reviewed entry. A missing test,
+changed failure or newly passing test requires review. Each local
+`report.json` includes the individual results and collection errors.
+The [runner](scripts/tinygrad_upstream.py) checks the source hashes before
+adapting upstream helpers.
+
+For individual files or pytest node IDs, use `test-compat-tinygrad-upstream`
+with `UPSTREAM_COMPAT_TESTS`. It defaults to `test/runtime/test_ops.py`.
+The separate `test-compat-tinygrad-dtype` diagnostic includes forced
+emulation and requires a BF16-capable Clang.
 
 To certify a migration, run `reference-migration-check`. It
 requires source-wave audits and source-bound execution evidence. Open debts are
@@ -1862,10 +1865,11 @@ not approvals. Durable reviews live in `test/fixtures/migration/`.
 
 #### Graph and debug comparisons
 
-The CPU exact-IR gates compare every case with the clean pinned Git checkout at
-`references/tinygrad_latest`. For three cases affected by PG-DIV-061, they also
-report the pin mismatch and require an exact match against an isolated copy of
-the pin with only the reviewed floating multiply-by-zero rule applied. All
+The CPU IR checks keep the stock comparison against the clean pin at
+`references/tinygrad_latest`. For PG-DIV-135, Polygrad unpacks kernel
+arguments in its C wrapper. The check requires an exact match before
+packing and verifies that repacking reproduces the stock graph.
+PG-DIV-067 separately covers fixed-width signed C arithmetic. All
 values are checked against the original pin.
 
 `make test-debug-parity` compares CPU square/SGD compiler events at levels

@@ -79,18 +79,15 @@ def release_gates():
         elif gate['target'] == 'test-compat-tinygrad-upstream-ratchet':
             gate['variables']['UPSTREAM_COMPAT_DIR'] = '{output}/upstream-nine'
         elif gate['target'] == 'test-compat-tinygrad-ops':
-            # This 427-case file exceeded 1800s after 405 completed cases. Keep
-            # assertions intact and allow a longer bounded process lifetime.
+            # The full ops suite has exceeded the default 1800s on the release host.
             gate['variables'].update(
                 UPSTREAM_COMPAT_DIR='{output}/upstream-ops',
-                UPSTREAM_COMPAT_ARGS='--timeout 3600 --baseline test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json')
+                UPSTREAM_COMPAT_ARGS='--timeout 3600 --baseline scripts/tinygrad_upstream.json')
         elif gate['target'] == 'test-compat-tinygrad-nn':
-            gate['variables'].update(
-                UPSTREAM_COMPAT_DIR='{output}/upstream-nn',
-                UPSTREAM_COMPAT_ARGS='--baseline test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json')
+            gate['variables']['UPSTREAM_COMPAT_DIR'] = '{output}/upstream-nn'
         elif gate['target'] == 'test-compat-tinygrad-policy':
             gate['variables'].update(UPSTREAM_COMPAT_DIR='{output}/upstream-policy',
-                                     UPSTREAM_POLICY_TESTS='test/backend/test_setitem.py test/backend/test_tensor.py test/null/test_indexing.py')
+                                     UPSTREAM_POLICY_TESTS='test/runtime/test_setitem.py test/runtime/test_tensor.py test/null/test_indexing.py')
     return gates
 
 
@@ -283,7 +280,7 @@ def run_release(root, output, make, gates, variables):
                   FUZZ_ASAN_OPTIONS='symbolize=0:detect_leaks=1:protect_shadow_gap=0',
                   FUZZ_SMOKE_ARGS='-runs=256 -max_len=512 -timeout=5 -seed=20260913',
                   UPSTREAM_COMPAT_ARGS='', UPSTREAM_COMPAT_TESTS='',
-                  UPSTREAM_COMPAT_BASELINE='test/fixtures/tinygrad_upstream_014_baseline.json',
+                  UPSTREAM_COMPAT_BASELINE='scripts/tinygrad_upstream.json',
                   GRAPH_PARITY_CASE_ARGS='',
                   GRAPH_PARITY_DIR=str(output / 'graphs'),
                   OP_PARITY_DIR=str(output / 'op-census'),

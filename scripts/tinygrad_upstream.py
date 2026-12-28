@@ -4,7 +4,7 @@
 This is a compatibility diagnostic/ratchet, not a graph-parity allowance. Each
 file runs in its own process; collection failures and crashes cannot be baselined.
 No upstream implementation may fill a missing Polygrad module or API.
-The default lane is unchanged; cpu-ops is an explicit hash-locked test adaptation.
+CPU adapters use locked upstream test helpers and preserve test bodies.
 """
 
 from __future__ import annotations
@@ -29,22 +29,25 @@ import sys
 import sysconfig
 import time
 import traceback
-import types
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "references/tinygrad_latest"
-CPU_OPS_SHA256 = 'b0b8f94a538c555d3ecc094cc7d001de157805b340671b5efa845d54e0cefaf1'
-CPU_NN_SHA256 = {
-    'test/backend/test_nn.py': 'a64ce69e34511cc179a518c92ce2e91b51ff51fdf43a44fcc22c88c7bda8f23b',
-    'test/backend/test_optim.py': '1b6a8537c1c826ee5500cca1134a6a4a61dc302b2a3440393d64fc163370faa6',
+CPU_SOURCES = {
+    'test/helpers.py': 'ed8d12463fe3832309e007f53187a4ed8514f78b2a7608c48424fbef77fcc071',
+    'test/runtime/test_ops.py': 'fea239faa0814d8654a4652c074d5a6e8e7c58a642287dbbdf5e4057e9860459',
+    'test/null/test_ops.py': 'db4aa7127d9898d7e9b350eef6c22dfc14835f66880597234800362baf8d862a',
+    'test/runtime/test_nn.py': '18ee60e2b09406caa181ada18a4f81a955f4358cc43aee99955e039029a584bf',
+    'test/runtime/test_optim.py': '3c472970375c931f896c4efba63d901bd3170046ed64de70d314a7e5b3e2c089',
+    'test/null/test_nn.py': '219c18d67b338b91b8fd76b2f1940e0f40b24f3b78d2f818a148d0173fc2bbed',
+    'test/runtime/test_setitem.py': '979e8c33671a88970f6d3bc6e350ae772a369a1b780376c057f521c4d8075553',
+    'test/null/test_setitem.py': '9f39531543f51a123883d0b383c352eaa0b7817999651dd9b5333397ef4ef3e0',
+    'test/null/test_tensor.py': '3f45afbce815855159c76f3d6b3484c669232a51286a69d852ba93229baeb820',
+    'test/runtime/test_dtype.py': 'e470d508d6a00194384674984fb4cbbf367458c19cf992599a06334f52724ea2',
 }
-NN_HELPERS_SHA256 = 'cfe8184a8d5349030a74bfc3322823574ea060713f71685524d6f6b9fbf98366'
 DTYPE_SOURCES = {
-    'test/backend/test_dtype.py': '77b5a7effde80fab29f13fe608ecca7dc20cf16420729a82d9ab6e03bc2d8e9e',
-    'test/unit/test_dtype_spec.py': '798ffbd00ff6d90e6eec57c6591e1a74eaccbc33d15f4c7de97a1ff5069db1d5',
-    'test/helpers.py': NN_HELPERS_SHA256,
-    'tinygrad/dtype.py': '78e4ddbbaa5630013f459001415ea6649bd882cf64d5957b5fa9e11d67232ee4',
+    'test/runtime/test_dtype_spec.py': '7c45e83ce9c302e31d2ebdfe1317c7da86a6142c367de7c8d026a3c3e2be2c45',
+    'tinygrad/dtype.py': '71f2e08c748ef64750ed7ecea6bb782f936caa6405fc673e769711146ed0cb49',
 }
 ENVIRONMENT = {
     "DEV": "CPU", "CACHELEVEL": "0", "DEBUG": "0",
@@ -134,24 +137,53 @@ def write_json(path, data):
     Path(path).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
-def adapt_cpu_ops(source):
-    """Remove only NIR's import/skip guard, whose predicate is false in this lane."""
-    if hashlib.sha256(source.encode()).hexdigest() != CPU_OPS_SHA256:
-        raise ValueError('CPU ops adapter source lock mismatch; review the upstream change')
-    for line in ('from tinygrad.renderer.nir import NIRRenderer',
-                 '  @unittest.skipIf(isinstance(Device[Device.DEFAULT].renderer, NIRRenderer), "TODO: broken in LVP")'):
-        if source.count(line + '\n') != 1:
-            raise ValueError('CPU ops adapter expected one reviewed import/guard')
-        source = source.replace(line + '\n', '\n')
+def extract(source, names):
+    found = {}
+    for node in ast.parse(source).body:
+        keys = ([node.name] if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else
+                [n.id for n in node.targets if isinstance(n, ast.Name)] if isinstance(node, ast.Assign) else
+                [node.target.id] if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) else [])
+        for name in keys:
+            if name in names: found[name] = ast.get_source_segment(source, node)
+    if set(found) != set(names): raise ValueError('missing upstream helper definitions')
+    return '\n\n'.join(found.values())
+
+def adapt_cpu_test(source, path, helpers, reference=REFERENCE):
+    """Import only the helpers these suites use. test.helpers also imports private drivers."""
+    if (hashlib.sha256(source.encode()).hexdigest() != CPU_SOURCES[path] or
+            hashlib.sha256(helpers.encode()).hexdigest() != CPU_SOURCES['test/helpers.py']):
+        raise ValueError('CPU adapter source lock mismatch; review the upstream change')
+    if path == 'test/runtime/test_dtype.py':
+        return adapt_cpu_dtype(source, helpers, reference)
+    if path.endswith('/test_ops.py'):
+        prelude = ('import sys\nfrom tinygrad import Device\nfrom tinygrad.helpers import DEV\n'
+                   'from tinygrad.tensor import _to_np_dtype\n')
+        prelude += extract(helpers, {'prepare_test_op', 'TensorTestCase'})
+    elif path.endswith('/test_setitem.py'):
+        prelude = extract(helpers, {'KernelCountException', 'assert_kernel_count'})
+    elif path == 'test/null/test_tensor.py':
+        # Defer the two private codegen imports to their sole caller. Missing
+        # compiler APIs still fail the affected tests, without blocking collection.
+        for name in ('tinygrad.codegen import full_rewrite_to_sink', 'tinygrad.codegen.late.linearizer import linearize'):
+            source = source.replace(f'from {name}\n', f'def {name.split()[-1]}(*args):\n'
+                                    f'  from {name}\n  return {name.split()[-1]}(*args)\n')
+        prelude = ''
+    else:
+        prelude = extract(helpers, {'needs_devices'})
+    source = re.sub(r'^from test\.helpers import .+$', lambda _: prelude, source, flags=re.M)
+    # Both providers run the CPU adapter without PTX or NIR.
+    source = re.sub(r'^from tinygrad\.renderer\.(ptx|nir) import .+$', '', source, flags=re.M)
+    for cls in ('NIRRenderer', '(PTXRenderer, NIRRenderer)'):
+        source = source.replace(f'isinstance(Device[Device.DEFAULT].renderer, {cls})', 'False')
     return source
 
 
-def check_cpu_ops_mode(device, renderer, interface, image):
-    if (device, renderer, interface, image) != ('CPU', '', '', 0):
-        raise ValueError('CPU ops adapter requires DEV=CPU, no renderer/interface override, IMAGE=0')
+def check_cpu_ops_mode(device, renderer, interface, image, *, expected='CPU'):
+    if (device, renderer, interface, image) != (expected, '', '', 0):
+        raise ValueError(f'CPU ops adapter requires DEV={expected}, no renderer/interface override, IMAGE=0')
 
 
-def adapt_cpu_dtype(source, reference=REFERENCE):
+def adapt_cpu_dtype(source, helpers, reference):
     """Extract locked scalar oracles, not runtime code; keep every test body.
 
     PTX/NIR isinstance predicates are false in this explicit Clang CPU lane.
@@ -159,131 +191,25 @@ def adapt_cpu_dtype(source, reference=REFERENCE):
     EMULATED_DTYPES remains the real provider's compiler setting.
     """
     sources = {path: (reference / path).read_text(encoding='utf-8') for path in DTYPE_SOURCES}
-    if (source != sources['test/backend/test_dtype.py'] or any(
-            hashlib.sha256(text.encode()).hexdigest() != DTYPE_SOURCES[path] for path, text in sources.items())):
+    if any(hashlib.sha256(text.encode()).hexdigest() != DTYPE_SOURCES[path] for path, text in sources.items()):
         raise ValueError('CPU dtype adapter source lock mismatch; review the upstream change')
 
-    def extract(path, names):
-        found = {}
-        for node in ast.parse(sources[path]).body:
-            keys = ([node.name] if isinstance(node, ast.FunctionDef) else
-                    [n.id for n in node.targets if isinstance(n, ast.Name)] if isinstance(node, ast.Assign) else
-                    [node.target.id] if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) else [])
-            for name in keys:
-                if name in names: found[name] = ast.get_source_segment(sources[path], node)
-        if set(found) != set(names): raise ValueError('CPU dtype adapter missing oracle definitions')
-        return '\n\n'.join(found.values())
-
-    prelude = ('\nimport ctypes, struct\nfrom typing import Callable\n'
-               'def _native_dtypes():\n'
-               '  if not hasattr(Tensor, "_core_realize_batch"):\n'
-               '    return Device[Device.DEFAULT].renderer.supported_dtypes()\n'
-               '  from polygrad import _ffi\n'
-               '  mask = _ffi.get_lib().poly_c_native_dtype_mask()\n'
-               '  return {dt for dt in dtypes.all if mask & (1 << _ffi.get_lib().poly_dtype_id_by_name(dt.name.encode()))}\n'
-               'supported_dtypes = _native_dtypes()\n')
-    prelude += extract('tinygrad/dtype.py', {'float_to_fp16', 'float_to_bf16', '_fp8_cfg',
+    prelude = '\nimport ctypes, struct\nfrom typing import Callable\n'
+    prelude += extract(sources['tinygrad/dtype.py'], {'float_to_fp16', 'float_to_bf16', '_fp8_cfg',
                                           'float_to_fp8', 'fp8_to_float', 'truncate'}) + '\n'
-    prelude += extract('test/helpers.py', {'min_normal', 'rand_for_dtype'}) + '\n'
-    prelude += extract('test/unit/test_dtype_spec.py', {'core_dtypes', 'dtype_ints', 'dtype_floats',
+    prelude += extract(helpers, {'min_normal', 'rand_for_dtype'}) + '\n'
+    prelude += extract(sources['test/runtime/test_dtype_spec.py'], {'core_dtypes', 'dtype_ints', 'dtype_floats',
                           'FP8E4M3_MAX', 'FP8E5M2_MAX', 'FP8E4M3FNUZ_MAX', 'FP8E5M2FNUZ_MAX', '_assert_eq'}) + '\n'
     source = source.replace('from tinygrad.dtype import DType, DTYPES_DICT, least_upper_dtype, fp8_to_float, float_to_fp8, _to_np_dtype, _to_torch_dtype, truncate',
                             'from tinygrad.dtype import DType, DTYPES_DICT, least_upper_dtype, strong_dtype, _to_np_dtype, _to_torch_dtype')
     source = '\n'.join('' if line.startswith(('from tinygrad.renderer.', 'from test.helpers import',
-                                              'from test.unit.test_dtype_spec import')) else line for line in source.split('\n'))
-    source = source.replace('supported_dtypes = Device[Device.DEFAULT].renderer.supported_dtypes()', prelude)
+                                              'from test.runtime.test_dtype_spec import')) else line for line in source.split('\n'))
+    caps = 'supported_dtypes = Device[Device.DEFAULT].renderer.supported_dtypes()'
+    source = source.replace(caps, caps + prelude)
     for predicate in ('isinstance(Device[Device.DEFAULT].renderer, (PTXRenderer, NIRRenderer))',
                       'isinstance(Device[Device.DEFAULT].renderer, PTXRenderer)'):
         source = source.replace(predicate, 'False')
     return source
-
-
-def adapt_cpu_nn(source, path, helpers, reference=REFERENCE):
-    """Keep test bodies; translate their private schedule helper to C for Polygrad.
-
-    Schedule counts and operation budgets remain the upstream assertions.
-    The reference continues to use its original private compiler helpers.
-    Capability decorators are extracted verbatim from the locked test helper,
-    never from an upstream runtime implementation.
-    """
-    if (hashlib.sha256(source.encode()).hexdigest() != CPU_NN_SHA256.get(path)
-            or hashlib.sha256(helpers.encode()).hexdigest() != NN_HELPERS_SHA256):
-        raise ValueError('CPU NN adapter source lock mismatch; review the upstream change')
-    names = {'slow', 'not_support_multi_device', 'needs_second_gpu'}
-    segments = []
-    for node in ast.parse(helpers).body:
-        if ((isinstance(node, ast.FunctionDef) and node.name in names)
-                or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'slow' for t in node.targets))):
-            segments.append(ast.get_source_segment(helpers, node))
-    prelude = 'import os, functools\nfrom tinygrad.helpers import DEV\n' + '\n\n'.join(segments) + '\n'
-    for line in ('from test.helpers import check_schedule',
-                 'from tinygrad.engine.realize import run_linear',
-                 'from test.helpers import not_support_multi_device, needs_second_gpu, slow',
-                 'from test.helpers import needs_second_gpu, slow'):
-        source = source.replace(line + '\n', '\n')
-    # Insert after the original imports, before @slow can be evaluated.
-    pos = source.index('\n@slow') if path.endswith('test_nn.py') else source.index('\nnp.random.seed')
-    lazy = ('\ndef check_schedule(*args, **kwargs):\n'
-            '    if hasattr(Tensor, "_core_realize_batch"):\n'
-            '        from _polygrad_nn_schedule import check_schedule as implementation\n'
-            '        return implementation(*args, **kwargs)\n'
-            '    import importlib.util\n'
-            f'    spec = importlib.util.spec_from_file_location("_upstream_nn_helpers", {str(reference / "test/helpers.py")!r})\n'
-            '    module = importlib.util.module_from_spec(spec)\n'
-            '    spec.loader.exec_module(module)\n'
-            '    return module.check_schedule(*args, **kwargs)\n'
-            '\ndef run_linear(*args, **kwargs):\n'
-            '    if hasattr(Tensor, "_core_realize_batch"):\n'
-            '        from _polygrad_nn_schedule import run_linear as implementation\n'
-            '        return implementation(*args, **kwargs)\n'
-            '    from tinygrad.engine.realize import run_linear as implementation\n'
-            '    return implementation(*args, **kwargs)\n')
-    return source[:pos] + '\n' + prelude + lazy + source[pos:]
-
-
-def polygrad_nn_check_schedule(t, allowed, to_prerealize=None, filter_sink=True):
-    """Translate the locked helper's scheduling assertion to the C runtime.
-
-    This is test plumbing, not an implementation of upstream compiler APIs.
-    Like test_nn.c, compile/count the physical schedule, then realize through
-    Tensor ownership so the next lookup sees the materialized shared table.
-    """
-    import ctypes
-    from polygrad import Tensor, _ffi
-    from polygrad.uop.ops import UOp
-    if to_prerealize: Tensor.realize(*to_prerealize)
-    tensors = [t] if isinstance(t, Tensor) else t
-    if not tensors or not all(isinstance(x, Tensor) for x in tensors):
-        raise TypeError('CPU NN schedule adapter requires Tensors')
-    ctx, lib, ptr = tensors[0]._ctx, _ffi.get_lib(), ctypes.c_void_p
-    if any(x._ctx != ctx for x in tensors): raise ValueError('mixed schedule contexts')
-    lib.poly_linear_with_vars.restype = ptr
-    lib.poly_linear_with_vars.argtypes = [ptr, ctypes.POINTER(ptr), ctypes.c_int,
-                                        ctypes.POINTER(ptr), ctypes.POINTER(ptr), ctypes.POINTER(ctypes.c_int)]
-    lib.poly_compile_linear.restype = ptr
-    lib.poly_compile_linear.argtypes = [ptr, ptr, ctypes.c_int]
-    lib.poly_free.restype = None
-    lib.poly_free.argtypes = [ptr]
-    roots = (ptr * len(tensors))(*(x.uop_physical.raw for x in tensors))
-    outputs, bindings, count = (ptr * len(tensors))(), ptr(), ctypes.c_int()
-    raw = lib.poly_linear_with_vars(ctx, roots, len(tensors), outputs,
-                                    ctypes.byref(bindings), ctypes.byref(count))
-    lib.poly_free(bindings)
-    if not raw: raise RuntimeError('poly_linear_with_vars failed')
-    linear = UOp(ctx, raw)
-    if count.value: raise ValueError('CPU NN schedule adapter requires concrete shapes')
-    if not lib.poly_compile_linear(ctx, raw, 0): raise RuntimeError('poly_compile_linear failed')
-    got = sum(len(call.device) if isinstance(call.device, tuple) else 1
-              for call in linear.src if call.src[0].op_name == 'SINK' or not filter_sink)
-    if got != allowed: raise AssertionError(f'SCHEDULE ISSUE, expecting {allowed} got {got}')
-    return (tensors, linear), {}
-
-
-def polygrad_nn_run_linear(checked, var_vals):
-    from polygrad import Tensor
-    tensors, linear = checked
-    if var_vals: raise ValueError('CPU NN schedule adapter requires concrete shapes')
-    Tensor.realize(*tensors)
 
 
 class ProviderAliases(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -396,6 +322,8 @@ class Results:
             # Worktrees may share the reference interpreter through a symlink.
             # Normalize its actual location too, without changing error content.
             for path, label in ((self.reference, "<reference>"),
+                                *((p.resolve(), f'<polygrad>/references/{p.name}')
+                                  for p in (ROOT / 'references' / '.uv-python', ROOT / 'references' / '.venv-tinygrad-py311')),
                                 ((ROOT / 'references').resolve(), '<polygrad>/references'),
                                 (ROOT, "<polygrad>")):
                 text = text.replace(str(path), label)
@@ -445,36 +373,28 @@ def child(request):
                 raise RuntimeError(f"wrong Polygrad library: {loaded}")
             result["library"] = {"path": str(loaded), "sha256": digest(loaded)}
         test, pytest_root, adapted = request['test'], reference, None
-        if request.get('adapter') in ('cpu-ops', 'cpu-nn', 'cpu-dtype'):
-            if request['adapter'] == 'cpu-nn' and request['engine'] == 'polygrad':
-                helper = types.ModuleType('_polygrad_nn_schedule')
-                helper.check_schedule = polygrad_nn_check_schedule
-                helper.run_linear = polygrad_nn_run_linear
-                sys.modules[helper.__name__] = helper
+        original, *node = test.split('::')
+        if request.get('adapter'):
             from tinygrad.helpers import DEV, IMAGE
-            check_cpu_ops_mode(tinygrad.Device.DEFAULT, DEV.renderer, DEV.interface, IMAGE.value)
-            if request['engine'] == 'tinygrad' and request['adapter'] == 'cpu-ops':
-                from tinygrad.renderer.nir import NIRRenderer
-                if isinstance(tinygrad.Device["CPU"].renderer, NIRRenderer):
-                    raise ValueError('CPU ops adapter cannot remove an active NIR skip')
-            if request['engine'] == 'tinygrad' and request['adapter'] == 'cpu-dtype':
+            # Only Tensor policy runs select INTERP. The reference stays on CPU.
+            policy = request['adapter'] == 'cpu-tensor' and request['engine'] == 'polygrad'
+            expected = os.environ.get('POLY_DEV', 'CPU').upper() if policy else 'CPU'
+            check_cpu_ops_mode(result['device'], DEV.renderer, DEV.interface, IMAGE.value, expected=expected)
+        if request.get('adapter') and original in CPU_SOURCES:
+            if request['engine'] == 'tinygrad':
                 from tinygrad.renderer.cstyle import ClangRenderer
                 if type(tinygrad.Device["CPU"].renderer) is not ClangRenderer:
-                    raise ValueError('CPU dtype adapter requires the default Clang renderer')
-            original, *node = test.split('::')
-            if request['adapter'] == 'cpu-ops' and original != 'test/backend/test_ops.py':
-                raise ValueError('CPU ops adapter only supports test/backend/test_ops.py')
+                    raise ValueError('CPU adapter requires the default Clang renderer')
             adapted = Path(request['result']).parent / ('adapted-' + request['engine'])
             dest = adapted / original
             dest.parent.mkdir(parents=True, exist_ok=True)
             source = (reference / original).read_text(encoding='utf-8')
-            modified = (adapt_cpu_ops(source) if request['adapter'] == 'cpu-ops' else
-                        adapt_cpu_dtype(source, reference) if request['adapter'] == 'cpu-dtype' else
-                        adapt_cpu_nn(source, original, (reference / 'test/helpers.py').read_text(encoding='utf-8'), reference))
+            helpers = (reference / 'test/helpers.py').read_text(encoding='utf-8')
+            modified = adapt_cpu_test(source, original, helpers, reference)
             dest.write_text(modified, encoding='utf-8')
             result['adaptation'] = {'id':request['adapter'], 'original_sha256':digest(reference / original),
                                     'path':str(dest), 'sha256':digest(dest),
-                                    'renderer_type':type(tinygrad.Device["CPU"].renderer).__name__}
+                                    'renderer_type':type(tinygrad.Device[result['device']].renderer).__name__}
             test, pytest_root = str(dest) + ''.join('::' + n for n in node), adapted
         with Path(request["events"]).open("w") as events:
             plugin = Results(events, reference, adapted, seed=0 if request.get('adapter') == 'cpu-nn' else None)
@@ -526,32 +446,45 @@ def signature(test):
     }}
 
 
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def inventory(tests):
+    # Per-file membership also locks policy runs that select only part of a suite.
+    files = {}
+    for key in tests:
+        files.setdefault(key.partition(':')[2].split('::')[0], []).append(key)
+    return {path: {"count": len(keys), "sha256": fingerprint(sorted(keys))} for path, keys in files.items()}
+
+
 def baseline_candidate(report):
     if report["errors"]:
         raise ValueError("cannot baseline collection, provider, freshness, or execution errors")
-    return {"schema_version": 1, "contract": report["contract"], "tests": {
-        key: {"expected": signature(test), "reason": "" if test["status"] == "passed" else "UNREVIEWED"}
-        for key, test in report["tests"].items()
+    return {"schema_version": 2, "contract": report["contract"], "inventory": inventory(report["tests"]), "tests": {
+        key: {"status": test["status"], "sha256": fingerprint(signature(test)), "reason": "UNREVIEWED"}
+        for key, test in report["tests"].items() if test["status"] != "passed"
     }}
 
 
 def ratchet_errors(report, baseline):
     errors = list(report["errors"])
-    if baseline.get("schema_version") != 1 or baseline.get("contract") != report["contract"]:
+    if baseline.get("schema_version") != 2 or baseline.get("contract") != report["contract"]:
         errors.append("baseline contract changed: review pin, suite, provider, environment and dependencies")
     old, new = baseline.get("tests", {}), report["tests"]
-    for key in sorted(set(old) - set(new)):
-        errors.append(f"missing test: {key}")
-    for key, test in new.items():
+    expected, actual = baseline.get("inventory", {}), inventory(new)
+    for path in sorted(expected.keys() | actual.keys()):
+        if expected.get(path) != actual.get(path):
+            errors.append(f"changed test membership: {path}")
+    for key in sorted(old.keys() | new.keys()):
         if key not in old:
-            errors.append(f"unreviewed new test: {key}")
-            continue
-        expected = old[key]["expected"]
-        if expected["status"] != "passed" and old[key].get("reason", "").strip() in ("", "UNREVIEWED"):
+            if new[key]["status"] != "passed" or signature(new[key])["nonpassing_phases"]:
+                errors.append(f"unexpected nonpass: {key}")
+        elif old[key].get("reason", "").strip() in ("", "UNREVIEWED"):
             errors.append(f"unreviewed nonpass: {key}")
-        if signature(test) != expected:
-            # Improvements require explicit promotion too: otherwise an old
-            # expected failure could later return unnoticed.
+        elif (key not in new or old[key]["status"] != new[key]["status"] or
+              old[key]["sha256"] != fingerprint(signature(new[key]))):
+            # Improvements require promotion too, so old failures cannot silently return.
             errors.append(f"changed outcome (review and promote improvements): {key}")
     return errors
 
@@ -567,7 +500,8 @@ def policy_matrix_errors(reports, baseline):
     errors = []
     for i, report in enumerate(reports):
         contract = report['contract']
-        environment = worker_environment(None, engine='polygrad', poly_device=('cpu', 'interp')[i // 3],
+        device = ('cpu', 'interp')[i // 3]
+        environment = worker_environment(None, engine='polygrad', poly_device=device,
                                          logical_policy=('always', 'until_realize', 'never')[i % 3])
         if contract.get('polygrad_environment') != environment:
             errors.append(f'lane {i}: wrong backend/logical policy')
@@ -579,13 +513,12 @@ def policy_matrix_errors(reports, baseline):
             errors.append(f'lane {i}: changed selected tests')
         if report['source_inputs'] != first['source_inputs']:
             errors.append(f'lane {i}: source/artifact inputs changed')
-        # Use the ordinary ratchet for test membership, reviewed nonpasses and
-        # exact failure signatures, not merely agreement on arbitrary failures.
+        # A CPU-only skip can become mandatory on another device. Removing
+        # it from the nonpass list requires a clean pass in every policy.
+        nonpasses = {k: v for k, v in expected.items() if v.get('pass_on') != device}
         errors.extend(f'lane {i}: {e}' for e in ratchet_errors(report, {
-            'schema_version': 1, 'contract': contract, 'tests': expected}))
-        if {k: signature(v) for k, v in report['tests'].items()} != {
-                k: signature(v) for k, v in first['tests'].items()}:
-            errors.append(f'lane {i}: outcomes differ across logical policies/backends')
+            **baseline, 'contract': contract, 'tests': nonpasses,
+            'inventory': {k: v for k, v in baseline['inventory'].items() if k in selected}}))
     return errors
 
 
@@ -597,6 +530,7 @@ def run_policy_matrix(args, tests, baseline, output):
             argv = ['--reference', str(args.reference), '--library', str(args.library),
                     '--output', str(lane), '--timeout', str(args.timeout),
                     '--poly-device', device, '--logical-policy', policy]
+            if args.adapter: argv.extend(['--adapter', args.adapter])
             for test in tests: argv.extend(['--test', test])
             if paths:
                 argv.extend(['--reuse-reference', str(paths[0]), '--reference-sha256', digest(paths[0])])
@@ -702,7 +636,7 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--compare-with", type=Path, help="attach outcome delta against a previous run; not acceptance")
     parser.add_argument("--write-baseline", type=Path, help="write new candidate only; nonpasses require reviewed reasons")
-    parser.add_argument('--adapter', choices=['cpu-ops', 'cpu-nn', 'cpu-dtype'], help='explicit CPU-only test adaptation; default tests are unchanged')
+    parser.add_argument('--adapter', choices=['cpu-ops', 'cpu-nn', 'cpu-dtype', 'cpu-tensor'], help='source-locked test helper adaptation; default tests are unchanged')
     parser.add_argument('--logical-policy', choices=['always', 'until_realize', 'never'], help='explicit Polygrad logical-retention lane')
     parser.add_argument('--poly-device', choices=['cpu', 'interp'], help='Polygrad backend; Tinygrad control stays on CPU')
     parser.add_argument('--policy-matrix', action='store_true', help='six policy/backend lanes against reviewed outcomes, one locked reference')
@@ -714,17 +648,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.child:
         return child(json.loads(args.child.read_text()))
-    if args.policy_matrix and (not args.baseline or args.engine != 'both' or args.adapter or
+    if args.policy_matrix and (not args.baseline or args.engine != 'both' or args.adapter not in (None, 'cpu-tensor') or
                               args.logical_policy or args.poly_device or args.reuse_reference or
                               args.write_baseline or args.compare_with):
-        parser.error('--policy-matrix requires --baseline and unadapted --engine both, without single-lane options')
+        parser.error('--policy-matrix requires --baseline and the tensor lane with --engine both, without single-lane options')
     if bool(args.reuse_reference) != bool(args.reference_sha256):
         parser.error('--reuse-reference and --reference-sha256 must be provided together')
     if args.reuse_reference and args.engine != 'both':
         parser.error('reference reuse requires --engine both; Polygrad must execute')
     reference, library, output = args.reference.resolve(), args.library.resolve(), args.output.resolve()
-    baseline = json.loads(args.baseline.read_text()) if args.baseline else None
-    tests = args.test or (list(baseline["contract"]["test_sha256"]) if baseline else ["test/backend/test_ops.py"])
+    lane = args.adapter or 'raw'
+    baseline = json.loads(args.baseline.read_text())[lane] if args.baseline else None
+    tests = args.test or (list(baseline["contract"]["test_sha256"]) if baseline else ["test/runtime/test_ops.py"])
     if len(tests) != len(set(tests)) or args.timeout <= 0:
         parser.error("duplicate selections or invalid timeout")
     for test in tests:
@@ -733,12 +668,12 @@ def main(argv=None):
         path = (reference / test.split("::")[0]).resolve()
         if not path.is_relative_to(reference / "test") or not path.is_file():
             parser.error(f"not an upstream test: {test}")
-        if args.adapter == 'cpu-ops' and test.split('::')[0] != 'test/backend/test_ops.py':
-            parser.error('CPU ops adapter only supports test/backend/test_ops.py')
-        if args.adapter == 'cpu-nn' and test.split('::')[0] not in CPU_NN_SHA256:
-            parser.error('CPU NN adapter only supports test_nn.py and test_optim.py')
-        if args.adapter == 'cpu-dtype' and test.split('::')[0] != 'test/backend/test_dtype.py':
-            parser.error('CPU dtype adapter only supports test/backend/test_dtype.py')
+        if args.adapter and args.adapter != 'cpu-tensor' and test.split('::')[0] not in {
+            'cpu-ops': ('test/runtime/test_ops.py', 'test/null/test_ops.py'),
+            'cpu-nn': ('test/runtime/test_nn.py', 'test/runtime/test_optim.py', 'test/null/test_nn.py'),
+            'cpu-dtype': ('test/runtime/test_dtype.py',),
+        }[args.adapter]:
+            parser.error(f'{args.adapter} does not cover {test}')
     if args.write_baseline and args.write_baseline.exists():
         parser.error("refusing to overwrite a baseline; write a separate review candidate")
     output.mkdir(parents=True, exist_ok=True)
@@ -773,11 +708,14 @@ def main(argv=None):
         errors.append("source/artifact inputs changed during execution")
     if lock is not None and lock != reference_lock(reference, tests, args.adapter, inputs):
         errors.append('reference environment changed during execution')
+    versions = runs[0].get("versions") if runs else None
+    if any(r.get("versions") != versions for r in runs):
+        errors.append("dependency versions differ between workers")
     contract = {"reference_commit": commit, "test_sha256": {t: digest(reference / t.split('::')[0]) for t in tests},
                 "upstream_sha256": hashlib.sha256(json.dumps({p.replace(str(reference), '<reference>'): h for p, h in inputs.items()
                     if Path(p).is_relative_to(reference)}, sort_keys=True).encode()).hexdigest(),
                 "engines": args.engine, "environment": worker_environment(args.adapter), "python": sys.version,
-                "runner_sha256": digest(__file__), "versions": [r.get("versions") for r in runs],
+                "runner_sha256": digest(__file__), "versions": versions,
                 "devices": [r.get("device") for r in runs], 'adapter':args.adapter,
                 'failure_signature':'source-path-and-message-v2'}
     if args.adapter == 'cpu-nn':
@@ -813,8 +751,7 @@ def main(argv=None):
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        candidate["evidence"] = {"report": str(output / "report.json"), "sha256": digest(output / "report.json")}
-        write_json(args.write_baseline, candidate)
+        write_json(args.write_baseline, {lane: candidate})
     print(json.dumps({"summary": report["summary_by_engine"], "errors": errors, "ratchet_errors": report.get("ratchet_errors", []),
                       "report": str(output / "report.json")}, indent=2))
     if args.baseline:

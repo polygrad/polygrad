@@ -91,7 +91,7 @@ def worker(args, path):
         def run(values):
             return model.call('forward', values)['last_hidden_state']
     else:
-        sys.path.insert(0, str(ROOT / 'references/tinygrad_014'))
+        sys.path.insert(0, str(ROOT / 'references/tinygrad_latest'))
         from tinygrad import Tensor, TinyJit
         from tinygrad.nn.onnx import OnnxRunner
         start = time.perf_counter()
@@ -198,7 +198,7 @@ def main():
     cache_root = Path(tempfile.mkdtemp(prefix='cache-', dir=args.output.resolve()))
     manifest = dict(model=args.model, repository=repo, revision=revision, sha256=sha,
                     python=sys.version, numpy=np.__version__, onnx=onnx.__version__, ort=ort.__version__,
-                    tinygrad_commit=subprocess.check_output(['git', '-C', str(ROOT / 'references/tinygrad_014'), 'rev-parse', 'HEAD'], text=True).strip(),
+                    tinygrad_commit=subprocess.check_output(['git', '-C', str(ROOT / 'references/tinygrad_latest'), 'rev-parse', 'HEAD'], text=True).strip(),
                     library=str(lib), library_sha256=digest(lib), arguments=vars(args),
                     compiler=os.environ.get('CC', 'clang'), cpu_arch=os.environ.get('POLY_CPU_ARCH', 'native'),
                     contract=f'FP32, batch 1, host int64 inputs and full last_hidden_state readback; intra-op thread budget {args.threads} (not observed concurrency); two changing padded inputs; atol=rtol=2e-5',

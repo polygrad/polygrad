@@ -29,7 +29,7 @@ def main():
         return
 
     import onnxruntime as ort
-    sys.path.insert(0, str(ROOT / 'references/tinygrad_014'))
+    sys.path.insert(0, str(ROOT / 'references/tinygrad_latest'))
     from tinygrad.nn.onnx import OnnxRunner
     import polygrad as pg
     from polygrad import _ffi

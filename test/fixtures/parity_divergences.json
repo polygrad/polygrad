@@ -3,7 +3,7 @@
   "reference": {
     "project": "tinygrad",
     "root": "references/tinygrad_latest",
-    "commit": "6f87158d77f66a36d5f8bbe915170b24e2acabe8"
+    "commit": "c93099d08dd844e304a6aceeaf74ef57faa5d2ed"
   },
   "policy": {
     "accepted_status": "approved",
@@ -84,20 +84,32 @@
       "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py:binary_crossentropy", "src/tensor.c:poly_uop_binary_crossentropy", "src/mixin/gradient.c:bce_gradient", "test/test_nn.c:binary_crossentropy_saturated_probabilities", "test/test_nn.c:binary_crossentropy_broadcast_before_half_conversion", "py/tests/test_logaddexp.py:test_bce_sigmoid_training", "py/tests/test_logaddexp.py:test_bce_scaled_probability_gradient", "js/test/test_tensor.js"],
       "close_when": "The reference handles saturated probabilities, soft labels and tiny representable derivatives without nonfinite training updates.",
       "graph_pairs": {
-        "indexed_owner_mean": {"tinygrad": "e1105330ee12c7d839ca470e39c7cb370975f5d786aee5627daddea2c5d2e9bd", "polygrad": "571e8000404f9d21ca8a0ca62e405182adaf41e1f750100adf1f89d7faf3afb9"},
-        "indexed_owner_none": {"tinygrad": "d9505d1b09ca5e0695760037010bd1926cf22eb866ab76ac09ecbf568326e78b", "polygrad": "8257e8860d88c6c8fa2611609cb61d5a4a0a589610b4cc68b892c642ca75264a"},
-        "indexed_owner_sum": {"tinygrad": "f04de17d3fc115ed781bd650c4dee16960afcdb4403ef2c1ca954d30b1dc9851", "polygrad": "0c14dab3cad47bd4bd021b24789f3b3a3e03f0ad53b360842101a459f01dc29e"},
-        "integral_bce_f32_bool": {"tinygrad": "fb63b7914d14cf5968d137523907bd9bc6b89edcaa9fd81de5ee15dd1138bb47", "polygrad": "ca7ec363e628be187bdedaf1d964d212b819cd2ec66c18adf54239b26ca8672a"},
-        "integral_bce_f32_int16": {"tinygrad": "c4324e05cb016559f37fd35e6dfade3c3471012f32ea244d2caf68c65b6a8697", "polygrad": "e45fbba044ec510fc255f3c7969edae4e39cfc6f6eddff0e3f32217f1cb3cf08"},
-        "integral_bce_f32_int32": {"tinygrad": "bde7aac213db42fd8d693e7c04ed9fcccba52e87dcb734667f4b4525516931e6", "polygrad": "2760f9c78c2ffd9c7d3d76bdcd28b8adc82467cbe6ee3c9fecaebdd1013162c8"},
-        "integral_bce_f32_int64": {"tinygrad": "d80ccb7939afc1277155cee980db2dc085019889393691df52409409f3c2dfcb", "polygrad": "e1c3d1066cd5e87c6074e778ef85294b4618300fde9b4bb2954bfed6b102d64e"},
-        "integral_bce_f32_int8": {"tinygrad": "b68ba05b6749ba0b5998ea0bd6ab942d3b498cbe5380fb9f8562891980d2fc8c", "polygrad": "d5d5dbb817b018ad5660fee8b55baefde1e66607748cbe2e8e216dae7c808e95"},
-        "integral_bce_f32_uint16": {"tinygrad": "fb116467ec2e74df3c56a6fcfa75278164fc37d13c13c0bd8f343bd02d847e6e", "polygrad": "c0392f9517a73ac84c0f1506dc8ef5804dee6f1f5142cef62ccf23235c3d1cbb"},
-        "integral_bce_f32_uint32": {"tinygrad": "8de2df4653cbf1d9d041c492f8fcb04054966fdfcdde4def41e6bf5003f773eb", "polygrad": "a5997891d119944df6b5d8581c1d611a5fd66b3380577356b52621c3f3c9380a"},
-        "integral_bce_f32_uint64": {"tinygrad": "3bb50e6a2f6802551dd6ba96e1f946b4c840df4e0910f996d6e72e361bf27888", "polygrad": "92bf5000cde7dcdd2989b7b1a0161f66f7fba9f704eabc416466e7fda4e5938d"},
-        "integral_bce_f32_uint8": {"tinygrad": "e606eba2e740aa294dd3858ce11a5d12927003d75719c094f02d33beace42af8", "polygrad": "78002780aa9222d0b14b2c42032016cbe2ffb1f4507e91804d23203ba97237c8"},
-        "integral_bce_u8_u8": {"tinygrad": "45ef96aed8d4ba5e1845e321a79750e36eb48b6566ef4670cf61076fb7052268", "polygrad": "1727334da2d7e174033a87d8fa0439c53e762c0acc8ff32a196ae180d6a9e111"}
+        "indexed_owner_mean": {"tinygrad": "40aa411917b58e6eeb91ba5c1363618500f160cfcb873715e3a31a81d782453a", "polygrad": "571e8000404f9d21ca8a0ca62e405182adaf41e1f750100adf1f89d7faf3afb9"},
+        "indexed_owner_none": {"tinygrad": "6616c000bdbe4b9b7ba4ae5f9259fc37beebbc768aa27fd660c6ce9e4f457b89", "polygrad": "8257e8860d88c6c8fa2611609cb61d5a4a0a589610b4cc68b892c642ca75264a"},
+        "indexed_owner_sum": {"tinygrad": "950b354f5d46d3ffea78360b55981dba8130f415c8d2d1c85e25e5ea2f4d3402", "polygrad": "0c14dab3cad47bd4bd021b24789f3b3a3e03f0ad53b360842101a459f01dc29e"},
+        "integral_bce_f32_bool": {"tinygrad": "2a8b6362a7b2fb1bb3183f3ad5989ae2a78e88faddbe76d1f562b4022e690188", "polygrad": "ca7ec363e628be187bdedaf1d964d212b819cd2ec66c18adf54239b26ca8672a"},
+        "integral_bce_f32_int16": {"tinygrad": "b2ab5b263e95a94a4752820ad567b3d7adf4d0e253f3313a1d8656fc63a66b8d", "polygrad": "e45fbba044ec510fc255f3c7969edae4e39cfc6f6eddff0e3f32217f1cb3cf08"},
+        "integral_bce_f32_int32": {"tinygrad": "590e6f9cf1173e4640dbdcb8bf61bd0df96559e52e3b6086b323b96e21615426", "polygrad": "2760f9c78c2ffd9c7d3d76bdcd28b8adc82467cbe6ee3c9fecaebdd1013162c8"},
+        "integral_bce_f32_int64": {"tinygrad": "0bf15ec0e92daa75d2fb523649bc9f8a9be98f12f74fab0bac9ef1442bf34411", "polygrad": "e1c3d1066cd5e87c6074e778ef85294b4618300fde9b4bb2954bfed6b102d64e"},
+        "integral_bce_f32_int8": {"tinygrad": "7f00902ba8f7da5b2a473f60955f36871c2b6e3830585d608669f324c6f2d9a0", "polygrad": "d5d5dbb817b018ad5660fee8b55baefde1e66607748cbe2e8e216dae7c808e95"},
+        "integral_bce_f32_uint16": {"tinygrad": "ea5f588193b472f1ac11eeb3313f6c118de406a1694e744bb517f78b324df500", "polygrad": "c0392f9517a73ac84c0f1506dc8ef5804dee6f1f5142cef62ccf23235c3d1cbb"},
+        "integral_bce_f32_uint32": {"tinygrad": "63d49b2dd21c2be586791f045ecd282703ac54978f5a89bc771691719a7c4ce1", "polygrad": "a5997891d119944df6b5d8581c1d611a5fd66b3380577356b52621c3f3c9380a"},
+        "integral_bce_f32_uint64": {"tinygrad": "4ac75bc08088c3225663016bc584166044d8c3787ae107877ee80a36fd508368", "polygrad": "92bf5000cde7dcdd2989b7b1a0161f66f7fba9f704eabc416466e7fda4e5938d"},
+        "integral_bce_f32_uint8": {"tinygrad": "07fd79330460223115b35e840d8471e9eeba00ea8d8b1091f8f4f2d8080a5b31", "polygrad": "78002780aa9222d0b14b2c42032016cbe2ffb1f4507e91804d23203ba97237c8"},
+        "integral_bce_u8_u8": {"tinygrad": "5ea83b772f176d93644b4f8b53b51cc72c7ed196f07fc2eb42f4b57ee4ac2ae3", "polygrad": "1727334da2d7e174033a87d8fa0439c53e762c0acc8ff32a196ae180d6a9e111"}
       }
+    },
+    {
+      "id": "PG-DIV-135",
+      "status": "approved",
+      "stages": ["codegen", "renderer-source"],
+      "area": "C wrapper unpacks CPU arguments",
+      "tinygrad": "Clang packs buffer addresses and scalar parameters into one argument block and adds loads and REFPARAM nodes in pack_args.",
+      "polygrad": "The generated wrapper unpacks compact arguments before calling the kernel. Compare stock v0.15 first. For Clang only, check that repacking the pre-ABI sink reproduces the stock sink and parameter metadata exactly. Require exact IR before packing.",
+      "rationale": "Moving pointer loads into kernels changes the calling convention. This allowance covers no arithmetic, scheduling or linearization difference.",
+      "approval": "User approved the exact comparison before argument packing with separate wrapper checks on 2026-12-27.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/__init__.py:pack_args", "src/renderer/cstyle.c", "test/test_codegen.c:render_sparse_param_slots_use_compact_call_abi", "test/test_codegen.c:render_thread_variable_and_sparse_buffer_slot_do_not_collide", "test/test_ir_backport.py", "test/debug_parity_case.py"],
+      "close_when": "The CPU renderers use the same calling convention."
     },
     {
       "id": "PG-DIV-134",
@@ -134,10 +146,10 @@
       "approval": "User requested the isolated gradient simplification on 2026-12-27. No widening or renderer change.",
       "evidence": ["src/mixin/gradient.c:compute_gradient", "src/uop/symbolic.c:rule_reciprocal_product_scaled_one_minus", "test/test_tensor.c:sigmoid_with_gradient_does_not_multiply_by_the_exponential", "py/tests/test_correctness.py:test_joint_sigmoid_prediction_and_weight_update", "js/test/test_tensor.js"],
       "graph_pairs": {
-        "grad_quick_gelu": {"tinygrad": "7b0fb68bed3beaba2e21ef4f482a9c22a6a1d8d77181647abda5b0abb2948d64", "polygrad": "9b4a52a6d67661106a6fb212e4162738b68c4c4335d5a30b62e764053c5d5aa5"},
-        "grad_sigmoid": {"tinygrad": "303b99e8abe544e2704bdeeb3e450811e7ac7bd75bf83d12231b73da7e327940", "polygrad": "5701a4cced331c6430273222dc31be123fce4bc19dce3d4d53d8d2f87f3e7ddc"},
-        "grad_silu": {"tinygrad": "bf5ea8c6e2cf03e82fdeb17c36f7ba09402d9251fd02f0bcebb08b7b21f79acf", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"},
-        "grad_swish": {"tinygrad": "bf5ea8c6e2cf03e82fdeb17c36f7ba09402d9251fd02f0bcebb08b7b21f79acf", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"}
+        "grad_quick_gelu": {"tinygrad": "42cade21b402c2adda44e801eee15a7c0b6303b596c8a9c2bd8ccc87169accc6", "polygrad": "9b4a52a6d67661106a6fb212e4162738b68c4c4335d5a30b62e764053c5d5aa5"},
+        "grad_sigmoid": {"tinygrad": "3f96b6689fc242bdd62667f72e3a328aab5645977cd57ded1ae586124dfa9ecd", "polygrad": "5701a4cced331c6430273222dc31be123fce4bc19dce3d4d53d8d2f87f3e7ddc"},
+        "grad_silu": {"tinygrad": "c150cbc269a4f4daa9108a872e86a00e7a2c5cc9f420f312ba69bcaf5f53b685", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"},
+        "grad_swish": {"tinygrad": "c150cbc269a4f4daa9108a872e86a00e7a2c5cc9f420f312ba69bcaf5f53b685", "polygrad": "7ea0fd8955dc54ca2dbbd0ee9d9973923f0b081679a8bb9e537fb0a794d19fda"}
       }
     },
     {
@@ -194,6 +206,7 @@
         "default_dtype_float64_indexed_write": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
         "default_dtype_float64_sort": {"tinygrad": "592547e2ab4c494c4c615afe97df3a8b908fcbf5978fc09e493407e43a4db338", "polygrad": "131bb5de284d650ec656ec0bf444331a4707db7a3b96d3f3e1f3dbf2c0fc6243"},
         "flip": {"tinygrad": "0083648c46d198dc8fa7774a442ed407a8ee81817de1bca8a607d4e41dc7a005", "polygrad": "8e13b7f90d9eb69f89ab654ed84e13bf0ce9159440d6714250037983423d7953"},
+        "uop.flip": {"tinygrad": "aa6c9db3eb300d43a7f95fa2c0d7a17d340e0cde9f3f1b1efc603f1a111df36e", "polygrad": "e6bf28a5e00a50f1a5c0af55376f4613bfc48332bd3dc1552187261b4a050935"},
         "indexed_owner_write_strided": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},
         "sort_integral_first_axis": {"tinygrad": "bda1d626076bf326c3e6e8e39dadfcbb42686f92a790db1805f5c56a9053f1e0", "polygrad": "2d966f7f1d9ec8673ef9624c8b8835b98890e344f60395de612d0440ccecb626"},
         "spatial_owner_transpose": {"tinygrad": "3692314df5eb71df641effe31640a42e4eed4ecb540933066dbb3afe04c815fb", "polygrad": "f2bd95c259540914d537674a8044f5ac436bec7144ee314503114245ed728054"},
@@ -238,23 +251,22 @@
       "status": "approved",
       "stages": ["rangeify", "schedule"],
       "area": "Reads of superseded storage in one realization",
-      "tinygrad": "The v0.14 scheduler drops a dependency when a reader also needs a newer write. v0.15 detects a cycle even for disjoint slices.",
-      "polygrad": "Keep the dependency. If fusion crosses a write, stage the earlier operand before the write or reject an unresolved cycle.",
-      "rationale": "A consumer cannot read two buffer states from the same bytes after a write. No historical values are promised across realizations.",
-      "approval": "User approved staging and preservation of disjoint reads within one realization on 2026-12-26.",
-      "evidence": ["src/schedule/schedule.c:stage_crossing_reads", "test/test_realize.c:joint_realization_orders_reads_of_superseded_states", "py/tests/test_correctness.py:test_pre_write_operand_in_joint_realization", "js/test/test_tensor.js"],
-      "close_when": "The pin preserves both earlier and later reads, including disjoint views, in the same realization."
+      "tinygrad": "v0.15 rejects disjoint slices and some coupled reductions such as x + mean(y) and y + mean(x) in a single update.",
+      "polygrad": "Preserve self-read stages so coupled reductions finish before either input is overwritten. Stage the earlier operand of a fused join, use disjoint slices directly or reject an unresolved cycle.",
+      "rationale": "The two updates require the original inputs. On CUDA HLB, retaining this rule costs 14 copies (34709504 estimated bytes) per step. No historical values are promised across realizations.",
+      "approval": "User approved joint read ordering on 2026-12-26 and keeping the scheduler and exact v0.15 HLB comparisons on 2026-12-28.",
+      "evidence": ["src/schedule/indexing.c:poly_realize_map_build", "src/schedule/schedule.c:stage_crossing_reads", "test/test_realize.c:joint_realization_orders_reads_of_superseded_states", "test/test_realize.c:coupled_reductions_read_both_inputs_before_writing", "py/tests/test_correctness.py:test_joint_updates_use_both_old_values", "py/tests/test_correctness.py:test_pre_write_operand_in_joint_realization", "js/test/test_tensor.js", "bench/bench_hlb_cifar.py:approved_schedule_difference"],
+      "close_when": "The pin preserves coupled reductions, disjoint views and ordered reads in the same realization."
     },
     {
-      "kind": "upstream_backport",
       "upstream_commits": ["4e838f56d2d4763814fe011623df9841261f9ea5"],
       "id": "PG-DIV-124",
       "status": "approved",
       "stages": ["tensor", "jit"],
-      "area": "Indexed write after assignment to an allocated buffer",
-      "tinygrad": "The pin treats a pending AFTER as unrealized for floating-point indexed writes. Replay can lose the write to the input.",
-      "polygrad": "Keep the indexed STORE on the allocated destination of the preceding assignment. Check the input and returned value on every replay.",
-      "rationale": "A functional replacement computes the new value without updating the captured input.",
+      "area": "JIT returns after an indexed assignment",
+      "tinygrad": "On replay of t += 1 followed by t[0] = 5, v0.15 writes [5,3,3] to the third input but returns [5,2,2].",
+      "polygrad": "Bind both the indexed store and returned value to the current input on every replay.",
+      "rationale": "A correct input write can still leave the returned tensor bound to the capture buffer.",
       "approval": "User approved the pending assignment and indexed JIT write correction on 2026-12-26.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "test/test_realize.c:poly_jit_replays_indexed_write_after_assign", "py/tests/test_jit_effects.py:test_jit_indexed_write_after_assign", "js/test/test_jit.js"],
       "close_when": "The pin preserves both the input mutation and the current return value on replay."
@@ -276,29 +288,28 @@
       "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
       "id": "PG-DIV-117",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.__setitem__", "src/tensor.c:tensor_setitem", "py/tests/test_correctness.py:test_first_indexed_write_keeps_buffer", "js/test/test_tensor.js"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["tensor"],
       "area": "First indexed write through a view of empty storage",
       "tinygrad": "The pin functionally replaces an unallocated floating-point view, losing the write when the temporary is released.",
       "polygrad": "Preserve the STORE on the original BUFFER when a view shares it before allocation. Keep functional replacement for an unallocated result with no live aliases.",
       "rationale": "Writing through a view of an empty tensor must initialize the selected region of its parent.",
       "approval": "User 2026-12-24 approved the empty-buffer view correction.",
-      "graph_pairs": {"indexed_owner_write_detached": {"tinygrad": "7f153e6ba1de823f962291c7c76b23018dd9c8419beadb7921b499ad9509c8ea", "polygrad": "88c0323772613afc7da58a766e72b9d39277e2111571d7452dd0dabd3269acd6"}},
       "close_when": "The pin preserves the written elements through views of an empty buffer."
     },
     {
       "id": "PG-DIV-116",
-      "kind": "upstream_backport",
       "upstream_commits": ["d9a230635feec2eb26ad8ae3041b98fa376230f2"],
       "status": "approved",
       "stages": ["tensor", "mutation"],
-      "area": "Full assignment to a pending expression without a live view owner",
-      "tinygrad": "The pin builds the same AFTER for equal destinations and equal updates. Realizing both can make the next write affect both.",
-      "polygrad": "Use the lazy clone of the RHS from Tensor.assign in the upstream snapshot. Preserve the existing destination for a pending transfer, a buffer, a write through a live view or a declared Model effect.",
-      "rationale": "Equal initializations must remain independently writable. A slice of a pending expression still describes the original expression. No comparison is waived.",
+      "area": "Updates to pending transfers",
+      "tinygrad": "v0.15 replaces the pending assignment target. A scheduled SGD update may still use the old learning rate, leaving 0.9 instead of 0.8.",
+      "polygrad": "Preserve the destination of a pending transfer referenced by a scheduled update. New unbuffered expressions follow v0.15.",
+      "rationale": "An optimizer step must use the current rate when the update executes.",
       "approval": "User 2026-12-24 approved the local Tinygrad first-write rule on a separate branch.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.assign", "src/tensor.c:poly_tensor_assign_after", "test/test_tensor.c:realized_source_assignment_materializes_independent_target", "test/test_model.c:capture_restores_author_and_retains_explicit_effects", "py/tests/test_correctness.py:test_first_assignment_owns_destination", "py/tests/test_correctness.py:test_pending_step_reads_current_learning_rate", "js/test/test_tensor.js"],
-      "close_when": "The pin initializes unbuffered destinations independently and the view, gradient and optimizer checks pass."
+      "close_when": "The pin uses the updated rate with both pending and realized transfers."
     },
     {
       "id": "PG-DIV-115",
@@ -323,19 +334,19 @@
       "approval": "User 2026-12-24 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/mixin/op.py", "src/tensor.c:softmax_root", "py/tests/test_tensor.py:test_half_normalization_long_row_and_gradient", "js/test/test_tensor.js"],
       "graph_pairs": {
-        "default_dtype_float16_cross_entropy_raw": {"tinygrad": "31ed7bbb1811c5c707f84a29a0d9b3a466ae1c9a3117c7511ec06560414d8def", "polygrad": "1221b67a1c77a3c9864c82c5c129637acdf99dae30917cbc7059fcf622800025"},
-        "default_dtype_float64_cross_entropy_raw": {"tinygrad": "c5507a18899149ed1356ca079c2b73b4ee8e054203a5c07879668da8806b3280", "polygrad": "d31590bb36b5fb89b7f59e8455686b53d367324d18ffe5dcd09e04506e265612"},
-        "log_softmax_float16": {"tinygrad": "bff8df4498c31d843fd571534a41b7891f7095544e3e2910c24df64b60ea98b7", "polygrad": "fabeeb2cd4ccb57d617aa11ea90c7922077209ee6f1953861841c99b6dad2d88"},
-        "log_softmax_float16_acc_float32": {"tinygrad": "b7d000cf91bccebd2bebce171c706616871e8544ac4251b5f1fab07fc0db1f0f", "polygrad": "7350ee086f1aae0659824ade6b5820f5e093fa7c7e1a5d6b1a5d65dd01a55fe8"},
-        "sdpa_core_bias_float16": {"tinygrad": "7c2dc107e57c7c2fe314b8299e77d0ecad9914a8066086d3d8ce40fd5a1be041", "polygrad": "43b66fb093c45d6d4f5e1802967ed9e16f799d9c75b5f39efcd338ca9f65bbc3"},
-        "sdpa_core_bool_float16": {"tinygrad": "909507eff1dd4f9e8c449c7fd9a605b2309d19ae1b82ab0fc7e981024749459d", "polygrad": "a07e1ebb970d8f1123a2a8f26bee1a382f434e70bbc66b8869df037ab0c03621"},
-        "sdpa_core_causal_float16": {"tinygrad": "b1eacb12c35bf86b1d2204b271c3f5de60b18538e037a9a95f33053b51953583", "polygrad": "fb794cc0f2bcb17c4b07535cd888e39570fa19f7a274fa30655b49350ee6bbdf"},
-        "sdpa_core_empty_float16": {"tinygrad": "94ef5b4a651dcd3f0a4355f2623e97545c21b2b3c05c737e81f53aecb7b5ad30", "polygrad": "77a7c75c3621b11ea0b815c5760a8ed2ba6aafcc5120bf20a4cb0e8c60baee21"},
-        "sdpa_core_gqa_float16": {"tinygrad": "7dbae0415145388a7238370bba13745711b1d40976eb306c14c6cd343afcf77b", "polygrad": "225068e497afbf3d2b3aeb27289734817ec803987658d1b0f825e6a66a1663d2"},
-        "sdpa_core_plain_float16": {"tinygrad": "87dbee119302a3bdf265e9491defc4ff93ce1c20ca80ee55025ba8ad00a386fc", "polygrad": "45abd9ffe2ef36eddbba61c02cb3ec9360882bdad5029b615d19566add12c7b6"},
-        "softmax_float16": {"tinygrad": "45d3f8ec7f40d3d5136eb2bbb48977db8914345a3d593f36f7418a67f61ed787", "polygrad": "23066c424bdd1438940f4779661034816905a7e9c1d04cd6f15fb652f8901c6e"},
-        "softmax_float16_acc_float32": {"tinygrad": "d2aa177d6fb8c8c0d34842904c43c8a857e372f3da814cb3faf86259e70c198e", "polygrad": "cb8e253fd1d85018dd98cc027bd2e624a73353dd1dfc8a32f892583654a3577c"},
-        "softmin_float16_acc_float32": {"tinygrad": "7cc471116b3cfafcca77f173ac6181765e24d648690103d1a8ed5af6fb3a08bd", "polygrad": "1d24890ad32833f9153d967c4b601cbe794fcdf8c547869767e0eab563f31abd"}
+        "default_dtype_float16_cross_entropy_raw": {"tinygrad": "31f467ed81faf69b61cea9c24c02bd6928388258eb784a6378b98b4dea17590b", "polygrad": "bd0f6b8405f4bdd9759e6dba0fc962b9394a79cf862b083d7cda1f511e573f72"},
+        "default_dtype_float64_cross_entropy_raw": {"tinygrad": "4f81c6b01c8c1186cbe35d618908ea260feee8860fcba092ba2a1d6bc3c4bb9b", "polygrad": "a0f873465039960ad59892e25d281329179640576c790b2863a4fb9da36cc403"},
+        "log_softmax_float16": {"tinygrad": "6a48a2215ab08636534f574a7cda7ebde362f8858973637528017542874c58a9", "polygrad": "2f9b9d6ca1dbaa7d1e5a67d4e418a6e3d57583183df341e421402ca5a8ccd37b"},
+        "log_softmax_float16_acc_float32": {"tinygrad": "e16a3e7028c7337b391f5354dff58663d456d9e2f25bd6e96244181edd7a28ea", "polygrad": "18496f756cf5362229dc8b5b324514a9275c243c13d292b8265a02a4f69d7cb0"},
+        "sdpa_core_bias_float16": {"tinygrad": "3d17ebf855ae8e4737496c3402cd28fff270c210237f1882b3603de2243b1efb", "polygrad": "a0ead73ed7a457f023e4b23b859b5e14caceee774dd681f657ac0327b7b3dbdb"},
+        "sdpa_core_bool_float16": {"tinygrad": "2de68d269f874491280d3d76c57f09017ada0a3fc6f3f2010e908275c934b80c", "polygrad": "d821af5906406fb6fc00876ccd905f702f8536f62ff1527225c54b2006a46c65"},
+        "sdpa_core_causal_float16": {"tinygrad": "edd64f68aa1ad976e32d4a955b60bac53891b8f9726a2e4de9a70181496ac0d5", "polygrad": "d31598bb339e11f96188011cb658d9f34a0bc7b956eea9b3992c2e4c8aa585ea"},
+        "sdpa_core_empty_float16": {"tinygrad": "3c9f88fabd76a5056ea5db7d8f9fbccc75657fcf98af7b083e555198609c894e", "polygrad": "fa021b8c4a28f04a91fcc0d28f6a8dacc7226d1eff5d342ee13a6f543a393bee"},
+        "sdpa_core_gqa_float16": {"tinygrad": "48acac77cce9264d19cca6db4ff43f83555cf172e63b296a2855363511a477e9", "polygrad": "802f618c5356885350d34831d4e38470f45290a3da65924300c514fe8fa02e07"},
+        "sdpa_core_plain_float16": {"tinygrad": "1fcfe1a7ca6f98d54e80897536c50131e611ab7e6b613909523715a9e415157f", "polygrad": "00d69d64d411a6cae6256614418694349719bb5ae36081e4bf89759091b6c3e6"},
+        "softmax_float16": {"tinygrad": "f884abd287762456775505317132fe764fb6a7e076e6074f8a3adc8c23dbd8bb", "polygrad": "9ac8f00487647137227d1fc764a9579143a2315e479e9c11c395a60ddcd988cb"},
+        "softmax_float16_acc_float32": {"tinygrad": "3e33d2a7d0621267dd4702ebca317d412d989cdb2c82cd8291914f76bdf581b0", "polygrad": "64b702fb4b625f604e1888cd57ca99fb9408c8b788e1fdf372710777d977b706"},
+        "softmin_float16_acc_float32": {"tinygrad": "1a0456f7a6a7360952b57ee403b2bf76488b071452fc1a37a78be4b7b56e3eef", "polygrad": "27afddf06045bee2f4e1d7b4a8c59219642dcee8565e9f04db465d840ce60ebe"}
       },
       "close_when": "The pin computes finite, correctly normalized long rows and their gradients."
     },
@@ -533,37 +544,36 @@
     },
     {
       "id": "PG-DIV-096",
-      "kind": "upstream_backport",
       "upstream_commits": ["cb00f9bb13123216b116648f1dae1f651d933718"],
       "status": "approved",
       "stages": ["tensor"],
-      "area": "Reject repeated expanded write destinations",
-      "tinygrad": "Different logical rows can store different values to one physical row.",
-      "polygrad": "Reject a broadcast destination when unique writes cannot be established. Preserve RHS expansion and a direct shrink selecting one row.",
+      "area": "Unique writes through a sliced expansion",
+      "tinygrad": "v0.15 rejects even a single selected row of a transposed and reversed expansion.",
+      "polygrad": "Reject repeated destinations while allowing an injective selection of one row.",
       "rationale": "A repeated write kept different rows on CPU and CUDA. No comparison is waived.",
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.assign", "src/tensor.c:tensor_assign_repeats", "py/tests/test_correctness.py:test_expanded_write_requires_distinct_destinations", "js/test/test_tensor.js"],
-      "close_when": "The pin rejects ambiguous destinations and preserves the verified unique writes."
+      "close_when": "The pin permits an injective slice and rejects repeated destinations."
     },
     {
       "id": "PG-DIV-095",
-      "kind": "upstream_backport",
       "upstream_commits": ["3c59521d24c26c9575652299b80b45f0a76ea5df"],
       "status": "approved",
       "stages": ["autograd"],
-      "area": "Partial writes through a padded odd stride",
-      "tinygrad": "An odd-length strided view can place PAD between the STORE destination and its owner, causing reverse traversal to fail.",
-      "polygrad": "Apply the destination PAD with the other view transforms to the incoming gradient, preserving saved pre-write operands.",
+      "area": "Gradients through strided updates with saved operands",
+      "tinygrad": "v0.15 follows PAD but can reread modified elements. For z[::2] *= x, loss first gives [2,72,450] instead of [2,36,150]. Gradient first can raise a dependency cycle.",
+      "polygrad": "Keep the pre-write operands of the differentiated multiply in each read order.",
       "rationale": "The stride-two update of five lanes must differentiate exactly the three selected elements. No comparison is waived.",
       "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
       "evidence": ["references/tinygrad_latest/tinygrad/mixin/gradient.py", "src/mixin/gradient.c", "py/tests/test_correctness.py:test_strided_write_gradient"],
-      "close_when": "The pin follows PAD in partial-write gradients and passes both read orders."
+      "close_when": "The pin uses the pre-write values in all three read orders."
     },
     {
       "id": "PG-DIV-094",
       "kind": "upstream_backport",
       "upstream_commits": ["0811d78eaaddb349c0d1dd11f37f853c0964a1c5"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["callify", "realize"],
       "area": "Independent creation COPY on an assignment RHS",
       "tinygrad": "Callify can finalize a live creation COPY to the destination of a different tensor.",
@@ -577,7 +587,8 @@
       "id": "PG-DIV-093",
       "kind": "upstream_backport",
       "upstream_commits": ["db673fb589e8db440ca0dcec13ce3723b57017fe", "4a4501ebdfb511d4ffeec47eaa1bc9b80dc5dca6"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["tensor", "symbolic", "wgsl"],
       "area": "Sign of explicit floating zero fills",
       "tinygrad": "The pin treats a negative-zero fill as implicit zero in padding or a gated load.",
@@ -603,7 +614,8 @@
       "id": "PG-DIV-091",
       "kind": "upstream_backport",
       "upstream_commits": ["03c31f37a70f279874ce4a969627d1850afe2822"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["renderer"],
       "area": "X86 conversion of uint64 to float32 and float64",
       "tinygrad": "The pin rounds the high 63 bits before adding the remaining low bit.",
@@ -629,7 +641,8 @@
       "id": "PG-DIV-119",
       "kind": "upstream_backport",
       "upstream_commits": ["dc6ee9be36965252880d785e06bbc182d742e869"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["renderer"],
       "area": "X86 scalar register buffers and loop spill restoration",
       "tinygrad": "The pin gives REG buffers a stack address, including scalar reduction accumulators.",
@@ -643,7 +656,8 @@
       "id": "PG-DIV-090",
       "kind": "upstream_backport",
       "upstream_commits": ["55fbd3af1f0de52dea692a502d51eb6b8b7f20d1"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["dtype-lowering"],
       "area": "Rounding of emulated signed and unsigned 64-bit integers",
       "tinygrad": "The pin casts the low 32 bits to float32 before adding the high part. The first rounding can move the result across a midpoint.",
@@ -672,20 +686,21 @@
       "area": "Consistent floating extrema in reverse mode",
       "tinygrad": "The reduction and equality mask can evaluate a computed input in separate kernels with different rounding.",
       "polygrad": "The max and min derivatives share one materialization of the computed input. Stored inputs and their exact negations can be reused. Pooling over constant-padded sums shares the staged sum.",
-      "rationale": "Rounding differences can lose every winner and cause division by zero. The fixed CUDA HLB workload reuses three convolution outputs but still stores the arithmetic spatial max input and recomputes its maximum. The combined approved counters (launches, bytes, ops) are (172, 751975316, 76135699601) eager and (4, 751377708, 76129602553) captured and replayed.",
-      "approval": "User 2026-12-21 approved the stored-value gradient correction and 2026-12-22 approved the exact HLB counters.",
-      "evidence": ["references/tinygrad_latest/tinygrad/mixin/gradient.py", "src/mixin/gradient.c:compute_gradient", "src/schedule/indexing.c:poly_realize_map_build", "test/test_autograd.c:max_comparison_shares_materialized_values", "test/test_autograd.c:max_pool_gradient_reuses_staged_sum", "py/tests/test_correctness.py:test_extremum_gradient_matches_stored_winners", "bench/bench_hlb_cifar.py:approved_schedule_difference", "py/tests/test_hlb_benchmark.py:test_indexed_store_backport_counter_difference_is_scoped"],
+      "rationale": "Rounding differences can lose every winner and cause division by zero. The CUDA HLB workload shares three convolution outputs but stores the final spatial max input. With PG-DIV-070 and PG-DIV-125 the exact Polygrad counts (kernels, estimated bytes, estimated ops) are (163, 751975148, 76104245435) eager and (150, 751377668, 76098563123) on capture and replay. v0.15 gives (174, 715305132, 81538195643) and (155, 714510988, 81531849779).",
+      "approval": "User approved the stored-value gradient correction on 2026-12-21 and the exact v0.15 CUDA HLB comparisons on 2026-12-28.",
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/gradient.py", "src/mixin/gradient.c:compute_gradient", "src/schedule/indexing.c:poly_realize_map_build", "test/test_autograd.c:max_comparison_shares_materialized_values", "test/test_autograd.c:max_pool_gradient_reuses_staged_sum", "py/tests/test_correctness.py:test_extremum_gradient_matches_stored_winners", "bench/bench_hlb_cifar.py:approved_schedule_difference", "py/tests/test_hlb_benchmark.py:test_hlb_schedule_difference_is_scoped"],
       "close_when": "The pin compares each extremum against the same rounded inputs and both gradient graphs agree.",
       "graph_pairs": {
-        "grad_computed_max": {"tinygrad": "c168a58b23111c95f26d21547356bac6f29501d956d0b3f1aeb9113b104ee4c8", "polygrad": "d5baca5a903e57db9181b9eb34b92fe67bd535529f46a52b28014d97a3b52ad0"},
-        "grad_computed_min": {"tinygrad": "b1cdfd6cb1a5163090d542cdfe1f9ecdc2d01fbd3548a71df1056b046842e29f", "polygrad": "a7800f3cfe7dc45e793575d939a878f94ba9132ed1a4cc184df8aa81d469040d"}
+        "grad_computed_max": {"tinygrad": "0961dc36b8d68ac8c889278e66a2cd0e322c18281c386f82cfbf405e4e8504fd", "polygrad": "d55946b5e647fb0b0941affc0143ad35d431b13b01e19cb1907e09c943478046"},
+        "grad_computed_min": {"tinygrad": "d8bce093f71ec0766d820cd6c826df54c63e2bf6da2edb7bcb516b3389f5ed59", "polygrad": "725e03b224b5a715f62cc336202057d4580a0cdabed5511be45f8cce74b14b97"}
       }
     },
     {
       "id": "PG-DIV-087",
       "kind": "upstream_backport",
       "upstream_commits": ["dc04c7820e25987c31f2068875a515c881b79bb3"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["codegen"],
       "area": "Adjacent range merges in reductions",
       "tinygrad": "The pin continues merging based on the previous ranges and reduction membership after changing the graph.",
@@ -707,24 +722,24 @@
       "evidence": ["references/tinygrad_latest/tinygrad/mixin/elementwise.py", "src/mixin/elementwise.c:poly_uop_ge", "src/mixin/elementwise.c:poly_uop_le", "py/tests/test_correctness.py:test_unordered_comparisons"],
       "close_when": "The pinned reference implements equivalent ordered floating comparisons.",
       "graph_pairs": {
-        "composite_ge_float": {"tinygrad": "daac9c309ccc9384e185f3060f94cee7f048ba6db831a5c63e6d4606cc407881", "polygrad": "1f8150f2bcabf73d43c5644bb79e71a77f632933723500c56230b5a05088ffb3"},
-        "composite_ge_tensor": {"tinygrad": "47c727bb274e6f8c2a3f7cf0042e2bf5139e9da1e556f0f49239602efc25c24a", "polygrad": "d19d9a3456bcc7c1d24a772252934d03a297b4c6883fa690190b2f1836cde646"},
-        "composite_le_float": {"tinygrad": "edad6539148090dbcd8bc2f2ab6f38e22e76dbc64fd489e3eb4ea48c4fde5598", "polygrad": "f0a85087303e6844f93c2f2a29ed115ea0246f8b673c3999dae42488f7f4509e"},
-        "composite_le_tensor": {"tinygrad": "c5d79492f4781b2644c30adf97eaa1331b811a11a969cba1e27c11af170f69d4", "polygrad": "36d7c0d654d7d62f516282bdc87687a79f82dc7cfc61135547d2ea5c2c710484"},
-        "dropout_stateful_rng": {"tinygrad": "3ed527ca9a5eb3444859bde0c71e16ba715bb59017cddb660be038d824b4d43f", "polygrad": "c3c59ff48d3d4b895f1ca564b836dd2a5152b2fe53ed5c43bdfe9d29e884469d"},
-        "integral_isclose_f32_i32": {"tinygrad": "9b34d6993023a2eebab6dd1c732763e33eb117c2f22a5ab54690e707e3509cbb", "polygrad": "2c674fb5409091aec9ae3bd9325504d86e498ada9cb870981ffc8e8f1a5e7c3f"},
-        "multinomial_cdf": {"tinygrad": "5cffb80e2108e7a8c7eb0afcfdd1452c25c898139466764af4a04c04e95ebb7c", "polygrad": "b2a6d74bf78cc9f25216676d2baae8f02ed5aa4a9e1fdbdd0d11f74b4b80696f"},
-        "pointwise_owner_acos_float16": {"tinygrad": "db098b12222c368b57b3ef95ff21123f5d69b9c5b42276d3c5a075a3a6a94122", "polygrad": "843ab5a48e4326181d44f34c41f44251ba265cc40daba7c878ecd091a4ddb4db"},
-        "pointwise_owner_acos_float32": {"tinygrad": "8833b372f39f4975eea37763eb1cd62237fe00ad9712d3503e14512db103a10c", "polygrad": "4ff118d4bf5fca86a4360349f06968a743a6d825559481c597f21be5820348b0"},
-        "pointwise_owner_acosh_float16": {"tinygrad": "f65e08508bed025310946743fa936d31f28959568a644a76d3ebf552a13f5690", "polygrad": "cf4f6ce811a1927261607d46f6f3b7cb20d0e2e2d175722f228f6437063de9be"},
-        "pointwise_owner_acosh_float32": {"tinygrad": "22abe26821732bdcc0fd8712f12a4f9cb3b1dca66c9e8e2b36370599745b9b98", "polygrad": "0e3ecec6823cbae93f5bfdff91fcfcf7c45539a12869a77ad3d7fd6ec037da59"},
-        "pointwise_owner_acosh_float64": {"tinygrad": "4cdfe883470659915f268c321168c40b8ac0a8ff0f33826184ff8246d751f7b5", "polygrad": "60219f3842dbc1738623de84801a50e8d36ed28c515f1950922f4e48765543bb"},
-        "pointwise_owner_asin_float16": {"tinygrad": "23b9eb41c8c943bfc8c4306e7ea8841ed60f0d20997f9c679e97b8dbaf0d79a9", "polygrad": "201d4c43026117978ebabe41359a02fb34ecc40f30d4baeb388f452774b1c354"},
-        "pointwise_owner_asin_float32": {"tinygrad": "1e79650416bee705efcfebb6f9c1584a99af66d9d964ea41edd618717d0a6e6d", "polygrad": "3e56eb7b1600be7f36bf2562419b75bcc86cb06c033affa82f003dca7613738a"},
-        "pointwise_pair_isclose_False": {"tinygrad": "edc8acf879cc55f6c541b169a989cf6ee08971a15d1e4c51aa07b2411beba43e", "polygrad": "13cb4d5426b74cf806326ac86b68ecc58d9bd70442bce5a04e65b7553abf26c1"},
-        "pointwise_pair_isclose_True": {"tinygrad": "aded51360be8ad500f352b9a0c709934c73b9a6e1a7686a30b2cd0d72ba7b68e", "polygrad": "cc629d5c1bc09f50b7c5f57c13f9cebbe747dfaa529c15012033e086fcfd78c9"},
-        "sdpa_dropout_0.25_1": {"tinygrad": "f54a22b584d397e2699d8517c64476d5f0dde7cab131c73c0bba459916124c6c", "polygrad": "9c6fa9fa1ae1c9f73cf91b0e36b36573188fc7b1e2e303761702461be4e15e83"},
-        "sdpa_dropout_random_inputs": {"tinygrad": "b5d2daa24743afb36da2768ea924957391506e11f9bc6fd6f4035b0c5e5c6a12", "polygrad": "04851edb14699d347f6614fc9ad98ec13fe1e78b64dbf2bdc94e46af9b924b21"}
+        "composite_ge_float": {"tinygrad": "9e8a09ee4ef0f50d0f9f114bb0e40de34e4de079810268f19f55740abecdc6e3", "polygrad": "3b4b46e9631852169a1dda5c3ee490f8c6d6f32efd1aef82a703d5fc38b6a6ff"},
+        "composite_ge_tensor": {"tinygrad": "51ec7183e491be436f33ee34eb903c2d7052ec05690449f8a92a9ec2e32927d2", "polygrad": "7b0f700efd05cd00ad55b6ce41fdf77007e833f613a48af34c2c4841c66cb35b"},
+        "composite_le_float": {"tinygrad": "4fcf1a1af9fc4f0065df3d3815abf671322beb732381cf08e3c22704c4ad89db", "polygrad": "b73af86a9ff36ee4fd73d407bb88c843eb098bdddc8256b83c00d77c0c4d8e41"},
+        "composite_le_tensor": {"tinygrad": "f1a56ea3e679913ee0a8efffbd756845d071206d2417def590f37a059d70f939", "polygrad": "d607b026659dfa50bc37030af99a27cbfb0eb26098abd20e391a2f2786ce7efe"},
+        "dropout_stateful_rng": {"tinygrad": "658d4fbe9d1c5398c0953a9526339608e5e679c266650a6c867530fd8026c543", "polygrad": "c5aac1539da4c8c0e5ff363328887939f7f6fb1a3b5e67a2ee22110e8b856de1"},
+        "integral_isclose_f32_i32": {"tinygrad": "3e8083719287452f333d8ebaf156c95af0b3b2a01b6fa2420488e86d0aa1e782", "polygrad": "0e886be78826f6796e8fe0295703d77bc24308cf38590e16aa468dfef0fe1bd0"},
+        "multinomial_cdf": {"tinygrad": "e197c7a38bad4cf1e1e3afcb6f558c1f59f0bbe1d17a628d05b99f842b06b9fc", "polygrad": "29cc74d96f2448c741be1cb2ff07628e68c390068c45ceb422c914c1ba85712d"},
+        "pointwise_owner_acos_float16": {"tinygrad": "a0c59bc9f05589340ee380a202830c8440791adf21721ab5b985b823e0bebb39", "polygrad": "e87a4f56bbfa78f7800a5fb0817b8e4ecb13bf03908187b7ce1e7115ab874341"},
+        "pointwise_owner_acos_float32": {"tinygrad": "bdf158f3080977be24a99ca2786fee2b15fc3663b2a7c84d7fd452a0631cf972", "polygrad": "21dd47849e7679f3cc5e05ed219673e72b3416548cbc4947247bee1bf1556173"},
+        "pointwise_owner_acosh_float16": {"tinygrad": "5cbedbc47c928eaa3e47be9f6ed7688c3fd409db959c77dd2ee5040be740d9b1", "polygrad": "b423940ed45fbcaca635495b267ca438978b75dbf4659e3e15e73761a0389614"},
+        "pointwise_owner_acosh_float32": {"tinygrad": "955f22c31aacca6359345110c41ba05c6e08b5ef05b72ba7b1a56ce108f030d8", "polygrad": "db373a9e37871ac41344a71e5801d1579d46e423acc232abdd484f94c7cb9291"},
+        "pointwise_owner_acosh_float64": {"tinygrad": "e8970dd4c53524b93b329026a98b95a74c2940c7d357fc05c10563ab3262ed8e", "polygrad": "292aaa73b55ca09e6dec70ec0fab186749356aaa2413b04971e9cb3beab302c5"},
+        "pointwise_owner_asin_float16": {"tinygrad": "6220bb897d4716b9a65b5f63d1f417e412d57668da289aaf424fb4bd0f5b874d", "polygrad": "b062d0c95e78c184f6daea88eeea9134193d0d6e48a29d0688b90115aa288a27"},
+        "pointwise_owner_asin_float32": {"tinygrad": "8a09191ac1be57cfb24be94262f9c42d3a3d6a734bf2f116f60d528bf6533ccc", "polygrad": "defbbb4b1aabaeecdb2030c7c174698c5d2ce9352c97eb4fc602233d60a6a05b"},
+        "pointwise_pair_isclose_False": {"tinygrad": "f074f5ee943e0197136cf126627fd022c6e2cb8391c261a7ab21c4d38d1bcf46", "polygrad": "aee34e8eecf1a86efdc81d99c388e2c81f889dc89e36f6cac52888251776773a"},
+        "pointwise_pair_isclose_True": {"tinygrad": "072875197771652c32e5a39b2aa9929390bb4ad0afeae7ec91653ebf4fd23ace", "polygrad": "13f766ab1aed66bf6c5be4279b9d3fe28a3fd63e9900d228667e5ac16fe76e83"},
+        "sdpa_dropout_0.25_1": {"tinygrad": "b7d0003f60e8b01824d3a87d3354234d46259a2cad9f6a918ca7538a098bd153", "polygrad": "54adb85d4c9a9a1896d4b4fb8b7056a11b900ade3172637862f54d7b89b2bd57"},
+        "sdpa_dropout_random_inputs": {"tinygrad": "7b8622543182e04d794fc8f4d7363845df2873f74532326defd7ba8dba9965fc", "polygrad": "7a619a8271c6c7521d78379579202e6da46765399159eff7bce6fd2fbd93f6d9"}
       }
     },
     {
@@ -824,7 +839,8 @@
         "c2d5144b54016e570a0b9e937f56f9860d422e53",
         "a54b973a2d04ce068cc0c860d22c8d57d0870e51"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "approval": "User 2026-12-13 requested the DISK repair and merge into main. The backport covers explicit native DISK transfers of views and bitcasts to compute devices and rejection of unsupported transfers before file mutation.",
       "stages": [
         "callify",
@@ -915,42 +931,15 @@
       "close_when": "Recheck these exact SVD pairs on the next pin. Retain tests for reconstruction, orthogonality, sorted values and supported gradients. No numerical or default QR waiver.",
       "approval": "User 2026-12-12 approved the scoped SVD graph differences for scaling, Jacobi sweeps, reusable step bodies and basis completion.",
       "graph_pairs": {
-        "svd_batch_odd_s": {
-          "tinygrad": "36bba8ab84fcf66252c0907995e56f662763ab2fa12e34be96072435fd479963",
-          "polygrad": "8d09cc78bc5e44fda65f357a36c2c4d069ef82432e7f88e78c589f03a7a767c8"
-        },
-        "svd_batch_odd_u": {
-          "tinygrad": "2d20dddaf696542e3c09ae6277a904535b51e804d240746fe51ac869455b57b5",
-          "polygrad": "5225e1a841b59be0061aa64c7a70603c4673743ce6b8cb4ee75cbbcbcb51ca58"
-        },
-        "svd_batch_odd_vh": {
-          "tinygrad": "e62550c15b3ba9346081570a8a45d02aeffd3e687ea7c1961d0d2dacebe43751",
-          "polygrad": "127a761deee1a152a16b18c1329842c066f0da52067dba80c92a0287bac78e6c"
-        },
-        "svd_tall_reduced_s": {
-          "tinygrad": "a54b9ebc378044f2d17306ea123662f0adc9cf8f3c4f7e49e80868da0d0d0931",
-          "polygrad": "a1ee659280142baa59007bc6b8654ee6c15cf61b771fe9ac5c4452a46082a438"
-        },
-        "svd_tall_reduced_u": {
-          "tinygrad": "4648abb96acff076d06b72b9e94a2e74eb3db020b7361de6acfa45b08e9497d0",
-          "polygrad": "37a25d07f3bd68adb0a3d08eaefeda120bf07e9c0de500bb68cbf49e0c60cf3d"
-        },
-        "svd_tall_reduced_vh": {
-          "tinygrad": "0abe2943b371b1e7ef2a8a9cd06c630a1f6273f623cdefa905008af357b1d296",
-          "polygrad": "ce84d8bba6455a855229163abad209645d24dfac3bb3171b79a1be62e2453772"
-        },
-        "svd_wide_full_s": {
-          "tinygrad": "96a73714ebbb7906a6fdb8b7c5e67761e648267a10d5b17fa7574e7d272a766b",
-          "polygrad": "799fe785c092cb210c14a6030296bfd64f1ccdcdeae1a2bccde93051182d6dc7"
-        },
-        "svd_wide_full_u": {
-          "tinygrad": "20e626bfe3261593ab1be0bf49a16e00909130aca4feb325a7b867b6a0e1f4c8",
-          "polygrad": "410d1c9b6503cac272026a9c6b28c4a55524ebb4f58a64c9986ece4afd018c3c"
-        },
-        "svd_wide_full_vh": {
-          "tinygrad": "a31263d3f4494f75dce7145206c829d7559a399fc3ea8f64e052ee7afaf7dbca",
-          "polygrad": "7bb175039041ad8834b702ace932d0db9b6092d93b705968e1e0520f02622715"
-        }
+        "svd_batch_odd_s": {"tinygrad": "ebfd6df7c95836588455ae2943dc6b662e6e0a729e374f19b1bfc59895f1e115", "polygrad": "a8feca1b2c8e59ac09b72d36f4d059b595c597548edd85c094529915bc6bddcb"},
+        "svd_batch_odd_u": {"tinygrad": "338d8cc2e0c6df1d70cf39ecbe40a1c90cf1a0da17ae23310b5375006673dfb9", "polygrad": "5886bf5c2f242292e985fdeabb4e1a48416cc99e04185559a0044fe63aca9359"},
+        "svd_batch_odd_vh": {"tinygrad": "f11787a0cf13cc5b6efd69fe396334fc34713ee06a4f9efaf50ff5c97b3d14b1", "polygrad": "e965f02e976e2ee2a2fdd818e89c736b45b85ea2dfef9f3120233889906b6689"},
+        "svd_tall_reduced_s": {"tinygrad": "cc5f92f0aa609aa45108a3d30479c59d268fe0e0880d4b351677b8c142a2cd9e", "polygrad": "7a5a6fc2011bc9b0032e9df7cb166f64f0589781c5727138c51a8d8a3d633a8f"},
+        "svd_tall_reduced_u": {"tinygrad": "db8871e565ffa79b9a44407638e64a4f06ca8fa87fafb296509d925fe9f06a30", "polygrad": "d81dc88b855cbc8ad82c4a96b0560dbfc0d9b07dfb749b01f17e11b1260728e9"},
+        "svd_tall_reduced_vh": {"tinygrad": "c241318973ac457550f5527c7584edbc4b00c1278da80fc5f13bfe00f8805a71", "polygrad": "a67f28090f40bafce099e0f8904fb5dc0afe3234e86d4c55266e95fb1e9d55a2"},
+        "svd_wide_full_s": {"tinygrad": "56425a5a19c467141e81842ab5f8f280b7f06524fa881758a98b207d2be5164d", "polygrad": "203699fd065e979f84acee0494d7c1141577746371cef4ad0d22d617ea9b39e0"},
+        "svd_wide_full_u": {"tinygrad": "3cee48061b909580cb27ff879758661295cca67eab5e29568ae08b9cf50d8305", "polygrad": "6f2c6150ac436cacc3e2cdccf2dd2788579a403024e6b25c3f9de3f55ca5293e"},
+        "svd_wide_full_vh": {"tinygrad": "58843e403fb504f085dffa4eff32da998086e035259a79ac8b064fb65bcbe0bd", "polygrad": "8dd65222bb1045609671000b3be45d4710b5f66fe7c30d55a1e9e71a30de5878"}
       }
     },
     {
@@ -1046,7 +1035,8 @@
       "upstream_commits": [
         "86c6b945d0d9d310ded2696ea64ecd98b265b291"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "shape",
         "tensor",
@@ -1097,7 +1087,8 @@
       "upstream_commits": [
         "03c31f37a70f279874ce4a969627d1850afe2822"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen",
         "execution",
@@ -1137,38 +1128,14 @@
       "close_when": "Verify permutation and index correspondence on multiple axes, NaNs, signed zeros, infinities, ties, stable topk, packed passes, gradients and JIT replay before retiring the exact graph pairs.",
       "approval": "User 2026-11-30 requested fixes after the review identified these public numerical counterexamples and proposed the floating-point contract.",
       "graph_pairs": {
-        "argmax_occurrence": {
-          "tinygrad": "635ec74ba1c8512bebe0934f3c891145b610c0a0d5b53d304eba36c9f428c75c",
-          "polygrad": "e50e7966d66df601a357db296c943128cb465bb7820be46b5fad5bde1fee48e6"
-        },
-        "argmax_singleton_occurrence": {
-          "tinygrad": "fb1d0e1c8d7d45bf3c981ff3b762c612d269381e799d740aa94a36e98421bc45",
-          "polygrad": "a38827bc964dea1cbaef0bd1883b690e4b3e89aa95dc2537489d859d6d7295c4"
-        },
-        "sort_float32": {
-          "tinygrad": "84ca237bfc24d775620337d41606eda41c8b90f2827d10a01ca56633b113374d",
-          "polygrad": "a8633f979b70dd0f13a4f40282549b5185bba469ba1515ba838e300e878baedb"
-        },
-        "sort_float32_packed": {
-          "tinygrad": "6086f17beac54a006f7e416bd71b879f125621ae01581ec45bb0d272e4c5534f",
-          "polygrad": "35d6d2a672efceb6f12554804b294acdcb67a4f8ae120811201d92787d2ff8fa"
-        },
-        "sort_float64_packed": {
-          "tinygrad": "eb0a7dc94a4d67d4985b60e0000af51aa6e8a9b9b6271409836902085e6f8a42",
-          "polygrad": "aa15e3af9f0c86b5a535d1021033ff0dc0766a92dc5ac48f5c2ff8450aec1dea"
-        },
-        "surface_owner_argmin": {
-          "tinygrad": "b62e06794addd039e67cef9bf87cd7dfcc0a92d8d86718795329a4d3d9670acf",
-          "polygrad": "1555b406c4f9cd0fca90f8a73ce60fdfd3d860c706bd3878f9987fcd61e48f5f"
-        },
-        "multinomial_topk": {
-          "tinygrad": "3014aace2f15ff4de439ebf477a2c4684fe8594ac2a855ff0cd56a99cb0a5b25",
-          "polygrad": "5c6084faa1dd47f8ed8033919c277fbf031933dc2ce0fb0ac6bac5789e0b48d6"
-        },
-        "topk_occurrence": {
-          "tinygrad": "6e4d64787c434f829b70000b5e7a99552653989dba6ffe5881c93b1bd5bb2fa7",
-          "polygrad": "3fdd97c5b3a4e6b1daa69edc0194a2092cc32cde7cbe9be857ad77a304d91c3b"
-        }
+        "argmax_occurrence": {"tinygrad": "23054cbea66a5323dc850fe1ba71b405e47360ed647880f00888121d1bcdada5", "polygrad": "4231e480fc7f5fd2a656ba5c503f2c3d4ee6bbadee493125a5bea3ec65bd1ebe"},
+        "argmax_singleton_occurrence": {"tinygrad": "5f69be8d8e47d94f0b1577ba00725a40c8da0cf39e3d952d921b69b5db027ef5", "polygrad": "4c7ce2284520d7cfe72db9e2b50f451322299bfa40755c3648da0868472ce74d"},
+        "sort_float32": {"tinygrad": "8f5ca0b33fd92319c31f9455bae5f652d36016ec6885ca2ace9662b002ed214d", "polygrad": "ea03fa88239ad41696197d9c8d821f0f2a2284c2215082b0dc9651690aa8156e"},
+        "sort_float32_packed": {"tinygrad": "02d29c38b0b9f21fbcf3c951c115beebe4fe012be4d8d42e1cc64f00c5dda666", "polygrad": "d5f3ac3fc72519c595400e66387a3f086db28aa9a2b360f7735e958aee703524"},
+        "sort_float64_packed": {"tinygrad": "3e9ef519237723c8b999804aa5a3c2c0f490a3d4fe2ba42dd2f1d4332aa73d99", "polygrad": "d4ed57296ba40a816bf072aceb480beddf06bcf85be9a2552ef6cba9826afd1a"},
+        "surface_owner_argmin": {"tinygrad": "cdd3fdaa47276763f2540dbb4acf3263abef184ed895f2c8636e659acbe4fdde", "polygrad": "8fc52f99435f774a32ddf65a01edcaa02abaeabad1a9649a7fdcd661565d1462"},
+        "multinomial_topk": {"tinygrad": "d5dfe3fbc37264327c292ba4823f457014f658b8f590d5b1e3239d2af767885b", "polygrad": "4bac21a2cde3d34924fa9065bb7459ba553ee6ad62d79034b5daaaf15bdddc63"},
+        "topk_occurrence": {"tinygrad": "7d50a65375605429823ce8ed53fc54ea02ed873eca63eb84f4f724a48945f9d9", "polygrad": "190e1a64e535f9a5fbe4842cfd9699ad6ca5436f98879575f53a22508a4e0df7"}
       }
     },
     {
@@ -1239,30 +1206,12 @@
       ],
       "close_when": "The pin preserves the same typed intermediates and the scoped graph/value regressions pass. This row grants no allowance for unrelated symbolic rewrites, raw constant policies, unsupported shifts or the remaining strict-proof counterexample. Exact CPU IR retains the original pin as its first comparison. Only exp2_1d, grad_exp2_sum and cross_entropy_nonlast_axis may use the source-locked composite PG-DIV-061 + PG-DIV-067 reference; it requires both approvals and grants no case-name mismatch waiver.",
       "graph_pairs": {
-        "composite_tril_-4294967296": {
-          "tinygrad": "07cc5ed631df5fcc195d682126e788fe72b626accdce84889e5ba64170c32e09",
-          "polygrad": "fd22dfb3d65efc7a3a1d1e322168027f7f32f931a1341fc50aece8daced81f93"
-        },
-        "composite_tril_2147483647": {
-          "tinygrad": "8cb5eb509a5bee5989f2210e635edacde7fd2dafa7d70880c62ff3ea707ce1d4",
-          "polygrad": "3e396202a5f85a2211084f8f45f1eed65d1286f46e0e4fae5ffd2670ca43d0c7"
-        },
-        "composite_tril_4294967296": {
-          "tinygrad": "dcc2dc2f1d2e9f0b1ed705a890399844f5db077125e62046f551b6c959404e96",
-          "polygrad": "b8b71fa2df8c9dbf4a3c134390809112909856daaa6c29d37f49629801821e6a"
-        },
-        "composite_triu_-4294967296": {
-          "tinygrad": "e21dce76e65bcdd032b6d0cdacb9989ecdafb4f1d85e9d0db467c24853ba203d",
-          "polygrad": "49a8b28af01c2a26c6ae6bd258b9ee9635251a7d7d391bb1ccbd54a060df601d"
-        },
-        "composite_triu_2147483647": {
-          "tinygrad": "56a785b9f9558df1767146cb1d421de3d50f9fb94ede0f099cbae7a5bdb8c014",
-          "polygrad": "52b13fd3254ba9991d96ea8d9671d501504ce111e76f85c18cc558632d10950b"
-        },
-        "composite_triu_4294967296": {
-          "tinygrad": "ced0253beced86863286f7e1148b40fb39972621a89ccc1135c2e8977fd80936",
-          "polygrad": "1aa6ba26509a73466fa5fb115ce692887ba92f91de8c2efa7e33c057ee9b3396"
-        }
+        "composite_tril_-4294967296": {"tinygrad": "6bf29651897b329e4d09f7e0ef05b32b29d11a0ef83b43c8d6d41dbd8b852f62", "polygrad": "973d144372f9deac4e47b3e99e6b9a368607bf59af146449be88e30a13684366"},
+        "composite_tril_2147483647": {"tinygrad": "d7b20f8e5504d1c415759a3e1947e79ba45a4a5f25418a2e8ff850fbbe85384b", "polygrad": "3e1d3666c1d7fd0b141dcf38f254f6e3ee1d5f83da3f79c91ed4bfcda6ba978a"},
+        "composite_tril_4294967296": {"tinygrad": "8d3d1300e746aeb57de021bf0ee4c7ae2297841b203272039813379f7db8dcc2", "polygrad": "da83015d69e124d88a64747878d089f2f1e21007de37d2bd27cc298946e0f820"},
+        "composite_triu_-4294967296": {"tinygrad": "7e05f4245cab7c449d1083cae470fae5a5f48ae6780c67d91ae42fd3e40e485d", "polygrad": "d827077f035801e7e93c76926384426ee4affe107278c02749c189061c16562d"},
+        "composite_triu_2147483647": {"tinygrad": "4a6e55e6b18b4c6cb33700d224b6736e4191650e8e4c81aca84cdb273b80b318", "polygrad": "06565cca9b819c9e1c3fdf5a2cc88d319163ca3581d5e6bb351bd620bbe71f7a"},
+        "composite_triu_4294967296": {"tinygrad": "8ae5b19f03df1946dcc8b7033cfd12064803952f9ee8fe973619e37407db35b8", "polygrad": "a715ee454d793926c748dfae7840f44179ffa8d56ed6aa08c117f8d1a0decbac"}
       }
     },
     {
@@ -1322,102 +1271,30 @@
         "temp/softplus-zero-land-20261128/report.txt"
       ],
       "graph_pairs": {
-        "composite_logaddexp_float": {
-          "tinygrad": "3bbe75cb184576015756b5f4e39ccf549994dacbb0358ad6aa1b8735aaeeb637",
-          "polygrad": "13e3e4d22726e97ca39d77d8e50eb29c14bf2a758e4ee9c758bf8db7051ec884"
-        },
-        "composite_logaddexp_tensor": {
-          "tinygrad": "c42654e78b9f2f0476dd05c9b1a7f5e05fdddc79d0f97fdb2bcda021122e7a5e",
-          "polygrad": "ee369a3c854c77ab91b4d512ac53b084376fe4c8064f7f7d014929147c962992"
-        },
-        "composite_softplus_float": {
-          "tinygrad": "e63c626dfdf94d1f2e433d0ad79f30d91453c6e5844c27f4e002405e54fbfad5",
-          "polygrad": "0b45f96b569c01a84ee9df5398186a991aa31e2a7f46187219fbf3e8a06143c4"
-        },
-        "composite_softplus_integer": {
-          "tinygrad": "6fe2c40c5b55a5cd2cbae7f114e207b3737b6635889a005642aa70a5e5f4bca7",
-          "polygrad": "2bc4e1c637e51f3abe7bde2172baec7461d8b6cd3eaf93982c9b06e22e7561b6"
-        },
-        "composite_softplus_tensor": {
-          "tinygrad": "73e5c4bbeb51dc0790f2dbe586a2c8e7fd2368f1c77d852b44611c6fe5618c12",
-          "polygrad": "b9304b393371d9ec2374ef95b978f5d1d567889acfab0342231e0248f4547e53"
-        },
-        "core_softplus_float32": {
-          "tinygrad": "00ef878dd7c2fc9b4b6d009a833f67c6ed97077a18db7aad564f14d9c48961b2",
-          "polygrad": "e75aff3e28e9a4e8481e3346b4fde97d8a0ef916b6863fa524ae1860fddeadb9"
-        },
-        "core_softplus_float64": {
-          "tinygrad": "896d958059a74d2791e6fde97bf4e780fe089c31764267bc6e87e4ba7ae34d22",
-          "polygrad": "823c6c1110aec8f540543b79c8f7ddc7ecf56cfff30449cbd59318033f69745f"
-        },
-        "core_softplus_int32": {
-          "tinygrad": "12be62ef050b5335501a32cb9c94846e1f665217372bafc738086e944f998a77",
-          "polygrad": "80d20d2d9ed6fd932cbcc26dccc0c37ce513aa6626ed75bb922f79ae7c58cedd"
-        },
-        "core_softplus_int64": {
-          "tinygrad": "e63c626dfdf94d1f2e433d0ad79f30d91453c6e5844c27f4e002405e54fbfad5",
-          "polygrad": "0b45f96b569c01a84ee9df5398186a991aa31e2a7f46187219fbf3e8a06143c4"
-        },
-        "logaddexp_broadcast_occurrence": {
-          "tinygrad": "5bab36c4f307fe87dea0fce0e2c638a05fc530b9726f6b6f5a2422b67210806c",
-          "polygrad": "7e1ae0cf9536166380aa343fd45d7fad28be87423cca185d1960990f6ca15f4d"
-        },
-        "logaddexp_scalar_occurrence": {
-          "tinygrad": "ab025af56b8251df34040bcc1c47c19962951c9a98b722cb77e2be49d2979787",
-          "polygrad": "82e31208c47f870ded78bd44c85666165bf34a6d75b823589d1ea3ee54ad4495"
-        },
-        "mish_occurrence": {
-          "tinygrad": "05107de4063f598afd2b3d083060219552ac40034fa0573b6f9fb4f9430f392c",
-          "polygrad": "8f7c3f12eb7490b06e8e3fd5ac41b4de1db1ef42ba0150e7f20cc290b2a202bb"
-        },
-        "pointwise_loss_binary_crossentropy_logits_mean_False": {
-          "tinygrad": "b97adabc700eefe00650babf736a41eded234e9bce4d032f7289249dab1b5fea",
-          "polygrad": "8d9d3e0557929e49e734785041576d565b3ebcfcc08ed919205e6ec1cbfcb3a3"
-        },
-        "pointwise_loss_binary_crossentropy_logits_mean_True": {
-          "tinygrad": "bdee520b6d5a4306f9e79a994b14bd815bbcb84791823643b0c8935d9f4686ac",
-          "polygrad": "19bddb89edbd35732ea32d712e8cd4c3857e8c82e14da93306e47f7a117073ad"
-        },
-        "pointwise_loss_binary_crossentropy_logits_none_False": {
-          "tinygrad": "a410f70662b42bb392c4306746ea0618871fd0f531d465f0655673412bda9070",
-          "polygrad": "671abad9f800fdf62f49120cde5e1b551d0bf6e7f6219868e51c76f98253898f"
-        },
-        "pointwise_loss_binary_crossentropy_logits_none_True": {
-          "tinygrad": "b5fb6546a60b91cf748f7a06be310bb258078ca2fbab5efd611131ce5589770e",
-          "polygrad": "93d84418560273cae19659c5f07452fab07cb43517c4583f39159a1ccb5aa4a7"
-        },
-        "pointwise_loss_binary_crossentropy_logits_sum_False": {
-          "tinygrad": "81144d7d8056a2a557ad59cd3da68279fef87836613848a270d4ab955ef6f1a4",
-          "polygrad": "acf6589438e7e810f53797c547168a3a0f7be748d616aa33eabdc3f694c7202c"
-        },
-        "pointwise_loss_binary_crossentropy_logits_sum_True": {
-          "tinygrad": "afe87dad13d93f912306b0dded4a605444e20e10f4d2de5bf2a922c664ce280c",
-          "polygrad": "e62bd9c4264c624e6ea670d1429e34149565474f0f4f61e4251a2367e89f526a"
-        },
-        "pointwise_owner_logsigmoid_float16": {
-          "tinygrad": "cc1adf2540b4a50f4946afc2b052641a091c6df7049c5d9089f4caf02625e4af",
-          "polygrad": "93a05389c7f0dc3e1d0da4b1215dcb1164b252713c9b1d702b78295d09da2446"
-        },
-        "pointwise_owner_logsigmoid_float32": {
-          "tinygrad": "5d73858a917c2d60ab1185961b381d4dd6a45dd50403624ca384b006ca27dcef",
-          "polygrad": "fb15831dabea32f08d1d1cd1b6a3fe3515a894c90dfb43bd39eb358fdfa9499f"
-        },
-        "pointwise_raw_softplus_float32": {
-          "tinygrad": "b4c664f8c9c45690b8bf4fcb2a6041cd7b012b83b21755e655c071c53fb355df",
-          "polygrad": "9b49e213ec27d4fd2a580d3232f4d80ed509e3700d270b89ec08c5a44525f934"
-        },
-        "pointwise_raw_softplus_int32": {
-          "tinygrad": "b633c7921a7f56d195431b3c8b879487bc244e18adcb3740b95c20c626479ed7",
-          "polygrad": "86ff63f3b334b5420781b029efceea55eca39737558793095753f2d157dc62de"
-        },
-        "softplus_beta2_occurrence": {
-          "tinygrad": "21a914ee55062425288d1630e23c630efe73e319bb95063f404f8603ab74d448",
-          "polygrad": "7d379f1104aa2b8786405a232ac109dbad19be4b3ba5616038a91c7d7c774de6"
-        },
-        "softplus_occurrence": {
-          "tinygrad": "2905d5eb6bb4a6c20be05e54711ed842caafb56374ff93353c21a3e80d06e912",
-          "polygrad": "eff3d5f92c26c3307e371de59fdddf48b2f361976320b8ec3713e1c739c068d5"
-        }
+        "composite_logaddexp_float": {"tinygrad": "92065ad587929acfe4736670220159d93b27e25a59585ea581e7f24d9b959f72", "polygrad": "0cc45c9e0158778490db2cac6ac5c3d4f7fa2cee65b138fc1ae7d2a0bee6af6f"},
+        "composite_logaddexp_tensor": {"tinygrad": "a735a6b6358c03bfaca287b007806fd4bae37967efafc26552fd10edad474eba", "polygrad": "c2dfcb2aeccb6d1c43b045de6208d6781eef2efeed7af80550754b851bc12dc5"},
+        "composite_softplus_float": {"tinygrad": "b4f819528a44db9c36da13adc6f8a2a037e40d1fb766c335b3ed85ab200c6aed", "polygrad": "a781aec5b43ff4ba916f63c0147610a8f095a93bf1d438c023be4234abbbcf07"},
+        "composite_softplus_integer": {"tinygrad": "384ade0581d8956f44426cf52d35812130780de8756afdca82920e80afff40e2", "polygrad": "96c5de5cd0e0abdb6a0d53057812435a942550d15b4eed4c7d16da52a0d05587"},
+        "composite_softplus_tensor": {"tinygrad": "66fa19764989ebf1ad297183e5dbe6b6d7f9bc784a0ee163e3db51ac2731e2fd", "polygrad": "8a04e435531e458aa5c7e68bd1fae92584e095a595a3af1f84e3c84891e5bca1"},
+        "core_softplus_float32": {"tinygrad": "08fe6e692bf7eca7e22839a1e3ef40d35e65873e515767af601cf1ac80bff630", "polygrad": "32668c97d7bbc73c6ad0c62f3dcfaf7d1870ad8897e8bc2a789a9127fbe20e40"},
+        "core_softplus_float64": {"tinygrad": "cb57dc982f2c6e95300470cd25448e5a2458422e9080fbc01ce1f9cfbb16134f", "polygrad": "bcee33b6df3ca438799bab8002090706db56b1c54a6ebb110667498c43ee6eb8"},
+        "core_softplus_int32": {"tinygrad": "5cb4031eb12f5aa3aea8a6ae3166bca791339d5642fd2e18cff86872bb582b6d", "polygrad": "307b0e16784de2bdb964843736853e7cbbbec921ec5a4b3eea2612814529e387"},
+        "core_softplus_int64": {"tinygrad": "b4f819528a44db9c36da13adc6f8a2a037e40d1fb766c335b3ed85ab200c6aed", "polygrad": "a781aec5b43ff4ba916f63c0147610a8f095a93bf1d438c023be4234abbbcf07"},
+        "logaddexp_broadcast_occurrence": {"tinygrad": "5c637bb40b7877c44f0ff0cf8ed06bacd7e209d742c54eac80a99aa3bb7b1606", "polygrad": "8ff0500271dffe0acc42318c944f0fc2551ff29d715d8013b31e3599499797cc"},
+        "logaddexp_scalar_occurrence": {"tinygrad": "59baac8aed52499379eb0a57fa720c08735711afa12f428ab7b1f9c9675245cd", "polygrad": "2b7c9a7a26b2d9daec56ed371e9c79800c59fea7fd67c2a67f319f09f28a4448"},
+        "mish_occurrence": {"tinygrad": "8d49aa2e4824f66d89097afa069d3f4f0e4fa4887464a654c887ee3605214d0b", "polygrad": "a02f28a76a99a669d2a2febac8fb96fe7178348057f54efe00fbb05792f6d41f"},
+        "pointwise_loss_binary_crossentropy_logits_mean_False": {"tinygrad": "091c3944566d0d2a70653845bac8375cacc1247cd229848354517302fc6cd22c", "polygrad": "f2e7dc11daa35a6d939fc02a68ad02cb92b1743a28cdf217bce04f9d6080290f"},
+        "pointwise_loss_binary_crossentropy_logits_mean_True": {"tinygrad": "b27bb8befe83761cde984030bf3be7d2920605863f740886e27a8d623613bab9", "polygrad": "cfecf649f058cab0e40d43f621251d3bc70fa7cb151e60134495d75234387a5d"},
+        "pointwise_loss_binary_crossentropy_logits_none_False": {"tinygrad": "809240ec5d02306ee52249283d5ef1e024616ad8b84aa2f6af54729f692d60f5", "polygrad": "22c95055a97801331b0b3836e343e04d326fec3604f0e13f71d21dd7c7fd00bc"},
+        "pointwise_loss_binary_crossentropy_logits_none_True": {"tinygrad": "36f081be2aa04a4af207ddb5a51d24287f6f14851badccfd1ae16b4c6cd9060a", "polygrad": "23ce07516b8cdeab5a8938a8bd06f4a856711a469e05cebf093f0bbe051b07a9"},
+        "pointwise_loss_binary_crossentropy_logits_sum_False": {"tinygrad": "d2fa5d601ed50fbccd48172a905a6493d2a9db40645045e80d8d80e1cc329d8b", "polygrad": "882e0f84f1709d807d247ccafbf7d2f34d42e9aa09b22fb1914aa301fbd191d6"},
+        "pointwise_loss_binary_crossentropy_logits_sum_True": {"tinygrad": "b90923d69fa6b832ea3dde794bc614fbcea1550835bcefaf7aa82edb7db6380f", "polygrad": "5ce8ed392741af25893f204be0beec74b6e4b082ce40560e5faa21921c3f060f"},
+        "pointwise_owner_logsigmoid_float16": {"tinygrad": "2a40804eb9c9644e08456a5e360b181dccc6bfa52dfc7ff9d884b5e905e1831d", "polygrad": "a8fea17b2a48443579544d2543d3c1f399529df3dec32515f33bb380d714546f"},
+        "pointwise_owner_logsigmoid_float32": {"tinygrad": "b307a3cf42e278083fdf969170eed1a8ec8b73a64ca203bd06b93bac56145daf", "polygrad": "a523d8e0d6b9ff1264980b43df954a3112fa0a802919509900521d5dfb135df6"},
+        "pointwise_raw_softplus_float32": {"tinygrad": "35caaa2faa85c54905510f1ecec382af27241d58f28fd4fca88b96f26256a027", "polygrad": "e460c8dedd2bc7e90ae40f70fd92506a3905aae0398cdab15f18570573b4fd09"},
+        "pointwise_raw_softplus_int32": {"tinygrad": "8ce9bd15d4e0012b46ec8fbb183f917e1463b89b81db42d19fdebadba9d99113", "polygrad": "bb12a1b97c5bc92eb4db088918e4be747be94a0524101b89553b9fb1f56d5f46"},
+        "softplus_beta2_occurrence": {"tinygrad": "e58c0ebad04cd6a3ea82bdcce84723f83d6431de2ddfdc78f71724fea16fe76c", "polygrad": "e547acb134e2f8ba9c11fadae5d44a6c927f4872ff502eff3d12f80943d3c726"},
+        "softplus_occurrence": {"tinygrad": "bb0fc18c21c08dbeaeaab0fa06ecf3af51c15e8a577a5e1b26aeea4dae0be387", "polygrad": "b994c937d1c208726c3db52e70efe8a9bf2ad3cedb258833d9ba36987656832f"}
       },
       "close_when": "The pin provides equivalent tail accuracy, equal-operand curvature and nonfinite handling. Recheck both graph identities and value/gradient regressions before closing. Existing PG-DIV-030 and PG-DIV-018 behavior outside these exact compositions remains unchanged."
     },
@@ -1427,7 +1304,8 @@
       "upstream_commits": [
         "f439d4cbfa3b0d4488186bdc2a532d41c48a0cd6"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen",
@@ -1458,7 +1336,8 @@
         "a20ae159e87c4717f257ef46c22a76eab14f46f0",
         "9972be777071b1a306143e1ca79eb393ba554b26"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen",
@@ -1495,7 +1374,8 @@
       "upstream_commits": [
         "ce93168b25d1ca6a3884925dd923def0d3b383b8"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor",
         "autograd",
@@ -1516,12 +1396,6 @@
         "temp/correctness-20261126/c-red.log",
         "temp/correctness-20261126/python-red.log"
       ],
-      "graph_pairs": {
-        "sdpa_dropout_1.0_1": {
-          "tinygrad": "4d15856376f81234f48847d24e7a4db0fac31e66b67fb504bdb02faaa3583443",
-          "polygrad": "406b7711f68108aced8f9cb0a9808cc48b4236b77f4577ebdae4f81ea431d6d0"
-        }
-      },
       "close_when": "The pin incorporates ce93168b2 or equivalent connectivity, and gradient/RNG boundary tests pass. Other dropout probabilities and evaluation behavior are unchanged."
     },
     {
@@ -1530,7 +1404,8 @@
       "upstream_commits": [
         "f56537158f1c2af81a75f8e941cefdc2c7d391ca"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor",
         "autograd",
@@ -1559,7 +1434,8 @@
       "upstream_commits": [
         "dff473bce90e7e1240404626a67deb398a342701"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen",
         "renderer-source",
@@ -1591,7 +1467,8 @@
         "7e36b67352f70a83c318e86f92bcc0eee430d01c",
         "a9474f5e400611676edb91f11c8470809e25d13a"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen"
@@ -1623,7 +1500,8 @@
         "89ce9c494f00b622ab5de8ce0be48e35dfee495a",
         "b8089eaa7819d730f767cba55f7ac5cb0c05440e"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen"
@@ -1651,7 +1529,8 @@
         "4b662e7f8c0b30b108b16690d7d98dbc6c4c06a3",
         "18960ec154b21019389fe53299aeeb9399a4180a"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "scheduler",
         "codegen",
@@ -1687,7 +1566,8 @@
         "e4131331cf172545f91f91797edfad61e94e25ea",
         "eb985a8e7730befe910e8301d33ea76c9d8e9e9f"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "tensor",
@@ -1731,7 +1611,8 @@
         "013eeffe1f802b0b8332b7ca47b42195430c0f5c",
         "307862459ca78f92ae4c75418d8e94010072dfc6"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen",
         "lowered"
@@ -1761,7 +1642,8 @@
       "upstream_commits": [
         "cff94ae8828dd05edc4743283800606a91f28b40"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen"
       ],
@@ -1786,7 +1668,8 @@
         "6a404871bbe527136c04997bbd3ea4abd323e2f3",
         "5c3915d255b9179162cfd2a263dd0673f0566302"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen"
@@ -1811,7 +1694,8 @@
       "upstream_commits": [
         "d169a9d21b71fc7c77ac2b00da49a626c65fcc56"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen"
@@ -1835,7 +1719,8 @@
       "upstream_commits": [
         "e51dc1d77284939bf700d7d585835140e4929e57"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "gradient",
         "tensor",
@@ -1861,7 +1746,8 @@
       "upstream_commits": [
         "ed663ee9a5520bad29901cebb9281a69fc73c5ee"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "python-state"
       ],
@@ -1884,7 +1770,8 @@
       "upstream_commits": [
         "274b36b4cb043ab7fc429954ee1f12cc928e07ca"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor"
       ],
@@ -1910,7 +1797,8 @@
         "ec91b74b5b6b0fc924b72d3f27689679ca2438b9",
         "cf335e26b7ab63aa5da9132f884e2b4bad7495b4"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen",
         "linearize"
@@ -1936,7 +1824,8 @@
       "upstream_commits": [
         "a6addc2d4344ef51636626e937afece3147f0db3"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor",
         "call",
@@ -2013,7 +1902,8 @@
       "upstream_commits": [
         "fbdf00b6c8b78814d2923d33d79a8253f6955f7c"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "codegen",
         "renderer-source"
@@ -2036,7 +1926,8 @@
       "upstream_commits": [
         "f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "rangeify",
         "mutation"
@@ -2054,7 +1945,7 @@
         "js/test/test_tensor.js",
         "temp/upstream-followups-20261026/report.txt",
         "bench/bench_hlb_cifar.py:approved_schedule_difference",
-        "py/tests/test_hlb_benchmark.py:test_indexed_store_backport_counter_difference_is_scoped",
+        "py/tests/test_hlb_benchmark.py:test_hlb_schedule_difference_is_scoped",
         "temp/hlb-release-20261027/report.txt"
       ],
       "close_when": "The pin includes f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2 and the scoped graph/render and runtime regressions pass. No allowance for unrelated scheduling or arithmetic changes."
@@ -2068,7 +1959,8 @@
         "928d228da2cf129c64b6a1e6b35e44e6070c0eab",
         "53f48f0bfa1f9d4d0c96e013ae9ca650331ac39a"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "symbolic",
         "codegen",
@@ -2100,7 +1992,8 @@
         "eb148233a2e5dd28c0da53e798ab5c532274c428",
         "f07260ea15154da8ca843b188322b23c7e34b61d"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor",
         "mutation",
@@ -2121,37 +2014,7 @@
         "temp/upstream-backports-20261026/review-assignment-graphs.py",
         "temp/upstream-backports-20261026/upstream-assignment-graphs.json"
       ],
-      "close_when": "The pin contains these changes and assignment graph, ownership, gradient and runtime regressions pass. The other hunks of f9d3f00ff are outside this approval.",
-      "graph_pairs": {
-        "chained_assignment_buffer_v": {
-          "tinygrad": "a0bcc99e46b5faeedfe8acc386bc3cc7d01cb115fe551ed75e45bbca35c51cff",
-          "polygrad": "c707965f493e050aa27126438f0186ff70987e5c580c7aee799a3164a88eb0e0"
-        },
-        "chained_assignment_buffer_w": {
-          "tinygrad": "f6ed78fe9b1eadec57fa11667b58e3548419590ba03265d9d61972bd6ca7f130",
-          "polygrad": "719b0c37dc8464bffe7d1942f8ec23c255f25fe3d40860858174cc580e608e60"
-        },
-        "chained_assignment_buffer_z": {
-          "tinygrad": "0d95458e3ac2a9392195a57920d30cc00ec5c7ff0cee1e10e83b8f2d18dc9463",
-          "polygrad": "0111e1ac060ed16775996832bddcf72a42c2234aec0d3f6e0bc1241cb01629d2"
-        },
-        "chained_assignment_copy_v": {
-          "tinygrad": "5aa26b9cfaac76b5d4283ab04dfac1ec948ee847d75ea858e6850251441f9abb",
-          "polygrad": "3d9298132cbb7b768014a5a9d5ee9f19d7cda8401742d4dea0b67952cf513ac4"
-        },
-        "chained_assignment_copy_w": {
-          "tinygrad": "0df522b42f99303c3a32a4683d7d02606094167648fd45f53160557a7747bfda",
-          "polygrad": "4e121144394ca156b6c77a39d84d46711fc521472f0c43c2a4ff9ef3b769d43d"
-        },
-        "chained_assignment_copy_z": {
-          "tinygrad": "fec7be4ad3009dac728e51debf3f5b13c60b2e880746c305133217809b2fe88a",
-          "polygrad": "942aa4b5a70f1069305ef13fa68f66d894f02a650df988a5385b852a164adc59"
-        },
-        "view_assign": {
-          "tinygrad": "01f5b89ad9e9a98018e98da486882f4e09da7566a4d81fc43325dfd56e23a6da",
-          "polygrad": "40ed54e93cc90012156d5a880d57d093d09293d4a44330f639a8fd7aa5659110"
-        }
-      }
+      "close_when": "The pin contains these changes and assignment graph, ownership, gradient and runtime regressions pass. The other hunks of f9d3f00ff are outside this approval."
     },
     {
       "id": "PG-DIV-039",
@@ -2242,30 +2105,12 @@
         "/media/anton/eve/projects/polygrad/polyprob-milestone2-20261022/atan-graphs/"
       ],
       "graph_pairs": {
-        "grad_atan_float32": {
-          "tinygrad": "8954286f78acabb26f8860b299205510138e8f60c6bd7808aa6ecd0075239073",
-          "polygrad": "c11ba8ea59b3da26e2f8637569e1de2448b640e3e49036fb37465ac8523532f5"
-        },
-        "grad_atan_float64": {
-          "tinygrad": "5f9b70867108e888d79a83a6f580f977850febec4d932333f7a0e14c38eec02b",
-          "polygrad": "5dc2800439fed08547a24b31f52307202ca805b1c3f64369a823fdc37448c87e"
-        },
-        "pointwise_owner_atan_float16": {
-          "tinygrad": "171c08d9b949c6a4ab647cb330d4e7eb641cd51faf441a7f2dfafba1684304ec",
-          "polygrad": "19bb89d12ed1ba7df873f3794fefd28d5c4217fd424e59941b8262fea35e6c66"
-        },
-        "pointwise_owner_atan_float32": {
-          "tinygrad": "3b3d67562d40f48f9aa4f3356da63995676d90e662bb1e54dd5b8214966897c8",
-          "polygrad": "e6d01ab75fc36fa32aa90bf3c821169b83ac6e79ceb5129bf04da0b330fe63f1"
-        },
-        "pointwise_owner_atan_float64": {
-          "tinygrad": "263b3c0c5af62f83125a262199fb1e623a4a921d3649110d94279851a4a18b70",
-          "polygrad": "94a84f800aa28c642cb888d29f324e209eee1aefe9232ecd65a32d5c9f95ced8"
-        },
-        "pointwise_owner_atan_int32": {
-          "tinygrad": "6a275c19384339e232ad058d9e592c7116a0a557cefa04d471c748b439b65d44",
-          "polygrad": "5fe20e7b28088a4e1181bdff58cb01e4dad43beca5828901d110e82d0ec49f4d"
-        }
+        "grad_atan_float32": {"tinygrad": "3ef4f69dfc10771af2682f263b78a3dbb5743920970cf1d3e0912aa937fbd2f9", "polygrad": "0c03e5f69e41848b0d95a1332b86ec2e5b75a8e52eb3fc25706b5a7700fb2e64"},
+        "grad_atan_float64": {"tinygrad": "36e98977fb1596cbb24d50c61ac10d5523f2b38389b8192b3542957f7e4534cc", "polygrad": "f960ca0165adb5fd73ab4b03db4eb39e30e4e5abe30bf4afcc3daecfcfef11f7"},
+        "pointwise_owner_atan_float16": {"tinygrad": "c361cb7c0f3c7f5f155e761f3b62e6a1b91801ffabe2c3b596914d3b0eac376d", "polygrad": "192222dca42f668f4647f2e726b602d0cb9ab5d8676e6307cef7233ca8852100"},
+        "pointwise_owner_atan_float32": {"tinygrad": "6aa69724c56cd3327ef070f23febf28bd9f266e72524cd65c5cd1a09677f6d51", "polygrad": "bcfb11e643640b0473bf1465807c9334f91c73fb1ab439c8c6db9954cb3e164c"},
+        "pointwise_owner_atan_float64": {"tinygrad": "e6e1d311ead8e500c9001e096c08273080bc7b603158ecb9e51d36a1db9d12c0", "polygrad": "720d1f5b21240fbda5e51433a60822dd067c8d41747cc1d8e503ada204d93847"},
+        "pointwise_owner_atan_int32": {"tinygrad": "c77ccd19cf705489f5189ab4869f06806077c9be3c1d748c4560ee98a0e4742f", "polygrad": "c6cfa15d099235cb2b2010b0dc74b7599077a5daa195cdfafa5bf23f30ee4669"}
       },
       "close_when": "Recheck against a future reference with accurate atan; retain signed-zero, value, derivative and reload regressions."
     },
@@ -2349,12 +2194,12 @@
       "rationale": "Probability calculations need FP64 accuracy and a differentiable center. The related erfc, erfinv, ndtri, lgamma and digamma APIs are Polygrad additions, not pinned methods.",
       "approval": "User approved a proved, documented erf accuracy improvement for Polyprob on 2026-10-13.",
       "graph_pairs": {
-        "pointwise_owner_erf_float16": {"tinygrad": "0a01bbd37368c562a7697302d0e2af7a34c6b8b0c98ca00cdc0847e30c0ed1e8", "polygrad": "bd619c237420ae1cd42f6bb715bd9eebf6af5a89536d9a8a0a434d8277fc022d"},
-        "pointwise_owner_erf_float32": {"tinygrad": "e96d560017991d0ab1b5c450bb89b6bcc4309ee592c68ba3b72508180cea3c6a", "polygrad": "dc2361dd48e0f5f7fd3e9219a6b342a98482cbe28947c3ea3983f452937a353f"},
-        "pointwise_owner_erf_int32": {"tinygrad": "8685ebb2591d90f4be7ab075a3f84e4cd0e0091ef5a241e1d3104a6c7178de50", "polygrad": "184226e1809080a51fd41fe2eb7921524e46c04a04f2da1a3516d2d76234a394"},
-        "pointwise_raw_erf_float32": {"tinygrad": "e96d560017991d0ab1b5c450bb89b6bcc4309ee592c68ba3b72508180cea3c6a", "polygrad": "dc2361dd48e0f5f7fd3e9219a6b342a98482cbe28947c3ea3983f452937a353f"},
-        "pointwise_raw_erf_int32": {"tinygrad": "8685ebb2591d90f4be7ab075a3f84e4cd0e0091ef5a241e1d3104a6c7178de50", "polygrad": "184226e1809080a51fd41fe2eb7921524e46c04a04f2da1a3516d2d76234a394"},
-        "surface_owner_gelu_exact": {"tinygrad": "6198df77b721fee6d86e9a6ac68668307f32bd3166643426a70ab52ee2f12f62", "polygrad": "f400f260a3065f1df59dd22221e432376363b053d15916ffb774dd0636c31a25"}
+        "pointwise_owner_erf_float16": {"tinygrad": "8f07e4c274ca4e73d3ed4b935b183bffba0fa9909f017817ebd5d6289458a5b2", "polygrad": "da78abc2e939472aea6324b35540ab030862b7d41fe2bbd4c4fe22f22418e909"},
+        "pointwise_owner_erf_float32": {"tinygrad": "b9a91e48f65c552b033a322b7ef0e1623712bffd26c55710385ceea81231b3eb", "polygrad": "c2e8811c3ae2ef41f90004f579d8c1295c6f7cc0221d827d610951050a0f5e4d"},
+        "pointwise_owner_erf_int32": {"tinygrad": "c191687bd309a987a7b1faea70d96f72aff70e1ca28e7a23fb8d4e873455fb91", "polygrad": "2a4bdd82ed0478e13a3934a2e50e8120205756a1018362d7b068a9f70135a515"},
+        "pointwise_raw_erf_float32": {"tinygrad": "b9a91e48f65c552b033a322b7ef0e1623712bffd26c55710385ceea81231b3eb", "polygrad": "c2e8811c3ae2ef41f90004f579d8c1295c6f7cc0221d827d610951050a0f5e4d"},
+        "pointwise_raw_erf_int32": {"tinygrad": "c191687bd309a987a7b1faea70d96f72aff70e1ca28e7a23fb8d4e873455fb91", "polygrad": "2a4bdd82ed0478e13a3934a2e50e8120205756a1018362d7b068a9f70135a515"},
+        "surface_owner_gelu_exact": {"tinygrad": "6dd189dcc8a222591d8ed60691df88fc37bbc2c1d8ec7a75c31229b81178269a", "polygrad": "25955f181b428ba5798926fc701b0fd5768c0f895ea99c38bf5626594bc90b28"}
       },
       "evidence": [
         "src/mixin/elementwise.c",
@@ -2696,16 +2541,16 @@
       "stages": ["tensor", "graph", "autograd", "value"],
       "area": "Cancellation-free tanh and bounded sigmoid in approximate GELU",
       "graph_pairs": {
-        "convnext": {"tinygrad": "aea1cf971c6b5fd9325c31109aed26f2faf47af071b3758aed0676659752c882", "polygrad": "0fc815ab99338176d9c6444f00eaba78900727c8ad8c5d24af00882fb5af3b7a"},
-        "gelu_bool": {"tinygrad": "e0f021d1a0f9798513eab554ac5b62a8fee50ad7352e4e60ef40dc138d03df76", "polygrad": "cd2f09a8dc206f75be11d8fa78d360d4f6e5ae07c807b4ddb0da303466ac69a6"},
-        "gelu_float16": {"tinygrad": "93954fad2e2511e8c03a779e9b47b59d12d7023d7d6d3be059c9c1da368aef77", "polygrad": "1268dd9df7cdd77e15b75d021b1e287ac86ab5cf384302726cd7249f3eb9ad72"},
-        "gelu_float64": {"tinygrad": "cb52385cec45cb546a92d4fe9f00dfec96cf6ef5191df39166c956f49b347358", "polygrad": "73b23a24873dbc934bed02078f60e9158ddfafb16163c921ea6a11bdcbb811f0"},
-        "gelu_int32": {"tinygrad": "beffe6f4fa9b4b6bdaaa324f3f4011e7bcee87c2c188ded0773ed4d48153e84d", "polygrad": "319ce0163a586dee4d7dff29be35c3e1354fdbbb549e8f66e2875fddbe131605"},
-        "gelu_occurrence": {"tinygrad": "01dcb0465b024fd3e3b9e8d017d87c4a64cf781e334779f41a3228abd481a4fc", "polygrad": "acb1afae1fca6f2125eb68f2bf57b68d3814ebbf530b3cabc9413b4785e8c565"},
-        "grad_gelu": {"tinygrad": "7d8fe96684f083671d6ec072f095c187985e4200125893da20afe6ecf3dceba5", "polygrad": "2e1a79eb706db3102f633c716cc2494ac196a3345785795da3227fe66ffff71a"},
-        "grad_tanh": {"tinygrad": "f5554517891f8d92a524aadfad8d639a9a379423e5a31fc6a969027d814c7efe", "polygrad": "0d874d44066412827bbfea6ff932441ebdca54e522e5448989b1e2f857eac7cf"},
-        "tanh_float16": {"tinygrad": "9acd66c3722b43f1e4cd1bbde813a9ae694fbd753f9d006c2da5309aa73b55f7", "polygrad": "a00cd118cbcf2cbd796d6103cbf4a629ab81e0500fec3cf0c41c8b351006ceff"},
-        "tanh_occurrence": {"tinygrad": "f4100427ec262df77e2ad0730d2f617713d62c6a6704191224281e0722d7c3f4", "polygrad": "778a498c79b13c26295b0d3230357de1153352dc33ad9c0346cb6dd3751ea897"}
+        "convnext": {"tinygrad": "eba015571d8b65e4abd90e649b5a24d25892e617ae5069d9bf1b39101416ed7c", "polygrad": "6d308a6443c8716dcdc026f752d8d3b32077191a4412b02fc1eeecfee7bb21d4"},
+        "gelu_bool": {"tinygrad": "4af6ceaae5568fa2bd4cc232348a9a6fbe489784ccef0cf4016c55efa871e760", "polygrad": "cd2f09a8dc206f75be11d8fa78d360d4f6e5ae07c807b4ddb0da303466ac69a6"},
+        "gelu_float16": {"tinygrad": "c5f502e9f37feb84754c29ca6100e0d173ea67e217acb1faf9af65f1132eb228", "polygrad": "1268dd9df7cdd77e15b75d021b1e287ac86ab5cf384302726cd7249f3eb9ad72"},
+        "gelu_float64": {"tinygrad": "d145ffbd80d96f3b35be91cdc9a9bf471b7f567ad19b6e360805c0e11a26a3dd", "polygrad": "73b23a24873dbc934bed02078f60e9158ddfafb16163c921ea6a11bdcbb811f0"},
+        "gelu_int32": {"tinygrad": "efb8cc82146f5fc707cf1ec29bd1ee918caf44672cdff332b5360f91b04f6aed", "polygrad": "319ce0163a586dee4d7dff29be35c3e1354fdbbb549e8f66e2875fddbe131605"},
+        "gelu_occurrence": {"tinygrad": "5214f2ba5070c4cd4d7ea0d22500358ee0bdfaa7963ed3ef18d72beb9cc84a04", "polygrad": "acb1afae1fca6f2125eb68f2bf57b68d3814ebbf530b3cabc9413b4785e8c565"},
+        "grad_gelu": {"tinygrad": "8ce8000ab4014bde678712992256c55eca949a8f988dc2175f1c32758f62f0fd", "polygrad": "2e1a79eb706db3102f633c716cc2494ac196a3345785795da3227fe66ffff71a"},
+        "grad_tanh": {"tinygrad": "377229fa5337f8b6c455168c6684d97560fdfc5a60747624ec790ec74b2bde9c", "polygrad": "4490fba3b53047d7f6ae43703101f92af201e462fdb8035ea7ba8cd0b8d68370"},
+        "tanh_float16": {"tinygrad": "e207021cb4eff6649bbd783205046f5bea10a8fce8ef206028d6d1eac41ac465", "polygrad": "69e7b5cb00c3955aa31c41a220cb3ceccfc66b95312d5784e18830c7e9fd313d"},
+        "tanh_occurrence": {"tinygrad": "c9d39884f5b9c9eb2dd22896635571149ee55c80dc6d23657ff2938186dad8be", "polygrad": "35c25792bd8ae65e0d8905683068c10fdfe14e823643a40ad7e4a3578226da74"}
       },
       "tinygrad": "The reference tanh formula loses small nonzero values near zero. In v0.15 approximate GELU multiplies x by sigmoid(z). It cubes integers before promotion and its half exponential can overflow on the negative tail.",
       "polygrad": "Use an odd polynomial for tanh near zero and a bounded exponential elsewhere. In approximate GELU convert integer inputs to float before cubing, keep the weakfloat result, and evaluate sigmoid using exp(-abs(z)). Use float32 intermediates for low precision.",
@@ -2814,7 +2659,8 @@
       "id": "PG-DIV-027",
       "kind": "upstream_backport",
       "upstream_commits": ["6dfca0b79ecfafb4a9f43d34693225c8391e255e"],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["codegen", "dtype-lowering"],
       "area": "Upstream float-emulation AFTER backport",
       "tinygrad": "The v0.14.0 float-decomposition catch-all includes AFTER and casts its storage source, producing an invalid AFTER(CAST(...)) for looped emulated-float accumulators. Upstream commit 6dfca0b79ecfafb4a9f43d34693225c8391e255e (#18278, 2026-09-18) narrows that rule to GroupOp.ALU | {STACK, INDEX}.",
@@ -2833,7 +2679,8 @@
         "38e0fe103b3c6e647e247e068d9228a6ba108713",
         "bc485d271f13e3e1d6b42bb605f94f0c4b499eb7"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["codegen", "renderer"],
       "area": "Upstream X86 address and comparison backports",
       "tinygrad": "v0.14 misaddresses narrow unsigned indices, uses unordered float flags for conditional moves and may blend values with a different-width comparison mask.",
@@ -2852,13 +2699,10 @@
         "0bd725376b00f686f3da6a20859649e7795ad938",
         "f5b00de3199f2d7fc0ce2d568dd9103aa200cc85"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["symbolic", "codegen", "tensor"],
       "area": "Upstream validity, cast-rounding and weak-constant backports",
-      "graph_pairs": {
-        "full_const_pair": {"tinygrad": "4476f823a4054c27de0421b11bf61b6927c880e8d1856b53e08abd708bffe705", "polygrad": "f921a96edc466b45afa944a3dafe5b88768464efbd94d8ef42a60617010e43a2"},
-        "zero_broadcast": {"tinygrad": "39c984cfacd39f43d48b8920ee7e6b639798519ae66ab332b57ead846ce079e8", "polygrad": "191e73484b74c14a8c7c3cecfdb8700915d5fdb1c8521d0c55b06b47e0d7b85b"}
-      },
       "tinygrad": "v0.14 applies validity simplification to integer AND, removes ordinary float-half-float rounding and loses movement operations when promoting weak constants.",
       "polygrad": "Backports f48b583ee (#17942), 0a8d1c71a (#18294) and the weak-constant promotion and source-width corrections from 0bd725376/f5b00de31 (#17840/#17846). Validity matching is bool-only; cast elision is confined to half-image stores; promotion preserves movement chains and their padding values; weak operations retain every source's required width before narrowing the result.",
       "rationale": "Preserve integer graph types, low-precision rounding and padded values. The constant-chain uniformity proof must not project fractional bounds into the compact integer range cache.",
@@ -2883,73 +2727,10 @@
         "34eabf6574062a382828c3a36c9c11c43fe4c416",
         "f9d3f00ff6b2a5530ab486f6d2fe065877d306e4"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["tensor", "autograd"],
       "area": "Upstream numerical and gradient backports",
-      "graph_pairs": {
-        "composite_elu_float": {"tinygrad": "44e4ced894140bddea5bde06168323727e6094215d25e62388274fd4aaf939fc", "polygrad": "62ea75efbf33c6f95e3e67cfed8afc8b9f3c801239f3fd5c479bd89d29d0fc5b"},
-        "composite_elu_integer": {"tinygrad": "44e4ced894140bddea5bde06168323727e6094215d25e62388274fd4aaf939fc", "polygrad": "62ea75efbf33c6f95e3e67cfed8afc8b9f3c801239f3fd5c479bd89d29d0fc5b"},
-        "composite_elu_tensor": {"tinygrad": "4cb2ced97590c294d1e56d6e355bde3366520e21e040c8131d6241727dd639fa", "polygrad": "df6d1951f116fcf39492f32719e1fa963c501d6715dcc8519bb194bf0efe69cb"},
-        "composite_hardsigmoid_float": {"tinygrad": "5ba21a926e2688013ef62caa728bf7dc47e1b8a0daa180f7ef02515363ab9d02", "polygrad": "b21500d65a558574903de06cf452cdbd8b947339589db93c18098fc2b7b76d45"},
-        "composite_hardsigmoid_integer": {"tinygrad": "bacad168a5dd531b78d57ebc531ded9ddd8a24c2b1e283ebd88e11af4de07210", "polygrad": "d4cb9c8d18be9814998725a486246336c3fb2855658620889845ab15aa10e473"},
-        "composite_hardsigmoid_tensor": {"tinygrad": "2fac5e12e9dde88bafd15c6ad072aa2d4d24bbfa3631ff9e4b3a79a963d09060", "polygrad": "92ed3c46b94fff34a744e817265ae08ca6d6cb1d59303aa1c8d8d41d5e5da95a"},
-        "core_elu_float32": {"tinygrad": "ba837baf36019e840659624c4a01620f0b8ed37ee2596b8fc5c5d1c248ddf3df", "polygrad": "7c6c8c1b63e08ce7956e20950daa8909bc498b13a3b123145fb41b7677a7300d"},
-        "core_elu_float64": {"tinygrad": "c97e7b23402eb9d3e8e555120a143b4611250c99eec1fb89d6bfbb0effedcf03", "polygrad": "66a105c710ee23f461f920738dba1128af88226fca54290ed4502b0aeede723b"},
-        "core_elu_int32": {"tinygrad": "4e526ace3d91ec5908d66e21d493f755739669469ce7243ffafd12992d4f21b7", "polygrad": "1b1391de662b1b8927e09c36d754cd69dfe936f6ef2f4306ebe7c52bc325f227"},
-        "core_elu_int64": {"tinygrad": "44e4ced894140bddea5bde06168323727e6094215d25e62388274fd4aaf939fc", "polygrad": "62ea75efbf33c6f95e3e67cfed8afc8b9f3c801239f3fd5c479bd89d29d0fc5b"},
-        "core_hardswish_float32": {"tinygrad": "fe43053dd10f19c8a893ed395a066fb733b23f161091e394787a1f14a4094ba0", "polygrad": "5e3d0b1d3dcd67cb8687e7c534d99129c44e93498e4bb2a9c3fce878330a8ed4"},
-        "core_hardswish_float64": {"tinygrad": "8d6c4449e56d3f3514eb78b544bca836c12f29f74733c8de1ab2b3433b831dfd", "polygrad": "78bf3d0ac97271ccb5f5268d1ec1d3716a76fb95b7b4d180ab20bd54f2e42ef7"},
-        "core_relu6_float32": {"tinygrad": "9e652cf7808a497ac9f0139bd4ee34160c8e386c4fa54fe0fa863fc5e112d615", "polygrad": "1e55252e0b591369c7ffaf8812a286a38fcddcb7bb80a38e462b59b7f722005e"},
-        "core_relu6_float64": {"tinygrad": "65b6e925e79e638ef1ad62d1628996d606b693e513f09fde5ca5f8eaea8da515", "polygrad": "3fc8b150a77943d9f1f70f1ff58ca983894315cb43fb50c118422c75a6c0f23f"},
-        "core_relu6_int32": {"tinygrad": "eaca08ec6255117a4f201e2bf3f9f66d3fa745b11d45b8ea438861d3a2cae31a", "polygrad": "50de28895bb60ac845562e8d9c960dd467bac69bc277e65452cd7af8f61acec0"},
-        "core_relu6_int64": {"tinygrad": "d410dd7fed18d9400ed226c64549266ff53190b8bb6458e9867ced61bbce661e", "polygrad": "b1a54c0b2ee2f0e17b0cc67f5919c379aeae170031070f9aa6bf97ad135377a9"},
-        "core_var_int32_(0, 1)_0": {"tinygrad": "da9e1fb9e54d79258598b8f4b1f64fab5331f33e8422e838665eccd416b95c74", "polygrad": "6bbf8ad36402fada97eeab84eb0618e78936e83f0ebaaccca69eea6099709398"},
-        "core_var_int32_(0, 1)_0.5": {"tinygrad": "7fe729d701168428867ebb8081a75ceaaa24047e1eb9519da9361216588ba0a7", "polygrad": "861ef0f045d48c42840d58631e30c4f3990fc7bec65acedbd8d76981f38acf13"},
-        "core_var_int32_(0, 1)_1": {"tinygrad": "a8a48bcd93e78f28ab5f06e4668c46ba53298b197d70a79d8f531df9145fd684", "polygrad": "c023a4fc14cba14b98626c6920e55378568b12a57031ce984939ac2c4dead444"},
-        "core_var_int32_(0, 1)_4": {"tinygrad": "7070c2f4ac5f5f830f90e9add1e8a542a7aa70d0b9905b263650c1114392100b", "polygrad": "5dfaeabbb292cafefa8831d42c8377596a7973fbe1a88550503d28a28113f8ef"},
-        "core_var_int32_1_0": {"tinygrad": "c19eb3d6d9f562e25d5d5c074c748354e7965186c50dcecf8e97f06fc7289176", "polygrad": "7731c16ce6b2c94f96e2150f1a2f57de3258b9c35009cbd852d01f23c264381d"},
-        "core_var_int32_1_0.5": {"tinygrad": "93835d9ac8b065a43c220d124456e317409adaaa23ed5e5ddcf550ef19566da3", "polygrad": "7d7f8c6901575e048786566273f43ab960d95d4453c031ae37511a5beb16e3ea"},
-        "core_var_int32_1_1": {"tinygrad": "1360fba6984a0d59a0b13bb83e74faf16a32352dbb52cb1479432c391795c3f0", "polygrad": "a42d313c40d9a08f716e430740a1f2c3f7308c26b573cb2ef5855812ddf053dd"},
-        "core_var_int32_1_4": {"tinygrad": "b58693480faf3e49dcd0996d9476aaefa9a2c91028077895d2e3f3a27ba92e52", "polygrad": "31fa73d376dd688bf9fbb853180d4031d0fe3568d462e7a0af01231ca2b5dbea"},
-        "core_var_int32_None_0": {"tinygrad": "da9e1fb9e54d79258598b8f4b1f64fab5331f33e8422e838665eccd416b95c74", "polygrad": "6bbf8ad36402fada97eeab84eb0618e78936e83f0ebaaccca69eea6099709398"},
-        "core_var_int32_None_0.5": {"tinygrad": "7fe729d701168428867ebb8081a75ceaaa24047e1eb9519da9361216588ba0a7", "polygrad": "861ef0f045d48c42840d58631e30c4f3990fc7bec65acedbd8d76981f38acf13"},
-        "core_var_int32_None_1": {"tinygrad": "a8a48bcd93e78f28ab5f06e4668c46ba53298b197d70a79d8f531df9145fd684", "polygrad": "c023a4fc14cba14b98626c6920e55378568b12a57031ce984939ac2c4dead444"},
-        "core_var_int32_None_4": {"tinygrad": "7070c2f4ac5f5f830f90e9add1e8a542a7aa70d0b9905b263650c1114392100b", "polygrad": "5dfaeabbb292cafefa8831d42c8377596a7973fbe1a88550503d28a28113f8ef"},
-        "core_var_int64_(0, 1)_0": {"tinygrad": "14ba6ec9c446afc50a1327b26ca5946abd7050c885897f30c0426282927a1f0b", "polygrad": "e23d8d05d2f6f653c23fa30a66292a02b362b2fecb16b6424548c09efe1c958f"},
-        "core_var_int64_(0, 1)_0.5": {"tinygrad": "5fdbdb0d4e3bb8d81d87b0bb4e87cd787b53f2d2051a1a0f69ac0a91c829bd15", "polygrad": "ee1be4f2612c4bdaf2d3cfe320f723987633648bbb56a71946e1acfd0b87d077"},
-        "core_var_int64_(0, 1)_1": {"tinygrad": "a1df1c03015b1ad8c64f760041d76d15de877f11baf3fce6a9653acb9c219cbf", "polygrad": "07b828d67a90e368831cb3ec5041957bca4d58804fba61e9ff1485be69027fa4"},
-        "core_var_int64_(0, 1)_4": {"tinygrad": "ac978b94395114768fbd501f0602272509deb68a878fb06d753af5f4849ab490", "polygrad": "2305f0572b02e1b4fd6f9d2658e4e32696dc0d06dd8d0c98b9ff542b7b1a9379"},
-        "core_var_int64_1_0": {"tinygrad": "8f5e6635e522d61a7d9e70c459616249b5a8e3847dad31d4d91d03d29c42a56c", "polygrad": "2dd5acf1ae5c213c2d7b4949a1cab3ce7a92e43e77263fed1351455137e7c05b"},
-        "core_var_int64_1_0.5": {"tinygrad": "7f9d62eb720998aa8e89a8642001fd8ddbd9a3960dc00242cd719ad660e68ed4", "polygrad": "1f05b43585f15089f62e18ae792868694be34ae37f29d871e58db1f858291f0a"},
-        "core_var_int64_1_1": {"tinygrad": "6bc9d88bbf2d0985972f8be92e0089c85ce88ab3c85267bbd48f831627c32ddf", "polygrad": "8f6712433d6e64ae7447909df2bb56f8474e9243d96b0d488d8576b9123d22c4"},
-        "core_var_int64_1_4": {"tinygrad": "835d90d58e9100cfa4524ea33df2110ac3dd99ddfccac4380166f854c1cf3bee", "polygrad": "5c0192cd8ba53dc5d34d536db82eab87b0120e4d008e94e57ac33f5a4d79bfa7"},
-        "core_var_int64_None_0": {"tinygrad": "14ba6ec9c446afc50a1327b26ca5946abd7050c885897f30c0426282927a1f0b", "polygrad": "e23d8d05d2f6f653c23fa30a66292a02b362b2fecb16b6424548c09efe1c958f"},
-        "core_var_int64_None_0.5": {"tinygrad": "5fdbdb0d4e3bb8d81d87b0bb4e87cd787b53f2d2051a1a0f69ac0a91c829bd15", "polygrad": "ee1be4f2612c4bdaf2d3cfe320f723987633648bbb56a71946e1acfd0b87d077"},
-        "core_var_int64_None_1": {"tinygrad": "a1df1c03015b1ad8c64f760041d76d15de877f11baf3fce6a9653acb9c219cbf", "polygrad": "07b828d67a90e368831cb3ec5041957bca4d58804fba61e9ff1485be69027fa4"},
-        "core_var_int64_None_4": {"tinygrad": "ac978b94395114768fbd501f0602272509deb68a878fb06d753af5f4849ab490", "polygrad": "2305f0572b02e1b4fd6f9d2658e4e32696dc0d06dd8d0c98b9ff542b7b1a9379"},
-        "elu_occurrence": {"tinygrad": "5207ca8b57dc1a88a75e575b353c857ca622de77bca583c882235f6f1763bd17", "polygrad": "eb51864b9ab5c5f94ea4490dac10f611b7dbdf47f268889b582a11e3fadf17ad"},
-        "grad_elu": {"tinygrad": "6699921c0f840c749096cda3be01ed9ece2f47ffcfcbfaf9fecdb1627b3cf80d", "polygrad": "0fe80a72c1eb9fd9b7412dfa9152784214eeef054d3df89b08be11a0832d0519"},
-        "grad_hardsigmoid": {"tinygrad": "4980f4cb8b5f31cd8e55b666a9d9521801356353dd88b589a1acdc2c324be322", "polygrad": "930d4ee159d0b70d1152ce9a5959d79292e1536553a6154899877dde5b6c20e6"},
-        "grad_hardswish": {"tinygrad": "d6d05b0a6e044bc494c90dd99924c87afc6f5d39bfb29de79308c94c444863b7", "polygrad": "a6077a97d0c0b39f4d04ef4ecffedf27390854f8c7b2a35a449f67854e46e02c"},
-        "grad_relu6": {"tinygrad": "1a3dbf9fda5a1323fd985c33bbed280e2d82798ce6bcb96adce3d8ac8bb2fb6f", "polygrad": "8c96bf3a4c31f8e92d6da3b800e7c78272fcfb8392df98a612e60698d33fb3cf"},
-        "hardsigmoid_custom": {"tinygrad": "a8e38544f97a4a572a75b97f49c5e43dd7c7efa8a3d98be777a1aadfad92907d", "polygrad": "9f18c728e3dc60fc1f042f2f921ccbb5acd84f0b6daff328c59002c516bb312a"},
-        "hardsigmoid_occurrence": {"tinygrad": "496f1deb7241df96b68f4afd56af523f4b1da17674247df49969b81c9d228a83", "polygrad": "530e32d18e1ebb85f24f30cf5811697eaacf45f6f3bc3a8f7cb59a10f0434ff1"},
-        "hardswish_occurrence": {"tinygrad": "f9d00e8c6872ca9e08fe211a3378b9f8c7a64bad1a859bf5ee7268f573d61782", "polygrad": "fdf0a8318aba5b2ac40acf002e81b04aa04d238d46be329a2311fdb9cd3facb4"},
-        "pointwise_owner_acos_int32": {"tinygrad": "46af75436abbd056a9621821b5bf5bc75325db0a952dbdb2cdc35e6f6151839f", "polygrad": "59871df1a1a2554c6fdc3ac879988e7c3d86e8f02758820833203d5c2565d06d"},
-        "pointwise_owner_asin_int32": {"tinygrad": "ad0e33215519f33e6e9d5cccc5a7d24f9131a46e42f5b16a9319f9a6c4f1863f", "polygrad": "b5626f1485b386bffe0e4b54bee3b4efb7d2996b968acf331c7b6fadf605db50"},
-        "pointwise_owner_asinh_float16": {"tinygrad": "2584ba310c3d5a8483c0a56af5805242df288efc7a31382c0bad56b798e346e9", "polygrad": "4c17cd782fcb4a58a890dde64095e5b43d1a4df960d36720d4847fe4747d7b78"},
-        "pointwise_owner_asinh_float32": {"tinygrad": "ac1500d6d8ce88356bc2e4d711350c7d8878c606a1ff6f3e3dc5cc501144ba43", "polygrad": "ee14f4f5fb52d062cfc5f3bf98b16bc488871d26af372b762970915a7b8cb81e"},
-        "pointwise_owner_celu_float16": {"tinygrad": "ba64807d493acaf2a8bf2877cb5ee688c3df7b7303d164052dc18e3e390a3432", "polygrad": "211a8995b621cc9d09c5fc20df71befa390482d59b3550b47322ed553890c6b7"},
-        "pointwise_owner_celu_float32": {"tinygrad": "0415b74e27cd6a4e19eff59413773901333f9f1abcca5b12a62c04f3425724eb", "polygrad": "58e56d2edd5c9bdc1269eaef32589b7cd3b64d8e2f78fbc00126d03c94bba6df"},
-        "pointwise_owner_celu_int32": {"tinygrad": "cae3baf3c4c6fa88d247f900fefdd5b736c28398cb7f8da9c7cca1d8f5a1a5a4", "polygrad": "087b7f041b51cbf94481a65000310cd940869b1cddedfa1fe2c54211181d3302"},
-        "pointwise_owner_selu_float16": {"tinygrad": "9fc6eea6e9ec7b5e480602e27d3a0d42f4118588dd829481d2c2a5d7acad45af", "polygrad": "1e7b955435b19eef7bc906189cf5ad94eb31cc9b7479fc117d952e90e43787f5"},
-        "pointwise_owner_selu_float32": {"tinygrad": "8dcd3f8ab604d9ca86ebfeb6218be69b4c1333ea6674c6e75e4b3f73b71e270c", "polygrad": "1ce339173de15abc29b5272a49ce0bbb6b8f758844cf0a925c9611bd23ce948c"},
-        "pointwise_owner_selu_int32": {"tinygrad": "4bb1ca99da82bb059478d8cbc87d9e90a7688d23cf9bf56e4a2e289665ebde3c", "polygrad": "a023e8360e9e078329fc0d69e60c1bba1766c863622e83f4c7428c692747fc48"},
-        "relu6_occurrence": {"tinygrad": "f4037a3fb4e576ecb681da7790962c69915c50f4de9e06543f8e9aa796cadb63", "polygrad": "d8bcbdc2a9cb878292adb4ba1d16a73c2c6ffac63161d2896d30573b5acc1844"},
-        "surface_owner_logcumsumexp": {"tinygrad": "7e3188a7f7c79fb1ea00e8dc20a1fe5c546879f37e2dcd0c1ac4181bf122cd21", "polygrad": "ce65951f619c25dfc0dc4a24b003a7229309e3560312f261cd14147e8a2bf91c"},
-        "surface_owner_logsumexp": {"tinygrad": "857efc8a087cc30bc5a77da6337a413a49ef4ebbc7a763fd4c76eafc5fc9b58e", "polygrad": "e74c71e869f409e301f3485d6949964d2045af988f11e4171b651dc1dce3ad40"},
-        "surface_owner_logsumexp_scalar": {"tinygrad": "38bf22f602a2792603053566c0b50664149ac7740a25d0164834081de68e4764", "polygrad": "17baceecb509661f261a999b9428021647ab55217e0fe041b805f1a81eeb320a"}
-      },
       "tinygrad": "v0.14 produces NaNs in infinite log reductions and overflowing ELU-family gradients, loses large-input activation accuracy, gives zero erf/asin gradients at zero, overflows low-precision max tie counts and truncates integer-input variance squares.",
       "polygrad": "Uses final upstream formulas from 0a1bfc9fa, fdb4109f5, e3c4b3d9b, 1c183e6de, 3123f947b, 4c20f1d35/5c3d04446, 65558fef9/ee3cd4096, ab24cc89e, 79c5d2418 and 34eabf657 in the shared C compositions and gradients, with the full-precision SELU defaults from f9d3f00ff. The erf sign-only backport is superseded by PG-DIV-033; existing tanh policy is unchanged.",
       "rationale": "Fix confirmed values and gradients in all consumers of the shared core without frontend duplicates. Reviewed graph pairs match the exact upstream formula hunks applied in memory to the pin; mish additionally composes the unchanged, approved PG-DIV-018 tanh.",
@@ -2967,13 +2748,10 @@
         "26c4b6319edd61f9a1e6cf7a07c057426418e596",
         "2eacd4fa68c42c1f092ffcacac0cd0ac89930919"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": ["tensor", "mutation"],
       "area": "Upstream view-assignment and shape-operation backports",
-      "graph_pairs": {
-        "spatial_owner_resize_empty": {"tinygrad": "6cde59e09ddea68de94ca335fde97ae165b2c7c166cd0b526bc8a7ce0f298e70", "polygrad": "c6251ce4c502ee73009e677dd708c00218d06911e0bb2ce4fb33c15fcf881d00"},
-        "spatial_owner_resize_singleton": {"tinygrad": "08bf53949bff0874ab224b22a65977f8fc01af8d0d324391ec501569ac90f92f", "polygrad": "7e3a6ab52506bd9299ce88672cfa4145dac04ad7005f4a2ea2832e0f7d8274a8"}
-      },
       "tinygrad": "v0.14 can lose pending writes through realized strided/reshape views, mislabels a nonfinal einsum diagonal, and divides by zero for align-corners interpolation to one element.",
       "polygrad": "Backports 593aa1e17/4de13672b view-anchor selection using live C Tensor roots, 1d5d77a15 einsum axis ordering, 26c4b6319 interpolation denominator handling and 2eacd4fa6 matching dilation/kernel axis order for Conv2d same padding. Preserves paired logical/physical roots and the existing assignment publication mechanism.",
       "rationale": "Make lazy writes visible to the owning Tensor and preserve requested output shapes and values.",
@@ -3031,470 +2809,122 @@
       ],
       "close_when": "Before retiring this entry, verify the pinned implementation on compiled and interpreter backends across boolean, unsigned and signed extrema. Check logaddexp differences and logsigmoid negation. Cover BCE probabilities with integral targets and BCE-with-logits with both label values and weighting. Verify hyperbolic domains, infinities and large asinh/acosh inputs. Exercise softsign at signed minima and unsigned maxima, and hardswish in both tails and between its breakpoints. Require value and domain assertions, exact graph comparisons and mixed/floating controls.",
       "graph_pairs": {
-        "composite_logaddexp_integer": {
-          "tinygrad": "0519a177a064558d5dbab56245776eacc9f6bf4a4f7c1bc8893983142e01cffb",
-          "polygrad": "a40b3b256e5449d0e2fe1071c84f9696473c6a094a818fc8ec668ad2fcbbedee"
-        },
-        "core_hardswish_bool": {
-          "tinygrad": "e0f98f448920fa57104b408b17e020efee5c891caa5561761ece87d8e40fefa3",
-          "polygrad": "219530c9e09a837884cb3eefea66aad4d3daa8c815c4afcc6800530841cb9abd"
-        },
-        "core_hardswish_int16": {
-          "tinygrad": "adcac282954dfb932c675b255af58409764c978b01b70fb83cdf6b06a930ccde",
-          "polygrad": "1e8e9ee548b240f6d213360e3dbc30b5d7572f7c569fc6307b2098c59d120c33"
-        },
-        "core_hardswish_int32": {
-          "tinygrad": "216554418fb4821d691c4d0806bf974cf699a2664d24bad3af219bc2f5fb73cc",
-          "polygrad": "072056a7d5ae0625d0e3311456434a029d35e81778232db84cb6cf0d12ec2c0b"
-        },
-        "core_hardswish_int64": {
-          "tinygrad": "62bfdb632cba830b25d89b92c658746d002bee5600061cf5a374de57f32dc075",
-          "polygrad": "b31976a65d1e10bf535db5b50c1c1723e74272ee139d31ed641ec7e99e6a5c70"
-        },
-        "core_hardswish_int8": {
-          "tinygrad": "6875a02e9130399a1312bda9fd71dfcb22e0d243fe48f740a948c74a3b389d8c",
-          "polygrad": "171ea809e8f46a59b6562b41281c63101bc29e28f089b5da2aa98cfb784f44d5"
-        },
-        "core_hardswish_uint16": {
-          "tinygrad": "e32f566011c1169760b31db167f253cf3c64cf8de028c9b6894748898dd36ee4",
-          "polygrad": "ed577998914ae9e8c4f99abcf1930353747d2c2626b8053bdd3a32974ed62a02"
-        },
-        "core_hardswish_uint32": {
-          "tinygrad": "d8d049ca20940990a7792ebc5000203f8d3c31c792b735633be7ee6b7cda7df4",
-          "polygrad": "07d53ebc0df78c5b42a838d80b92800f00b724f77cb5e46fb4eb2782dbdf27a5"
-        },
-        "core_hardswish_uint64": {
-          "tinygrad": "c0cf1c0536e4250976d3c5510863c124667b2ba1734635516094de21ac945c00",
-          "polygrad": "18fe6263f53daae7711bd59935d885d36197b66d338d5df54a1a9347df8202d8"
-        },
-        "core_hardswish_uint8": {
-          "tinygrad": "3791f2acc3130b807c928aeb876370099013adf76592d425c2b8e3976a5dd28c",
-          "polygrad": "f4a2d13a44a17f33f7e7ecde5d6c0b7cd19876f40c67244c20a9a37acb89bba6"
-        },
-        "integral_acosh_bool": {
-          "tinygrad": "4f0191bf0cffa772c7a67eb4993b6708b3eb51f7af07a2eebc2091fe0fd1193b",
-          "polygrad": "65e5a1167c832e709012cc89c41fd4330520007bc78addf8ed743c51fb4c2721"
-        },
-        "integral_acosh_int16": {
-          "tinygrad": "06136520bfd6422a9cbf32d3e5b78fd4b90cbff44ebd6e816b8dc4c5e6dded22",
-          "polygrad": "5bc1f5865ec548c94e62bc7c9ecf857bd4669752a8d7d32099688c67e0881dd8"
-        },
-        "integral_acosh_int32": {
-          "tinygrad": "1d11bdafe38466f64ec2209ae40bddaaab68369ad05c431939ed8586e9179d56",
-          "polygrad": "3005779724b471e23c46e393d36171570f889197340c1703e5df92010a3b00f1"
-        },
-        "integral_acosh_int64": {
-          "tinygrad": "aab9e6913b192ba501fa42fdc1c7a67f96dff7a5812d041c0ac741afda7fc29c",
-          "polygrad": "42e804d4c2ac973e7eea82a91f413b7b03515a79dcc7648c460e660ca98137ef"
-        },
-        "integral_acosh_int8": {
-          "tinygrad": "537d7493694ddf220a4a32e415c822b67743fd1afdd1a51f59c2cbd46b0da98f",
-          "polygrad": "883f1592338f135e0d643e1632b60e20f5befd5fbeae095faaeeb25761a2c750"
-        },
-        "integral_acosh_uint16": {
-          "tinygrad": "b1eb6297a8bdc9ca22a9b1fb55f865bfdb988fdfb45680e892f23d85de5fd0b0",
-          "polygrad": "36b6fbbdff04ae0e5edcac69d32ae832ae6445cce1f36968a0cd286bf4d17059"
-        },
-        "integral_acosh_uint32": {
-          "tinygrad": "d5bca93a52aefa62e5d3f0eb02412b4d4aace1ee1a72f9942ef8df1f3ddf9ce7",
-          "polygrad": "d18f5d90b0f03184539f2cc3a19085eeb659ea35de83321219b80f42113ea7e8"
-        },
-        "integral_acosh_uint64": {
-          "tinygrad": "ce4696c83856903f18a070a42ac05e65ea9379983e0cdb957c19c20ec5eb5df5",
-          "polygrad": "fc8232c95642901ac26021a87d84526e7f6f5a6d75102e63c7dec91b16ecfd43"
-        },
-        "integral_acosh_uint8": {
-          "tinygrad": "6e8aac94baaa6435592bfb659410963020b077fc0ae76979385629bcf1f8a061",
-          "polygrad": "10fa68b2e419fe5b9d5c40fc4cf175a5f0cb341f51c4e22d471382a0d9c21551"
-        },
-        "integral_asinh_bool": {
-          "tinygrad": "6d9cd7aad3beec53db797c8523b6909cedd050c682849dea96af49fd54834c57",
-          "polygrad": "7e8f18e5826fdd829ce2319c443b5c58113816b9746204ccdf028586d5978335"
-        },
-        "integral_asinh_int16": {
-          "tinygrad": "01e3bac336d719e2bb209b8a671e95b21829227d487636645f68d939c9fb5eed",
-          "polygrad": "811acd3dd37c081ac6c59dd9d363f09fce9cf6c8d64342f90cb0bfdbbfb3fc2e"
-        },
-        "integral_asinh_int32": {
-          "tinygrad": "5f95a855af40516f7972dcfb843a6f220b6f28086d386c7bd41f81b954c63138",
-          "polygrad": "6a6d9cadd8ba36ab235b748bd628fff9c70121cfb48566df4f438bdb0d31599d"
-        },
-        "integral_asinh_int64": {
-          "tinygrad": "d7e436ff213951872ab66d409b94f4b040b31de10c99744721eb472caa7dd927",
-          "polygrad": "97b02ca0efcbc143ea271920161383f09ddfd757b6a2fac9a8249cc5d796bde0"
-        },
-        "integral_asinh_int8": {
-          "tinygrad": "e0880ea5dc5719afc866939e7cde947c4c987451a798c3948adb97c73b0bbe11",
-          "polygrad": "a2c039be9ade5af17b0da70a0b1912008dd1bf69aee2219932468e189a2f2931"
-        },
-        "integral_asinh_uint16": {
-          "tinygrad": "5841ffc443412ab1e8cfbb1f4c125c7449b110bb2858cf3eca701cd0623544a0",
-          "polygrad": "7aa0f11ee104ec919adfe57331b13866502a5855560c9882733ac78358e7db43"
-        },
-        "integral_asinh_uint32": {
-          "tinygrad": "d67353fd6a9f8c6427d5f93ac7acb2deb6b334d100b1e8db20104972823bb0a3",
-          "polygrad": "12dc74626ff298d4ee86b0a7c6f10f09d023011a6427244270e967b7558a64f0"
-        },
-        "integral_asinh_uint64": {
-          "tinygrad": "9de91a132dd327b186afacbaef5cd5c5c79527018a869ebde6e496e06e1ed785",
-          "polygrad": "5b405f16b282f3a34a765ed81c3caf9fcd443afa03b42067e420066bd158204c"
-        },
-        "integral_asinh_uint8": {
-          "tinygrad": "e40307572745302c8eac60ae4a4efca4fd54efd47417025498d40dbc3ff43527",
-          "polygrad": "ac823cbcda0961bbcca308c43529f3cf0de3d2dee275a6e4b41b4d01d1618fa4"
-        },
-        "integral_atanh_bool": {
-          "tinygrad": "b93599bfaa81a560e3462a352a5bac65e48b82fb2bf12bde26a6a5c008e4e3e4",
-          "polygrad": "46022175a620a07ff0525687f794cf5e936184189d4a69dc733f306a72a9d5d9"
-        },
-        "integral_atanh_int16": {
-          "tinygrad": "7fa9c55b2c917f3cd4163c250279550e0d179d65893151866b93538a370b17af",
-          "polygrad": "9b64f8572611c82e0189b62bd8615ccf791823fd6ca0d182e98c43efe82ad0d6"
-        },
-        "integral_atanh_int32": {
-          "tinygrad": "45bd60a8e0b5233fd83bb96a74e426dc7e3be6385e9745042f533b418aacee25",
-          "polygrad": "e1be0913e89ba7140af3a442cfa715bd33c5630ed3cdb8cadfb0da7b1186dd74"
-        },
-        "integral_atanh_int64": {
-          "tinygrad": "df17aa5611db6e0e49f335a94179a845c139b2b75e20cd74506ed77da095b683",
-          "polygrad": "f114c3fd0a07cd3950db6b58ee244875fef84ad62142eacebe9162170451699f"
-        },
-        "integral_atanh_int8": {
-          "tinygrad": "839d19035d6924dba8a70cc4f63dd714f0ebbfcf78099a2fca4e5d6aaddd550f",
-          "polygrad": "097e453f1d7d851579a792f218fc481fadb0e7eedf05e4fa915666c9ea39b437"
-        },
-        "integral_atanh_uint16": {
-          "tinygrad": "10e536c1a158004ff395c1968d4f493db11cd76e7614670258d45af747c83800",
-          "polygrad": "a86ee6c785ddca3298932f650b6043dc56f6d8df72d936e063001f95f635a3d6"
-        },
-        "integral_atanh_uint32": {
-          "tinygrad": "395f664ed854afa945b359cba5b9d3c77d1f5da05cde31ab8d16b01a50064612",
-          "polygrad": "3c9c9e4ad2d3163c6269524944314c3823454661cb17bab928d9d2c0d49e6757"
-        },
-        "integral_atanh_uint64": {
-          "tinygrad": "9cf65409c5e8a7a523a26012a01c322d9140cd86ed3353c6e6700b3fd45e4144",
-          "polygrad": "40a9235f89d1b725d1c8057c352027d983122335ebae6046f4cac3df17a8134a"
-        },
-        "integral_atanh_uint8": {
-          "tinygrad": "e0d015297318b1f82af3e2c101eaae5cc2139e668f3b9fd0c9ca58b83fdf77ff",
-          "polygrad": "6afe513e143794522709e69cdd8e14fee168b631b5d7ce7afab2431cdecb5e8c"
-        },
-        "integral_bce_logits_bool_False": {
-          "tinygrad": "d579ae1481a4b95b7382de1b3668a335679fd323e951e0356d4aec3c62d91f45",
-          "polygrad": "dfa8d0dbd861f9da0246dd79db82f793608cf86122065c4579f18c8dcc7322b1"
-        },
-        "integral_bce_logits_bool_True": {
-          "tinygrad": "e24af645322ce8420cd2b54d84cd72399fef314112f84ef0df9c35f9b6bcc6b5",
-          "polygrad": "ff1e8b713bb0dc792f2c411fb3ac75adac9bec21d9f5b080eca1f1957fad900b"
-        },
-        "integral_bce_logits_int16_False": {
-          "tinygrad": "5eff9538dda143519cb05908e0ddf18cd06b7b8e6cb06bbaf9da335e3bd9611a",
-          "polygrad": "cc5273a12b8fb2a738c40077d4321f64d42e1759ed62199eaf11e9f081d5ffd6"
-        },
-        "integral_bce_logits_int16_True": {
-          "tinygrad": "9039a45de5275a68b9113226b5dbd5941653f616d330835b840d8f46988cd282",
-          "polygrad": "82081c304975c912381d969fdb132d8bd1f966bdd18adafda6a2cc7938d9f0a1"
-        },
-        "integral_bce_logits_int32_False": {
-          "tinygrad": "4a9a5a8fd26c5c6b13b22aab22baf41190687fefc9e975738ec844f02475daa1",
-          "polygrad": "c1bbe4af83c7a4b983e50acc262e2e68486005bac7b889e155f0c97e3530e8eb"
-        },
-        "integral_bce_logits_int32_True": {
-          "tinygrad": "bdc0324fbea4dd7e283c91d08d8462c0bdd3309c37e8421abd70d2ea5a9c10d0",
-          "polygrad": "96ed18be1a494bc85036016122ba8cd8f4cc2c1611aef8ff0595d562e5eb8ab6"
-        },
-        "integral_bce_logits_int64_False": {
-          "tinygrad": "195e5332c83d79e54100ed3218b1bf196d4d63fa01f77c6e6315c17f17f6074f",
-          "polygrad": "d8e2d7db3399f8b8f221396bffcb65ca0acafd2b7b02907dd0aa89ad0c707838"
-        },
-        "integral_bce_logits_int64_True": {
-          "tinygrad": "dc5eb3e80b39001448151473a9f34c7887f87d6626acdd0f10c3923250ab0bde",
-          "polygrad": "3e67f4672c1905ee5826e368f2ed4110efa3bf1e81603d353eae85bf713f8c8f"
-        },
-        "integral_bce_logits_int8_False": {
-          "tinygrad": "170da308d62eb439fb1aed0084ccf12a3407da8b3663caf25b79a610c8f15e90",
-          "polygrad": "dd765f5abced02f4860bcd8c9de8df539b5896b25db0e6d443a5a6a64827d86a"
-        },
-        "integral_bce_logits_int8_True": {
-          "tinygrad": "c7f81546e5ccc09f4f82f447b91233d8fc8673c4951bf8629572b4d63003cac0",
-          "polygrad": "3960d9d062e6d312eb2ded6aa648591c71ed101001b130b8c6dc58812ee7019a"
-        },
-        "integral_bce_logits_uint16_False": {
-          "tinygrad": "aaaeff94dbd732a4eb3969612c82b8d68b7337089d9a956a9627a054ae1e75ac",
-          "polygrad": "e70aa9517eb14e10052ac7530c3b116db909f8de9ea38cb40038e3c4fa61a371"
-        },
-        "integral_bce_logits_uint16_True": {
-          "tinygrad": "c070444f8a265678016db13a79311caae190ac3f7c3d893af30ee5023587d2c1",
-          "polygrad": "24d8444e1d8a1400b5b1f9395e84412f98002d40482d8ddda99674f705ad87cf"
-        },
-        "integral_bce_logits_uint32_False": {
-          "tinygrad": "194bcaac6cc40b63b5c5275ac07001c0d618126c2beb5e3456fafebb197f049e",
-          "polygrad": "fa4e58c2e3f225907f98878c63fe1b522a7318600733dc8ca583ae21a3d14cf3"
-        },
-        "integral_bce_logits_uint32_True": {
-          "tinygrad": "8dad645b5f0f2e9b543414cd45bd3446ae9aabb24844ace69111e79e9f403aa2",
-          "polygrad": "14782291b1492d4d74b6958b01e921050c6ee51b95ea8c6cbaa1882d0fc2a264"
-        },
-        "integral_bce_logits_uint64_False": {
-          "tinygrad": "ed058ac107da1c27d5aa02e4ccfe0f0b204ef28ab86a7581de11dd0709340d24",
-          "polygrad": "9d5272876808b1343530c024c7e786a14262c00d332f549cb5789483bfe44448"
-        },
-        "integral_bce_logits_uint64_True": {
-          "tinygrad": "031cf070fe28f800c2cac2f9b185bb603c217841dc0852a7dfee741707d76a6c",
-          "polygrad": "d87e10e303cc34f4368222cc1da9380dbb3bf5b638fe6e085729483a367ea132"
-        },
-        "integral_bce_logits_uint8_False": {
-          "tinygrad": "0eb3df147a690185e998a3bceffcd50b1a37cb47e151ebc3d5c56627301ac961",
-          "polygrad": "8e2749e49cfb4694135dbdcc7de57a17464f665d7afcc08c7771577b9cd3edc9"
-        },
-        "integral_bce_logits_uint8_True": {
-          "tinygrad": "be70c62f0fe0d269dbd513e77d9e9270122bc74b33db8561144046a637f74088",
-          "polygrad": "0e3e249ae15dbd19f5f053526c5ca26adcf78fdcf9ab271d4bfc36d7b1ff569e"
-        },
-        "integral_cosh_bool": {
-          "tinygrad": "445bf7826f53a7f58898068109514473f2c758f5288f62cac534eff571ca30cb",
-          "polygrad": "f974cd754e44f8f3e1bc47681b20587d16cfd6d5d2c6019b309bd481c4245b95"
-        },
-        "integral_cosh_int16": {
-          "tinygrad": "95f9e4b1284dc38385186eed3a21956c1de399b17c8a699a385eb697a8964268",
-          "polygrad": "4068a55ca4c0fc297516e067f4efe57e212332e968926bdab72f7bb40e8e49d6"
-        },
-        "integral_cosh_int32": {
-          "tinygrad": "0191ac1837b21beab8e81bf9dd06433d277b120059d72d4455b460342493c513",
-          "polygrad": "7cbf882da65f083a9b4e229575b396589966b7fb3e5fd3770f6df3357c5828b7"
-        },
-        "integral_cosh_int64": {
-          "tinygrad": "3d60add47b5525713da280461e1bf8cf033ace9783d22cad0e7d2023de7afc00",
-          "polygrad": "3df895818e8a0f7cab3d4165a1f419938fa240e7937740f4e06bb3ffcdf96482"
-        },
-        "integral_cosh_int8": {
-          "tinygrad": "0308f6935597a483181edf0931609810aa6a9e4b62aad595b0150b2555d5be0a",
-          "polygrad": "98da61814b96e55675af89d5d9dc328e8b7d538eeb3f487cbe62f2ae00484381"
-        },
-        "integral_cosh_uint16": {
-          "tinygrad": "12abffe05bfe341fd3847abb5da734723f0f84e038d69f0aa0d4f167813201a3",
-          "polygrad": "ceeeadb5f02e8a547bb2794709799d134a777e5fc620517606d46659c4c8b6ea"
-        },
-        "integral_cosh_uint32": {
-          "tinygrad": "9a2d9b539a94197bdebd23b32307dd07f8db296cb53cc5140ebde99b6378ffe4",
-          "polygrad": "258ec6a380d6bc8b8bed1c0e5147a9c52b8710b1e9711873cedbdf5cfae044d3"
-        },
-        "integral_cosh_uint64": {
-          "tinygrad": "777fba4e26ec8e938e96607636e0ccd8444aa26022c129cd535e812a9e050fe1",
-          "polygrad": "d5d9e1257abeaa749af677b00e59ebd3baafd9ac25ba8dadb0ebdb0995dbd4c2"
-        },
-        "integral_cosh_uint8": {
-          "tinygrad": "19f60b99507f277659510e7dd6ce68d09d088ac3ec6fc7a25a89ac295f00a84b",
-          "polygrad": "eef010422bc954a45aada3594182e37d0e2266921a5bf858d0f683040902a4ef"
-        },
-        "integral_logaddexp_bool_False": {
-          "tinygrad": "5134914dc01a1e0e9fa416703393c20e835309eef68ee2c4eacaaca10bfefb68",
-          "polygrad": "170ce145f3a0f99e918ae5e28b44693578d777ddaf857234786a756266b9478b"
-        },
-        "integral_logaddexp_bool_True": {
-          "tinygrad": "1b72dab587ae842381fbdb17dfd5b22e273955782c57d5eff1e222c6d81c035a",
-          "polygrad": "b3d9c06d9192f6099aa69f6f9375febe8f22f34d1144a665975a27c2404e9d2b"
-        },
-        "integral_logaddexp_int16_False": {
-          "tinygrad": "a95309301c510a0bbc59a9aae773f409961d0e445830a96cc2af192de6db7f48",
-          "polygrad": "ad96483bb785ea465b1375230bb61f88579b2425b39db9f183404bdcf2ac834a"
-        },
-        "integral_logaddexp_int16_True": {
-          "tinygrad": "29df234ba4cc8e04e3624fbbb2fa6692202c06809248e3725598afa007c37cf9",
-          "polygrad": "e9bc58197a915809f68f96d14a9b2433cb1f8725f11cb31c4f7cceb18d167b23"
-        },
-        "integral_logaddexp_int32_False": {
-          "tinygrad": "9eace3d76e9bd8e4f30763fe5e07e856114f80a08e486f33e3a32c521668fc44",
-          "polygrad": "f3f17e4248bcf1ecce21e06c99e5834a73420bed5af912135ba56ea9dd164324"
-        },
-        "integral_logaddexp_int32_True": {
-          "tinygrad": "a01ea96db49e03e9ed9c1c65bfab9fc0503e74d6f155e8cc21afc301373defc4",
-          "polygrad": "e1a4941729bf8dc815636da2e889b2e47d85cfa72ef0a24b8f9aa8a944b20275"
-        },
-        "integral_logaddexp_int64_False": {
-          "tinygrad": "4a9ae4e04e27709c4275cc79e289ef302b65b11c9b744ae7d9c5329191cb42ae",
-          "polygrad": "81b38eae56a18ff9a433ca21dc7a3a701684a03304eb993e3e84930eac7ad5b3"
-        },
-        "integral_logaddexp_int64_True": {
-          "tinygrad": "d400fff34cfe7850da5998f21513799533c96a10b17d2d4541ed8b0d9157ccb8",
-          "polygrad": "0b0a016ab4d7dac13b475369472f4698611a2749e5f3187d0cbadde420580599"
-        },
-        "integral_logaddexp_int8_False": {
-          "tinygrad": "22cae85eca835f796d968dacbdf677d04b9a932a24a2d7e7037e1d0c63740a59",
-          "polygrad": "e83e7d438ea2b0ef224f66cd570d0445c8ca77eb2ec9364e24aa2230da5ac2c0"
-        },
-        "integral_logaddexp_int8_True": {
-          "tinygrad": "3a0c8d05df8f3f49b57e3fd04def1512ad439bb9168ff2426c3860838652f3e9",
-          "polygrad": "130e778d11a8bd4352c01bf2435b2c4392317f924de04fbc3cfd51092a68ab8f"
-        },
-        "integral_logaddexp_uint16_False": {
-          "tinygrad": "8436506fbd9ac5025906d469757462692a906a3b99e7d86e6a9516213e210257",
-          "polygrad": "5948f5b162f873f57bc762292355105fa2daa8c2ae144207365d513c322dfbec"
-        },
-        "integral_logaddexp_uint16_True": {
-          "tinygrad": "6824034c78be2aa8408d4fd5153e1bde793cdc4db972961229ae320449baffaf",
-          "polygrad": "55ab3bd3dbecd3efa342deb6fe8666e41e42f4d96917185bf59c9a6ef6935373"
-        },
-        "integral_logaddexp_uint32_False": {
-          "tinygrad": "39b08e492ea9c31a0b562cf42dad08545910caebbbfac388170cae53a9b1acf6",
-          "polygrad": "af9c8c2e055babd4945c9b4afb57d1e9811907a4680824059d0653e56d69c216"
-        },
-        "integral_logaddexp_uint32_True": {
-          "tinygrad": "bb6606009a55e23917d8d7da08a041d88531a33233f2782a013e2b370073753d",
-          "polygrad": "e9d06fce01dacb4b4f6381ae6d8811d5d99b3779f2e61404c021b50e95e3361a"
-        },
-        "integral_logaddexp_uint64_False": {
-          "tinygrad": "8180801088bc9e8caa875665f9bb6fc88fd78f4669e3641d10dcbd5e3cd82f98",
-          "polygrad": "5a0320b77b9ee2103f01a9d8ddd2ca1786eed2e466b63d6f7138842bd324eda2"
-        },
-        "integral_logaddexp_uint64_True": {
-          "tinygrad": "f3341c7e193112f0dc31052b468f02941edea0f7249bf63ed8b565db03e8db88",
-          "polygrad": "4ae94a8dfb1844e8c7942e66a90110e0b0cd1a143d8ba2336ed1d51db4ed3c1c"
-        },
-        "integral_logaddexp_uint8_False": {
-          "tinygrad": "6ef67813925146aa4b9d2a2b9286e0afee2b132d9883a7f68c149b698b9c4fed",
-          "polygrad": "6e4acb10c3879709d2f7e8462bef1b0f82d33d7aa894f0114ae03460624b1622"
-        },
-        "integral_logaddexp_uint8_True": {
-          "tinygrad": "9b9e532fc34e2d65fb45f4f616cca8f99d81c4d0522b455fc73501c8d86d5c64",
-          "polygrad": "005dd021f3a7afefb2a8bc03ef479150748d0b8d8d8caf339c0eaa9cf93267d1"
-        },
-        "integral_logsigmoid_bool": {
-          "tinygrad": "9d581d1ba65c07c9762c12867a02b6b72fe2603c33ddd1aa0e1e39b68bf97157",
-          "polygrad": "bab34bf02ccb0e792131f80c8aa941e1938ace616ab4c345ec41515e6e5732e7"
-        },
-        "integral_logsigmoid_int16": {
-          "tinygrad": "3c6318e1f6bf67aaf55a40e805f850292693624abc96eadff7243bf58ac6608e",
-          "polygrad": "3a2d4716c8f49a1f1978c4827918dff92ac9eb5af89978786f0c72c084c3bbbd"
-        },
-        "integral_logsigmoid_int32": {
-          "tinygrad": "f17fbb7bc1e645d17f116fcd2baca073a246e70c477265f88dfd32f50b21b76b",
-          "polygrad": "26680cbff0932ccb3e7d0ae33d547ec6ee7bdb501399e7c863d7abc476f89ec5"
-        },
-        "integral_logsigmoid_int64": {
-          "tinygrad": "962079c14e64ae0781060f6858af56e922182118fe201bca7fa8785c50617cd3",
-          "polygrad": "e275c6c898d0d229592ece2142e8398ec7132e9de7ee5f3ea6bd1bd02e24a0f2"
-        },
-        "integral_logsigmoid_int8": {
-          "tinygrad": "7d9bf018a0479c72035e554071de08e4fc91ee63297695b169bd5ce06b5947c2",
-          "polygrad": "f37b757f67bfa67bc5d0d71c135a7ceb9168ab5b6e9b39c16e428df47f67b691"
-        },
-        "integral_logsigmoid_uint16": {
-          "tinygrad": "642021cb6cf0f1600ad62f22ba2d1e8016158e37228b86e2e8866822a293c6aa",
-          "polygrad": "be68cd56c8f74cd8aaedd9d76771375d33784cd42c95459229163e1ecd4f477b"
-        },
-        "integral_logsigmoid_uint32": {
-          "tinygrad": "54218b871fa88702c4facec3879ca7ba9e6d1d9c219d7286a63727366688cf00",
-          "polygrad": "80f9c9daf7c32463fcb5857998144318ed07207246b6a2a0b41a1f1fe44e2105"
-        },
-        "integral_logsigmoid_uint64": {
-          "tinygrad": "a6ddee9fd7066e67ac51dcb45dcab683f3a77d477eee7741dcf3773a9d791999",
-          "polygrad": "1334115166f8f3b5b011d6165dc99aa536649056b6d189200ca404e551569b8a"
-        },
-        "integral_logsigmoid_uint8": {
-          "tinygrad": "8759653dca2c10b0c4c58e29ba519d9bf33fafce679dfa12d037c4b9bfcb5854",
-          "polygrad": "4575f6fb867dda2836bdfcf21bbcc234515f78cba01b1d8e1767f0c80086ea8f"
-        },
-        "integral_sinh_bool": {
-          "tinygrad": "ceb96ff1e3b896de039094699b55940e60c182191248aba38436f37d48e14e20",
-          "polygrad": "dee164913e38d4dfb8c2773224237915afbdf6eb2d0afa6b55119523e48c0009"
-        },
-        "integral_sinh_int16": {
-          "tinygrad": "66b76defa010c72e7780f3d45b639c6b0b36e306a2ec54d4132edea53d0598b8",
-          "polygrad": "5eaca0b8f1712729c4ee29230b9edea81ccf1629b52c8ca8ff9a48f2b65fa717"
-        },
-        "integral_sinh_int32": {
-          "tinygrad": "5e64d93f212709d00f41bd5fbfae9f6c4bd4c104aaf5c074f8fdacb9f131fe0d",
-          "polygrad": "c9fa7b3acbbfd3acb4219417545fe07cddd3ebeddf907f671141ad1161d81615"
-        },
-        "integral_sinh_int64": {
-          "tinygrad": "febc923f15b06f57d20b9bca01736adfc565a4b5e21e8ba76b6fd99a81258e9d",
-          "polygrad": "70848fb39fc1c5b5dbfcb23a0a77bd9fd0ce85847bdae726e5ff6e65fd1f5dc5"
-        },
-        "integral_sinh_int8": {
-          "tinygrad": "f4c9717c8ebab4d5bfba537ae6c88bd5f74c419370848cd43012c85b97750bcd",
-          "polygrad": "217d72705b89a36fe997cb699db371bf4f13e30ff22a31180650e76e401d23ba"
-        },
-        "integral_sinh_uint16": {
-          "tinygrad": "6fe2e99ed132700f88cba5cf3e9ba68cb10ff6a2458a3bc3b2c214a714e46098",
-          "polygrad": "404ddcfc5c3404c61d55fad7c4d4ee1182c5678bb47d3b35b2f22f6f6c558251"
-        },
-        "integral_sinh_uint32": {
-          "tinygrad": "e922347a751c567c1b29ff018cf547e755273a18a7c170349f265aec2316a7aa",
-          "polygrad": "59e54a273e5579a4f9b0c85121d848e884de969af26a850c32f4bacbd5bfbf93"
-        },
-        "integral_sinh_uint64": {
-          "tinygrad": "44d0714f2131e128f567b806dd38507b55c79c56ae95c03fc2e9aef2a9dac6d8",
-          "polygrad": "d131d12adb6a2fb875c9a9a1cbfb092f3f09a001a0668c2ed6f40630c3786014"
-        },
-        "integral_sinh_uint8": {
-          "tinygrad": "0051955e40d81ad01c74ee3c559759d12151e004a68cfc1d55636703ec72c0f4",
-          "polygrad": "f54a34b27ac286803414ce331c12623e943b7e14062d6411e7fe39b45d58295c"
-        },
-        "integral_softsign_bool": {
-          "tinygrad": "17b8e771db83d501c55f64cd5a2c24f060e4eaf7ad4e60f34130192a9368b7ab",
-          "polygrad": "3ae5217c9cb335c3903c113a27ba0acdaf7d6c1d500bdb1d85809fcdac149f10"
-        },
-        "integral_softsign_int16": {
-          "tinygrad": "3d9a4b9d2b9e98049687e3a8c7ed795d5ea943174103ae70fa5f7544c75d73c9",
-          "polygrad": "19a37cde754cb7aee673f4ab818578ca470b1194b2445902309978502ad7eb13"
-        },
-        "integral_softsign_int32": {
-          "tinygrad": "0844fd948b70a032815575e3a9a92b4591e849584252119bee0b1f0fb204fb7e",
-          "polygrad": "cc198dbfd9ffe3ca8e214462757f49565e1f2f6cf92c3b96189faafb57b7acfb"
-        },
-        "integral_softsign_int64": {
-          "tinygrad": "df6bb1c542aba3d617e9856ea92a750f6ba670dfee3addd2d0adba232d96f266",
-          "polygrad": "3de08a364041ca40b2f8c8fb8c9381f585561625d3aef9d65f32e259e1d42bba"
-        },
-        "integral_softsign_int8": {
-          "tinygrad": "1324f2517f9913db4830143e389d199a730471f4c6769d0180e35efaabdc4178",
-          "polygrad": "34477c757d3b7bdef02c84c8d4f0c0de91683b81cee3a5908178feba2a5168af"
-        },
-        "integral_softsign_uint16": {
-          "tinygrad": "eb3f39ebb7b82432f39c301a745b898ffb50a76102f35080358d6358d093a02f",
-          "polygrad": "0a5e0124d1c4f1fcbc9e29f68d62a5a44387325b168d3ee971dad4f3c86cb385"
-        },
-        "integral_softsign_uint32": {
-          "tinygrad": "c7edfd8382e2df183d9bd605fe3ba3fd639b7255d32be0418fa6de956477a9d6",
-          "polygrad": "3de14cf6008a7ad68818fed9702e44fcd4cf48350ab29e0cb1a8bb432cc597b5"
-        },
-        "integral_softsign_uint64": {
-          "tinygrad": "08f175e3d5a05ba08583fcf2df6d43a1dda363ffb1ae58933dddb80595f3f111",
-          "polygrad": "544cbfff542d62136c5e032591434e79f13b89dede28d72f1538de27d9f41cfb"
-        },
-        "integral_softsign_uint8": {
-          "tinygrad": "c727caadd703ecef562f34bc530d65de3699db25ead12df7765bd830131db95a",
-          "polygrad": "c57a73b2042c35e7ffc0e2a6e28eb9562e9149479c776e3903625bdc65a16a65"
-        },
-        "pointwise_owner_acosh_int32": {
-          "tinygrad": "1d11bdafe38466f64ec2209ae40bddaaab68369ad05c431939ed8586e9179d56",
-          "polygrad": "3005779724b471e23c46e393d36171570f889197340c1703e5df92010a3b00f1"
-        },
-        "pointwise_owner_asinh_int32": {
-          "tinygrad": "5f95a855af40516f7972dcfb843a6f220b6f28086d386c7bd41f81b954c63138",
-          "polygrad": "6a6d9cadd8ba36ab235b748bd628fff9c70121cfb48566df4f438bdb0d31599d"
-        },
-        "pointwise_owner_atanh_int32": {
-          "tinygrad": "45bd60a8e0b5233fd83bb96a74e426dc7e3be6385e9745042f533b418aacee25",
-          "polygrad": "e1be0913e89ba7140af3a442cfa715bd33c5630ed3cdb8cadfb0da7b1186dd74"
-        },
-        "pointwise_owner_cosh_int32": {
-          "tinygrad": "0191ac1837b21beab8e81bf9dd06433d277b120059d72d4455b460342493c513",
-          "polygrad": "7cbf882da65f083a9b4e229575b396589966b7fb3e5fd3770f6df3357c5828b7"
-        },
-        "pointwise_owner_logsigmoid_int32": {
-          "tinygrad": "f17fbb7bc1e645d17f116fcd2baca073a246e70c477265f88dfd32f50b21b76b",
-          "polygrad": "26680cbff0932ccb3e7d0ae33d547ec6ee7bdb501399e7c863d7abc476f89ec5"
-        },
-        "pointwise_owner_sinh_int32": {
-          "tinygrad": "5e64d93f212709d00f41bd5fbfae9f6c4bd4c104aaf5c074f8fdacb9f131fe0d",
-          "polygrad": "c9fa7b3acbbfd3acb4219417545fe07cddd3ebeddf907f671141ad1161d81615"
-        },
-        "pointwise_owner_softsign_int32": {
-          "tinygrad": "0844fd948b70a032815575e3a9a92b4591e849584252119bee0b1f0fb204fb7e",
-          "polygrad": "cc198dbfd9ffe3ca8e214462757f49565e1f2f6cf92c3b96189faafb57b7acfb"
-        }
+        "composite_logaddexp_integer": {"tinygrad": "31416346496d238a5df8abc7fb64e71646b25b8100add22fc2458883c823645f", "polygrad": "18edae22c90f36fcf5f24c287e6d703f8ad9d1ac6011f5f937d133eafc6321da"},
+        "core_hardswish_bool": {"tinygrad": "9d2bc190573209d8397b2e4f4114e21272f7e94adf216e418ebc7db66adc6a61", "polygrad": "763e6614b3e9af82d6c7a800ad865f914d2543f806a5cabbdb49f4d4454e89b2"},
+        "core_hardswish_int16": {"tinygrad": "8f304a3b85cb53970d7eb08b2083c4a0b8e07eca44c861819d358f0912f64b86", "polygrad": "053b52047d8a8f6baa4af1896ba7938b638d974b44120aaf54f7f0e13402ae09"},
+        "core_hardswish_int32": {"tinygrad": "2ae02526316aa2d1515819b830132106e267c592ab8278553d0af34a12ec1192", "polygrad": "691f3fc343a9e6a5f0dda7a1c21a7501f6810b0fba6ead288c9b3865dc9785fa"},
+        "core_hardswish_int64": {"tinygrad": "18391d02ea64bbde4993e5462655f6b469a00322ce84dbc8218797ba9f6b828d", "polygrad": "3c4ec11f6e4c67835ee54884f745633a28006339f936087b346ef032c176ee78"},
+        "core_hardswish_int8": {"tinygrad": "90b83a9b783318fc93a36f72b478020f957588d2d676190b45a25612eaf89b51", "polygrad": "4f4f8c34adf5e9b2de6e83ef15cf62a7f12f2ae78976033b4a8a04632d059452"},
+        "core_hardswish_uint16": {"tinygrad": "07699930954198b744b4e99cc37b198af6cfb4ac8d7b47ec782362eb4d7437fc", "polygrad": "af9bbfb10f995b5a1d4ad2db04dd75ac141600dd9845b9c01b0bf3bf45445922"},
+        "core_hardswish_uint32": {"tinygrad": "7d3717e7f0516ae50e00edebfee104dc9f4753e7f82988f20ec7fec7fb9b398d", "polygrad": "5c7e6c39ab7173a3ee40f0d3f82754845ba30225d5f930e5622f30c189a60d0b"},
+        "core_hardswish_uint64": {"tinygrad": "91b29c8a3105172877c43ca784d3071487b44270b23d5d6127f7b1b018855a94", "polygrad": "d050eada626718d81dfd209378315e389a92a084cf359a8de3d15e52b51e1310"},
+        "core_hardswish_uint8": {"tinygrad": "9a10381ff888bdfb61550375c21313666eb3c1976a9803adfd980440cbf765fa", "polygrad": "8c50943a3ff48f0172ac25562bad61f932c74e0c954e689e13134913145d0c5e"},
+        "integral_acosh_bool": {"tinygrad": "4f0191bf0cffa772c7a67eb4993b6708b3eb51f7af07a2eebc2091fe0fd1193b", "polygrad": "1a42cf54e8760763327b21743111d7a5d371bebaf2c60269f3b6e58f4b773f26"},
+        "integral_acosh_int16": {"tinygrad": "887235f7603f59f1fa2a9583070ba2fc0a0f1980c7e5febedeb83fbb9a0db354", "polygrad": "6003bcf42c72ce66e31857bc8b61e65159e88084215d5df98ef998be37cf3d6b"},
+        "integral_acosh_int32": {"tinygrad": "27f19ce9d27d4a20b778271eba88fc152203a7275b45949953852ce04becf3aa", "polygrad": "e06e017e534b95c4c738c73d846d8992078e5bdbe41a1fc3a300011d0d69ff51"},
+        "integral_acosh_int64": {"tinygrad": "c42a9ceebeee6737152096b4aab4bcefaf628cd24d07523451e9d357a4dd838d", "polygrad": "d74382e7e4c5a608e34419c3d94d542e483bfbac22736b0628d3d02ec3198b5e"},
+        "integral_acosh_int8": {"tinygrad": "5f4a4c9187a310f25f9553a1185f88f102345cfab79f68d85886219000c39189", "polygrad": "d85fa70125b9cc2713ed6566ea929a03d850fcf726343b25845796feee088c4a"},
+        "integral_acosh_uint16": {"tinygrad": "cc66dcc85b00b768e8f95af37038e51d2f8fec4bd969636b8d55fcfafd99f69c", "polygrad": "6c4a84ec8dda9f5279a9804f74fe343ea6abd13a49d944175c4d79b75366ac94"},
+        "integral_acosh_uint32": {"tinygrad": "e8b3a4c2c9028451d55853acc1405cc0000bd375ed549d2aed341b4da3d0fd85", "polygrad": "e9cbd225eeba5f68e4e4782f5d4409507d895b5d0d4c0b480425c35be83c0372"},
+        "integral_acosh_uint64": {"tinygrad": "dbb1ad55f17867f7769c02eee5f8746e566891e8f07b114d70709c6be92b085a", "polygrad": "c849378440e0724bf9117c9b5fa16fc6a9e27504d00e80f24b4c05ede65de171"},
+        "integral_acosh_uint8": {"tinygrad": "10683be51fd30febb6625bfcb911037cb0a18e3d6f9d37214b6a8449c84adf13", "polygrad": "3fee162abe2a549ef881fa687a47ca442b133ce602f23141eb5438e3f77c593c"},
+        "integral_asinh_bool": {"tinygrad": "5061f0836d54e43a1f1b673037391809073a447fbb7c0008bc487d7fbdcd83f2", "polygrad": "7ff06aae3edf4cffcc0a502564561490c28d875909b7793af6e6f8b98137c4d1"},
+        "integral_asinh_int16": {"tinygrad": "b4e92d4b7312163126e90c0766b88fd2be392a1c20434ec58de29b385a80bdc2", "polygrad": "dd9b567856ab90dc68aab027f0fe5f5529046197da08859b4bfd182ec466ee99"},
+        "integral_asinh_int32": {"tinygrad": "0e5fe16334fa8b1de29a806dd319c86782a118d665c420e71ce82e75ac1b7535", "polygrad": "aecb005c9636eb92b128ab15e2477919186fcde5d9fc7cc0ba5c7730a842add1"},
+        "integral_asinh_int64": {"tinygrad": "0161db27885903afdeb56c042278446cbcad7b8aa22ee61801c9b888b58e38dc", "polygrad": "034bfad529cb89e0835923b117a4c46f9e268b74e4e87df594a8a6a1a5cabc2a"},
+        "integral_asinh_int8": {"tinygrad": "aa7c69546fb12169d5235f2a40fdc08d34ad42eef06e35b0fb66a470c222e06b", "polygrad": "3e063f949c9f5088a1c160b3d617666c6f75798d9d9ff03311cd5aad59213e3f"},
+        "integral_asinh_uint16": {"tinygrad": "16cb748810fb56d9c989d0df750562f5f29771d5295e001052d2dd662a01c04a", "polygrad": "e1bfaaca302564092d88a7102090275d632209f6f350db2ba51b8b33b16b35d5"},
+        "integral_asinh_uint32": {"tinygrad": "2a0035ac00fd92f885b7455754c3605e76374d4c6245aa5b4cde47188bedb5c1", "polygrad": "6271c35629d9e89bc31b33f9beee032f9f5ea655e0df6099f86f5426a138d4ba"},
+        "integral_asinh_uint64": {"tinygrad": "2db632f8554ef2c655e2600aa7cd26480c6b41ab9d2f55c4c59829808baad6e4", "polygrad": "54abf7ee7081eed4dffee64c2d297c12ce1d29bf71b4996b188e12cbe16aee7c"},
+        "integral_asinh_uint8": {"tinygrad": "16501e69be0095d6974c46fc893d8907fd80e0b70509c04f63ae3a0c5ae01c41", "polygrad": "f0f898fe20d92b96ac95ee90388f3d9a18c5ad3f5dbe93595bc394f27705f80f"},
+        "integral_atanh_bool": {"tinygrad": "af367746efbbb5a183dec7d1a2976b0bdbbbeb3b1a23dbc8ecf38ac91cfa0977", "polygrad": "85e9d011a35cb525a0937e303c7857bfda4f7cf6c71f6c130d5b2eadb1a65166"},
+        "integral_atanh_int16": {"tinygrad": "aa8cdb08f7917d2dea0b4ad57265a1caefb086b23f736d52f442861fdc437414", "polygrad": "0d1b7bcd856444c0cbfc84919049b1bafd1f376d887a6d312b55043f69d37e97"},
+        "integral_atanh_int32": {"tinygrad": "8237f76470dbfdc8afa06dcf36382e091d7268f3aaf221c10df245ca1f31af14", "polygrad": "8cf93dac235859554d05f284128333b299c60717942cc798c97e4c73d012ad9f"},
+        "integral_atanh_int64": {"tinygrad": "2281c705418dc9d487e1b190af06623d096581fca7073352c12c7cf8058e8158", "polygrad": "f2d4eb80fb509589cf4b906ceb0ab2ebf4ee28680c304432c4510514380a2a34"},
+        "integral_atanh_int8": {"tinygrad": "2c8e7f0db74c091a554e0b7fc14ae5986454af9f76da5ccdf853c9604f23c59f", "polygrad": "8affe1fba618ef313fcd03585e58d27752b16f2c2e9ce5f8a3368ff9e4d3d3ed"},
+        "integral_atanh_uint16": {"tinygrad": "cdd322587fc96851a9e44f702723d3fb816698548a20d8e0ccfb6906e190b7f6", "polygrad": "22c0df5995b8e0cf7bbf1fcfe31678a44e0c169dde14d8886cac9017d229c753"},
+        "integral_atanh_uint32": {"tinygrad": "fca80dd95b6dd8a0329e0192440144c1bc73d5ba5ff0976c9e7af829a4638501", "polygrad": "04d6e150cdcef79da161f946383c06acad359abaa58d66bc0f8efe8d35aeb90e"},
+        "integral_atanh_uint64": {"tinygrad": "a209e72c853b04e763f859b084293f8e690e02422bbee11f8f3a180c46092a01", "polygrad": "18b1487b722fcb405c9f3693ab42e9226a55b53b1ebdf282fcde5e2c8705331d"},
+        "integral_atanh_uint8": {"tinygrad": "7f42bc6ed83b14361b82d98880057d059f32d2795f7167eb2c015b488b214208", "polygrad": "5abbd8cf92dfd3536844868e6f5eda423bfff322d07daeb5bf7d205866738c02"},
+        "integral_bce_logits_bool_False": {"tinygrad": "51ff81272585a6e28b333237371f2a48b7ea15b05e8b505885a8eca1cb749b10", "polygrad": "47a5569d44ffe70d9b3125c0de1bde57b67071bad7f9c32d2c796c30d44c5404"},
+        "integral_bce_logits_bool_True": {"tinygrad": "ae6253f8f1087e3fa6092677a959065b027889d5f0d96f3358e6928eb43d74bf", "polygrad": "509169f9f3a1fa8ccb04b7ec565bfd2cc368476b748e888116d06791bdf156b9"},
+        "integral_bce_logits_int16_False": {"tinygrad": "42cc69ca00845ddb1168297d7e3d22036753c16a7cb2bb2c0566d6b85546b02d", "polygrad": "06f201d3c3dd39f1efd8adc46650059552bb97b37b158d66dead59e903290969"},
+        "integral_bce_logits_int16_True": {"tinygrad": "331780bfea52e482d7636a77927edb64e6de53ac1d808caca36e378b83687e9f", "polygrad": "1dc343b06f08132edf7d8d2f71561a91c23dc0ac34c1260e325a6d6912dfd41e"},
+        "integral_bce_logits_int32_False": {"tinygrad": "1b5b77a7237561c642f3fc5e29cbcdcff5fc250e00499854ecf5e45bae03ebab", "polygrad": "3686fd3a6a18ea03a2961161619c0cf2806c2fec1fbe345182a50dba5884f14b"},
+        "integral_bce_logits_int32_True": {"tinygrad": "272e942b96f07085010ea6dcbe175349d0a57bd1f1ae5704654fdda8365db102", "polygrad": "cd7b72fc808c33f8da1b873c50ebfa73e67156fa7bd4f86224fd1570fa56d686"},
+        "integral_bce_logits_int64_False": {"tinygrad": "89dabd8dc3de8b89c65de569a6235e554b4071415e9634b8cfa36e77ea16f190", "polygrad": "2e62913863e045d857a2469b1449e6325d115c751ab8dc4839e6c47899ccbfc9"},
+        "integral_bce_logits_int64_True": {"tinygrad": "d38352e2b218267890a2b4ca08aab466f9577987a6d4490a5538acc39fdb9e5b", "polygrad": "ee3f6c812e96d76a1794310c4081f7299c6e392f026abe2c60d87638f63281e9"},
+        "integral_bce_logits_int8_False": {"tinygrad": "3e10e004856cee5742accb4cffeba881e6400b51a38829c9f94edcd5d8103183", "polygrad": "a2e4b5ab52da35e8a22109184b774f6125298d8580853adf40dc19382a545590"},
+        "integral_bce_logits_int8_True": {"tinygrad": "50e341faca0f628d2a0dd73619e5ae7dc0798102b24364aabb319d02b5593aec", "polygrad": "11355ca893b0254a503a9020c70d9fe83982e5aebfd97bcf58afa1113f338d57"},
+        "integral_bce_logits_uint16_False": {"tinygrad": "77fdf83733027c00ea72e72fa94d97b376d6d7c48f8b332c11edad82d45d5ff1", "polygrad": "062a394d2afef3d4696475f1a9fe5ce1297ecfebf834e4bb12ec7a41da7c97a6"},
+        "integral_bce_logits_uint16_True": {"tinygrad": "5d62b01f5e9d251480b6e90f036de4f37749490f3ad86dfd88c1472515bb8ace", "polygrad": "0ec6dbddd565360e94d52a134d27a42cd807546be854cbc9a2e2e441ab4522f1"},
+        "integral_bce_logits_uint32_False": {"tinygrad": "e7656ccd04f645d01d4bd58400aa07c7beda29bcd2a9a797b3aab29493ebfe43", "polygrad": "bc6b077a0acacdc0a6131311f28647f4c85911baf361c1ab4c0331630e9eb533"},
+        "integral_bce_logits_uint32_True": {"tinygrad": "4d19c45fbfb5dd647c091fbe1a21631de770cb40e45a8f58ad3dd234f449cdf9", "polygrad": "279568d42353da7574a2e374ce69c88f1b433ba87fbdc5ec3d8b4c91215f10d7"},
+        "integral_bce_logits_uint64_False": {"tinygrad": "ef24602cd6ce335a6f3717c1f03e97ad69dda027ef374e3e72dfc136b10a1a35", "polygrad": "eb1aa7894b7bbd9a7bf5cd82854359ad1474b4355519985bebac64e48ebcaeb1"},
+        "integral_bce_logits_uint64_True": {"tinygrad": "82f80721f6a00d803f66ea470fd674c31a18d8d6c305e783ba79e7cfbdea797a", "polygrad": "81853206a11db213f517b4142baecb4dc37339a1765a6c5274bf0e1bae002b01"},
+        "integral_bce_logits_uint8_False": {"tinygrad": "fdddce2edb2fbc12a6815d5a81dfe178e52a530581308f85d5189e32351268b5", "polygrad": "6d403b63897b4dbcd01707017101a98a1bf6f69bd24ef3558ae33ea6d50ef14b"},
+        "integral_bce_logits_uint8_True": {"tinygrad": "efdcd75df155aeab6c393530ca2c8f351699122575e11b427bade103ff592d0d", "polygrad": "b625d910d8f9ba386f01498dda26d33da7fba7474ba3329715b4eda562a32b40"},
+        "integral_cosh_bool": {"tinygrad": "b4df0db86529e9e0ce0059a02d834d691829db0d452bca4b8a252868e6f0ab47", "polygrad": "ec659a6b2147b7fb8b67cbb1fee5d8a0d750c0b05f41260f63819ac489603b7a"},
+        "integral_cosh_int16": {"tinygrad": "f130a63c2b9308f00ac0bc7b1e0b557d91d2186ccf32135c3e917a4ffc6c5ccd", "polygrad": "cf0fcc0bb7e2afd290c479dc95f7f92942b9c577e987fc0bb724a209bb75849c"},
+        "integral_cosh_int32": {"tinygrad": "3e7a69c7cc6f3c7df69da24aa1ecc321fea56d3d7c7f824f3ce609a5e19c745c", "polygrad": "c7c6c5382615bc67a3cef83149449feb6b5722752f55f210bc777238e5655600"},
+        "integral_cosh_int64": {"tinygrad": "3051f3a23539844a0696af3fe59f22ac523727159cc367d44d4dc01dc02411db", "polygrad": "b69550e19f0ea38b8c7194ee9b76684ee286533870df31852bcfd8cb1089ccb8"},
+        "integral_cosh_int8": {"tinygrad": "48f89b500bc109812d7b224d8ce92fa7e5f468a253594541ca285cc010c7b0f5", "polygrad": "e6027d56c69c0e850b5bf11f1a71ef8f855109d2e7dc7c70e155917355508ea6"},
+        "integral_cosh_uint16": {"tinygrad": "6b4a7709fb2d07fd2a6cf63b656a38dada965f94e2bda9cd72d7d79637ff077e", "polygrad": "420184f0b17b7c1d24c8eb2cdaf1c974481061db6d685d3814f8e569999c55a6"},
+        "integral_cosh_uint32": {"tinygrad": "53fdd219521d2ab854ec87139a305e319a37f492504f1b9862d012d2d8fb9672", "polygrad": "9da5c6d3866a32cc6f6bc5425c52bd9709521a13dea92bf98afed63bd9d968ee"},
+        "integral_cosh_uint64": {"tinygrad": "991a68c1ebc60781250ff084c65adda3374abc9e01b46704b85b0b8537d76878", "polygrad": "760398cb831bf55efdb71848ff939fd1a90e7dcfe012e5cb09ef3d0fe1ecf576"},
+        "integral_cosh_uint8": {"tinygrad": "0db82acde5350462199c485dea251fc68a9196e7a14277cb3fd3bfbb8f705db0", "polygrad": "e03dca0f16cb1c7cb1b58c38d719b73ea89c0ccc32ebedffd697b17aec3ea31e"},
+        "integral_logaddexp_bool_False": {"tinygrad": "9a8244a224abb3ade1820e888329bd11962f54e81d26717cee20c21a45ebdb8b", "polygrad": "8f04955263e5b976048af7248d428b174a9c5c55792d8bb97d3961a51fdab969"},
+        "integral_logaddexp_bool_True": {"tinygrad": "ccc608f31f165cbda22c26f8a5ad5aaa769c496f71f91e4fe842c600595dd12c", "polygrad": "425304b558e462e627cc3da83f542a8dedf308884174842e5d59a4a87209e9ba"},
+        "integral_logaddexp_int16_False": {"tinygrad": "0568b653e340aee76a19a4ffaf526705f78fdd28fe4543f9089a828814ba1b30", "polygrad": "34b471b029bf1e55a98ad0345870515de2cc2713e06e20030db870e03166d503"},
+        "integral_logaddexp_int16_True": {"tinygrad": "65a3b282d40494a15651f92b887875645cb099bad9d851b01b0a5a9ee37f8fd1", "polygrad": "8032d9d8a002a0095f1c6fcb58ed880f1c0fe25d30b7395dc45bdc85d8473e7a"},
+        "integral_logaddexp_int32_False": {"tinygrad": "cb63139c069570dfab2cdb11152efe166f99121c281af95357e54fd8c3d96c1e", "polygrad": "4469e412abf807f025a3609c81342aab20d6b02a0455db197b1f73dff3c569d6"},
+        "integral_logaddexp_int32_True": {"tinygrad": "d43328bca6a5e3d8cf66e57cb770d14ad355dfb3963b6ba83a15a6b9a190bd9c", "polygrad": "d5e472e718a2144cc902417de165efcc3724f420f12395d2e226055176eb4fdd"},
+        "integral_logaddexp_int64_False": {"tinygrad": "f58c863ad8e8660a73fc1d98f476ddbcf24ae3af3308566a662db624fda131c7", "polygrad": "3e0e0b33d2ab1397deda1c99dc358f5b573156b3d3081fd3b6affd8bec3f756a"},
+        "integral_logaddexp_int64_True": {"tinygrad": "c61d863a9ff69c54946b9577a9e49058544e989219f53cdff8bea7a5ef1d8a00", "polygrad": "e6f4407fe280bbc2cb4b1d8af0452ad21b27de637b54ad1a12de4f9b1db98146"},
+        "integral_logaddexp_int8_False": {"tinygrad": "35bdfd64c1074b8339ae2eddccaed1bbce08f60b609bd169dc12d37e75ee8243", "polygrad": "dff86241b50da4369c4773600609cc5380af79bdd74171bc24ad7f328206f02d"},
+        "integral_logaddexp_int8_True": {"tinygrad": "42a232f713e0df9902e9bcd9a63761e42c2b09bfa6b7fb920ba42da3bd50467f", "polygrad": "b17e906b242e20f6b3f1ac95604887d2b3b274a7b9203105fb8b4fdc35436b92"},
+        "integral_logaddexp_uint16_False": {"tinygrad": "b9a85e32fbf086d4947453cf987cc493fab36de339ec6f32c6229296ba1e64d2", "polygrad": "831c3608aa877c02f28ea1e3f1a5cfcf287fff30f549e8cced7fdab970ebf5de"},
+        "integral_logaddexp_uint16_True": {"tinygrad": "b29b3bba3ccc3c86711f587551f4fdef7e002b9f8c359826a8356b383982d306", "polygrad": "6c025b1db60eed1f064cd54eb86356719c2962235d53876a9b4758c18d2f4eb3"},
+        "integral_logaddexp_uint32_False": {"tinygrad": "d0aa10c5fa92e628b0061358a6c403445fc76ca9b51938269e07080ce90978e6", "polygrad": "728b580fdefbfbaf77f6e269f85c618a6bf27b5904d6a7be5a04dbde8456798a"},
+        "integral_logaddexp_uint32_True": {"tinygrad": "7abc8fc56a3b157017c0bbf8a519b4616dc280c2b223f26250cfb9d05546a177", "polygrad": "a7978928e2012fab3a62e2bbcf73e4da6c28bd35479efb4cf1d5e1be04819483"},
+        "integral_logaddexp_uint64_False": {"tinygrad": "693930595c56cefe9fbddb5c5e07a673d8277adf50d3136e373ec1bc14f50144", "polygrad": "5374aa47588a518c56cb9b2bf71f764d14cf26a6aeb364eb087c7184d55a7185"},
+        "integral_logaddexp_uint64_True": {"tinygrad": "bf48b85686f624ca3c1594e45a746779e15cc433757a3d95ca5d243efcec4c1a", "polygrad": "b8ddb20f1bfdc9a2d58ea9b4e2ea9d345400cb159d21687f18e3e63ebd3e18a9"},
+        "integral_logaddexp_uint8_False": {"tinygrad": "e0eaf6436281b8594bfef377da4d01e87d64cb80a223a7662f931e8819d2a8dd", "polygrad": "796be8ded3a83389b251312261160a4f1730da17c8b8b10c8adf834ef4cf0405"},
+        "integral_logaddexp_uint8_True": {"tinygrad": "0035df397912d5ea7a3cbcd405441e1b01c2917c9ac447bd3d252d0eafe53ed5", "polygrad": "a4a76c608d924dc0e5ff1d26c274ed413f86eaf5b5957310034511258bae4a78"},
+        "integral_logsigmoid_bool": {"tinygrad": "3efc53b7cebab35d6923ae52e816e89e04aab851b99b34edfbf4e349a14e9411", "polygrad": "b718b06a0a20fa9f1475bcffb5e1431a5c5c3566df8c449708cc50e7aaf81368"},
+        "integral_logsigmoid_int16": {"tinygrad": "4a25326ec3def115a0bed25eb29a54db65277f379a0ddd0b9f3c1650761ea393", "polygrad": "fc9f1ca805158c5de529d550e85477ef8ad218f1ebd458c1691ab12f4e5df7f3"},
+        "integral_logsigmoid_int32": {"tinygrad": "2f6d0599c75b02ddeed5432a3bd5d9d19cb999ff07ab1953d4e707741d531046", "polygrad": "a6db9fa04cde57d5c8fd1cae979a039552c029f76568b43a15a49f20e0d95238"},
+        "integral_logsigmoid_int64": {"tinygrad": "ec74c215a7ed5223284da6afd8b2d62956cf1bec61e9047dd616d8e2d6b5fcdf", "polygrad": "96eca1d94e0da2698aa0473587575a9b674db5ab23ebbc701848cd26389e6197"},
+        "integral_logsigmoid_int8": {"tinygrad": "a0f101548905de585a0795ef09d30b8bf6618c6c366547e2f75956cfa4ba9b0b", "polygrad": "020fc5b478d7a875a55e356433b0e1a4cd1446fdf2a244f73ea378ed93c7cd35"},
+        "integral_logsigmoid_uint16": {"tinygrad": "3dbbe43de1b4a70070b046805d49b24268149b4f8adda82d4d84a75eb674d58d", "polygrad": "e30271a3858ae2a9c2842ae13b97f7cfb6f92b7cce6c3fdb2afad5efd4bb0da4"},
+        "integral_logsigmoid_uint32": {"tinygrad": "06afd47a957812f38436437a1e9c04a6734fcf7f0541f1e07a05ff280daf858d", "polygrad": "e1c1cc582ad9cbaed93d6733b116a3fce212ea6f46605b879720203e5c7a1b98"},
+        "integral_logsigmoid_uint64": {"tinygrad": "3ba888fdf89cff47351833003080790f86095ee187feb9810e346472d8902a6f", "polygrad": "15f3fa3698d6c5108f7d81856e62ba4a28d62e50d771eae2adc70f2892ff2e61"},
+        "integral_logsigmoid_uint8": {"tinygrad": "337257d8f34ad806f5e162fc0562234f39a45c7ee0b27e7537276419e44743b9", "polygrad": "d42efd9d26ddcbe6bab1b3422dd8ed70a618eddf1dc5bd6fb5d8742dee75ba7d"},
+        "integral_sinh_bool": {"tinygrad": "11ac3e3688a4fc91f537765938d7e084ba2ffcae0328755cc7c9d091b2fa03d4", "polygrad": "1d594eb5ae7b4f4f8e736f85a3f1ec689395dd6c3289fa589e2f78753e27dbed"},
+        "integral_sinh_int16": {"tinygrad": "16392ff4debb41b040163c604d9dbe1d32152d48f41faa9563b2df8a494411fd", "polygrad": "aa6f2b3bbc3ea6ca4e33b9a463476ee078362bfd3f0e6ee9f93cd83e7985fddb"},
+        "integral_sinh_int32": {"tinygrad": "b49a17edc8f63bcb914351285d5009f9673c363181ed3b93dad3032b8d179ee1", "polygrad": "f91214e3859e7236db8ea7c18600a924dc6aeb59100e4734f3cbba13e9fb1bfd"},
+        "integral_sinh_int64": {"tinygrad": "fc6943c53179092b0afbf9a23b2d0df1bc4bde2f0530cf2c4846d1e6be895905", "polygrad": "66bc96ba12e94a61d8eb7416d3ae48bf90d0e7bbc34bf1dd928acbd69b61eb34"},
+        "integral_sinh_int8": {"tinygrad": "616a23dc892da245e8163f693e426ff333696fe9981b7d346b05305be5c82954", "polygrad": "a657ec372dab2d3144ad5883988f714f54a5e4ef3674adf4b9a1539d622fea1a"},
+        "integral_sinh_uint16": {"tinygrad": "8f5bfed7f560873b303a313c318887bf63c2c948795497f00f80e3e5fd06e443", "polygrad": "7dda2093310e4d9903a0e9a3c7e6efea0368cd36e2fcdf6e7b953a6bf0f664b1"},
+        "integral_sinh_uint32": {"tinygrad": "75f2119b77c058bb583fca899a78bfb9f56edb4d153a290b96c319763211f956", "polygrad": "afd65f6f7e932f28251f0cfe6e2b3fa1dac1f50ea90be1ae36b9689e9da45df0"},
+        "integral_sinh_uint64": {"tinygrad": "702d131ac87b32ec5ce470713410c56d94c37b7a54af9f9f412002818f8021e2", "polygrad": "01ebc60eaf97fa279c46f24b449bf3a7eb848236772b1cc821f37ae7423bc699"},
+        "integral_sinh_uint8": {"tinygrad": "b498696e2c8ca81bf74a391017ebae085c8566021078a59d7bfafd8326e7e2d1", "polygrad": "fafe3ff8415c8b323c9b1cc07adc87658dbd5088d27542783b580f1857a58b8d"},
+        "integral_softsign_bool": {"tinygrad": "1464a49d39a3d45f6f00f5bfaf4b0b99fbb09d5acddaefd537abcede6f4f4076", "polygrad": "aa21234293019b541526f673ab1fc673d1dae65d3d190e83e285ffef913d8d4c"},
+        "integral_softsign_int16": {"tinygrad": "fa7305880e268807166206d9789350ced2ab4d6503a8b91cae07e9973734e8f1", "polygrad": "a012ebdb505607ed2248ec78c622a3271be5554214ff5255fe41c9894b62780d"},
+        "integral_softsign_int32": {"tinygrad": "f83c0c06879e5c853710081dc8fcc120c19b2dd979263f635f6a5dbc86c778ec", "polygrad": "a1a0f185823f057044bf81ef42bf89d2b946225fbb057836baf3f28eb0b3ecf2"},
+        "integral_softsign_int64": {"tinygrad": "4a7f9780a0152855d267849a894ac970bf64e35d92edf2cb61280b88860b6023", "polygrad": "2cbd399c9a10f41e7622f2db0014d0740aa3646ba3384aeec5a2118bb16e6a78"},
+        "integral_softsign_int8": {"tinygrad": "47dfc8807b58d41f76e884873f714983360741abc48c730e132493c7c8a7bc85", "polygrad": "3de8420dced1ec6878ae93f828b8927490d1744ca3c7cf8709a0e03dbec02d2e"},
+        "integral_softsign_uint16": {"tinygrad": "38d1b12a39851ec1b341edd5dee0be3c5afb88f7546ebe69a170df1fe40092c8", "polygrad": "3779aedc7a6aa4879569e038ba1393964e97edf349b252d9256052d62a684dff"},
+        "integral_softsign_uint32": {"tinygrad": "917f726ca1cadaa3dd51666ea7192183f0d5557f42c1c2c3dc34daee33b36f32", "polygrad": "c0188b4a51a1dd810490ff4e2381a06bbd644eb9a5ee0e67e22bc4b259ef2058"},
+        "integral_softsign_uint64": {"tinygrad": "9ac53bcd7600ae4b0df2af339c85b1f84cf643703f5b1b79cc3f3c0132b8c006", "polygrad": "2d543eb596ccf09d2a013948e545cb1bd2057ec206198c0186cedd24cd5d49f1"},
+        "integral_softsign_uint8": {"tinygrad": "f4a8d4843409d3197e76c06194f6dee073bca7ae3bd98057ebab98f7d33f37e9", "polygrad": "9de324b4ff9d8da8d453bafa8ab2d57bd1d7511b427820a432a455571d43c2e1"},
+        "pointwise_owner_acosh_int32": {"tinygrad": "27f19ce9d27d4a20b778271eba88fc152203a7275b45949953852ce04becf3aa", "polygrad": "e06e017e534b95c4c738c73d846d8992078e5bdbe41a1fc3a300011d0d69ff51"},
+        "pointwise_owner_asinh_int32": {"tinygrad": "0e5fe16334fa8b1de29a806dd319c86782a118d665c420e71ce82e75ac1b7535", "polygrad": "aecb005c9636eb92b128ab15e2477919186fcde5d9fc7cc0ba5c7730a842add1"},
+        "pointwise_owner_atanh_int32": {"tinygrad": "8237f76470dbfdc8afa06dcf36382e091d7268f3aaf221c10df245ca1f31af14", "polygrad": "8cf93dac235859554d05f284128333b299c60717942cc798c97e4c73d012ad9f"},
+        "pointwise_owner_cosh_int32": {"tinygrad": "3e7a69c7cc6f3c7df69da24aa1ecc321fea56d3d7c7f824f3ce609a5e19c745c", "polygrad": "c7c6c5382615bc67a3cef83149449feb6b5722752f55f210bc777238e5655600"},
+        "pointwise_owner_logsigmoid_int32": {"tinygrad": "2f6d0599c75b02ddeed5432a3bd5d9d19cb999ff07ab1953d4e707741d531046", "polygrad": "a6db9fa04cde57d5c8fd1cae979a039552c029f76568b43a15a49f20e0d95238"},
+        "pointwise_owner_sinh_int32": {"tinygrad": "b49a17edc8f63bcb914351285d5009f9673c363181ed3b93dad3032b8d179ee1", "polygrad": "f91214e3859e7236db8ea7c18600a924dc6aeb59100e4734f3cbba13e9fb1bfd"},
+        "pointwise_owner_softsign_int32": {"tinygrad": "f83c0c06879e5c853710081dc8fcc120c19b2dd979263f635f6a5dbc86c778ec", "polygrad": "a1a0f185823f057044bf81ef42bf89d2b946225fbb057836baf3f28eb0b3ecf2"}
       }
     },
     {
@@ -3520,54 +2950,18 @@
       ],
       "close_when": "The pin avoids unsigned wraparound and signed overflow in integral isclose while keeping large int32/int64/uint64 values distinguishable.",
       "graph_pairs": {
-        "integral_isclose_bool": {
-          "tinygrad": "5339c726333cac65941b866f2120c2dd02d0f4f681d7028543d2ddf44a358ffc",
-          "polygrad": "371a1ffbbcd00839b86c876dc873c040b2e81e91233cae7f67be4fb143e1507a"
-        },
-        "integral_isclose_i32_u64": {
-          "tinygrad": "d2590f927c2b98aea35347331b71aef8718e8cc85e3478105b3cb8a7ba780367",
-          "polygrad": "2bd301e859bc3269808f6d9ba5dbe3ab632407e06da36459024f54f43c5fc36f"
-        },
-        "integral_isclose_i64_u64": {
-          "tinygrad": "a250c1cfa52ce3de33ca4a857c9f4ea93ed698b77a4866f98dae8ecdc3e10bcd",
-          "polygrad": "2d4188573553f75530c640d16a2d037d54c5cedfa23f04701ac95e4da2225037"
-        },
-        "integral_isclose_int16": {
-          "tinygrad": "a28f6fea6f9fb633b42dc3a849d0cd8807eb22e32a6c70e0abf7d5c80da51aa7",
-          "polygrad": "3fe6f8141eb31302071e37ec43004302c98d9c3e7eb1fd8eb8fecbb805d6f52f"
-        },
-        "integral_isclose_int32": {
-          "tinygrad": "c60e570b66bc8d278f2abf0090e1cc439f76ace7c0919fc2e3a403bfe708c3be",
-          "polygrad": "47de2694512a4ab6eac3924208ffd4388c5896a0cb91c417433fa1e7042c279b"
-        },
-        "integral_isclose_int64": {
-          "tinygrad": "0be57395a5d0ce9c65df7e027143cdf6cb9c4bd06f6f94608f3288e99705c9e3",
-          "polygrad": "8d430dcc80a9ad842a67f5c7c7bb1a4da9284418671ca996e612adfb25a8b8ef"
-        },
-        "integral_isclose_int8": {
-          "tinygrad": "56ea2c8acaff870ea3bdaa44796ac9dfd55645f5f50d573e21c74568888a48ae",
-          "polygrad": "eb107c7a8b6cfd30397c43ef3fa6962bda554d65a2ef49dbd4a30f4fef380c68"
-        },
-        "integral_isclose_u64_i32": {
-          "tinygrad": "8c9396e2ebc883d81316dca442f5449ce3e3005624e980bff68110334f67cb83",
-          "polygrad": "983d91ae40c4ea4255452aa72d2a11a48df2ab8d1915452d870d8b2f4081fad6"
-        },
-        "integral_isclose_uint16": {
-          "tinygrad": "2015520dc08556f01fda9d31ddcf639364af940db534d97cc704d180c5f845ed",
-          "polygrad": "a3591f5c661854474ad68f7fb2850c35808a9246216743c570abe569470e2c27"
-        },
-        "integral_isclose_uint32": {
-          "tinygrad": "9862f5674e66f5896431ff7578442c3e4e0d4979afeaa36baac5a5b6e44a6b86",
-          "polygrad": "c32cdfcf7b596f58d73879fec132ad26161ec3bd5f6e116b49b2e382af2538b0"
-        },
-        "integral_isclose_uint64": {
-          "tinygrad": "e221fc9d5d63f3ae2bf0d88e6364808451c3b42dcfcb3480fa6a3eb24aa8c82c",
-          "polygrad": "0e2ce0de080b9befd0cfd13ca3a3c9e659c9e09f7608bdf67406938d958fefa3"
-        },
-        "integral_isclose_uint8": {
-          "tinygrad": "6cf3d46068d4df206e393860249295117d43decdde067bbcbb4a12cfb66f805c",
-          "polygrad": "c3566f5d0ae4555cb023ad3e6a28b2e2a3e47f5b607d25743ac762b7ce6ebf48"
-        }
+        "integral_isclose_bool": {"tinygrad": "8af1114215a1a793f47ba5b9c3ba809416a417b1e3145e06c9ef5d9dfd858c9d", "polygrad": "a4e450363cfde74fddf6e167478445af870ae43b5f5a169066b99287d1a7c060"},
+        "integral_isclose_i32_u64": {"tinygrad": "547be455959e6105e43e1d19163b2cd0634718d601c4b5de09f4d554b77d600b", "polygrad": "423dba490dfd9fc6d43c11e9f1bc861b39e6198fe24836f5091302b5343daec8"},
+        "integral_isclose_i64_u64": {"tinygrad": "dfff09d63906dfab6bf26bd6238d4ce6f1c987b28c5dd11b96e3363312aebc02", "polygrad": "4a65984b55adc4125de041d37d734f2e0e1d4537db8e67339f535739c2d4ad13"},
+        "integral_isclose_int16": {"tinygrad": "7a5ba46cddd5139db56fcd210857708485e139c7756fba8339238d1d38fcff56", "polygrad": "2836a57738b15bd028a8f8ab2dc789e4fa15a58c44b859eb66ef9711c903600d"},
+        "integral_isclose_int32": {"tinygrad": "f82d31836d1d60b2751cd164f53e9900e8bcdb5cd14d80cf10befdfe78f97013", "polygrad": "835ef93efa18e4874c85d071b2c1ef75aaf55388d22b1508633619ce7212a5ee"},
+        "integral_isclose_int64": {"tinygrad": "00f78b8ab78a7b36c763adb11aeed55d31a224e05f7a8a3e0db299e385e91617", "polygrad": "c5d5116a3c192dc5ddafc0afb474537f9f617ec1b562c5d1fe43d45f972d9e93"},
+        "integral_isclose_int8": {"tinygrad": "116a200879ff0eb87b56d03217a2ac45420952d1b5c1835045afd8a9b19e2976", "polygrad": "2469cb36135920fbcd6e3a1af07e8087763fb04bed0b65cc360ec248d1f542b0"},
+        "integral_isclose_u64_i32": {"tinygrad": "8b83727df8608e1ef5c44a8c9f753e4a7a1142e410060c8b0affc2eb44a5f561", "polygrad": "0b160e094f9b67a287532ff0f25563da03b659bd25b4a01a4c650c9257960529"},
+        "integral_isclose_uint16": {"tinygrad": "a585801ea994bf37838222bbcc8939cae979e4563051fa58e1855e02a6533512", "polygrad": "62f329655d751122c5a97f3b9ff0aa9265840269bef57d4f315ec050a423e370"},
+        "integral_isclose_uint32": {"tinygrad": "ae290f16efbeaa97fac0658135c59ee16465cd4e93e30332184ee4b9eb5ebb99", "polygrad": "195dc7d427cc7e88bc47fcbb81638e4be2826f7d98a4a86086c2784dae00c63d"},
+        "integral_isclose_uint64": {"tinygrad": "059d7a72c2581675a97f8c4288ba15b2e754546da5a00f6043cc0c24ad590566", "polygrad": "1305fda17665b252da8cd75cea8a2fab0bd78e9b91435435dd398af7c80b9d94"},
+        "integral_isclose_uint8": {"tinygrad": "02d6430740d67d64d741656b3372b2d9a24b75ed9b162c1893d05534f81a5e0d", "polygrad": "dae0cb2266b81dffdeabe41648989b4375950ac95ca2141357956780b366b9de"}
       }
     },
     {
@@ -3601,19 +2995,14 @@
         "6de721f1e9c36d4c38027842519c1ae77bb6352f",
         "d94ec221b42b2659b2c238a34ccdf3a4600fe6a7"
       ],
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-28", "evidence": "v0.15.0 c93099d0 includes the listed upstream commits. The retained regression checks run without this allowance."},
       "stages": [
         "tensor",
         "codegen",
         "symbolic"
       ],
       "area": "Upstream low-precision extrema, emulation and accumulation backports",
-      "graph_pairs": {
-        "default_dtype_float16_linspace": {
-          "tinygrad": "1795c7d0127ea1babfe48249383622b3a9e40bf2d835bc45a55b741f08fce330",
-          "polygrad": "a88052ef6e10264b168aaac55e7b186ee058ced8c498f2927a338ada4a16d875"
-        }
-      },
       "tinygrad": "v0.14 uses infinite MAX identities for finite-only FP8 formats and emulates FP8 through half when available, losing small e5m2fnuz normals.",
       "polygrad": "Backports 99fc6102d finite FP8 extrema, 988651638 float32 FP8 emulation and 6de721f1e float32 accumulation for low-precision floating arange. FNUZ underflow clears the sign exactly as in the pin; this latter correction repairs a porting error, not a divergence. Finite FP8 bounds never prove a floating comparison true in the presence of NaN (d94ec221b); this repairs the v0.7.2 finite-bound backport.",
       "rationale": "Keep reduction, pooling, scatter, sort and symbolic bounds consistent with the finite FP8 dtype range; preserve normal FP8 values without an intermediate half conversion; round arange only after float32 accumulation.",

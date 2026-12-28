@@ -11,25 +11,30 @@ from types import SimpleNamespace
 import pytest
 
 
-@pytest.mark.parametrize('name', ['tinygrad_upstream_014_baseline.json',
-                                'tinygrad_upstream_ops_cpu_014_baseline.json',
-                                'tinygrad_upstream_nn_cpu_014_baseline.json'])
-def test_baseline_runner_fingerprint_is_current(name):
+@pytest.mark.parametrize('adapter', ['cpu-tensor', 'cpu-ops', 'cpu-nn'])
+def test_baseline_runner_fingerprint_is_current(adapter):
     import hashlib
     root = Path(__file__).resolve().parents[2]
-    baseline = json.loads((root / 'test/fixtures' / name).read_text())
+    baseline = json.loads((root / 'scripts/tinygrad_upstream.json').read_text())[adapter]
     assert baseline['contract']['runner_sha256'] == hashlib.sha256(
         (root / 'scripts/tinygrad_upstream.py').read_bytes()).hexdigest()
+
 
 from scripts import tinygrad_upstream as upstream
 
 
-def test_failure_paths_follow_shared_reference_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("linked_child", [False, True])
+def test_failure_paths_follow_shared_reference_directory(tmp_path, monkeypatch, linked_child):
     checkout = tmp_path / 'checkout'
     shared = tmp_path / 'shared'
     checkout.mkdir()
     shared.mkdir()
-    (checkout / 'references').symlink_to(shared, target_is_directory=True)
+    if linked_child:
+        (checkout / 'references').mkdir()
+        (shared / '.uv-python').mkdir()
+        (checkout / 'references/.uv-python').symlink_to(shared / '.uv-python', target_is_directory=True)
+    else:
+        (checkout / 'references').symlink_to(shared, target_is_directory=True)
     monkeypatch.setattr(upstream, 'ROOT', checkout)
     plugin = upstream.Results(io.StringIO(), shared / 'tinygrad')
     report = SimpleNamespace(outcome='failed', nodeid='example', when='call',
@@ -156,6 +161,25 @@ def test_policy_matrix_accepts_only_reviewed_identical_outcomes():
     assert upstream.policy_matrix_errors(reports, baseline) == []
 
 
+def test_policy_matrix_requires_the_cross_device_case_to_run():
+    reports, _ = policy_evidence()
+    key = 'polygrad:test/a.py::test_gap'
+    skipped = dict(status='skipped', phases=phases('skipped', 'needs another device'))
+    passed = dict(status='passed', phases=phases())
+    for i, report in enumerate(reports):
+        report['tests'][key] = skipped if i < 3 else passed
+    baseline = upstream.baseline_candidate(reports[0])
+    baseline['tests'][key].update(reason='destination on CPU', pass_on='interp')
+    assert upstream.policy_matrix_errors(reports, baseline) == []
+    for i in range(6):
+        changed = copy.deepcopy(reports)
+        changed[i]['tests'][key] = passed if i < 3 else skipped
+        assert upstream.policy_matrix_errors(changed, baseline)
+    for report in reports[3:]:
+        report['tests'][key] = skipped
+    assert upstream.policy_matrix_errors(reports, baseline)
+
+
 @pytest.mark.parametrize('change', ['missing', 'changed', 'unreviewed', 'source', 'pin', 'test_hash', 'execution', 'lanes', 'policy'])
 def test_policy_matrix_rejects_incomplete_or_changed_evidence(change):
     reports, baseline = policy_evidence()
@@ -184,9 +208,10 @@ def test_policy_matrix_runs_six_pg_lanes_and_reuses_original_reference(tmp_path,
         upstream.write_json(lane / 'report.json', reports[i])
         return 1  # Reviewed nonpasses are not accepted until matrix validation.
     monkeypatch.setattr(upstream, 'main', run)
-    args = SimpleNamespace(reference=tmp_path, library=tmp_path / 'lib.so', timeout=10)
+    args = SimpleNamespace(reference=tmp_path, library=tmp_path / 'lib.so', timeout=10, adapter='cpu-tensor')
     assert upstream.run_policy_matrix(args, ['test/a.py'], baseline, tmp_path) == 0
     assert len(calls) == 6 and '--record-reference-lock' in calls[0]
+    assert all(call[call.index('--adapter') + 1] == 'cpu-tensor' for call in calls)
     original = tmp_path / 'cpu-always/report.json'
     for argv in calls[1:]:
         assert '--record-reference-lock' not in argv
@@ -219,6 +244,31 @@ def report():
     return {"contract": {"pin": "pinned", "tests": "hash", "environment": {"DEV": "CPU"}}, "errors": [],
             "tests": {"polygrad:test/a.py::test_ok": {"status": "passed", "phases": phases()},
                       "polygrad:test/a.py::test_bad": {"status": "failed", "phases": phases("failed")}}}
+
+
+def test_only_exceptions_need_review_and_membership_is_locked(report):
+    baseline = upstream.baseline_candidate(report)
+    assert list(baseline["tests"]) == ["polygrad:test/a.py::test_bad"]
+    baseline["tests"]["polygrad:test/a.py::test_bad"]["reason"] = "Known failure"
+    assert baseline["inventory"]["test/a.py"]["count"] == 2
+    tests = report["tests"]
+    report["tests"] = dict(reversed(list(tests.items())))
+    assert upstream.ratchet_errors(report, baseline) == []
+    report["tests"]["polygrad:test/a.py::test_other"] = report["tests"].pop("polygrad:test/a.py::test_ok")
+    assert upstream.ratchet_errors(report, baseline)
+
+
+def test_policy_selection_uses_only_the_selected_inventory():
+    reports, _ = policy_evidence()
+    full = copy.deepcopy(reports[0])
+    full["contract"]["test_sha256"]["test/b.py"] = "b"
+    full["tests"]["polygrad:test/b.py::test_skip"] = dict(status="skipped", phases=phases("skipped"))
+    baseline = upstream.baseline_candidate(full)
+    for info in baseline["tests"].values():
+        info["reason"] = "Reviewed"
+    assert upstream.policy_matrix_errors(reports, baseline) == []
+    baseline["inventory"]["test/a.py"]["sha256"] = "stale"
+    assert upstream.policy_matrix_errors(reports, baseline)
 
 
 def test_candidate_requires_manual_nonpass_review(report):
@@ -301,7 +351,7 @@ def test_worker_preserves_explicit_toolchain_path_not_ambient_cc(tmp_path, monke
 
     monkeypatch.setattr(upstream.subprocess, 'Popen', launch)
     for engine in ('tinygrad', 'polygrad'):
-        result = upstream.run_one(tmp_path, engine, 'test/backend/test_dtype.py',
+        result = upstream.run_one(tmp_path, engine, 'test/runtime/test_dtype.py',
                                   tmp_path, tmp_path / 'libpolygrad.so', 10)
         assert result['exit_code'] == 0
     assert len(environments) == 2
@@ -398,37 +448,47 @@ def test_signature_ignores_only_source_line_numbers():
     assert upstream.signature(a) != upstream.signature(b)
 
 
-def test_cpu_ops_adapter_preserves_all_test_bodies_and_is_hash_locked():
+@pytest.mark.parametrize("path,count", [
+    ("test/runtime/test_ops.py", 364), ("test/null/test_ops.py", 12),
+    ("test/runtime/test_nn.py", 9), ("test/runtime/test_optim.py", 10), ("test/null/test_nn.py", 5),
+    ("test/runtime/test_setitem.py", 46), ("test/null/test_setitem.py", 10),
+    ("test/null/test_tensor.py", 48), ("test/runtime/test_dtype.py", 71),
+])
+def test_cpu_adapter_preserves_bodies_and_pinned_helpers(path, count):
     import ast
-    source = (upstream.REFERENCE / 'test/backend/test_ops.py').read_text(encoding='utf-8')
-    adapted = upstream.adapt_cpu_ops(source)
-    before, after = ast.parse(source), ast.parse(adapted)
-    methods = lambda t: [(n.name, ast.dump(ast.Module(body=n.body, type_ignores=[])))
-                         for n in ast.walk(t) if isinstance(n, ast.FunctionDef)]
-    assert methods(before) == methods(after)
-    assert sum(n.name.startswith('test_') for n in ast.walk(before) if isinstance(n, ast.FunctionDef)) == 427
-    changed = [(a, b) for a, b in zip(source.splitlines(), adapted.splitlines()) if a != b]
-    assert len(changed) == 2 and all('NIRRenderer' in a and b == '' for a, b in changed)
-    assert source.count('\n') == adapted.count('\n')
-    assert 'NIRRenderer' not in adapted
-    assert 'NIRRenderer' in source
-    with pytest.raises(ValueError, match='source lock'):
-        upstream.adapt_cpu_ops(source + '\n')
-
-
-def test_cpu_dtype_adapter_preserves_assertions_and_forced_emulation():
-    import ast
-    source = (upstream.REFERENCE / 'test/backend/test_dtype.py').read_text()
-    adapted = upstream.adapt_cpu_dtype(source)
-    methods = lambda text: {n.name: ast.dump(ast.Module(body=n.body, type_ignores=[]))
-                           for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)}
-    before, after = methods(source), methods(adapted)
-    assert all(after[name] == body for name, body in before.items())
-    assert adapted.count('Context(EMULATED_DTYPES=') == source.count('Context(EMULATED_DTYPES=') == 6
-    assert 'poly_c_native_dtype_mask' in adapted
+    source = (upstream.REFERENCE / path).read_text()
+    helpers = (upstream.REFERENCE / 'test/helpers.py').read_text()
+    adapted = upstream.adapt_cpu_test(source, path, helpers)
+    def bodies(text):
+        return [(n.name, ast.dump(ast.Module(body=n.body, type_ignores=[])))
+                for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)]
+    # _assert also checks the renderer. The CPU branch retains both
+    # index assertions even when the private renderer modules are absent.
+    original = source.replace('isinstance(Device[Device.DEFAULT].renderer, (PTXRenderer, NIRRenderer))', 'False')
+    before, after = bodies(original), bodies(adapted)
+    assert sum(name.startswith('test_') for name, _ in before) == count
+    for method in set(before):
+        assert after.count(method) == before.count(method)
+    originals = dict(bodies(helpers))
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ImportFrom) and node.module == 'test.helpers':
+            for alias in node.names:
+                name = 'helper_test_exception' if alias.name == 'TensorTestCase' else alias.name
+                assert (name, originals[name]) in after
     assert 'PTXRenderer' not in adapted and 'NIRRenderer' not in adapted
-    with pytest.raises(ValueError, match='source lock'):
-        upstream.adapt_cpu_dtype(source + '\n')
+    for changed_source, changed_helpers in ((source + '\n', helpers), (source, helpers + '\n')):
+        with pytest.raises(ValueError, match='source lock'):
+            upstream.adapt_cpu_test(changed_source, path, changed_helpers)
+
+
+def test_cpu_dtype_adapter_preserves_forced_emulation():
+    path = 'test/runtime/test_dtype.py'
+    source = (upstream.REFERENCE / path).read_text()
+    helpers = (upstream.REFERENCE / 'test/helpers.py').read_text()
+    adapted = upstream.adapt_cpu_test(source, path, helpers)
+    assert adapted.count('Context(EMULATED_DTYPES=') == source.count('Context(EMULATED_DTYPES=') == 8
+    assert adapted.count('supported_dtypes = Device[Device.DEFAULT].renderer.supported_dtypes()') == 1
+    assert 'from polygrad' not in adapted
 
 
 def test_cpu_ops_environment_uses_numeric_disabled_modes():
@@ -437,40 +497,16 @@ def test_cpu_ops_environment_uses_numeric_disabled_modes():
     assert int(upstream.ENVIRONMENT['IMAGE']) == 0
 
 
-def test_nn_baseline_promotes_helpers_and_pins_shared_failure():
+def test_nn_baseline_runs_all_three_files_with_per_test_seed():
     root = Path(__file__).resolve().parents[2]
-    baseline = json.loads((root / 'test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json').read_text())
-    prefix = 'test/backend/test_nn.py::TestNN::test_embedding_one_kernel'
-    for engine in ('tinygrad', 'polygrad'):
-        for suffix in ('', '_fused'):
-            assert baseline['tests'][f'{engine}:{prefix}{suffix}']['expected']['status'] == 'passed'
-        row = baseline['tests'][f'{engine}:{prefix}_fused_noopt']
-        assert row['expected']['status'] == 'failed'
-        assert row['expected']['nonpassing_phases']['call']['detail'].endswith(
-            'AssertionError: 51 not less than or equal to 0')
-        assert 'Shared pinned failure' in row['reason']
-
-
-@pytest.mark.parametrize('filename,count', [('test_nn.py', 43), ('test_optim.py', 39)])
-def test_nn_adapter_preserves_bodies_and_defers_only_private_helpers(filename, count):
-    import ast
-    path = 'test/backend/' + filename
-    source = (upstream.REFERENCE / path).read_text(encoding='utf-8')
-    helpers = (upstream.REFERENCE / 'test/helpers.py').read_text(encoding='utf-8')
-    adapted = upstream.adapt_cpu_nn(source, path, helpers)
-    bodies = lambda text: {n.name: ast.dump(ast.Module(body=n.body, type_ignores=[]))
-                          for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)}
-    before, after = bodies(source), bodies(adapted)
-    assert sum(n.startswith('test_') for n in before) == count
-    assert all(after[name] == body for name, body in before.items())
-    original_helpers = bodies(helpers)
-    for name in ('not_support_multi_device', 'needs_second_gpu'):
-        assert after[name] == original_helpers[name]
+    baseline = json.loads((root / 'scripts/tinygrad_upstream.json').read_text())['cpu-nn']
+    assert baseline['contract']['random_seed']['scope'] == 'test'
     assert upstream.worker_environment('cpu-nn')['RUN_SLOW'] == '1'
     assert 'RUN_SLOW' not in upstream.worker_environment(None)
-    for changed_source, changed_helpers in ((source + '\n', helpers), (source, helpers + '\n')):
-        with pytest.raises(ValueError, match='source lock'):
-            upstream.adapt_cpu_nn(changed_source, path, changed_helpers)
+    assert baseline["contract"]["engines"] == "both"
+    for file, count in (('null/test_nn', 5), ('runtime/test_nn', 9), ('runtime/test_optim', 10)):
+        # The runner separately checks identical provider collection.
+        assert baseline['inventory'][f'test/{file}.py']['count'] == 2 * count
 
 
 def test_worker_policy_and_backend_overrides_are_polygrad_only():
@@ -508,6 +544,14 @@ def test_reference_skip_allowance_requires_identical_skip(pg_status, tg_status, 
 def test_cpu_ops_adapter_rejects_other_execution_modes(device, renderer, interface, image):
     with pytest.raises(ValueError, match='CPU ops adapter'):
         upstream.check_cpu_ops_mode(device, renderer, interface, image)
+
+
+def test_tensor_policy_checks_the_requested_interpreter():
+    upstream.check_cpu_ops_mode("INTERP", "", "", 0, expected="INTERP")
+    with pytest.raises(ValueError, match="INTERP"):
+        upstream.check_cpu_ops_mode("CPU", "", "", 0, expected="INTERP")
+    with pytest.raises(ValueError, match="CPU"):
+        upstream.check_cpu_ops_mode("INTERP", "", "", 0)
 
 
 def test_candidate_delta_does_not_require_same_pin_or_hide_missing_tests(report):

@@ -87,13 +87,14 @@ def test_release_manifest_covers_required_lanes_once(runner):
     assert 'test-symbolic-z3' not in targets and 'test-symbolic-z3-fixed' not in targets
     assert targets[-1] == 'bench-hlb-cuda-timing'
     ops = next(g for g in runner['release_gates']() if g['target'] == 'test-compat-tinygrad-ops')
-    assert '--baseline test/fixtures/tinygrad_upstream_ops_cpu_014_baseline.json' in ops['variables']['UPSTREAM_COMPAT_ARGS']
+    assert '--baseline scripts/tinygrad_upstream.json' in ops['variables']['UPSTREAM_COMPAT_ARGS']
     assert '--timeout 3600' in ops['variables']['UPSTREAM_COMPAT_ARGS']
     nn = next(g for g in runner['release_gates']() if g['target'] == 'test-compat-tinygrad-nn')
-    assert '--baseline test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json' in nn['variables']['UPSTREAM_COMPAT_ARGS']
+    assert nn['variables']['UPSTREAM_COMPAT_DIR'] == '{output}/upstream-nn'
+    assert 'UPSTREAM_COMPAT_ARGS' not in nn['variables']  # Makefile supplies the reviewed baseline once.
     policy = next(g for g in runner['release_gates']() if g['target'] == 'test-compat-tinygrad-policy')
     assert policy['variables']['UPSTREAM_POLICY_TESTS'].split() == [
-        'test/backend/test_setitem.py', 'test/backend/test_tensor.py', 'test/null/test_indexing.py']
+        'test/runtime/test_setitem.py', 'test/runtime/test_tensor.py', 'test/null/test_indexing.py']
     assert policy['variables']['UPSTREAM_COMPAT_DIR'] == '{output}/upstream-policy'
 
 

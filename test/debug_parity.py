@@ -49,7 +49,8 @@ def parse_trace(raw, engine):
                 if line.startswith('[lin]') or '[polygrad:cpu_lower]' in line:
                     events[active].append('linear-diagnostic')
             else:
-                if line.startswith('ast = '): events[active].append('graph')
+                # v0.15 prints each input graph as UIR ending in its SINK.
+                if re.match(r'^%\d+ = sink\b', line): events[active].append('graph')
                 if re.match(r'^void \w+\(', line): events[active].append('kernel')
     assert active is None and tuple(events) == PHASES and result is not None, 'incomplete trace'
     return {'events': events, **result}

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "baseline_ref": "references/tinygrad_20260621",
-  "target_ref": "references/tinygrad_014",
+  "baseline_ref": "references/tinygrad_014",
+  "target_ref": "references/tinygrad_015",
   "graph_report": "temp/parity_graph/report.json",
   "required_checks": [
     "physical_graph", "values", "native", "python", "js_native", "js_wasm",
@@ -10,31 +10,31 @@
   "rule_groups": [
     {
       "id": "uop_data_invalid",
-      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "pm_data_invalid", "rule_count": 13},
+      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "pm_data_invalid", "rule_count": 15},
       "polygrad": {
         "path": "src/uop/symbolic.c",
         "matcher": "poly_pm_data_invalid",
         "callbacks": [
           "rule_propagate_invalid_stack", "rule_propagate_invalid_unary",
           "rule_propagate_invalid_unary", "rule_propagate_invalid_binary",
-          "rule_propagate_invalid_binary", "rule_propagate_invalid_binary",
+          "rule_propagate_invalid_binary", "rule_propagate_invalid_binary", "rule_lift_reduce_gate",
           "rule_propagate_invalid_where", "rule_propagate_invalid_where",
           "rule_propagate_invalid_where", "rule_propagate_invalid_where",
           "rule_propagate_invalid_where", "rule_fold_invalid_load_store",
-          "rule_fold_invalid_load_store"
+          "rule_fold_invalid_load_store", "rule_fold_invalid_load_store"
         ]
       },
       "tests": ["test/test_sym.c"]
     },
     {
       "id": "uop_mop_cleanup",
-      "tinygrad": {"path": "tinygrad/uop/movement.py", "matcher": "mop_cleanup", "rule_count": 8},
+      "tinygrad": {"path": "tinygrad/uop/movement.py", "matcher": "mop_cleanup", "rule_count": 9},
       "polygrad": {
         "path": "src/uop/movement.c",
         "matcher": "poly_mop_cleanup",
         "callbacks": [
-          "merge_adjacent_reshape", "remove_noop_reshape", "merge_permute",
-          "remove_noop_permute", "stack_of_ordered_indexes", "const_index_into_stack",
+          "merge_adjacent_shrink", "merge_adjacent_reshape", "remove_noop_reshape", "merge_permute",
+          "stack_of_ordered_indexes", "const_index_into_stack", "index_into_stack",
           "index_on_index", "index_on_shaped_index"
         ]
       },
@@ -42,81 +42,30 @@
     },
     {
       "id": "uop_symbolic_simple_local",
-      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "symbolic_simple", "rule_count": 50},
+      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "sym_simple", "rule_count": 55, "starred_expansions": {"29": ["ADD", "MUL", "MAX", "XOR", "OR", "AND"]}},
       "polygrad": {
         "path": "src/uop/symbolic.c",
         "matcher": "poly_symbolic_simple",
         "callbacks": [
           "rule_identity", "rule_identity", "rule_identity", "rule_div_self", "rule_identity",
-          "rule_div_neg1", "rule_xor_cancel", "rule_nested_mod_identity", "rule_fold_add_divmod_recombine",
-          "rule_bool_and_const", "rule_bool_or_const", "rule_identity", "rule_idempotent",
-          "rule_double_logical_not", "rule_where_bool_identity", "rule_where_bool_identity",
-          "rule_bool_cmpne_const", "rule_trunc_integral_identity", "rule_lt_self", "rule_mod_self",
-          "rule_xor_self", "rule_mul_zero", "rule_drop_redundant_low_mask",
-          "rule_drop_redundant_low_mask", "rule_cmpne_self", "rule_cast_const",
-          "rule_const_fold_unary", "rule_const_fold_binary", "rule_const_fold_ternary",
+          "rule_div_neg1", "rule_xor_cancel", "rule_nested_mod_identity",
+          "rule_fold_add_divmod_recombine", "rule_bool_and_const", "rule_bool_or_const",
+          "rule_identity", "rule_idempotent", "rule_double_logical_not", "rule_where_bool_identity",
+          "rule_where_bool_identity", "rule_bool_cmpeq_const", "rule_trunc_integral_identity",
+          "rule_self_comparison", "rule_mod_self", "rule_xor_self", "rule_mul_zero",
+          "rule_drop_redundant_low_mask", "rule_self_comparison", "rule_cast_const",
+          "rule_cast_const", "fold_const_alu", "fold_const_alu", "commit_mixed_constants",
+          "rule_assoc_fold_consts", "rule_assoc_fold_consts", "rule_assoc_fold_consts",
+          "rule_assoc_fold_consts", "rule_assoc_fold_consts", "rule_assoc_fold_consts",
           "rule_bool_mul_to_and", "rule_bool_add_to_or", "rule_bool_max_to_or",
-          "rule_zero_div_zero", "rule_zero_product_div_zero",
-          "rule_mul_reciprocal_cancel", "rule_mul_zero", "rule_cast_noop", "rule_bitcast_const",
+          "rule_zero_div_zero", "rule_mul_zero", "rule_cast_noop", "rule_bitcast_const",
           "rule_cast_roundtrip_lossless", "rule_bitcast_twice", "rule_cast_bool",
-          "rule_simplify_pow_const_exp", "rule_simplify_pow_const_base",
+          "rule_simplify_pow_const_exp", "rule_pow_one", "rule_simplify_pow_const_base",
           "rule_threefry_unpack_low", "rule_threefry_unpack_high", "rule_where_same",
-          "rule_where_const_gate", "rule_nested_where", "rule_nested_where_or"
+          "rule_where_const_gate", "rule_const_when_minmax_point", "rule_const_when_minmax_point",
+          "rule_remove_const_ranges"
         ]
       },
-      "divergence_id": "PG-DIV-061", "stage": "symbolic",
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["rule_identity"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["rule_identity"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["rule_identity"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["rule_div_self"]},
-        {"tinygrad_rule": 4, "polygrad_symbols": ["rule_identity"]},
-        {"tinygrad_rule": 5, "polygrad_symbols": ["rule_div_neg1"]},
-        {"tinygrad_rule": 6, "polygrad_symbols": ["rule_xor_cancel"]},
-        {"tinygrad_rule": 7, "polygrad_symbols": ["rule_nested_mod_identity"]},
-        {"tinygrad_rule": 8, "polygrad_symbols": ["rule_fold_add_divmod_recombine"]},
-        {"tinygrad_rule": 9, "polygrad_symbols": ["rule_bool_and_const"]},
-        {"tinygrad_rule": 10, "polygrad_symbols": ["rule_bool_or_const"]},
-        {"tinygrad_rule": 11, "polygrad_symbols": ["rule_identity"]},
-        {"tinygrad_rule": 12, "polygrad_symbols": ["rule_idempotent"]},
-        {"tinygrad_rule": 13, "polygrad_symbols": ["rule_double_logical_not"]},
-        {"tinygrad_rule": 14, "polygrad_symbols": ["rule_where_bool_identity"]},
-        {"tinygrad_rule": 15, "polygrad_symbols": ["rule_where_bool_identity"]},
-        {"tinygrad_rule": 16, "polygrad_symbols": ["rule_bool_cmpne_const"]},
-        {"tinygrad_rule": 17, "polygrad_symbols": ["rule_trunc_integral_identity"]},
-        {"tinygrad_rule": 18, "polygrad_symbols": ["rule_lt_self"]},
-        {"tinygrad_rule": 19, "polygrad_symbols": ["rule_mod_self"]},
-        {"tinygrad_rule": 20, "polygrad_symbols": ["rule_xor_self"]},
-        {"tinygrad_rule": 21, "polygrad_symbols": ["rule_mul_zero"]},
-        {"tinygrad_rule": 22, "polygrad_symbols": ["rule_drop_redundant_low_mask"]},
-        {"tinygrad_rule": 23, "polygrad_symbols": ["rule_drop_redundant_low_mask"]},
-        {"tinygrad_rule": 24, "polygrad_symbols": ["rule_cmpne_self"]},
-        {"tinygrad_rule": 25, "polygrad_symbols": ["rule_cast_const"]},
-        {"tinygrad_rule": 26, "polygrad_symbols": ["rule_const_fold_unary"]},
-        {"tinygrad_rule": 27, "polygrad_symbols": ["rule_const_fold_binary"]},
-        {"tinygrad_rule": 28, "polygrad_symbols": ["rule_const_fold_ternary"]},
-        {"tinygrad_rule": 29, "polygrad_symbols": ["rule_bool_mul_to_and"]},
-        {"tinygrad_rule": 30, "polygrad_symbols": ["rule_bool_add_to_or"]},
-        {"tinygrad_rule": 31, "polygrad_symbols": ["rule_bool_max_to_or"]},
-        {"tinygrad_rule": 32, "polygrad_symbols": ["rule_zero_div_zero"]},
-        {"tinygrad_rule": 33, "polygrad_symbols": ["rule_zero_product_div_zero"]},
-        {"tinygrad_rule": 34, "polygrad_symbols": [], "reason": "PG-DIV-061 removes the reciprocal-self product fold; no replacement rule."},
-        {"tinygrad_rule": 35, "polygrad_symbols": ["rule_mul_reciprocal_cancel"]},
-        {"tinygrad_rule": 36, "polygrad_symbols": ["rule_mul_zero"]},
-        {"tinygrad_rule": 37, "polygrad_symbols": ["rule_cast_noop"]},
-        {"tinygrad_rule": 38, "polygrad_symbols": ["rule_bitcast_const"]},
-        {"tinygrad_rule": 39, "polygrad_symbols": ["rule_cast_roundtrip_lossless"]},
-        {"tinygrad_rule": 40, "polygrad_symbols": ["rule_bitcast_twice"]},
-        {"tinygrad_rule": 41, "polygrad_symbols": ["rule_cast_bool"]},
-        {"tinygrad_rule": 42, "polygrad_symbols": ["rule_simplify_pow_const_exp"]},
-        {"tinygrad_rule": 43, "polygrad_symbols": ["rule_simplify_pow_const_base"]},
-        {"tinygrad_rule": 44, "polygrad_symbols": ["rule_threefry_unpack_low"]},
-        {"tinygrad_rule": 45, "polygrad_symbols": ["rule_threefry_unpack_high"]},
-        {"tinygrad_rule": 46, "polygrad_symbols": ["rule_where_same"]},
-        {"tinygrad_rule": 47, "polygrad_symbols": ["rule_where_const_gate"]},
-        {"tinygrad_rule": 48, "polygrad_symbols": ["rule_nested_where"]},
-        {"tinygrad_rule": 49, "polygrad_symbols": ["rule_nested_where_or"]}
-      ],
       "tests": ["test/test_sym.c"]
     },
     {
@@ -131,33 +80,38 @@
     },
     {
       "id": "uop_symbolic_local",
-      "tinygrad": {
-        "path": "tinygrad/uop/symbolic.py", "matcher": "symbolic", "rule_count": 43,
-        "starred_expansions": {"21": ["ADD", "MUL", "MAX", "OR", "AND"]}
-      },
+      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "symbolic", "rule_count": 41},
       "polygrad": {
         "path": "src/uop/symbolic.c",
         "matcher": "poly_symbolic",
         "callbacks": [
-          "rule_bool_or_logical_not", "rule_combine_mul_coefficients", "rule_combine_mul_coefficients",
-          "rule_combine_one_plus_coefficient", "rule_combine_one_plus_coefficient",
-          "rule_combine_one_plus_coefficient", "rule_add_self", "rule_add_assoc_self",
-          "rule_combine_nested_division", "rule_distribute_negated_add",
-          "rule_distribute_const_mul_over_add", "rule_where_logical_not", "rule_fold_where_closure",
-          "rule_combine_where_binary", "rule_combine_where_add_assoc",
-          "rule_combine_complementary_where", "rule_const_when_minmax_point",
-          "rule_const_when_minmax_point", "rule_where_to_max", "rule_where_to_max", "rule_max_fold",
-          "rule_assoc_fold_consts", "rule_assoc_fold_consts", "rule_assoc_fold_consts",
-          "rule_assoc_fold_consts", "rule_assoc_fold_consts", "fold_nested_floordiv_constants",
-          "rule_cmplt_add_const_bound", "rule_cmplt_mul_const_bound", "rule_cmplt_floordiv_const_bound",
-          "rule_move_const_to_end", "rule_move_const_to_end", "rule_lt_folding",
-          "rule_reverse_negative_compare", "rule_canonicalize_simplex", "rule_range_own_bound",
-          "rule_range_own_bound", "fold_lossless_nested_cast", "fold_bounded_nested_cast",
-          "rule_narrow_proven_long_binary", "rule_cast_index_add_const_to_add_casts",
-          "rule_after_canonicalize", "rule_after_end_single"
+          "rule_bool_absorb", "rule_bool_or_logical_not", "rule_combine_mul_coefficients",
+          "rule_combine_mul_coefficients", "rule_combine_one_plus_coefficient",
+          "rule_combine_one_plus_coefficient", "rule_combine_one_plus_coefficient", "rule_add_self",
+          "rule_add_assoc_self", "rule_distribute_const_mul_over_add", "rule_where_logical_not",
+          "rule_fold_where_closure", "rule_gated_nonzero", "rule_nested_where", "rule_nested_where",
+          "rule_nested_where_or", "rule_combine_where_binary", "rule_combine_where_add_assoc",
+          "rule_combine_complementary_where", "rule_where_to_max", "rule_where_to_max",
+          "rule_max_fold", "fold_nested_floordiv_constants", "rule_cmplt_add_const_bound",
+          "rule_cmplt_floordiv_const_bound", "rule_move_const_to_end", "rule_move_const_to_end",
+          "rule_lt_folding", "rule_reverse_negative_compare", "rule_reverse_negative_compare",
+          "rule_canonicalize_simplex", "rule_range_own_bound", "rule_range_own_bound",
+          "fold_lossless_nested_cast", "fold_bounded_nested_cast", "rule_narrow_proven_long_binary",
+          "rule_cast_index_add_const_to_add_casts", "rule_after_canonicalize", "rule_dead_end",
+          "rule_after_end_single", "rule_end_noop"
         ]
       },
       "tests": ["test/test_sym.c"]
+    },
+    {
+      "id": "uop_uncast_const",
+      "tinygrad": {"path": "tinygrad/uop/weak.py", "matcher": "pm_uncast_const", "rule_count": 1},
+      "polygrad": {
+        "path": "src/uop/weak.c",
+        "matcher": "poly_pm_uncast_const",
+        "callbacks": ["uncast_const"]
+      },
+      "tests": ["test/test_sym.c", "test/test_codegen.c"]
     },
     {
       "id": "uop_div_and_mod_symbolic",
@@ -181,45 +135,37 @@
     },
     {
       "id": "uop_sym_local",
-      "divergence_id": "PG-DIV-060", "stage": "symbolic",
-      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "sym", "rule_count": 17},
+      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "sym", "rule_count": 10},
       "polygrad": {
         "path": "src/uop/symbolic.c",
         "matcher": "poly_sym",
         "callbacks": [
-          "sym_reorder_alu_stack", "sym_unary_const_where", "xpow_rewrite", "sym_store_noop",
-          "sym_gate_store", "sym_store_noop", "sym_gate_store", "rule_reciprocal_square",
-          "rule_reciprocal_cube", "rule_reciprocal_const_factor",
+          "xpow_rewrite", "sym_store_noop", "sym_gate_store", "sym_gate_store", "sym_gate_store",
           "rule_reciprocal_product_one_minus", "rule_reciprocal_product_scaled_one_minus",
-          "rule_reciprocal_product_sum", "rule_sym_reduce_mul_chain", "rule_sym_reduce_mul_chain",
-          "sym_distribute_negated_add", "rule_sym_distribute_weak_mul_over_add"
+          "rule_reciprocal_product_sum", "rule_sym_reduce_mul_chain",
+          "rule_sym_distribute_weak_mul_over_add"
         ]
       },
       "tests": ["test/test_sym.c"]
     },
     {
       "id": "uop_clean_up_group_sink",
-      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "pm_clean_up_group_sink", "rule_count": 2},
+      "tinygrad": {"path": "tinygrad/uop/symbolic.py", "matcher": "pm_clean_up_group_sink", "rule_count": 1},
       "polygrad": {
         "path": "src/uop/symbolic.c",
         "matcher": "poly_pm_clean_up_group_sink",
-        "callbacks": ["rule_group_singleton", "rule_clean_up_group_sink"]
+        "callbacks": ["rule_clean_up_group_sink"]
       },
       "tests": ["test/test_sym.c"]
     },
     {
-      "id": "codegen_expander2",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "expander2", "rule_count": 3},
+      "id": "codegen_expander",
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "expander", "rule_count": 3},
       "polygrad": {
         "path": "src/codegen/codegen.c",
-        "matcher": "poly_pm_expander2",
+        "matcher": "poly_pm_expander",
         "callbacks": ["poly_expand_reduce", "poly_expand_range", "poly_expand_wmma"]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["poly_expand_reduce"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["poly_expand_range"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["poly_expand_wmma"]}
-      ],
       "tests": ["test/test_codegen.c"]
     },
     {
@@ -252,37 +198,35 @@
     },
     {
       "id": "codegen_devectorizer2",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "devectorizer2", "rule_count": 8},
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "devectorizer2", "rule_count": 6},
       "polygrad": {
         "path": "src/codegen/codegen.c",
         "matcher": "poly_devectorizer2",
         "callbacks": [
           "poly_do_devectorize", "poly_empty_index", "poly_do_stack_wmma",
-          "poly_index_buffer_stack", "poly_index_buffer_reshape", "poly_reshape_void",
-          "poly_reshape_single_to_scalar", "poly_expand_scalar_to_stack"
+          "poly_reshape_single_to_scalar", "poly_index_stack_value", "bool_access"
         ]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["poly_do_devectorize"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["poly_empty_index"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["poly_do_stack_wmma"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["poly_index_buffer_stack"]},
-        {"tinygrad_rule": 4, "polygrad_symbols": ["poly_index_buffer_reshape"]},
-        {"tinygrad_rule": 5, "polygrad_symbols": ["poly_reshape_void"]},
-        {"tinygrad_rule": 6, "polygrad_symbols": ["poly_reshape_single_to_scalar"]},
-        {"tinygrad_rule": 7, "polygrad_symbols": ["poly_expand_scalar_to_stack"]}
-      ],
       "tests": ["test/test_codegen.c"]
     },
     {
-      "id": "codegen_ew_devectorizer",
-      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "ew_devectorizer", "rule_count": 1},
+      "id": "codegen_bool_storage",
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_bool_storage", "rule_count": 1},
       "polygrad": {
         "path": "src/codegen/codegen.c",
-        "matcher": "poly_ew_devectorizer",
-        "callbacks": ["poly_do_devectorize"]
+        "matcher": "early_symbolic",
+        "callbacks": ["byte_storage"]
       },
-      "mapping": [{"tinygrad_rule": 0, "polygrad_symbols": ["poly_do_devectorize"]}],
+      "tests": ["test/test_codegen.c"]
+    },
+    {
+      "id": "codegen_prepare_alu",
+      "tinygrad": {"path": "tinygrad/codegen/__init__.py", "matcher": "pm_prepare_alu", "rule_count": 2},
+      "polygrad": {
+        "path": "src/codegen/codegen.c",
+        "matcher": "poly_pm_prepare_alu",
+        "callbacks": ["guard_zero_divisor", "rule_cast_float_alu_operand"]
+      },
       "tests": ["test/test_codegen.c"]
     },
     {
@@ -391,24 +335,15 @@
     },
     {
       "id": "codegen_late_gater",
-      "tinygrad": {"path": "tinygrad/codegen/late/gater.py", "matcher": "pm_move_gates_from_index", "rule_count": 6},
+      "tinygrad": {"path": "tinygrad/codegen/late/gater.py", "matcher": "pm_move_gates_from_index", "rule_count": 5},
       "polygrad": {
         "path": "src/codegen/late/gater.c",
         "matcher": "poly_pm_move_gates_from_index",
         "callbacks": [
-          "move_gated_image_index_to_load", "move_gated_image_index_to_store",
-          "move_gated_index_to_load", "move_gated_index_to_store",
-          "move_where_gated_load", "move_where_reverse_gated_load"
+          "move_after_gate", "merge_invalid_gates", "move_index_gate", "move_index_gate",
+          "move_where_load"
         ]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["move_gated_image_index_to_load"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["move_gated_image_index_to_store"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["move_gated_index_to_load"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["move_gated_index_to_store"]},
-        {"tinygrad_rule": 4, "polygrad_symbols": ["move_where_gated_load"]},
-        {"tinygrad_rule": 5, "polygrad_symbols": ["move_where_reverse_gated_load"]}
-      ],
       "tests": ["test/test_codegen.c"]
     },
     {
@@ -440,144 +375,85 @@
     },
     {
       "id": "codegen_simplify_add_image",
-      "divergence_id": "PG-DIV-029",
-      "stage": "codegen",
-      "tinygrad": {"path": "tinygrad/codegen/late/coalesce.py", "matcher": "pm_simplify_add_image", "rule_count": 4},
+      "tinygrad": {"path": "tinygrad/codegen/late/coalesce.py", "matcher": "pm_simplify_add_image", "rule_count": 2},
       "polygrad": {
         "path": "src/codegen/late/coalesce.c",
         "matcher": "poly_pm_simplify_add_image",
-        "callbacks": [
-          "poly_transform_to_image", "poly_image_load_to_float",
-          "poly_image_store_to_float"
-        ]
+        "callbacks": ["poly_transform_to_image", "poly_image_store_to_float"]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["poly_transform_to_image"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["poly_image_load_to_float"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["poly_image_store_to_float"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["poly_image_store_to_float", "image_store_value"]}
-      ],
       "tests": ["test/test_codegen.c"]
     },
     {
       "id": "float_dtype_decomposition",
-      "tinygrad": {
-        "path": "tinygrad/codegen/decomp/dtype.py",
-        "matcher": "pm_float_decomp",
-        "rule_count": 11
-      },
+      "tinygrad": {"path": "tinygrad/codegen/decomp/dtype.py", "matcher": "pm_float_decomp", "rule_count": 9},
       "polygrad": {
         "path": "src/codegen/decomp/dtype.c",
         "matcher": "poly_pm_float_decomp",
         "callbacks": [
-          "float_define", "float_index", "float_load", "float_bitcast_load",
-          "float_bitcast_from", "float_bitcast_to", "float_cast", "float_const",
-          "float_op", "float_store_bitcast", "float_store"
+          "float_define", "float_index", "float_load", "float_bitcast_load", "float_bitcast_from",
+          "float_bitcast_to", "float_cast", "float_op", "float_store"
         ]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["float_define"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["float_index"]},
-        {"tinygrad_rule": 2, "polygrad_symbols": ["float_load"]},
-        {"tinygrad_rule": 3, "polygrad_symbols": ["float_bitcast_load"]},
-        {"tinygrad_rule": 4, "polygrad_symbols": ["float_bitcast_from"]},
-        {"tinygrad_rule": 5, "polygrad_symbols": ["float_bitcast_to"]},
-        {"tinygrad_rule": 6, "polygrad_symbols": ["float_cast"]},
-        {"tinygrad_rule": 7, "polygrad_symbols": ["float_const"]},
-        {"tinygrad_rule": 8, "polygrad_symbols": ["float_op"]},
-        {"tinygrad_rule": 9, "polygrad_symbols": ["float_store_bitcast"]},
-        {"tinygrad_rule": 10, "polygrad_symbols": ["float_store"]}
-      ],
-      "tests": [
-        "test/test_f16.c",
-        "test/test_codegen.c"
-      ],
-      "historical_evidence": [
-        "temp/reference_upgrade_20260828_tg_python_f16_probe.py",
-        "temp/reference_upgrade_20260829_float_decomp_correspondence.md"
-      ]
+      "tests": ["test/test_f16.c", "test/test_codegen.c"]
     },
     {
       "id": "long_dtype_decomposition",
-      "divergence_id": "PG-DIV-072", "stage": "codegen",
+      "divergence_id": "PG-DIV-072",
+      "stage": "codegen",
       "notes": "long_index also narrows literal-masked coordinates that fit in a signed word when emulating long. The original tagged buffer indexing rule remains in the same callback.",
-      "tinygrad": {
-        "path": "tinygrad/codegen/decomp/dtype.py",
-        "matcher": "pm_long_decomp",
-        "rule_count": 12
-      },
+      "tinygrad": {"path": "tinygrad/codegen/decomp/dtype.py", "matcher": "pm_long_decomp", "rule_count": 9},
       "polygrad": {
         "path": "src/codegen/decomp/dtype.c",
         "matcher": "poly_pm_long_decomp",
         "callbacks": [
-          "long_define", "long_index", "long_store", "long_comparison",
-          "long_cast_long", "long_cast_to", "long_cast_from", "long_shift",
-          "long_where", "long_alu", "long_load", "long_const"
+          "long_commit_weak", "long_define", "long_index", "long_store", "long_comparison",
+          "long_cast_from", "long_load", "long_const", "long_cast_to", "long_alu"
         ]
       },
       "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["long_define"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["long_index"]},
+        {"tinygrad_rule": 0, "polygrad_symbols": ["long_commit_weak"]},
+        {"tinygrad_rule": 1, "polygrad_symbols": ["long_define", "long_index"]},
         {"tinygrad_rule": 2, "polygrad_symbols": ["long_store"]},
         {"tinygrad_rule": 3, "polygrad_symbols": ["long_comparison"]},
-        {"tinygrad_rule": 4, "polygrad_symbols": ["long_cast_long"]},
-        {"tinygrad_rule": 5, "polygrad_symbols": ["long_cast_to"]},
-        {"tinygrad_rule": 6, "polygrad_symbols": ["long_cast_from"]},
-        {"tinygrad_rule": 7, "polygrad_symbols": ["long_shift"]},
-        {"tinygrad_rule": 8, "polygrad_symbols": ["long_where"]},
-        {"tinygrad_rule": 9, "polygrad_symbols": ["long_alu"]},
-        {"tinygrad_rule": 10, "polygrad_symbols": ["long_load"]},
-        {"tinygrad_rule": 11, "polygrad_symbols": ["long_const"]}
+        {"tinygrad_rule": 4, "polygrad_symbols": ["long_cast_from"]},
+        {"tinygrad_rule": 5, "polygrad_symbols": ["long_load"]},
+        {"tinygrad_rule": 6, "polygrad_symbols": ["long_const"]},
+        {"tinygrad_rule": 7, "polygrad_symbols": ["long_cast_to"]},
+        {"tinygrad_rule": 8, "polygrad_symbols": ["long_alu"]}
       ],
-      "tests": [
-        "test/test_codegen.c",
-        "test/test_bigint.c"
-      ],
-      "historical_evidence": [
-        "temp/tg_long_decomp_rows_probe_20260829.py",
-        "temp/pg_long_decomp_rows_probe_20260829.c",
-        "temp/reference_upgrade_20260829_long_decomp_correspondence.md"
-      ]
+      "tests": ["test/test_codegen.c", "test/test_bigint.c"]
     },
     {
       "id": "dtype_decomposition_outer",
-      "tinygrad": {
-        "path": "tinygrad/codegen/decomp/dtype.py",
-        "matcher": "pm_dtype_decomps",
-        "rule_count": 2
-      },
+      "tinygrad": {"path": "tinygrad/codegen/decomp/dtype.py", "matcher": "pm_dtype_decomps", "rule_count": 1},
       "polygrad": {
         "path": "src/codegen/decomp/dtype.c",
         "matcher": "poly_pm_dtype_decomps",
-        "callbacks": ["detect_dtype_decomp", "do_dtype_decomps"]
+        "callbacks": ["do_dtype_decomps"]
       },
-      "mapping": [
-        {"tinygrad_rule": 0, "polygrad_symbols": ["detect_dtype_decomp"]},
-        {"tinygrad_rule": 1, "polygrad_symbols": ["do_dtype_decomps"]}
-      ],
       "tests": ["test/test_codegen.c", "test/test_wasm.c"]
     }
   ],
   "matcher_aggregates": [
     {
       "id": "symbolic_simple",
-      "rule_count": 71,
+      "rule_count": 79,
       "components": ["uop_data_invalid", "uop_symbolic_simple_local", "uop_mop_cleanup"]
     },
     {
       "id": "symbolic",
-      "rule_count": 118,
+      "rule_count": 125,
       "components": [
         "uop_data_invalid", "uop_symbolic_simple_local", "uop_mop_cleanup",
-        "uop_commutative", "uop_symbolic_local", "uop_div_and_mod_symbolic"
+        "uop_commutative", "uop_symbolic_local", "uop_div_and_mod_symbolic", "uop_uncast_const"
       ]
     },
     {
       "id": "sym",
-      "rule_count": 139,
+      "rule_count": 138,
       "components": [
         "uop_data_invalid", "uop_symbolic_simple_local", "uop_mop_cleanup",
-        "uop_commutative", "uop_symbolic_local", "uop_div_and_mod_symbolic",
+        "uop_commutative", "uop_symbolic_local", "uop_div_and_mod_symbolic", "uop_uncast_const",
         "uop_simplify_valid", "uop_sym_local", "uop_clean_up_group_sink"
       ]
     }

@@ -64,6 +64,20 @@ def compare_case(name, tc, pc, entries):
     return result
 
 
+def compare_uops(reference, candidate, entries):
+    if not reference or not candidate or reference.keys() != candidate.keys():
+        raise RuntimeError("UOp contract sets differ")
+    reviewed = {}
+    for name, graph in reference.items():
+        if graph == candidate[name]:
+            continue
+        entry = graph_compare.reviewed_graph_pair(entries, f"uop.{name}", "tensor", graph, candidate[name])
+        if not entry:
+            raise RuntimeError(f"UOp contracts differ: {name}")
+        reviewed[name] = entry
+    return reviewed
+
+
 def public_inventory(reference, candidate):
     # A wider signature may accept all reference calls. Keep the inventory
     # separate from both the explicit signature checks and runtime comparisons.
@@ -106,19 +120,17 @@ def main():
             mismatches.append(f"{name}: tinygrad {expected}, polygrad {actual}")
     if mismatches:
         raise RuntimeError("public API signatures differ\n" + "\n".join(mismatches))
-    if not tg.get("uop_contracts") or tg["uop_contracts"] != pg.get("uop_contracts"):
-        names = tg.get("uop_contracts", {}).keys() | pg.get("uop_contracts", {}).keys()
-        failures = [k for k in sorted(names) if tg["uop_contracts"].get(k) != pg["uop_contracts"].get(k)]
-        raise RuntimeError(f"UOp contracts differ: {failures}")
     entries = graph_compare.validate_register(
         graph_compare.load(ROOT / "test/fixtures/parity_divergences.json"),
         ROOT / "references/tinygrad_latest",
     )
 
+    reviewed = compare_uops(tg.get("uop_contracts"), pg.get("uop_contracts"), entries)
     report = {"schema_version": 1, "reference_commit": commit, "cases": {},
               "matching_signatures": len(tg["signatures"]),
               "tensor_api": public_inventory(tg["tensor_api"], pg["tensor_api"]),
-              "matching_uop_contracts": len(tg["uop_contracts"]),
+              "matching_uop_contracts": len(tg["uop_contracts"]) - len(reviewed),
+              "uop_divergences": reviewed,
               "uop_api": public_inventory(tg["uop_api"], pg["uop_api"]),
               "summary": {"pass": 0, "fail": 0}}
     for name in sorted(tg["cases"]):

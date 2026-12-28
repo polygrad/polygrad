@@ -11,7 +11,7 @@ from onnx import TensorProto as T, helper as h, numpy_helper as nh
 import onnxruntime as ort
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'references/tinygrad_014'))
+sys.path.insert(0, str(ROOT / 'references/tinygrad_latest'))
 from tinygrad.nn.onnx import OnnxRunner
 
 

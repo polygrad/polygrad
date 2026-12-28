@@ -70,7 +70,7 @@ def worker(args):
         from tinygrad import Tensor, Variable, TinyJit, dtypes
         from tinygrad.nn.state import load_state_dict, safe_load
         from extra.models.llama import Transformer, convert_from_huggingface
-        assert Path(tinygrad.__file__).resolve().is_relative_to((ROOT / 'references/tinygrad_014').resolve())
+        assert Path(tinygrad.__file__).resolve().is_relative_to((ROOT / 'references/tinygrad_latest').resolve())
         net = Transformer(dim=cfg['hidden_size'], hidden_dim=cfg['intermediate_size'],
                           n_heads=cfg['num_attention_heads'], n_kv_heads=cfg['num_key_value_heads'],
                           n_layers=cfg['num_hidden_layers'], norm_eps=cfg['rms_norm_eps'],
@@ -169,7 +169,7 @@ def main():
         for pair in range(args.pairs):
             runs = {}
             for engine in (['tinygrad', 'polygrad'] if pair % 2 == 0 else ['polygrad', 'tinygrad']):
-                env['PYTHONPATH'] = str(ROOT / ('py' if engine == 'polygrad' else 'references/tinygrad_014'))
+                env['PYTHONPATH'] = str(ROOT / ('py' if engine == 'polygrad' else 'references/tinygrad_latest'))
                 command = [sys.executable, str(Path(__file__).resolve()), '--worker', engine,
                            '--device', args.device, '--capacity', str(args.capacity), '--chunk', str(args.chunk),
                            '--warmup', str(args.warmup), '--repeats', str(args.repeats),
@@ -189,13 +189,13 @@ def main():
             rows.append(runs)
             print({key:round(runs['polygrad'][key] / runs['tinygrad'][key], 3) for key in ('prefill_us','decode_us')}, flush=True)
     report = dict(device=args.device, capacity=args.capacity, chunk=args.chunk, cache_dtype='float32',
-                  reference='tinygrad_014/extra/models/llama.py', host_tokens_and_logits=True,
+                  reference='tinygrad_latest/extra/models/llama.py', host_tokens_and_logits=True,
                   includes_sampling=False, pairs=rows,
                   median_pg_over_tg={key:statistics.median(r['polygrad'][key] / r['tinygrad'][key] for r in rows)
                                      for key in ('prefill_us', 'decode_us')})
     report['sha256'] = {path:hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in
                         ('build/libpolygrad.so', 'test/fixtures/llama.json', 'bench/bench_kv.py',
-                         'references/tinygrad_014/extra/models/llama.py')}
+                         'references/tinygrad_latest/extra/models/llama.py')}
     if args.checkpoint:
         report['checkpoint'] = str(args.checkpoint)
         report['checkpoint_sha256'] = {name:hashlib.sha256((args.checkpoint / name).read_bytes()).hexdigest()

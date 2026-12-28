@@ -6,10 +6,10 @@ import subprocess
 from bench import bench_hlb_cifar as hlb
 
 
-def test_hlb_uses_release014_reference_with_unchanged_workload():
+def test_hlb_uses_release015_reference():
     assert hlb.TINYGRAD == hlb.ROOT / "references" / "tinygrad_latest"
-    assert hlb.EXPECTED_TINYGRAD_COMMIT == "6f87158d77f66a36d5f8bbe915170b24e2acabe8"
-    assert hlb.EXPECTED_HLB_SHA256 == "9d692a09c52219f274c26199a6a1cb0143a1c004e019f5e563a06dd3480363ba"
+    assert hlb.EXPECTED_TINYGRAD_COMMIT == "c93099d08dd844e304a6aceeaf74ef57faa5d2ed"
+    assert hlb.EXPECTED_HLB_SHA256 == "43980eda992245a93a5bd65e280473b6b048352958209e20bacf85b577ca9a0e"
 
 
 @pytest.mark.parametrize('target', ['bench-hlb-cuda-semantic', 'bench-hlb-cuda-timing'])
@@ -355,12 +355,12 @@ def test_instrumented_one_call_run_is_not_benchmark_ready():
 
 
 @pytest.mark.parametrize("mode", ["semantic", "timing"])
-def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypatch, mode):
+def test_hlb_schedule_difference_is_scoped(tmp_path, monkeypatch, mode):
     import copy
 
     # Source-locked pin and the exact joint effect of the approved corrections.
-    eager = {"kernel_count": 189, "global_mem": 749818116, "global_ops": 75322305825}
-    replay = {"kernel_count": 5, "global_mem": 749220508, "global_ops": 75316208777}
+    eager = {"kernel_count": 174, "global_mem": 715305132, "global_ops": 81538195643}
+    replay = {"kernel_count": 155, "global_mem": 714510988, "global_ops": 81531849779}
     config = hlb.SEMANTIC_CONFIG if mode == "semantic" else hlb.TIMING_CONFIG
     tinygrad = timing_result()
     tinygrad.update({
@@ -374,10 +374,10 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     if mode == "semantic":
         tinygrad["steps"] = tinygrad["steps"][:1]
     polygrad = copy.deepcopy(tinygrad)
-    polygrad["counters"].update(kernel_count=172, global_mem=751975316, global_ops=76135699601)
+    polygrad["counters"].update(kernel_count=163, global_mem=751975148, global_ops=76104245435)
     for window in polygrad["timing_windows"]:
         window["counters"].update(polygrad["counters"] if window["step"] == 0 else
-                                  {"kernel_count": 4, "global_mem": 751377708, "global_ops": 76129602553})
+                                  {"kernel_count": 150, "global_mem": 751377668, "global_ops": 76098563123})
 
     for engine in ("tinygrad", "polygrad"):
         root = tmp_path / engine
@@ -398,8 +398,9 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     # both count and traffic) was reset to the raw pin. Test every hybrid tuple.
     from itertools import combinations
     fields = ("kernel_count", "global_mem", "global_ops")
-    # Reject both omitting the stored-value fix and copying every pool window.
-    for stale in ((170, 749812628, 76138091665), (178, 833502100, 76145235089)):
+    # Neither the v0.14 tuples nor dropping all self-read stages is approved.
+    for stale in ((170, 749812628, 76138091665), (178, 833502100, 76145235089),
+                  (172, 751975316, 76135699601), (149, 717265644, 76104245435)):
         changed = copy.deepcopy(polygrad)
         counters = changed["counters"] if mode == "semantic" else changed["timing_windows"][0]["counters"]
         counters.update(zip(fields, stale))
@@ -415,7 +416,7 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     result = check(polygrad)
     assert not result["findings"], result["findings"]
     records = [result] if mode == "semantic" else result["steps"]
-    assert all(record["approved_schedule_difference"] == "PG-DIV-043, PG-DIV-061, PG-DIV-070, PG-DIV-088"
+    assert all(record["approved_schedule_difference"] == "PG-DIV-070, PG-DIV-088, PG-DIV-125"
                for record in records)
     # The raw inequality must remain visible; approval is not numeric equality.
     assert not records[0]["counters"]["kernel_count"]["equal"]
@@ -427,6 +428,10 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
         assert check(changed)["findings"], field
     assert check(polygrad, {**config, "BS": "64"})["findings"]
     if mode == "timing":
+        for stale in ((4, 751377708, 76129602553), (136, 716668164, 76098563123)):
+            changed = copy.deepcopy(polygrad)
+            changed["timing_windows"][-1]["counters"].update(zip(fields, stale))
+            assert check(changed)["findings"], stale
         for index in range(len(hlb.TIMING_PHASES)):
             for field in fields:
                 changed = copy.deepcopy(polygrad)
@@ -442,10 +447,11 @@ def test_indexed_store_backport_counter_difference_is_scoped(tmp_path, monkeypat
     policy_path = tmp_path / "test/fixtures/parity_divergences.json"
     policy_path.parent.mkdir(parents=True)
     monkeypatch.setattr(hlb, "ROOT", tmp_path)
-    for divergence in ("PG-DIV-043", "PG-DIV-061", "PG-DIV-070", "PG-DIV-088"):
-        for field, value in (("status", "open_debt"), ("stages", ["value"]), ("upstream_commits", [])):
-            if divergence in ("PG-DIV-070", "PG-DIV-088") and field == "upstream_commits":
-                continue  # Local corrections have no upstream commit.
+    for divergence in ("PG-DIV-070", "PG-DIV-088", "PG-DIV-125"):
+        changes = [("status", "open_debt"), ("stages", ["value"])]
+        if divergence == "PG-DIV-125":
+            changes.extend([("stages", ["rangeify"]), ("stages", ["schedule"])])
+        for field, value in changes:
             revoked = copy.deepcopy(registry)
             row = next(row for row in revoked["entries"] if row["id"] == divergence)
             row[field] = value

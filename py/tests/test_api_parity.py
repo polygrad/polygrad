@@ -851,7 +851,7 @@ print(json.dumps(list(islice(model.generate([1, 4, 7], chunk_size=int(sys.argv[3
 '''
     python = shlex.split(os.environ.get('PARITY_PY', str(root / 'references/.venv-tinygrad-py311/bin/python')))
     env = {k: v for k, v in os.environ.items() if k not in ('DEV', 'POLY_DEV', 'DEBUG', 'POLY_DEBUG')}
-    env.update(PYTHONPATH=str(root / 'references/tinygrad_014'), DEV='CPU', DEBUG='0')
+    env.update(PYTHONPATH=str(root / 'references/tinygrad_latest'), DEV='CPU', DEBUG='0')
     result = subprocess.run([*python, '-c', script, json.dumps(config), str(weights_path), str(chunk)],
                             env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr

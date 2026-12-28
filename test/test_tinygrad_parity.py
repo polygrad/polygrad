@@ -526,10 +526,12 @@ def evaluate_tinygrad_case(case_builder: CaseBuilder) -> np.ndarray:
     return _concat_outputs(outputs)
 
 
-def extract_tinygrad_kernels(case_builder: CaseBuilder, optimize: bool = True, renderer=None) -> dict:
+def schedule_tinygrad_case(case_builder: CaseBuilder):
     outputs = _to_output_tuple(case_builder())
-    linear_schedule = outputs[0].schedule_linear(*outputs[1:])
+    return outputs[0].schedule_linear(*outputs[1:])
 
+
+def extract_tinygrad_kernels(linear_schedule, optimize: bool = True, renderer=None, *, before_abi=False) -> dict:
     if renderer is None:
         renderer = ClangRenderer(_cpu_target())
     kernels = []
@@ -542,6 +544,8 @@ def extract_tinygrad_kernels(case_builder: CaseBuilder, optimize: bool = True, r
             continue
         if optimize:
             program = to_program(ast, renderer)
+            if before_abi:
+                program = ir_backport.before_packing(ast, renderer, program)
             ops = _program_linear_ops(program)
         else:
             rw = full_rewrite_to_sink(ast, renderer, optimize=False)
@@ -565,6 +569,8 @@ def _ops_window(ops: list[str], idx: int, radius: int = 3) -> str:
 
 
 def compare_kernel_reports(polygrad: dict, tiny: dict) -> tuple[bool, str]:
+    if len(polygrad["kernels"]) != polygrad["n_kernels"]:
+        return False, "Polygrad kernel count disagrees with its kernel list"
     if len(tiny["kernels"]) != tiny["n_kernels"]:
         return False, "reference kernel count disagrees with its kernel list"
     if polygrad["n_kernels"] != tiny["n_kernels"]:
@@ -661,6 +667,7 @@ def main() -> int:
     if cpu_ir:
         register = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
         ir_backport.require_pin(TG_ROOT, register["reference"]["commit"])
+        ir_backport.require_abi(register)
 
     if args.cuda:
         import subprocess as _sp
@@ -679,6 +686,7 @@ def main() -> int:
 
     failures: list[tuple[str, str]] = []
     ir_diverged: list[tuple[str, str]] = []
+    abi_passed = 0
     secondary_cases = []
     passed = 0
 
@@ -727,7 +735,8 @@ def main() -> int:
             continue
 
         try:
-            tiny_report = extract_tinygrad_kernels(builder, optimize=not args.no_opt, renderer=renderer)
+            schedule = schedule_tinygrad_case(builder)
+            tiny_report = extract_tinygrad_kernels(schedule, optimize=not args.no_opt, renderer=renderer)
         except Exception as exc:  # noqa: BLE001
             failures.append((case, f"tinygrad kernel extraction error: {exc}"))
             print(f"[FAIL] {case} kernel extraction error")
@@ -740,7 +749,18 @@ def main() -> int:
         if ir_match:
             passed += 1
             print(f"[PASS] {case:<22} ({kernel_summary(polygrad_report)})")
-        elif cpu_ir and case in ir_backport.CASES:
+            continue
+        if cpu_ir and not args.no_opt:
+            print(f"[PACKED_DIVERGE] {case}: {ir_msg}")
+            direct = extract_tinygrad_kernels(schedule, renderer=renderer, before_abi=True)
+            if args.dump:
+                dump_ops(f"{case} pre-ABI", polygrad_report, direct)
+            ir_match, ir_msg = compare_kernel_reports(polygrad_report, direct)
+            if ir_match:
+                abi_passed += 1
+                print(f"[PASS_PRE_ABI] {case}: exact IR before argument packing")
+                continue
+        if cpu_ir and case in ir_backport.CASES:
             print(f"[PIN_DIVERGE] {case}: {ir_msg}")
             secondary_cases.append((case, polygrad_report))
         else:
@@ -775,10 +795,10 @@ def main() -> int:
     if args.mode == "values":
         print(f"\nSummary: {passed} passed, {len(failures)} failed, {total} total")
     else:
-        if secondary_cases:
-            print(f"IR matches: {passed} exact pin, {secondary_passed} exact {ir_backport.SECONDARY}")
+        if cpu_ir:
+            print(f"IR matches: {passed} exact pin, {abi_passed} exact before packing, {secondary_passed} exact {ir_backport.SECONDARY}")
         print(
-            f"\nSummary: {passed + secondary_passed} passed, {len(ir_diverged)} ir_diverge, "
+            f"\nSummary: {passed + abi_passed + secondary_passed} passed, {len(ir_diverged)} ir_diverge, "
             f"{len(failures)} failed, {total} total"
         )
 
@@ -805,6 +825,7 @@ if __name__ == "__main__":
         if opt not in {"opt", "no-opt"} or not cases or not set(cases) <= ir_backport.CASES:
             raise ValueError("invalid secondary IR request")
         with pathlib.Path(output).open("x") as stream:
-            json.dump({case: extract_tinygrad_kernels(CASES[case], optimize=opt == "opt") for case in cases}, stream)
+            json.dump({case: extract_tinygrad_kernels(schedule_tinygrad_case(CASES[case]), optimize=opt == "opt",
+                                                       before_abi=True) for case in cases}, stream)
         raise SystemExit(0)
     raise SystemExit(main())

@@ -1478,10 +1478,10 @@ explicitly on every backend.
 
 Inside a custom kernel, use `value.reduce(k, arg=Ops.ADD)` to sum over an
 explicit reduction range `k`. Import `Ops` from `polygrad.uop.ops`.
-The [Tinygrad operation form](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/uop/ops.py#L649-L652)
+The [Tinygrad operation form](https://github.com/tinygrad/tinygrad/blob/c93099d08dd844e304a6aceeaf74ef57faa5d2ed/tinygrad/uop/ops.py#L638-L641)
 and `arg=(Ops.ADD, 0)` build the same reduction as `op="ADD"`.
 Use `ADD`, `MUL` or `MAX` for executable reductions, matching
-[Tinygrad's reduction group](https://github.com/tinygrad/tinygrad/blob/6f87158d77f66a36d5f8bbe915170b24e2acabe8/tinygrad/uop/__init__.py#L132).
+[Tinygrad's reduction group](https://github.com/tinygrad/tinygrad/blob/c93099d08dd844e304a6aceeaf74ef57faa5d2ed/tinygrad/uop/__init__.py#L133).
 The tuple's second element must be zero because this API takes explicit ranges.
 
 An empty option list (`opts_to_apply=()`) disables automatic scheduling choices while

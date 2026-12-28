@@ -30,8 +30,8 @@ TINYGRAD = ROOT / "references" / "tinygrad_latest"
 DEFAULT_PYTHON = ROOT / "references" / ".venv-tinygrad-py311" / "bin" / "python"
 DEFAULT_LIB = ROOT / "build" / "libpolygrad.so"
 RESULT_PREFIX = "HLB_RESULT "
-EXPECTED_TINYGRAD_COMMIT = "6f87158d77f66a36d5f8bbe915170b24e2acabe8"
-EXPECTED_HLB_SHA256 = "9d692a09c52219f274c26199a6a1cb0143a1c004e019f5e563a06dd3480363ba"
+EXPECTED_TINYGRAD_COMMIT = "c93099d08dd844e304a6aceeaf74ef57faa5d2ed"
+EXPECTED_HLB_SHA256 = "43980eda992245a93a5bd65e280473b6b048352958209e20bacf85b577ca9a0e"
 MAX_RTOL = 1e-5
 MAX_ATOL = 1e-5
 EXPECTED_FORWARD_KEYS = {"whitening", "input", "logits"}
@@ -594,7 +594,7 @@ def exact_npz(reference: Path, subject: Path, label: str) -> tuple[list[str], di
 def pinned_divergences() -> list[dict[str, Any]]:
     registry = json.loads((ROOT / "test/fixtures/parity_divergences.json").read_text())
     # Requalify the filter and counter tuples before moving the reference.
-    if registry["reference"]["commit"] != "6f87158d77f66a36d5f8bbe915170b24e2acabe8":
+    if registry["reference"]["commit"] != EXPECTED_TINYGRAD_COMMIT:
         return []
     return registry["entries"]
 
@@ -899,22 +899,17 @@ def approved_schedule_difference(
     tinygrad: dict[str, Any], polygrad: dict[str, Any],
     config: dict[str, str], phase: str,
 ) -> str | None:
-    # PG-DIV-043 stages Tensor._next_counter's two uint32 words before updating
-    # them for randperm: one extra eager launch, 8 bytes read + 8 written.
-    # PG-DIV-061 retains floating zero products, increasing estimated ops.
-    # PG-DIV-070 changes the length-32 argsort in randperm: 22 -> 2 kernels,
-    # 5504 fewer bytes and 6288 fewer ops than the old eager schedule. CUDA
-    # graph replay counts the captured batches and saves one reported launch.
-    # PG-DIV-088 shares the three pool inputs. The arithmetic spatial max
-    # still needs a stored input and its own reduction (+2 eager launches).
+    # Replay counts kernels inside CUDA graphs. Compared with v0.15, augmentation
+    # saves 21, the final spatial max adds two and coupled-write staging adds 14.
+    # The different padded convolutions also change estimated operation counts.
     if config not in (SEMANTIC_CONFIG, TIMING_CONFIG):
         return None
     if phase == "eager":
-        expected = (189, 749818116, 75322305825)
-        corrected = (172, 751975316, 76135699601)
+        expected = (174, 715305132, 81538195643)
+        corrected = (163, 751975148, 76104245435)
     elif config == TIMING_CONFIG and phase in TIMING_PHASES[1:]:
-        expected = (5, 749220508, 75316208777)
-        corrected = (4, 751377708, 76129602553)
+        expected = (155, 714510988, 81531849779)
+        corrected = (150, 751377668, 76098563123)
     else:
         return None
     names = ("kernel_count", "global_mem", "global_ops")
@@ -922,20 +917,12 @@ def approved_schedule_difference(
        tuple(polygrad.get(name) for name in names) != corrected:
         return None
     entries = pinned_divergences()
-    for divergence, stage, commit in (
-        ("PG-DIV-043", "rangeify", "f0abe5fa732e6e6afbad199692c0eb93ed6e8ce2"),
-        ("PG-DIV-061", "codegen", "9972be777071b1a306143e1ca79eb393ba554b26"),
-    ):
+    required = {"PG-DIV-070": {"tensor"}, "PG-DIV-088": {"tensor"}, "PG-DIV-125": {"rangeify", "schedule"}}
+    for divergence, stages in required.items():
         rows = [row for row in entries if row["id"] == divergence]
-        if len(rows) != 1 or rows[0]["status"] != "approved" or \
-           rows[0].get("kind") != "upstream_backport" or stage not in rows[0].get("stages", []) or \
-           commit not in rows[0].get("upstream_commits", []):
+        if len(rows) != 1 or rows[0]["status"] != "approved" or not stages.issubset(rows[0].get("stages", [])):
             return None
-    for divergence in ("PG-DIV-070", "PG-DIV-088"):
-        rows = [row for row in entries if row["id"] == divergence]
-        if len(rows) != 1 or rows[0]["status"] != "approved" or "tensor" not in rows[0].get("stages", []):
-            return None
-    return "PG-DIV-043, PG-DIV-061, PG-DIV-070, PG-DIV-088"
+    return ", ".join(required)
 
 
 def compare_results(

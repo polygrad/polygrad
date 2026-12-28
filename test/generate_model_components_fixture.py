@@ -28,5 +28,5 @@ for batch in (1, 3):
 n = Variable('batch', 1, 3)
 x = Tensor.ones(n.bind(3), 4)
 assert x.mean().item() == 1.0
-print(json.dumps(dict(reference='tinygrad v0.14.0 6f87158d77f66a36d5f8bbe915170b24e2acabe8',
+print(json.dumps(dict(reference='tinygrad v0.15.0 c93099d08dd844e304a6aceeaf74ef57faa5d2ed',
                      table=table.tolist(), linear=linear.tolist(), cases=cases), indent=2))

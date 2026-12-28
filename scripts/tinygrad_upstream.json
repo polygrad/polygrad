@@ -1,0 +1,127 @@
+{
+  "cpu-nn": {
+    "contract": {
+      "adapter": "cpu-nn",
+      "devices": ["CPU", "CPU", "CPU", "CPU", "CPU", "CPU"],
+      "engines": "both",
+      "environment": {"CACHELEVEL": "0", "DEBUG": "0", "DERANDOMIZE_CI": "1", "DEV": "CPU", "FORWARD_ONLY": "0", "IMAGE": "0", "MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONHASHSEED": "0", "RUN_SLOW": "1", "SKIP_SLOW_TEST": "0", "TINY_BACKEND": "0"},
+      "failure_signature": "source-path-and-message-v2",
+      "python": "3.11.12 (main, Apr  9 2025, 04:04:00) [Clang 20.1.0 ]",
+      "random_seed": {"providers": ["random", "numpy", "torch", "tensor"], "scope": "test", "value": 0},
+      "reference_commit": "c93099d08dd844e304a6aceeaf74ef57faa5d2ed",
+      "runner_sha256": "a35b6736f0751c3f3bd9e446ec0741b1cc26aa0bbd37bdff2d8cab14042afc3a",
+      "test_sha256": {"test/null/test_nn.py": "219c18d67b338b91b8fd76b2f1940e0f40b24f3b78d2f818a148d0173fc2bbed", "test/runtime/test_nn.py": "18ee60e2b09406caa181ada18a4f81a955f4358cc43aee99955e039029a584bf", "test/runtime/test_optim.py": "3c472970375c931f896c4efba63d901bd3170046ed64de70d314a7e5b3e2c089"},
+      "upstream_sha256": "74ff9b65209aa513fbce664f2980d7377d92c2b7c88716e7b92d31ba0293dad9",
+      "versions": {"hypothesis": "6.131.9", "numpy": "2.4.6", "pytest": "8.3.5", "torch": "2.10.0+cpu"}
+    },
+    "inventory": {
+      "test/null/test_nn.py": {"count": 10, "sha256": "4b129d984fcb75effe34bbbf5d458e449b6de933de7fce7530d5f733b6943204"},
+      "test/runtime/test_nn.py": {"count": 18, "sha256": "381df0b751839f58cea144b4f67870a90c1a27274a75485933fa3579ab4ed5eb"},
+      "test/runtime/test_optim.py": {"count": 20, "sha256": "b36939dda36426f0bb8d4fca094a145f3640c9ca1dbd9cd33118886998a60d90"}
+    },
+    "schema_version": 2,
+    "tests": {
+      "polygrad:test/runtime/test_nn.py::TestNN::test_load_state_dict_sharded_dict": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"},
+      "polygrad:test/runtime/test_nn.py::TestNN::test_load_state_dict_sharded_model": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"},
+      "polygrad:test/runtime/test_nn.py::TestNN::test_load_state_dict_sharded_model_dict_different_axis": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"},
+      "polygrad:test/runtime/test_optim.py::TestOptim::test_lamb_cpu_offload_multi": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"}
+    }
+  },
+  "cpu-ops": {
+    "contract": {
+      "adapter": "cpu-ops",
+      "devices": ["CPU", "CPU", "CPU", "CPU"],
+      "engines": "both",
+      "environment": {"CACHELEVEL": "0", "DEBUG": "0", "DERANDOMIZE_CI": "1", "DEV": "CPU", "FORWARD_ONLY": "0", "IMAGE": "0", "MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONHASHSEED": "0", "SKIP_SLOW_TEST": "0", "TINY_BACKEND": "0"},
+      "failure_signature": "source-path-and-message-v2",
+      "python": "3.11.12 (main, Apr  9 2025, 04:04:00) [Clang 20.1.0 ]",
+      "reference_commit": "c93099d08dd844e304a6aceeaf74ef57faa5d2ed",
+      "runner_sha256": "a35b6736f0751c3f3bd9e446ec0741b1cc26aa0bbd37bdff2d8cab14042afc3a",
+      "test_sha256": {"test/null/test_ops.py": "db4aa7127d9898d7e9b350eef6c22dfc14835f66880597234800362baf8d862a", "test/runtime/test_ops.py": "fea239faa0814d8654a4652c074d5a6e8e7c58a642287dbbdf5e4057e9860459"},
+      "upstream_sha256": "74ff9b65209aa513fbce664f2980d7377d92c2b7c88716e7b92d31ba0293dad9",
+      "versions": {"hypothesis": "6.131.9", "numpy": "2.4.6", "pytest": "8.3.5", "torch": "2.10.0+cpu"}
+    },
+    "inventory": {
+      "test/null/test_ops.py": {"count": 24, "sha256": "f84c4535dfd3b054fa21b035fe5ce3cf8b315e6113e18fe4d9b3f1b995b9de14"},
+      "test/runtime/test_ops.py": {"count": 728, "sha256": "1d5b462d3a26869d257c34044c6244a30cbe343a66e22d383c06af0e936126fe"}
+    },
+    "schema_version": 2,
+    "tests": {
+      "polygrad:test/runtime/test_ops.py::TestOps::test_large_bs_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "42070b1b13854f09f6fa156955d96566e5e7c74e3a1e944326b7912b2180e263", "status": "skipped"},
+      "polygrad:test/runtime/test_ops.py::TestOps::test_large_ic_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "189201fdba51508d9309ee93beb85776f03f08e9ecd16db6e9bb3e54de7104f7", "status": "skipped"},
+      "polygrad:test/runtime/test_ops.py::TestOps::test_sd_big_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "dc423e64781637055c59d7a81bbe2d6408b885441babd45e99a02a9a07932b61", "status": "skipped"},
+      "tinygrad:test/runtime/test_ops.py::TestOps::test_large_bs_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "42070b1b13854f09f6fa156955d96566e5e7c74e3a1e944326b7912b2180e263", "status": "skipped"},
+      "tinygrad:test/runtime/test_ops.py::TestOps::test_large_ic_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "189201fdba51508d9309ee93beb85776f03f08e9ecd16db6e9bb3e54de7104f7", "status": "skipped"},
+      "tinygrad:test/runtime/test_ops.py::TestOps::test_sd_big_conv": {"reason": "Same skip or expected failure on both engines.", "sha256": "dc423e64781637055c59d7a81bbe2d6408b885441babd45e99a02a9a07932b61", "status": "skipped"}
+    }
+  },
+  "cpu-tensor": {
+    "contract": {
+      "adapter": "cpu-tensor",
+      "devices": ["CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU", "CPU"],
+      "engines": "both",
+      "environment": {"CACHELEVEL": "0", "DEBUG": "0", "DERANDOMIZE_CI": "1", "DEV": "CPU", "FORWARD_ONLY": "0", "IMAGE": "0", "MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONHASHSEED": "0", "SKIP_SLOW_TEST": "0", "TINY_BACKEND": "0"},
+      "failure_signature": "source-path-and-message-v2",
+      "python": "3.11.12 (main, Apr  9 2025, 04:04:00) [Clang 20.1.0 ]",
+      "reference_commit": "c93099d08dd844e304a6aceeaf74ef57faa5d2ed",
+      "runner_sha256": "a35b6736f0751c3f3bd9e446ec0741b1cc26aa0bbd37bdff2d8cab14042afc3a",
+      "test_sha256": {"test/null/test_dtype.py": "6ac9653e808fb284edb7ec977db3b3fa1b5e6b6e7239f9fdf20e8cf8770efa4a", "test/null/test_indexing.py": "8e9da3fea7a03e6444098cf3264f7aec0b669a2b2d1a6ba5e7d3979c623e25f5", "test/null/test_setitem.py": "9f39531543f51a123883d0b383c352eaa0b7817999651dd9b5333397ef4ef3e0", "test/null/test_tensor.py": "3f45afbce815855159c76f3d6b3484c669232a51286a69d852ba93229baeb820", "test/null/test_tensor_io.py": "6878994400b6844a06b4f53d10bc4bc2eb7f0c013ab2f03e36c0a815baa1a53c", "test/runtime/test_conv.py": "a7c243941c1296f759b03e399cb47e82e1aeb3a448b0a27d52c1be34bfc7fb5a", "test/runtime/test_indexing.py": "b87ac05141146d2c71619ddbd1d444a85d37acf209f7ff7f2722487d32fbed64", "test/runtime/test_linalg.py": "e3fcb5a354c0de9d5b154a9f184536edb34ab91e0c6c81cbbc3eeee6c490ddcc", "test/runtime/test_setitem.py": "979e8c33671a88970f6d3bc6e350ae772a369a1b780376c057f521c4d8075553", "test/runtime/test_tensor.py": "d44eb8c768d04cb5b55dd6bb5f3d881a31d52e1d9b6b3c4c78691e9e1aa86df9", "test/runtime/test_tensor_data.py": "85f1e8e2c9c49a7fae04773cf5f5bb5d0642da9899033fa4fbf03f60c18b71cc"},
+      "upstream_sha256": "74ff9b65209aa513fbce664f2980d7377d92c2b7c88716e7b92d31ba0293dad9",
+      "versions": {"hypothesis": "6.131.9", "numpy": "2.4.6", "pytest": "8.3.5", "torch": "2.10.0+cpu"}
+    },
+    "inventory": {
+      "test/null/test_dtype.py": {"count": 22, "sha256": "aae2630e2ee8917433216fc12baeb136e2bab25cc3e7f1344c4373c2ebba2d3e"},
+      "test/null/test_indexing.py": {"count": 22, "sha256": "acd86a7625e2e4e3f8c4e6e9cba88921a1c6f78af8e5a671ce7abde89dd8d9df"},
+      "test/null/test_setitem.py": {"count": 20, "sha256": "c110d0956862b8528092b291093ff22cb5224f8a43b2d16bd1d78f1c70fd47d8"},
+      "test/null/test_tensor.py": {"count": 96, "sha256": "7d777e25827f3e51a3e47330c983eae9ceea426b23b09dc9bf2b537be831e979"},
+      "test/null/test_tensor_io.py": {"count": 4, "sha256": "b7d5bd07ff1a7aec1cfbd33fcdd7a6fb9a5c653a3c5fdc7abd500dcdd8f5fd71"},
+      "test/runtime/test_conv.py": {"count": 4, "sha256": "73bc87287ce4882bde0148207e0908c3f6582ec6a03a63f50122feecb64e1aa1"},
+      "test/runtime/test_indexing.py": {"count": 34, "sha256": "2ca21611d6d7b523f8a11263f3aa8846d5d6ae627d71733dc83ef09d8a927301"},
+      "test/runtime/test_linalg.py": {"count": 18, "sha256": "3624a0fa27b24c088a2c8e77e6c63ee8f56260d7005eb10596fab912426d0cdb"},
+      "test/runtime/test_setitem.py": {"count": 92, "sha256": "91fec070f6c6e540d2bae766e0b4f779b293b949f5a3de9de256a0b1d1ec9509"},
+      "test/runtime/test_tensor.py": {"count": 108, "sha256": "6941677c154a63614f5d76d3ab4f1a9393f22023dd402592028da32856be80c4"},
+      "test/runtime/test_tensor_data.py": {"count": 26, "sha256": "238a049ede1229d1901a318453004fa55b10c16ee68a40ed8188a9616e0d69d7"}
+    },
+    "schema_version": 2,
+    "tests": {
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_int64_unsupported_overflow": {"reason": "Same skip or expected failure on both engines.", "sha256": "4a3af5e6f52d739177503cd9d4375b48abf319ce2a36c43989f541fd15e5ad11", "status": "skipped"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_int64_unsupported_overflow_sym": {"reason": "Same skip or expected failure on both engines.", "sha256": "43e856bb7795ff948a9aa68c744429f19e1c52c9d4b514b276d11f553debc243", "status": "skipped"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_overflow": {"reason": "Uses private Python compiler module tinygrad.codegen.", "sha256": "a23382b7901a72e35db014f21da7f638bead477e2bdbce938f606447cd148f32", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_overflow_kernel_run": {"reason": "Same skip or expected failure on both engines.", "sha256": "a21874cf16b71ace9a27923d16b7d5344ace058a442e1ca62ea916ab30594c8c", "status": "skipped"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_overflow_sym": {"reason": "Uses private Python compiler module tinygrad.codegen.", "sha256": "a23382b7901a72e35db014f21da7f638bead477e2bdbce938f606447cd148f32", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_regular": {"reason": "Uses private Python compiler module tinygrad.codegen.", "sha256": "a23382b7901a72e35db014f21da7f638bead477e2bdbce938f606447cd148f32", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_regular_sym": {"reason": "Uses private Python compiler module tinygrad.codegen.", "sha256": "a23382b7901a72e35db014f21da7f638bead477e2bdbce938f606447cd148f32", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestIdxUpcast::test_symfold": {"reason": "Uses private Python compiler module tinygrad.codegen.", "sha256": "a23382b7901a72e35db014f21da7f638bead477e2bdbce938f606447cd148f32", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestRand::test_rand_large_tensor": {"reason": "Cannot schedule a random Tensor with 2^34 elements.", "sha256": "0bb14f165babb0aaa1488f6164b4084a826be8133402e0bc6dd5e76ae28c8587", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestRandomness::test_randn_device": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorConstLike::test_const_from_instance": {"reason": "Asserts Python wrapper identity for the same constant UOp.", "sha256": "dc7ed96b35123e160cbb2a6db586b39246b99dd4e1fc653b174fd58db229494f", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorConstLike::test_const_like_multi_device": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorConstLike::test_full_like_device_on_multi_raises": {"reason": "Requires multi-device sharding.", "sha256": "887e4dfe5153a19dedb92d82d414ad997ae89bb6f05ecbb42da475f03a2e7fb7", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorDeviceMismatch::test_gather": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorDeviceMismatch::test_getitem_tensor_index": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorDeviceMismatch::test_scatter_index": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorDeviceMismatch::test_scatter_src": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorDeviceMismatch::test_sparse_categorical_crossentropy": {"reason": "Requires the synthetic NULL device.", "sha256": "cf21e84538bdabc6e203f9f1cc0a3f84acc7c2428320f4ebc08017d38a8a2109", "status": "failed"},
+      "polygrad:test/null/test_tensor.py::TestTensorUnique::test_times_2_not_unique": {"reason": "Asserts shared storage for equal results. PG-DIV-103 requires independent writable results.", "sha256": "dc7ed96b35123e160cbb2a6db586b39246b99dd4e1fc653b174fd58db229494f", "status": "failed"},
+      "polygrad:test/runtime/test_setitem.py::TestAssignBitcast::test_setitem_through_bitcast": {"reason": "Same skip or expected failure on both engines.", "sha256": "e2e6d356117d9daa844ff39a8a4c67623a8121a2064b15ba93e5d55c7625d47b", "status": "xfailed"},
+      "polygrad:test/runtime/test_setitem.py::TestSetitem::test_setitem_fancy_on_unrealized_view": {"reason": "Same skip or expected failure on both engines.", "sha256": "237705f32c934be7d7d81ba19fc63a2c90dac0fa6f44fafe1116838d9c76355e", "status": "skipped"},
+      "polygrad:test/runtime/test_setitem.py::TestSetitemInto::test_setitem_slice_assign_from_other_device": {"pass_on": "interp", "reason": "The CPU destination requires a non-CPU source. Every INTERP policy must execute the test.", "sha256": "c9a43887f629932725ba051d1176fb936593641d607eb7d624906e16a2a3344a", "status": "skipped"},
+      "polygrad:test/runtime/test_tensor.py::TestMoveTensor::test_same_dev": {"reason": "Same skip or expected failure on both engines.", "sha256": "ec6be924bbd57d9330deb6f3e3b20456088b9758b770898cf92c607429417c0e", "status": "skipped"},
+      "polygrad:test/runtime/test_tensor.py::TestMoveTensor::test_shard_preserves": {"reason": "Same skip or expected failure on both engines.", "sha256": "b1b2b98399069f500d2780cda4055495af03389aef3fbfa8ba64d65d465b94f0", "status": "skipped"},
+      "polygrad:test/runtime/test_tensor.py::TestMoveTensor::test_to_grad": {"reason": "Same skip or expected failure on both engines.", "sha256": "e2940b946d9912c8027ccad908df818a66f54058cc5bd3cfae443ae55ff38e2e", "status": "skipped"},
+      "polygrad:test/runtime/test_tensor.py::TestMoveTensor::test_to_preserves": {"reason": "Same skip or expected failure on both engines.", "sha256": "8ec55d8aff82e7c746ef60530c2c377ccf30518149555f1ad9cf5ede36581a70", "status": "skipped"},
+      "polygrad:test/runtime/test_tensor.py::TestTinygrad::test_tensor_list_ndarray": {"reason": "Same skip or expected failure on both engines.", "sha256": "71ed17310b33c07e9084017ac42c0161a38ff4ec89b7af0b94083a38192a08fc", "status": "skipped"},
+      "tinygrad:test/null/test_tensor.py::TestIdxUpcast::test_int64_unsupported_overflow": {"reason": "Same skip or expected failure on both engines.", "sha256": "4a3af5e6f52d739177503cd9d4375b48abf319ce2a36c43989f541fd15e5ad11", "status": "skipped"},
+      "tinygrad:test/null/test_tensor.py::TestIdxUpcast::test_int64_unsupported_overflow_sym": {"reason": "Same skip or expected failure on both engines.", "sha256": "43e856bb7795ff948a9aa68c744429f19e1c52c9d4b514b276d11f553debc243", "status": "skipped"},
+      "tinygrad:test/null/test_tensor.py::TestIdxUpcast::test_overflow_kernel_run": {"reason": "Same skip or expected failure on both engines.", "sha256": "a21874cf16b71ace9a27923d16b7d5344ace058a442e1ca62ea916ab30594c8c", "status": "skipped"},
+      "tinygrad:test/runtime/test_setitem.py::TestAssignBitcast::test_setitem_through_bitcast": {"reason": "Same skip or expected failure on both engines.", "sha256": "e2e6d356117d9daa844ff39a8a4c67623a8121a2064b15ba93e5d55c7625d47b", "status": "xfailed"},
+      "tinygrad:test/runtime/test_setitem.py::TestSetitem::test_setitem_fancy_on_unrealized_view": {"reason": "Same skip or expected failure on both engines.", "sha256": "237705f32c934be7d7d81ba19fc63a2c90dac0fa6f44fafe1116838d9c76355e", "status": "skipped"},
+      "tinygrad:test/runtime/test_setitem.py::TestSetitemInto::test_setitem_slice_assign_from_other_device": {"reason": "Same skip or expected failure on both engines.", "sha256": "c9a43887f629932725ba051d1176fb936593641d607eb7d624906e16a2a3344a", "status": "skipped"},
+      "tinygrad:test/runtime/test_tensor.py::TestMoveTensor::test_same_dev": {"reason": "Same skip or expected failure on both engines.", "sha256": "ec6be924bbd57d9330deb6f3e3b20456088b9758b770898cf92c607429417c0e", "status": "skipped"},
+      "tinygrad:test/runtime/test_tensor.py::TestMoveTensor::test_shard_preserves": {"reason": "Same skip or expected failure on both engines.", "sha256": "b1b2b98399069f500d2780cda4055495af03389aef3fbfa8ba64d65d465b94f0", "status": "skipped"},
+      "tinygrad:test/runtime/test_tensor.py::TestMoveTensor::test_to_grad": {"reason": "Same skip or expected failure on both engines.", "sha256": "e2940b946d9912c8027ccad908df818a66f54058cc5bd3cfae443ae55ff38e2e", "status": "skipped"},
+      "tinygrad:test/runtime/test_tensor.py::TestMoveTensor::test_to_preserves": {"reason": "Same skip or expected failure on both engines.", "sha256": "8ec55d8aff82e7c746ef60530c2c377ccf30518149555f1ad9cf5ede36581a70", "status": "skipped"},
+      "tinygrad:test/runtime/test_tensor.py::TestTinygrad::test_tensor_list_ndarray": {"reason": "Same skip or expected failure on both engines.", "sha256": "71ed17310b33c07e9084017ac42c0161a38ff4ec89b7af0b94083a38192a08fc", "status": "skipped"}
+    }
+  }
+}

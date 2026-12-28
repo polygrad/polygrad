@@ -19,7 +19,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = ROOT / 'references/tinygrad_014'
+PIN = ROOT / 'references/tinygrad_latest'
 REFERENCE = PIN / 'test/external/external_test_onnx_backend.py'
 sys.path[:0] = [str(ROOT / 'py'), str(PIN)]
 

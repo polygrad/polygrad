@@ -577,7 +577,7 @@ COMPAT_CONVNEXT_DIR ?= temp/tinygrad_compat_convnext
 UPSTREAM_COMPAT_DIR ?= temp/tinygrad_upstream
 UPSTREAM_COMPAT_TESTS ?=
 UPSTREAM_COMPAT_ARGS ?=
-UPSTREAM_COMPAT_BASELINE ?= test/fixtures/tinygrad_upstream_014_baseline.json
+UPSTREAM_COMPAT_BASELINE ?= scripts/tinygrad_upstream.json
 
 .PHONY: test-upstream-runner test-compat-tinygrad-upstream test-compat-tinygrad-upstream-ratchet test-compat-tinygrad-ops
 test-upstream-runner:
@@ -591,19 +591,18 @@ test-compat-tinygrad-upstream: build/libpolygrad.so
 # Explicit adapted CPU lane: no numerical/gradient test bodies are changed.
 test-compat-tinygrad-ops: build/libpolygrad.so
 	$(PARITY_PY) scripts/tinygrad_upstream.py --output $(UPSTREAM_COMPAT_DIR) \
-		--adapter cpu-ops --test test/backend/test_ops.py $(UPSTREAM_COMPAT_ARGS)
+		--adapter cpu-ops --test test/runtime/test_ops.py --test test/null/test_ops.py $(UPSTREAM_COMPAT_ARGS)
 
 .PHONY: test-compat-tinygrad-nn
 .PHONY: test-compat-tinygrad-dtype
 test-compat-tinygrad-dtype: build/libpolygrad.so
 	$(PARITY_PY) scripts/tinygrad_upstream.py --output $(UPSTREAM_COMPAT_DIR) \
-		--adapter cpu-dtype --test test/backend/test_dtype.py $(UPSTREAM_COMPAT_ARGS)
+		--adapter cpu-dtype --test test/runtime/test_dtype.py $(UPSTREAM_COMPAT_ARGS)
 
-UPSTREAM_NN_BASELINE ?= test/fixtures/tinygrad_upstream_nn_cpu_014_baseline.json
 test-compat-tinygrad-nn: build/libpolygrad.so
 	$(PARITY_PY) scripts/tinygrad_upstream.py --output $(UPSTREAM_COMPAT_DIR) \
-		--adapter cpu-nn --baseline $(UPSTREAM_NN_BASELINE) \
-		--test test/backend/test_nn.py --test test/backend/test_optim.py $(UPSTREAM_COMPAT_ARGS)
+		--adapter cpu-nn --baseline $(UPSTREAM_COMPAT_BASELINE) \
+		--test test/runtime/test_nn.py --test test/runtime/test_optim.py --test test/null/test_nn.py $(UPSTREAM_COMPAT_ARGS)
 
 .PHONY: test-model-workloads test-generative-soak test-whisper
 .PHONY: test-gated-delta
@@ -650,22 +649,22 @@ test-generative-soak: build/libpolygrad.so
 # one reports known failures; this is not a passing-baseline/allowance gate.
 test-compat-tinygrad-suite: build/libpolygrad.so
 	@status=0; \
-	$(MAKE) test-compat-tinygrad-upstream UPSTREAM_COMPAT_DIR="$(UPSTREAM_COMPAT_DIR)/tensor" \
-	  UPSTREAM_COMPAT_TESTS="$$($(PARITY_PY) -c 'import json; print(" ".join(json.load(open("$(UPSTREAM_COMPAT_BASELINE)"))["contract"]["test_sha256"]))')" || status=1; \
+	$(MAKE) test-compat-tinygrad-upstream UPSTREAM_COMPAT_DIR="$(UPSTREAM_COMPAT_DIR)/tensor" UPSTREAM_COMPAT_ARGS="--adapter cpu-tensor $(UPSTREAM_COMPAT_ARGS)" \
+	  UPSTREAM_COMPAT_TESTS="$$($(PARITY_PY) -c 'import json; print(" ".join(json.load(open("$(UPSTREAM_COMPAT_BASELINE)"))["cpu-tensor"]["contract"]["test_sha256"]))')" || status=1; \
 	$(MAKE) test-compat-tinygrad-ops UPSTREAM_COMPAT_DIR="$(UPSTREAM_COMPAT_DIR)/ops" || status=1; \
 	$(MAKE) test-compat-tinygrad-nn UPSTREAM_COMPAT_DIR="$(UPSTREAM_COMPAT_DIR)/nn" || status=1; \
 	exit $$status
 
 test-compat-tinygrad-upstream-ratchet: build/libpolygrad.so
 	$(PARITY_PY) scripts/tinygrad_upstream.py --output $(UPSTREAM_COMPAT_DIR) \
-		--baseline $(UPSTREAM_COMPAT_BASELINE) $(UPSTREAM_COMPAT_ARGS)
+		--adapter cpu-tensor --baseline $(UPSTREAM_COMPAT_BASELINE) $(UPSTREAM_COMPAT_ARGS)
 
 # Ordinary upstream bodies, no Model or explicit Runtime. Keep each lane's
 # overrides in its report; Tinygrad remains the same CPU control.
-UPSTREAM_POLICY_TESTS ?= test/backend/test_setitem.py test/backend/test_tensor.py test/null/test_indexing.py
+UPSTREAM_POLICY_TESTS ?= test/runtime/test_setitem.py test/runtime/test_tensor.py test/null/test_indexing.py
 .PHONY: test-compat-tinygrad-policy
 test-compat-tinygrad-policy: build/libpolygrad.so
-	$(PARITY_PY) scripts/tinygrad_upstream.py --policy-matrix --baseline $(UPSTREAM_COMPAT_BASELINE) \
+	$(PARITY_PY) scripts/tinygrad_upstream.py --adapter cpu-tensor --policy-matrix --baseline $(UPSTREAM_COMPAT_BASELINE) \
 	  $(foreach test,$(UPSTREAM_POLICY_TESTS),--test $(test)) \
 	  --output "$(UPSTREAM_COMPAT_DIR)" $(UPSTREAM_COMPAT_ARGS)
 

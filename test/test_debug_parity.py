@@ -94,6 +94,15 @@ class TestDebugParity(unittest.TestCase):
         report = parse_trace('\n'.join(rows), 'polygrad')
         self.assertEqual(report['events']['forward'], ['graph', 'kernel', 'kernel', 'pass-diagnostic', 'linear-diagnostic'])
 
+    def test_tinygrad_uir_counts_completed_kernels(self):
+        rows = []
+        for phase in PHASES:
+            rows.extend([f'DEBUG_PARITY_BEGIN {phase}', '%0 = param 1 slot=0 dtype=f32',
+                         '%1 = sink %0 name=test', '%2 = sink %0 name=extra',
+                         'void E(unsigned char* args) {', f'DEBUG_PARITY_END {phase}'])
+        report = parse_trace('\n'.join(rows + ['DEBUG_PARITY_RESULT {}']), 'tinygrad')
+        self.assertEqual(report['events']['forward'], ['graph', 'graph', 'kernel'])
+
     def test_truncated_trace_fails(self):
         with self.assertRaisesRegex(AssertionError, 'incomplete trace'):
             parse_trace('DEBUG_PARITY_BEGIN forward\n=== KERNEL k ===', 'polygrad')
