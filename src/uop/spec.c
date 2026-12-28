@@ -123,9 +123,10 @@ static bool verify_shared_uop(PolyCtx *ctx, PolyUOp *u) {
     return u->n_src >= 1 && !poly_dtype_eq(u->src[0]->dtype, POLY_VOID) &&
            matches_dtype(u->src[0], POLY_UINT64);
   case POLY_OP_LOAD:
-    if (u->n_src == 1) return is_memory_index(u->src[0]);
-    return u->n_src == 3 && is_memory_index(u->src[0]) && matches_dtype(u->src[1], u->dtype) &&
-           poly_dtype_eq(u->src[2]->dtype, POLY_BOOL);
+    if (!u->n_src || !is_memory_index(u->src[0]) || !poly_dtype_eq(u->dtype, u->src[0]->dtype))
+      return false;
+    return u->n_src == 1 || (u->n_src == 3 && matches_dtype(u->src[1], u->dtype) &&
+                             poly_dtype_eq(u->src[2]->dtype, POLY_BOOL));
   case POLY_OP_STORE:
     if (!poly_dtype_eq(u->dtype, POLY_VOID)) return false;
     if (u->n_src == 2) return true;

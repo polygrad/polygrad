@@ -9088,6 +9088,15 @@ TEST(codegen, shared_spec_matches_august_matrix) {
   ASSERT_FALSE(poly_type_verify_tensor(ctx, poly_uop_sink1(ctx, load_mismatch)));
   ASSERT_FALSE(poly_type_verify_tensor(ctx, poly_uop_sink1(ctx, load_nonbool_gate)));
 
+  ASSERT_TRUE(poly_type_verify_program(ctx, poly_uop_load(ctx, index)));
+  ASSERT_TRUE(poly_type_verify_program(ctx, load_match));
+  ASSERT_FALSE(poly_type_verify_program(
+      ctx, poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT16, index, poly_arg_none())
+  ));
+  ASSERT_FALSE(poly_type_verify_program(
+      ctx, poly_uop3(ctx, POLY_OP_LOAD, POLY_INT32, index, zero_i, false_b, poly_arg_none())
+  ));
+
   PolyUOp *tensor_store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, param, zero_f, poly_arg_none());
   PolyUOp *nonvoid_store =
       poly_uop2(ctx, POLY_OP_STORE, POLY_FLOAT32, param, zero_f, poly_arg_none());
@@ -12842,7 +12851,7 @@ TEST(codegen, simplify_add_image_preserves_nonimage_cast_rounding) {
    * round when stored, so only those stores may omit the intermediate cast. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
-  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_simplify_add_image()), 3);
+  ASSERT_INT_EQ(poly_pm_rule_count(poly_pm_simplify_add_image()), 2);
 
   PolyUOp *shape_src[3] = {
       poly_uop_const_int(ctx, 2), poly_uop_const_int(ctx, 3), poly_uop_const_int(ctx, 4)};
@@ -12852,13 +12861,11 @@ TEST(codegen, simplify_add_image_preserves_nonimage_cast_rounding) {
   PolyUOp *coords[2] = {poly_uop_const_int(ctx, 0), poly_uop_const_int(ctx, 1)};
   PolyUOp *index = poly_uop_index(ctx, image, coords, 2);
 
-  PolyUOp *half_load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT16, index, poly_arg_none());
-  PolyUOp *load_out = poly_graph_rewrite(ctx, half_load, poly_pm_simplify_add_image());
-  ASSERT_INT_EQ(load_out->op, POLY_OP_CAST);
-  ASSERT_TRUE(poly_dtype_eq(load_out->dtype, POLY_FLOAT16));
-  ASSERT_INT_EQ(load_out->src[0]->op, POLY_OP_LOAD);
-  ASSERT_TRUE(poly_dtype_eq(load_out->src[0]->dtype, POLY_FLOAT32));
-  ASSERT_PTR_EQ(load_out->src[0]->src[0], index);
+  /* Image addresses return float even when backed by half storage. */
+  PolyUOp *load = poly_uop_load(ctx, index);
+  ASSERT_TRUE(poly_dtype_eq(load->dtype, POLY_FLOAT32));
+  PolyUOp *half_load = poly_uop_cast(ctx, load, POLY_FLOAT16);
+  ASSERT_PTR_EQ(poly_graph_rewrite(ctx, half_load, poly_pm_simplify_add_image()), half_load);
 
   PolyUOp *half_value = poly_uop0(ctx, POLY_OP_CONST, POLY_FLOAT16, poly_arg_float(1.0));
   PolyUOp *half_store = poly_uop_store_val(ctx, index, half_value);

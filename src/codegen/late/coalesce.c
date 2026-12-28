@@ -782,20 +782,6 @@ static PolyUOp *poly_transform_to_image(
   return image_buf ? poly_uop_index(ctx, image_buf, coords, 2) : NULL;
 }
 
-static PolyUOp *poly_image_load_to_float(
-    PolyCtx *ctx,
-    PolyUOp *load,
-    const PolyBindings *bindings
-) {
-  (void)bindings;
-  if (!load || load->op != POLY_OP_LOAD || load->n_src != 1 ||
-      !poly_dtype_eq(load->dtype, POLY_FLOAT16) || load->src[0]->op != POLY_OP_INDEX ||
-      !poly_dtype_eq(load->src[0]->dtype, POLY_FLOAT32))
-    return NULL;
-  PolyUOp *float_load = poly_uop1(ctx, POLY_OP_LOAD, POLY_FLOAT32, load->src[0], poly_arg_none());
-  return float_load ? poly_uop_cast(ctx, float_load, POLY_FLOAT16) : NULL;
-}
-
 static PolyUOp *image_store_value(PolyCtx *ctx, PolyUOp *index, PolyUOp *value) {
   /* Half images round on store. Ordinary half casts must retain their rounding. */
   if (index->n_src && poly_dtype_eq(index->src[0]->dtype, POLY_FLOAT16) &&
@@ -831,11 +817,8 @@ static PolyUOp *poly_image_store_to_float(
 static _Thread_local PolyPatternMatcher *g_pm_simplify_add_image = NULL;
 PolyPatternMatcher *poly_pm_simplify_add_image(void) {
   if (g_pm_simplify_add_image) return g_pm_simplify_add_image;
-  /* C LOADs carry their own dtype. Preserve the half result when converting
-   * an address to a float image. */
   PolyNamedRule rules[] = {
       POLY_RULE(poly_upat_op(POLY_OP_SHRINK, NULL, 0, "shrink"), poly_transform_to_image),
-      POLY_RULE(poly_upat_op(POLY_OP_LOAD, NULL, 0, "load"), poly_image_load_to_float),
       POLY_RULE(poly_upat_op(POLY_OP_STORE, NULL, 0, "store"), poly_image_store_to_float),
   };
   g_pm_simplify_add_image =
