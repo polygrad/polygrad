@@ -10034,6 +10034,16 @@ async function runTensorTests(pg, createRuntime) {
     const obj = {weight:closure, forward:pg.function(function(a) { return a.add(this.weight) })}
     assertClose(await obj.forward(x).toArray(), [13,24])
   })
+  await test('repeated precompiled calls keep independent results', async () => {
+    const twice = pg.function(x => x.mul(2), {precompile:true})
+    const x = new Tensor([1, 2], {dtype:'float32'})
+    await x.realize()
+    const a = twice(x), b = twice(x)
+    await a.realize(b)
+    await a.assign(a.add(10)).realize()
+    assertClose(await a.toArray(), [12, 14], 0)
+    assertClose(await b.toArray(), [2, 4], 0)
+  })
   await test('frontend parity function precompiled gradients', async () => {
     for (const precompile of [false, true]) {
       for (const precompileBackward of [false, true]) {

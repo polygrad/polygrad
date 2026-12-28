@@ -5396,6 +5396,35 @@ TEST(realize, precompiled_function_becomes_opaque_output_call) {
   PASS();
 }
 
+TEST(realize, repeated_calls_keep_independent_output_storage) {
+  for (int pre = 0; pre < 2; pre++) {
+    PolyCtx *ctx = poly_ctx_new();
+    float data[] = {1, 2};
+    PolyTensor *x = initialized_f32_tensor(ctx, (int64_t[]){2}, 1, data, POLY_DEVICE_CPU, NULL);
+    ASSERT_NOT_NULL(x);
+    PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x), *calls[2], *out[2];
+    ASSERT_NOT_NULL(sum);
+    for (int i = 0; i < 2; i++)
+      ASSERT_INT_EQ(
+          poly_tensor_function(
+              ctx, &sum, 1, &x->uop_logical, &x->uop_physical, 1, "twice", false, pre, false,
+              &calls[i]
+          ),
+          0
+      );
+    ASSERT_INT_EQ(poly_realize_tensors(ctx, calls, 2, out), 0);
+    PolyUOp *a = out[0]->uop_physical, *b = out[1]->uop_physical;
+    bool separate = realized_buffer(ctx, a) != realized_buffer(ctx, b);
+    float stored[2];
+    READ_REALIZED_F32(ctx, b, stored, 2);
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(separate);
+    ASSERT_FLOAT_EQ(stored[0], 2.0f, 0.0f);
+    ASSERT_FLOAT_EQ(stored[1], 4.0f, 0.0f);
+  }
+  PASS();
+}
+
 TEST(realize, precompiled_multioutput_orders_one_shared_input_copy_first) {
   /* Pinned create_schedule uses an identity-keyed dependency graph and emits
    * the one shared creation COPY before both precompiled output kernels

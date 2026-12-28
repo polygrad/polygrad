@@ -155,6 +155,26 @@ def test_function_precompile_executes_through_opaque_output_call():
     np.testing.assert_array_equal(out.numpy(), [4.0, 1.0])
 
 
+@pytest.mark.parametrize('precompile', [False, True])
+@pytest.mark.parametrize('together', [False, True])
+def test_repeated_calls_keep_independent_results(precompile, together):
+    @function(precompile=precompile)
+    def twice(x):
+        return x * 2
+
+    x = Tensor([1., 2.]).realize()
+    a, b = twice(x), twice(x)
+    if together:
+        a.realize(b)
+    else:
+        a.realize()
+        b.realize()
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(a.numpy(), [12., 14.])
+    np.testing.assert_array_equal(b.numpy(), [2., 4.])
+    np.testing.assert_array_equal(x.numpy(), [1., 2.])
+
+
 def test_function_precompile_executes_multiple_outputs_in_dependency_order():
     # Pinned schedule/__init__.py:21-68 emits one shared creation COPY before
     # both kernels, and callify.py:101-142 binds the two explicit outputs.
@@ -167,7 +187,38 @@ def test_function_precompile_executes_multiple_outputs_in_dependency_order():
     assert counts['FUNCTION'] == counts['TUPLE'] == 1
     assert counts['GETTUPLE'] == 2
     np.testing.assert_array_equal(first.numpy(), [3.0, 4.0])
+    first.assign(first + 5).realize()
     np.testing.assert_array_equal(second.numpy(), [4.0, 6.0])
+    np.testing.assert_array_equal(first.numpy(), [8.0, 9.0])
+
+
+def test_precompiled_prediction_read_keeps_loss_differentiable():
+    @function(precompile=True)
+    def model(w, x, y):
+        prediction = x @ w
+        return prediction, (prediction - y).square().mean()
+
+    x = Tensor([[1., 2.], [3., 4.], [5., 6.]]).realize()
+    y = Tensor([[1.], [2.], [3.]]).realize()
+    w = Tensor([[.1], [.2]]).realize().is_param_(True)
+    pred, loss = model(w, x, y)
+    np.testing.assert_allclose(pred.numpy(), [[.5], [1.1], [1.7]], rtol=1e-6)
+    loss.backward()
+    assert w.grad is not None
+    np.testing.assert_allclose(w.grad.numpy(), [[-19.4 / 3], [-24.8 / 3]], rtol=1e-6)
+
+
+def test_precompiled_unread_output_remains_lazy():
+    @function(precompile=True)
+    def pair(x):
+        return x + 3, x * 2
+
+    x = Tensor([1., 2.]).realize()
+    a, b = pair(x)
+    a.realize()
+    x.assign(x * 10).realize()
+    np.testing.assert_array_equal(b.numpy(), [20., 40.])
+    np.testing.assert_array_equal(a.numpy(), [4., 5.])
 
 
 def test_function_nested_precompile_flattens_recursive_linear_calls():

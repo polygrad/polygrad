@@ -2169,7 +2169,7 @@ int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
 }
 
 /* The complete rewrite includes intermediates, even when only their consumer
- * was requested. Keep one producer and order a copy after its STORE for each
+ * was requested. Keep one producer and order a copy after its write for each
  * equal result. The existing snapshots own every changed root until commit. */
 static PolyUOp *separate_results(
     PolyCtx *ctx,
@@ -2195,11 +2195,13 @@ static PolyUOp *separate_results(
       if (!poly_map_try_set(seen, h, old, u, poly_ptr_eq)) goto done;
       continue;
     }
-    /* A contiguous subrange of existing storage has no producer STORE. */
+    /* A precompiled body writes through CALL. A contiguous subrange of
+     * existing storage has no producer and must remain a view. */
     PolyUOp *producer = NULL;
     for (int j = 0; j < sink->n_src; j++) {
       PolyUOp *e = sink->src[j];
-      if (e->op == POLY_OP_AFTER && e->n_src == 2 && e->src[1]->op == POLY_OP_STORE &&
+      if (e->op == POLY_OP_AFTER && e->n_src == 2 &&
+          (e->src[1]->op == POLY_OP_STORE || e->src[1]->op == POLY_OP_CALL) &&
           poly_tensor_view_base(e->src[0]) == buf)
         producer = e->src[1];
     }
