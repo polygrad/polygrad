@@ -315,6 +315,17 @@ def test_single_device_sequence(sequence):
     np.testing.assert_array_equal((x + Tensor([2.0])).numpy(), [3.0])
 
 
+def test_cpu_supported_dtypes_follow_native_capabilities():
+    from polygrad.device import Device
+    renderer = Device['CPU'].renderer
+    native = renderer.supported_dtypes()
+    assert dtypes.float32 in native and dtypes.float64 in native
+    assert native.isdisjoint(dtypes.fp8s)
+    with Context(EMULATED_DTYPES='long'):
+        assert dtypes.float64 not in renderer.supported_dtypes()
+    assert renderer.supported_dtypes() == native
+
+
 def test_device_cache_does_not_cache_default_or_strip_disk_path():
     from polygrad.device import Device
     for name in ['CPU', 'INTERP', 'CPU', 'INTERP']:

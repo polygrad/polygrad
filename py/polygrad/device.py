@@ -71,7 +71,11 @@ class Renderer:
         )
 
     def supported_dtypes(self):
-        # Pinned Renderer.supported_dtypes returns a mutable set.
+        # The CPU renderer reports native support. The mask changes with EMULATED_DTYPES.
+        if self.device == 'CPU':
+            from .dtype import _DTYPE_NAMES
+            mask = _ffi.get_lib().poly_c_native_dtype_mask()
+            return {getattr(dtypes, name) for i, name in _DTYPE_NAMES.items() if mask & (1 << i)}
         return set(self._supported_dtypes)
 
 
