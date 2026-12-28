@@ -414,6 +414,12 @@ function createBoundTensorClass(runtime) {
     if (/^disk:/i.test(name)) return 'disk:' + name.slice(5)
     return (name.endsWith(':0') ? name.slice(0, -2) : name).toLowerCase()
   }
+  const shardDevice = (devices) => {
+    if (typeof devices === 'string') return devices
+    const devs = Array.from(devices || [])
+    if (devs.length !== 1) throw new Error('Polygrad JS does not yet support multi-device sharding')
+    return devs[0]
+  }
   const deviceId = (device) => {
     const name = normalizeDevice(device)
     const id = ffi.poly_device_identity_backend(name.includes(':') ? name.toUpperCase() : name)
@@ -1577,12 +1583,10 @@ function createBoundTensorClass(runtime) {
       return this
     }
 
-    shard_(devices, axis) {
-      if (typeof devices === 'string') return this.to_(devices)
-      const devs = Array.from(devices || [])
-      if (devs.length === 1) return this.to_(devs[0])
-      throw new Error('Polygrad JS does not yet support multi-device shard_')
-    }
+    shard(devices, axis) { return this.device == null ? this : this.to(shardDevice(devices)) }
+    shard_(devices, axis) { return this.device == null ? this : this.to_(shardDevice(devices)) }
+    shardLike(other) { return other.device == null ? this : this.to(other.device) }
+    shard_like(other) { return this.shardLike(other) }
 
     cpu() { return this.to('cpu') }
     cuda() { return this.to('cuda') }

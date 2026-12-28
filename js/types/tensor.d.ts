@@ -163,7 +163,10 @@ export interface Tensor extends UnaryMethods<Tensor> {
   updateFrom(data: TensorData): Tensor
   to(device: string): Tensor
   to_(device: string): Tensor
+  shard(devices: string | readonly [string], axis?: number): Tensor
   shard_(devices: string | readonly [string], axis?: number): Tensor
+  shardLike(other: Tensor): Tensor
+  shard_like(other: Tensor): Tensor
   customKernel(...args: [...Tensor[], Kernel | {fxn: Kernel, gradFxn?: (...args: UOp[]) => Tensor | UOp | (Tensor | UOp | null)[]}]): Tensor[]
   custom_kernel: Tensor['customKernel']
   threefry(seed: Operand): Tensor

@@ -119,6 +119,15 @@ async function runTensorTests(pg, createRuntime) {
     }))
   }
 
+  await test('single-device shard preserves tensor identity', isolatedRuntime(async rt => {
+    const x = new rt.Tensor([1, 2])
+    assert(x.shard([x.device], 0) === x && x.shard_([x.device], 0) === x)
+    assert(x.shardLike(x) === x && x.shard_like(x) === x)
+    let error
+    try { x.shard([x.device, x.device]) } catch (e) { error = e }
+    assert(/multi-device/.test(String(error)))
+  }))
+
   await test('diagnostics synthetic verifier failure has an owned snapshot', isolatedRuntime(async rt => {
     // A deliberately invalid kernel graph, independent of any scheduler bug.
     const invalid = rt.uop.range(2, 77, rt.uop.AxisType.WEAK), valid = rt.uop.constant(2)

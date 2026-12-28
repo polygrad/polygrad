@@ -168,6 +168,15 @@ def _device_id_from_name(dev):
     return int(_ffi._lib.poly_device_identity_backend(dev))
 
 
+def _shard_device(devices):
+    if isinstance(devices, str):
+        return devices
+    devices = tuple(devices)
+    if len(devices) != 1:
+        raise NotImplementedError('Polygrad Python does not yet support multi-device sharding')
+    return devices[0]
+
+
 def _device_mismatch(left, right):
     # Tinygrad OpMixin admission compares only two concrete devices. A
     # deviceless expression can compose with a placed operand without a COPY.
@@ -1497,13 +1506,14 @@ class Tensor:
                 cached._device = dev
         return self
 
+    def shard(self, devices, axis=None):
+        return self if self.device is None else self.to(_shard_device(devices))
+
     def shard_(self, devices, axis=None):
-        if isinstance(devices, str):
-            return self.to_(devices)
-        devices = tuple(devices)
-        if len(devices) == 1:
-            return self.to_(devices[0])
-        raise NotImplementedError('Polygrad Python does not yet support multi-device shard_')
+        return self if self.device is None else self.to_(_shard_device(devices))
+
+    def shard_like(self, other):
+        return self if other.device is None else self.to(other.device)
 
     def cpu(self):
         return self.to('cpu')

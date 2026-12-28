@@ -312,6 +312,11 @@ def test_shape_dimensions_are_integers(dim):
 def test_single_device_sequence(sequence):
     from polygrad.device import Device
     x = Tensor([1.0], device=sequence([Device.DEFAULT]))
+    assert x.shard(sequence([x.device]), axis=0) is x
+    assert x.shard_like(x) is x
+    assert x.shard_(sequence([x.device]), axis=0) is x
+    with pytest.raises(NotImplementedError, match='multi-device'):
+        x.shard(sequence([x.device, x.device]))
     np.testing.assert_array_equal((x + Tensor([2.0])).numpy(), [3.0])
 
 
