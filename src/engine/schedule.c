@@ -4967,7 +4967,8 @@ static __attribute__((noinline)) int poly_exec_linear_graph(
         goto fail_prepared;
   ctx->launch_count++;
   if (update_stats && ctx->stats_suppression_depth == 0) {
-    ctx->kernel_count = poly_counter_add_sat(ctx->kernel_count, 1);
+    /* One host launch executes every PROGRAM and COPY in the nested LINEAR. */
+    ctx->kernel_count = poly_counter_add_sat(ctx->kernel_count, linear->n_src);
     ctx->global_ops = poly_counter_add_sat(ctx->global_ops, total_ops);
     ctx->global_mem = poly_counter_add_sat(ctx->global_mem, total_mem);
     if (elapsed >= 0.0) ctx->time_sum_s += elapsed / 1000.0;

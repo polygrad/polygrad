@@ -2372,7 +2372,7 @@ TEST_BACKEND(cuda, jit_graph_batches_programs_and_replays_inputs) {
   ASSERT_INT_EQ(poly_test_cuda_graph_dependency_builds(), builds + 1);
   PolyCtxStats capture_stats = {0};
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &capture_stats), 0);
-  ASSERT_INT_EQ(capture_stats.kernel_count, 1);
+  ASSERT_INT_EQ(capture_stats.kernel_count, nested->n_src);
   float got[4] = {0};
   PolyUOp *out_buffer = (PolyUOp *)poly_uop_get_buffer_identity(poly_tensor_uop(out));
   ASSERT_NOT_NULL(out_buffer);
@@ -2389,7 +2389,7 @@ TEST_BACKEND(cuda, jit_graph_batches_programs_and_replays_inputs) {
   ASSERT_INT_EQ(poly_jit_run(jit, &replay, 1), 0);
   PolyCtxStats replay_stats = {0};
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &replay_stats), 0);
-  ASSERT_INT_EQ(replay_stats.kernel_count, 1);
+  ASSERT_INT_EQ(replay_stats.kernel_count, nested->n_src);
   memset(got, 0, sizeof(got));
   ASSERT_INT_EQ(poly_buffer_read(ctx, out_buffer, got, sizeof(got)), 0);
   for (int i = 0; i < 4; i++)
@@ -2499,7 +2499,7 @@ TEST_BACKEND(cuda, jit_graph_batches_memory_planned_reductions) {
 
   PolyCtxStats capture_stats = {0};
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &capture_stats), 0);
-  ASSERT_INT_EQ(capture_stats.kernel_count, 1);
+  ASSERT_INT_EQ(capture_stats.kernel_count, nested->n_src);
   float got[2] = {0};
   PolyUOp *out_buffer = (PolyUOp *)poly_uop_get_buffer_identity(poly_tensor_uop(out));
   ASSERT_NOT_NULL(out_buffer);
@@ -2511,7 +2511,7 @@ TEST_BACKEND(cuda, jit_graph_batches_memory_planned_reductions) {
   ASSERT_INT_EQ(poly_jit_run(jit, &replay, 1), 0);
   PolyCtxStats replay_stats = {0};
   ASSERT_INT_EQ(poly_ctx_stats(ctx, &replay_stats), 0);
-  ASSERT_INT_EQ(replay_stats.kernel_count, 1);
+  ASSERT_INT_EQ(replay_stats.kernel_count, nested->n_src);
   memset(got, 0, sizeof(got));
   ASSERT_INT_EQ(poly_buffer_read(ctx, out_buffer, got, sizeof(got)), 0);
   ASSERT_FLOAT_EQ(got[0], 312.0f, 1e-5f);

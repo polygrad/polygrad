@@ -1590,9 +1590,11 @@ static void runtime_estimates_cached(
   for (int i = 0; i < 3; i++) {
     PolyVarBinding binding = {.var = n, .value = values[i]};
     poly_ctx_reset_counters(ctx);
+    size_t launches = ctx->launch_count;
     poly_test_estimates_walk_count(true);
     ASSERT_INT_EQ(poly_run_linear(ctx, linear, &binding, 1, NULL, 0, true, true, false), 0);
-    ASSERT_INT_EQ(ctx->kernel_count, graph ? 1 : 3);
+    ASSERT_INT_EQ(ctx->launch_count - launches, graph ? 1 : 3);
+    ASSERT_INT_EQ(ctx->kernel_count, 3);
     ASSERT_TRUE(
         ctx->global_ops == (saturated ? UINT64_MAX - 1 : 4 * (uint64_t)(symbolic ? values[i] : 3))
     );
