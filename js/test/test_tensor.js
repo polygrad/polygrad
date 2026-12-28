@@ -1126,6 +1126,22 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await wide.cast('float32').cast('float64').toArray(), [16777216], 0)
   }))
 
+  await test('half division by a large scalar keeps the quotient and gradient', isolatedRuntime(async rt => {
+    const step = x => {
+      const q = x.div(100000)
+      return [q, q.sum().gradient(x)[0]]
+    }
+    const run = rt.jitAsync(step)
+    try {
+      for (const fn of [step, run, run, run]) {
+        const [q, dx] = await fn(await new rt.Tensor([0, 60000], {dtype:'float16'}).realizeAsync())
+        await q.realizeAsync(dx)
+        assertClose(await q.toArrayAsync(), [0, 0.60009765625], 0)
+        assertClose(await dx.toArrayAsync(), [168 * 2 ** -24, 168 * 2 ** -24], 0)
+      }
+    } finally { await run.dispose() }
+  }))
+
   await test('half division before and after capture', isolatedRuntime(async rt => {
     const eps = 17 * 2 ** -24 // nearest half to 1e-6
     const half = a => new rt.Tensor(a, {dtype:'float16'}).reshape([2, a.length / 2]).realizeAsync()

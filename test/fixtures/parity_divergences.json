@@ -28,9 +28,9 @@
       "id": "PG-DIV-139",
       "status": "approved",
       "stages": ["tensor", "autograd", "renderer"],
-      "area": "FP16 true division with small divisors",
+      "area": "FP16 true division at the limits of half precision",
       "tinygrad": "v0.15 builds MUL(a, RECIPROCAL(b)). Broadcast staging can store 1/b in half. CUDA can round or overflow that reciprocal even without a broadcast.",
-      "polygrad": "Keep promoted FP16 true division as FDIV so a broadcast stages the divisor. CUDA uses rcp.approx.ftz.f32 on the widened divisor, multiplies in float and rounds only the quotient. Sum FP16 division gradients in float before casting back. For a shared b, compute -sum(g*a)/(b*b).",
+      "polygrad": "Keep FP16 tensor division as FDIV so a broadcast stages the divisor. For weak scalar constants, retain the pin's multiply when the half reciprocal is normal and preserves the overflow boundary. Divide directly by a tiny nonzero half when its reciprocal overflows. Use a float32 intermediate for other finite nonzero literals. CUDA FDIV uses rcp.approx.ftz.f32 on the widened divisor, multiplies in float and rounds only the quotient. Sum FP16 division gradients in float before casting back. For a shared b, compute -sum(g*a)/(b*b).",
       "graph_pairs": {
         "default_dtype_float16_qr_half_q": {"tinygrad": "1bcd266b6a29dba8a9dc426694570654065d4ae0054dc864b1b6bd393411c258", "polygrad": "3128d7de912e1693e5e8ff9b79bfdddf5583c096d33aaf6882da3f1e2300fb4a"},
         "default_dtype_float16_qr_half_r": {"tinygrad": "cf8db64cd1a4fcbcfe440348f7d1a24ce2b8b2d4855ada00465ee1a89c274ff6", "polygrad": "c9aa0bda712ada50d229065dcee83f42ee26594af12d70485094604f7b5a0808"},
@@ -39,18 +39,14 @@
         "default_dtype_float64_qr_half_q": {"tinygrad": "e27cb1cf700e754bcb0b9fbddf40aa1ad556ab40deef34e46a355bfb0c08f7f3", "polygrad": "8511a0fb01fa29e7616aacb5d55a14be4792276279eeb50d23997740fad1c4ce"},
         "default_dtype_float64_qr_half_r": {"tinygrad": "f5dcfbcfdd04556ef4775f00cb5bbcef1bc9d91a212b690cc4442d77ab72c418", "polygrad": "c937fe03aeb2edbb933dfa5bcfd85d87d5a0f1fb9ab5bbbdaf90ce120715216e"},
         "newton_schulz_half": {"tinygrad": "433086c69efd613b736c17b5cfb48258593e39b6d1b79534d88c488b92f61462", "polygrad": "1fce7a1d4bd937022487b24c616eb19f05f6ef9ec7ef06cfd7c8f71eca79f83b"},
-        "pointwise_owner_atanh_float16": {"tinygrad": "f75a797388646b7db859696bbf4a764d0b59f5cab113759409e2a90dab8a20ca", "polygrad": "faa24af53be53c886ea906f361a8da6fca96ea866bc12b7e97b05f5250efe64c"},
-        "pointwise_owner_celu_float16": {"tinygrad": "42a554e0ae3cc3e36f312f4ec6d0453953a296e7eb4fcfd0d48eed701e60f997", "polygrad": "271c5c86c2079b75183758cf5bdde29c7ea0eca2c4c07bc35af9ebdbe329ca27"},
-        "pointwise_owner_cosh_float16": {"tinygrad": "4e24e1933af9b17d848918cb5e3063c2bc741fd1aa2e621295be448905f82b56", "polygrad": "43ccb7aab72c206eefb61fa99afa192c43874934bf52ad6a7fd7a3007e075191"},
-        "pointwise_owner_sinh_float16": {"tinygrad": "a6e9efbd79d775f5c0569ec9c7ba85568f4ffbff2a48abbba77a46390820c93d", "polygrad": "d193614ce1224adb9babc0063f7c921c457229a2cac7f17eaa070b08840f8ab2"},
+        "pointwise_owner_atanh_float16": {"tinygrad": "f75a797388646b7db859696bbf4a764d0b59f5cab113759409e2a90dab8a20ca", "polygrad": "78501ab5a9640c7cb7ee20c7c4faef35827845f3168f32b780bd77ba49bdaeeb"},
         "pointwise_owner_softsign_float16": {"tinygrad": "4e264c6e5978a6b11b5b9745e819b98d105009ccdec3e90216aec1bb7222c637", "polygrad": "b5200b26ffcf3fb539f8a6ebf8403475bb7642a870666e880c0a910d2193898b"},
-        "round_float16": {"tinygrad": "afba65bfe0886a09a03d9b072521b82428e04770ea83e29d73816c7f63713c1e", "polygrad": "cd75367db05ba6b7310bb7391935bf655daae960692de1930f47d173fff7e820"},
         "spatial_owner_avg_ceil_exclude_float16": {"tinygrad": "8bf7ea107da83483e6f3453469f793194711eaf96b2d420de73d31ef5d4857cf", "polygrad": "bfd78701dd7fff058ed8b31c0e7c05670c420e3a358fe216bf709519bac607b9"}
       },
-      "rationale": "An intermediate half reciprocal, product or per-use derivative can overflow even when the final answer fits. Every finite nonzero half and its reciprocal are normal in float. CUDA approximate division can differ by one half step on subnormal results. No general tolerance is granted.",
+      "rationale": "An intermediate half divisor, reciprocal, product or per-use derivative can overflow or underflow even when the final answer fits. Every finite nonzero half and its reciprocal are normal in float. CUDA approximate division can differ by one half step on subnormal results. No general tolerance is granted.",
       "approval": "User approved the FP16 broadcast fix and the CUDA lowering for pointwise and broadcast division on 2026-12-28.",
-      "evidence": ["references/tinygrad_latest/tinygrad/mixin/elementwise.py:div", "src/mixin/elementwise.c:poly_uop_div", "src/renderer/cuda.c:cuda_render_alu", "src/mixin/gradient.c:POLY_OP_FDIV", "test/test_cuda.c:half_division_rounds_only_the_quotient", "test/test_tensor.c:half_division_keeps_the_divisor_through_broadcast", "py/tests/test_correctness.py:test_half_division_before_and_after_capture", "py/tests/test_correctness.py:test_half_division_rounds_after_gradient_reduction", "js/test/test_tensor.js:half division before and after capture"],
-      "close_when": "The pin preserves representable half quotients and gradients on pointwise and broadcast paths, including CUDA."
+      "evidence": ["references/tinygrad_latest/tinygrad/mixin/elementwise.py:div", "src/mixin/elementwise.c:poly_uop_div", "src/renderer/cuda.c:cuda_render_alu", "src/mixin/gradient.c:POLY_OP_FDIV", "test/test_cuda.c:half_division_rounds_only_the_quotient", "test/test_tensor.c:half_division_keeps_the_divisor_through_broadcast", "test/test_tensor.c:half_division_by_weak_constants", "py/tests/test_correctness.py:test_half_scalar_division_preserves_finite_results", "py/tests/test_correctness.py:test_half_division_before_and_after_capture", "py/tests/test_correctness.py:test_half_division_rounds_after_gradient_reduction", "js/test/test_tensor.js:half division before and after capture"],
+      "close_when": "The pin preserves representable half quotients and gradients on scalar, pointwise and broadcast paths, including CUDA."
     },
     {
       "id": "PG-DIV-138",

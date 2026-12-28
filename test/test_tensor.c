@@ -10145,6 +10145,29 @@ TEST(tensor, half_division_keeps_the_divisor_through_broadcast) {
   PASS();
 }
 
+TEST(tensor, half_division_by_weak_constants) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  uint16_t x = poly_float_to_f16(60000.f), got;
+  PolyTensor *a = poly_tensor_from_host(ctx, &x, sizeof(x), POLY_FLOAT16, (int64_t[]){1}, 1);
+  int weak = poly_dtype_id_by_name("weakfloat");
+  double divisors[] = {65536., -100000., 1e10, 3., 0.9375};
+  for (int i = 0; i < 5; i++) {
+    PolyTensor *b = poly_tensor_const_float_by_id(ctx, divisors[i], weak, poly_tensor_device(a));
+    PolyTensor *q = poly_tensor_div(ctx, a, b, 0);
+    ASSERT_NOT_NULL(q);
+    ASSERT_PTR_EQ(poly_tensor_uop(q), poly_uop_div(ctx, poly_tensor_uop(a), poly_tensor_uop(b)));
+    if (i >= 3) ASSERT_INT_EQ(poly_tensor_uop(q)->op, POLY_OP_MUL);
+    ASSERT_INT_EQ(poly_tensor_read(ctx, q, &got, sizeof(got)), 0);
+    ASSERT_INT_EQ(got, poly_float_to_f16((float)(60000. / divisors[i])));
+    poly_tensor_release(q);
+    poly_tensor_release(b);
+  }
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, raw_true_division_uses_mul_reciprocal_like_tinygrad) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

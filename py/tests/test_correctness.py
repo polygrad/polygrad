@@ -1377,6 +1377,24 @@ def test_half_division_before_and_after_capture(denominator):
             np.testing.assert_array_equal(dy[0], grad.sum(-1, keepdims=True) if shape == (2, 1) else grad)
 
 
+@pytest.mark.parametrize('divisor, value, scale', [
+    (65536, 60000, 4096), (-100000., 60000, 4096), (1e10, 60000, 4096),
+    (1e-8, 2**-24, 2**-16),
+    (2.5272369384765625e-5, 1.6552734375, 2**-16),  # A rounded half reciprocal overflows the product.
+])
+def test_half_scalar_division_preserves_finite_results(divisor, value, scale):
+    def step(x):
+        q = x / divisor
+        return q, q.mul(scale).sum().gradient(x)[0]
+    run = Jit(step)
+    for i, fn in enumerate([step, run, run, run]):
+        v = np.array([0., value if i % 2 else -value], dtype=np.float16)
+        q, dx = fn(Tensor(v).realize())
+        assert q.dtype == dx.dtype == dtypes.float16
+        np.testing.assert_array_equal(q.numpy(), (v.astype(np.float64) / divisor).astype(np.float16))
+        np.testing.assert_array_equal(dx.numpy(), np.full_like(v, scale / divisor))
+
+
 @pytest.mark.parametrize('a, b, scale, arg, expected', [
     ([1000., -1000.], [0.1], 1, 1, 0),   # Opposite terms of db exceed half before summation.
     ([0.], [1e-6, -1e-6], 1, 0, 0),       # The same applies to da.

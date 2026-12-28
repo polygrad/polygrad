@@ -360,12 +360,30 @@ static PolyUOp *poly_lgamma_forward_lanczos(PolyCtx *ctx, PolyUOp *x, PolyDType 
   return poly_uop_where(ctx, poly_uop_isinf(ctx, x), cdt(ctx, dt, INFINITY), out);
 }
 
+/* Half rounds to infinity at 65520. Round the corresponding input up to
+ * find the first half that overflows, including a tie at the midpoint. */
+static uint16_t half_overflow_at(double divisor) {
+  double limit = 65520.0 * divisor;
+  uint16_t bits = poly_float_to_f16((float)limit);
+  return bits + (poly_f16_to_float(bits) < limit);
+}
+
 PolyUOp *poly_uop_div(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  /* A half reciprocal can overflow even when a/b fits. Keep the divisor
-   * intact across broadcast staging and through differentiation. */
-  if (poly_dtype_eq(a->dtype, POLY_FLOAT16) || poly_dtype_eq(b->dtype, POLY_FLOAT16))
-    return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
+  if (poly_dtype_eq(a->dtype, POLY_FLOAT16) || poly_dtype_eq(b->dtype, POLY_FLOAT16)) {
+    /* Only a weak literal can fold before staging a half reciprocal. */
+    if (b->op != POLY_OP_CONST || !poly_dtype_is_weak(b->dtype) ||
+        b->arg.kind != POLY_ARG_FLOAT || !isfinite(b->arg.f) || b->arg.f == 0)
+      return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
+    double d = fabs(b->arg.f);
+    float r = poly_f16_to_float(poly_float_to_f16((float)(1.0 / d)));
+    if (isinf(r) && poly_float_to_f16((float)d))
+      return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
+    /* A subnormal reciprocal loses significant bits. Even a normal one
+     * can put a representable quotient across the overflow boundary. */
+    if (r < 0x1p-14 || isinf(r) || (d < 1 && half_overflow_at(d) != half_overflow_at(1.0 / r)))
+      return poly_uop_cast(ctx, poly_uop_div(ctx, poly_uop_cast(ctx, a, POLY_FLOAT32), b), POLY_FLOAT16);
+  }
   if (poly_dtype_is_int(a->dtype) || poly_dtype_is_bool(a->dtype))
     a = poly_uop_cast(ctx, a, poly_dtype_strong(POLY_WEAKFLOAT));
   PolyUOp *reciprocal = b ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, b) : NULL;
