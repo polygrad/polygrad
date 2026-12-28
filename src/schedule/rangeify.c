@@ -15,7 +15,7 @@
 #include "uop/movement.h"
 #include "uop/spec.h"
 #include "uop/symbolic.h"
-#include "tensor.h"
+#include "tensor_internal.h"
 #include "kernels/kernels.h"
 #include <assert.h>
 #include <limits.h>
@@ -1215,9 +1215,9 @@ static bool split_reduceop_expanded_axes(
 #define GATHER_QUERY_STEPS 100000
 
 typedef struct {
-  bool defer, pending;
+  bool defer, pending, scheduling;
   PolyPartitionState *partition;
-} EarlyReductions;
+} EarlyRewrites;
 
 static bool gather_candidate(PolyCtx *owner, PolyUOp *reduce);
 
@@ -1239,7 +1239,7 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
     return NULL;
   int64_t extent = x_product / out_product;
   bool ordinary = extent >= poly_getenv_int("REDUCEOP_SPLIT_THRESHOLD", 32768);
-  EarlyReductions *state = poly_graph_rewrite_userctx();
+  EarlyRewrites *state = poly_graph_rewrite_userctx();
   bool cost = state && state->partition->remaining && !getenv("REDUCEOP_SPLIT_THRESHOLD");
   if (!ordinary && !cost) return NULL;
 
@@ -1434,8 +1434,12 @@ static PolyUOp *resolve_function_match(PolyCtx *ctx, PolyUOp *call, const PolyBi
   (void)bindings;
   if (!ctx || !call || call->op != POLY_OP_FUNCTION) return NULL;
   if (call->arg.kind == POLY_ARG_CALL_INFO && call->arg.call_info &&
-      call->arg.call_info->precompile)
-    return NULL;
+      call->arg.call_info->precompile) {
+    /* Standalone rewrites keep a precompiled call opaque. Only scheduling
+     * binds its local output slots after the enclosing call is opened. */
+    EarlyRewrites *state = poly_graph_rewrite_userctx();
+    return state && state->scheduling ? poly_tensor_lower_precompiled(ctx, call) : NULL;
+  }
   PolyUOp *body = rangeify_resolve_function(ctx, call);
   /* Arguments now give PARAMs concrete devices/views. Select before the
    * earliest pass decomposes the exposed contractions. Default-off is a no-op. */
@@ -1831,12 +1835,13 @@ static PolyPatternMatcher *earliest_rewrites(void) {
 static PolyUOp *apply_earliest_rewrites(
     PolyCtx *ctx,
     PolyUOp *sink,
-    PolyPartitionState *partition
+    PolyPartitionState *partition,
+    bool scheduling
 ) {
   /* Bottom-up matching sees a reduction again when its sources change.
    * Defer the private proof until that rewrite has stabilized. Resolve
    * each surviving reduction independently, before assigning any ranges. */
-  EarlyReductions state = {.defer = true, .partition = partition};
+  EarlyRewrites state = {.defer = true, .scheduling = scheduling, .partition = partition};
   PolyPatternMatcher *pm = earliest_rewrites();
   PolyUOp *normalized = poly_graph_rewrite_ctx_ex2(ctx, sink, pm, &state, true, false);
   if (!normalized || !state.pending) return normalized;
@@ -1846,7 +1851,7 @@ static PolyUOp *apply_earliest_rewrites(
 
 PolyUOp *poly_apply_earliest_rewrites(PolyCtx *ctx, PolyUOp *sink) {
   PolyPartitionState partition = poly_partition_state(ctx);
-  return apply_earliest_rewrites(ctx, sink, &partition);
+  return apply_earliest_rewrites(ctx, sink, &partition, false);
 }
 
 static bool rangeify_always_run(PolyUOp *u) {
@@ -3551,7 +3556,7 @@ PolyUOp *poly_get_kernel_graph(PolyCtx *ctx, PolyUOp *tensor_sink) {
     fflush(stderr);
   }
   PolyPartitionState partition = poly_partition_state(ctx);
-  tensor_sink = apply_earliest_rewrites(ctx, tensor_sink, &partition);
+  tensor_sink = apply_earliest_rewrites(ctx, tensor_sink, &partition, true);
   if (!tensor_sink) return NULL;
   tensor_sink = poly_apply_copy_to_store(ctx, tensor_sink);
   double t_earliest = timing ? poly_now_ms() : 0.0;

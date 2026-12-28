@@ -268,6 +268,39 @@ def test_precompiled_unread_output_remains_lazy():
     np.testing.assert_array_equal(a.numpy(), [4., 5.])
 
 
+@pytest.mark.parametrize("outer_precompile", [False, True])
+def test_nested_function_uses_each_precompiled_output(outer_precompile):
+    @function(precompile=True)
+    def pair(x):
+        return x + 3, x * 2
+
+    @function(precompile=outer_precompile)
+    def combine(x):
+        a, b = pair(x)
+        return a * b, b - 1
+
+    x = Tensor([1., 2.]).realize()
+    a, b = combine(x)
+    np.testing.assert_array_equal(a.numpy(), [8., 20.])
+    a.assign(Tensor([9., 10.])).realize()
+    np.testing.assert_array_equal(b.numpy(), [1., 3.])
+    np.testing.assert_array_equal(a.numpy(), [9., 10.])
+
+
+@pytest.mark.parametrize("precompile", [False, True])
+def test_function_svd(precompile):
+    @function(precompile=precompile)
+    def decompose(x):
+        u, s, vh = x.svd()
+        return s, (u[:, :2] * s) @ vh
+
+    data = np.array([[3., 1.], [1., 2.], [0., 1.]], dtype=np.float32)
+    s, rebuilt = decompose(Tensor(data).realize())
+    s.realize(rebuilt)
+    np.testing.assert_allclose(s.numpy(), np.linalg.svd(data, compute_uv=False), rtol=1e-5)
+    np.testing.assert_allclose(rebuilt.numpy(), data, atol=1e-5)
+
+
 def test_function_nested_precompile_flattens_recursive_linear_calls():
     # Current tinygrad schedule/__init__.py:100-114,181-188 recursively
     # resolves CALL(LINEAR, ...) and flattens the resulting schedule.

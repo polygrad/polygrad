@@ -1108,6 +1108,15 @@ static PolyUOp *poly_transform_precompiled_call(
   return ret;
 }
 
+/* A nested function is first visible when its caller's PARAMs are bound.
+ * Its output buffers are local schedule templates, never public replacements. */
+PolyUOp *poly_tensor_lower_precompiled(PolyCtx *ctx, PolyUOp *function) {
+  PolyTransformToCallCtx scope = {0};
+  PolyUOp *out = poly_transform_precompiled_call(ctx, &scope, function);
+  poly_transform_to_call_ctx_free(&scope);
+  return out;
+}
+
 static PolyUOp *poly_transform_to_call_materialize_contiguous(
     PolyCtx *ctx,
     PolyUOp *u,

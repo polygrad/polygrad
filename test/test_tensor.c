@@ -4370,6 +4370,37 @@ TEST(tensor, function_captures_pending_update_with_bound_scalar_once) {
   PASS();
 }
 
+TEST(tensor, function_nested_precompiled_results_lower_before_codegen) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t shape[] = {2};
+  PolyTensor *x = logical_policy_tensor_from_f32(ctx, (float[]){1, 2}, 2, shape, 1);
+  PolyTensor *values[] =
+      {poly_tensor_alu2(ctx, POLY_OP_ADD, x, x), poly_tensor_alu2(ctx, POLY_OP_MUL, x, x)},
+             *pair[2];
+  ASSERT_INT_EQ(
+      poly_tensor_function(
+          ctx, values, 2, &x->uop_logical, &x->uop_physical, 1, "pair", false, true, false, pair
+      ),
+      0
+  );
+  PolyTensor *product = poly_tensor_alu2(ctx, POLY_OP_MUL, pair[0], pair[1]), *out;
+  for (int pre = 0; pre <= 1; ++pre) {
+    ASSERT_INT_EQ(
+        poly_tensor_function(
+            ctx, &product, 1, &x->uop_logical, &x->uop_physical, 1, "product", false, pre, false,
+            &out
+        ),
+        0
+    );
+    float data[2];
+    ASSERT_INT_EQ(read_tensor_f32(ctx, out, data, 2), 0);
+    ASSERT_FLOAT_EQ(data[0], 2, 0);
+    ASSERT_FLOAT_EQ(data[1], 16, 0);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, function_uses_pre_body_input_occurrences) {
   /* Tinygrad 2026-08-22/a9069c177a9d function.py:43-46 snapshots call_uops
    * before executing a body that may assign into a captured Tensor. */
