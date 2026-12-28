@@ -28,6 +28,10 @@ module.exports = Module => {
       if (args.length !== 3) throw new TypeError('poly_jit_run: wrong argument count')
       return Module.ccall('poly_jit_run', "number", ["number", "number", "number"], args, options)
     },
+    poly_jit_run_bound: (args, options) => {
+      if (args.length !== 5) throw new TypeError('poly_jit_run_bound: wrong argument count')
+      return Module.ccall('poly_jit_run_bound', "number", ["number", "number", "number", "number", "number"], args, options)
+    },
     poly_model_call_read: (args, options) => {
       if (args.length !== 9) throw new TypeError('poly_model_call_read: wrong argument count')
       return Module.ccall('poly_model_call_read', "number", ["number", "number", "number", "number", "number", "number", "number", "number", "number"], args, options)

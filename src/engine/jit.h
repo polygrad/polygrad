@@ -61,6 +61,8 @@ int poly_jit_run_with_vars(
     PolyVarBinding *var_bindings,
     int n_var_bindings
 );
+/* Bound UOp arguments share the normal shape and duplicate-binding checks. */
+int poly_jit_run_bound(PolyJit *jit, PolyTensor **inputs, int n_inputs, PolyUOp **bound, int count);
 
 bool poly_jit_is_capturing(PolyJit *jit);
 /* Current Tinygrad engine/jit.py:create_graph_call. */

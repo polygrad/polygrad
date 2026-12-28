@@ -443,3 +443,24 @@ def test_custom_kernel_writes_caller_storage_but_keeps_local_storage_private(pre
     np.testing.assert_array_equal(rhs.numpy(), [6, 8, 10])
     update(b).realize()
     np.testing.assert_array_equal(state.numpy(), [6, 8, 10])
+
+
+def test_nested_function_jit_rebinds_uop_arguments():
+    from polygrad import TinyJit
+
+    @function(precompile=True)
+    def inner(x, left, right):
+        return x * Tensor(left) + Tensor(right)
+
+    @function(precompile=True)
+    def outer(x, left, right):
+        return x * Tensor(left) + inner(x, right, left)
+
+    step = TinyJit(lambda x, a, b: outer(x, a, b).realize())
+    x = Tensor([1, 2, 3]).realize()
+    a = UOp.variable('p1', 1, 8, dtype=dtypes.int32)
+    b = UOp.variable('other', 1, 8, dtype=dtypes.int32)
+    for left, right in ((2, 3), (5, 1), (3, 4), (1, 2)):
+        result = step(x, a.bind(left), b.bind(right))
+        assert result.tolist() == [i * (left + right) + left for i in (1, 2, 3)]
+    assert step.replay_count == 2

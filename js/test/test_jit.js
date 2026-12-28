@@ -226,6 +226,25 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   for (const asyncMode of [false, true]) {
     if (!asyncMode && pg.device === 'webgpu') continue
+    await test(`lifetime: rebind scalar UOp arguments async=${asyncMode}`, async () => {
+      const step = (asyncMode ? pg.jitAsync : pg.jit)((x, a) => x.mul(new Tensor(a)))
+      const x = await new Tensor([1, 2, 3], {dtype:'int32'}).realizeAsync()
+      const scale = pg.uop.variable('scale', 1, 8, 'int32')
+      try {
+        for (const n of [2, 3, 7, 5]) {
+          const arg = scale.bind(n)
+          const result = await step(x, arg)
+          arg.dispose()
+          assertClose(await result.toArrayAsync(), [n, 2*n, 3*n], 0)
+        }
+        await assertThrowsAsync(() => step(x, scale), 'bound')
+        await assertThrowsAsync(() => step(x, pg.uop.variable('other', 1, 8, 'int32').bind(5)), 'args mismatch')
+      } finally {
+        await step.dispose()
+        scale.dispose()
+        x.dispose()
+      }
+    })
     await test(`lifetime: ${asyncMode ? 'async ' : ''}indexed write after assign`, async () => {
       const step = (asyncMode ? pg.jitAsync : pg.jit)(t => {
         t.assign(t.add(1))

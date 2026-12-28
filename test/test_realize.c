@@ -8081,6 +8081,34 @@ TEST(realize, poly_jit_replay_uses_replaced_buffer_binding) {
   PASS();
 }
 
+TEST(realize, poly_jit_rebinds_scalar_uops) {
+  PolyCtx *ctx = poly_ctx_new();
+  float data[] = {1, 2, 3};
+  PolyTensor *x = initialized_f32_tensor(ctx, (int64_t[]){3}, 1, data, POLY_DEVICE_CPU, NULL);
+  PolyJit *jit = poly_jit_new(ctx);
+  PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_INT32, 1, false);
+  PolyUOp *three = poly_uop_bind(ctx, n, 3);
+  ASSERT_INT_EQ(poly_jit_begin_capture(jit, &x, 1), 0);
+  PolyTensor *scale =
+      poly_tensor_create_with_roots(ctx, three, three, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
+  PolyTensor *scaled =
+      poly_tensor_alu2(ctx, POLY_OP_MUL, x, poly_tensor_cast(ctx, scale, POLY_FLOAT32));
+  ASSERT_PTR_EQ(poly_tensor_assign(ctx, x, scaled), x);
+  PolyTensor *out = NULL;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, &out), 0);
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, ctx->tensors, ctx->n_tensors), 0);
+  ASSERT_FLOAT_EQ(data[0], 3, 0);
+  PolyUOp *seven = poly_uop_bind(ctx, n, 7);
+  ASSERT_INT_EQ(poly_jit_run_bound(jit, &x, 1, &seven, 1), 0);
+  ASSERT_INT_EQ(poly_jit_run_bound(jit, &x, 1, &n, 1), -1);
+  ASSERT_INT_EQ(poly_jit_run_bound(jit, &x, 1, (PolyUOp *[]){three, seven}, 2), -1);
+  for (int i = 0; i < 3; i++)
+    ASSERT_FLOAT_EQ(data[i], 21 * (i + 1), 0);
+  poly_jit_free(jit);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, poly_jit_retains_only_callback_state_writes) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t shape[] = {1};

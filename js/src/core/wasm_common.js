@@ -841,9 +841,10 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     }
   }
 
-  function jitRunSync(jit, tensors) {
+  function jitRunSync(jit, tensors, variables) {
     requireSyncBackend('poly_jit_run', 'poly_jit_run_async')
-    const ptr = writePtrArrayScratch(tensors)
+    const ptr = writePtrArrayScratch(variables ? tensors.concat(variables) : tensors)
+    if (variables) return Module._poly_jit_run_bound(jit, ptr, tensors.length, ptr + 4*tensors.length, variables.length)
     return Module._poly_jit_run(jit, ptr, tensors.length)
   }
 
@@ -867,12 +868,14 @@ function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batc
     })
   }
 
-  async function jitRunAsync(jit, tensors) {
-    if (deviceName !== 'webgpu' || !Module.ccall) return jitRunSync(jit, tensors)
+  async function jitRunAsync(jit, tensors, variables) {
+    if (deviceName !== 'webgpu' || !Module.ccall) return jitRunSync(jit, tensors, variables)
     return enqueueAsyncify(async () => {
       await ensureWebGPU()
-      const ptr = writePtrArrayScratch(tensors)
-      const status = await callDevice('poly_jit_run', [jit, ptr, tensors.length])
+      const ptr = writePtrArrayScratch(variables ? tensors.concat(variables) : tensors)
+      const status = variables
+        ? await callDevice('poly_jit_run_bound', [jit, ptr, tensors.length, ptr + 4*tensors.length, variables.length])
+        : await callDevice('poly_jit_run', [jit, ptr, tensors.length])
       if (status === -1) throw diagnosticError(copyContextDiagnostic(ctx), 'JIT operation failed')
       return status
     })

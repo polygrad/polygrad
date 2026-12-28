@@ -2289,14 +2289,24 @@ static napi_value napi_poly_jit_schedule_count(napi_env env, napi_callback_info 
 }
 
 static napi_value napi_poly_jit_run(napi_env env, napi_callback_info info) {
-  napi_value argv[2];
-  size_t argc = 2;
+  napi_value argv[3];
+  size_t argc = 3;
   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
   PolyJit *jit = get_external(env, argv[0]);
   PolyTensor **inputs = NULL;
   int n_inputs = 0;
   if (!napi_read_tensor_ptr_array_len(env, argv[1], &inputs, &n_inputs)) return NULL;
-  int rc = poly_jit_run(jit, inputs, n_inputs);
+  int count = 0;
+  bool bound = false;
+  if (argc > 2) napi_is_array(env, argv[2], &bound);
+  PolyUOp **vars = bound ? read_uop_array(env, argv[2], &count) : NULL;
+  if (bound && !vars) {
+    free(inputs);
+    return NULL;
+  }
+  int rc = bound ? poly_jit_run_bound(jit, inputs, n_inputs, vars, count)
+                 : poly_jit_run(jit, inputs, n_inputs);
+  free(vars);
   free(inputs);
   napi_value out;
   NAPI_CALL(env, napi_create_int32(env, rc, &out));

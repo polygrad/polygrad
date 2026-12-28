@@ -1724,3 +1724,27 @@ int poly_jit_run_with_vars(
   jit_operation_end(owner, &scope, epoch, result);
   return result;
 }
+
+int poly_jit_run_bound(
+    PolyJit *jit,
+    PolyTensor **inputs,
+    int n_inputs,
+    PolyUOp **bound,
+    int count
+) {
+  if (!jit || count < 0 || (count && !bound)) return -1;
+  PolyVarBinding local[8], *vars = count <= 8 ? local : calloc((size_t)count, sizeof(*vars));
+  if (!vars) return -1;
+  int rc = -1;
+  for (int i = 0; i < count; i++) {
+    PolyUOp *u = bound[i];
+    if (!poly_ctx_owns_ptr(jit->ctx, u) || !poly_uop_is_bound_var(u) ||
+        poly_uop_bind_value(u, &vars[i].value) != 0)
+      goto done;
+    vars[i].var = poly_uop_unbind_var(u);
+  }
+  rc = poly_jit_run_with_vars(jit, inputs, n_inputs, vars, count);
+done:
+  if (vars != local) free(vars);
+  return rc;
+}

@@ -1,6 +1,7 @@
 'use strict'
 
 const { PolyAsyncRequired, diagnosticError } = require('./errors')
+const { UOp } = require('./uop/ops')
 
 // The sync and async browser bundles can coexist in one realm. Share only
 // the synchronous author stack; suspended captures still belong to a Runtime.
@@ -30,8 +31,8 @@ function assertJitBufferAccess(runtime) {
   }
 }
 
-function inputLayout(args, Tensor, training) {
-  const inputs = [], active = new Set()
+function inputLayout(args, Tensor, training, ctx, ffi) {
+  const inputs = [], variables = [], active = new Set()
   function visit(value) {
     if (value instanceof Tensor) {
       inputs.push(value)
@@ -39,6 +40,14 @@ function inputLayout(args, Tensor, training) {
     }
     if (value == null || typeof value !== 'object')
       return [typeof value, Object.is(value, -0) ? '-0' : String(value)]
+    if (value instanceof UOp) {
+      const raw = value._forContext(ctx, ffi).raw
+      const variable = ffi.poly_uop_unbind_var(raw)
+      if (!variable || ffi.poly_uop_key(variable) === ffi.poly_uop_key(raw))
+        throw new Error('jit variables must be bound')
+      variables.push(raw)
+      return ['var', String(ffi.poly_uop_key(variable))]
+    }
     if (value._rt && value._tensor) throw new Error('jit input belongs to another Runtime')
     if (active.has(value)) throw new Error('cyclic jit argument')
     active.add(value)
@@ -48,7 +57,8 @@ function inputLayout(args, Tensor, training) {
     active.delete(value)
     return result
   }
-  return {inputs, layout: JSON.stringify([training, args.map(visit)])}
+  const layout = JSON.stringify([training, args.map(visit)])
+  return {inputs, layout, variables: variables.length ? variables : undefined}
 }
 
 function sameHandle(ffi, a, b) {
@@ -307,15 +317,15 @@ function createBoundJit(runtime) {
     }
 
     _inputs(args) {
-      let inputs = args, layout = runtime._training
+      let inputs = args, layout = runtime._training, variables
       for (let i = 0; i < args.length; i++) if (!(args[i] instanceof Tensor)) {
-        ({inputs, layout} = inputLayout(args, Tensor, layout))
+        ({inputs, layout, variables} = inputLayout(args, Tensor, layout, ctx, ffi))
         break
       }
       if (this.captured && this.layout !== layout) throw new Error('args mismatch in jit: training mode, scalar or input structure changed')
       for (let i = 0; i < inputs.length; i++)
         if (inputs[i]._rt !== runtime || inputs[i]._ctx !== ctx) throw new Error('jit inputs must share runtime context')
-      return {inputs, layout, handles: tensorHandles(inputs)}
+      return {inputs, layout, handles: tensorHandles(inputs), variables}
     }
 
     _throwReplayError(inputs, status) {
@@ -338,7 +348,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout, handles} = this._inputs(args)
+      const {inputs, layout, handles, variables} = this._inputs(args)
       if (this.cnt < 2) {
         const status = ffi.poly_jit_prepare_inputs(ctx, handles, false)
         if (status === 1) {
@@ -408,7 +418,7 @@ function createBoundJit(runtime) {
         if (inputs.length !== this.inputCount) {
           throw new Error(`args mismatch in jit: expected ${this.inputCount} inputs, got ${inputs.length}`)
         }
-        const status = ffi.poly_jit_run(this._jit, handles)
+        const status = ffi.poly_jit_run(this._jit, handles, variables)
         if (status !== 0) this._throwReplayError(inputs, status)
         ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true
@@ -450,7 +460,7 @@ function createBoundJit(runtime) {
       const callStart = nowMs()
       let replayed = false
 
-      const {inputs, layout, handles} = this._inputs(args)
+      const {inputs, layout, handles, variables} = this._inputs(args)
       if (this.cnt < 2) {
         // Even on WebGPU, allocated inputs need no await before capture
         // admission. A false preparation only inspects C metadata and cannot
@@ -550,7 +560,7 @@ function createBoundJit(runtime) {
           throw new Error(`args mismatch in jit: expected ${this.inputCount} inputs, got ${inputs.length}`)
         }
         const run = ffi.poly_jit_run_async || ffi.poly_jit_run
-        const status = await run(this._jit, handles)
+        const status = await run(this._jit, handles, variables)
         if (status !== 0) this._throwReplayError(inputs, status)
         ret = this.aliases.size ? replayReturn(this._jit, this.ret, this.aliases, inputs, Tensor) : this.ret
         replayed = true

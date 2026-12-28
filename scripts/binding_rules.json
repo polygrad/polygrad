@@ -336,6 +336,7 @@
   "poly_jit_prepare_inputs": {"manual":["python","native","wasm"],"may_wait":true,"wasm_call":{}},
   "poly_jit_record_linear": {"exclude":"C-only"},
   "poly_jit_run": {"manual":["python","native","wasm"],"may_wait":true,"wasm_call":{}},
+  "poly_jit_run_bound": {"may_wait":true,"wasm_call":{}},
   "poly_jit_run_with_vars": {"manual":["python"],"python":{"pointers":{"var_bindings":"record"}}},
   "poly_jit_schedule_count": {"manual":["python","native","wasm"]},
   "poly_jit_set_prune": {"manual":["python","native","wasm"]},

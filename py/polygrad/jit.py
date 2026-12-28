@@ -11,7 +11,7 @@ from types import MethodType
 from . import _ffi
 from .helpers import JIT, TRAINING
 from .runtime.owners import ContextOwners
-from .tensor import BoundVariable, Tensor, Variable, all_tensors, _jit_author as _author
+from .tensor import Tensor, Variable, all_tensors, _jit_author as _author
 from polygrad.uop.ops import UOp
 
 
@@ -64,7 +64,7 @@ def _input_tensors(args, kwargs):
         if isinstance(obj, Tensor):
             names.append(path)
             inputs.append(obj)
-        elif isinstance(obj, (Variable, BoundVariable)):
+        elif isinstance(obj, Variable) or isinstance(obj, UOp) and obj.is_variable:
             names.append((path, 'var'))
             variables.append(obj)
         elif static and (type(obj) in _SCALARS or
@@ -156,23 +156,14 @@ def _rebind_outputs(outputs, inputs, explicit):
 
 def _bound_var_items(values, ctx):
     out = []
-    seen = {}
     for value in values:
-        if isinstance(value, Variable):
+        if isinstance(value, Variable) or not value.is_bound_var:
             raise JitError('JIT variables must be bound')
-        if not isinstance(value, BoundVariable):
-            continue
         if value.ctx != ctx:
             raise JitError('JIT variables must share the bound Runtime')
-        raw = int(value.variable.uop.raw)
-        val = int(value.value)
-        if raw in seen:
-            if seen[raw] != val:
-                raise JitError('conflicting JIT variable bindings')
-            continue
-        seen[raw] = val
-        out.append((value.variable.uop.raw, val))
-    return out
+        var, val = value.unbind()
+        out.append((var.raw, val))
+    return _merge_var_bindings(out)
 
 
 def _raw_int(raw):
