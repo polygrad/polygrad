@@ -831,9 +831,10 @@ int poly_ctx_collect(PolyCtx *ctx) {
 bool poly_ctx_ir_collection_due(const PolyCtx *ctx) {
   if (!ctx || !ctx->ir_collection_dirty) return false;
   if (ctx->uop_storage_bytes < ctx->ir_collection_baseline_bytes) return true;
-  /* Amortize tracing against the retained graph, not a fixed allocation
-   * interval that makes small calls repeatedly walk unrelated large Models. */
-  size_t growth = ctx->ir_collection_baseline_bytes / 2;
+  /* Allow one live graph's worth of new nodes between full traces. Sweeping
+   * sooner can evict a reusable training step on every iteration. Storage
+   * reclamation at safe points is independent of this IR threshold. */
+  size_t growth = ctx->ir_collection_baseline_bytes;
   if (growth < POLY_IR_COLLECTION_MIN_GROWTH) growth = POLY_IR_COLLECTION_MIN_GROWTH;
   return ctx->uop_storage_bytes - ctx->ir_collection_baseline_bytes >= growth;
 }

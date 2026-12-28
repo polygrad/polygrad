@@ -3848,6 +3848,37 @@ TEST(uop, safe_point_collects_after_bounded_ir_growth) {
   PASS();
 }
 
+TEST(uop, safe_point_amortizes_tracing_over_a_live_graph) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *live = poly_uop_const_int(ctx, 1);
+  for (int i = 0; i < 8192; i++)
+    live = poly_uop1(ctx, POLY_OP_NEG, POLY_INT32, live, poly_arg_none());
+  ASSERT_INT_EQ(poly_uop_retain(ctx, live), 0);
+  ASSERT_INT_EQ(poly_ctx_collect(ctx), 0);
+  size_t baseline = ctx->uop_storage_bytes;
+
+  /* A repeated step smaller than the live graph should reuse its interned
+   * expressions. Different steps must eventually trigger a full sweep. */
+  size_t warm = 0, after[3];
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *step = poly_uop_const_int(ctx, i < 2 ? 2 : 3);
+    for (int j = 0; j < 6144; j++)
+      step = poly_uop1(ctx, POLY_OP_NEG, POLY_INT32, step, poly_arg_none());
+    ASSERT_INT_EQ(poly_uop_retain(ctx, step), 0);
+    poly_uop_release(ctx, step);
+    if (!i) warm = ctx->uop_storage_bytes;
+    ASSERT_INT_EQ(poly_ctx_collect_at_safe_point(ctx), 0);
+    after[i] = ctx->uop_storage_bytes;
+  }
+  poly_uop_release(ctx, live);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(after[0], warm);
+  ASSERT_INT_EQ(after[1], warm);
+  ASSERT_INT_EQ(after[2], baseline);
+  PASS();
+}
+
 TEST(uop, ir_collection_reclaims_dead_uop_storage_and_preserves_live_address) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
