@@ -249,7 +249,7 @@ static int delta_roots(
   PolyUOp *kb = poly_uop_mul(ctx, k, beta), *vb = poly_uop_mul(ctx, src[2], beta);
   PolyUOp *gx = poly_uop_reshape(ctx, g, (int64_t[]){groups, chunk, 1}, 3);
   PolyUOp *gy = poly_uop_reshape(ctx, g, (int64_t[]){groups, 1, chunk}, 3);
-  /* Mask before exp: upper-triangle decay differences can overflow. */
+  /* Mask before exp to avoid overflow. Both the solve and attention use this matrix. */
   PolyUOp *mask = poly_uop_tril(ctx, poly_uop_full(ctx, (int64_t[]){chunk, chunk}, 2, 1), 0);
   mask = poly_uop_cast(ctx, mask, POLY_BOOL);
   PolyUOp *decay = poly_uop_exp(
@@ -258,6 +258,7 @@ static int delta_roots(
           ctx, mask, poly_uop_sub(ctx, gx, gy), poly_uop_const_typed(ctx, POLY_FLOAT32, -INFINITY)
       )
   );
+  decay = poly_uop_contiguous(ctx, decay);
   PolyUOp *lower = poly_uop_tril(
       ctx, poly_uop_mul(ctx, poly_uop_dot(ctx, kb, delta_transpose(ctx, k)), decay), -1
   );
@@ -300,11 +301,10 @@ static int delta_roots(
     );
     PolyUOp *d =
         poly_uop_reshape(ctx, delta_slice(ctx, last, 2, j, j + 1), (int64_t[]){b, h, 1, 1}, 4);
-    state = poly_uop_contiguous(
-        ctx, poly_uop_add(
-                 ctx, poly_uop_mul(ctx, state, d), poly_uop_dot(ctx, delta_transpose(ctx, p[1]), v)
-             )
-    );
+    /* Contract time directly. Two dots would share one RHS reshape of v,
+     * hiding its second reader and repeating the solve on a later state read. */
+    PolyUOp *update = poly_uop_einsum(ctx, "bhtk,bhtv->bhkv", (PolyUOp *[]){p[1], v}, 2);
+    state = poly_uop_contiguous(ctx, poly_uop_add(ctx, poly_uop_mul(ctx, state, d), update));
     if (!outputs[j] || !state) {
       free(outputs);
       return -1;

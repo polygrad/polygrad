@@ -75,10 +75,14 @@ def test_gated_delta_prefill_work_budget():
                    rt.Tensor(rng.random((1,64,2),dtype=np.float32)).realize()]
         out, state = gated_delta_rule(*inputs)
         rt.GlobalCounters.reset()
-        out.realize(); state.realize()
+        out.realize()
+        before_state = rt.GlobalCounters.kernel_count
+        state.realize()
         counters = rt.GlobalCounters
         counts = {name:getattr(counters,name) for name in ('kernel_count','global_ops','global_mem')}
         print(counts)
+        # The state update reuses the chunk solve already run for the output.
+        assert counts['kernel_count'] - before_state <= 3, counts
         assert counts['kernel_count'] <= 32, counts
         assert counts['global_ops'] <= 3_000_000, counts
         assert counts['global_mem'] <= 1_000_000, counts

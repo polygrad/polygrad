@@ -252,7 +252,7 @@
       "src/models/vision.h": "85e9b3025260888e8b51cf5b40f0e6d95f6eb232fa46d8cd99b2c5ac2646a595",
       "src/models/vit.c": "0fcf55840e21955413d61d65234172bc4458170c87c7607c93e8094444c2c373",
       "src/models/whisper.c": "97d244585221bb7592fa274658da600c16a6779a9e1deba6cf2a94654c797d37",
-      "src/nn/nn.c": "97adda7edec54734e97106b6c86f01dd903019fab78fd42e93c7fed59cb98891",
+      "src/nn/nn.c": "b2411020ca8415680ac11baeeb91d52a1113ae1ffd7671022719afbadc2691ad",
       "src/nn/nn.h": "d2afdcddcfcbf147de7d196e919919950fd3cbcdf01403403dc65592727daaa4",
       "src/nn/optim.c": "6a02bd818e812c210c752f605176ad6ad6345531ae81d0da2381fdd2283009c3",
       "src/nn/optim.h": "ee3d1e7fddea9e8e31e817817e234f95b268fc4e9bfc40510d690fb6e3457350",
