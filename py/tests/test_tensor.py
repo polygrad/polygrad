@@ -1167,7 +1167,7 @@ def test_cpu_bfloat16_constants_specials_and_reductions(noopt):
 
 @pytest.mark.parametrize('noopt', [0, 1])
 def test_cpu_bfloat16_math_casts_matmul_softmax(noopt):
-    # Exact pinned v0.14 Clang CPU results, including intermediate BF16 rounding.
+    # Exact v0.15 Clang CPU results, including intermediate BF16 rounding.
     with Context(NOOPT=noopt), Runtime(device='CPU') as rt:
         x = rt.Tensor([.125, .5, 1., 1.5, 3.], dtype=dtypes.bfloat16).realize()
         expected = {
@@ -1191,7 +1191,7 @@ def test_cpu_bfloat16_math_casts_matmul_softmax(noopt):
             [1.015625, 1.1328125, 1.25, 1.3671875],
         ])
         np.testing.assert_array_equal(a.softmax().float().numpy(),
-                                      [[.1748046875, .1865234375, .19921875, .2109375, .2255859375]] * 3)
+                                      [[.17578125, .1865234375, .19921875, .2119140625, .2255859375]] * 3)
 
 
 @pytest.mark.parametrize('dtype', ['float32', 'float64'])

@@ -495,7 +495,9 @@ int poly_estimates_from_uops(
       /* Tinygrad 2026-08-22/a9069c177a9d renderer/__init__.py:40-46:
        * a void RANGE is an unbounded runtime loop with no known trip count. */
       if (!poly_dtype_eq(u->dtype, POLY_VOID)) {
-        PolyUOp *bound = estimate_i64(ctx, u->src[0]);
+        PolyUOp *bound = u->src[0];
+        while (bound->op == POLY_OP_AFTER && bound->n_src) bound = bound->src[0];
+        bound = estimate_i64(ctx, bound);
         mults = bound ? estimate_mul(ctx, mults, bound) : NULL;
         mults = mults ? estimate_without_specials(ctx, mults) : NULL;
         if (!mults) rc = -1;
@@ -2126,7 +2128,7 @@ static PolyUOp *poly_prepare_program_for_backend(
       lines = poly_linearize_x86_rewritten(ctx, kernel, &count);
     else
 #endif
-      lines = poly_do_linearize(ctx, kernel, &count);
+      lines = poly_do_linearize_for_device(ctx, kernel, device, &count);
     if (!lines) return NULL;
     if (count > program_linear_limit(ctx)) {
       free(lines);

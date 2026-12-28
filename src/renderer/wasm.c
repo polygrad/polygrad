@@ -4522,5 +4522,5 @@ PolyUOp *poly_rewrite_wasm(PolyCtx *ctx, PolyUOp *sink) {
 
 PolyUOp **poly_linearize_wasm(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   sink = poly_rewrite_wasm(ctx, sink);
-  return poly_do_linearize(ctx, sink, n_out);
+  return poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_WASM, n_out);
 }

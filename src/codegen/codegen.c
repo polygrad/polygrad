@@ -4809,8 +4809,8 @@ static PolyUOp *xd_polyN(
     const double *coeffs,
     int ncoeffs
 ) {
-  PolyUOp *u = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(0.0));
-  for (int i = 0; i < ncoeffs; i++) {
+  PolyUOp *u = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(coeffs[0]));
+  for (int i = 1; i < ncoeffs; i++) {
     u = poly_uop2(ctx, POLY_OP_MUL, ft, u, x, poly_arg_none());
     u = poly_uop2(
         ctx, POLY_OP_ADD, ft, u,
@@ -5054,7 +5054,6 @@ static PolyUOp *rule_decomp_exp2(PolyCtx *ctx, PolyUOp *root, const PolyBindings
   PolyUOp *f_zero = poly_uop_const_like_float(ctx, d, 0.0);
   PolyUOp *f_pos_inf = poly_uop_const_like_float(ctx, d, __builtin_inf());
   PolyUOp *f_nan = poly_uop_const_like_float(ctx, d, __builtin_nan(""));
-  PolyUOp *b_true = poly_uop0(ctx, POLY_OP_CONST, bt, poly_arg_bool(true));
 
   /* Dtype-specific overflow/underflow thresholds (from tinygrad) */
   double upper = is_f16 ? 23.0 : is_f64 ? 1024.0 : 128.0;
@@ -5082,7 +5081,7 @@ static PolyUOp *rule_decomp_exp2(PolyCtx *ctx, PolyUOp *root, const PolyBindings
   /* Step 6: edge cases */
   /* (d >= upper).where(inf, result) */
   PolyUOp *cmp_hi = poly_uop2(ctx, POLY_OP_CMPLT, bt, d, f_upper, poly_arg_none());
-  PolyUOp *ge_hi = poly_uop2(ctx, POLY_OP_CMPNE, bt, cmp_hi, b_true, poly_arg_none());
+  PolyUOp *ge_hi = poly_uop_logical_not(ctx, cmp_hi);
   result = poly_uop3(ctx, POLY_OP_WHERE, ft, ge_hi, f_pos_inf, result, poly_arg_none());
   /* (d < lower).where(0, result) */
   PolyUOp *cmp_lo = poly_uop2(ctx, POLY_OP_CMPLT, bt, d, f_lower, poly_arg_none());
@@ -7744,13 +7743,14 @@ static PolyUOp **line_rewrite_cleanups(PolyCtx *ctx, PolyUOp **linear, int n, in
 }
 
 PolyUOp **poly_do_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
+  return poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_CPU, n_out);
+}
+
+PolyUOp **poly_do_linearize_for_device(PolyCtx *ctx, PolyUOp *sink, PolyDevice device, int *n_out) {
   if (n_out) *n_out = 0;
   int n = 0;
-  PolyUOp **linear = poly_linearize(ctx, sink, &n);
-  if (!linear) {
-    if (n_out) *n_out = 0;
-    return NULL;
-  }
+  PolyUOp **linear = poly_linearize_for_device(ctx, sink, device, &n);
+  if (!linear) return NULL;
   PolyUOp **cleaned = line_rewrite_cleanups(ctx, linear, n, n_out);
   if (!cleaned) free(linear);
   return cleaned;

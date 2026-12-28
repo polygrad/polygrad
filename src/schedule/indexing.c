@@ -1308,9 +1308,8 @@ static bool range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink, PolyPartitionS
       }
     }
 
-    /* Current broadcast_ending_ranges records consumer axes that x broadcasts
-     * over. REDUCE sees them before fusion; every op propagates them after its
-     * own ended-range decision. */
+    /* Like v0.15 get_stages, consider the complete expression broadcast
+     * into a larger consumer before deciding where to materialize it. */
     broadcast_ending = ending_new();
     if (!broadcast_ending) goto node_fail;
     if (consumers) {
@@ -1332,9 +1331,8 @@ static bool range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink, PolyPartitionS
         }
       }
     }
-    if (is_tensor_reduce(x))
-      for (int i = 0; i < broadcast_ending->count; i++)
-        if (!ending_add(ending, broadcast_ending->items[i])) goto node_fail;
+    for (int i = 0; i < broadcast_ending->count; i++)
+      if (!ending_add(ending, broadcast_ending->items[i])) goto node_fail;
     /* Determine output ranges for x */
     PolyUOp *out_rngs[POLY_MAX_DIMS];
     memset(out_rngs, 0, sizeof(out_rngs));
@@ -1570,8 +1568,6 @@ static bool range_propagate(PolyIndexingCtx *ictx, PolyUOp *sink, PolyPartitionS
       }
     }
 
-    for (int i = 0; !cut.stage && i < broadcast_ending->count; i++)
-      if (!ending_add(ending, broadcast_ending->items[i])) goto node_fail;
     ending_destroy(NULL, broadcast_ending, NULL);
     broadcast_ending = NULL;
 

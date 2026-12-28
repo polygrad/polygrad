@@ -75,6 +75,7 @@ static inline int poly_kernel_beam(PolyUOp *sink) {
 /* Current Tinygrad 2026-08-22/a9069c177a9d codegen/__init__.py:do_linearize.
  * The input is a full_rewrite_to_sink result; the output is malloc-owned. */
 PolyUOp **poly_do_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out);
+PolyUOp **poly_do_linearize_for_device(PolyCtx *ctx, PolyUOp *sink, PolyDevice device, int *n_out);
 /* WASM linearizer: use the shared late pipeline, preserving only the native
  * renderer-capability vector subset (currently f32x4 ALU/compare/compare-mask
  * WHERE) and scalarizing unsupported semantic vectors before rendering. */

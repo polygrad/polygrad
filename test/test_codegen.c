@@ -2404,7 +2404,7 @@ TEST(codegen, scheduler_control_flow_rejects_cyclic_siblings) {
   PolyUOp *e1 = poly_uop2(ctx, POLY_OP_END, POLY_VOID, n1, r1, poly_arg_none());
   PolyUOp *ends[] = {e0, e1};
   PolyUOp *sink = poly_test_kernel_sink(ctx, ends, 2, "test");
-  PolyUOp *ordered = poly_uop2(ctx, POLY_OP_RANGE, r1->dtype, r1->src[0], e0, r1->arg);
+  PolyUOp *ordered = poly_uop1(ctx, POLY_OP_RANGE, r1->dtype, poly_uop_after(ctx, r1->src[0], e0), r1->arg);
   PolyUOp *expected = poly_uop_substitute(ctx, sink, &r1, &ordered, 1);
   bool correct = poly_apply_control_flow(ctx, sink) == expected;
   bool complete = false;
@@ -2444,7 +2444,10 @@ TEST(codegen, linearizer_control_sets_cross_word_boundaries) {
   for (int i = 0; valid && i < n; i++) {
     PolyUOp *u = linear[i];
     if (u->op == POLY_OP_RANGE) {
-      valid = !active && (last_end ? u->n_src == 2 && u->src[1] == last_end : u->n_src == 1);
+      valid = !active && u->n_src == 1 &&
+              (last_end ? u->src[0]->op == POLY_OP_AFTER && u->src[0]->n_src == 2 &&
+                              u->src[0]->src[1] == last_end
+                        : u->src[0]->op == POLY_OP_CONST);
       active = u;
     } else if (u->op == POLY_OP_END) {
       valid = active && u->n_src == 2 && u->src[1] == active;
@@ -8273,12 +8276,12 @@ static bool decomp_owner_half_matches_pinned(PolyOps op, uint64_t expected) {
 }
 
 TEST(codegen, decomp_owner_half_log2) {
-  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_LOG2, UINT64_C(0x5e6068773a1230a8)));
+  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_LOG2, UINT64_C(0x438dfa682bf640ad)));
   PASS();
 }
 
 TEST(codegen, decomp_owner_half_sin) {
-  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_SIN, UINT64_C(0x10472a088080f4a4)));
+  ASSERT_TRUE(decomp_owner_half_matches_pinned(POLY_OP_SIN, UINT64_C(0x8c9d333d8581133f)));
   PASS();
 }
 
@@ -8353,11 +8356,10 @@ TEST(codegen, bf16_transcendental_widens_to_f32_like_tinygrad) {
   int floordiv_nodes = 0, cdiv_nodes = 0, cmod_nodes = 0;
   PolyUOp **topo = poly_uop_toposort_alloc(ctx, rewritten, &n_topo);
   ASSERT_NOT_NULL(topo);
-  /* Raw matcher output includes helpers.polyN's initial 0*x + coefficient;
-   * this is before symbolic simplification, on both sides of the probe. */
-  ASSERT_INT_EQ(n_topo, 74);
+  /* v0.15 polyN starts with the first coefficient, without 0*x. */
+  ASSERT_INT_EQ(n_topo, 72);
   ASSERT_TRUE(
-      normalized_topology_fingerprint(ctx, topo, n_topo, rewritten) == UINT64_C(0x2da65f9b3936d705)
+      normalized_topology_fingerprint(ctx, topo, n_topo, rewritten) == UINT64_C(0xaeceae5e90689581)
   );
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *u = topo[i];
@@ -8397,8 +8399,8 @@ TEST(codegen, shaped_transcendentals_devectorize_before_decomposition) {
   PolyDType dtypes[] = {POLY_BFLOAT16, POLY_FLOAT64};
   /* v0.15 folds adjacent constants before decomposition. Strong scalar
    * leaves and the PG-DIV-013 f64 reduction determine the C graph here. */
-  int expected_nodes[] = {362, 1085};
-  uint64_t expected_hashes[] = {UINT64_C(0x38938da190d71c4b), UINT64_C(0xb1e1638c62505cab)};
+  int expected_nodes[] = {354, 1077};
+  uint64_t expected_hashes[] = {UINT64_C(0x50d83fd8169fc8a8), UINT64_C(0xf8215ea3b7ba28a7)};
   for (int d = 0; d < 2; d++) {
     PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(2));
     PolyParamArg arg = {.slot = d, .addrspace = POLY_ADDR_GLOBAL};
@@ -12348,9 +12350,33 @@ TEST(codegen, linearize_honors_tuple_order) {
   PASS();
 }
 
-TEST(codegen, linearize_orders_mixed_numeric_args_like_python_tuples) {
-  /* Current tinygrad codegen/late/linearizer.py:36 orders UOp.tuplize keys
-   * with Python numeric comparison, so weakfloat 0.0 sorts before weakint 4. */
+TEST(codegen, wasm_orders_offsets_and_casts_numerically) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *four = poly_uop_const_int(ctx, 4), *ten = poly_uop_const_int(ctx, 10);
+  PolyUOp *src[] = {ten, four};
+  PolyUOp *sink = poly_test_kernel_sink(ctx, src, 2, "offsets");
+  int n = 0;
+  PolyUOp **linear = poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_WASM, &n);
+  bool ok = linear && n == 3 && linear[0] == four && linear[1] == ten;
+  free(linear);
+  PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(0.0));
+  PolyUOp *i = poly_uop1(ctx, POLY_OP_CAST, POLY_INT32, four, poly_arg_dtype(POLY_INT32));
+  PolyUOp *f = poly_uop1(ctx, POLY_OP_CAST, POLY_FLOAT32, zero, poly_arg_dtype(POLY_FLOAT32));
+  PolyUOp *casts[] = {i, f};
+  sink = poly_test_kernel_sink(ctx, casts, 2, "casts");
+  linear = poly_linearize(ctx, sink, &n);
+  ok &= linear && n == 5 && linear[1] == f && linear[3] == i;
+  free(linear);
+  linear = poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_WASM, &n);
+  ok &= linear && n == 5 && linear[1] == i && linear[3] == f;
+  free(linear);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(codegen, linearize_orders_mixed_numeric_args_like_python_repr) {
+  /* tinygrad v0.15 compares repr(arg). Integers sort before ConstFloat(...). */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *four = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(4));
@@ -12369,8 +12395,18 @@ TEST(codegen, linearize_orders_mixed_numeric_args_like_python_tuples) {
   };
   for (int i = 0; i < n; i++)
     ASSERT_INT_EQ(linear[i]->op, expected[i]);
-  ASSERT_PTR_EQ(linear[0], zero);
-  ASSERT_PTR_EQ(linear[2], four);
+  ASSERT_PTR_EQ(linear[0], four);
+  ASSERT_PTR_EQ(linear[2], zero);
+  free(linear);
+
+  PolyUOp *ten = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(10));
+  PolyUOp *integer_src[2] = {four, ten};
+  sink = poly_uop(ctx, POLY_OP_SINK, POLY_VOID, integer_src, 2, poly_arg_none());
+  linear = poly_linearize(ctx, sink, &n);
+  ASSERT_NOT_NULL(linear);
+  ASSERT_INT_EQ(n, 3);
+  ASSERT_PTR_EQ(linear[0], ten);
+  ASSERT_PTR_EQ(linear[1], four);
   free(linear);
 
   PolyUOp *nan = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(NAN));
@@ -12383,8 +12419,8 @@ TEST(codegen, linearize_orders_mixed_numeric_args_like_python_tuples) {
   linear = poly_linearize(ctx, sink, &n);
   ASSERT_NOT_NULL(linear);
   ASSERT_INT_EQ(n, 5);
-  ASSERT_PTR_EQ(linear[0], nan);
-  ASSERT_PTR_EQ(linear[2], twenty_three);
+  ASSERT_PTR_EQ(linear[0], twenty_three);
+  ASSERT_PTR_EQ(linear[2], nan);
   free(linear);
 
   PolyInt huge_value = {0};
@@ -12401,8 +12437,8 @@ TEST(codegen, linearize_orders_mixed_numeric_args_like_python_tuples) {
   linear = poly_linearize(ctx, sink, &n);
   ASSERT_NOT_NULL(linear);
   ASSERT_INT_EQ(n, 5);
-  ASSERT_PTR_EQ(linear[0], rounded_huge);
-  ASSERT_PTR_EQ(linear[2], huge);
+  ASSERT_PTR_EQ(linear[0], huge);
+  ASSERT_PTR_EQ(linear[2], rounded_huge);
 
   free(linear);
   poly_ctx_destroy(ctx);

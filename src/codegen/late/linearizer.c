@@ -1,5 +1,5 @@
 /*
- * Current Tinygrad 2026-08-22/a9069c177a9d codegen/late/linearizer.py.
+ * Tinygrad v0.15 codegen/late/linearizer.py.
  * C storage and tuple-comparison mechanics implement CFGContext and linearize.
  */
 
@@ -420,12 +420,9 @@ static PolyUOp *cf_rewrite(
   }
   visit[ui] = CF_VISITING;
 
-  /* Pinned tinygrad/codegen/late/linearizer.py:83-85 replaces only a matched
-   * RANGE and otherwise preserves arbitrary source-tuple arity. Allocate the
-   * exact temporary width here: wide SINK/AFTER parents are legal and must not
-   * inherit a renderer-local 64-source cap. */
+  /* Replacing the bound preserves the source count even for wide parents. */
   PolyUOp *src_stack[64];
-  size_t src_cap = (size_t)u->n_src + 1;
+  size_t src_cap = u->n_src;
   PolyUOp **src = src_cap <= 64 ? src_stack : linearizer_malloc(src_cap * sizeof(PolyUOp *));
   if (!src) {
     *failed = true;
@@ -442,34 +439,16 @@ static PolyUOp *cf_rewrite(
     if (src[j] != u->src[j]) changed = true;
   }
 
-  /* Append control-flow dep for RANGE nodes */
+  /* tinygrad/codegen/late/linearizer.py:77. The ordering dependency
+   * belongs to the bound so RANGE still has one source. */
   if (u->op == POLY_OP_RANGE && extra_dep[ui] >= 0) {
     PolyUOp *dep = cf_rewrite(ctx, topo[extra_dep[ui]], topo, idx, extra_dep, memo, visit, failed);
-    if (*failed) {
+    if (*failed || ns != 1 || !(src[0] = poly_uop_after(ctx, src[0], dep))) {
       if (src != src_stack) free(src);
+      *failed = true;
       return NULL;
     }
-    /* Dedup: skip if dep already a source (after rewrite) */
-    bool dup = false;
-    for (int j = 0; j < ns; j++) {
-      if (src[j] == dep) {
-        dup = true;
-        break;
-      }
-    }
-    if (!dup) {
-      /* PolyUOp currently stores n_src as uint16_t. Pinned tinygrad tuples can
-       * grow beyond this, but returning a partial graph with a NULL RANGE is
-       * never valid. Fail this pass cleanly until that representation debt is
-       * explicitly approved and migrated. */
-      if (ns == UINT16_MAX) {
-        if (src != src_stack) free(src);
-        *failed = true;
-        return NULL;
-      }
-      src[ns++] = dep;
-      changed = true;
-    }
+    changed = true;
   }
 
   if (changed) {
@@ -569,8 +548,8 @@ PolyUOp *poly_apply_control_flow(PolyCtx *ctx, PolyUOp *sink) {
 
 /* Tuplize ranking (matches tinygrad's cached UOp.tuplize for TUPLE_ORDER). */
 
-static bool arg_is_python_int(PolyArg arg) {
-  return arg.kind == POLY_ARG_BOOL || arg.kind == POLY_ARG_INT || arg.kind == POLY_ARG_BIGINT;
+static bool integer_arg(PolyArg arg) {
+  return arg.kind == POLY_ARG_INT || arg.kind == POLY_ARG_BIGINT;
 }
 
 static int dtype_lt_cmp(PolyDType a, PolyDType b);
@@ -621,49 +600,45 @@ static int param_arg_cmp(const PolyParamArg *a, const PolyParamArg *b) {
   return a->volatile_ == b->volatile_ ? poly_param_value_cmp(a, b) : a->volatile_ ? 1 : -1;
 }
 
-static int arg_cmp(PolyArg a, PolyArg b, bool *unordered) {
-  /* Current tinygrad UOp.tuplize uses Python tuple comparison. Numeric
-   * bool/int/float arguments compare by value even when their types differ. */
-  *unordered = false;
+/* v0.15 tuplize compares repr(arg). Decimal literals precede ConstFloat,
+ * then False/True. Instruction enums are stored as private ordinals in C.
+ * Comparing their decimal spellings would order unrelated opcodes by digit. */
+static int arg_cmp(PolyArg a, PolyArg b, bool repr, bool *failed) {
   if (a.kind != b.kind) {
-    bool a_int = arg_is_python_int(a), b_int = arg_is_python_int(b);
-    if (a_int && b_int) {
-      bool ok = false;
-      int ret = poly_arg_integer_cmp(a, b, &ok);
-      if (ok) return ret;
-    } else if (a_int && b.kind == POLY_ARG_FLOAT) {
-      if (isnan(b.f)) {
-        *unordered = true;
-        return 0;
-      }
-      return poly_arg_integer_cmp_float(a, b.f);
-    } else if (a.kind == POLY_ARG_FLOAT && b_int) {
-      if (isnan(a.f)) {
-        *unordered = true;
-        return 0;
-      }
-      return -poly_arg_integer_cmp_float(b, a.f);
-    }
-    return a.kind < b.kind ? -1 : 1;
+    int an = a.kind == POLY_ARG_FLOAT ? 1 : a.kind == POLY_ARG_BOOL ? 2 : 0;
+    int bn = b.kind == POLY_ARG_FLOAT ? 1 : b.kind == POLY_ARG_BOOL ? 2 : 0;
+    if (an != bn) return an - bn;
+    if (!integer_arg(a) || !integer_arg(b)) return a.kind < b.kind ? -1 : 1;
   }
   switch (a.kind) {
-  case POLY_ARG_NONE:
-    return 0;
+  case POLY_ARG_NONE: return 0;
   case POLY_ARG_INT:
-    return a.i < b.i ? -1 : (a.i > b.i ? 1 : 0);
+    if (b.kind == POLY_ARG_INT) {
+      if (!repr) return (a.i > b.i) - (a.i < b.i);
+      char x[24], y[24];
+      snprintf(x, sizeof x, "%lld", (long long)a.i);
+      snprintf(y, sizeof y, "%lld", (long long)b.i);
+      return strcmp(x, y);
+    }
+    /* fall through */
   case POLY_ARG_BIGINT: {
-    bool ok = false;
-    int ret = poly_arg_integer_cmp(a, b, &ok);
-    return ok ? ret : 0;
+    if (!repr) {
+      bool ok;
+      int order = poly_arg_integer_cmp(a, b, &ok);
+      if (!ok && failed) *failed = true;
+      return order;
+    }
+    char *x = poly_arg_integer_to_decimal(a), *y = poly_arg_integer_to_decimal(b);
+    if ((!x || !y) && failed) *failed = true;
+    int ret = x && y ? strcmp(x, y) : 0;
+    free(x);
+    free(y);
+    return ret;
   }
   case POLY_ARG_FLOAT:
-    if (isnan(a.f) != isnan(b.f)) {
-      *unordered = true;
-      return 0;
-    }
-    return (a.f < b.f) ? -1 : (a.f > b.f ? 1 : 0);
-  case POLY_ARG_BOOL:
-    return a.b == b.b ? 0 : a.b ? 1 : -1;
+    if (isnan(a.f) || isnan(b.f)) return !!isnan(a.f) - !!isnan(b.f);
+    return (a.f > b.f) - (a.f < b.f);
+  case POLY_ARG_BOOL: return a.b - b.b;
   case POLY_ARG_PARAM:
     return param_arg_cmp(a.param, b.param);
   case POLY_ARG_RANGE:
@@ -681,10 +656,8 @@ static int arg_cmp(PolyArg a, PolyArg b, bool *unordered) {
     return a.reduce.num_axes < b.reduce.num_axes ? -1
                                                  : (a.reduce.num_axes > b.reduce.num_axes ? 1 : 0);
   case POLY_ARG_DTYPE:
-    if (poly_dtype_eq(a.dtype, b.dtype)) return 0;
-    if (a.dtype.priority != b.dtype.priority) return a.dtype.priority < b.dtype.priority ? -1 : 1;
-    if (a.dtype.bitsize != b.dtype.bitsize) return a.dtype.bitsize < b.dtype.bitsize ? -1 : 1;
-    return strcmp(a.dtype.name ? a.dtype.name : "", b.dtype.name ? b.dtype.name : "");
+    if (!repr) return dtype_lt_cmp(a.dtype, b.dtype);
+    return strcmp(poly_dtype_repr_name(a.dtype), poly_dtype_repr_name(b.dtype));
   default:
     return 0;
   }
@@ -815,7 +788,7 @@ static bool tuplize_pair_memo_set(TuplizePairMemo *m, uint64_t key, int val) {
     m->keys[pos] = stored;
     m->len++;
   }
-  m->vals[pos] = (int8_t)(val == 2 ? 2 : (val > 0) - (val < 0));
+  m->vals[pos] = (int8_t)val;
   return true;
 }
 
@@ -823,6 +796,7 @@ typedef struct {
   PolyUOp **topo;
   IntMap *idx;
   TuplizePairMemo *memo;
+  bool numeric_keys, failed;
 } TuplizeCmpCtx;
 
 static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
@@ -837,7 +811,7 @@ static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
   int ret = 0;
 
   /* Port of tinygrad UOp.tuplize:
-   *   (op.value, arg, dtype) + tuple(src.tuplize for src in src)
+   *   (op.value, repr(arg), dtype) + tuple(src.tuplize for src in src)
    *
    * tinygrad caches the recursive tuple on each UOp. Here the pair memo gives
    * the same effect for sorting: each structural pair comparison is computed at
@@ -846,11 +820,10 @@ static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
   if (ao != bo) {
     ret = ao < bo ? -1 : 1;
   } else {
-    bool arg_unordered = false;
-    int ac = arg_cmp(a->arg, b->arg, &arg_unordered);
-    if (arg_unordered) {
-      ret = 2;
-    } else if (ac != 0) {
+    /* Decimal order interleaves adjacent Wasm vector loads (12 before 4). */
+    bool repr = !tc->numeric_keys && (a->op == POLY_OP_CONST || a->arg.kind == POLY_ARG_DTYPE);
+    int ac = arg_cmp(a->arg, b->arg, repr, &tc->failed);
+    if (ac != 0) {
       ret = ac;
     } else {
       int dc = dtype_lt_cmp(linearizer_tuplize_dtype(a), linearizer_tuplize_dtype(b));
@@ -868,9 +841,9 @@ static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
     }
   }
 
-  if (ret != 2) ret = (ret > 0) - (ret < 0);
+  ret = (ret > 0) - (ret < 0);
   tuplize_pair_memo_set(tc->memo, key, ret);
-  tuplize_pair_memo_set(tc->memo, tuplize_pair_key(bi, ai), ret == 2 ? 2 : -ret);
+  tuplize_pair_memo_set(tc->memo, tuplize_pair_key(bi, ai), -ret);
   return ret;
 }
 
@@ -901,7 +874,7 @@ static void stable_sort_indices(int *arr, int *tmp, int lo, int hi, IndexAfter a
   memcpy(arr + lo, tmp + lo, (size_t)(hi - lo) * sizeof(int));
 }
 
-static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
+static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx, PolyDevice device) {
   int *rank = linearizer_malloc((size_t)n * sizeof(int));
   int *order = linearizer_malloc((size_t)n * sizeof(int));
   int *tmp = linearizer_malloc((size_t)n * sizeof(int));
@@ -916,7 +889,8 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
   for (int i = 0; i < n; i++)
     order[i] = i;
 
-  TuplizeCmpCtx tc = {.topo = topo, .idx = idx, .memo = &memo};
+  TuplizeCmpCtx tc = {
+      .topo = topo, .idx = idx, .memo = &memo, .numeric_keys = device == POLY_DEVICE_WASM};
   stable_sort_indices(order, tmp, 0, n, tuplize_after, &tc);
 
   /* tinygrad enumerates the stable sorted list directly:
@@ -929,6 +903,10 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx) {
   tuplize_pair_memo_destroy(&memo);
   free(order);
   free(tmp);
+  if (tc.failed) {
+    free(rank);
+    return NULL;
+  }
   return rank;
 }
 
@@ -948,6 +926,10 @@ static bool priority_after(void *state, int left, int right) {
 }
 
 PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
+  return poly_linearize_for_device(ctx, sink, POLY_DEVICE_CPU, n_out);
+}
+
+PolyUOp **poly_linearize_for_device(PolyCtx *ctx, PolyUOp *sink, PolyDevice device, int *n_out) {
   if (n_out) *n_out = 0;
   if (!ctx || !sink) return NULL;
   /* 1. Standard toposort */
@@ -994,8 +976,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
     }
     /* Remove ended ranges */
     apply_uop_ended_ranges(r, u, topo, &idx, ranges, column, words);
-    /* RANGE source 0 is any same-dtype sint bound expression; additional
-     * sources are control-flow ordering only (uop/spec.py:73-76). */
+    /* The ordering edge lives on the same-dtype bound. */
     if (u->op == POLY_OP_RANGE) {
       assert(u->n_src >= 1 && "RANGE must have at least one source (bound)");
       assert(poly_dtype_eq(u->dtype, u->src[0]->dtype) && "RANGE bound dtype must match");
@@ -1029,7 +1010,7 @@ PolyUOp **poly_linearize(PolyCtx *ctx, PolyUOp *sink, int *n_out) {
   }
 
   if (poly_getenv_int("TUPLE_ORDER", 1)) {
-    tuplize_rank = compute_tuplize_ranks(topo, n, &idx);
+    tuplize_rank = compute_tuplize_ranks(topo, n, &idx, device);
     if (!tuplize_rank) goto fail;
   }
 
@@ -1146,8 +1127,7 @@ cleanup:
 static int cmp_range_arg(const void *a, const void *b) {
   const PolyUOp *ra = *(const PolyUOp *const *)a;
   const PolyUOp *rb = *(const PolyUOp *const *)b;
-  bool unordered = false;
-  return arg_cmp(ra->arg, rb->arg, &unordered);
+  return arg_cmp(ra->arg, rb->arg, false, NULL);
 }
 
 /* Current Tinygrad 2026-08-22/a9069c177a9d

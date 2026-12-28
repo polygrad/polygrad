@@ -3387,24 +3387,21 @@ TEST(unify_pre, control_flow_preserves_wide_parent_arity) {
   for (int i = 2; i < 65; i++)
     ASSERT_PTR_EQ(rewritten->src[i], src[i]);
 
-  int n_topo = 0, range_count = 0, one_source_ranges = 0, two_source_ranges = 0;
+  int n_topo = 0, range_count = 0;
   PolyUOp **topo = poly_uop_toposort(ctx, rewritten, &n_topo);
   PolyUOp *ordered_range = NULL;
   for (int i = 0; i < n_topo; i++) {
     if (topo[i]->op != POLY_OP_RANGE) continue;
+    ASSERT_INT_EQ(topo[i]->n_src, 1);
     range_count++;
-    if (topo[i]->n_src == 1) one_source_ranges++;
-    if (topo[i]->n_src == 2) {
-      two_source_ranges++;
-      ordered_range = topo[i];
-    }
+    if (topo[i]->src[0]->op == POLY_OP_AFTER) ordered_range = topo[i];
+    else ASSERT_PTR_EQ(topo[i], ranges[0]);
   }
   ASSERT_INT_EQ(range_count, 2);
-  ASSERT_INT_EQ(one_source_ranges, 1);
-  ASSERT_INT_EQ(two_source_ranges, 1);
   ASSERT_NOT_NULL(ordered_range);
-  ASSERT_PTR_EQ(ordered_range->src[0], ranges[1]->src[0]);
-  ASSERT_PTR_EQ(ordered_range->src[1], src[0]);
+  ASSERT_INT_EQ(ordered_range->src[0]->n_src, 2);
+  ASSERT_PTR_EQ(ordered_range->src[0]->src[0], ranges[1]->src[0]);
+  ASSERT_PTR_EQ(ordered_range->src[0]->src[1], src[0]);
   ASSERT_INT_EQ(ordered_range->tag, 101);
   ASSERT_INT_EQ(ordered_range->tag_arg.kind, POLY_ARG_INT);
   ASSERT_INT_EQ(ordered_range->tag_arg.i, 201);
@@ -3414,9 +3411,8 @@ TEST(unify_pre, control_flow_preserves_wide_parent_arity) {
 }
 
 TEST(unify_pre, control_flow_fails_cleanly_at_uop_arity_ceiling) {
-  /* PolyUOp.n_src is presently uint16_t. A RANGE at that ceiling cannot take
-   * tinygrad's predecessor source, so reject the whole pass instead of
-   * returning ancestors containing a NULL RANGE. */
+  /* v0.15 RANGE has one bound. A malformed wide RANGE must fail
+   * without losing its sources when an ordering edge is needed. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *bound = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(4));
   PolyUOp *dummy = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(9));

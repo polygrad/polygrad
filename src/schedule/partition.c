@@ -482,7 +482,7 @@ PolyStageCut poly_partition_reuse(
   /* Propagation may merge ending ranges from different paths. The largest
    * missing axis is a conservative estimate. Multiplying them assumes the
    * consumer iterates the Cartesian product. */
-  const PolyRangeEntry *layout = reduction ? NULL : output_layout(ictx, value);
+  const PolyRangeEntry *layout = reduction ? NULL : output_layout(ictx, single_consumer(ictx, value));
   int64_t reuse = 1;
   for (int i = 0; i < n_ended; i++) {
     int64_t extent = fixed_range(ended[i]);

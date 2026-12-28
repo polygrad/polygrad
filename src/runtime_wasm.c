@@ -303,7 +303,7 @@ int poly_wasm_lower_item(PolyCtx *ctx, PolyUOp *program, const char *fn_name, Po
     n_lin = linear->n_src;
     lin = linear->src;
   } else {
-    lin = poly_do_linearize(ctx, scheduled_root, &n_lin);
+    lin = poly_do_linearize_for_device(ctx, scheduled_root, POLY_DEVICE_WASM, &n_lin);
     lin_owned = true;
   }
   if (!lin) return -1;
