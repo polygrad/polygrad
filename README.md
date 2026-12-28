@@ -1459,6 +1459,10 @@ are Polygrad extensions.
 
 ### Shared APIs and differences
 
+Polygrad supports bounded loops in custom kernels. It does not support
+Tinygrad's condition-controlled loops (`UOp.loop` and `UOp.backedge`).
+These execute the body once and then repeat while a scalar condition is true.
+
 #### Matrix axes
 
 Suppose `x` holds two matrices with three rows and four columns each.
@@ -1576,12 +1580,11 @@ existing binary interfaces. Binary and saved-model compatibility are checked
 separately from package versions. Incompatible changes are identified in the
 release notes.
 
-Rebuild native consumers against the headers for C ABI 109. It replaces
-`PolyModelError`, `PolyImportError` and their getters with
-[diagnostic records](#read-an-error-from-c). The diagnostic schema version
-is 1. The 0.8.3 Python and JavaScript bindings require ABI 109 and frontend
-revision 1. If you supply your own shared library, Node addon or Wasm build,
-upgrade it together with the bindings.
+Rebuild native consumers against the 0.9.0 headers for C ABI 110.
+`PolyTensor` now holds the gradient, parameter flag and gradient state.
+The Python and JavaScript bindings require ABI 110 and frontend revision 1.
+Upgrade any custom shared library, Node addon or Wasm build with the bindings.
+The [diagnostic schema](#read-an-error-from-c) stays at version 1.
 
 ## Building from source
 

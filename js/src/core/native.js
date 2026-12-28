@@ -13,7 +13,7 @@ function loadNativeBinding() {
 }
 
 function checkNativeBinding(binding) {
-  const EXPECTED_ABI = 109
+  const EXPECTED_ABI = 110
 
   const abi = binding.poly_abi_version()
   if (abi !== EXPECTED_ABI) {

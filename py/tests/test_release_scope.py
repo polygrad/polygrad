@@ -16,7 +16,10 @@ def test_release_scope_matches_package_versions():
     scope = json.loads((ROOT / 'test/fixtures/release_scope.json').read_text())
     python = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / 'py/pyproject.toml').read_text(), re.M).group(1)
     javascript = json.loads((ROOT / 'js/package.json').read_text())['version']
-    assert scope['version'] == python == javascript
+    lock = json.loads((ROOT / 'js/package-lock.json').read_text())
+    assert scope['version'] == python == javascript == lock['version'] == lock['packages']['']['version']
+    registry = json.loads((ROOT / 'test/fixtures/parity_divergences.json').read_text())
+    assert scope['reference_commit'] == registry['reference']['commit']
 
 
 @pytest.fixture

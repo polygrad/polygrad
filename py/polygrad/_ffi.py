@@ -17,7 +17,7 @@ from ._generated_diagnostic import PolyDiagnostic
 _lib = None
 OPS = {}
 _has_cuda_ffi = False
-POLYGRAD_ABI_VERSION = 109
+POLYGRAD_ABI_VERSION = 110
 
 # --- Opaque pointer type (always available) ---
 _ptr = ctypes.c_void_p

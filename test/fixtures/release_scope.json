@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "0.8.3",
+  "version": "0.9.0",
   "required_fixtures": [
     {
       "variable": "LLAMA_CHECKPOINT",
@@ -20,16 +20,23 @@
       }
     }
   ],
-  "reference_commit": "6f87158d77f66a36d5f8bbe915170b24e2acabe8",
+  "reference_commit": "c93099d08dd844e304a6aceeaf74ef57faa5d2ed",
   "excluded_capabilities": [
     "HIP backend validation",
     "HCQ2 execution and GETADDR",
+    "Condition-controlled kernel loops (BACKEDGE)",
     "Genuine multi-GPU execution",
     "PYLITERAL matcher vocabulary",
     "Strict fixed-width symbolic-overflow proof (raw unsigned CONST NEG/division counterexample remains; the public int8_add_wrap_cmp regression is repaired in Polygrad but fails in pinned Tinygrad); general/division Z3 proofs remain required"
   ],
-  "deferred_certification": "Exhaustive June-to-0.14.0 source-wave certification remains open and is checked separately with reference-migration-check.",
+  "deferred_certification": "Exhaustive source-wave certification through v0.15.0 remains open and is checked separately with reference-migration-check.",
   "excluded_vocabulary": [
+    {
+      "side": "tinygrad_only",
+      "op": "BACKEDGE",
+      "id": "PG-PARITY-040",
+      "reason": "Polygrad supports bounded kernel loops. Condition-controlled loops remain open in the full census."
+    },
     {
       "side": "tinygrad_only",
       "op": "GETADDR",

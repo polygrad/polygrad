@@ -78,7 +78,7 @@ async function main() {
       const marker = Error('device setup failed')
       const binding = new Proxy({}, {get: (_, name) => (...args) => {
         calls.push(name)
-        if (name === 'poly_abi_version') return fail && failure === 'abi' ? 110 : 109
+        if (name === 'poly_abi_version') return fail && failure === 'abi' ? 109 : 110
         if (name === 'poly_device_name') return 'cpu'
         if (name === 'poly_op_count') return 0
         if (name === 'poly_ctx_new') return {}

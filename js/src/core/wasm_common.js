@@ -95,7 +95,7 @@ async function ensureModuleWebGPU(Module) {
 function createWasmCoreFromModule(Module, device, webgpuSubmissionPolicy = 'batched-reuse') {
   // ABI validation precedes every other C call and marshalling allocation.
 
-  const EXPECTED_ABI = 109
+  const EXPECTED_ABI = 110
   const abi = Module._poly_abi_version()
   if (abi !== EXPECTED_ABI) {
     throw new Error(

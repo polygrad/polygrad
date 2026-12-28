@@ -25,10 +25,50 @@
   },
   "entries": [
     {
+      "id": "PG-PARITY-040",
+      "status": "open_debt",
+      "stages": ["vocabulary"],
+      "area": "Condition-controlled kernel loops",
+      "vocabulary": {"tinygrad_only": ["BACKEDGE"], "polygrad_only": []},
+      "tinygrad": "BACKEDGE repeats a loop body when its scalar condition is true, after the body has run.",
+      "polygrad": "RANGE requires a bound. There is no UOp.loop or UOp.backedge.",
+      "rationale": "The release excludes unbounded kernel loops. A spelling alone would leave scheduling, register lifetimes and execution unsupported.",
+      "approval": null,
+      "evidence": ["references/tinygrad_latest/test/runtime/test_wait_loop.py", "src/interp.c", "src/renderer/cstyle.c"],
+      "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
+    },
+    {
+      "id": "PG-DIV-142",
+      "status": "approved",
+      "stages": ["vocabulary"],
+      "area": "Native calls and renderer instructions",
+      "vocabulary": {"tinygrad_only": ["NATIVE"], "polygrad_only": ["CUSTOM", "CUSTOMI", "CUSTOM_FUNCTION", "INS"]},
+      "tinygrad": "v0.15 represents native code and assembly with NATIVE and CALL.",
+      "polygrad": "CUSTOM and CUSTOMI carry renderer expressions, CUSTOM_FUNCTION labels captured graphs and INS represents X86 instructions.",
+      "rationale": "The census lists the existing names. Generated kernels and executed values retain their own comparisons.",
+      "approval": "User approved these vocabulary names only for 0.9.0 on 2026-12-28.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py", "src/engine/jit.c", "src/renderer/isa/x86.c", "test/test_codegen.c"],
+      "close_when": "Retire each name as its consumers adopt the v0.15 native call representation."
+    },
+    {
+      "id": "PG-DIV-141",
+      "status": "approved",
+      "stages": ["vocabulary"],
+      "area": "Storage and grouped effects",
+      "vocabulary": {"tinygrad_only": [], "polygrad_only": ["CONTIGUOUS", "GROUP"]},
+      "tinygrad": "v0.15 uses COPY for contiguous storage and AFTER on an empty STACK for grouped effects.",
+      "polygrad": "CONTIGUOUS marks a storage request. GROUP collects multiple effects under one parent.",
+      "rationale": "The operation names remain visible while their callers use the existing storage and effect representations.",
+      "approval": "User approved these vocabulary names only for 0.9.0 on 2026-12-28.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py", "src/schedule/rangeify.c", "src/renderer/isa/x86.c"],
+      "close_when": "Remove each name as the corresponding COPY or AFTER representation replaces it."
+    },
+    {
       "id": "PG-DIV-140",
       "status": "approved",
       "stages": ["graph"],
       "area": "Forward output representation of two function models in 0.9.0",
+      "vocabulary": {"tinygrad_only": [], "polygrad_only": ["FUNCTION", "TUPLE", "GETTUPLE"]},
       "tinygrad": "v0.15 returns AFTER(ALLOC, CALL) with an output argument and a STORE in the function body.",
       "polygrad": "Select the result of FUNCTION(TUPLE(...), inputs) with GETTUPLE. Only the two complete forward graph pairs below are approved.",
       "graph_pairs": {
@@ -36,9 +76,9 @@
         "beautiful_mnist": {"tinygrad": "912d9cc92bee0d2eea2e83d153c22db01057bd064f45e6f3943609509075b09a", "polygrad": "d61472d57c0d5fcd3e837dd6730d29823ee64d42bdc6704731ea3daea0563235"}
       },
       "rationale": "The computation and input bindings match, including sharing, across 53 and 357 nodes respectively. Keeping value outputs preserves independent writes and lets unread siblings retain their gradients. Forward values, losses, gradients, updates and JIT results remain checked.",
-      "approval": "User approved the two exact forward graph pairs for 0.9.0 on 2026-12-28.",
+      "approval": "User approved the two exact forward pairs and the three operation names for 0.9.0 on 2026-12-28.",
       "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py:call_with_outputs", "src/tensor.c:tensor_function_build_surface", "test/tinygrad_compat_cases.py:case_function_mlp", "test/tinygrad_compat_cases.py:case_beautiful_mnist", "test/compare_tinygrad_compat.py:compare_case", "py/tests/test_release_gates.py:test_compat_graph_allowance_does_not_hide_other_changes"],
-      "close_when": "Retire both pairs when the explicit CALL output port lands with sibling writes and gradients preserved."
+      "close_when": "Retire both pairs and the three vocabulary names when the explicit CALL output port lands with sibling writes and gradients preserved."
     },
     {
       "id": "PG-DIV-139",
@@ -120,10 +160,11 @@
       "status": "approved",
       "stages": ["codegen", "renderer-source"],
       "area": "C wrapper unpacks CPU arguments",
+      "vocabulary": {"tinygrad_only": ["REFPARAM"], "polygrad_only": []},
       "tinygrad": "Clang packs buffer addresses and scalar parameters into one argument block and adds loads and REFPARAM nodes in pack_args.",
       "polygrad": "The generated wrapper unpacks compact arguments before calling the kernel. Compare stock v0.15 first. For Clang only, check that repacking the pre-ABI sink reproduces the stock sink and parameter metadata exactly. Require exact IR before packing.",
       "rationale": "Moving pointer loads into kernels changes the calling convention. This allowance covers no arithmetic, scheduling or linearization difference.",
-      "approval": "User approved the exact comparison before argument packing with separate wrapper checks on 2026-12-27.",
+      "approval": "User approved the exact comparison before argument packing with separate wrapper checks on 2026-12-27 and the REFPARAM name in the census on 2026-12-28.",
       "evidence": ["references/tinygrad_latest/tinygrad/codegen/__init__.py:pack_args", "src/renderer/cstyle.c", "test/test_codegen.c:render_sparse_param_slots_use_compact_call_abi", "test/test_codegen.c:render_thread_variable_and_sparse_buffer_slot_do_not_collide", "test/test_ir_backport.py", "test/debug_parity_case.py"],
       "close_when": "The CPU renderers use the same calling convention."
     },
@@ -211,10 +252,11 @@
       "status": "approved",
       "stages": ["tensor"],
       "area": "Nontrivial axis reversal",
+      "vocabulary": {"tinygrad_only": [], "polygrad_only": ["FLIP"]},
       "tinygrad": "v0.15 reverses each nontrivial axis with padding, reshapes, permutation and shrinking.",
       "polygrad": "Retain FLIP for the same axes and skip axes with constant extent zero or one.",
       "rationale": "The composite reversal increases intermediate shape extents and measured CPU build and execution time. Only the exact graph pairs reproduced by substituting the upstream reversal are covered.",
-      "approval": "User approved keeping native FLIP with scoped comparisons on 2026-12-26.",
+      "approval": "User approved keeping native FLIP with scoped comparisons on 2026-12-26 and its name in the census on 2026-12-28.",
       "evidence": ["src/mixin/movement.c:poly_uop_flip", "test/test_tensor.c:flip_uses_rank_sized_boolean_mask", "py/tests/test_tensor.py:test_flip_noop_preserves_tensor_identity", "py/tests/test_tensor.py:test_flip_view_write_and_gradient"],
       "graph_pairs": {
         "default_dtype_float16_indexed_write": {"tinygrad": "244e715269ca635298021465fe7a23abbfd921e2c9773b177c8bd602b97362cc", "polygrad": "54b92155a1d96286d8fb9861414d57eb0391a63e6b540cad099dafad3d996e4b"},

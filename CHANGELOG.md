@@ -2,6 +2,19 @@
 
 ## 0.9.0 (unreleased)
 
+- Rebuild native extensions, Node addons and Wasm modules for C ABI 110.
+  The public `PolyTensor` layout now includes gradient and parameter state.
+- The reference is Tinygrad v0.15.0. The sharding operation is named
+  `MAP`. Its C enum and saved-file ID are unchanged. Condition-controlled
+  kernel loops (`BACKEDGE`) remain unsupported.
+- Repeated calls to a precompiled function now keep independent results.
+  Writing to one leaves the other unchanged. Materializing equal outputs
+  together can cost an extra copy. Bound scalar arguments update on JIT
+  replay. Nested precompiled calls, SVD and custom kernel gradients work
+  inside functions.
+- Fixed nonfinite sigmoid gradients and probability binary cross-entropy
+  at saturation. Some single-layer FP16 loss and gradient workloads and
+  CUDA tanh training steps can run slower.
 - Fixed FP16 division by small nonzero values. For example, dividing a
   zero row by its maximum plus `1e-6` now returns zeros. Gradients for
   broadcast operands are summed in float32 before rounding to FP16.
