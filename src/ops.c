@@ -78,6 +78,7 @@ static const struct {
     [POLY_OP_PERMUTE] = {"PERMUTE", 68},
     [POLY_OP_EXPAND] = {"EXPAND", 69},
     [POLY_OP_PAD] = {"PAD", 70},
+    [POLY_OP_UNSHARD] = {"MAP", 71},
     [POLY_OP_REDUCE] = {"REDUCE", 72},
     [POLY_OP_ALLREDUCE] = {"ALLREDUCE", 73},
     [POLY_OP_FUNCTION] = {"FUNCTION", 75},
@@ -90,7 +91,6 @@ static const struct {
     [POLY_OP_CONTIGUOUS] = {"CONTIGUOUS", 82},
     [POLY_OP_CUSTOM_FUNCTION] = {"CUSTOM_FUNCTION", 83},
     [POLY_OP_FLIP] = {"FLIP", 84},
-    [POLY_OP_UNSHARD] = {"UNSHARD", 85},
     [POLY_OP_UNIQUE] = {"UNIQUE", 86},
     [POLY_OP_DEVICE] = {"DEVICE", 87},
 };

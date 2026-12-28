@@ -369,9 +369,10 @@ def test_release015_alu_and_movement_order():
     assert {name: actual[name] for name in ('TRUNCDIV', 'TRUNCMOD', 'DIV', 'MOD', 'RECIP')} == {
         'TRUNCDIV': 36, 'TRUNCMOD': 38, 'DIV': 49, 'MOD': 50, 'RECIP': 29}
     for start, names in [(59, 'CONST CONTIGUOUS_BACKWARD DETACH STAGE COPY MSELECT MSTACK'),
-                         (67, 'RESHAPE PERMUTE EXPAND PAD'), (72, 'REDUCE ALLREDUCE')]:
+                         (67, 'RESHAPE PERMUTE EXPAND PAD MAP REDUCE ALLREDUCE')]:
         assert all(actual[name] == i for i, name in enumerate(names.split(), start))
-    assert all(actual[name] > 74 for name in 'CUSTOM CUSTOMI INS CONTIGUOUS CUSTOM_FUNCTION FLIP UNSHARD UNIQUE DEVICE'.split())
+    assert 'UNSHARD' not in actual
+    assert all(actual[name] > 74 for name in 'CUSTOM CUSTOMI INS CONTIGUOUS CUSTOM_FUNCTION FLIP UNIQUE DEVICE'.split())
 
 
 def test_dtype_has_no_pointer_or_image_subclasses():

@@ -4123,8 +4123,7 @@ TEST(uop, ordered_buffers_count_unique_outputs_beyond_capacity) {
 /* Ops helpers */
 
 TEST(uop, unshard_keeps_sorted_axes_and_explicit_ranges) {
-  /* Current UOp.unshard stores one RANGE per sorted sharded axis
-   * (`tinygrad/uop/ops.py:667-681`). */
+  /* v0.15 UOp.unshard returns MAP with one range per sorted axis. */
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *storage = poly_uop_buffer_f32(ctx, 4);
   int64_t local_shape[] = {2, 2};
@@ -4162,7 +4161,7 @@ TEST(ops, op_name) {
   ASSERT_STR_EQ(poly_op_name(POLY_OP_SINK), "SINK");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_RESHAPE), "RESHAPE");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_STAGE), "STAGE");
-  ASSERT_STR_EQ(poly_op_name(POLY_OP_UNSHARD), "UNSHARD");
+  ASSERT_STR_EQ(poly_op_name(POLY_OP_UNSHARD), "MAP");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_RECIPROCAL), "RECIP");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_CDIV), "TRUNCDIV");
   ASSERT_STR_EQ(poly_op_name(POLY_OP_CMOD), "TRUNCMOD");
@@ -4243,6 +4242,7 @@ TEST(ops, op_value_matches_tinygrad_sort_order) {
       {POLY_OP_PERMUTE, 68},
       {POLY_OP_EXPAND, 69},
       {POLY_OP_PAD, 70},
+      {POLY_OP_UNSHARD, 71},
       {POLY_OP_REDUCE, 72},
       {POLY_OP_ALLREDUCE, 73},
       {POLY_OP_FUNCTION, 75},
@@ -4255,7 +4255,6 @@ TEST(ops, op_value_matches_tinygrad_sort_order) {
       {POLY_OP_CONTIGUOUS, 82},
       {POLY_OP_CUSTOM_FUNCTION, 83},
       {POLY_OP_FLIP, 84},
-      {POLY_OP_UNSHARD, 85},
       {POLY_OP_UNIQUE, 86},
       {POLY_OP_DEVICE, 87},
   };

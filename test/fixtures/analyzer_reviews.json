@@ -256,7 +256,7 @@
       "src/nn/nn.h": "2b0d3c19edf7dd332408fff893ee15bced3625c2db1e48b92dedc3e6f26172e9",
       "src/nn/optim.c": "6a02bd818e812c210c752f605176ad6ad6345531ae81d0da2381fdd2283009c3",
       "src/nn/optim.h": "ee3d1e7fddea9e8e31e817817e234f95b268fc4e9bfc40510d690fb6e3457350",
-      "src/ops.c": "3009e7e5bc7124badb065a93297cea5e8c2f146f2129435a62080fa5d32b8783",
+      "src/ops.c": "ab2a0e7cd91e8c64ad338ab754502568a71a9f73ae87ce5af6b0c769e04ee546",
       "src/placer.c": "054c63330ecf5857293693a6984634b7d3a4ecf0b6f8d808355527003eac8282",
       "src/placer.h": "0373c9d5ab0d05e9ee8468f725e467773e421e6a3b9deea4d0a9070691bf72bf",
       "src/polygrad.h": "54e6533ac6a4a3e0ebf6c82bac2968d419ffaf7b18c8d3948fa223028cd0d864",
