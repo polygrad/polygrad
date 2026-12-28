@@ -78,16 +78,7 @@ def test_qr_stable_mixed_columns(dtype, small, big, tol, m, n, mode):
     assert q.dtype == r.dtype == only.dtype == np.dtype(dtype)
     _check_orthogonal_columns(q, tol)
     # Compare each column at its own scale so a lost small column cannot pass.
-    if dtype == 'float16' and x.device == 'INTERP':
-        # Pinned codegen/decomp/dtype.py:f2f flushes subnormals at both
-        # storage boundaries. Check the projected R after that rounding.
-        tiny = np.finfo(dtype).tiny
-        stored = np.where(np.abs(a) < tiny, 0., a).astype(np.float64)
-        expected = _transpose(q) @ stored
-        expected = np.where(np.abs(expected) < tiny, 0., expected)
-        np.testing.assert_allclose(r / scales, expected / scales, atol=tol, rtol=tol)
-    else:
-        np.testing.assert_allclose(q @ (r / scales), a / scales, atol=tol, rtol=tol)
+    np.testing.assert_allclose(q @ (r / scales), a / scales, atol=tol, rtol=tol)
     np.testing.assert_allclose(np.tril(r / scales, -1), 0, atol=tol)
     np.testing.assert_allclose(only / scales, (r / scales)[:, :min(m, n)], atol=tol, rtol=tol)
 
