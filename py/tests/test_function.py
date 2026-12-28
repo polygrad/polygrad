@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from polygrad import Tensor, UOp, dtypes, function
+from polygrad import Tensor, TinyJit, UOp, dtypes, function
 from polygrad.uop.ops import KernelInfo
 
 
@@ -221,6 +221,26 @@ def test_repeated_calls_keep_independent_results(precompile, together):
     np.testing.assert_array_equal(a.numpy(), [12., 14.])
     np.testing.assert_array_equal(b.numpy(), [2., 4.])
     np.testing.assert_array_equal(x.numpy(), [1., 2.])
+
+
+def test_repeated_precompiled_outputs_stay_independent_on_replay():
+    @function(precompile=True)
+    def twice(x):
+        return x * 2
+
+    @TinyJit
+    def step(x):
+        a, b = twice(x), twice(x)
+        return a.realize(b), b
+
+    for n in range(1, 5):
+        a, b = step(Tensor([float(n)]).realize())
+        if n % 2:
+            a, b = b, a
+        a.assign(a + 10).realize()
+        np.testing.assert_array_equal(a.numpy(), [2 * n + 10])
+        np.testing.assert_array_equal(b.numpy(), [2 * n])
+    assert step.replay_count == 2
 
 
 def test_function_precompile_executes_multiple_outputs_in_dependency_order():
@@ -446,8 +466,6 @@ def test_custom_kernel_writes_caller_storage_but_keeps_local_storage_private(pre
 
 
 def test_nested_function_jit_rebinds_uop_arguments():
-    from polygrad import TinyJit
-
     @function(precompile=True)
     def inner(x, left, right):
         return x * Tensor(left) + Tensor(right)
