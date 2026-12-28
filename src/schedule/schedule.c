@@ -7,6 +7,8 @@
 #include "device.h"
 #include "engine/jit.h"
 #include "hashmap.h"
+#include "mixin/elementwise.h"
+#include "mixin/movement.h"
 #include "uop/upat.h"
 #include "uop/ops.h"
 #include "schedule/memory.h"
@@ -930,12 +932,19 @@ PolyUOp *poly_create_linear_with_vars(
   return planned;
 }
 
-static bool same_copy_index(PolyUOp *left, PolyUOp *right) {
-  if (!left || !right) return false;
-  if (left == right) return true;
-  return left->op == POLY_OP_CONST && right->op == POLY_OP_CONST &&
-         left->arg.kind == POLY_ARG_INT && right->arg.kind == POLY_ARG_INT && left->arg.i == 0 &&
-         right->arg.i == 0;
+/* v0.15 copy_kernel_to_store. Each side of dst[r+a] = src[r+b] must
+ * cover one fixed interval. A one-element copy has no RANGE. */
+static PolyUOp *copy_slice(PolyCtx *ctx, PolyUOp *arg, PolyUOp *index, PolyUOp *range, int64_t n) {
+  int64_t start = 0, size = poly_uop_max_numel(ctx, arg);
+  if (index != range) {
+    if (range) index = poly_uop_ssimplify(ctx, poly_uop_sub(ctx, index, range));
+    if (poly_uop_const_i64(index, &start) != 0) return NULL;
+  }
+  if (start < 0 || size < n || start > size - n) return NULL;
+  if (size == n) return arg;
+  int64_t offset;
+  PolyUOp *view = poly_uop_shrink(ctx, arg, (int64_t[][2]){{start, start + n}}, 1);
+  return view && poly_uop_contiguous_view_offset(ctx, view, &offset) == 0 ? view : NULL;
 }
 
 /* Current Tinygrad schedule/__init__.py:assert_all_same_devices. */
@@ -986,7 +995,7 @@ static PolyUOp *simplify_copy_kernel(PolyCtx *ctx, PolyUOp *sink) {
   return ret;
 }
 
-/* Current tinygrad schedule/__init__.py:copy_kernel_to_copy_uop. */
+/* v0.15 codegen.simplify_copy_kernel. */
 static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *validated) {
   if (!ctx || !call || call->op != POLY_OP_CALL || call->n_src < 1 || !call->src[0]) return NULL;
   if (call->n_src < 3 || call->src[0]->op != POLY_OP_SINK) return call;
@@ -1013,16 +1022,22 @@ static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *va
   if (!effect || effect->op != POLY_OP_STORE || effect->n_src != 2)
     return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
   PolyUOp *dst = effect->src[0], *src = effect->src[1];
+  int64_t n = 1;
   if (!dst || !src || dst->op != POLY_OP_INDEX || src->op != POLY_OP_INDEX || dst->n_src != 2 ||
       src->n_src != 2 || !dst->src[0] || !src->src[0] || dst->src[0]->op != POLY_OP_PARAM ||
-      src->src[0]->op != POLY_OP_PARAM || !same_copy_index(dst->src[1], src->src[1]) ||
-      (range && dst->src[1] != range))
+      src->src[0]->op != POLY_OP_PARAM ||
+      (range && (!range->n_src || poly_uop_const_i64(range->src[0], &n) != 0 || n <= 0)))
     return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
   PolyUOp *dst_param = dst->src[0], *src_param = src->src[0];
   if (dst_param->arg.kind != POLY_ARG_PARAM || !dst_param->arg.param ||
       src_param->arg.kind != POLY_ARG_PARAM || !src_param->arg.param ||
       dst_param->arg.param->slot != 0 || src_param->arg.param->slot != 1 || !dst_device)
     return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
+  dst_uop =
+      copy_slice(ctx, poly_uop_bitcast(ctx, dst_uop, dst_param->dtype), dst->src[1], range, n);
+  src_uop =
+      copy_slice(ctx, poly_uop_bitcast(ctx, src_uop, src_param->dtype), src->src[1], range, n);
+  if (!dst_uop || !src_uop) return assert_all_same_devices(ctx, sink, validated) ? call : NULL;
 
   /* LINEAR already has an explicit destination. Its transfer command does
    * not request new storage, including when that destination is a file. */
@@ -1032,14 +1047,14 @@ static PolyUOp *copy_kernel_to_copy_uop(PolyCtx *ctx, PolyUOp *call, PolyMap *va
   if (!call_src) return NULL;
   memcpy(call_src, call->src, (size_t)call->n_src * sizeof(*call_src));
   call_src[0] = copy;
+  call_src[1] = dst_uop;
+  call_src[2] = src_uop;
   PolyUOp *ret = poly_uop(ctx, POLY_OP_CALL, call->dtype, call_src, call->n_src, call->arg);
   free(call_src);
   return ret;
 }
 
-/* Current tinygrad schedule/__init__.py:pm_copy_from_store. Cross-device
- * SINKs must prove one exact full-buffer copy; other cross-device kernels are
- * rejected instead of entering shared codegen. */
+/* v0.15 pm_copy_from_store rejects other cross-device kernels before codegen. */
 PolyUOp *poly_copy_from_store(PolyCtx *ctx, PolyUOp *linear) {
   if (!ctx || !linear || linear->op != POLY_OP_LINEAR) return NULL;
   PolyUOp **calls = linear->n_src > 0 ? malloc((size_t)linear->n_src * sizeof(*calls)) : NULL;

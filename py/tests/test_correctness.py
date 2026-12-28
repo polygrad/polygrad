@@ -362,6 +362,26 @@ def test_pooled_sum_gradient_preserves_close_winners_and_ties(padding, pcontig, 
         np.testing.assert_array_equal(grad.numpy(), np.broadcast_to(expected, data.shape))
 
 
+@pytest.mark.parametrize('logical', ['always', 'until_realize', 'never'])
+def test_cross_device_slice_writes(logical):
+    with create(device='CPU', logical=logical) as rt:
+        @Jit
+        def copy(a, b):
+            left = a[1:3].assign(b[3:5].to(a.device))
+            right = a[4:5].assign(b[1:2].to(a.device))
+            Tensor.realize(left, right)
+            return a
+
+        for i in range(4):
+            a = rt.Tensor([0.] * 6).realize()
+            b = rt.Tensor(np.arange(6, dtype=np.float32) + i, device='INTERP').realize()
+            start = rt.GlobalCounters.kernel_count
+            result = copy(a, b)
+            assert rt.GlobalCounters.kernel_count - start == 2
+            expected = [0, i+3, i+4, 0, i+1, 0]
+            assert a.tolist() == result.tolist() == expected
+
+
 @pytest.mark.parametrize('source', ['contiguous', 'transfer', 'disk'])
 @pytest.mark.parametrize('joint', [False, True])
 def test_pending_assign_reads_previous_version(source, joint, tmp_path):

@@ -4120,6 +4120,27 @@ TEST(rangeify, schedule_shared_sink_checks_each_copy_destination) {
   PASS();
 }
 
+TEST(rangeify, schedule_cross_device_copy_keeps_both_slice_offsets) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *a = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 20, POLY_DEVICE_CPU);
+  PolyUOp *b = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 20, POLY_DEVICE_INTERP);
+  PolyUOp *r = poly_uop_range(ctx, 2, 0, POLY_AXIS_WEAK);
+  PolyUOp *i = poly_uop_add(ctx, r, poly_uop_const_int(ctx, 10));
+  PolyUOp *j = poly_uop_add(ctx, r, poly_uop_const_int(ctx, 13));
+  PolyUOp *dst = poly_uop_index(ctx, poly_uop_param(ctx, 0, a), &i, 1);
+  PolyUOp *src = poly_uop_index(ctx, poly_uop_param(ctx, 1, b), &j, 1);
+  PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_end(ctx, poly_uop_store(ctx, dst, src), &r, 1));
+  PolyUOp *call = poly_uop3(ctx, POLY_OP_CALL, POLY_VOID, sink, a, b, poly_arg_none());
+  PolyUOp *linear = poly_uop1(ctx, POLY_OP_LINEAR, POLY_VOID, call, poly_arg_none());
+  PolyUOp *out = poly_copy_from_store(ctx, linear);
+  ASSERT_NOT_NULL(out);
+  ASSERT_INT_EQ(out->src[0]->src[0]->op, POLY_OP_COPY);
+  ASSERT_PTR_EQ(out->src[0]->src[1], poly_uop_shrink(ctx, a, (int64_t[][2]){{10, 12}}, 1));
+  ASSERT_PTR_EQ(out->src[0]->src[2], poly_uop_shrink(ctx, b, (int64_t[][2]){{13, 15}}, 1));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(rangeify, schedule_rejects_noncopy_exact_device_mismatch) {
   /* Current tinygrad schedule/__init__.py:147-178 validates every PARAM
    * device after COPY recognition, including ordinals beyond src[1:2]. */

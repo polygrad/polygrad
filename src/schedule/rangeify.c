@@ -1115,7 +1115,7 @@ PolyPatternMatcher *poly_pm_mops(void) {
  * Static shape extraction deliberately requires literal CONST dimensions,
  * matching tinygrad's all_int(x.shape) gate rather than accepting bound
  * symbolic maxima. */
-static bool split_reduceop_static_shape(
+static bool static_shape_dims(
     PolyCtx *ctx,
     PolyUOp *u,
     int64_t dims[POLY_MAX_DIMS],
@@ -1182,7 +1182,7 @@ static bool split_reduceop_expanded_axes(
   while (current && current->n_src > 0 && poly_opset_has(POLY_GROUP_MOVEMENT, current->op)) {
     int64_t source_dims[POLY_MAX_DIMS];
     int source_ndim = 0;
-    if (!split_reduceop_static_shape(ctx, current->src[0], source_dims, &source_ndim)) return false;
+    if (!static_shape_dims(ctx, current->src[0], source_dims, &source_ndim)) return false;
     PolyShape source_shape = {.dims = source_dims, .ndim = source_ndim};
     PolyUOp *transformed[POLY_MAX_DIMS] = {0};
     PolyUOp *valid = NULL;
@@ -1228,8 +1228,8 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
 
   int64_t x_dims[POLY_MAX_DIMS], out_dims[POLY_MAX_DIMS];
   int x_ndim = 0, out_ndim = 0;
-  if (!split_reduceop_static_shape(ctx, x, x_dims, &x_ndim) ||
-      !split_reduceop_static_shape(ctx, reduce, out_dims, &out_ndim) || x_ndim >= POLY_MAX_DIMS ||
+  if (!static_shape_dims(ctx, x, x_dims, &x_ndim) ||
+      !static_shape_dims(ctx, reduce, out_dims, &out_ndim) || x_ndim >= POLY_MAX_DIMS ||
       out_ndim != x_ndim - reduce->arg.reduce.num_axes)
     return NULL;
 
@@ -3415,10 +3415,8 @@ static PolyUOp *copy_flatten(PolyCtx *ctx, PolyUOp *u) {
   return poly_uop_reshape(ctx, u, &numel, 1);
 }
 
-/* Current tinygrad schedule/rangeify.py:565-581. COPY is Tensor IR only: it
- * becomes a destination BUFFER plus a plain STORE before rangeification.  A
- * later schedule pass can then identify exact parameter-to-parameter stores
- * as runtime copies without allowing COPY to enter shared codegen. */
+/* v0.15 codegen/prepare.py. Keep a contiguous destination in the STORE
+ * until scheduling has ordered all reads and writes to its base buffer. */
 static PolyUOp *convert_copy_to_store(
     PolyCtx *ctx,
     CopyToStoreContext *cctx,
@@ -3435,7 +3433,13 @@ static PolyUOp *convert_copy_to_store(
   if (!input_src) return NULL;
 
   if (existing_buf) {
-    if (!copy_is_whole_buffer(existing_buf)) return NULL;
+    if (!copy_is_whole_buffer(existing_buf)) {
+      int64_t dims[POLY_MAX_DIMS], offset;
+      int ndim;
+      if (!static_shape_dims(ctx, existing_buf, dims, &ndim) ||
+          poly_uop_contiguous_view_offset(ctx, existing_buf, &offset) != 0)
+        return NULL;
+    }
     PolyUOp *flat_buf = copy_flatten(ctx, existing_buf);
     return flat_buf ? poly_uop_store_val(ctx, flat_buf, input_src) : NULL;
   }
