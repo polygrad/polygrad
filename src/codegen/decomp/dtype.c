@@ -3,6 +3,7 @@
 #include "codegen/decomp/dtype.h"
 #include "bigint.h"
 #include "compiler_query.h"
+#include "mixin/elementwise.h"
 #include "uop/ops.h"
 #include "uop/weak.h"
 #include <math.h>
@@ -321,24 +322,30 @@ static L2IPair l2i_alu(PolyCtx *ctx, PolyOps op, PolyDType dt, PolyUOp **u, int 
 
 static L2IPair l2i_cast_to_long(PolyCtx *ctx, PolyDType target, PolyUOp *src) {
   PolyDType dt = l2i_dt(target);
-  PolyUOp *lo = l2i_cast(ctx, src, dt);
-  PolyUOp *zero_src = poly_dtype_is_float(src->dtype)
-                          ? poly_uop0(ctx, POLY_OP_CONST, src->dtype, poly_arg_float(0.0))
-                          : poly_uop0(ctx, POLY_OP_CONST, src->dtype, poly_arg_int(0));
-  PolyUOp *negative = l2i_cmp(ctx, POLY_OP_CMPLT, src, zero_src);
+  PolyUOp *zero = l2i_const(ctx, dt, 0);
   if (!poly_dtype_is_float(src->dtype)) {
+    PolyUOp *lo = l2i_cast(ctx, src, dt);
     if (poly_dtype_is_bool(src->dtype) || poly_dtype_is_unsigned(src->dtype))
-      return (L2IPair){lo, l2i_const(ctx, dt, 0)};
-    return (L2IPair
-    ){lo, l2i_where(ctx, dt, negative, l2i_const(ctx, dt, UINT32_MAX), l2i_const(ctx, dt, 0))};
+      return (L2IPair){lo, zero};
+    PolyUOp *negative = l2i_cmp(ctx, POLY_OP_CMPLT, src, l2i_const(ctx, src->dtype, 0));
+    return (L2IPair){lo, l2i_where(ctx, dt, negative, l2i_const(ctx, dt, UINT32_MAX), zero)};
   }
 
-  PolyUOp *scale = poly_uop0(ctx, POLY_OP_CONST, src->dtype, poly_arg_float(4294967296.0));
-  PolyUOp *high_float = l2i_binary(ctx, POLY_OP_FDIV, src->dtype, src, scale);
-  PolyUOp *lo_nonzero = l2i_cmp(ctx, POLY_OP_CMPNE, lo, l2i_const(ctx, dt, 0));
-  PolyUOp *adjust =
-      l2i_cast(ctx, l2i_binary(ctx, POLY_OP_AND, POLY_BOOL, negative, lo_nonzero), dt);
-  return (L2IPair){lo, l2i_binary(ctx, POLY_OP_SUB, dt, l2i_cast(ctx, high_float, dt), adjust)};
+  /* v0.15 l2i. Narrowing x directly can overflow even the low word. Split
+   * |trunc(x)| into exact unsigned words, then negate the pair with borrow. */
+  PolyDType ft = poly_dtype_eq(src->dtype, POLY_FLOAT64) ? POLY_FLOAT64 : POLY_FLOAT32;
+  PolyUOp *x = l2i_cast(ctx, src, ft);
+  PolyUOp *negative =
+      l2i_cmp(ctx, POLY_OP_CMPLT, x, poly_uop0(ctx, POLY_OP_CONST, ft, poly_arg_float(0.0)));
+  PolyUOp *a = poly_uop_abs(ctx, poly_uop_alu1(ctx, POLY_OP_TRUNC, x));
+  PolyUOp *scale = poly_uop0(ctx, POLY_OP_CONST, ft, poly_arg_float(4294967296.0));
+  PolyUOp *hi = poly_uop_alu1(ctx, POLY_OP_TRUNC, l2i_binary(ctx, POLY_OP_FDIV, ft, a, scale));
+  PolyUOp *lo = l2i_binary(ctx, POLY_OP_SUB, ft, a, l2i_binary(ctx, POLY_OP_MUL, ft, hi, scale));
+  lo = l2i_bitcast(ctx, l2i_cast(ctx, lo, POLY_UINT32), dt);
+  hi = l2i_bitcast(ctx, l2i_cast(ctx, hi, POLY_UINT32), dt);
+  L2IPair neg = l2i_sub(ctx, dt, zero, zero, lo, hi);
+  return (L2IPair
+  ){l2i_where(ctx, dt, negative, neg.lo, lo), l2i_where(ctx, dt, negative, neg.hi, hi)};
 }
 
 static PolyUOp *l2i_cast_from_long(PolyCtx *ctx, PolyDType target, PolyUOp *a0, PolyUOp *a1) {
@@ -757,39 +764,6 @@ static PolyUOp *rne(PolyCtx *ctx, PolyUOp *v, int shift) {
   return binary(ctx, POLY_OP_ADD, v->dtype, q, binary(ctx, POLY_OP_AND, v->dtype, round, sticky));
 }
 
-static PolyUOp *f2f_clamp(PolyCtx *ctx, PolyUOp *val, PolyDType dtype) {
-  int exponent = 0, mantissa = 0;
-  if (!poly_dtype_finfo(dtype, &exponent, &mantissa)) return NULL;
-  int max_exp, max_man;
-  if (poly_dtype_is_fp8_fnuz(dtype)) {
-    max_exp = (1 << exponent) - 1;
-    max_man = (1 << mantissa) - 1;
-  } else if (dtype_is(dtype, POLY_FP8E4M3)) {
-    max_exp = (1 << exponent) - 1;
-    max_man = (1 << mantissa) - 2;
-  } else {
-    max_exp = (1 << exponent) - 2;
-    max_man = (1 << mantissa) - 1;
-  }
-  double mxv = ldexp(
-      1.0 + (double)max_man / (double)(INT64_C(1) << mantissa), max_exp - exponent_bias(dtype)
-  );
-  PolyUOp *mx = poly_uop0(ctx, POLY_OP_CONST, val->dtype, poly_arg_float(mxv));
-  PolyUOp *minus_one = weakfloat(ctx, -1.0);
-  PolyUOp *neg_mx = binary(ctx, POLY_OP_MUL, val->dtype, mx, minus_one);
-  PolyUOp *sat = poly_dtype_is_fp8(dtype)
-                     ? mx
-                     : poly_uop0(ctx, POLY_OP_CONST, val->dtype, poly_arg_float(INFINITY));
-  PolyUOp *neg_sat = binary(ctx, POLY_OP_MUL, val->dtype, sat, minus_one);
-  return where(
-      ctx, val->dtype, ne(ctx, val, val), val,
-      where(
-          ctx, val->dtype, cmp(ctx, POLY_OP_CMPLT, val, neg_mx), neg_sat,
-          where(ctx, val->dtype, cmp(ctx, POLY_OP_CMPLT, mx, val), sat, val)
-      )
-  );
-}
-
 /* Round FP32 to binary16 once, producing either packed storage or the
  * corresponding FP32 value for a fused consumer. All integer work is on
  * magnitudes, keeping the sign (including negative zero) independent. */
@@ -841,7 +815,7 @@ static PolyUOp *round_half(PolyCtx *ctx, PolyUOp *bits, bool pack) {
   return pack ? signed_val : bitcast(ctx, signed_val, POLY_FLOAT32);
 }
 
-/* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py:f2f. */
+/* Tinygrad v0.15 codegen/decomp/dtype.py:f2f. */
 static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
   int fe = 0, fm = 0, te = 0, tm = 0;
   if (!poly_dtype_finfo(from, &fe, &fm) || !poly_dtype_finfo(to, &te, &tm)) return NULL;
@@ -870,6 +844,16 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
     PolyUOp *nan = binary(
         ctx, POLY_OP_OR, to_uint, shifted, shl(ctx, weakint(ctx, (INT64_C(1) << te) - 1), tm)
     );
+    /* A subnormal is an exact integer multiple of 2^(1-bias-mantissa). */
+    PolyUOp *tiny = weakint(ctx, 0);
+    if ((poly_dtype_is_fp8(from) || dtype_is(from, POLY_FLOAT16)) && dtype_is(to, POLY_FLOAT32))
+      tiny = bitcast(
+          ctx,
+          binary(
+              ctx, POLY_OP_MUL, to, cast(ctx, nosign, to), weakfloat(ctx, ldexp(1.0, 1 - fb - fm))
+          ),
+          to_uint
+      );
     if (poly_dtype_is_fp8_fnuz(from)) {
       PolyUOp *fnuz_nan = binary(
           ctx, POLY_OP_AND, POLY_BOOL, ne(ctx, sign, weakint(ctx, 0)),
@@ -879,8 +863,7 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
           ctx, POLY_OP_OR, to_uint, shl(ctx, weakint(ctx, (INT64_C(1) << te) - 1), tm),
           shl(ctx, weakint(ctx, 1), tm - 1)
       );
-      PolyUOp *magnitude =
-          where(ctx, to_uint, eq(ctx, exp, weakint(ctx, 0)), weakint(ctx, 0), norm);
+      PolyUOp *magnitude = where(ctx, to_uint, eq(ctx, exp, weakint(ctx, 0)), tiny, norm);
       return bitcast(
           ctx,
           where(ctx, to_uint, fnuz_nan, qnan, binary(ctx, POLY_OP_OR, to_uint, sign, magnitude)), to
@@ -889,13 +872,6 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
     PolyUOp *is_nan = dtype_is(from, POLY_FP8E4M3)
                           ? eq(ctx, nosign, weakint(ctx, (INT64_C(1) << (fm + fe)) - 1))
                           : eq(ctx, exp, weakint(ctx, (INT64_C(1) << fe) - 1));
-    PolyUOp *tiny = weakint(ctx, 0);
-    if (dtype_is(from, POLY_FLOAT16) && dtype_is(to, POLY_FLOAT32)) {
-      /* Every half subnormal is an exact integer multiple of 2^-24. */
-      tiny = bitcast(
-          ctx, binary(ctx, POLY_OP_MUL, to, cast(ctx, nosign, to), weakfloat(ctx, 0x1p-24)), to_uint
-      );
-    }
     PolyUOp *magnitude = where(
         ctx, to_uint, eq(ctx, exp, weakint(ctx, 0)), tiny, where(ctx, to_uint, is_nan, nan, norm)
     );
@@ -904,57 +880,62 @@ static PolyUOp *f2f(PolyCtx *ctx, PolyUOp *v, PolyDType from, PolyDType to) {
 
   if (dtype_is(to, POLY_FLOAT16) && dtype_is(from, POLY_FLOAT32)) return round_half(ctx, v, true);
   if (fs > ts && fe >= te && fm > tm) {
-    PolyUOp *bits = bitcast(ctx, f2f_clamp(ctx, bitcast(ctx, v, from), to), from_uint);
     PolyUOp *sign = binary(
-        ctx, POLY_OP_AND, from_uint, shr(ctx, bits, fs - ts), weakint(ctx, INT64_C(1) << (ts - 1))
+        ctx, POLY_OP_AND, from_uint, shr(ctx, v, fs - ts), weakint(ctx, INT64_C(1) << (ts - 1))
     );
-    /* Python's signless mask is representable even for f64; construct it
-     * unsigned so the intermediate 1<<63 never overflows signed C arithmetic. */
-    PolyUOp *nosign = binary(
-        ctx, POLY_OP_AND, from_uint, bits, weakint(ctx, (int64_t)((UINT64_C(1) << (fs - 1)) - 1))
+    PolyUOp *mag = binary(
+        ctx, POLY_OP_AND, from_uint, v, weakint(ctx, (int64_t)((UINT64_C(1) << (fs - 1)) - 1))
     );
-    PolyUOp *norm = cast(
-        ctx,
-        binary(
-            ctx, POLY_OP_SUB, from_uint, rne(ctx, nosign, fm - tm),
-            /* FNUZ can have the larger bias (f16 -> e5m2fnuz: -1 * 4).
-             * finfo bounds keep this product representable; negative shifts
-             * of signed values are undefined in C, unlike Python integers. */
-            weakint(ctx, (int64_t)(fb - tb) * (INT64_C(1) << tm))
-        ),
-        to_uint
-    );
-    PolyUOp *exp = binary(
-        ctx, POLY_OP_AND, from_uint, shr(ctx, bits, fm), weakint(ctx, (INT64_C(1) << fe) - 1)
-    );
-    PolyUOp *underflow = cmp(ctx, POLY_OP_CMPLT, exp, weakint(ctx, 1 + fb - tb));
-    PolyUOp *nan_mantissa = dtype_is(to, POLY_FP8E4M3)
-                                ? weakint(ctx, (INT64_C(1) << tm) - 1)
-                                : binary(
-                                      ctx, POLY_OP_AND, from_uint, shr(ctx, nosign, fm - tm),
-                                      weakint(ctx, (INT64_C(1) << tm) - 1)
-                                  );
-    PolyUOp *nan = cast(
-        ctx,
-        binary(
-            ctx, POLY_OP_OR, from_uint, binary(ctx, POLY_OP_OR, from_uint, sign, nan_mantissa),
-            shl(ctx, weakint(ctx, (INT64_C(1) << te) - 1), tm)
-        ),
-        to_uint
+    bool subnormals = poly_dtype_is_fp8(to) && dtype_is(from, POLY_FLOAT32);
+    int64_t min_norm = (int64_t)(1 + fb - tb) << fm;
+    int64_t cutoff = min_norm;
+    PolyUOp *normal = mag;
+    if (!subnormals) {
+      /* v0.15 rounds values within half a subnormal step up to the first normal. */
+      cutoff -= INT64_C(1) << (fm - tm);
+      if (cutoff < (INT64_C(1) << fm)) cutoff = INT64_C(1) << fm;
+      normal = binary(ctx, POLY_OP_MAX, from_uint, mag, weakint(ctx, min_norm));
+    }
+    PolyUOp *under = cmp(ctx, POLY_OP_CMPLT, mag, weakint(ctx, cutoff));
+    /* FNUZ can have the larger bias. Shifting a negative signed value is undefined. */
+    PolyUOp *norm = binary(
+        ctx, POLY_OP_SUB, from_uint, rne(ctx, normal, fm - tm),
+        weakint(ctx, (int64_t)(fb - tb) * (INT64_C(1) << tm))
     );
     bool fnuz = poly_dtype_is_fp8_fnuz(to);
-    PolyUOp *finite = binary(
-        ctx, POLY_OP_OR, to_uint, cast(ctx, sign, to_uint),
-        fnuz ? norm : where(ctx, to_uint, underflow, weakint(ctx, 0), norm)
+    int64_t top = dtype_is(to, POLY_FP8E4M3) ? 0x7f : fnuz ? 0x80 : ((INT64_C(1) << te) - 1) << tm;
+    PolyUOp *limit = weakint(ctx, top - poly_dtype_is_fp8(to));
+    norm = where(ctx, from_uint, cmp(ctx, POLY_OP_CMPLT, limit, norm), limit, norm);
+    PolyUOp *tiny = weakint(ctx, 0);
+    if (subnormals) {
+      /* A bias with one FP8 subnormal step per FP32 ulp rounds ties to even.
+       * The bit difference also covers carry into the smallest normal. */
+      int64_t bias = (int64_t)(fb + fm + 1 - tb - tm) << fm;
+      PolyUOp *base = poly_uop_const_typed(ctx, from_uint, bias);
+      PolyUOp *sum =
+          binary(ctx, POLY_OP_ADD, from, bitcast(ctx, mag, from), bitcast(ctx, base, from));
+      tiny = binary(ctx, POLY_OP_SUB, from_uint, bitcast(ctx, sum, from_uint), base);
+    }
+    PolyUOp *value = where(ctx, from_uint, under, tiny, norm);
+    PolyUOp *inf = weakint(ctx, ((INT64_C(1) << fe) - 1) << fm);
+    PolyUOp *finite = cmp(ctx, POLY_OP_CMPLT, mag, inf);
+    if (fnuz) {
+      /* FNUZ has no signed zero. Bit 7 alone encodes NaN. */
+      PolyUOp *signed_norm = binary(ctx, POLY_OP_OR, from_uint, sign, value);
+      PolyUOp *out =
+          where(ctx, from_uint, eq(ctx, value, weakint(ctx, 0)), weakint(ctx, 0), signed_norm);
+      return cast(ctx, where(ctx, from_uint, finite, out, weakint(ctx, top)), to_uint);
+    }
+    int64_t nan = top | (poly_dtype_is_fp8(to) ? (INT64_C(1) << tm) - 1 : INT64_C(1) << (tm - 1));
+    PolyUOp *special = where(
+        ctx, from_uint, eq(ctx, mag, inf), poly_uop_const_typed(ctx, from_uint, top),
+        poly_uop_const_typed(ctx, from_uint, nan)
     );
-    PolyUOp *is_nan = eq(ctx, exp, weakint(ctx, (INT64_C(1) << fe) - 1));
-    return fnuz
-               /* FNUZ has no signed zero: bit 7 alone encodes NaN. */
-               ? where(
-                     ctx, to_uint, is_nan, shl(ctx, weakint(ctx, 1), ts - 1),
-                     where(ctx, to_uint, underflow, weakint(ctx, 0), finite)
-                 )
-               : where(ctx, to_uint, is_nan, nan, finite);
+    return cast(
+        ctx,
+        binary(ctx, POLY_OP_OR, from_uint, sign, where(ctx, from_uint, finite, value, special)),
+        to_uint
+    );
   }
   return NULL;
 }
@@ -1121,10 +1102,9 @@ static PolyUOp *float_cast(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
   PolyFloatDecompContext *fctx = float_ctx();
   PolyUOp *val = poly_bind(b, "val");
   if (!fctx || !val || !dtype_is(x->dtype, fctx->from)) return NULL;
-  PolyUOp *wide = cast(ctx, val, fctx->to);
-  return dtype_is(fctx->from, POLY_FLOAT16)
-             ? round_half(ctx, bitcast(ctx, wide, POLY_UINT32), false)
-             : f2f_clamp(ctx, wide, fctx->from);
+  PolyUOp *bits = bitcast(ctx, cast(ctx, val, fctx->to), f2f_dt(fctx->to));
+  if (dtype_is(fctx->from, POLY_FLOAT16)) return round_half(ctx, bits, false);
+  return f2f(ctx, f2f(ctx, bits, fctx->to, fctx->from), fctx->from, fctx->to);
 }
 
 static PolyUOp *float_op(PolyCtx *ctx, PolyUOp *x, const PolyBindings *b) {
@@ -1155,7 +1135,7 @@ static PolyUOp *float_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
     return bits ? poly_uop_replace_src(ctx, st, (PolyUOp *[]){idx, bits}) : NULL;
   }
   if (idx->op == POLY_OP_CAST && idx->n_src == 1) idx = idx->src[0];
-  if (dtype_is(fctx->from, POLY_FLOAT16) && dtype_is(idx->dtype, fctx->from) &&
+  if (dtype_is(idx->dtype, fctx->from) &&
       dtype_is(val->dtype, fctx->from) && (val->op == POLY_OP_CAST || val->op == POLY_OP_STACK))
     idx = rewrite_index(ctx, idx, fctx);
   else if (!dtype_is(val->dtype, fctx->to))

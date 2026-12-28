@@ -6543,7 +6543,16 @@ TEST(codegen, clang_bf16_roundtrip_keeps_rounding_before_render) {
   for (int i = 0; i < n; i++)
     shifts += topo[i]->op == POLY_OP_SHR;
   poly_uop_toposort_free(topo);
-  ASSERT_INT_EQ(shifts, 0); /* Forced emulation retains F32 intermediates. */
+  /* v0.15 rounds explicit casts even when a fused consumer reads FP32. */
+  ASSERT_INT_EQ(shifts, 4);
+  PolyUOp **ops = poly_do_linearize(ctx, emulated, &n);
+  ASSERT_NOT_NULL(ops);
+  float x = 1.1f, result = 0;
+  void *args[] = {&result, &x};
+  int rc = poly_interp_eval(ctx, ops, n, args, 2);
+  free(ops);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_FLOAT_EQ(result, 1.1015625f, 0.0);
   ASSERT_TRUE(poly_full_rewrite_to_sink_ex(ctx, sink, opts) == rewritten);
   poly_ctx_destroy(ctx);
   PASS();
@@ -6805,11 +6814,82 @@ TEST(codegen, float_dtype_decomposition_uses_shaped_load_store_lanes) {
   PASS();
 }
 
+TEST(codegen, emulated_long_cast_splits_magnitude_before_narrowing) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *dst = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_INT64, 1, 0), &zero, 1);
+  PolyUOp *src = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 1, 1), &zero, 1);
+  PolyUOp *store = poly_uop_store(ctx, dst, poly_uop_cast(ctx, poly_uop_load(ctx, src), POLY_INT64));
+  PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "word_cast");
+  int previous = poly_get_emulated_dtypes();
+  ASSERT_INT_EQ(poly_set_emulated_dtypes(1 << poly_dtype_id_by_name("long")), 0);
+  PolyRewriteOpts opts = {.caps = poly_c_renderer_caps(), .device = POLY_DEVICE_CPU};
+  PolyUOp *lowered = poly_full_rewrite_to_sink_ex(ctx, sink, opts);
+  poly_set_emulated_dtypes(previous);
+  ASSERT_NOT_NULL(lowered);
+  int n = 0;
+  PolyUOp **ops = poly_do_linearize(ctx, lowered, &n);
+  ASSERT_NOT_NULL(ops);
+  int words = 0;
+  for (int i = 0; i < n; i++)
+    if (ops[i]->op == POLY_OP_CAST && poly_dtype_is_float(ops[i]->src[0]->dtype) &&
+        poly_dtype_eq(ops[i]->dtype, POLY_UINT32))
+      words++;
+  float values[] = {-5.5f, -0.5f, 0x1.000008p33f, -0x1p40f, -0x1p63f, 0x1.fffffep31f, -0x1.fffffep31f};
+  int64_t result = 0;
+  bool valid = true;
+  for (size_t i = 0; i < sizeof(values) / sizeof(*values); i++) {
+    void *args[] = {&result, &values[i]};
+    valid &= poly_interp_eval(ctx, ops, n, args, 2) == 0 && result == (int64_t)values[i];
+  }
+  free(ops);
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(valid);
+  ASSERT_INT_EQ(words, 2);
+  PASS();
+}
+
+TEST(codegen, fp8_cast_rounds_before_a_fused_consumer) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyDType types[] = {POLY_FP8E4M3, POLY_FP8E5M2, POLY_FP8E4M3FNUZ, POLY_FP8E5M2FNUZ};
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *dst = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 1, 0), &zero, 1);
+  PolyUOp *src = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 1, 1), &zero, 1);
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *x = poly_uop_cast(ctx, poly_uop_load(ctx, src), types[i]);
+    PolyUOp *store = poly_uop_store(ctx, dst, poly_uop_cast(ctx, x, POLY_FLOAT32));
+    PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "fp8_cast");
+    PolyRewriteOpts opts = {.caps = poly_c_renderer_caps(), .device = POLY_DEVICE_CPU};
+    PolyUOp *lowered = poly_full_rewrite_to_sink_ex(ctx, sink, opts);
+    ASSERT_NOT_NULL(lowered);
+    int n = 0;
+    PolyUOp **ops = poly_do_linearize(ctx, lowered, &n);
+    ASSERT_NOT_NULL(ops);
+    bool valid = true, packed = false;
+    for (int j = 0; j < n; j++)
+      packed |= ops[j]->op == POLY_OP_CAST && poly_dtype_eq(ops[j]->dtype, POLY_UINT8);
+    float step = poly_fp8_to_float(1, types[i]);
+    float samples[] = {1.0625f, 1.1f, 1.1875f, -1.3f, 0.0f, -0.0f, INFINITY, -INFINITY,
+                       NAN, step / 2, step, -step, 1.5f * step, 0x1p20f};
+    for (size_t j = 0; j < sizeof(samples) / sizeof(*samples); j++) {
+      float expected = poly_fp8_to_float(poly_float_to_fp8(samples[j], types[i]), types[i]);
+      float value = 0;
+      void *args[] = {&value, &samples[j]};
+      valid &= poly_interp_eval(ctx, ops, n, args, 2) == 0;
+      valid &= isnan(expected) ? isnan(value) : memcmp(&expected, &value, sizeof(value)) == 0;
+    }
+    free(ops);
+    ASSERT_TRUE(valid);
+    ASSERT_TRUE(packed);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 static bool float_store_decomp_has_pinned_constants(
     PolyDType storage,
     PolyDType compute,
-    int64_t expected,
-    int expected_and
+    int64_t expected
 ) {
   PolyCtx *ctx = poly_ctx_new();
   if (!ctx) return false;
@@ -6828,8 +6908,8 @@ static bool float_store_decomp_has_pinned_constants(
         topo[i]->arg.kind == POLY_ARG_INT && topo[i]->arg.i == expected)
       found = true;
   bool ok = found && count_lin_ops(topo, n, POLY_OP_STORE) == 1 &&
-            count_lin_ops(topo, n, POLY_OP_FLOORDIV) == 4 &&
-            count_lin_ops(topo, n, POLY_OP_AND) == expected_and;
+            count_lin_ops(topo, n, POLY_OP_FLOORDIV) == 3 &&
+            count_lin_ops(topo, n, POLY_OP_AND) == 6;
   poly_uop_toposort_free(topo);
   poly_ctx_destroy(ctx);
   return ok;
@@ -6837,13 +6917,13 @@ static bool float_store_decomp_has_pinned_constants(
 
 TEST(codegen, float_store_decomp_double_sign_mask) {
   /* Pinned dtype.py:f2f uses Python (1 << 63) - 1, not signed C shifting. */
-  ASSERT_TRUE(float_store_decomp_has_pinned_constants(POLY_FLOAT32, POLY_FLOAT64, INT64_MAX, 8));
+  ASSERT_TRUE(float_store_decomp_has_pinned_constants(POLY_FLOAT32, POLY_FLOAT64, INT64_MAX));
   PASS();
 }
 
 TEST(codegen, float_store_decomp_negative_fnuz_bias) {
   /* f16 bias15 minus e5m2fnuz bias16, shifted by two mantissa bits, is -4. */
-  ASSERT_TRUE(float_store_decomp_has_pinned_constants(POLY_FP8E5M2FNUZ, POLY_FLOAT16, -4, 7));
+  ASSERT_TRUE(float_store_decomp_has_pinned_constants(POLY_FP8E5M2FNUZ, POLY_FLOAT16, -4));
   PASS();
 }
 
@@ -6940,8 +7020,7 @@ TEST(codegen, fp8_dtype_decomposition_uses_float32_even_with_native_half) {
 }
 
 TEST(codegen, float_narrowing_keeps_sign_outside_underflow_magnitude) {
-  /* Tinygrad 2026-08-22/a9069c177a9d codegen/decomp/dtype.py:126 builds
-   * `sign | underflow.where(0, norm)`, preserving negative zero. */
+  /* v0.15 applies the sign after selecting the finite or special magnitude. */
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
   PolyUOp *shape = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKINT, poly_arg_int(1));
@@ -6952,10 +7031,12 @@ TEST(codegen, float_narrowing_keeps_sign_outside_underflow_magnitude) {
   PolyUOp *rewritten = poly_graph_rewrite_ctx_ex(ctx, raw, poly_pm_float_decomp(), &fctx, true);
   ASSERT_NOT_NULL(rewritten);
   ASSERT_INT_EQ(rewritten->op, POLY_OP_BITCAST);
-  ASSERT_INT_EQ(rewritten->src[0]->op, POLY_OP_WHERE);
-  PolyUOp *finite = rewritten->src[0]->src[2];
-  ASSERT_INT_EQ(finite->op, POLY_OP_OR);
-  PolyUOp *magnitude = finite->src[0]->op == POLY_OP_WHERE ? finite->src[0] : finite->src[1];
+  ASSERT_INT_EQ(rewritten->src[0]->op, POLY_OP_CAST);
+  PolyUOp *bits = rewritten->src[0]->src[0];
+  ASSERT_INT_EQ(bits->op, POLY_OP_OR);
+  ASSERT_INT_EQ(bits->src[0]->op, POLY_OP_AND);
+  ASSERT_INT_EQ(bits->src[1]->op, POLY_OP_WHERE);
+  PolyUOp *magnitude = bits->src[1]->src[1];
   ASSERT_INT_EQ(magnitude->op, POLY_OP_WHERE);
   ASSERT_INT_EQ(magnitude->src[1]->op, POLY_OP_CONST);
   ASSERT_INT_EQ(magnitude->src[1]->arg.kind, POLY_ARG_INT);
@@ -6974,12 +7055,19 @@ TEST(codegen, fnuz_narrowing_masks_sign_and_magnitude_once) {
     PolyUOp *out = poly_graph_rewrite_ctx_ex(ctx, raw, poly_pm_float_decomp(), &fctx, true);
     ASSERT_NOT_NULL(out);
     ASSERT_INT_EQ(out->op, POLY_OP_BITCAST);
-    PolyUOp *finite = out->src[0]->src[2];
+    ASSERT_INT_EQ(out->src[0]->op, POLY_OP_CAST);
+    PolyUOp *special = out->src[0]->src[0];
+    ASSERT_INT_EQ(special->op, POLY_OP_WHERE);
+    PolyUOp *finite = special->src[1];
     ASSERT_INT_EQ(finite->op, POLY_OP_WHERE);
-    ASSERT_INT_EQ(finite->src[2]->op, POLY_OP_OR);
-    /* Pinned f2f: underflow.where(0, sign | norm), not sign | where(...). */
-    ASSERT_TRUE(finite->src[2]->src[0]->op != POLY_OP_WHERE);
-    ASSERT_TRUE(finite->src[2]->src[1]->op != POLY_OP_WHERE);
+    ASSERT_INT_EQ(finite->src[1]->op, POLY_OP_CONST);
+    ASSERT_INT_EQ(finite->src[1]->arg.i, 0);
+    /* A rounded zero discards the sign. Nonzero subnormals retain it. */
+    PolyUOp *bits = finite->src[2];
+    ASSERT_INT_EQ(bits->op, POLY_OP_OR);
+    ASSERT_INT_EQ(bits->src[0]->op, POLY_OP_AND);
+    ASSERT_INT_EQ(bits->src[1]->op, POLY_OP_WHERE);
+    ASSERT_PTR_EQ(finite->src[0]->src[0], bits->src[1]);
   }
   poly_ctx_destroy(ctx);
   PASS();

@@ -823,6 +823,29 @@ async function runTensorTests(pg, createRuntime) {
       assertClose(Array.from(await b.mod(divisor.cast('int64')).toArray(), Number), [0, -1], 0)
   }))
 
+  await test('float casts to 64-bit integers retain both words', isolatedRuntime(async rt => {
+    const values = [5.75, 2**31, 2**32-256, 2**33+4096, 2**40, 2**62]
+    for (const dtype of ['int64', 'uint64']) {
+      const xs = dtype === 'int64' ? [...values, ...values.map(x => -x), -(2**63)] : [...values, 2**63]
+      const actual = await new rt.Tensor(Float32Array.from(xs)).cast(dtype).toArray()
+      xs.forEach((v, i) => assert(BigInt(actual[i]) === BigInt(Math.trunc(v)), dtype + ' cast of ' + v))
+    }
+  }))
+
+  await test('FP8 rounds fused and stored values, including subnormals', isolatedRuntime(async rt => {
+    for (const [dtype, step, rounded] of [['fp8e4m3', 2**-9, 1.125], ['fp8e5m2', 2**-16, 1],
+                                          ['fp8e4m3fnuz', 2**-10, 1.125], ['fp8e5m2fnuz', 2**-17, 1]]) {
+      const expected = [0, step, 2 * step, -step, rounded]
+      for (const store of [false, true]) {
+        const x = new rt.Tensor([step / 2, step, 1.5 * step, -step, 1.1]).cast(dtype)
+        if (store) await x.realize()
+        assertClose(await x.cast('float32').toArray(), expected, 0)
+      }
+      const inf = (await new rt.Tensor([Infinity]).cast(dtype).cast('float32').toArray())[0]
+      assert(dtype === 'fp8e5m2' ? inf === Infinity : Number.isNaN(inf), dtype + ' infinity')
+    }
+  }))
+
   await test('compiler regressions: FP8 NaN comparison', isolatedRuntime(async rt => {
     for (const dtype of ['fp8e4m3', 'fp8e5m2', 'fp8e4m3fnuz', 'fp8e5m2fnuz']) {
       for (const materialize of [false, true]) {

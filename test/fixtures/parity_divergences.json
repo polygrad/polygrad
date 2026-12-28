@@ -37,6 +37,18 @@
       "close_when": "The shared ordering preserves Wasm load order and performance without target-specific keys."
     },
     {
+      "id": "PG-DIV-137",
+      "status": "approved",
+      "stages": ["dtype-lowering"],
+      "area": "FP8 subnormal conversion",
+      "tinygrad": "v0.15 f2f flushes representable subnormals to zero. For E4M3, byte 1 decodes to zero.",
+      "polygrad": "Decode the low significand as an exact multiple of the subnormal step. Round to the nearest FP8 code with ties to even down to zero, including the FNUZ formats.",
+      "rationale": "The emulated path must agree with the format and the scalar conversion. E4M3 byte 1 represents 2^-9.",
+      "approval": "User approved preserving representable FP8 subnormals on 2026-12-28.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/decomp/dtype.py:f2f", "src/codegen/decomp/dtype.c:f2f", "test/test_codegen.c:fp8_cast_rounds_before_a_fused_consumer", "py/tests/test_correctness.py:test_fp8_bytes_and_rounding", "js/test/test_tensor.js"],
+      "close_when": "Reference conversion agrees on each byte, the subnormal boundaries and midpoint rounding in all four formats."
+    },
+    {
       "id": "PG-DIV-136",
       "status": "approved",
       "stages": ["tensor", "autograd"],

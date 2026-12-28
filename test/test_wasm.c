@@ -1466,9 +1466,9 @@ TEST(wasm, bf16_same_width_bitcasts_match_tinygrad) {
   ASSERT_NOT_NULL(numeric_store);
   ASSERT_INT_EQ(numeric_store->op, POLY_OP_STORE);
   ASSERT_TRUE(poly_dtype_eq(numeric_store->src[0]->dtype, POLY_UINT16));
-  /* tinygrad@2026-08-22/a9069c177a9d do_dtype_decomps is bottom-up: the
-   * BITCAST child converts before the raw STORE rule matches. */
-  ASSERT_INT_EQ(numeric_store->src[1]->op, POLY_OP_WHERE);
+  /* v0.15 narrows only after applying the sign to the rounded magnitude. */
+  ASSERT_INT_EQ(numeric_store->src[1]->op, POLY_OP_CAST);
+  ASSERT_INT_EQ(numeric_store->src[1]->src[0]->op, POLY_OP_OR);
   ASSERT_TRUE(poly_dtype_eq(numeric_store->src[1]->dtype, POLY_UINT16));
 
   poly_ctx_destroy(ctx);

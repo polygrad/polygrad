@@ -183,6 +183,51 @@ def test_pending_step_reads_current_learning_rate():
     np.testing.assert_allclose(p.numpy(), [0.8], atol=1e-6)
 
 
+@pytest.mark.parametrize('dst', ['int64', 'uint64'])
+@pytest.mark.parametrize('src', ['float16', 'float32', 'float64'])
+def test_emulated_long_cast_splits_before_narrowing(src, dst):
+    data = [0.5, 5.75, 65504]
+    if src != 'float16':
+        data.extend([2**31, 2**32-256, 2**33+2**12, 2**40, 2**62])
+        if dst == 'uint64': data.append(2**63)
+    if src == 'float64': data.extend([2**32-0.25, 2**32+1.25, 2**53-1])
+    if dst == 'int64':
+        data.extend([-v for v in data])
+        if src != 'float16': data.append(-2**63)
+    x = np.asarray(data, dtype=src)
+    with Context(EMULATED_DTYPES='long'):
+        np.testing.assert_array_equal(Tensor(x).cast(dst).numpy(), x.astype(dst))
+
+
+@pytest.mark.parametrize('name,m,bias,top', [('fp8e4m3', 3, 7, 126), ('fp8e5m2', 2, 15, 123),
+                                         ('fp8e4m3fnuz', 3, 8, 127), ('fp8e5m2fnuz', 2, 16, 127)])
+def test_fp8_bytes_and_rounding(name, m, bias, top):
+    # Decode each byte directly from the format, including signed zeros and subnormals.
+    bits = np.arange(256, dtype=np.uint8)
+    exponent, fraction = np.divmod((bits & 127).astype(np.int32), 1 << m)
+    ref = np.ldexp((exponent != 0) + fraction / (1 << m), np.maximum(exponent, 1) - bias)
+    ref[128:] *= -1
+    ref[(bits & 127) > top] = np.nan
+    if name == 'fp8e5m2': ref[[124, 252]] = [np.inf, -np.inf]
+    if name.endswith('fnuz'): ref[128] = np.nan
+    ref = ref.astype(np.float32)
+    actual = Tensor(bits).bitcast(name).float().numpy()
+    np.testing.assert_array_equal(actual, ref)
+    np.testing.assert_array_equal(np.signbit(actual[ref == 0]), np.signbit(ref[ref == 0]))
+
+    # Just below, at and just above every midpoint. Ties round to the even byte.
+    lo = bits[:top]
+    mid = (ref[:top] + ref[1:top+1]) * .5
+    x = np.concatenate((np.nextafter(mid, -np.inf), mid, np.nextafter(mid, np.inf)))
+    expected = np.concatenate((lo, lo + (lo & 1), lo + 1))
+    negative = expected | 128
+    if name.endswith('fnuz'): negative[expected == 0] = 0
+    expected = np.concatenate((expected, negative))
+    data = np.concatenate((x, -x))
+    np.testing.assert_array_equal(Tensor(data).cast(name).float().numpy(), ref[expected])
+    np.testing.assert_array_equal(Tensor(data).cast(name).realize().bitcast('uint8').numpy(), expected)
+
+
 @pytest.mark.parametrize('dtype', [np.int64, np.uint64])
 @pytest.mark.parametrize('emulate', [False, True])
 @pytest.mark.parametrize('result,precision', [(np.float32, 24), (np.float64, 53)])
