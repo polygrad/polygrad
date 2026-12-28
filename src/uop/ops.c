@@ -1690,7 +1690,8 @@ int poly_uop_permute_order(const PolyUOp *u, int64_t *order, int64_t *inverse) {
   for (int i = 0; i < axes->n_src; i++) {
     PolyUOp *a = axes->src[i];
     if (a->op != POLY_OP_CONST || a->arg.kind != POLY_ARG_INT ||
-        !poly_dtype_eq(a->dtype, POLY_WEAKINT)) return -1;
+        !poly_dtype_eq(a->dtype, POLY_WEAKINT))
+      return -1;
     int64_t k = a->arg.i;
     if (k < 0 || k >= axes->n_src || seen[k]) return -1;
     seen[k] = true;
@@ -3782,14 +3783,19 @@ PolyUOp *poly_uop_cast(PolyCtx *ctx, PolyUOp *x, PolyDType target) {
 /* Params and empty tensors share v0.15 UOp.view_as: shape maximum
  * storage first, then shrink to the runtime extents. */
 PolyUOp *poly_uop_view_as(
-    PolyCtx *ctx, PolyUOp *storage, const int64_t *maximum, PolyUOp **dims, int ndim
+    PolyCtx *ctx,
+    PolyUOp *storage,
+    const int64_t *maximum,
+    PolyUOp **dims,
+    int ndim
 ) {
   if (!storage || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim && !maximum)) return NULL;
   PolyUOp *view = ndim == 1 ? storage : poly_uop_reshape(ctx, storage, maximum, ndim);
   if (!view || !dims) return view;
   PolyUOp *zero = poly_uop_const_int(ctx, 0), *starts[POLY_MAX_DIMS];
   if (!zero) return NULL;
-  for (int i = 0; i < ndim; i++) starts[i] = zero;
+  for (int i = 0; i < ndim; i++)
+    starts[i] = zero;
   return poly_uop_shrink_symbolic(ctx, view, starts, dims, ndim);
 }
 
@@ -4237,8 +4243,7 @@ PolyUOp *poly_uop_reduce(
       to[n_subs] = rr;
       n_subs++;
       src[i + 1] = rr;
-    } else if (axis_type == POLY_AXIS_LOOP || axis_type == POLY_AXIS_REDUCE ||
-               axis_type == POLY_AXIS_GROUP_REDUCE || axis_type == POLY_AXIS_UNROLL) {
+    } else if (axis_type == POLY_AXIS_LOOP || axis_type == POLY_AXIS_REDUCE || axis_type == POLY_AXIS_GROUP_REDUCE || axis_type == POLY_AXIS_UNROLL) {
       src[i + 1] = ranges[i];
     } else {
       free(src);

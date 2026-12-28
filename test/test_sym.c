@@ -4532,8 +4532,8 @@ TEST(sym, move_const_to_end_matches_commutative_outer_orientation) {
     PolyUOp *c = poly_uop_const_like_float(ctx, x, i == 1 ? 3.0 : -1.0);
     PolyUOp *inner = poly_uop2(ctx, op, POLY_FLOAT16, x, c, poly_arg_none());
     for (int swap = 0; swap < 2; swap++) {
-      PolyUOp *expr = poly_uop2(ctx, op, POLY_FLOAT16, swap ? y : inner, swap ? inner : y,
-                                poly_arg_none());
+      PolyUOp *expr =
+          poly_uop2(ctx, op, POLY_FLOAT16, swap ? y : inner, swap ? inner : y, poly_arg_none());
       PolyUOp *out = poly_graph_rewrite(ctx, expr, poly_symbolic());
       ASSERT_NOT_NULL(out);
       ASSERT_INT_EQ(out->op, op);
@@ -4542,8 +4542,10 @@ TEST(sym, move_const_to_end_matches_commutative_outer_orientation) {
       PolyUOp *nested = out->src[out->src[0] == outer ? 1 : 0];
       ASSERT_INT_EQ(nested->op, op);
       PolyUOp *other = outer == c ? y : c;
-      ASSERT_TRUE((nested->src[0] == x && nested->src[1] == other) ||
-                  (nested->src[0] == other && nested->src[1] == x));
+      ASSERT_TRUE(
+          (nested->src[0] == x && nested->src[1] == other) ||
+          (nested->src[0] == other && nested->src[1] == x)
+      );
     }
   }
 

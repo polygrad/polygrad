@@ -69,7 +69,8 @@ static PolyUOp *absorb_weak_src(PolyCtx *ctx, PolyUOp *u) {
   if (!u || u->op != POLY_OP_CAST || !u->n_src || !poly_dtype_is_weak(u->dtype)) return u;
   PolyUOp *x = u->src[0];
   return poly_dtype_eq(u->dtype, POLY_WEAKINT) && !poly_dtype_is_int(x->dtype)
-             ? poly_uop_cast(ctx, x, default_dtype(ctx, u)) : x;
+             ? poly_uop_cast(ctx, x, default_dtype(ctx, u))
+             : x;
 }
 
 static PolyUOp *commit_weak_srcs(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {

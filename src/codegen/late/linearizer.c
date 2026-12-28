@@ -611,7 +611,8 @@ static int arg_cmp(PolyArg a, PolyArg b, bool repr, bool *failed) {
     if (!integer_arg(a) || !integer_arg(b)) return a.kind < b.kind ? -1 : 1;
   }
   switch (a.kind) {
-  case POLY_ARG_NONE: return 0;
+  case POLY_ARG_NONE:
+    return 0;
   case POLY_ARG_INT:
     if (b.kind == POLY_ARG_INT) {
       if (!repr) return (a.i > b.i) - (a.i < b.i);
@@ -638,7 +639,8 @@ static int arg_cmp(PolyArg a, PolyArg b, bool repr, bool *failed) {
   case POLY_ARG_FLOAT:
     if (isnan(a.f) || isnan(b.f)) return !!isnan(a.f) - !!isnan(b.f);
     return (a.f > b.f) - (a.f < b.f);
-  case POLY_ARG_BOOL: return a.b - b.b;
+  case POLY_ARG_BOOL:
+    return a.b - b.b;
   case POLY_ARG_PARAM:
     return param_arg_cmp(a.param, b.param);
   case POLY_ARG_RANGE:

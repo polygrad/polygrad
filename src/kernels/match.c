@@ -84,8 +84,8 @@ static bool match_dot(PolyCtx *ctx, PolyUOp *u, PolyGemmDesc *d) {
   d->b = order->src[0]->src[1];
   d->ad = poly_uop_ndim(ctx, d->a);
   d->bd = poly_uop_ndim(ctx, d->b);
-  if (d->ad < 3 || d->ad > POLY_MAX_DIMS || d->bd < 2 || d->bd > d->ad ||
-      n != d->ad || axes[0] != d->ad - 1)
+  if (d->ad < 3 || d->ad > POLY_MAX_DIMS || d->bd < 2 || d->bd > d->ad || n != d->ad ||
+      axes[0] != d->ad - 1)
     return false;
   for (int i = 1; i < d->ad; i++)
     if (axes[i] != i - 1) return false;

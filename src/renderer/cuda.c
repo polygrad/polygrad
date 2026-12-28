@@ -1316,9 +1316,11 @@ char *poly_render_cuda_for_runner(
     /* Like CUDA hrcp, but round only the quotient. Even half subnormals and
      * their reciprocals are normal in float, so FTZ cannot discard one. */
     if (half_div)
-      csb_puts(&out, "__device__ __forceinline__ half pg_hdiv(half a, half b) { float r; "
-                     "asm(\"rcp.approx.ftz.f32 %0,%1;\" : \"=f\"(r) : \"f\"(__half2float(b))); "
-                     "return __float2half(__half2float(a)*r); }\n");
+      csb_puts(
+          &out, "__device__ __forceinline__ half pg_hdiv(half a, half b) { float r; "
+                "asm(\"rcp.approx.ftz.f32 %0,%1;\" : \"=f\"(r) : \"f\"(__half2float(b))); "
+                "return __float2half(__half2float(a)*r); }\n"
+      );
     for (int i = 0; i < n_vec_prefixes; i++)
       cuda_render_vector_prefix(&out, vec_prefix_dtypes[i], vec_prefix_counts[i]);
     char wmma_names[32][128];

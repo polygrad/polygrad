@@ -372,17 +372,18 @@ PolyUOp *poly_uop_div(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
   if (poly_dtype_eq(a->dtype, POLY_FLOAT16) || poly_dtype_eq(b->dtype, POLY_FLOAT16)) {
     /* Only a weak literal can fold before staging a half reciprocal. */
-    if (b->op != POLY_OP_CONST || !poly_dtype_is_weak(b->dtype) ||
-        b->arg.kind != POLY_ARG_FLOAT || !isfinite(b->arg.f) || b->arg.f == 0)
+    if (b->op != POLY_OP_CONST || !poly_dtype_is_weak(b->dtype) || b->arg.kind != POLY_ARG_FLOAT ||
+        !isfinite(b->arg.f) || b->arg.f == 0)
       return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
     double d = fabs(b->arg.f);
     float r = poly_f16_to_float(poly_float_to_f16((float)(1.0 / d)));
-    if (isinf(r) && poly_float_to_f16((float)d))
-      return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
+    if (isinf(r) && poly_float_to_f16((float)d)) return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
     /* A subnormal reciprocal loses significant bits. Even a normal one
      * can put a representable quotient across the overflow boundary. */
     if (r < 0x1p-14 || isinf(r) || (d < 1 && half_overflow_at(d) != half_overflow_at(1.0 / r)))
-      return poly_uop_cast(ctx, poly_uop_div(ctx, poly_uop_cast(ctx, a, POLY_FLOAT32), b), POLY_FLOAT16);
+      return poly_uop_cast(
+          ctx, poly_uop_div(ctx, poly_uop_cast(ctx, a, POLY_FLOAT32), b), POLY_FLOAT16
+      );
   }
   if (poly_dtype_is_int(a->dtype) || poly_dtype_is_bool(a->dtype))
     a = poly_uop_cast(ctx, a, poly_dtype_strong(POLY_WEAKFLOAT));
@@ -1775,12 +1776,15 @@ PolyUOp *poly_uop_minimum(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   PolyDType dt;
   if (!poly_dtype_least_upper(a->dtype, b->dtype, &dt)) return NULL;
   PolyUOp *mask = NULL;
-  if (poly_dtype_is_bool(dt)) mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
+  if (poly_dtype_is_bool(dt))
+    mask = poly_uop_const_typed(ctx, POLY_BOOL, 1);
   else if (poly_dtype_is_unsigned(dt)) {
     if (!poly_dtype_bound_const(ctx, dt, false, &mask)) return NULL;
     mask = poly_uop_const(ctx, mask->arg, POLY_WEAKINT);
-  } else if (poly_dtype_is_int(dt)) mask = poly_uop_const_int(ctx, -1);
-  else mask = poly_uop_const_typed(ctx, POLY_WEAKFLOAT, -1.0);
+  } else if (poly_dtype_is_int(dt))
+    mask = poly_uop_const_int(ctx, -1);
+  else
+    mask = poly_uop_const_typed(ctx, POLY_WEAKFLOAT, -1.0);
   PolyOps op = poly_dtype_is_float(dt) ? POLY_OP_MUL : POLY_OP_XOR;
   if (!mask) return NULL;
   PolyUOp *left = poly_uop_alu2(ctx, op, a, mask), *right = poly_uop_alu2(ctx, op, b, mask);

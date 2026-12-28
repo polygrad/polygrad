@@ -427,8 +427,7 @@ bool poly_sum_acc_dtype(PolyDType dt, PolyDType *out) {
 bool poly_dtype_finfo(PolyDType dt, int *exponent, int *mantissa) {
   if (poly_dtype_eq(dt, POLY_FP8E4M3) || poly_dtype_eq(dt, POLY_FP8E4M3FNUZ))
     *exponent = 4;
-  else if (poly_dtype_eq(dt, POLY_FP8E5M2) || poly_dtype_eq(dt, POLY_FP8E5M2FNUZ) ||
-           poly_dtype_eq(dt, POLY_FLOAT16))
+  else if (poly_dtype_eq(dt, POLY_FP8E5M2) || poly_dtype_eq(dt, POLY_FP8E5M2FNUZ) || poly_dtype_eq(dt, POLY_FLOAT16))
     *exponent = 5;
   else if (poly_dtype_eq(dt, POLY_BFLOAT16) || poly_dtype_eq(dt, POLY_FLOAT32))
     *exponent = 8;

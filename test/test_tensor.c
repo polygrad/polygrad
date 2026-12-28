@@ -343,9 +343,8 @@ TEST(tensor, parameter_scan_skips_unplaced_imports) {
   int64_t dims[] = {2};
   PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, dims, 1, POLY_DEVICE_CPU);
   ASSERT_NOT_NULL(x);
-  PolyTensor *imported = poly_tensor_create_with_roots(
-      ctx, x->uop_logical, NULL, POLY_TENSOR_VALUE, POLY_DEVICE_AUTO
-  );
+  PolyTensor *imported =
+      poly_tensor_create_with_roots(ctx, x->uop_logical, NULL, POLY_TENSOR_VALUE, POLY_DEVICE_AUTO);
   ASSERT_NOT_NULL(imported);
   poly_tensor_set_provenance(imported, POLY_TENSOR_PROVENANCE_PARAM_INIT);
   ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, &imported, 1), -1);
@@ -2450,13 +2449,13 @@ TEST(tensor, symbolic_copy_store_observes_bound_extent) {
   for (int k = 1; k <= 3; k++) {
     PolyCtx *ctx = poly_ctx_new();
     float data[8] = {0, 1, 2, 3, 4, 5, 6, 7}, zeros[8] = {0}, actual[8];
-    PolyTensor *x =
-        poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){8}, 1);
+    PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){8}, 1);
     PolyTensor *z =
         poly_tensor_from_host(ctx, zeros, sizeof(zeros), POLY_FLOAT32, (int64_t[]){8}, 1);
     PolyTensor *y = poly_tensor_to_device_name(ctx, z, "CPU:1"), *out;
     ASSERT_INT_EQ(poly_realize_tensors(ctx, &y, 1, &out), 0);
-    PolyUOp *n = poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(3), POLY_WEAKINT, 1, false);
+    PolyUOp *n =
+        poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(3), POLY_WEAKINT, 1, false);
     PolyUOp *size = poly_uop_bind(ctx, n, k);
     PolyUOp *start = poly_uop_const_int(ctx, 5), *zero = poly_uop_const_int(ctx, 0);
     PolyTensor *src = poly_tensor_shrink_uop(ctx, x, &start, &size, 1);
@@ -2482,8 +2481,8 @@ TEST(tensor, assign_reshaped_bitcast_writes_original_bytes) {
   uint8_t bytes[8] = {0}, actual[8], want[8] = {0};
   int32_t n = 7, twice = n * 2;
   memcpy(want + 4, &twice, sizeof(twice));
-  PolyTensor *x =
-      poly_tensor_from_host(ctx, bytes, sizeof(bytes), POLY_UINT8, (int64_t[]){8}, 1), *out;
+  PolyTensor *x = poly_tensor_from_host(ctx, bytes, sizeof(bytes), POLY_UINT8, (int64_t[]){8}, 1),
+             *out;
   PolyTensor *rhs = poly_tensor_from_host(ctx, &n, sizeof(n), POLY_INT32, (int64_t[]){1, 1}, 2);
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, &out), 0);
   PolyTensor *v = poly_tensor_shrink(ctx, x, (int64_t[][2]){{4, 8}}, 1);
@@ -2618,7 +2617,8 @@ TEST(tensor, to_device_retains_gradient_and_parameter_status) {
 TEST(tensor, assign_moves_value_to_exact_destination) {
   PolyCtx *ctx = poly_ctx_new();
   float values[2] = {5, 6}, actual[2];
-  PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *x =
+      poly_tensor_from_host(ctx, values, sizeof(values), POLY_FLOAT32, (int64_t[]){2}, 1);
   PolyUOp *shape[] = {poly_uop_const_int(ctx, 2)};
   PolyTensor *a = poly_tensor_empty_uop_name(ctx, POLY_FLOAT32, shape, 1, "CPU:1");
   ASSERT_NOT_NULL(a);
@@ -2626,8 +2626,12 @@ TEST(tensor, assign_moves_value_to_exact_destination) {
   PolyUOp *dst = a->uop_physical->src[0], *copy = a->uop_physical->src[1]->src[1];
   ASSERT_INT_EQ(copy->op, POLY_OP_COPY);
   ASSERT_PTR_EQ(copy->src[0], x->uop_physical);
-  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_device_uop_from_name(ctx, "CPU:1"));
-  ASSERT_PTR_EQ(poly_uop_device_uop_cached(ctx, copy, NULL), poly_uop_device_uop_cached(ctx, dst, NULL));
+  ASSERT_PTR_EQ(
+      poly_uop_device_uop_cached(ctx, copy, NULL), poly_device_uop_from_name(ctx, "CPU:1")
+  );
+  ASSERT_PTR_EQ(
+      poly_uop_device_uop_cached(ctx, copy, NULL), poly_uop_device_uop_cached(ctx, dst, NULL)
+  );
   ASSERT_INT_EQ(poly_tensor_read(ctx, a, actual, sizeof(actual)), 0);
   ASSERT_TRUE(!memcmp(actual, values, sizeof(values)));
   poly_tensor_release(x);
@@ -4737,9 +4741,8 @@ TEST(tensor, weak_integer_cast_converts_before_consumer) {
 
 TEST(tensor, weak_clone_commits_variable_width_from_bounds) {
   PolyCtx *ctx = poly_ctx_new();
-  PolyUOp *variable = poly_uop_variable(
-      ctx, "b", poly_arg_int(0), poly_arg_int(1LL << 40), POLY_WEAKINT, 1, false
-  );
+  PolyUOp *variable =
+      poly_uop_variable(ctx, "b", poly_arg_int(0), poly_arg_int(1LL << 40), POLY_WEAKINT, 1, false);
   int64_t value = (1LL << 35) + 3, actual = 0;
   PolyUOp *u = poly_uop_bind(ctx, variable, value);
   PolyTensor *a = poly_tensor_create_with_roots(ctx, u, u, POLY_TENSOR_VALUE, POLY_DEVICE_CPU);
@@ -5002,10 +5005,14 @@ TEST(tensor, bound_position_preserves_symbolic_padding) {
   int64_t n = 6;
   int32_t values[] = {2, 4, 6, 8, 10, 12}, got[6];
   PolyTensor *x = poly_tensor_from_host(ctx, values, sizeof(values), POLY_INT32, &n, 1);
-  PolyUOp *pos = poly_uop_variable(ctx, "pos", poly_arg_int(1), poly_arg_int(6), POLY_WEAKINT, 1, false);
+  PolyUOp *pos =
+      poly_uop_variable(ctx, "pos", poly_arg_int(1), poly_arg_int(6), POLY_WEAKINT, 1, false);
   PolyUOp *bound = poly_uop_bind(ctx, pos, 3), *zero = poly_uop_const_int(ctx, 0);
   ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, zero, bound)), 1);
-  ASSERT_INT_EQ(poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, bound, poly_uop_const_int(ctx, 4))), -2);
+  ASSERT_INT_EQ(
+      poly_uop_eval_bool(ctx, poly_uop_alu2(ctx, POLY_OP_CMPLT, bound, poly_uop_const_int(ctx, 4))),
+      -2
+  );
   PolyTensor *prefix = poly_tensor_shrink_uop(ctx, x, &zero, &bound, 1);
   ASSERT_NOT_NULL(prefix);
   PolyUOp *rest = poly_uop_sub(ctx, poly_uop_const_int(ctx, n), bound);
@@ -6926,12 +6933,14 @@ TEST(tensor, symbolic_int_index_normalizes_negative_bindings) {
   PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){3}, 1, POLY_DEVICE_INTERP);
   int kind = POLY_INDEX_INT;
   int64_t step = 1;
-  PolyUOp *var = poly_uop_variable(ctx, "i", poly_arg_int(-1), poly_arg_int(1), POLY_WEAKINT, 1, false);
+  PolyUOp *var =
+      poly_uop_variable(ctx, "i", poly_arg_int(-1), poly_arg_int(1), POLY_WEAKINT, 1, false);
   PolyUOp *size = poly_uop_const_int(ctx, 1);
   bool ok = x && var && poly_buffer_write(ctx, x->uop_physical, (float[]){9, 8, 7}, 12) == 0;
   for (int i = -1; ok && i < 2; i++) {
     PolyUOp *index = poly_uop_bind(ctx, var, i);
-    PolyTensor *out = poly_tensor_getitem(ctx, x, &kind, &index, &size, &step, (PolyTensor *[]){NULL}, 1);
+    PolyTensor *out =
+        poly_tensor_getitem(ctx, x, &kind, &index, &size, &step, (PolyTensor *[]){NULL}, 1);
     float got;
     ok = out && poly_tensor_read(ctx, out, &got, sizeof(got)) == 0 && got == (i < 0 ? 7 : 9 - i);
   }
@@ -7019,7 +7028,8 @@ TEST(tensor, functional_slice_uses_both_pending_random_roots) {
     PolyTensor *grad = poly_tensor_gradient(ctx, loss, v);
     float dv[8];
     ASSERT_INT_EQ(poly_tensor_read(ctx, grad, dv, sizeof(dv)), 0);
-    for (int i = 0; i < 8; i++) ASSERT_FLOAT_EQ(dv[i], 3, 0);
+    for (int i = 0; i < 8; i++)
+      ASSERT_FLOAT_EQ(dv[i], 3, 0);
     ASSERT_INT_EQ(poly_tensor_read(ctx, x, got, sizeof(got)), 0);
     ASSERT_INT_EQ(poly_tensor_read(ctx, v, row, sizeof(row)), 0);
     poly_ctx_destroy(ctx);
@@ -7262,7 +7272,8 @@ TEST(tensor, cumulative_extrema_indices_choose_latest_tie) {
   PolyTensor *v = NULL, *idx = NULL;
   int32_t got[5], expected[][5] = {{0, 1, 1, 3, 4}, {0, 0, 2, 2, 2}};
   for (int i = 0; i < 2; i++) {
-    int rc = i ? poly_tensor_cummin(ctx, x, -1, &v, &idx) : poly_tensor_cummax(ctx, x, -1, &v, &idx);
+    int rc =
+        i ? poly_tensor_cummin(ctx, x, -1, &v, &idx) : poly_tensor_cummax(ctx, x, -1, &v, &idx);
     ASSERT_INT_EQ(rc, 0);
     ASSERT_INT_EQ(count_op_in_root(ctx, idx->uop_physical, POLY_OP_WHERE), 1);
     ASSERT_INT_EQ(poly_tensor_read(ctx, idx, got, sizeof(got)), 0);
@@ -7297,7 +7308,8 @@ TEST(tensor, nll_loss_scalar_target_selects_class_on_axis_zero) {
   float data[] = {-4, -2}, got = 0;
   int32_t index = 1;
   PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2}, 1);
-  PolyTensor *label = poly_tensor_from_host(ctx, &index, sizeof(index), POLY_INT32, (int64_t[]){1}, 1);
+  PolyTensor *label =
+      poly_tensor_from_host(ctx, &index, sizeof(index), POLY_INT32, (int64_t[]){1}, 1);
   PolyTensor *y = poly_tensor_reshape(ctx, label, NULL, 0);
   poly_tensor_release(label);
   ASSERT_NOT_NULL(y);

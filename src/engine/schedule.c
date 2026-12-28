@@ -496,7 +496,8 @@ int poly_estimates_from_uops(
        * a void RANGE is an unbounded runtime loop with no known trip count. */
       if (!poly_dtype_eq(u->dtype, POLY_VOID)) {
         PolyUOp *bound = u->src[0];
-        while (bound->op == POLY_OP_AFTER && bound->n_src) bound = bound->src[0];
+        while (bound->op == POLY_OP_AFTER && bound->n_src)
+          bound = bound->src[0];
         bound = estimate_i64(ctx, bound);
         mults = bound ? estimate_mul(ctx, mults, bound) : NULL;
         mults = mults ? estimate_without_specials(ctx, mults) : NULL;
@@ -888,7 +889,10 @@ PolyUOp *poly_program_from_call(PolyCtx *ctx, PolyUOp *call, const char *name) {
 }
 
 static PolyUOp *poly_program_with_linear(
-    PolyCtx *ctx, PolyUOp *program, PolyUOp **lines, int count
+    PolyCtx *ctx,
+    PolyUOp *program,
+    PolyUOp **lines,
+    int count
 ) {
   PolyUOp *linear = poly_program_linear(program);
   if (linear) {
@@ -902,8 +906,7 @@ static PolyUOp *poly_program_with_linear(
   PolyUOp *estimated_sink = sink;
   if (!sink->arg.kernel_info->estimates) {
     PolyEstimates estimates = {0};
-    if (poly_estimates_from_uops(ctx, lines, count, true, &estimates) != 0)
-      return NULL;
+    if (poly_estimates_from_uops(ctx, lines, count, true, &estimates) != 0) return NULL;
     PolyKernelInfo kernel_info = *sink->arg.kernel_info;
     kernel_info.estimates = &estimates;
     estimated_sink = poly_uop_tagged_arg(

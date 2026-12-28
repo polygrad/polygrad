@@ -407,7 +407,8 @@ static bool equality_filtered(PolyIndexingCtx *ictx, PolyUOp *value) {
     if (!next) return false;
     if (next->op == POLY_OP_WHERE && next->n_src == 3) {
       PolyUOp *cond = next->src[0];
-      if (cond->n_src != 2 || (cond->op != POLY_OP_CMPEQ && cond->op != POLY_OP_CMPNE)) return false;
+      if (cond->n_src != 2 || (cond->op != POLY_OP_CMPEQ && cond->op != POLY_OP_CMPNE))
+        return false;
       PolyUOp *inner = poly_uop_logical_not_input(cond);
       PolyUOp *test = inner ? inner : cond;
       if (test->op != POLY_OP_CMPEQ && test->op != POLY_OP_CMPNE) return false;
@@ -482,7 +483,8 @@ PolyStageCut poly_partition_reuse(
   /* Propagation may merge ending ranges from different paths. The largest
    * missing axis is a conservative estimate. Multiplying them assumes the
    * consumer iterates the Cartesian product. */
-  const PolyRangeEntry *layout = reduction ? NULL : output_layout(ictx, single_consumer(ictx, value));
+  const PolyRangeEntry *layout =
+      reduction ? NULL : output_layout(ictx, single_consumer(ictx, value));
   int64_t reuse = 1;
   for (int i = 0; i < n_ended; i++) {
     int64_t extent = fixed_range(ended[i]);

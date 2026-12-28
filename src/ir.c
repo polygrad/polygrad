@@ -52,11 +52,12 @@ static PolyUOp **ir_toposort(PolyCtx *ctx, PolyUOp *root, int *count, bool scrat
   }
   if (ir_topo_fail_after > 0) ir_topo_fail_after--;
 #endif
-  PolyUOp **nodes = scratch ? poly_toposort_scratch(ctx, root, count)
-                            : poly_uop_toposort_alloc(ctx, root, count);
+  PolyUOp **nodes =
+      scratch ? poly_toposort_scratch(ctx, root, count) : poly_uop_toposort_alloc(ctx, root, count);
   if (!nodes) return NULL;
   int i = 0;
-  while (i < *count && nodes[i]->op != POLY_OP_PERMUTE) i++;
+  while (i < *count && nodes[i]->op != POLY_OP_PERMUTE)
+    i++;
   if (i == *count) return nodes;
 
   /* PGIR encodes the order inline. Drop only the nodes that become
@@ -2236,8 +2237,10 @@ static int poly_graph_import(
       if (n_src != 1 || arg.kind != POLY_ARG_INT_TUPLE) goto cleanup_node_arg;
       PolyUOp *axes = poly_uop_static_shape_arg(ctx, arg.int_tuple.vals, arg.int_tuple.n);
       if (!axes) goto cleanup_node_arg;
-      u = poly_uop_tagged_arg(ctx, POLY_OP_PERMUTE, dtype, (PolyUOp *[]){srcs[0], axes}, 2,
-                              poly_arg_none(), tag, tag_arg);
+      u = poly_uop_tagged_arg(
+          ctx, POLY_OP_PERMUTE, dtype, (PolyUOp *[]){srcs[0], axes}, 2, poly_arg_none(), tag,
+          tag_arg
+      );
       if (poly_uop_permute_order(u, NULL, NULL) < 0) u = NULL;
     } else
       u = poly_uop_tagged_arg(ctx, (PolyOps)op_val, dtype, srcs, n_src, arg, tag, tag_arg);

@@ -3394,8 +3394,10 @@ TEST(unify_pre, control_flow_preserves_wide_parent_arity) {
     if (topo[i]->op != POLY_OP_RANGE) continue;
     ASSERT_INT_EQ(topo[i]->n_src, 1);
     range_count++;
-    if (topo[i]->src[0]->op == POLY_OP_AFTER) ordered_range = topo[i];
-    else ASSERT_PTR_EQ(topo[i], ranges[0]);
+    if (topo[i]->src[0]->op == POLY_OP_AFTER)
+      ordered_range = topo[i];
+    else
+      ASSERT_PTR_EQ(topo[i], ranges[0]);
   }
   ASSERT_INT_EQ(range_count, 2);
   ASSERT_NOT_NULL(ordered_range);

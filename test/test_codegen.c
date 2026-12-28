@@ -2404,7 +2404,8 @@ TEST(codegen, scheduler_control_flow_rejects_cyclic_siblings) {
   PolyUOp *e1 = poly_uop2(ctx, POLY_OP_END, POLY_VOID, n1, r1, poly_arg_none());
   PolyUOp *ends[] = {e0, e1};
   PolyUOp *sink = poly_test_kernel_sink(ctx, ends, 2, "test");
-  PolyUOp *ordered = poly_uop1(ctx, POLY_OP_RANGE, r1->dtype, poly_uop_after(ctx, r1->src[0], e0), r1->arg);
+  PolyUOp *ordered =
+      poly_uop1(ctx, POLY_OP_RANGE, r1->dtype, poly_uop_after(ctx, r1->src[0], e0), r1->arg);
   PolyUOp *expected = poly_uop_substitute(ctx, sink, &r1, &ordered, 1);
   bool correct = poly_apply_control_flow(ctx, sink) == expected;
   bool complete = false;
@@ -5990,7 +5991,8 @@ TEST(codegen, raw_bool_neg_matches_pinned_arithmetic_typed_identity) {
   PolyUOp **lin = poly_test_full_rewrite_and_linearize(ctx, sink, &n);
   ASSERT_NOT_NULL(lin);
   ASSERT_INT_EQ(neg->op, POLY_OP_NEG);
-  for (int i = 0; i < n; i++) ASSERT_TRUE(lin[i]->op != POLY_OP_NEG);
+  for (int i = 0; i < n; i++)
+    ASSERT_TRUE(lin[i]->op != POLY_OP_NEG);
   char *src = poly_render_c(ctx, lin, n, "raw_bool_neg");
   ASSERT_NOT_NULL(src);
   ASSERT_TRUE(strstr(src, "(-") == NULL);
@@ -6819,7 +6821,8 @@ TEST(codegen, emulated_long_cast_splits_magnitude_before_narrowing) {
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
   PolyUOp *dst = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_INT64, 1, 0), &zero, 1);
   PolyUOp *src = poly_uop_index(ctx, poly_test_program_param(ctx, POLY_FLOAT32, 1, 1), &zero, 1);
-  PolyUOp *store = poly_uop_store(ctx, dst, poly_uop_cast(ctx, poly_uop_load(ctx, src), POLY_INT64));
+  PolyUOp *store =
+      poly_uop_store(ctx, dst, poly_uop_cast(ctx, poly_uop_load(ctx, src), POLY_INT64));
   PolyUOp *sink = poly_test_kernel_sink(ctx, &store, 1, "word_cast");
   int previous = poly_get_emulated_dtypes();
   ASSERT_INT_EQ(poly_set_emulated_dtypes(1 << poly_dtype_id_by_name("long")), 0);
@@ -6835,7 +6838,8 @@ TEST(codegen, emulated_long_cast_splits_magnitude_before_narrowing) {
     if (ops[i]->op == POLY_OP_CAST && poly_dtype_is_float(ops[i]->src[0]->dtype) &&
         poly_dtype_eq(ops[i]->dtype, POLY_UINT32))
       words++;
-  float values[] = {-5.5f, -0.5f, 0x1.000008p33f, -0x1p40f, -0x1p63f, 0x1.fffffep31f, -0x1.fffffep31f};
+  float values[] = {-5.5f,    -0.5f,          0x1.000008p33f, -0x1p40f,
+                    -0x1p63f, 0x1.fffffep31f, -0x1.fffffep31f};
   int64_t result = 0;
   bool valid = true;
   for (size_t i = 0; i < sizeof(values) / sizeof(*values); i++) {
@@ -6869,8 +6873,8 @@ TEST(codegen, fp8_cast_rounds_before_a_fused_consumer) {
     for (int j = 0; j < n; j++)
       packed |= ops[j]->op == POLY_OP_CAST && poly_dtype_eq(ops[j]->dtype, POLY_UINT8);
     float step = poly_fp8_to_float(1, types[i]);
-    float samples[] = {1.0625f, 1.1f, 1.1875f, -1.3f, 0.0f, -0.0f, INFINITY, -INFINITY,
-                       NAN, step / 2, step, -step, 1.5f * step, 0x1p20f};
+    float samples[] = {1.0625f,   1.1f, 1.1875f,  -1.3f, 0.0f,  -0.0f,       INFINITY,
+                       -INFINITY, NAN,  step / 2, step,  -step, 1.5f * step, 0x1p20f};
     for (size_t j = 0; j < sizeof(samples) / sizeof(*samples); j++) {
       float expected = poly_fp8_to_float(poly_float_to_fp8(samples[j], types[i]), types[i]);
       float value = 0;
@@ -9000,9 +9004,10 @@ TEST(codegen, program_spec_rejects_movement_ops_like_tinygrad) {
   PolyUOp *valid = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, param, poly_arg_none());
   ASSERT_TRUE(poly_type_verify_program(ctx, valid));
 
-  PolyUOp *permute =
-      poly_uop2(ctx, POLY_OP_PERMUTE, POLY_FLOAT32, param,
-                poly_uop_static_shape_arg(ctx, (int64_t[]){1, 0}, 2), poly_arg_none());
+  PolyUOp *permute = poly_uop2(
+      ctx, POLY_OP_PERMUTE, POLY_FLOAT32, param,
+      poly_uop_static_shape_arg(ctx, (int64_t[]){1, 0}, 2), poly_arg_none()
+  );
   ASSERT_NOT_NULL(permute);
   PolyUOp *invalid = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, permute, poly_arg_none());
   ASSERT_FALSE(poly_type_verify_program(ctx, invalid));

@@ -378,14 +378,14 @@ TEST(nn, mixed_precision_batchnorm_casts_running_statistics) {
   uint16_t mean = 0, var = poly_float_to_f16(1);
   int32_t count = 0;
   bool ok = x && m && v && n &&
-      !poly_buffer_write(ctx, poly_uop_buffer(ctx, x->uop_physical), (float[]){1, 3}, 8) &&
-      !poly_buffer_write(ctx, poly_uop_buffer(ctx, m->uop_physical), &mean, sizeof(mean)) &&
-      !poly_buffer_write(ctx, poly_uop_buffer(ctx, v->uop_physical), &var, sizeof(var)) &&
-      !poly_buffer_write(ctx, poly_uop_buffer(ctx, n->uop_physical), &count, sizeof(count)) &&
-      poly_tensor_batchnorm_apply(ctx, x, NULL, NULL, m, v, n, true, 1e-5, .5) &&
-      !poly_tensor_read(ctx, m, &mean, sizeof(mean)) && poly_f16_to_float(mean) == 1 &&
-      !poly_tensor_read(ctx, v, &var, sizeof(var)) && poly_f16_to_float(var) == 1.5 &&
-      !poly_tensor_read(ctx, n, &count, sizeof(count)) && count == 1;
+            !poly_buffer_write(ctx, poly_uop_buffer(ctx, x->uop_physical), (float[]){1, 3}, 8) &&
+            !poly_buffer_write(ctx, poly_uop_buffer(ctx, m->uop_physical), &mean, sizeof(mean)) &&
+            !poly_buffer_write(ctx, poly_uop_buffer(ctx, v->uop_physical), &var, sizeof(var)) &&
+            !poly_buffer_write(ctx, poly_uop_buffer(ctx, n->uop_physical), &count, sizeof(count)) &&
+            poly_tensor_batchnorm_apply(ctx, x, NULL, NULL, m, v, n, true, 1e-5, .5) &&
+            !poly_tensor_read(ctx, m, &mean, sizeof(mean)) && poly_f16_to_float(mean) == 1 &&
+            !poly_tensor_read(ctx, v, &var, sizeof(var)) && poly_f16_to_float(var) == 1.5 &&
+            !poly_tensor_read(ctx, n, &count, sizeof(count)) && count == 1;
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();

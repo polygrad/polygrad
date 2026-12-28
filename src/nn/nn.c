@@ -405,9 +405,7 @@ PolyTensor *poly_tensor_linear_apply(PolyCtx *ctx, PolyTensor *x, PolyTensor *w,
 
 /* Tensor.rmsnorm preserves the input calculation dtype. nn.RMSNorm
  * explicitly supplies x.float() and casts after the affine multiply. */
-static PolyUOp *rmsnorm(
-    PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_axes, double eps
-) {
+static PolyUOp *rmsnorm(PolyCtx *ctx, PolyUOp *x, int64_t *axes, int n_axes, double eps) {
   if (!x) return NULL;
   PolyUOp *mean = poly_uop_mean_axes(ctx, poly_uop_square(ctx, x), axes, n_axes, true);
   if (!mean) return NULL;
@@ -418,7 +416,11 @@ static PolyUOp *rmsnorm(
 }
 
 PolyTensor *poly_tensor_rmsnorm(
-    PolyCtx *ctx, PolyTensor *x, int64_t *axes, int n_axes, double eps
+    PolyCtx *ctx,
+    PolyTensor *x,
+    int64_t *axes,
+    int n_axes,
+    double eps
 ) {
   if (!ctx || !x) return NULL;
   int logical = poly_tensor_result_builds_logical(ctx, &x, 1);
@@ -726,8 +728,9 @@ done:
 PolyUOp *poly_uop_rmsnorm_apply(PolyCtx *ctx, PolyUOp *x, PolyUOp *w, double eps) {
   if (!ctx || !x) return NULL;
   int64_t axis = -1;
-  PolyUOp *r = rmsnorm(ctx, poly_uop_cast(ctx, x, POLY_FLOAT32), &axis,
-                       poly_uop_ndim(ctx, x) == 0 ? 0 : 1, eps);
+  PolyUOp *r = rmsnorm(
+      ctx, poly_uop_cast(ctx, x, POLY_FLOAT32), &axis, poly_uop_ndim(ctx, x) == 0 ? 0 : 1, eps
+  );
   return r ? poly_uop_cast(ctx, w ? poly_uop_mul(ctx, r, w) : r, x->dtype) : NULL;
 }
 

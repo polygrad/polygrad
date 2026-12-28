@@ -2130,7 +2130,8 @@ static PolyTensor *tensor_dtype_result(
 PolyTensor *poly_tensor_promote_by_id(PolyCtx *ctx, PolyTensor *src, int dtype_id) {
   PolyDType dt;
   return poly_dtype_by_id(dtype_id, &dt)
-             ? tensor_dtype_result(ctx, src, dt, poly_uop_elementwise_promote) : NULL;
+             ? tensor_dtype_result(ctx, src, dt, poly_uop_elementwise_promote)
+             : NULL;
 }
 
 PolyTensor *poly_tensor_cast(PolyCtx *ctx, PolyTensor *src, PolyDType dtype) {
@@ -2272,7 +2273,10 @@ int poly_tensor_read(PolyCtx *ctx, PolyTensor *tensor, void *dst, size_t nbytes)
 }
 
 static PolyTensor *movement_result(
-    PolyCtx *ctx, PolyTensor *src, PolyUOp *logical, PolyUOp *physical
+    PolyCtx *ctx,
+    PolyTensor *src,
+    PolyUOp *logical,
+    PolyUOp *physical
 ) {
   /* Identity movement preserves Tensor state, including grad and is_param. */
   if (physical && physical == src->uop_physical && logical == src->uop_logical)
@@ -2444,7 +2448,10 @@ PolyTensor *poly_tensor_pad_value_float(
 static PolyTensor *tensor_clone_to(PolyCtx *, PolyTensor *, PolyUOp *);
 
 static PolyTensor *tensor_to_device_uop(
-    PolyCtx *ctx, PolyTensor *tensor, PolyUOp *target_device, bool force
+    PolyCtx *ctx,
+    PolyTensor *tensor,
+    PolyUOp *target_device,
+    bool force
 ) {
   if (!ctx || !tensor || !target_device) return NULL;
   PolyDevice device = poly_uop_device_from_device_uop(target_device);
@@ -2755,7 +2762,8 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
   if (!device) device = poly_device_uop(ctx, fallback);
   PolyUOp *logical = NULL;
   PolyUOp *physical = tensor_empty_roots(
-      ctx, poly_uop_commit_dtype(ctx, *p, POLY_VOID), dims, ndim, device, l && *l ? &logical : NULL, NULL
+      ctx, poly_uop_commit_dtype(ctx, *p, POLY_VOID), dims, ndim, device, l && *l ? &logical : NULL,
+      NULL
   );
   if (!physical) return false;
   *p = tensor_store_after(ctx, physical, *p);
@@ -3056,7 +3064,8 @@ static PolyTensor *tensor_clone_to(PolyCtx *ctx, PolyTensor *source, PolyUOp *ta
   /* Reuse the exact destination instead of walking the freshly constructed
    * RESHAPE/SHRINK graph to recover it. */
   PolyTensor *target = tensor_empty_uop_result(
-      ctx, poly_uop_commit_dtype(ctx, source->uop_physical, POLY_VOID), dims, ndim, target_device, inputs, 1
+      ctx, poly_uop_commit_dtype(ctx, source->uop_physical, POLY_VOID), dims, ndim, target_device,
+      inputs, 1
   );
   if (!target) return NULL;
   if (!tensor_clone_into(ctx, target, source, target_device)) {
@@ -3767,7 +3776,9 @@ static PolyUOp *pool2d_root(
   memcpy(reg_pads, pads, 2 * nk * sizeof(int64_t));
   if (ceil_mode && !apply_ceil_mode(shape, ndim, k, s, d, nk, pads)) return NULL;
   PolyUOp *minimum = NULL;
-  if (!average && !poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, x, POLY_VOID), true, &minimum)) return NULL;
+  if (!average &&
+      !poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, x, POLY_VOID), true, &minimum))
+    return NULL;
   PolyUOp *pooled =
       pool_padded(ctx, x, k, nk, s, d, pads, average ? poly_arg_float(0) : minimum->arg);
   if (!pooled) return NULL;
@@ -4999,8 +5010,9 @@ static PolyUOp *getitem_root(
     m++;
   }
   if (m != ndim) return NULL;
-  PolyUOp *parts[] = {poly_uop_reshape(ctx, x, reshape, ndim),
-                       poly_uop_full_int_dtype(ctx, reshape, ndim, 1, POLY_BOOL)};
+  PolyUOp *parts[] = {
+      poly_uop_reshape(ctx, x, reshape, ndim),
+      poly_uop_full_int_dtype(ctx, reshape, ndim, 1, POLY_BOOL)};
   for (int i = 0; i < ndim; i++) {
     if (stride[i] == 1) continue;
     if (ndim == POLY_MAX_DIMS || reshape[i] > INT64_MAX / stride[i]) return NULL;
@@ -5332,7 +5344,9 @@ static PolyUOp *pad_fill(PolyCtx *ctx, PolyUOp *x, PolyUOp *padded, PolyArg valu
     return padded;
   PolyUOp *mask = poly_uop_const_like_dtype(ctx, x, poly_arg_bool(true), POLY_BOOL);
   if (padded != x && mask)
-    mask = poly_uop3(ctx, POLY_OP_PAD, POLY_BOOL, mask, padded->src[1], padded->src[2], poly_arg_none());
+    mask = poly_uop3(
+        ctx, POLY_OP_PAD, POLY_BOOL, mask, padded->src[1], padded->src[2], poly_arg_none()
+    );
   PolyDType value_dtype;
   if (value.kind == POLY_ARG_BOOL)
     value_dtype = POLY_BOOL;
@@ -5348,8 +5362,14 @@ static PolyUOp *pad_fill(PolyCtx *ctx, PolyUOp *x, PolyUOp *padded, PolyArg valu
 
 /* For signed padding, crop before padding. The result size is always
  * source extent + before + after, never a maximum allocation extent. */
-static PolyUOp *pad_symbolic_arg(PolyCtx *ctx, PolyUOp *x, PolyUOp **before, PolyUOp **after,
-                                 int n, PolyArg value) {
+static PolyUOp *pad_symbolic_arg(
+    PolyCtx *ctx,
+    PolyUOp *x,
+    PolyUOp **before,
+    PolyUOp **after,
+    int n,
+    PolyArg value
+) {
   PolyUOp *start[POLY_MAX_DIMS], *extent[POLY_MAX_DIMS];
   PolyUOp *offset[POLY_MAX_DIMS], *size[POLY_MAX_DIMS];
   PolyUOp *zero = poly_uop_const_int(ctx, 0);
@@ -5384,14 +5404,17 @@ PolyTensor *poly_tensor_pad_uop(
 ) {
   int logical = poly_tensor_unary_builds_logical(ctx, src);
   if (logical < 0 || !tensor_current_uop(src) || ndim < 0 || ndim > POLY_MAX_DIMS ||
-      (ndim && (!before || !after)) || !poly_ctx_owns_ptr(ctx, value) || value->op != POLY_OP_CONST ||
-      poly_uop_ndim(ctx, src->uop_physical) != ndim) return NULL;
+      (ndim && (!before || !after)) || !poly_ctx_owns_ptr(ctx, value) ||
+      value->op != POLY_OP_CONST || poly_uop_ndim(ctx, src->uop_physical) != ndim)
+    return NULL;
   for (int i = 0; i < ndim; i++)
     if (!poly_ctx_owns_ptr(ctx, before[i]) || !poly_ctx_owns_ptr(ctx, after[i]) ||
-        !poly_dtype_eq(before[i]->dtype, POLY_WEAKINT) || !poly_dtype_eq(after[i]->dtype, POLY_WEAKINT))
+        !poly_dtype_eq(before[i]->dtype, POLY_WEAKINT) ||
+        !poly_dtype_eq(after[i]->dtype, POLY_WEAKINT))
       return NULL;
   PolyUOp *p = pad_symbolic_arg(ctx, src->uop_physical, before, after, ndim, value->arg);
-  PolyUOp *l = logical ? pad_symbolic_arg(ctx, src->uop_logical, before, after, ndim, value->arg) : NULL;
+  PolyUOp *l =
+      logical ? pad_symbolic_arg(ctx, src->uop_logical, before, after, ndim, value->arg) : NULL;
   return movement_result(ctx, src, l, p);
 }
 
@@ -5403,7 +5426,8 @@ static PolyUOp *pad_value_arg(
     PolyArg value
 ) {
   if (!ctx || !x || ndim < 0 || ndim > POLY_MAX_DIMS || (ndim && !pads) ||
-      poly_uop_ndim(ctx, x) != ndim) return NULL;
+      poly_uop_ndim(ctx, x) != ndim)
+    return NULL;
   for (int i = 0; i < ndim; i++) {
     if (pads[i][0] >= 0 && pads[i][1] >= 0) continue;
     PolyUOp *before[POLY_MAX_DIMS], *after[POLY_MAX_DIMS];
@@ -6261,7 +6285,8 @@ static PolyTensor *rng_getitem_1d(
   int64_t pairs[1][2] = {{start, stop}};
   PolyTensor *shrunk = rng_local(src, poly_tensor_shrink(ctx, src, pairs, 1));
   int64_t len = stop - start;
-  return shrunk ? rng_local(shrunk, poly_tensor_reshape(ctx, shrunk, &len, collapse ? 0 : 1)) : NULL;
+  return shrunk ? rng_local(shrunk, poly_tensor_reshape(ctx, shrunk, &len, collapse ? 0 : 1))
+                : NULL;
 }
 
 PolyTensor *poly_tensor_cat(PolyCtx *ctx, PolyTensor **tensors, int n_tensors, int dim) {
@@ -7198,7 +7223,8 @@ PolyUOp *poly_reduce_axes_root(
   }
   if (ndim == 0) n_axes = 0;
 
-  if (poly_dtype_is_weak(x->dtype)) x = poly_uop_cast(ctx, x, poly_uop_commit_dtype(ctx, x, POLY_VOID));
+  if (poly_dtype_is_weak(x->dtype))
+    x = poly_uop_cast(ctx, x, poly_uop_commit_dtype(ctx, x, POLY_VOID));
   if (!x) return NULL;
   PolyUOp *reduced = poly_uop_reduce_axis(ctx, op, x, normalized, n_axes);
   if (!reduced) return NULL;
@@ -8630,8 +8656,9 @@ static PolyUOp *roll_root(PolyCtx *ctx, PolyUOp *x, int64_t (*pairs)[2], int cou
     int64_t size;
     if (poly_uop_const_i64(n, &size) == 0 && !size) return x;
     repeats[i] = offset[i] ? 2 : 1;
-    offset[i] = offset[i] ? poly_uop_sub(ctx, n, poly_uop_binop(ctx, POLY_OP_FLOORMOD, offset[i], n))
-                          : poly_uop_const_int(ctx, 0);
+    offset[i] = offset[i]
+                    ? poly_uop_sub(ctx, n, poly_uop_binop(ctx, POLY_OP_FLOORMOD, offset[i], n))
+                    : poly_uop_const_int(ctx, 0);
     if (!offset[i]) return NULL;
   }
   PolyUOp *repeated = poly_uop_repeat(ctx, x, repeats, ndim);
@@ -9978,7 +10005,10 @@ PolyUOp *poly_uop_scatter_reduce(
   if (strcmp(reduce, "amax") == 0 || strcmp(reduce, "amin") == 0) {
     bool is_min = strcmp(reduce, "amin") == 0;
     PolyUOp *typed_fill = NULL;
-    if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, src, POLY_VOID), !is_min, &typed_fill)) return NULL;
+    if (!poly_dtype_bound_const(
+            ctx, poly_uop_commit_dtype(ctx, src, POLY_VOID), !is_min, &typed_fill
+        ))
+      return NULL;
     /* `src.dtype.min/max` is a Python scalar at mixin/op.py:1133-1134.
      * Preserve bool, weakint, or weakfloat until _broadcasted promotes it. */
     PolyDType py_dt = poly_dtype_is_bool(dt) ? POLY_BOOL : poly_dtype_weak(dt);
@@ -10330,7 +10360,8 @@ static PolyUOp *logcumsumexp_root(PolyCtx *ctx, PolyUOp *x, int axis) {
   PolyUOp *mu = m ? poly_unsqueeze_axis(ctx, m, ndim) : NULL;
   PolyUOp *mask = lower_triangle(ctx, n);
   PolyUOp *lower = NULL;
-  if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, xt, POLY_VOID), true, &lower)) return NULL;
+  if (!poly_dtype_bound_const(ctx, poly_uop_commit_dtype(ctx, xt, POLY_VOID), true, &lower))
+    return NULL;
   lower = poly_uop_const(
       ctx, lower->arg, poly_dtype_is_float(xt->dtype) ? POLY_WEAKFLOAT : POLY_WEAKINT
   );
@@ -10688,8 +10719,8 @@ PolyTensor *poly_tensor_full_from_value(
 
   /* full() commits the fill value even for an explicitly weak dtype. */
   (void)dtype_explicit;
-  PolyDType storage_dtype = poly_dtype_is_weak(dtype)
-                                ? poly_uop_commit_dtype(ctx, value_uop, POLY_VOID) : dtype;
+  PolyDType storage_dtype =
+      poly_dtype_is_weak(dtype) ? poly_uop_commit_dtype(ctx, value_uop, POLY_VOID) : dtype;
   PolyTensor *out = poly_tensor_alloc(ctx, storage_dtype, dims, ndim, device);
   if (!out) return NULL;
   bool build_logical = poly_ctx_get_logical_policy(ctx) != POLY_LOGICAL_NEVER;

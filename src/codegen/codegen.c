@@ -4737,7 +4737,8 @@ PolyPatternMatcher *poly_get_late_rewrite_patterns(PolyRendererCaps caps) {
 
   PolyRule rules[16];
   int n = 0;
-  rules[n++] = (PolyRule){poly_upat_op1(POLY_OP_BITCAST, poly_upat_any(NULL), NULL), normalize_bool};
+  rules[n++] =
+      (PolyRule){poly_upat_op1(POLY_OP_BITCAST, poly_upat_any(NULL), NULL), normalize_bool};
   rules[n++] = (PolyRule){poly_upat_op1(POLY_OP_NEG, poly_upat_any(NULL), NULL), normalize_bool};
   rules[n++] = (PolyRule){poly_upat_op(POLY_OP_AND, NULL, 0, NULL), rule_demorgan_and};
   rules[n++] = (PolyRule

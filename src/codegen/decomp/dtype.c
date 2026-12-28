@@ -790,7 +790,8 @@ static PolyUOp *round_half(PolyCtx *ctx, PolyUOp *bits, bool pack) {
     if (float_ctx()->may_reassociate) {
       /* WGSL can cancel (x+b)-b. The rounded sum still has the bias
        * exponent, so recover b from that sum to keep the rounding. */
-      PolyUOp *exp_bits = binary(ctx, POLY_OP_AND, u, bitcast(ctx, shift, u), weakint(ctx, 0x7f800000));
+      PolyUOp *exp_bits =
+          binary(ctx, POLY_OP_AND, u, bitcast(ctx, shift, u), weakint(ctx, 0x7f800000));
       bias = bitcast(ctx, exp_bits, POLY_FLOAT32);
     }
     finite = bitcast(ctx, binary(ctx, POLY_OP_SUB, POLY_FLOAT32, shift, bias), u);
@@ -1135,8 +1136,8 @@ static PolyUOp *float_store(PolyCtx *ctx, PolyUOp *st, const PolyBindings *b) {
     return bits ? poly_uop_replace_src(ctx, st, (PolyUOp *[]){idx, bits}) : NULL;
   }
   if (idx->op == POLY_OP_CAST && idx->n_src == 1) idx = idx->src[0];
-  if (dtype_is(idx->dtype, fctx->from) &&
-      dtype_is(val->dtype, fctx->from) && (val->op == POLY_OP_CAST || val->op == POLY_OP_STACK))
+  if (dtype_is(idx->dtype, fctx->from) && dtype_is(val->dtype, fctx->from) &&
+      (val->op == POLY_OP_CAST || val->op == POLY_OP_STACK))
     idx = rewrite_index(ctx, idx, fctx);
   else if (!dtype_is(val->dtype, fctx->to))
     return NULL;
@@ -1213,7 +1214,8 @@ static PolyUOp *do_dtype_decomps(PolyCtx *ctx, PolyUOp *sink, const PolyBindings
   for (int j = 0; ret && j < N; j++) {
     if (!present[j] || !dtype_needs_emulation(dctx, ordered[j])) continue;
     PolyFloatDecompContext target = {
-        .from = ordered[j], .to = POLY_FLOAT32,
+        .from = ordered[j],
+        .to = POLY_FLOAT32,
         .may_reassociate = dctx->caps.device && !strcmp(dctx->caps.device, "WEBGPU")};
     PolyPatternMatcher *pm = j == 0 ? poly_pm_long_decomp() : poly_pm_float_decomp();
     ret = poly_graph_rewrite_ctx_ex(ctx, ret, pm, &target, true);

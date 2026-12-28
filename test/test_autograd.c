@@ -380,12 +380,18 @@ TEST(autograd, fdiv_const_reduce_sum_1d_e2e) {
 /* Each derivative visits the inputs in a different order. Bind storage
  * identities so the compiled CALL supplies its own parameter order. */
 static int run_binary_grad(
-    PolyCtx *ctx, PolyUOp *out, PolyUOp *expr, float *result,
-    PolyUOp *x, float *x_data, PolyUOp *y, float *y_data
+    PolyCtx *ctx,
+    PolyUOp *out,
+    PolyUOp *expr,
+    float *result,
+    PolyUOp *x,
+    float *x_data,
+    PolyUOp *y,
+    float *y_data
 ) {
   PolyTestBufferView views[] = {
-      POLY_TEST_HOST_VIEW(out, result), POLY_TEST_HOST_VIEW(x, x_data), POLY_TEST_HOST_VIEW(y, y_data)
-  };
+      POLY_TEST_HOST_VIEW(out, result), POLY_TEST_HOST_VIEW(x, x_data),
+      POLY_TEST_HOST_VIEW(y, y_data)};
   PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, out, expr, poly_arg_none());
   PolyUOp *linear = poly_test_create_linear(ctx, poly_uop_sink_n(ctx, &store, 1));
   if (!linear || linear->n_src != 1) return -1;
@@ -409,11 +415,20 @@ TEST(autograd, pow_zero_base_gradients_match_pinned) {
   ASSERT_NOT_NULL(exponent_grad);
 
   PolyUOp *base_out = poly_test_buffer(ctx, POLY_FLOAT32, 4);
-  ASSERT_INT_EQ(run_binary_grad(ctx, base_out, base_grad, base_grad_data,
-                                base, base_data, exponent, exponent_data), 0);
+  ASSERT_INT_EQ(
+      run_binary_grad(
+          ctx, base_out, base_grad, base_grad_data, base, base_data, exponent, exponent_data
+      ),
+      0
+  );
   PolyUOp *exponent_out = poly_test_buffer(ctx, POLY_FLOAT32, 4);
-  ASSERT_INT_EQ(run_binary_grad(ctx, exponent_out, exponent_grad, exponent_grad_data,
-                                base, base_data, exponent, exponent_data), 0);
+  ASSERT_INT_EQ(
+      run_binary_grad(
+          ctx, exponent_out, exponent_grad, exponent_grad_data, base, base_data, exponent,
+          exponent_data
+      ),
+      0
+  );
 
   float expected_base[4] = {0.0f, 0.0f, 12.0f, 0.25f};
   float expected_exponent[4] = {0.0f, 0.0f, 5.54517746f, 2.77258873f};
@@ -481,11 +496,21 @@ TEST(autograd, raw_pow_uses_current_weak_literal_topology) {
   float base_grad_data[2] = {0};
   float exponent_grad_data[3] = {0};
   PolyUOp *base_out = poly_test_buffer(ctx, POLY_FLOAT32, 2);
-  ASSERT_INT_EQ(run_binary_grad(ctx, base_out, base_grad, base_grad_data,
-                                base_storage, base_data, exponent_storage, exponent_data), 0);
+  ASSERT_INT_EQ(
+      run_binary_grad(
+          ctx, base_out, base_grad, base_grad_data, base_storage, base_data, exponent_storage,
+          exponent_data
+      ),
+      0
+  );
   PolyUOp *exponent_out = poly_test_buffer(ctx, POLY_FLOAT32, 3);
-  ASSERT_INT_EQ(run_binary_grad(ctx, exponent_out, exponent_grad, exponent_grad_data,
-                                base_storage, base_data, exponent_storage, exponent_data), 0);
+  ASSERT_INT_EQ(
+      run_binary_grad(
+          ctx, exponent_out, exponent_grad, exponent_grad_data, base_storage, base_data,
+          exponent_storage, exponent_data
+      ),
+      0
+  );
 
   const float expected_base[2] = {2.45710683f, 16.35355377f};
   const float expected_exponent[3] = {2.59930182f, 5.45853424f, 0.49012905f};

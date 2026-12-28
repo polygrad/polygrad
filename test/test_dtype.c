@@ -224,7 +224,8 @@ TEST(dtype, least_upper_matches_tinygrad_promotion_lattice) {
 }
 
 TEST(dtype, tinygrad_short_names) {
-  const char *names[] = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f16", "bf16", "f32", "f64"};
+  const char *names[] = {"i8",  "u8",  "i16", "u16",  "i32", "u32",
+                         "i64", "u64", "f16", "bf16", "f32", "f64"};
   for (int i = 0; i < 12; i++) {
     PolyDType dt;
     ASSERT_INT_EQ(poly_dtype_id_by_name(names[i]), i + 2);

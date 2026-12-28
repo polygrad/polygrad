@@ -24,9 +24,9 @@
 /* Preserve the value interval through movement and staging. Padding
  * and a masked INDEX can also inject zero. */
 static bool forwards_bounds(PolyOps op) {
-  return poly_opset_has(POLY_GROUP_MOVEMENT, op) || op == POLY_OP_INDEX ||
-         op == POLY_OP_AFTER || op == POLY_OP_DETACH || op == POLY_OP_COPY ||
-         op == POLY_OP_CONTIGUOUS_BACKWARD || op == POLY_OP_STAGE || op == POLY_OP_CONTIGUOUS;
+  return poly_opset_has(POLY_GROUP_MOVEMENT, op) || op == POLY_OP_INDEX || op == POLY_OP_AFTER ||
+         op == POLY_OP_DETACH || op == POLY_OP_COPY || op == POLY_OP_CONTIGUOUS_BACKWARD ||
+         op == POLY_OP_STAGE || op == POLY_OP_CONTIGUOUS;
 }
 
 static bool may_read_zero(PolyCtx *ctx, PolyUOp *u) {
@@ -637,7 +637,8 @@ static bool poly_uop_minmax_node(PolyCtx *ctx, PolyUOp *u, int64_t *vmin, int64_
   }
 
   /* Comparisons: always bool, regardless of operand dtype */
-  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
+  if (u->n_src == 2 &&
+      (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
     int64_t a0, a1, b0, b1;
     if (!minmax_src(u->src[0], &a0, &a1)) return false;
     if (!minmax_src(u->src[1], &b0, &b1)) return false;
@@ -894,7 +895,8 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
 
   /* Upstream d94ec221b: finite extrema do not exclude NaN. A floating
    * comparison can still be false for LT and true for NE at equal bounds. */
-  if (u->n_src == 2 && (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
+  if (u->n_src == 2 &&
+      (u->op == POLY_OP_CMPLT || u->op == POLY_OP_CMPNE || u->op == POLY_OP_CMPEQ)) {
     PolyTypedMinMax lhs = poly_uop_typed_minmax(ctx, u->src[0]);
     PolyTypedMinMax rhs = poly_uop_typed_minmax(ctx, u->src[1]);
     bool min = false, max = false;
@@ -903,9 +905,8 @@ static PolyTypedMinMax poly_uop_typed_minmax(PolyCtx *ctx, PolyUOp *u) {
       max = bound_cmp(lhs.min, rhs.max) < 0;
     } else {
       bool disjoint = bound_cmp(lhs.max, rhs.min) < 0 || bound_cmp(rhs.max, lhs.min) < 0;
-      bool equal = !poly_dtype_is_float(u->src[0]->dtype) &&
-                   bound_cmp(lhs.min, lhs.max) == 0 && bound_cmp(lhs.max, rhs.min) == 0 &&
-                   bound_cmp(rhs.min, rhs.max) == 0;
+      bool equal = !poly_dtype_is_float(u->src[0]->dtype) && bound_cmp(lhs.min, lhs.max) == 0 &&
+                   bound_cmp(lhs.max, rhs.min) == 0 && bound_cmp(rhs.min, rhs.max) == 0;
       min = u->op == POLY_OP_CMPEQ ? equal : disjoint;
       max = u->op == POLY_OP_CMPEQ ? !disjoint : !equal;
     }
@@ -1957,7 +1958,8 @@ PolyUOp *poly_uop_bound(PolyCtx *ctx, PolyUOp *u, bool upper) {
   if (poly_dtype_is_int(u->dtype)) {
     ExactIntRange r = {0};
     PolyUOp *bound = exact_int_range(ctx, u, &r)
-        ? poly_uop_const(ctx, poly_int_as_arg(upper ? &r.hi : &r.lo), POLY_WEAKINT) : NULL;
+                         ? poly_uop_const(ctx, poly_int_as_arg(upper ? &r.hi : &r.lo), POLY_WEAKINT)
+                         : NULL;
     exact_int_range_free(&r);
     if (bound) return bound;
   }
@@ -1967,7 +1969,8 @@ PolyUOp *poly_uop_bound(PolyCtx *ctx, PolyUOp *u, bool upper) {
 }
 
 PolyDType poly_commit_int(int64_t lo, int64_t hi, PolyDType default_int) {
-  PolyDType dt = poly_dtype_eq(default_int, POLY_VOID) ? poly_dtype_strong(POLY_WEAKINT) : default_int;
+  PolyDType dt =
+      poly_dtype_eq(default_int, POLY_VOID) ? poly_dtype_strong(POLY_WEAKINT) : default_int;
   if (lo >= dtype_min(dt) && hi <= dtype_max(dt)) return dt;
   return lo >= INT32_MIN && hi <= INT32_MAX ? POLY_INT32 : POLY_INT64;
 }
@@ -1983,8 +1986,8 @@ PolyDType poly_uop_commit_dtype(PolyCtx *ctx, PolyUOp *u, PolyDType default_int)
   poly_uop_minmax(ctx, u, &lo, &hi);
   if (lo == dtype_min(POLY_WEAKINT) && hi == dtype_max(POLY_WEAKINT)) {
     ExactIntRange r = {0};
-    bool wide_unsigned = exact_int_range(ctx, u, &r) && r.lo.sign >= 0 &&
-                         r.hi.n_limbs == 2 && !poly_int_to_i64(&r.hi, &hi);
+    bool wide_unsigned = exact_int_range(ctx, u, &r) && r.lo.sign >= 0 && r.hi.n_limbs == 2 &&
+                         !poly_int_to_i64(&r.hi, &hi);
     exact_int_range_free(&r);
     return wide_unsigned ? POLY_UINT64 : POLY_INT64;
   }
@@ -2347,13 +2350,14 @@ static PolyUOp *rule_simplify_pow_const_exp(PolyCtx *ctx, PolyUOp *root, const P
     if (!poly_dtype_is_float(x->dtype)) return NULL;
     PolyUOp *neg_inf = poly_uop_eq(ctx, x, poly_uop_const_like_float(ctx, x, -INFINITY));
     PolyUOp *arg = poly_uop_where(ctx, neg_inf, poly_uop_const_like_float(ctx, x, INFINITY), x);
-    return poly_uop_alu1(ctx, POLY_OP_EXP2,
-                         poly_uop_alu2(ctx, POLY_OP_MUL, poly_uop_alu1(ctx, POLY_OP_LOG2, arg), c));
+    return poly_uop_alu1(
+        ctx, POLY_OP_EXP2, poly_uop_alu2(ctx, POLY_OP_MUL, poly_uop_alu1(ctx, POLY_OP_LOG2, arg), c)
+    );
   }
   /* Avoid rounding integer exponent bits through double. */
   if (!poly_dtype_is_float(c->dtype) && cv >= 0x1p53) return NULL;
   PolyUOp *half = poly_dtype_is_float(c->dtype) ? poly_uop_const_like_float(ctx, c, floor(cv / 2))
-                                              : poly_uop_const_like_int(ctx, c, (int64_t)cv / 2);
+                                                : poly_uop_const_like_int(ctx, c, (int64_t)cv / 2);
   PolyUOp *y = poly_uop2(ctx, POLY_OP_POW, x->dtype, x, half, poly_arg_none());
   PolyUOp *yy = poly_uop2(ctx, POLY_OP_MUL, x->dtype, y, y, poly_arg_none());
   if (fmod(cv, 2)) return poly_uop2(ctx, POLY_OP_MUL, x->dtype, yy, x, poly_arg_none());
@@ -2448,8 +2452,10 @@ static PolyUOp *xpow_rewrite(PolyCtx *ctx, PolyUOp *root, const PolyBindings *b)
   PolyUOp *one = poly_uop_const_like_int(ctx, x, 1);
   PolyUOp *neg = poly_uop_alu2(ctx, POLY_OP_CMPLT, x, poly_uop_const_like_int(ctx, x, 0));
   PolyUOp *mag = poly_uop_where(ctx, neg, poly_uop_alu1(ctx, POLY_OP_NEG, x), x);
-  PolyUOp *unit = poly_uop_alu2(ctx, POLY_OP_OR, poly_uop_eq(ctx, mag, one),
-                                poly_uop_eq(ctx, y, poly_uop_const_like_int(ctx, y, 0)));
+  PolyUOp *unit = poly_uop_alu2(
+      ctx, POLY_OP_OR, poly_uop_eq(ctx, mag, one),
+      poly_uop_eq(ctx, y, poly_uop_const_like_int(ctx, y, 0))
+  );
   PolyUOp *log = poly_uop_alu2(ctx, POLY_OP_MUL, poly_uop_alu1(ctx, POLY_OP_LOG2, mag), y);
   PolyUOp *ret = poly_uop_where(ctx, unit, one, poly_uop_alu1(ctx, POLY_OP_EXP2, log));
   /* An integer is odd if its half is fractional. No integer cast is valid
