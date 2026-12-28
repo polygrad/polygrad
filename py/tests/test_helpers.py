@@ -582,14 +582,16 @@ def test_emulated_dtypes_changes_codegen_and_restores():
     with pg.create(device='CPU') as rt:
         x = rt.Tensor([1.005859375], dtype='float32').realize()
         def evaluate():
-            return (x.cast(pg.dtypes.bfloat16).float() - x).numpy()
+            rt.GlobalCounters.reset()
+            # v0.15 rounds explicit BF16 casts even when arithmetic is emulated.
+            np.testing.assert_array_equal((x.cast(pg.dtypes.bfloat16).float() - x).numpy(), [0.001953125])
+            return rt.GlobalCounters.global_ops
         with Context(EMULATED_DTYPES=''):
             native = evaluate()
-            np.testing.assert_array_equal(native, [0.001953125])
             with Context(EMULATED_DTYPES='bfloat16'):
                 assert EMULATED_DTYPES.tolist(pg.dtypes) == [pg.dtypes.bfloat16]
-                np.testing.assert_array_equal(evaluate(), [0.0])
-            np.testing.assert_array_equal(evaluate(), native)
+                assert evaluate() != native
+            assert evaluate() == native
             with pytest.raises(ValueError, match='emulated dtype'):
                 with Context(EMULATED_DTYPES='float32'):
                     pass
