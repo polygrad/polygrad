@@ -757,10 +757,8 @@ static bool broadcast_shape_entries(
   return true;
 }
 
-/* Pinned GETTUPLE(FUNCTION)._shape rewrites every symbolic dimension PARAM
- * with the FUNCTION's ordered argument at ParamArg.slot
- * (tinygrad/uop/ops.py:242-253,1691). Keep this query pass-local: it derives
- * a shape expression and does not add graph or lifecycle state. */
+/* Like v0.15 pm_resolve_params, substitute argument slots only.
+ * A free Variable also uses PARAM but carries slot -1. */
 static PolyUOp *shape_resolve_function_dim(PolyCtx *ctx, PolyUOp *dim, PolyUOp *function) {
   if (!ctx || !dim || !function || function->op != POLY_OP_FUNCTION || function->n_src < 1)
     return NULL;
@@ -782,6 +780,7 @@ static PolyUOp *shape_resolve_function_dim(PolyCtx *ctx, PolyUOp *dim, PolyUOp *
   for (int i = 0; i < n_topo; i++) {
     PolyUOp *param = topo[i];
     if (!param || param->op != POLY_OP_PARAM) continue;
+    if (poly_uop_is_variable(param) && param->arg.param->slot == -1) continue;
     if (param->arg.kind != POLY_ARG_PARAM || !param->arg.param || param->arg.param->slot < 0 ||
         param->arg.param->slot >= function->n_src - 1) {
       valid = false;

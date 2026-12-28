@@ -841,19 +841,23 @@ TEST(uop, graph_owner_function_shape_failure_is_retryable) {
   PolyUOp *n =
       poly_uop_variable(ctx, "n", poly_arg_int(1), poly_arg_int(8), POLY_WEAKINT, 1, false);
   PolyUOp *param = poly_uop_param(ctx, 0, n);
-  PolyUOp *value = poly_uop_expand_symbolic(ctx, poly_uop_const_float(ctx, 1.0), &param, 1);
+  PolyUOp *k =
+      poly_uop_variable(ctx, "k", poly_arg_int(2), poly_arg_int(5), POLY_WEAKINT, 1, false);
+  PolyUOp *dims[] = {param, poly_uop_add(ctx, k, param)};
+  PolyUOp *value = poly_uop_expand_symbolic(ctx, poly_uop_const_float(ctx, 1.0), dims, 2);
   PolyUOp *body = poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, value, poly_arg_none());
   PolyCallInfo info = {.name = "dynamic"};
   PolyUOp *function =
       poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, n, poly_arg_call_info(&info));
   PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, POLY_FLOAT32, function, poly_arg_int(0));
-  ASSERT_INT_EQ(poly_uop_ndim(ctx, value), 1);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, value), 2);
   poly_uop_test_substitute_fail_after(0);
   int ndim = poly_uop_ndim(ctx, out);
   poly_uop_test_substitute_fail_after(-1);
   ASSERT_INT_EQ(ndim, -1);
-  ASSERT_INT_EQ(poly_uop_ndim(ctx, out), 1);
+  ASSERT_INT_EQ(poly_uop_ndim(ctx, out), 2);
   ASSERT_PTR_EQ(poly_uop_shape_dim(ctx, out, 0), n);
+  ASSERT_PTR_EQ(poly_uop_shape_dim(ctx, out, 1), poly_uop_add(ctx, k, n));
   poly_ctx_destroy(ctx);
   PASS();
 }
