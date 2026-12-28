@@ -209,7 +209,7 @@
       "src/mixin/creation.h": "bd720570bac3fc5d3d61c02a7156bb37cce8d878fe4571537ea8dc3d4a902480",
       "src/mixin/elementwise.c": "eac4dd6e191bab1bfa4b6d1dd9bc9deb0d3a15b58120755b0542609c3d896208",
       "src/mixin/elementwise.h": "556b7e7c14345e9830279913f93d144792be8b3809255c7060fbbac4255ba28e",
-      "src/mixin/gradient.c": "903dda6ec61c95212258b20f032283d276cf823412ffba4d647c21eb189ce8f8",
+      "src/mixin/gradient.c": "516f5edc49ec127e66dc165a082218a1b4f598370a6cf634b7cc2bba360a71ee",
       "src/mixin/gradient.h": "0e33a1c3d7a2e6d12c90deec45d26b793299f919e1803ac33e064f05c99034d4",
       "src/mixin/movement.c": "0444b6610e4ff188b47d9760b08c895c9cec59bfb24f13737887167049bce7d2",
       "src/mixin/movement.h": "439d1b37573be187f0fb5ae2f76cfd053508f1da22d381af519d5dbc4bc6d5de",
@@ -759,15 +759,6 @@
       "checker": "core.CallAndMessage",
       "disposition": "false_positive",
       "rationale": "name_field initializes domain through text on every true return, using the empty literal for an omitted optional domain. field/name_field errors jump to done before strcmp. No uninitialized domain is consumed."
-    },
-    {
-      "path": "src/mixin/gradient.c",
-      "line": 337,
-      "column": 14,
-      "message": "Array access (from variable 'from') results in a null pointer dereference",
-      "checker": "core.NullDereference",
-      "disposition": "false_positive",
-      "rationale": "Immutable by_slot count/fill; allocation checked before use."
     },
     {
       "path": "src/models/dinov3.c",

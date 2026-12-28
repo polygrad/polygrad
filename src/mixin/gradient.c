@@ -267,18 +267,8 @@ static bool grad_walk_contains(PolyUOp **walk, int n_walk, PolyUOp *u) {
   return false;
 }
 
-static PolyUOp *grad_param_replace_slot(PolyCtx *ctx, PolyUOp *param, int64_t slot) {
-  if (!ctx || !param || param->op != POLY_OP_PARAM || param->n_src != 1 ||
-      param->arg.kind != POLY_ARG_PARAM || !param->arg.param)
-    return NULL;
-  PolyParamArg arg = *param->arg.param;
-  arg.slot = slot;
-  return poly_uop1(ctx, POLY_OP_PARAM, param->dtype, param->src[0], poly_arg_param(&arg));
-}
-
-/* Pinned _compact_params (tinygrad/mixin/gradient.py:17-21): sort the PARAMs
- * actually reachable from the backward body by their old slots, renumber them
- * densely, and retain only the corresponding call arguments. */
+/* v0.15 call_gradient orders free Variables before numbered inputs.
+ * Preserve first use among Variables, which all have slot -1. */
 static bool compact_params(
     PolyCtx *ctx,
     PolyUOp *body,
@@ -288,91 +278,49 @@ static bool compact_params(
     PolyUOp ***out_args,
     int *out_n_args
 ) {
-  if (!ctx || !body || !out_body || !out_args || !out_n_args || n_all_args < 0 ||
-      (n_all_args > 0 && !all_args))
-    return false;
-  *out_body = NULL;
-  *out_args = NULL;
-  *out_n_args = 0;
-
-  int n_topo = 0;
-  PolyUOp **topo = poly_uop_toposort_ex_alloc(ctx, body, &n_topo, NULL, false);
-  PolyUOp **by_slot = n_all_args > 0 ? calloc((size_t)n_all_args, sizeof(*by_slot)) : NULL;
-  if (!topo || (n_all_args > 0 && !by_slot)) {
-    poly_uop_toposort_free(topo);
-    free(by_slot);
-    return false;
-  }
-  for (int i = 0; i < n_topo; i++) {
-    PolyUOp *u = topo[i];
-    if (!u || u->op != POLY_OP_PARAM || u->arg.kind != POLY_ARG_PARAM || !u->arg.param) continue;
-    int64_t slot = u->arg.param->slot;
-    if (slot < 0 || slot >= n_all_args) {
-      poly_uop_toposort_free(topo);
-      free(by_slot);
-      return false;
+  int n = 0, used = 0;
+  PolyUOp **params = poly_uop_toposort_ex_alloc(ctx, body, &n, NULL, false);
+  PolyUOp **slots = n_all_args ? calloc((size_t)n_all_args, sizeof(*slots)) : NULL, **args = NULL;
+  bool ok = false;
+  if (!params || (n_all_args && !slots)) goto done;
+  for (int i = 0; i < n; i++) {
+    PolyUOp *p = params[i];
+    if (p->op != POLY_OP_PARAM) continue;
+    if (p->arg.kind != POLY_ARG_PARAM || !p->arg.param) goto done;
+    int64_t slot = p->arg.param->slot;
+    if (slot < 0) {
+      if (!poly_uop_is_variable(p)) goto done;
+      params[used++] = p;
+    } else {
+      if (slot >= n_all_args || slots[slot]) goto done;
+      slots[slot] = p;
     }
-    by_slot[slot] = u;
   }
-
-  int n_used = 0;
   for (int i = 0; i < n_all_args; i++)
-    if (by_slot[i]) n_used++;
-  PolyUOp **from = n_used > 0 ? malloc((size_t)n_used * sizeof(*from)) : NULL;
-  PolyUOp **temporary = n_used > 0 ? malloc((size_t)n_used * sizeof(*temporary)) : NULL;
-  PolyUOp **to = n_used > 0 ? malloc((size_t)n_used * sizeof(*to)) : NULL;
-  PolyUOp **args = n_used > 0 ? malloc((size_t)n_used * sizeof(*args)) : NULL;
-  if (n_used > 0 && (!from || !temporary || !to || !args)) {
-    poly_uop_toposort_free(topo);
-    free(by_slot);
-    free(from);
-    free(temporary);
-    free(to);
-    free(args);
-    return false;
+    if (slots[i]) params[used++] = slots[i];
+  if (used && !(args = malloc(2u * used * sizeof(*args)))) goto done;
+  PolyUOp **to = used ? args + used : NULL;
+  for (int i = 0; i < used; i++) {
+    PolyUOp *p = params[i];
+    PolyParamArg arg = *p->arg.param;
+    args[i] = arg.slot < 0 ? p : all_args[arg.slot];
+    arg.slot = i;
+    arg.name = NULL;
+    to[i] = poly_uop_is_alu_param(p)
+                ? poly_uop_param(ctx, i, p)
+                : poly_uop(ctx, POLY_OP_PARAM, p->dtype, p->src, p->n_src, poly_arg_param(&arg));
+    if (!args[i] || !to[i]) goto done;
   }
-  int at = 0;
-  for (int i = 0; i < n_all_args; i++) {
-    if (!by_slot[i]) continue;
-    from[at] = by_slot[i];
-    temporary[at] = grad_param_replace_slot(ctx, by_slot[i], n_all_args + at);
-    to[at] = grad_param_replace_slot(ctx, by_slot[i], at);
-    args[at] = all_args[i];
-    if (!temporary[at] || !to[at] || !args[at]) {
-      poly_uop_toposort_free(topo);
-      free(by_slot);
-      free(from);
-      free(temporary);
-      free(to);
-      free(args);
-      return false;
-    }
-    at++;
-  }
-  /* The generic substitution follows replacement nodes recursively. A final
-   * dense PARAM can be identical to another old PARAM, so direct renaming can
-   * chain two intended terminal replacements. Pinned graph_rewrite does not.
-   * Rename through disjoint slots, then densify in a second pass. */
-  PolyUOp *staged = body, *compacted = body;
-  /* _compact_params must not publish compact arguments with an unchanged
-   * body when either rewrite fails. The convenience API hides that failure. */
-  bool rewritten =
-      n_used == 0 ||
-      (poly_uop_substitute_many(ctx, &body, 1, from, temporary, n_used, &staged) == 0 &&
-       poly_uop_substitute_many(ctx, &staged, 1, temporary, to, n_used, &compacted) == 0);
-  poly_uop_toposort_free(topo);
-  free(by_slot);
-  free(from);
-  free(temporary);
-  free(to);
-  if (!rewritten || !compacted) {
-    free(args);
-    return false;
-  }
-  *out_body = compacted;
+  /* Replacements are final even when a new slot equals another old one. */
+  if (poly_uop_substitute_many_walk(ctx, &body, 1, params, to, used, out_body)) goto done;
   *out_args = args;
-  *out_n_args = n_used;
-  return true;
+  *out_n_args = used;
+  ok = true;
+done:
+  poly_uop_toposort_free(params);
+  free(slots);
+  if (!ok) free(args);
+  return ok;
 }
 
 /* Pinned mixin/gradient.py:35-45. A precompiled forward has materialized

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from polygrad import Tensor, function
+from polygrad import Tensor, UOp, dtypes, function
 
 
 def _op_counts(*roots):
@@ -65,6 +65,27 @@ def test_function_explicit_forward_has_pinned_value_topology():
     counts = _op_counts(out)
     assert counts['FUNCTION'] == counts['TUPLE'] == counts['GETTUPLE'] == 1
     assert counts['PARAM'] == 2
+
+
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("values", [(2,), (2, 3)])
+@pytest.mark.parametrize("forward", [False, True])
+@pytest.mark.parametrize("backward", [False, True])
+def test_function_gradient_with_bound_variables(captured, values, forward, backward):
+    variables = [Tensor(UOp.variable(name, 1, 6).bind(v)).cast(dtypes.float32)
+                 for name, v in zip(("b", "a"), values)]
+    x = Tensor([1., 3.]).realize()
+
+    @function(precompile=forward, precompile_backward=backward)
+    def scale(p, *args):
+        first, *rest = variables if captured else args
+        return p * first - p * rest[0] if rest else p * first
+
+    y = scale(x) if captured else scale(x, *variables)
+    dx, = y.sum().gradient(x)
+    factor = values[0] - sum(values[1:])
+    np.testing.assert_array_equal(y.numpy(), [factor, 3 * factor])
+    np.testing.assert_array_equal(dx.numpy(), [factor, factor])
 
 
 def test_function_tuple_outputs_share_one_function_and_backward():

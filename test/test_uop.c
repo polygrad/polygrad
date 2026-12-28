@@ -561,11 +561,11 @@ TEST(nn, newton_schulz_graph) {
   PASS();
 }
 
-static PolyUOp *gradient_function_square(PolyCtx *ctx, PolyUOp *x) {
+static PolyUOp *gradient_function_square(PolyCtx *ctx, PolyUOp *x, bool precompile) {
   PolyUOp *param = poly_uop_param(ctx, 0, x);
   PolyUOp *body =
       poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_mul(ctx, param, param), poly_arg_none());
-  PolyCallInfo info = {.name = "square"};
+  PolyCallInfo info = {.name = "square", .precompile = precompile};
   PolyUOp *function =
       poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
   return poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, function, poly_arg_int(0));
@@ -784,7 +784,7 @@ TEST(uop, function_gradient_recovers_argument_shape_from_flat_param) {
   int64_t dims[] = {2, 3};
   PolyUOp *buf = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 6, POLY_DEVICE_CPU);
   PolyUOp *x = poly_uop_reshape(ctx, buf, dims, 2);
-  PolyUOp *out = gradient_function_square(ctx, x), *grad = NULL;
+  PolyUOp *out = gradient_function_square(ctx, x, false), *grad = NULL;
   ASSERT_NOT_NULL(out);
   ASSERT_INT_EQ(poly_uop_grad_many(ctx, out, x, &x, 1, &grad), 0);
   ASSERT_NOT_NULL(grad);
@@ -795,32 +795,62 @@ TEST(uop, function_gradient_recovers_argument_shape_from_flat_param) {
   PASS();
 }
 
-TEST(uop, graph_owner_function_compaction_failure_preserves_outputs) {
-  for (int fail = 0; fail < 2; fail++) {
-    PolyCtx *ctx = poly_ctx_new();
-    PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
-    PolyUOp *out = gradient_function_square(ctx, x);
-    PolyUOp *seed = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
-    PolyUOp *grad = seed;
-    uint8_t present = 7;
-    poly_uop_test_substitute_fail_after(fail);
-    int rc = poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present);
-    poly_uop_test_substitute_fail_after(-1);
-    ASSERT_INT_EQ(rc, -1);
-    ASSERT_PTR_EQ(grad, seed);
-    ASSERT_INT_EQ(present, 7);
-    ASSERT_INT_EQ(poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present), 0);
-    ASSERT_INT_EQ(grad->op, POLY_OP_GETTUPLE);
-    ASSERT_INT_EQ(present, 1);
-    poly_ctx_destroy(ctx);
+TEST(uop, function_gradient_captures_free_variables_before_numbered_params) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+  PolyUOp *p = poly_uop_param(ctx, 0, x), *v[2], *g;
+  for (int i = 0; i < 2; i++) {
+    PolyUOp *s = poly_uop_variable(
+        ctx, i ? "a" : "b", poly_arg_int(1), poly_arg_int(6), POLY_WEAKINT, 1, false
+    );
+    v[i] = poly_uop_bind(ctx, s, 2 + i);
   }
+  PolyUOp *value =
+      poly_uop_sub(ctx, poly_uop_cast(ctx, v[0], x->dtype), poly_uop_cast(ctx, v[1], x->dtype));
+  PolyUOp *scale =
+      poly_uop_expand(ctx, poly_uop_reshape(ctx, value, (int64_t[]){1}, 1), (int64_t[]){2}, 1);
+  PolyUOp *body =
+      poly_uop1(ctx, POLY_OP_TUPLE, POLY_VOID, poly_uop_mul(ctx, p, scale), poly_arg_none());
+  PolyCallInfo info = {0};
+  PolyUOp *f = poly_uop2(ctx, POLY_OP_FUNCTION, POLY_VOID, body, x, poly_arg_call_info(&info));
+  PolyUOp *out = poly_uop1(ctx, POLY_OP_GETTUPLE, x->dtype, f, poly_arg_int(0));
+  int rc = poly_uop_grad_many(ctx, out, x, &x, 1, &g);
+  bool matched = !rc && g && g->op == POLY_OP_GETTUPLE && g->src[0]->n_src == 4 &&
+                 g->src[0]->src[1] == v[0] && g->src[0]->src[2] == v[1] && g->src[0]->src[3] == x;
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_TRUE(matched);
+  PASS();
+}
+
+TEST(uop, graph_owner_function_compaction_failure_preserves_outputs) {
+  /* Only precompiled calls also substitute saved forward outputs. */
+  for (int pre = 0; pre < 2; pre++)
+    for (int fail = 0; fail <= pre; fail++) {
+      PolyCtx *ctx = poly_ctx_new();
+      PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+      PolyUOp *out = gradient_function_square(ctx, x, pre);
+      PolyUOp *seed = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
+      PolyUOp *grad = seed;
+      uint8_t present = 7;
+      poly_uop_test_substitute_fail_after(fail);
+      int rc = poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present);
+      poly_uop_test_substitute_fail_after(-1);
+      ASSERT_INT_EQ(rc, -1);
+      ASSERT_PTR_EQ(grad, seed);
+      ASSERT_INT_EQ(present, 7);
+      ASSERT_INT_EQ(poly_uop_grad_many_ex(ctx, out, seed, &x, 1, &grad, &present), 0);
+      ASSERT_INT_EQ(grad->op, POLY_OP_GETTUPLE);
+      ASSERT_INT_EQ(present, 1);
+      poly_ctx_destroy(ctx);
+    }
   PASS();
 }
 
 TEST(uop, graph_owner_function_deviceless_gradient_stays_inline) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
-  PolyUOp *out = gradient_function_square(ctx, x);
+  PolyUOp *out = gradient_function_square(ctx, x, false);
   int64_t shape[] = {2};
   PolyUOp *value =
       poly_uop_add(ctx, poly_uop_const_float(ctx, 2.0), poly_uop_const_float(ctx, 3.0));
@@ -966,7 +996,7 @@ TEST(uop, graph_owner_function_precompiled_gradient_reuses_forward) {
 TEST(uop, graph_owner_function_unsupported_gradient_flags_fail_closed) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
-  PolyUOp *plain = gradient_function_square(ctx, x)->src[0];
+  PolyUOp *plain = gradient_function_square(ctx, x, false)->src[0];
   PolyUOp *seed = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 2, POLY_DEVICE_CPU);
   for (int kind = 0; kind < 2; kind++) {
     PolyCallInfo info = {.name = "unsupported", .has_aux = kind == 0, .has_grad_fxn = kind == 1};
