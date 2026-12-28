@@ -7181,6 +7181,20 @@ async function runTensorTests(pg, createRuntime) {
     } finally { z.dispose(); old.dispose(); y.dispose(); x.dispose() }
   })
 
+  await test('coupled reductions read both inputs before writing', async () => {
+    const x = new Tensor([1, 3], {dtype: 'float32'})
+    const y = new Tensor([2, 6], {dtype: 'float32'})
+    await x.realizeAsync(y)
+    const nx = x.add(y.mean()), ny = y.add(x.mean())
+    try {
+      x.assign(nx)
+      y.assign(ny)
+      await x.realizeAsync(y)
+      assertClose(await x.toArrayAsync(), [5, 7], 0)
+      assertClose(await y.toArrayAsync(), [4, 8], 0)
+    } finally { nx.dispose(); ny.dispose(); y.dispose(); x.dispose() }
+  })
+
   await test('assign broadcasts rhs in core', async () => {
     const target = Tensor.zeros([2, 3])
     target.assign(new Tensor([4, 5, 6], { dtype: 'float32' }))

@@ -4139,6 +4139,30 @@ TEST(realize, joint_realization_orders_reads_of_superseded_states) {
   PASS();
 }
 
+TEST(realize, coupled_reductions_read_both_inputs_before_writing) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float data[][2] = {{1, 3}, {2, 6}}, expected[][2] = {{5, 7}, {4, 8}}, got[2];
+  PolyTensor *x[2], *out[2], *next[2];
+  for (int i = 0; i < 2; i++)
+    x[i] = poly_tensor_from_host(ctx, data[i], sizeof(got), POLY_FLOAT32, (int64_t[]){2}, 1);
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, x, 2, out), 0);
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *mean = poly_tensor_mean(ctx, x[1 - i], (int64_t[]){0}, 1, false);
+    next[i] = poly_tensor_alu2(ctx, POLY_OP_ADD, x[i], mean);
+    ASSERT_NOT_NULL(next[i]);
+  }
+  for (int i = 0; i < 2; i++)
+    ASSERT_NOT_NULL(poly_tensor_assign(ctx, x[i], next[i]));
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, x, 2, out), 0);
+  for (int i = 0; i < 2; i++) {
+    ASSERT_INT_EQ(poly_tensor_read(ctx, x[i], got, sizeof(got)), 0);
+    ASSERT_INT_EQ(memcmp(got, expected[i], sizeof(got)), 0);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(realize, disjoint_uses_need_no_staging_kernel) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);

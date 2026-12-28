@@ -1448,6 +1448,30 @@ def test_pre_write_operand_in_joint_realization(start, reverse):
     np.testing.assert_array_equal(z.numpy(), [16 + start, 18 + start])
 
 
+@pytest.mark.parametrize('jit', [False, True])
+@pytest.mark.parametrize('matmul', [False, True])
+def test_joint_updates_use_both_old_values(jit, matmul):
+    a, b = np.array([1., 3.], np.float32), np.array([2., 6.], np.float32)
+    w = np.array([[.5, .25], [-.25, 0.]], np.float32)
+    x, y, weight = (Tensor(t.copy()).realize() for t in (a, b, w))
+
+    def update(x, y, w):
+        return (x + w @ y, y - w @ x) if matmul else (x + y.mean(), y + x.mean())
+
+    def step(x, y):
+        nx, ny = update(x, y, weight)
+        x.assign(nx)
+        y.assign(ny)
+        return x.realize(y), y
+
+    run = Jit(step) if jit else step
+    for _ in range(4):
+        a, b = update(a, b, w)
+        rx, ry = run(x, y)
+        for value, expected in ((x, a), (y, b), (rx, a), (ry, b)):
+            np.testing.assert_array_equal(value.numpy(), expected)
+
+
 def test_assign_kernel_boundaries():
     from polygrad import GlobalCounters
     x = Tensor.empty(2, 2).assign(Tensor([[1., 2.], [3., 4.]], device='PYTHON'))
