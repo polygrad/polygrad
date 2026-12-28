@@ -4242,7 +4242,7 @@ TEST(ops, op_value_matches_tinygrad_sort_order) {
       {POLY_OP_PERMUTE, 68},
       {POLY_OP_EXPAND, 69},
       {POLY_OP_PAD, 70},
-      {POLY_OP_UNSHARD, 71},
+      {POLY_OP_UNSHARD, 71}, /* MAP */
       {POLY_OP_REDUCE, 72},
       {POLY_OP_ALLREDUCE, 73},
       {POLY_OP_FUNCTION, 75},
