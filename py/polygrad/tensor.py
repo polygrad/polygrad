@@ -314,13 +314,21 @@ def _creation_meta(kwargs):
     return ctx, dev
 
 
+def _shape_index(value):
+    # int(2.5) would hide an invalid dimension from the C shape checks.
+    try:
+        return operator.index(value)
+    except TypeError:
+        raise RuntimeError(f'shape must be int, got {value!r}') from None
+
+
 def _shape_arg(shape):
     # Reuse one normalization path so every constructor feeds the C helpers the
     # same shape encoding and errors on bad dimensions the same way.
     if any(_is_symbolic_dim(s) for s in shape):
         raise TypeError('this constructor does not yet accept symbolic dimensions')
-    shape = tuple(int(s) for s in shape)
-    if any(s < 0 for s in shape):
+    shape = tuple(map(_shape_index, shape))
+    if any(s < 0 or s > I64_MAX for s in shape):
         raise ValueError(f'invalid input shape={shape}')
     if not shape:
         return None, 0, shape
@@ -352,7 +360,7 @@ def _shape_dim_uop_raw(ctx, value):
     raw = _symbolic_dim_raw(value)
     if raw is not None:
         return raw
-    return UOp.const(int(value), ctx=ctx).raw
+    return UOp.const(_require_i64(_shape_index(value), 'shape'), ctx=ctx).raw
 
 
 def _shape_uop_array(ctx, shape):
@@ -3915,7 +3923,7 @@ class Tensor:
         if not isinstance(ptr, int) or not 0 < ptr < 1 << (8 * ctypes.sizeof(ctypes.c_void_p)):
             raise ValueError('from_blob needs a valid address')
         dtype = _dtype_name(kwargs.get('dtype', dtypes.default_float), default='float32')
-        dims, ndim, shape = _shape_arg(tuple(_require_i64(x, 'shape') for x in shape))
+        dims, ndim, shape = _shape_arg(shape)
         tensor = _ffi._lib.poly_tensor_from_blob_by_id(ctx, ptr, _dtype_id(dtype), dims, ndim)
         if not tensor:
             raise ValueError('invalid shape, dtype or unaligned CPU storage for from_blob')
@@ -3930,8 +3938,6 @@ class Tensor:
         shape = _shape_tuple(*shape)
         shape = tuple(_py_scalar(x) for x in shape)
         if ':' in dev:
-            if not any(_is_symbolic_dim(x) for x in shape):
-                shape = tuple(_require_i64(x, 'shape') for x in shape)
             tensor = _ffi._lib.poly_tensor_empty_uop_name_by_id(
                 ctx, _dtype_id(dtype_name), _shape_uop_array(ctx, shape), len(shape), dev.encode()
             )
@@ -3947,11 +3953,8 @@ class Tensor:
                 raise RuntimeError('poly_tensor_empty_uop_by_id failed')
             return Tensor(_ctx=ctx, _tensor=tensor, _dtype=dtype_name, _device=dev)
 
-        shape = tuple(_require_i64(x, 'shape') for x in shape)
-        if any(dim < 0 for dim in shape):
-            raise ValueError(f'negative dimensions are not allowed: {shape}')
+        dims, ndim, shape = _shape_arg(shape)
         dtype_id = _dtype_id(dtype_name)
-        dims, ndim = _int64_array(shape)
         tensor = _ffi._lib.poly_tensor_empty_by_id(
             ctx, dtype_id, dims, ndim, _device_id(dev)
         )

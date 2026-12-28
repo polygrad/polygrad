@@ -127,6 +127,8 @@ class _Device:
     def canonicalize(self, device):
         if device is None:
             return self.DEFAULT
+        if isinstance(device, (tuple, list)) and len(device) == 1:
+            device, = device
         if isinstance(device, Compiled):
             return device.device
         return self._canonicalize(str(device))

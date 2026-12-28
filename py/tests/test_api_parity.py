@@ -301,6 +301,20 @@ def test_native_calls_do_not_use_python_dispatch():
         assert isinstance(getattr(_ffi._lib, name), ctypes._CFuncPtr)
 
 
+@pytest.mark.parametrize('dim', [2.0, 2.5, np.float32(2.5)])
+def test_shape_dimensions_are_integers(dim):
+    for factory in (Tensor.ones, Tensor.empty):
+        with pytest.raises(RuntimeError, match='shape must be int'):
+            factory(2, dim)
+
+
+@pytest.mark.parametrize('sequence', [tuple, list])
+def test_single_device_sequence(sequence):
+    from polygrad.device import Device
+    x = Tensor([1.0], device=sequence([Device.DEFAULT]))
+    np.testing.assert_array_equal((x + Tensor([2.0])).numpy(), [3.0])
+
+
 def test_device_cache_does_not_cache_default_or_strip_disk_path():
     from polygrad.device import Device
     for name in ['CPU', 'INTERP', 'CPU', 'INTERP']:
