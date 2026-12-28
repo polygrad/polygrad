@@ -127,6 +127,17 @@ def test_function_implicit_capture_is_explicitly_gated():
         accepted(Tensor([1.0, 2.0]).realize()).numpy(), [11.0, 22.0])
 
 
+def test_precompiled_view_needs_only_a_physical_root():
+    from polygrad import Runtime, dtypes
+    with Runtime(device="CPU", logical="never") as rt:
+        @function(precompile=True)
+        def gray(x):
+            return x ^ (x >> 1)
+
+        x = rt.Tensor(list(range(20)), dtype=dtypes.uint8).realize()
+        assert gray(x[4:]).tolist() == [i ^ (i >> 1) for i in range(4, 20)]
+
+
 def test_function_precompile_executes_through_opaque_output_call():
     # Pinned callify.py:101-142 allocates explicit output buffers, rewrites the
     # TUPLE body to STORE into output PARAMs, and turns FUNCTION into an opaque

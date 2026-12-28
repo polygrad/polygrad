@@ -60,8 +60,8 @@ class _function:
             else:
                 logical = physical = value.raw
                 ctx = value.ctx
-            if not logical or not physical:
-                raise RuntimeError('function input lacks a logical or physical root')
+            if not physical:
+                raise RuntimeError('function input lacks a physical root')
             inputs.append((ctx, logical, physical))
 
         _function.depth += 1
