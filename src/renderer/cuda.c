@@ -548,7 +548,10 @@ static char *cuda_render_alu(
     csb_printf(&out, "(%s*%s)", s0, s1);
     break;
   case POLY_OP_FDIV:
-    csb_printf(&out, "(%s/%s)", s0, s1);
+    if (poly_dtype_eq(dtype, POLY_FLOAT16))
+      csb_printf(&out, "pg_hdiv(%s,%s)", s0, s1);
+    else
+      csb_printf(&out, "(%s/%s)", s0, s1);
     break;
   case POLY_OP_IDIV:
     csb_printf(&out, "(%s/%s)", s0, s1);
@@ -1281,7 +1284,7 @@ char *poly_render_cuda_for_runner(
 
   /* Conditional includes for half-precision types */
   {
-    bool uses_f16 = false, uses_bf16 = false, uses_fp8 = false;
+    bool uses_f16 = false, uses_bf16 = false, uses_fp8 = false, half_div = false;
     PolyDType vec_prefix_dtypes[32];
     int vec_prefix_counts[32];
     int n_vec_prefixes = 0;
@@ -1290,6 +1293,7 @@ char *poly_render_cuda_for_runner(
       PolyDType s = uops[i]->dtype;
       int count = cuda_uop_lanes(ctx, uops[i]);
       if (s.priority == POLY_FLOAT16.priority) uses_f16 = true;
+      if (uops[i]->op == POLY_OP_FDIV && poly_dtype_eq(s, POLY_FLOAT16)) half_div = true;
       if (s.priority == POLY_BFLOAT16.priority) uses_bf16 = true;
       if (poly_dtype_is_fp8(s)) uses_fp8 = true;
       if (cuda_vector_needs_prefix(s, count)) {
@@ -1309,6 +1313,12 @@ char *poly_render_cuda_for_runner(
     if (uses_fp8) csb_puts(&out, "#include <cuda_fp8.h>\n");
     if (uses_f16) csb_puts(&out, "#include <cuda_fp16.h>\n");
     if (uses_bf16) csb_puts(&out, "#include <cuda_bf16.h>\n");
+    /* Like CUDA hrcp, but round only the quotient. Even half subnormals and
+     * their reciprocals are normal in float, so FTZ cannot discard one. */
+    if (half_div)
+      csb_puts(&out, "__device__ __forceinline__ half pg_hdiv(half a, half b) { float r; "
+                     "asm(\"rcp.approx.ftz.f32 %0,%1;\" : \"=f\"(r) : \"f\"(__half2float(b))); "
+                     "return __float2half(__half2float(a)*r); }\n");
     for (int i = 0; i < n_vec_prefixes; i++)
       cuda_render_vector_prefix(&out, vec_prefix_dtypes[i], vec_prefix_counts[i]);
     char wmma_names[32][128];

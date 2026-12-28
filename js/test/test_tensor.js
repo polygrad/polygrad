@@ -1126,6 +1126,34 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await wide.cast('float32').cast('float64').toArray(), [16777216], 0)
   }))
 
+  await test('half division before and after capture', isolatedRuntime(async rt => {
+    const eps = 17 * 2 ** -24 // nearest half to 1e-6
+    const half = a => new rt.Tensor(a, {dtype:'float16'}).reshape([2, a.length / 2]).realizeAsync()
+    for (const kind of ['max', 'squareSum', 'pointwise', 'row']) {
+      const step = (x, y) => {
+        const d = kind === 'max' ? x.max(-1, true).add(1e-6) : kind === 'squareSum' ? x.square().sum(-1, true).add(1e-6) : y
+        const q = x.div(d)
+        return [q, ...q.mul(eps * 4096).sum().gradient(...(d === y ? [x, y] : [x]))]
+      }
+      const run = rt.jitAsync(step)
+      try {
+        for (const [i, fn] of [step, run, run, run].entries()) {
+          const u = [0, 0, 0, 0, 1, -1, -1, 0]
+          if (i % 2) u.reverse()
+          const [q, dx, dy] = await fn(await half(u.map(n => n * eps)), await half(kind === 'row' ? [eps, eps] : u.map(() => eps)))
+          // Read stored halves. toArrayAsync otherwise casts to float before realization.
+          await q.realizeAsync(dx, ...(dy ? [dy] : []))
+          assertClose(await q.toArrayAsync(), u.map(n => kind === 'max' ? n / 2 : n), 0)
+          const gx = [4096, 4096, 4096, 4096, 3072, 2048, 2048, 2048]
+          if (i % 2) gx.reverse()
+          assertClose(await dx.toArrayAsync(), kind === 'max' ? gx : u.map(() => 4096), 0)
+          if (kind === 'row') assertClose(await dy.toArrayAsync(), i % 2 ? [4096, 0] : [0, 4096], 0)
+          if (kind === 'pointwise') assertClose(await dy.toArrayAsync(), u.map(n => -n * 4096), 0)
+        }
+      } finally { await run.dispose() }
+    }
+  }))
+
   if (supportsF16) await test('upstream backports: half rounding and max gradient', isolatedRuntime(async runtime => {
     const Tensor = runtime.Tensor
     const rounded = Array.from(await new Tensor([70000, 1.0001, -70000]).cast('float16').cast('float32').toArray())

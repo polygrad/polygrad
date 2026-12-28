@@ -1344,6 +1344,53 @@ def test_jit_two_offsets_on_one_buffer():
         np.testing.assert_array_equal(row.numpy(), expected[:1])
 
 
+@pytest.mark.parametrize('denominator', ['max', 'square_sum', 'pointwise', 'row', 'literal', 'cross'])
+def test_half_division_before_and_after_capture(denominator):
+    # The unscaled derivative 1/eps does not fit in half. The seed makes dx=4096.
+    eps = np.float16(1e-6)
+    def step(x, y):
+        if denominator == 'max':
+            d = x.max(-1, keepdim=True) + 1e-6
+        elif denominator == 'square_sum':
+            d = x.square().sum(-1, keepdim=True) + 1e-6
+        else:
+            d = 1e-6 if denominator == 'literal' else y
+        q = x / d
+        return (q, *q.mul(float(eps)*4096).sum().gradient(*((x, y) if d is y else (x,))))
+
+    run = Jit(step)
+    for i, fn in enumerate([step, run, run, run, run]):
+        units = np.roll(np.array([[0, 0, 0, 0], [1, -1, -1, 0]], dtype=np.float16), i, axis=1)
+        x = units[1:] if denominator == 'cross' else units
+        shape = (2, 1) if denominator in ('row', 'cross') else units.shape
+        results = fn(Tensor(x * eps).realize(), Tensor(np.full(shape, eps, np.float16)).realize())
+        q, dx, *dy = [t.numpy() for t in results]
+        units = np.broadcast_to(x, units.shape)
+        expected = np.full_like(x, 8192 if denominator == 'cross' else 4096)
+        if denominator == 'max':
+            expected[1] = np.where(units[1] == 1, 3072, 2048)
+        np.testing.assert_array_equal(q, units / (2 if denominator == 'max' else 1))
+        np.testing.assert_array_equal(dx, expected)
+        assert len(dy) == int(denominator in ('pointwise', 'row', 'cross'))
+        if dy:
+            grad = -4096 * units
+            np.testing.assert_array_equal(dy[0], grad.sum(-1, keepdims=True) if shape == (2, 1) else grad)
+
+
+@pytest.mark.parametrize('a, b, scale, arg, expected', [
+    ([1000., -1000.], [0.1], 1, 1, 0),   # Opposite terms of db exceed half before summation.
+    ([0.], [1e-6, -1e-6], 1, 0, 0),       # The same applies to da.
+    ([65504.], [4.], 8, 1, -32752),       # scale * (a / b) overflows before the final divide.
+])
+def test_half_division_rounds_after_gradient_reduction(a, b, scale, arg, expected):
+    def step(x, y):
+        return ((x / y) * scale).sum().gradient((x, y)[arg])[0]
+    run = Jit(step)
+    for fn in (step, run, run, run):
+        x, y = (Tensor(v, dtype=dtypes.float16).realize() for v in (a, b))
+        np.testing.assert_array_equal(fn(x, y).numpy(), [expected])
+
+
 @pytest.mark.parametrize('emulate', [False, True])
 def test_half_storage_and_fused_conversion(emulate):
     # All half words, then both neighbors of every rounding boundary, including

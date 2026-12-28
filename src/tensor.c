@@ -3414,10 +3414,6 @@ bool poly_uop_broadcast_pair(
   return *a != NULL && *b != NULL;
 }
 
-/* Current true division promotes the pair, applies reciprocal to the divisor,
- * then multiplies (mixin/elementwise.py:19-29,225-252).
- * Build that exact graph independently from ordered retained/current roots;
- * tensor-stage FDIV remains available only as raw/imported IR vocabulary. */
 PolyTensor *poly_tensor_div(PolyCtx *ctx, PolyTensor *dividend, PolyTensor *divisor, int rounding) {
   if (rounding < 0 || rounding > 2) return NULL;
   PolyTensor *inputs[2] = {dividend, divisor};
@@ -3429,42 +3425,19 @@ PolyTensor *poly_tensor_div(PolyCtx *ctx, PolyTensor *dividend, PolyTensor *divi
   PolyUOp *physical_b = tensor_current_uop(divisor);
   if (!physical_a || !physical_b) return NULL;
 
-  PolyDType common;
-  if (!poly_dtype_least_upper(physical_a->dtype, physical_b->dtype, &common)) return NULL;
-  /* ElementwiseMixin._broadcasted does not insert movement nodes. It rebuilds
-   * weak CONST-backed operands with const_like and leaves broadcastable shape
-   * inference to UOp._shape (mixin/elementwise.py:19-29,
-   * uop/ops.py:456-461). */
-  if (!tensor_promote(ctx, &physical_a, common) || !tensor_promote(ctx, &physical_b, common) ||
-      (build_logical &&
-       (!tensor_promote(ctx, &logical_a, common) || !tensor_promote(ctx, &logical_b, common))))
-    return NULL;
-
-  /* ElementwiseMixin.div selects integer division only after promotion. */
-  if (rounding && poly_dtype_is_int(physical_a->dtype) && poly_dtype_is_int(physical_b->dtype)) {
-    PolyOps op = rounding == 1 ? POLY_OP_CDIV : POLY_OP_FLOORDIV;
-    PolyUOp *p = poly_uop_alu2(ctx, op, physical_a, physical_b);
-    PolyUOp *l = build_logical ? poly_uop_alu2(ctx, op, logical_a, logical_b) : NULL;
-    return poly_tensor_composite_result(ctx, l, p, inputs, 2);
+  if (rounding) {
+    PolyDType common;
+    if (!poly_dtype_least_upper(physical_a->dtype, physical_b->dtype, &common)) return NULL;
+    if (poly_dtype_is_int(common)) {
+      PolyOps op = rounding == 1 ? POLY_OP_CDIV : POLY_OP_FLOORDIV;
+      PolyUOp *p = poly_uop_binop(ctx, op, physical_a, physical_b);
+      PolyUOp *l = build_logical ? poly_uop_binop(ctx, op, logical_a, logical_b) : NULL;
+      return poly_tensor_composite_result(ctx, l, p, inputs, 2);
+    }
   }
 
-  /* Current div casts only the integer/bool dividend. The divisor remains a
-   * weak scalar when promotion produced one, so reciprocal owns its weakfloat
-   * result (mixin/elementwise.py:243-246). */
-  if (poly_dtype_is_int(physical_a->dtype) || poly_dtype_is_bool(physical_a->dtype)) {
-    physical_a = poly_uop_cast(ctx, physical_a, poly_dtype_strong(POLY_WEAKFLOAT));
-    if (build_logical) logical_a = poly_uop_cast(ctx, logical_a, poly_dtype_strong(POLY_WEAKFLOAT));
-  }
-  if (!physical_a || !physical_b || (build_logical && (!logical_a || !logical_b))) return NULL;
-
-  PolyUOp *physical = poly_uop_alu2(
-      ctx, POLY_OP_MUL, physical_a, poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, physical_b)
-  );
-  PolyUOp *logical = build_logical ? poly_uop_alu2(
-                                         ctx, POLY_OP_MUL, logical_a,
-                                         poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, logical_b)
-                                     )
-                                   : NULL;
+  PolyUOp *physical = poly_uop_div(ctx, physical_a, physical_b);
+  PolyUOp *logical = build_logical ? poly_uop_div(ctx, logical_a, logical_b) : NULL;
   if (!physical || (build_logical && !logical)) return NULL;
 
   if (rounding) {

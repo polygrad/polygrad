@@ -1083,6 +1083,25 @@ static PolyMap *compute_gradient(
     case POLY_OP_FDIV: {
       PolyUOp *g0 = cast_to(ctx, g, u->dtype);
 
+      if (poly_dtype_eq(u->dtype, POLY_FLOAT16)) {
+        /* Round each input gradient after summing its broadcast uses. Both
+         * g*a and b*b fit in float for any finite half inputs. */
+        PolyUOp *a = u->src[0], *b = u->src[1];
+        PolyUOp *af = poly_uop_cast(ctx, cast_to(ctx, a, u->dtype), POLY_FLOAT32);
+        PolyUOp *bf = poly_uop_cast(ctx, cast_to(ctx, b, u->dtype), POLY_FLOAT32);
+        PolyUOp *gf = poly_uop_cast(ctx, g0, POLY_FLOAT32);
+        bool reduce_a = !shaped_edge_equal(ctx, a, u);
+        PolyUOp *ga = poly_uop_alu2(ctx, POLY_OP_FDIV, reduce_a ? gf : g0, reduce_a ? bf : b);
+        PolyUOp *dot = poly_uop_mul(ctx, gf, af);
+        if (!ga || !dot) GRAD_REVERSE_FAIL();
+        ga = shape_gradient_edge(ctx, a, ga);
+        dot = shape_gradient_edge(ctx, b, dot);
+        PolyUOp *gb = poly_uop_alu2(ctx, POLY_OP_FDIV, dot, poly_uop_mul(ctx, bf, bf));
+        GRAD_ADD(a, poly_uop_cast(ctx, ga, u->dtype));
+        GRAD_ADD(b, poly_uop_cast(ctx, poly_uop_alu1(ctx, POLY_OP_NEG, gb), u->dtype));
+        break;
+      }
+
       /* d(a/b)/da = g/b */
       PolyUOp *ga = poly_uop2(ctx, POLY_OP_FDIV, u->dtype, g0, u->src[1], poly_arg_none());
       GRAD_ADD(u->src[0], ga);

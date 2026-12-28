@@ -768,6 +768,25 @@ TEST_BACKEND(cuda, vector_local_shrink_load_store_use_typed_lvalue) {
   PASS();
 }
 
+TEST_BACKEND(cuda, half_division_rounds_only_the_quotient) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  for (int half = 0; half <= 1; half++) {
+    PolyDType dt = half ? POLY_FLOAT16 : POLY_FLOAT32;
+    PolyUOp *a = poly_uop_const_typed(ctx, dt, 0.5);
+    PolyUOp *b = poly_uop_const_typed(ctx, dt, 1e-6);
+    PolyUOp *ops[] = {a, b, poly_uop2(ctx, POLY_OP_FDIV, dt, a, b, poly_arg_none())};
+    char *src = poly_render_cuda(ctx, ops, 3, "division", 1);
+    ASSERT_NOT_NULL(src);
+    ASSERT_INT_EQ(strstr(src, "rcp.approx.ftz.f32") != NULL, half);
+    ASSERT_INT_EQ(strstr(src, "pg_hdiv(") != NULL, half);
+    ASSERT_TRUE(strstr(src, "hrcp(") == NULL);
+    free(src);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(cuda, render_vecadd) {
   /* Test CUDA source generation — no GPU needed */
   PolyCtx *ctx = poly_ctx_new();

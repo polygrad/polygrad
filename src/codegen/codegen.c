@@ -5165,9 +5165,9 @@ static PolyUOp *rule_decomp_log2(PolyCtx *ctx, PolyUOp *root, const PolyBindings
       ctx, POLY_OP_ADD, ft, m, poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(1.0)),
       poly_arg_none()
   );
-  /* xlog2 uses ElementwiseMixin.div; only late renderer rewrites may fuse
-   * the reciprocal multiplication into FDIV. */
-  PolyUOp *x = poly_uop_div(ctx, m_minus1, m_plus1);
+  /* Keep the pin's reciprocal multiply inside the range-reduced log2 polynomial. */
+  PolyUOp *recip = poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, m_plus1);
+  PolyUOp *x = poly_uop_alu2(ctx, POLY_OP_MUL, m_minus1, recip);
   PolyUOp *x2 = poly_uop2(ctx, POLY_OP_MUL, ft, x, x, poly_arg_none());
 
   /* Polynomial: dtype-specific coefficients */

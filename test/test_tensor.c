@@ -10121,6 +10121,30 @@ TEST(tensor, realization_replaces_value_with_current_buffer_topology) {
   PASS();
 }
 
+TEST(tensor, half_division_keeps_the_divisor_through_broadcast) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  /* 0x0011 is the half nearest 1e-6. Its reciprocal overflows, the quotients fit. */
+  uint16_t x[] = {0, 0, 17, 34}, y[] = {17, 17}, got[4];
+  PolyTensor *a = poly_tensor_from_host(ctx, x, sizeof(x), POLY_FLOAT16, (int64_t[]){2, 2}, 2);
+  PolyTensor *b = poly_tensor_from_host(ctx, y, sizeof(y), POLY_FLOAT16, (int64_t[]){2, 1}, 2);
+  PolyTensor *q = poly_tensor_div(ctx, a, b, 0);
+  ASSERT_NOT_NULL(q);
+  ASSERT_PTR_EQ(poly_tensor_uop(q), poly_uop_div(ctx, poly_tensor_uop(a), poly_tensor_uop(b)));
+  ASSERT_INT_EQ(poly_tensor_uop(q)->op, POLY_OP_FDIV);
+  ASSERT_INT_EQ(poly_tensor_uop_logical(q)->op, POLY_OP_FDIV);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, q, got, sizeof(got)), 0);
+  ASSERT_INT_EQ(got[0], 0);
+  ASSERT_INT_EQ(got[1], 0);
+  ASSERT_INT_EQ(got[2], 0x3c00);
+  ASSERT_INT_EQ(got[3], 0x4000);
+  poly_tensor_release(q);
+  poly_tensor_release(b);
+  poly_tensor_release(a);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, raw_true_division_uses_mul_reciprocal_like_tinygrad) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);
@@ -10129,9 +10153,7 @@ TEST(tensor, raw_true_division_uses_mul_reciprocal_like_tinygrad) {
   PolyUOp *quotient = poly_uop_div(ctx, x, two);
   ASSERT_NOT_NULL(quotient);
 
-  /* Current ElementwiseMixin.div is MUL(a, RECIPROCAL(b)) at tensor/UOp
-   * stage; FDIV is backend-decomposition vocabulary only
-   * (mixin/elementwise.py:225-252, codegen/decomp/op.py:133-136). */
+  /* FP32 follows ElementwiseMixin.div. Only lowering may fuse its reciprocal. */
   ASSERT_INT_EQ(quotient->op, POLY_OP_MUL);
   ASSERT_PTR_EQ(quotient->src[0], x);
   ASSERT_INT_EQ(quotient->src[1]->op, POLY_OP_RECIPROCAL);

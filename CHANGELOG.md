@@ -2,6 +2,13 @@
 
 ## 0.9.0 (unreleased)
 
+- Fixed FP16 division by small nonzero values. For example, dividing a
+  zero row by its maximum plus `1e-6` now returns zeros. Gradients for
+  broadcast operands are summed in float32 before rounding to FP16.
+- CUDA now computes FP16 division with a float32 reciprocal, rounding
+  only the quotient. This also fixes spurious infinities and NaNs in
+  elementwise division. Long chains of distinct divisors and computing
+  both gradients alongside the quotient can run slower.
 - **Behavior change** for integer tensors. Division by zero returns zero
   and the remainder is the numerator. The smallest signed integer divided
   by `-1` wraps to itself with remainder zero. These cases no longer

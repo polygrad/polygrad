@@ -362,10 +362,10 @@ static PolyUOp *poly_lgamma_forward_lanczos(PolyCtx *ctx, PolyUOp *x, PolyDType 
 
 PolyUOp *poly_uop_div(PolyCtx *ctx, PolyUOp *a, PolyUOp *b) {
   if (!poly_uop_broadcasted_pair(ctx, &a, &b)) return NULL;
-  /* Current ElementwiseMixin.div keeps true division at tensor/UOp stage as
-   * MUL(a, RECIPROCAL(b)); FDIV is introduced only by backend decomposition
-   * when supported (mixin/elementwise.py:225-252,
-   * codegen/decomp/op.py:133-136). */
+  /* A half reciprocal can overflow even when a/b fits. Keep the divisor
+   * intact across broadcast staging and through differentiation. */
+  if (poly_dtype_eq(a->dtype, POLY_FLOAT16) || poly_dtype_eq(b->dtype, POLY_FLOAT16))
+    return poly_uop_alu2(ctx, POLY_OP_FDIV, a, b);
   if (poly_dtype_is_int(a->dtype) || poly_dtype_is_bool(a->dtype))
     a = poly_uop_cast(ctx, a, poly_dtype_strong(POLY_WEAKFLOAT));
   PolyUOp *reciprocal = b ? poly_uop_alu1(ctx, POLY_OP_RECIPROCAL, b) : NULL;
