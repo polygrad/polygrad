@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 (unreleased)
+## 0.9.0
 
 - Rebuild native extensions, Node addons and Wasm modules for C ABI 110.
   The public `PolyTensor` layout now includes gradient and parameter state.
@@ -15,6 +15,11 @@
 - Fixed nonfinite sigmoid gradients and probability binary cross-entropy
   at saturation. Some single-layer FP16 loss and gradient workloads can
   run slower.
+- WebGPU now splits combined reductions when the kernel would exceed
+  the device's storage buffer limit.
+- Keep successive multiplications separate when combining their scale
+  factors would produce a subnormal value, zero or infinity. This also
+  prevents WebGPU shader compilers from recombining those factors.
 - Fixed inaccurate float32 sums, means and gradients for large reductions
   that could not be split evenly. A sum of ones could stop growing
   at 16,777,216. The default scheduler now splits these reductions when
@@ -25,6 +30,9 @@
   moment could round to zero and cause an oversized update.
 - LARS and LAMB compute norms of FP16 inputs in FP32 to prevent overflow
   on large layers. Parameter storage stays in FP16.
+- Adam, AdamW and LAMB can replace two FP32 divisions with one when the
+  bias correction and epsilon keep the combined denominator in the normal
+  range. This can change the last few bits of an update.
 - Fixed FP16 division by small nonzero values. For example, dividing a
   zero row by its maximum plus `1e-6` now returns zeros. Gradients for
   broadcast operands are summed in float32 before rounding to FP16.

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.9.0
+
+If you set `POLY_LIB`, update the shared library with the package. Rebuild
+native extensions for C ABI 110. The frontend revision remains 1.
+
+- Updated the Tinygrad reference to v0.15.0. Conditional kernel loops
+  (`BACKEDGE`) remain unsupported.
+- **Behavior change** for integer tensors. With a zero divisor, `//`
+  returns zero and `%` returns the numerator. The smallest signed integer
+  divided by `-1` wraps to itself with remainder zero. These operations
+  no longer raise an execution error.
+- Repeated calls to a precompiled function now return independent results.
+  Bound scalar arguments update on JIT replay. Nested precompiled calls,
+  `svd()` and custom kernel gradients work inside functions.
+- Fixed nonfinite sigmoid gradients and `binary_crossentropy` at saturation.
+  Some single-layer FP16 loss and gradient workloads can run slower.
+- Fixed large float32 sums, means and gradients that could stop accumulating
+  at 16,777,216 when no exact split was available.
+- Fixed FP16 division by tiny nonzero values and large scalar constants.
+  CUDA rounds the quotient once. Long chains of tensor divisions can run slower.
+- Preserve separate multiplications when combining scale factors would
+  lose precision in the subnormal range, underflow to zero or overflow.
+- Adam, AdamW and LAMB promote FP16 gradients before computing FP32
+  moments. They combine FP32 divisions when the denominator stays in the
+  normal range, which can change rounding. LARS and LAMB compute FP16
+  parameter and update norms in FP32.
+- Saved programs with integer division or remainder use PGPM 11. The
+  portable model format is unchanged.
+
 ## 0.8.3
 
 If you set `POLY_LIB`, update the shared library with the package. The

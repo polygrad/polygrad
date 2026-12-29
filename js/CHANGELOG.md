@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0
+
+Upgrade custom native addons and Wasm builds with the JavaScript package.
+The bindings require C ABI 110 and frontend revision 1.
+
+- Updated the Tinygrad reference to v0.15.0. Conditional kernel loops
+  (`BACKEDGE`) remain unsupported.
+- **Behavior change** for integer tensors. With a zero divisor,
+  `floorDiv` returns zero and `mod` returns the numerator. The smallest
+  signed integer divided by `-1` wraps to itself with remainder zero.
+  These operations no longer raise an execution error.
+- Repeated calls to a precompiled function now return independent results.
+  Bound scalar arguments update on JIT replay.
+- WebGPU now splits combined reductions when the kernel would exceed
+  the device's storage buffer limit.
+- Fixed large float32 sums, means and gradients that could stop accumulating
+  at 16,777,216 when no exact split was available. WebGPU uses float32
+  partial sums, so rounding can still vary by device.
+- Fixed nonfinite sigmoid gradients and `binaryCrossEntropy` at saturation.
+  Some single-layer FP16 loss and gradient workloads can run slower.
+- Fixed FP16 division by tiny nonzero values and large scalar constants.
+  CUDA rounds the quotient once. Long chains of tensor divisions can run slower.
+- Preserve separate multiplications when combining scale factors would
+  produce a subnormal value, zero or infinity, including in WebGPU shaders.
+- Adam, AdamW and LAMB promote FP16 gradients before computing FP32
+  moments. They combine FP32 divisions when the denominator stays in the
+  normal range, which can change rounding. LARS and LAMB compute FP16
+  parameter and update norms in FP32.
+- Saved programs with integer division or remainder use PGPM 11. The
+  portable model format is unchanged.
+
 ## 0.8.3
 
 Upgrade custom native addons and Wasm builds together with the JavaScript
