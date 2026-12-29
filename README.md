@@ -367,9 +367,11 @@ you write the expression. It schedules pending work when you request
 the result. This path does not require a separate placement step.
 
 An unevaluated expression can observe later writes to its inputs. To log
-the loss for a training step, build its gradients first and read the loss
-before updating the parameters. Realize a clone before changing its source
-if you need a snapshot.
+the loss that produced the gradients, call `loss.backward()` and then
+`loss.realize(*opt.schedule_step())`. This applies one optimizer step.
+For an example that also scores the updated weights, see
+[when to read the loss](py/README.md#when-to-read-the-loss).
+Realize a clone before changing its source if you need a snapshot.
 
 When two weights start from the same calculation, register them before
 building the loss. For example, after `a, b = base * .5, base * .5`, pass

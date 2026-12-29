@@ -315,7 +315,7 @@ Reading `w.grad` again after the step can recompute it using the updated
 weights, even if you read it earlier. To keep the gradient on the device,
 call `w.grad.realize()` before the step.
 
-Read `loss.item()` before `optimizer.step()` to log the value for this step.
+After backward, [choose when to read the loss](#when-to-read-the-loss).
 A pending expression can see later parameter updates.
 Use `x.clone().realize()` before modifying `x` to save a snapshot.
 
@@ -328,6 +328,47 @@ The probability derivative includes loss scaling and sums over broadcast
 dimensions. If it overflows float16, this loss contributes zero at that
 input. Float32 overflow saturates at the largest finite magnitude.
 Explicit casts and sums across separate losses can still overflow.
+
+### When to read the loss
+
+For the **loss that produced the gradients**, call `backward()` first,
+then realize the loss and the scheduled updates together. This lets the
+scheduler reuse the forward calculation. Calling `opt.step()` as well
+would apply a second update.
+
+To **score the updated weights** in this two-layer example, call
+`opt.step()` first. The hidden activation `h`, prediction `p` and loss
+are still pending. Requesting all three together lets the scheduler
+store both matrix products instead of repeating them inside the scalar
+loss reduction.
+
+```python
+from polygrad import Context, Tensor
+from polygrad.nn.optim import SGD
+
+def example(score_after):
+    a, b = Tensor([[1.0]]), Tensor([[1.0]])
+    opt = SGD([a, b], lr=0.25)
+    x, y = Tensor([[1.0]]), Tensor([[0.0]])
+    opt.zero_grad()
+    h = (x @ a).relu()
+    p = h @ b
+    loss = (p - y).square().mean()
+    loss.backward()
+    if score_after:
+        opt.step()
+        return loss.realize(h, p)
+    return loss.realize(*opt.schedule_step())
+
+with Context(TRAINING=1):
+    assert example(False).item() == 1.0
+    assert example(True).item() == 0.0625
+```
+
+Each call starts with fresh weights. A prediction realized before the
+update keeps its old value. In that case run the forward pass again to
+evaluate the updated model. For JIT, choose the logging mode before
+capture.
 
 ### Write a training loop
 
@@ -355,9 +396,9 @@ with Context(TRAINING=1):
     for step in range(100):
         opt.zero_grad()
         loss = (model(x) - y).square().mean()
+        loss.backward()
         if step in (0, 99):
             print(loss.item())
-        loss.backward()
         opt.step()
 ```
 
