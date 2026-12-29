@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-143",
+      "status": "approved",
+      "stages": ["rangeify"],
+      "area": "Storage bindings for combined WebGPU reductions",
+      "tinygrad": "The elementwise split leaves two sums of five arrays in a single WebGPU kernel with eleven storage bindings, including the output.",
+      "polygrad": "Apply the normal split first. If a WebGPU join still exceeds the configured or device limit, stage the direct reduction that leaves the fewest distinct bindings. Count shared inputs once. Use eight bindings for offline scheduling.",
+      "rationale": "A device with eight or ten bindings rejects this kernel. Preserve schedules that already fit. No graph or numerical mismatch is waived.",
+      "approval": "User approved the WebGPU reduction correction with the normal split first on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/rangeify.py:count_buffers", "src/schedule/rangeify.c:poly_limit_bufs", "src/runtime_webgpu.c:poly_webgpu_storage_buffer_limit", "test/test_rangeify.c:webgpu_combined_reductions_fit_storage_bindings", "js/test/test_tensor.js:checkReductionBindings"],
+      "close_when": "The pin schedules combined reductions within the WebGPU binding limit without extra splits in fitting kernels."
+    },
+    {
       "id": "PG-DIV-142",
       "status": "approved",
       "stages": ["vocabulary"],

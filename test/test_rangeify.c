@@ -7039,6 +7039,40 @@ TEST(rangeify, limit_bufs_cpu_default_below_limit) {
   PASS();
 }
 
+TEST(rangeify, webgpu_combined_reductions_fit_storage_bindings) {
+  /* The normal split of a seven-term scalar sum already leaves room for
+   * a six-input reduction. Two reductions may need one or both staged. */
+  const struct {
+    int inputs[2], rhs_size, kernels;
+  } cases[] = {{{3, 4}, 4, 1}, {{6, 7}, 1, 2}, {{5, 7}, 4, 2}, {{7, 5}, 4, 2}, {{7, 7}, 4, 3}};
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *sums[2];
+    for (int j = 0; j < 2; j++) {
+      int size = j ? cases[i].rhs_size : 3;
+      PolyUOp *acc = NULL;
+      for (int k = 0; k < cases[i].inputs[j]; k++) {
+        PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, size, POLY_DEVICE_WEBGPU);
+        acc = acc ? poly_uop_add(ctx, acc, x) : x;
+      }
+      sums[j] = size == 1 ? acc : poly_uop_sum_reduce(ctx, acc, 0, 1);
+    }
+    PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_WEBGPU);
+    PolyUOp *sum = poly_uop_add(ctx, sums[0], sums[1]);
+    PolyUOp *store = poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, out, sum, poly_arg_none());
+    PolyUOp *sink = poly_uop1(ctx, POLY_OP_SINK, POLY_VOID, store, poly_arg_none());
+    PolyUOp *linear = poly_test_create_linear(ctx, sink);
+    ASSERT_NOT_NULL(linear);
+    int kernels = linear->n_src, bindings = 0;
+    for (int k = 0; k < kernels; k++)
+      if (linear->src[k]->n_src - 1 > bindings) bindings = linear->src[k]->n_src - 1;
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(bindings <= 8);
+    ASSERT_INT_EQ(kernels, cases[i].kernels);
+  }
+  PASS();
+}
+
 TEST(rangeify, limit_bufs_webgpu_division_has_eight_data_bindings) {
   RangeifyEnvSave limit = rangeify_save_env("POLY_MAX_KERNEL_BUFFERS");
   unsetenv("POLY_MAX_KERNEL_BUFFERS");

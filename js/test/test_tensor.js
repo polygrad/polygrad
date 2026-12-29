@@ -1639,6 +1639,25 @@ async function runTensorTests(pg, createRuntime) {
     finally { if (output) output.dispose(); source.dispose() }
     assert(rejected, 'failed cast became a zero Tensor')
   })
+
+  async function checkReductionBindings(rt) {
+    for (const [a, b] of [[4, 4], [5, 4], [6, 5]]) {
+      const inputs = Array.from({length: a + b}, (_, i) =>
+        new rt.Tensor(new Float32Array(i < a ? 3 : 4).fill(1)))
+      await inputs[0].realizeAsync(...inputs.slice(1))
+      const sum = xs => xs.reduce((x, y) => x.add(y)).sum()
+      const before = rt.stats().coreStats.kernelCount
+      const out = sum(inputs.slice(0, a)).add(sum(inputs.slice(a)))
+      assertClose(await out.toArrayAsync(), [3 * a + 4 * b], 0)
+      const limit = rt.device === 'webgpu'
+        ? rt._core.Module.__polygradWebGpuState.device.limits.maxStorageBuffersPerShaderStage : Infinity
+      const expected = a + b + 1 <= limit ? 1 : 2
+      assert(rt.stats().coreStats.kernelCount - before === expected, 'unexpected reduction split at ' + limit)
+      for (const t of [...inputs, out]) t.dispose()
+    }
+  }
+  await test('combined reductions respect storage bindings', isolatedRuntime(checkReductionBindings))
+
   await test('execution scalar reductions and virtual oneHot', async () => {
     for (const axis of [0, -1]) {
       const x = new Tensor(2.0, { dtype: 'float32' })
@@ -1904,6 +1923,7 @@ async function runTensorTests(pg, createRuntime) {
       const dev = rt._core.Module.__polygradWebGpuState.device
       assert(requestedLimit === 8 && dev.limits.maxStorageBuffersPerShaderStage === 8,
         'expected WebGPU device capped at maxStorageBuffersPerShaderStage=8, got ' + dev.limits.maxStorageBuffersPerShaderStage)
+      await checkReductionBindings(rt)
       const mk = vals => new rt.Tensor(new Int32Array(vals))
       const a0 = mk([10, 20, 30, 40]), a1 = mk([1, 2, 3, 4]), a2 = mk([2, 2, 2, 2])
       const a3 = mk([3, 3, 3, 3]), a4 = mk([4, 4, 4, 4]), a5 = mk([5, 5, 5, 5])

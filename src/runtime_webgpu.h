@@ -12,6 +12,7 @@ extern "C" {
 /* C equivalent of Tinygrad Target.arch membership for shader-f16. */
 bool poly_webgpu_supports_float16(void);
 bool poly_webgpu_supports_timing(void);
+int poly_webgpu_storage_buffer_limit(void);
 
 #ifdef __EMSCRIPTEN__
 /* Nested scopes share an encoder. The outer end submits or discards pending

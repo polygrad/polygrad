@@ -10,6 +10,7 @@
 #include "ctx.h"
 #include "hashmap.h"
 #include "device.h"
+#include "runtime_webgpu.h"
 #include "codegen/simplify.h"
 #include "mixin/movement.h"
 #include "uop/movement.h"
@@ -2974,8 +2975,8 @@ static bool limit_bufs_boundary(const PolyUOp *u) {
          u->op == POLY_OP_MSELECT || u->op == POLY_OP_MSTACK;
 }
 
-static int poly_limit_bufs_count(PolyUOp *root) {
-  int cap = 32;
+static int poly_limit_bufs_count(PolyUOp *const *src, int n, int staged) {
+  int cap = n > 32 ? n : 32;
   PolyUOp **stack = limit_bufs_realloc(NULL, (size_t)cap * sizeof(*stack));
   PolyMap *visited = poly_map_new(64);
   if (!stack || !visited) {
@@ -2984,9 +2985,12 @@ static int poly_limit_bufs_count(PolyUOp *root) {
     return -1;
   }
   int top = 0;
-  int count = 0;
+  /* A staged operand replaces its inputs with one binding. Count shared
+   * inputs through each of the other operands as usual. */
+  int count = staged >= 0;
 
-  stack[top++] = root;
+  for (int i = n - 1; i >= 0; i--)
+    if (i != staged) stack[top++] = src[i];
   while (top > 0) {
     PolyUOp *u = stack[--top];
     if (rmap_get(visited, u)) continue;
@@ -3238,15 +3242,16 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
         if (ns != ns_buf) free(ns);
         continue;
       }
-      int buf_count = poly_limit_bufs_count(check_node);
+      int buf_count = poly_limit_bufs_count(ns, n_src, -1);
       /* Python raises on failed traversal/allocation. An unknown count is
        * not evidence that this kernel satisfies the device argument limit. */
       if (buf_count < 0) goto fail_node;
 
       if (buf_count >= max_bufs) {
-        bool any_wrapped = false;
+        bool any_wrapped = false, has_reduce = false;
         for (int i = 0; i < n_src; i++) {
           PolyUOp *s = ns[i];
+          has_reduce |= s->op == POLY_OP_REDUCE;
           if (!poly_opset_has(POLY_GROUP_ELEMENTWISE, s->op)) continue;
           PolyUOp *source_device;
           if (!poly_try_bufferize_device_hint(ctx, s, &source_device)) goto fail_node;
@@ -3257,10 +3262,33 @@ static PolyUOp *poly_limit_bufs(PolyCtx *ctx, PolyUOp *sink) {
           any_wrapped = true;
         }
 
-        if (any_wrapped) {
-          result = poly_uop_replace_src(ctx, u, ns);
-          if (!result) goto fail_node;
+        /* Keep the normal elementwise split. Only stage a reduction if the
+         * remaining join (including its output) cannot run on this device. */
+        if (has_reduce && limit_bufs_is_webgpu(root_device)) {
+          if (!poly_get_max_kernel_buffers()) max_bufs = poly_webgpu_storage_buffer_limit();
+          if (any_wrapped) buf_count = poly_limit_bufs_count(ns, n_src, -1);
+          if (buf_count < 0) goto fail_node;
+          while (buf_count >= max_bufs) {
+            /* Choose the cut that leaves the fewest bindings. Staging the
+             * smaller side first can force a second cut on the larger one. */
+            int pick = -1, fewest = INT_MAX;
+            for (int i = 0; i < n_src; i++) {
+              if (ns[i]->op != POLY_OP_REDUCE) continue;
+              int remaining = poly_limit_bufs_count(ns, n_src, i);
+              if (remaining < 0) goto fail_node;
+              if (remaining < fewest) {
+                fewest = remaining;
+                pick = i;
+              }
+            }
+            if (pick < 0) break;
+            ns[pick] = limit_bufs_stage(ctx, ns[pick], root_device, &next_range);
+            if (!ns[pick]) goto fail_node;
+            any_wrapped = true;
+            buf_count = fewest;
+          }
         }
+        src_changed |= any_wrapped;
       }
     }
 

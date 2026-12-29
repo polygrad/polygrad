@@ -12,6 +12,10 @@ bool poly_webgpu_supports_timing(void) {
   return false;
 }
 
+int poly_webgpu_storage_buffer_limit(void) {
+  return 8;
+}
+
 #else
 
 #include "codegen/codegen.h"
@@ -119,6 +123,11 @@ EM_JS(int, js_webgpu_batch_end, (int success, PolyDiagnostic *diagnostic), {
 EM_JS(int, js_webgpu_supports_float16, (), {
   const st = Module.__polygradWebGpuState;
   return st && st.hasShaderF16 ? 1 : 0;
+})
+
+EM_JS(int, poly_webgpu_storage_buffer_limit, (), {
+  const st = Module.__polygradWebGpuState;
+  return st && st.device ? st.device.limits.maxStorageBuffersPerShaderStage : 8;
 })
 
 EM_JS(int, js_webgpu_supports_timing, (), {
