@@ -12452,26 +12452,28 @@ TEST(codegen, linearize_honors_tuple_order) {
   PASS();
 }
 
-TEST(codegen, wasm_orders_offsets_and_casts_numerically) {
+TEST(codegen, linearize_orders_offsets_and_casts_by_device) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *four = poly_uop_const_int(ctx, 4), *ten = poly_uop_const_int(ctx, 10);
-  PolyUOp *src[] = {ten, four};
-  PolyUOp *sink = poly_test_kernel_sink(ctx, src, 2, "offsets");
-  int n = 0;
-  PolyUOp **linear = poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_WASM, &n);
-  bool ok = linear && n == 3 && linear[0] == four && linear[1] == ten;
-  free(linear);
+  PolyUOp *offsets = poly_test_kernel_sink(ctx, (PolyUOp *[]){ten, four}, 2, "offsets");
   PolyUOp *zero = poly_uop0(ctx, POLY_OP_CONST, POLY_WEAKFLOAT, poly_arg_float(0.0));
   PolyUOp *i = poly_uop1(ctx, POLY_OP_CAST, POLY_INT32, four, poly_arg_dtype(POLY_INT32));
   PolyUOp *f = poly_uop1(ctx, POLY_OP_CAST, POLY_FLOAT32, zero, poly_arg_dtype(POLY_FLOAT32));
-  PolyUOp *casts[] = {i, f};
-  sink = poly_test_kernel_sink(ctx, casts, 2, "casts");
-  linear = poly_linearize(ctx, sink, &n);
-  ok &= linear && n == 5 && linear[1] == f && linear[3] == i;
-  free(linear);
-  linear = poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_WASM, &n);
-  ok &= linear && n == 5 && linear[1] == i && linear[3] == f;
-  free(linear);
+  PolyUOp *casts = poly_test_kernel_sink(ctx, (PolyUOp *[]){i, f}, 2, "casts");
+  const PolyDevice devices[] = {
+      POLY_DEVICE_CPU, POLY_DEVICE_CUDA, POLY_DEVICE_WASM, POLY_DEVICE_X86};
+  bool ok = true;
+  for (size_t j = 0; j < sizeof(devices) / sizeof(*devices); j++) {
+    bool numeric = devices[j] == POLY_DEVICE_WASM || devices[j] == POLY_DEVICE_X86;
+    int n = 0;
+    PolyUOp **linear = poly_do_linearize_for_device(ctx, offsets, devices[j], &n);
+    ok &= linear && n == 3 && linear[0] == (numeric ? four : ten) &&
+          linear[1] == (numeric ? ten : four);
+    free(linear);
+    linear = poly_do_linearize_for_device(ctx, casts, devices[j], &n);
+    ok &= linear && n == 5 && linear[1] == (numeric ? i : f) && linear[3] == (numeric ? f : i);
+    free(linear);
+  }
   poly_ctx_destroy(ctx);
   ASSERT_TRUE(ok);
   PASS();

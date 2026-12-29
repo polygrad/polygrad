@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-28",
+  "reviewed_on": "2026-12-29",
   "basis": "Clang 14 text paths for 107 units. The v0.15 compiler port shifts unchanged diagnostic sites.",
   "context": {
     "sources": [
@@ -146,7 +146,7 @@
       "src/codegen/late/coalesce.h": "c937262572c3471e3a144c9fe1bebdc0e825b8e3a81ef634ea828b3447948021",
       "src/codegen/late/gater.c": "d300bf0c96321757334378c4995ada390d37f1eeebb0e70b0719b037159c25f3",
       "src/codegen/late/gater.h": "072549cb018caf3a9c35a1ff191509ce7fe3a13003dfa0273e8853dfe02e3cf3",
-      "src/codegen/late/linearizer.c": "ca9c7eec7b829baa905968340fbf221590c153f0878232cce329b9a4d8f77a71",
+      "src/codegen/late/linearizer.c": "6576b9fbed9efbee8d8962cdfeb772525071d23087f0932099f3cea50d6b0010",
       "src/codegen/late/linearizer.h": "05c976ff80745ceea167c0406267e463f52a81783c9579116e423bde0cd826e1",
       "src/codegen/opt/scheduler.h": "6da15f3b373a3de42268bf2483a243dfab44fb22f99d9829fcd0bc60fdb59489",
       "src/codegen/opt/tc.c": "9b706234391856ac85afe68f6c87aaff3e10bd82bbb59be2ef895cf22858657d",
@@ -263,7 +263,7 @@
       "src/renderer/cstyle.c": "9a0db6ec9d536115bc676ce1587d6e2d253a144db237fd983c489b6760898ad7",
       "src/renderer/cstyle.h": "f4a80eda5a1aa226b46cc805249c89ad72e58eba8aa4488cceef15321cc5c2f0",
       "src/renderer/cuda.c": "7b11b6845f22ba814f625f04ebac822c6c3e0b1b36add206193985401e23f4e1",
-      "src/renderer/isa/x86.c": "2403c33203c623c89a6a07cf709b6bca28a1fb39c49abe264141ecf8c0c1de26",
+      "src/renderer/isa/x86.c": "de47f8f316bb3bd8379a9f53ebc3b323ad519c184058fb0532d5c356da80e62b",
       "src/renderer/isa/x86.h": "29b26af180f72fa22b57cc37f315a069f108502306eabd15e2e3e581cb9ca84c",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "71c75d9c5418602f04d21034dd75296e2236ae27017159eb2471f06d0f98a1db",

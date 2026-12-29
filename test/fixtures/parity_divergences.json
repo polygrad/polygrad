@@ -108,13 +108,13 @@
       "id": "PG-DIV-138",
       "status": "approved",
       "stages": ["linearize"],
-      "area": "Wasm integer literals and cast types",
+      "area": "Wasm and X86 integer literals and cast types",
       "tinygrad": "v0.15 orders integer and dtype arguments by their printed representation, placing offset 12 before 2.",
-      "polygrad": "Use numeric integer and dtype keys when breaking ties in Wasm linearization. Keep v0.15 representation ordering on other targets.",
-      "rationale": "Numeric ordering restores adjacent reads and the existing Wasm matrix multiplication modules. It does not change arithmetic or reorder dependencies.",
-      "approval": "User approved both numeric keys for Wasm on 2026-12-28 after paired measurements and module comparisons.",
-      "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py:tuplize", "src/codegen/late/linearizer.c:compute_tuplize_ranks", "test/test_codegen.c:wasm_orders_offsets_and_casts_numerically"],
-      "close_when": "The shared ordering preserves Wasm load order and performance without target-specific keys."
+      "polygrad": "Break linearization ties by numeric integer and dtype keys on Wasm and X86. Keep v0.15 representation ordering on other targets.",
+      "rationale": "Numeric ordering keeps adjacent loads together in Wasm matrix multiplication and X86 training kernels. Arithmetic and dependency order are unchanged.",
+      "approval": "User approved both keys on Wasm on 2026-12-28 and on X86 on 2026-12-29 subject to matched timing and correctness checks.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/ops.py:tuplize", "src/codegen/late/linearizer.c:compute_tuplize_ranks", "src/renderer/isa/x86.c:poly_linearize_x86_rewritten", "test/test_codegen.c:linearize_orders_offsets_and_casts_by_device"],
+      "close_when": "Shared ordering preserves load order and performance on Wasm and X86 without target-specific keys."
     },
     {
       "id": "PG-DIV-137",

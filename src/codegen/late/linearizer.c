@@ -822,7 +822,7 @@ static int tuplize_cmp_idx(TuplizeCmpCtx *tc, int ai, int bi) {
   if (ao != bo) {
     ret = ao < bo ? -1 : 1;
   } else {
-    /* Decimal order interleaves adjacent Wasm vector loads (12 before 4). */
+    /* Text order interleaves adjacent Wasm and X86 loads (12 before 4). */
     bool repr = !tc->numeric_keys && (a->op == POLY_OP_CONST || a->arg.kind == POLY_ARG_DTYPE);
     int ac = arg_cmp(a->arg, b->arg, repr, &tc->failed);
     if (ac != 0) {
@@ -892,7 +892,10 @@ static int *compute_tuplize_ranks(PolyUOp **topo, int n, IntMap *idx, PolyDevice
     order[i] = i;
 
   TuplizeCmpCtx tc = {
-      .topo = topo, .idx = idx, .memo = &memo, .numeric_keys = device == POLY_DEVICE_WASM};
+      .topo = topo,
+      .idx = idx,
+      .memo = &memo,
+      .numeric_keys = device == POLY_DEVICE_WASM || device == POLY_DEVICE_X86};
   stable_sort_indices(order, tmp, 0, n, tuplize_after, &tc);
 
   /* tinygrad enumerates the stable sorted list directly:

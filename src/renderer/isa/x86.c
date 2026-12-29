@@ -5553,7 +5553,7 @@ PolyUOp **poly_linearize_x86_rewritten(PolyCtx *ctx, PolyUOp *sink, int *n_out) 
     return NULL;
   }
   int n_base = 0;
-  PolyUOp **base = poly_do_linearize(ctx, sink, &n_base);
+  PolyUOp **base = poly_do_linearize_for_device(ctx, sink, POLY_DEVICE_X86, &n_base);
   if (!base) {
     if (n_out) *n_out = 0;
     return NULL;
