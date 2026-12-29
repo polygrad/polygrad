@@ -13,8 +13,18 @@
   replay. Nested precompiled calls, SVD and custom kernel gradients work
   inside functions.
 - Fixed nonfinite sigmoid gradients and probability binary cross-entropy
-  at saturation. Some single-layer FP16 loss and gradient workloads and
-  CUDA tanh training steps can run slower.
+  at saturation. Some single-layer FP16 loss and gradient workloads can
+  run slower.
+- Fixed inaccurate float32 sums, means and gradients for large reductions
+  that could not be split evenly. A sum of ones could stop growing
+  at 16,777,216. The default scheduler now splits these reductions when
+  the shape is known and the split fits the memory budget. WebGPU uses
+  float32 partial sums, so rounding can still vary by device.
+- Adam, AdamW and LAMB now promote FP16 gradients before computing FP32
+  moments. Previously a small gradient's contribution to the second
+  moment could round to zero and cause an oversized update.
+- LARS and LAMB compute norms of FP16 inputs in FP32 to prevent overflow
+  on large layers. Parameter storage stays in FP16.
 - Fixed FP16 division by small nonzero values. For example, dividing a
   zero row by its maximum plus `1e-6` now returns zeros. Gradients for
   broadcast operands are summed in float32 before rounding to FP16.
