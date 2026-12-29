@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-144",
+      "status": "approved",
+      "stages": ["renderer-source"],
+      "area": "CUDA products shared within one conditional sum",
+      "tinygrad": "CStyleLanguage gives a product with two uses its own temporary, even if both uses occur in the same arm of a WHERE.",
+      "polygrad": "On CUDA, inline a scalar FP32 product used exactly twice in one WHERE arm through single-use additions. Keep a temporary for other consumers, explicit SSA or excessive expression depth.",
+      "rationale": "NVRTC can predicate the product without regrouping additions. Adding both square contributions first can overflow before an existing gradient cancels one of them. No graph, arithmetic, scheduling or value difference is allowed.",
+      "approval": "User approved the CUDA-only rendering change after verification on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py:CStyleLanguage._render", "src/renderer/cuda.c:poly_render_cuda_for_runner", "test/test_cuda.c:repeated_product_in_one_selection_arm", "py/tests/test_correctness.py:test_square_gradient_with_existing_contribution"],
+      "close_when": "The pin or CUDA compiler keeps shared products conditional with equivalent performance and unchanged gradient order."
+    },
+    {
       "id": "PG-DIV-143",
       "status": "approved",
       "stages": ["rangeify"],

@@ -6147,8 +6147,8 @@ class TestMatmulAndLoss:
         expected_half = [[[[0.3837890625, 0.47314453125],
                            [0.65185546875, 0.7412109375]]]]
         expected_half_float = expected_float
-        if x.device == 'X86':
-            # Pinned x86.extra_matcher rounds each half ALU through float32.
+        if x.device in ('X86', 'CUDA'):
+            # Both round the half products before float32 accumulation.
             expected_half = [[[[0.3837890625, 0.47314453125],
                                [0.6513671875, 0.7412109375]]]]
             expected_half_float = [[[[0.3837890625, 0.47314453125],
@@ -7460,7 +7460,7 @@ class TestMaterializationParity:
         np.testing.assert_allclose(x.numpy(), [9.0])
 
     def test_to_keeps_separate_realized_same_logical_occurrences(self):
-        a = Tensor([1.0]).realize()
+        a = Tensor([1.0], device='cpu').realize()
         x1 = (a + 1).realize()
         x2 = (a + 1).realize()
         assert x1.uop.buffer != x2.uop.buffer

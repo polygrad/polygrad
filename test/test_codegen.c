@@ -3507,6 +3507,31 @@ TEST(codegen, cuda_render_parameter_inventory_is_not_fixed_at_64) {
   PASS();
 }
 
+TEST(codegen, cuda_closes_all_nested_ranges) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  enum { N = 129 };
+  PolyUOp *ops[2 * N + 1];
+  ops[0] = poly_uop0(ctx, POLY_OP_CONST, POLY_INT32, poly_arg_int(2));
+  for (int i = 1; i <= N; i++)
+    ops[i] = poly_uop1(ctx, POLY_OP_RANGE, POLY_INT32, ops[0], poly_arg_range(i, POLY_AXIS_LOOP));
+  for (int i = 1; i <= N; i++)
+    ops[N + i] =
+        poly_uop2(ctx, POLY_OP_END, POLY_VOID, ops[N + i - 1], ops[N + 1 - i], poly_arg_none());
+  char *source = poly_render_cuda(ctx, ops, 2 * N + 1, "nested", 1);
+  ASSERT_NOT_NULL(source);
+  int depth = 0, loops = 0;
+  for (char *p = source; *p; p++) {
+    depth += (*p == '{') - (*p == '}');
+    loops += strncmp(p, "for (", 5) == 0;
+  }
+  free(source);
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(loops, N);
+  ASSERT_INT_EQ(depth, 0);
+  PASS();
+}
+
 TEST(codegen, cuda_render_failure_releases_owned_scratch) {
   /* C cleanup for CStyleLanguage._render's rejected WMMA. Include a named
    * parameter so failure must release both parameter strings and scratch. */
@@ -3519,6 +3544,12 @@ TEST(codegen, cuda_render_failure_releases_owned_scratch) {
   char *failed = poly_render_cuda(ctx, ops, 2, "rejected", 1);
   bool rejected = !failed;
   free(failed);
+  PolyUOp *args[] = {NULL, shape};
+  PolyUOp index = {.op = POLY_OP_INDEX, .dtype = POLY_FLOAT32, .src = args, .n_src = 2};
+  ops[1] = &index;
+  ASSERT_TRUE(poly_render_cuda(ctx, ops, 2, "missing_operand", 1) == NULL);
+  ops[1] = NULL;
+  ASSERT_TRUE(poly_render_cuda(ctx, ops, 2, "missing_node", 1) == NULL);
   char *retry = poly_render_cuda(ctx, ops, 1, "retry", 1);
   bool recovered = retry && strstr(retry, "__launch_bounds__(1) retry(");
   free(retry);

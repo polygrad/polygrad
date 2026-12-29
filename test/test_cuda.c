@@ -768,6 +768,34 @@ TEST_BACKEND(cuda, vector_local_shrink_load_store_use_typed_lvalue) {
   PASS();
 }
 
+TEST_BACKEND(cuda, repeated_product_in_one_selection_arm) {
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_NOT_NULL(ctx);
+  PolyUOp *a = poly_uop_const_typed(ctx, POLY_FLOAT32, 0.5);
+  PolyUOp *b = poly_uop_const_typed(ctx, POLY_FLOAT32, 0.25);
+  PolyUOp *cond = poly_uop2(ctx, POLY_OP_CMPLT, POLY_BOOL, a, b, poly_arg_none());
+  PolyUOp *t = poly_uop_mul(ctx, a, b);
+  PolyUOp *part = poly_uop_add(ctx, a, t);
+  PolyUOp *sum = poly_uop_add(ctx, part, t);
+  /* A shared product can stay inside either arm. A second consumer of
+   * the product or its partial sum requires the original temporary. */
+  PolyUOp *other[] = {b, a, t, part};
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *yes = i == 1 ? other[i] : sum, *no = i == 1 ? sum : other[i];
+    PolyUOp *select = poly_uop3(ctx, POLY_OP_WHERE, POLY_FLOAT32, cond, yes, no, poly_arg_none());
+    PolyUOp *ops[] = {a, b, cond, t, part, sum, select};
+    char *source = poly_render_cuda(ctx, ops, 7, "guarded", 1);
+    ASSERT_NOT_NULL(source);
+    bool local = strstr(source, "(0.5f+(0.5f*0.25f)+(0.5f*0.25f))") != NULL;
+    bool shared = strstr(source, " = (0.5f*0.25f);") != NULL;
+    free(source);
+    ASSERT_INT_EQ(local, i < 2);
+    ASSERT_INT_EQ(shared, i >= 2);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(cuda, half_division_rounds_only_the_quotient) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

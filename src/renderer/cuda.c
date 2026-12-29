@@ -59,52 +59,42 @@ static void csb_puts(CudaStrBuf *sb, const char *s) {
   csb_printf(sb, "%s", s);
 }
 
-/* Pointer → string hash map */
+/* Linear UOps and their emitted expressions share one index. */
+typedef struct {
+  PolyUOp *key;
+  char *expr;
+  int uses, arm;
+} CudaName;
 
 typedef struct {
-  PolyUOp **keys;
-  char **vals;
+  CudaName *entries;
   int cap;
   bool failed;
 } CudaStrMap;
 
-static void csmap_init(CudaStrMap *m, int n) {
-  m->failed = false;
-  m->cap = (n < 4) ? 16 : n * 3;
-  m->keys = calloc(m->cap, sizeof(PolyUOp *));
-  m->vals = calloc(m->cap, sizeof(char *));
+static CudaName *csmap_slot(CudaStrMap *m, PolyUOp *key) {
+  uint32_t h = poly_ptr_hash(key) % m->cap;
+  while (m->entries[h].key && m->entries[h].key != key)
+    h = (h + 1) % m->cap;
+  return &m->entries[h];
 }
 
 static void csmap_set(CudaStrMap *m, PolyUOp *key, char *val) {
-  uint32_t h = poly_ptr_hash(key) % m->cap;
-  while (m->keys[h] && m->keys[h] != key)
-    h = (h + 1) % m->cap;
-  if (m->keys[h] == key) free(m->vals[h]);
-  m->keys[h] = key;
-  m->vals[h] = val;
+  CudaName *slot = csmap_slot(m, key);
+  free(slot->expr);
+  slot->expr = val;
   if (!val) m->failed = true;
 }
 
 static char *csmap_get(CudaStrMap *m, PolyUOp *key) {
-  uint32_t h = poly_ptr_hash(key) % m->cap;
-  while (m->keys[h]) {
-    if (m->keys[h] == key && m->vals[h]) return m->vals[h];
-    if (m->keys[h] == key) break;
-    h = (h + 1) % m->cap;
-  }
+  char *expr = csmap_slot(m, key)->expr;
+  if (expr) return expr;
   if (!m->failed)
     fprintf(stderr, "polygrad: renderer operand has no expression (%s)\n", poly_op_name(key->op));
   m->failed = true;
   /* Keep formatting safe while unwinding; failed maps can never publish source.
    * Unlike a zero fallback, this sentinel is not a rendered value. */
   return "";
-}
-
-static void csmap_destroy(CudaStrMap *m) {
-  for (int i = 0; i < m->cap; i++)
-    if (m->vals[i]) free(m->vals[i]);
-  free(m->keys);
-  free(m->vals);
 }
 
 /* Render helpers */
@@ -428,18 +418,6 @@ static bool cuda_render_wmma_helper(CudaStrBuf *out, PolyCtx *ctx, PolyUOp *wmma
   return true;
 }
 
-static int cuda_child_count(PolyUOp **uops, int n, PolyUOp *needle) {
-  int count = 0;
-  if (!needle) return 0;
-  for (int i = 0; i < n; i++) {
-    PolyUOp *u = uops[i];
-    if (!u) continue;
-    for (int j = 0; j < u->n_src; j++)
-      if (u->src[j] == needle) count++;
-  }
-  return count;
-}
-
 static char *cuda_render_vector_expr(PolyCtx *ctx, CudaStrMap *names, PolyUOp *u) {
   char ctype[128];
   cuda_render_uop_ctype(ctx, u, ctype, sizeof(ctype));
@@ -609,17 +587,6 @@ static char *cuda_render_alu(
   return out.buf;
 }
 
-static int cuda_range_slot(PolyUOp **ranges, int *n_ranges, PolyUOp *r, bool create) {
-  if (!r) return -1;
-  for (int i = 0; i < *n_ranges; i++) {
-    if (ranges[i] == r) return i;
-  }
-  if (!create || *n_ranges >= 128) return -1;
-  ranges[*n_ranges] = r;
-  (*n_ranges)++;
-  return *n_ranges - 1;
-}
-
 /* CUDA Linearizer */
 
 PolyUOp *poly_rewrite_cuda(PolyCtx *ctx, PolyUOp *sink) {
@@ -695,14 +662,14 @@ char *poly_render_cuda_for_runner(
     int *alignment
 ) {
   if (alignment) *alignment = 1;
-  if (!ctx || n < 0 || (n && !uops)) return NULL;
+  if (!ctx || n < 0 || n > INT_MAX / 2 || (n && !uops)) return NULL;
+  CudaStrMap names = {.cap = n ? n * 2 : 1};
+  names.entries = calloc(names.cap, sizeof(*names.entries));
+  if (!names.entries) return NULL;
   CudaStrBuf decls, body, out = {0};
   char *result = NULL;
   csb_init(&decls);
   csb_init(&body);
-
-  CudaStrMap names;
-  csmap_init(&names, n);
 
   char **param_types = NULL, **param_names = NULL;
   int *param_order = NULL;
@@ -712,31 +679,32 @@ char *poly_render_cuda_for_runner(
   int c_val = 0, c_alu = 0, c_cast = 0;
   int depth = 1;
 
-  /* Range liveness tracking */
-  PolyUOp *live_ranges[128];
-  int live_remaining[128];
-  int n_live_ranges = 0;
-  memset(live_ranges, 0, sizeof(live_ranges));
-  memset(live_remaining, 0, sizeof(live_remaining));
-
-  PolyUOp *open_ranges[128];
-  int n_open_ranges = 0;
-  memset(open_ranges, 0, sizeof(open_ranges));
-
-  /* Pre-scan: count range references for liveness */
+  CudaName **open_ranges = NULL;
+  int n_ranges = 0, n_open_ranges = 0;
   for (int i = 0; i < n; i++) {
+    if (!uops[i] || (uops[i]->n_src && !uops[i]->src)) goto cleanup;
+    csmap_slot(&names, uops[i])->key = uops[i];
+  }
+  /* Count uses from consumers to producers. Each WHERE arm has a distinct
+   * nonzero index. Only single-use sums pass it back to their operands. */
+  for (int i = n - 1; i >= 0; i--) {
     PolyUOp *u = uops[i];
+    CudaName *user = csmap_slot(&names, u);
+    int arm = u->op == POLY_OP_ADD && user->uses == 1 ? user->arm : 0;
     if (u->op == POLY_OP_PARAM) param_capacity++;
-    if (u->op == POLY_OP_RANGE) (void)cuda_range_slot(live_ranges, &n_live_ranges, u, true);
-    if (u->op == POLY_OP_END) continue;
+    if (u->op == POLY_OP_RANGE) n_ranges++;
     for (int j = 0; j < u->n_src; j++) {
-      if (u->src[j] && u->src[j]->op == POLY_OP_RANGE) {
-        int ri = cuda_range_slot(live_ranges, &n_live_ranges, u->src[j], true);
-        if (ri >= 0) live_remaining[ri]++;
-      }
+      if (!u->src[j]) goto cleanup;
+      CudaName *src = csmap_slot(&names, u->src[j]);
+      /* END closes a range without reading its index. */
+      if (!src->key || (u->op == POLY_OP_END && src->key->op == POLY_OP_RANGE)) continue;
+      int branch = u->op == POLY_OP_WHERE && j ? 2 * i + j : arm;
+      src->arm = src->uses && src->arm != branch ? 0 : branch;
+      src->uses++;
     }
   }
 
+  if (n_ranges && !(open_ranges = malloc((size_t)n_ranges * sizeof(*open_ranges)))) goto cleanup;
   /* CStyleLanguage collects one entry per PARAM, without a fixed ceiling. */
   param_types = calloc((size_t)param_capacity, sizeof(*param_types));
   param_names = calloc((size_t)param_capacity, sizeof(*param_names));
@@ -751,14 +719,9 @@ char *poly_render_cuda_for_runner(
     /* CStyleLanguage._render skips empty dependency tuples, not value locals. */
     if (u->op == POLY_OP_STACK && u->n_src == 0) continue;
 
-    if (u->op != POLY_OP_END) {
-      for (int j = 0; j < u->n_src; j++) {
-        if (u->src[j] && u->src[j]->op == POLY_OP_RANGE) {
-          int ri = cuda_range_slot(live_ranges, &n_live_ranges, u->src[j], false);
-          if (ri >= 0 && live_remaining[ri] > 0) live_remaining[ri]--;
-        }
-      }
-    }
+    if (u->op != POLY_OP_END)
+      for (int j = 0; j < u->n_src; j++)
+        if (u->src[j]->op == POLY_OP_RANGE) csmap_slot(&names, u->src[j])->uses--;
 
     /* Current cstyle renders GLOBAL PARAMs as pointers and ALU PARAMs as
      * scalar kernel arguments from the same numbered ParamArg sequence. */
@@ -889,36 +852,19 @@ char *poly_render_cuda_for_runner(
         csb_puts(&body, "  ");
       csb_printf(&body, "for (int %s = 0; %s < %s; %s++) {\n", name, name, bound, name);
       depth++;
-      if (n_open_ranges < 128) open_ranges[n_open_ranges++] = u;
+      open_ranges[n_open_ranges++] = csmap_slot(&names, u);
       continue;
     }
 
     /* --- END / ENDIF -------------------------------------------------- */
     if (u->op == POLY_OP_END || u->op == POLY_OP_ENDIF) {
       if (u->op == POLY_OP_END && u->n_src > 1 && u->src[1]->op == POLY_OP_RANGE) {
-        PolyUOp *want = u->src[1];
-        int wi = cuda_range_slot(live_ranges, &n_live_ranges, want, false);
-        if (wi >= 0 && live_remaining[wi] > 0) continue;
-
-        int pos = -1;
-        for (int p = n_open_ranges - 1; p >= 0; p--) {
-          if (open_ranges[p] == want) {
-            pos = p;
-            break;
-          }
-        }
-        if (pos < 0) continue;
-
-        bool can_close = true;
-        for (int p = n_open_ranges - 1; p >= pos; p--) {
-          int oi = cuda_range_slot(live_ranges, &n_live_ranges, open_ranges[p], false);
-          if (oi >= 0 && live_remaining[oi] > 0 && open_ranges[p] != want) {
-            can_close = false;
-            break;
-          }
-        }
-        if (!can_close) continue;
-
+        /* A live inner index prevents closing an enclosing loop. */
+        CudaName *want = csmap_slot(&names, u->src[1]);
+        int pos = n_open_ranges - 1;
+        while (pos >= 0 && open_ranges[pos] != want && !open_ranges[pos]->uses)
+          pos--;
+        if (pos < 0 || open_ranges[pos] != want || want->uses) continue;
         while (n_open_ranges > pos) {
           depth--;
           for (int d = 0; d < depth; d++)
@@ -1178,10 +1124,14 @@ char *poly_render_cuda_for_runner(
         free(stripped[j]);
       if (!expr) goto cleanup;
 
-      /* Pinned CStyleLanguage._render: one-consumer non-WHERE ALU remains an
-       * expression unless EXPAND_SSA requests explicit statements. */
+      /* Keep a twice-used product inside one conditional sum. NVRTC can
+       * predicate both uses without changing (a + t) + t into a + (t + t).
+       * WHERE itself always has a local, bounding expansion to two copies. */
+      CudaName *use = csmap_slot(&names, u);
+      bool local_product = use->uses == 2 && use->arm && u->op == POLY_OP_MUL &&
+                           poly_dtype_eq(u->dtype, POLY_FLOAT32);
       bool expand_ssa = poly_getenv_flag("EXPAND_SSA") || poly_getenv_flag("POLY_EXPAND_SSA");
-      if (u->op != POLY_OP_WHERE && cuda_child_count(uops, n, u) == 1 && !expand_ssa &&
+      if (u->op != POLY_OP_WHERE && (use->uses == 1 || local_product) && !expand_ssa &&
           !poly_render_alu_needs_temp(u, expr)) {
         csmap_set(&names, u, expr);
         continue;
@@ -1210,7 +1160,7 @@ char *poly_render_cuda_for_runner(
        * expressions instead of materialized as locals. This prevents dead
        * renderer-facing STACKs that only feed structural helper ops (for
        * example UNROLL) from emitting illegal CUDA locals like float512. */
-      if (cuda_child_count(uops, n, u) <= 1) {
+      if (csmap_slot(&names, u)->uses <= 1) {
         csmap_set(&names, u, expr);
         continue;
       }
@@ -1368,9 +1318,12 @@ cleanup:
   free(param_types);
   free(param_names);
   free(param_order);
+  free(open_ranges);
   free(decls.buf);
   free(body.buf);
-  csmap_destroy(&names);
+  for (int i = 0; i < names.cap; i++)
+    free(names.entries[i].expr);
+  free(names.entries);
 
   return result;
 }

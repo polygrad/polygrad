@@ -141,6 +141,17 @@ def test_equal_first_writes_model_round_trip(initialized_pair):
         model.dispose()
 
 
+@pytest.mark.parametrize('dtype', ['float16', 'float32'])
+def test_square_gradient_with_existing_contribution(dtype):
+    # At x=1, (-seed + seed) + seed fits. Summing the two square
+    # contributions first would overflow despite a finite loss and derivative.
+    seed = np.array([np.finfo(dtype).max * .75, 1, -1], dtype=dtype)
+    x = Tensor(np.ones_like(seed)).realize()
+    c = Tensor(-np.ones_like(seed)).realize()
+    dx, = (x*x + c*x).gradient(x, gradient=Tensor(seed).realize())
+    np.testing.assert_array_equal(dx.numpy(), seed)
+
+
 @pytest.mark.parametrize('compiled', [False, True])
 @pytest.mark.parametrize('dtype', ['float16', 'float32'])
 def test_joint_sigmoid_prediction_and_weight_update(dtype, compiled):
