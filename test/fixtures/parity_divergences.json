@@ -2667,14 +2667,15 @@
     },
     {
       "id": "PG-DIV-023",
-      "status": "approved",
+      "status": "resolved",
+      "resolution": {"closed_on": "2026-12-29", "evidence": "Tinygrad v0.15.0 c93099d0 includes 01647028f and 42ff8242e. Tensor.assign clones a resident source when initializing a pending expression. The 1D and 4D cases now publish the result and isolate later writes in both directions."},
       "stages": ["callify", "realize"],
       "area": "assignment of resident data into an unrealized expression",
-      "tinygrad": "replace_store_after_with_contig calls src.contiguous(tag=u.tag). With a resident multidimensional array source this can drop assignment provenance: realize returns without publishing destination storage and readback fails with must be BUFFER Ops.ADD. The simple one-dimensional control succeeds.",
+      "tinygrad": "In v0.14.0, replace_store_after_with_contig calls src.contiguous(tag=u.tag). With a resident multidimensional array source this can drop assignment provenance: realize returns without publishing destination storage and readback fails with must be BUFFER Ops.ADD. The simple one-dimensional control succeeds.",
       "polygrad": "Materialize the synthetic assignment CONTIGUOUS even when its source already has storage. Publish independent destination storage under the original assignment tag. Ordinary contiguous on resident tensors remains a no-op; realized assignment targets retain their existing storage.",
-      "rationale": "Parameter initialization must leave a readable value without making later source or destination writes alias. The defect is shared with the pin, not an allocation-only porting difference.",
+      "rationale": "Parameter initialization must leave a readable value without making later source or destination writes alias.",
       "approval": "User 2026-10-11: Fix and document the shared defect.",
-      "evidence": ["src/engine/realize.c:poly_transform_to_call_materialize_contiguous", "references/tinygrad_latest/tinygrad/tensor.py:replace_store_after_with_contig", "py/tests/test_tensor.py:test_assign_realized_source_to_unrealized_target", "py/tests/test_tensor.py:test_assign_realized_array_to_unrealized_parameter", "test/test_tensor.c:realized_source_assignment_materializes_independent_target", "js/test/test_tensor.js", "temp/model-coverage-20261011/assignment-regression-red.log", "temp/model-coverage-20261011/assignment-pin-matrix.log"],
+      "evidence": ["src/engine/realize.c:poly_transform_to_call_materialize_contiguous", "references/tinygrad_latest/tinygrad/tensor.py:Tensor.assign", "py/tests/test_tensor.py:test_assign_realized_source_to_unrealized_target", "py/tests/test_tensor.py:test_assign_realized_array_to_unrealized_parameter", "test/test_tensor.c:realized_source_assignment_materializes_independent_target", "js/test/test_tensor.js", "temp/model-coverage-20261011/assignment-regression-red.log", "temp/model-coverage-20261011/assignment-pin-matrix.log"],
       "close_when": "The pinned reference preserves assignment provenance and independent destination storage for a resident RHS assigned to an unrealized expression."
     },
     {
