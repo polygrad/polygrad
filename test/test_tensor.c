@@ -3755,6 +3755,34 @@ TEST(tensor, optimizer_mixed_logical_policies_update_each_physical_target) {
   PASS();
 }
 
+TEST(tensor, half_adam_scales_gradients_in_moment_precision) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *lr = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *p = poly_uop_cast(ctx, poly_uop_buffer_f32(ctx, 1), POLY_FLOAT16);
+  PolyUOp *g = poly_uop_cast(ctx, poly_uop_buffer_f32(ctx, 1), POLY_FLOAT16);
+  PolyUOp *m = poly_uop_buffer_f32(ctx, 1), *v = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *bc1 = poly_uop_buffer_f32(ctx, 1), *bc2 = poly_uop_buffer_f32(ctx, 1);
+  PolyOptimUpdate out;
+  PolyOptimConfig cfg = {.kind = POLY_OPTIM_ADAM, .beta1 = .9, .beta2 = .999, .eps = 1e-8};
+  int rc = poly_optim_build_update(ctx, &cfg, lr, p, g, m, v, bc1, bc2, 1, &out);
+  int half_mul = 0;
+  if (!rc) {
+    PolyUOp *roots[] = {out.m_new, out.v_new};
+    for (int j = 0; j < 2; j++) {
+      int n = 0;
+      PolyUOp **ops = poly_uop_toposort(ctx, roots[j], &n);
+      ASSERT_NOT_NULL(ops);
+      ASSERT_TRUE(n > 0);
+      for (int i = 0; i < n; i++)
+        half_mul += ops[i]->op == POLY_OP_MUL && poly_dtype_eq(ops[i]->dtype, POLY_FLOAT16);
+    }
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(rc, 0);
+  ASSERT_INT_EQ(half_mul, 0);
+  PASS();
+}
+
 TEST(tensor, adam_mixed_logical_policies_do_not_depend_on_first_parameter) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

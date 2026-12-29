@@ -255,9 +255,12 @@ static int optim_update(
   case POLY_OPTIM_LAMB:
   case POLY_OPTIM_ADAMW: {
     if (!m_buf || !v_buf || !bc1_buf || !bc2_buf) return -1;
-    PolyUOp *m_value_root = m_buf;
-    PolyUOp *v_value_root = v_buf;
-    if (!m_value_root || !v_value_root) return -1;
+    /* (1 - beta2) * g^2 can underflow in half before it reaches the moment. */
+    if (poly_dtype_eq(grad_value->dtype, POLY_FLOAT16) &&
+        poly_dtype_eq(v_buf->dtype, POLY_FLOAT32)) {
+      grad_value = poly_uop_cast(ctx, grad_value, v_buf->dtype);
+      if (!grad_value) return -1;
+    }
 
     PolyUOp *b1 = optim_float(ctx, cfg->beta1);
     PolyUOp *b2 = optim_float(ctx, cfg->beta2);
@@ -268,12 +271,11 @@ static int optim_update(
     if (!b1 || !b2 || !one_minus_b1 || !one_minus_b2 || !bc1_scale || !bc2_scale) return -1;
 
     PolyUOp *m_value = poly_uop_add(
-        ctx, poly_uop_mul(ctx, b1, m_value_root), poly_uop_mul(ctx, one_minus_b1, grad_value)
+        ctx, poly_uop_mul(ctx, b1, m_buf), poly_uop_mul(ctx, one_minus_b1, grad_value)
     );
     PolyUOp *g_sq = poly_uop_mul(ctx, grad_value, grad_value);
-    PolyUOp *v_value = poly_uop_add(
-        ctx, poly_uop_mul(ctx, b2, v_value_root), poly_uop_mul(ctx, one_minus_b2, g_sq)
-    );
+    PolyUOp *v_value =
+        poly_uop_add(ctx, poly_uop_mul(ctx, b2, v_buf), poly_uop_mul(ctx, one_minus_b2, g_sq));
 
     PolyUOp *bc1_value = poly_uop_mul(ctx, bc1_buf, bc1_scale);
     PolyUOp *bc2_value = poly_uop_mul(ctx, bc2_buf, bc2_scale);

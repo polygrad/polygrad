@@ -43,6 +43,22 @@ def test_fused_steps_match_independent_updates(name):
     np.testing.assert_allclose(run(True), run(False), rtol=1e-5, atol=1e-6)
 
 
+@pytest.mark.parametrize('name', ['Adam', 'AdamW', 'LAMB'])
+@pytest.mark.parametrize('fused', [False, True])
+def test_half_gradients_use_moment_precision(name, fused):
+    # Both g and g**2 fit in half, but (1-beta2)*g**2 does not.
+    grad = np.array([2.**-8, -2.**-9, 0., 1.], dtype=np.float16)
+    p = Tensor(np.zeros_like(grad)).realize()
+    p.grad = Tensor(grad).realize()
+    with Context(TRAINING=1):
+        opt = getattr(nn.optim, name)([p], lr=.001, eps=1e-8, fused=fused)
+        opt.step()
+    g = grad.astype(np.float32)
+    np.testing.assert_allclose(opt.m[0].numpy().ravel(), .1 * g, rtol=2e-6)
+    np.testing.assert_allclose(opt.v[0].numpy().ravel(), .001 * g**2, rtol=2e-6)
+    np.testing.assert_array_equal(p.numpy(), (-.001 * g / (abs(g) + 1e-8)).astype(np.float16))
+
+
 def test_fused_adam_jit_reads_current_parameters():
     from polygrad import TinyJit
     a, b = Tensor([1.]).realize(), Tensor([10., 20.]).realize()

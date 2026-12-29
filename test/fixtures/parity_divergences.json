@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-146",
+      "status": "approved",
+      "stages": ["tensor", "execution"],
+      "area": "FP16 gradients in Adam, AdamW and LAMB",
+      "tinygrad": "The gradient terms can be scaled and squared in half precision before they enter the FP32 moments.",
+      "polygrad": "Convert a half gradient to the FP32 moment dtype before computing either term. Leave FP32 and FP64 inputs and the parameter storage dtype unchanged.",
+      "rationale": "For g = 1/256 and beta2 = 0.999 the second moment must start at 0.001/65536. Rounding this to half gives zero and can turn the first Adam update from about -0.001 into -390.5.",
+      "approval": "User approved the shared optimizer correction on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/nn/optim.py:LAMB", "src/nn/optim.c", "test/test_tensor.c:half_adam_scales_gradients_in_moment_precision", "py/tests/test_fused_optim.py:test_half_gradients_use_moment_precision", "js/test/test_optim.js"],
+      "close_when": "The pin preserves both moment terms and the resulting half update on the same small gradients."
+    },
+    {
       "id": "PG-DIV-144",
       "status": "approved",
       "stages": ["renderer-source"],

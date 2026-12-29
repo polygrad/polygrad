@@ -511,6 +511,20 @@ async function runOptimTests(pg, filter = '') {
     assertClose(await p.toArray(), [0.9335, 2.057])
   })
 
+  if (pg.caps.f16 !== false) await test('Adam accumulates half gradients in float32', async () => {
+    const p = new Tensor([0], { dtype: 'float16' })
+    p.grad = new Tensor([1 / 256], { dtype: 'float16' })
+    const opt = new pg.nn.optim.Adam([p], { lr: .001 })
+    try {
+      await opt.stepAsync()
+      assertClose(await opt.v[0].toArrayAsync(), [.001 / 65536], 1e-13)
+      assertClose(await p.toArrayAsync(), [-.0010004043579101562], 0)
+    } finally {
+      opt.dispose()
+      p.dispose()
+    }
+  })
+
   await test('Adam updates beta-power and moment state in graph', async () => {
     const p = new Tensor([1], { dtype: 'float32' })
     p._grad = new Tensor([1], { dtype: 'float32' })
