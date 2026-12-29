@@ -6290,6 +6290,74 @@ TEST(rangeify, earliest_split_reduceop_static_threshold_topology) {
   PASS();
 }
 
+TEST(rangeify, large_fp32_sum_pads_only_when_no_exact_split_exists) {
+  /* No backing allocation. The limit is per output, not the input size. */
+  PolyCtx *ctx = poly_ctx_new();
+  ASSERT_INT_EQ(poly_ctx_set_partition_policy(ctx, POLY_PARTITION_BASE), 0);
+  const struct {
+    int rows, cols, axes;
+    PolyDType dtype;
+    PolyOps op;
+    int pads;
+  } cases[] = {
+      {50000017, 1, 1, POLY_FLOAT32, POLY_OP_ADD, 1},
+      {16777259, 2, 1, POLY_FLOAT32, POLY_OP_ADD, 1},
+      {4099, 8191, 2, POLY_FLOAT32, POLY_OP_ADD, 1},
+      {16777213, 2, 1, POLY_FLOAT32, POLY_OP_ADD, 0},
+      {33554432, 1, 1, POLY_FLOAT32, POLY_OP_ADD, 0},
+      {50000017, 1, 1, POLY_FLOAT64, POLY_OP_ADD, 0},
+      {50000017, 1, 1, POLY_INT32, POLY_OP_ADD, 0},
+      {50000017, 1, 1, POLY_FLOAT32, POLY_OP_MAX, 0},
+  };
+  bool ok = true;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    int64_t dims[] = {cases[i].rows, cases[i].cols};
+    PolyUOp *x = poly_test_buffer(ctx, cases[i].dtype, dims[0] * dims[1]);
+    if (dims[1] > 1) x = poly_uop_reshape(ctx, x, dims, 2);
+    PolyUOp *sum = poly_uop_reduce_axis(ctx, cases[i].op, x, (int64_t[]){0, 1}, cases[i].axes);
+    PolyUOp *out = poly_apply_earliest_rewrites(ctx, sum);
+    ok &= out && poly_dtype_eq(out->dtype, cases[i].dtype) &&
+          count_ops(ctx, out, POLY_OP_PAD) == cases[i].pads;
+    if (cases[i].pads) ok &= out && count_ops(ctx, out, POLY_OP_CONTIGUOUS) >= 1;
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(ok);
+  PASS();
+}
+
+TEST(rangeify, large_fp32_sum_streams_pairwise_reductions) {
+  /* A second consumer of the inner reduction can force an n*n allocation.
+   * Check the actual buffer plan without allocating any of the matrix. */
+  const int n = 40009;
+  PolyDevice devices[] = {POLY_DEVICE_CPU, POLY_DEVICE_WEBGPU};
+  for (int i = 0; i < 2; i++) {
+    PolyCtx *ctx = poly_ctx_new();
+    PolyUOp *x = poly_test_buffer_on_device(ctx, POLY_FLOAT32, n * 2, devices[i]);
+    PolyUOp *y = poly_test_buffer_on_device(ctx, POLY_FLOAT32, n * 2, devices[i]);
+    x = poly_uop_reshape(ctx, x, (int64_t[]){n, 1, 2}, 3);
+    y = poly_uop_reshape(ctx, y, (int64_t[]){n, 2}, 2);
+    PolyUOp *dist = poly_uop_sum_reduce(ctx, poly_uop_square(ctx, poly_uop_sub(ctx, x, y)), 2, 0);
+    PolyUOp *sum = poly_uop_reduce_axis(ctx, POLY_OP_ADD, dist, (int64_t[]){0, 1}, 2);
+    PolyUOp *out = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, devices[i]);
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_test_store_to_buffer(ctx, out, sum));
+    PolyUOp *linear = poly_test_create_linear(ctx, sink);
+    ASSERT_NOT_NULL(linear);
+    int count = 0;
+    PolyUOp **nodes = poly_uop_toposort(ctx, linear, &count);
+    bool ok = linear->n_src >= 2;
+    /* The CPU planner can pool partials in a byte buffer. Compare bytes
+     * against two FP32 magnitude lanes and two levels of 256 partials. */
+    for (int j = 0; j < count; j++) {
+      if (nodes[j]->op != POLY_OP_BUFFER) continue;
+      int64_t bytes = poly_uop_numel(ctx, nodes[j]) * poly_dtype_itemsize(nodes[j]->dtype);
+      ok &= bytes > 0 && bytes <= 2 * 256 * 256 * 4;
+    }
+    poly_ctx_destroy(ctx);
+    ASSERT_TRUE(ok);
+  }
+  PASS();
+}
+
 TEST(rangeify, earliest_split_reduceop_rejects_expanded_axis) {
   /* Pinned split_reduceop rangeifies x before selecting a split axis. An
    * EXPANDed axis has no surviving range marker and is never a candidate. */

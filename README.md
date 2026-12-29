@@ -272,6 +272,12 @@ See [Python runtimes](py/README.md#devices-and-runtimes),
   cleanup. Concurrent calls on one runtime can crash the process.
 - After an execution failure, writes may already have happened. Check
   the [diagnostic](#diagnostics) before retrying.
+- Large sums can round differently across devices. For a static float32
+  sum of at least 16,777,216 terms per output with no exact split, the default
+  scheduler pads the last group with zeros. It uses float64 for partial
+  sums where supported. WebGPU uses shorter groups and separates large
+  and small magnitudes into two float32 lanes. Cancellation can still
+  lose precision.
 - Linear algebra uses portable Tensor operations. Start with small
   matrices and check the [numerical limits](#linear-algebra).
 

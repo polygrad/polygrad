@@ -13,6 +13,7 @@
 #include "runtime_webgpu.h"
 #include "codegen/simplify.h"
 #include "mixin/movement.h"
+#include "mixin/elementwise.h"
 #include "uop/movement.h"
 #include "uop/spec.h"
 #include "uop/symbolic.h"
@@ -1265,13 +1266,43 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
       }
     }
   }
-  /* The threshold admits the pinned search but does not guarantee a divisor.
-   * Preserve any exact split it found. Only the single-axis cost rule pads. */
+  /* A single FP32 accumulator can stop counting unit terms at 2^24.
+   * Keep exact splits first. For the fallback, prefer the longest varying
+   * reduction axis to minimize padding within the partial-output budget. */
   PolyReductionSplit split = {0};
+  bool widen = false, split_exponents = false;
+  if (split_axis < 0 && ordinary && max_divisor >= 8 && extent >= (1 << 24) &&
+      reduce->arg.reduce.op == POLY_OP_ADD && poly_dtype_eq(reduce->dtype, POLY_FLOAT32)) {
+    for (int axis = 0; axis < reduce->arg.reduce.num_axes; axis++)
+      if (!expanded[axis] && (split_axis < 0 || x_dims[axis] > x_dims[split_axis]))
+        split_axis = axis;
+    if (split_axis >= 0) {
+      /* A partial can overflow even when the complete sum is finite. */
+      PolyUOp *device;
+      if (!poly_uop_try_device(ctx, x, &device) || !device) return NULL;
+      split_exponents = poly_uop_device_from_device_uop(device) == POLY_DEVICE_WEBGPU;
+      widen = !split_exponents;
+      if (split_exponents) {
+        if (x_ndim + 2 > POLY_MAX_DIMS || x_product > INT64_MAX / 2) return NULL;
+        /* Make the next split exact too. Otherwise the first partial
+         * can still accumulate millions of terms in one FP32 lane. */
+        split_axis = 0;
+        x_dims[0] = extent;
+        for (int i = 1; i < reduce->arg.reduce.num_axes; i++)
+          x_dims[i] = 1;
+        x = poly_uop_reshape(ctx, x, x_dims, x_ndim);
+        if (!x) return NULL;
+      }
+      int64_t n = x_dims[split_axis];
+      divisor = n < max_divisor ? n : max_divisor;
+      int64_t alignment = split_exponents ? divisor * divisor : divisor;
+      split.padding = (alignment - n % alignment) % alignment;
+    }
+  }
   if (split_axis < 0) {
     if (!cost) return NULL;
     split = poly_partition_reduce(ctx, reduce, extent, out_product, max_divisor, state->partition);
-    if (!split.parts || split.padding > (INT64_MAX - x_product) / out_product) return NULL;
+    if (!split.parts) return NULL;
     if (!ordinary && !split_reduceop_expanded_axes(ctx, x, x_dims, x_ndim, expanded)) return NULL;
     if (expanded[0]) return NULL;
     split_axis = 0;
@@ -1286,7 +1317,10 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
     return NULL;
   }
 
+  if (widen && !(x = poly_uop_cast(ctx, x, POLY_FLOAT64))) return NULL;
   if (split.padding) {
+    int64_t limit = split_exponents ? INT64_MAX / 2 : INT64_MAX;
+    if (split.padding > (limit - x_product) / (x_product / x_dims[split_axis])) return NULL;
     /* Pad the summand, not its inputs. exp(0) would bias the tail. PAD
      * becomes an index validity condition, with no padded allocation. */
     int64_t pads[POLY_MAX_DIMS][2] = {{0}};
@@ -1315,6 +1349,19 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
 
   PolyUOp *reshaped = poly_uop_reshape(ctx, x, split_shape, split_ndim);
   PolyUOp *permuted = reshaped ? poly_uop_permute(ctx, reshaped, permutation, split_ndim) : NULL;
+  if (permuted && split_exponents) {
+    /* WGSL has no FP64. Each lane stays within 2^64 per term, so
+     * even INT64_MAX terms fit. Only scale the large terms to preserve
+     * small inputs. Stack the lanes so a shared producer stays fused. */
+    PolyUOp *limit = poly_uop_const_like_float(ctx, permuted, 0x1p64);
+    PolyUOp *zero = poly_uop_const_like_float(ctx, permuted, 0);
+    PolyUOp *large = poly_uop_gt(ctx, poly_uop_abs(ctx, permuted), limit);
+    PolyUOp *lo = poly_uop_where(ctx, large, zero, permuted);
+    PolyUOp *hi = poly_uop_where(ctx, large, permuted, zero);
+    if (!lo || !hi) return NULL;
+    hi = poly_uop_mul(ctx, hi, poly_uop_const_like_float(ctx, hi, 0x1p-64));
+    permuted = hi ? poly_uop_stack_axis(ctx, (PolyUOp *[]){lo, hi}, 2, -1) : NULL;
+  }
   int64_t first_axes[POLY_MAX_DIMS];
   for (int i = 0; i < reduce->arg.reduce.num_axes; i++)
     first_axes[i] = i;
@@ -1329,6 +1376,14 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
   PolyUOp *second =
       contiguous ? poly_uop_reduce_axis(ctx, reduce->arg.reduce.op, contiguous, second_axis, 1)
                  : NULL;
+  if (second && split_exponents) {
+    PolyUOp *weights[] = {
+        poly_uop_const(ctx, poly_arg_float(1), POLY_FLOAT32),
+        poly_uop_const(ctx, poly_arg_float(0x1p64), POLY_FLOAT32)};
+    PolyUOp *scaled = poly_uop_mul(ctx, second, poly_uop_stack(ctx, weights, 2));
+    second = scaled ? poly_uop_reduce_axis(ctx, POLY_OP_ADD, scaled, second_axis, 1) : NULL;
+  }
+  if (second && widen) second = poly_uop_cast(ctx, second, reduce->dtype);
   PolyUOp *result = second ? poly_uop_reshape(ctx, second, out_dims, out_ndim) : NULL;
 
   if (result && split.parts)

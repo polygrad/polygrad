@@ -291,7 +291,7 @@
       "src/schedule/multi.h": "a903365a97e9ef424ca693743ff7f75af75744a3bd6ddf30feafc0710f419990",
       "src/schedule/partition.c": "de6c17271690c60bc90609a6de5a042fb1497a3a2bed1d02347a2b198005117b",
       "src/schedule/partition.h": "b0c3238d630a057dfc621b85c0704324f64e54a01732658b9e524a2814a40491",
-      "src/schedule/rangeify.c": "3b397f3a80cd8c65eb9eb9d98754259b179d52be6e513e685303a721d296d1d8",
+      "src/schedule/rangeify.c": "50853053fb00b6f7b60635fcfe23bf4fff9c855a50e21ac4996828db7002c72f",
       "src/schedule/rangeify.h": "39b9acfdb27cdfed9024d2bca4a853356442eb1196561e02068ae80c1fe05de9",
       "src/schedule/reduction.h": "17304bb5fb21157ca1bfadf2c3f686042743e57e841172ae967474f165c0c775",
       "src/schedule/schedule.c": "654b8b46c9cbb234138933a636cfecc0e19c4c33d113a31ccf700adfc749b6c1",
@@ -921,15 +921,6 @@
       "checker": "core.NullDereference",
       "disposition": "false_positive",
       "rationale": "Bounded topology count, initialized shard sources, sole nonnull failed-pointer caller and valid TUPLE sources. These are not automatically excluded merely because genuine multi-GPU is out of scope."
-    },
-    {
-      "path": "src/schedule/rangeify.c",
-      "line": 1296,
-      "column": 24,
-      "message": "The left expression of the compound assignment is an uninitialized value. The computed value will also be garbage",
-      "checker": "core.uninitialized.Assign",
-      "disposition": "false_positive",
-      "rationale": "The trace skips dimension initialization with rank zero. Nonzero padding requires poly_partition_reduce to accept exactly one reduction axis. The checked output rank is the input rank minus that axis, so the input has at least one dimension. split_reduceop_static_shape initializes dimension zero, the only axis padded."
     },
     {
       "path": "src/schedule/schedule.c",

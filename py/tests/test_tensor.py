@@ -182,6 +182,28 @@ def test_cost_partition_output_order_and_byte_limit(monkeypatch, budget, outer, 
                                    rtol=1e-10, atol=1e-10)
 
 
+def test_large_irregular_fp32_loss_and_gradient():
+    # 4099 * 8191 exceeds 2**24. Neither dimension admits an exact split.
+    with Runtime(device="CPU") as rt, Context(TRAINING=1):
+        a = rt.Tensor(np.ones((4099, 1), np.float32)).realize()
+        b = rt.Tensor(np.ones((1, 8191), np.float32)).realize()
+        w = rt.Tensor([0.5]).realize().is_param_()
+        loss = (a * b * w).square().mean()
+        loss.backward()
+        loss.realize(w.grad)
+        np.testing.assert_allclose([loss.item(), w.grad.item()], [0.25, 1.0], rtol=2e-6)
+
+
+def test_large_irregular_fp32_partial_overflow():
+    # The last two nonzero terms share a partial. Adding them in FP32
+    # overflows even though the sum of all three terms fits.
+    x = np.zeros(16777259, np.float32)
+    start = (x.size + 255) // 256
+    x[0], x[start:start + 2] = 3e38, -2e38
+    with Runtime(device="CPU") as rt:
+        assert rt.Tensor(x).sum().item() == np.float32(x.sum(dtype=np.float64))
+
+
 @pytest.mark.parametrize("partition,options,kernels", [
     ("base", {}, 1),
     ("cost", {}, 2),

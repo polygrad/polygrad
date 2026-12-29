@@ -1674,6 +1674,43 @@ async function runTensorTests(pg, createRuntime) {
   }
   await test('combined reductions respect storage bindings', isolatedRuntime(checkReductionBindings))
 
+  await test('large irregular FP32 sum masks the padded tail after exp', isolatedRuntime(async rt => {
+    const n = 4099
+    const a = new rt.Tensor(new Float32Array(n)).reshape(n, 1)
+    const b = new rt.Tensor(new Float32Array(n))
+    const out = a.sub(b).exp().sum()
+    assertClose(await out.toArrayAsync(), [Math.fround(n * n)], 2)
+    for (const t of [a, b, out]) t.dispose()
+  }))
+
+  await test('large irregular FP32 sum keeps cancelling partials finite', isolatedRuntime(async rt => {
+    const n = 16777259, start = Math.ceil(n / 256)
+    const x = new Float32Array(start + 2)
+    // The negative terms overflow if accumulated before scaling.
+    x[0] = 3e38
+    x[start] = x[start + 1] = -2e38
+    const a = new rt.Tensor(x)
+    const out = a.pad([[0, n - x.length]]).sum()
+    assertClose(await out.toArrayAsync(), [Math.fround(x[0] + x[start] + x[start + 1])], 0)
+    a.dispose()
+    out.dispose()
+  }))
+
+  await testIf(pg.device === 'webgpu', 'large irregular FP32 loss and gradient', isolatedRuntime(async rt => {
+    await rt.ContextAsync({ TRAINING: 1 }, async () => {
+      const a = new rt.Tensor(new Float32Array(4099).fill(1)).reshape(4099, 1)
+      const b = new rt.Tensor(new Float32Array(8191).fill(1)).reshape(1, 8191)
+      const w = new rt.Tensor([0.5], { dtype: 'float32' }).is_param_()
+      await a.realizeAsync(b, w)
+      const loss = a.mul(b).mul(w).square().mean()
+      loss.backward()
+      const grad = w.grad
+      await loss.realizeAsync(grad)
+      assertClose([await loss.itemAsync(), await grad.itemAsync()], [0.25, 1], 2e-6)
+      for (const t of [a, b, w, loss, grad]) t.dispose()
+    })
+  }))
+
   await test('execution scalar reductions and virtual oneHot', async () => {
     for (const axis of [0, -1]) {
       const x = new Tensor(2.0, { dtype: 'float32' })
