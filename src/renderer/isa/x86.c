@@ -1891,27 +1891,29 @@ static PolyUOp *x86_pack_f32x4(PolyCtx *ctx, PolyUOp *u) {
   PolyUOp *first = u->src[0], *src[4], *lanes[4];
   int n = first->n_src;
   bool blend = n == 3 && first->op == POLY_OP_WHERE && x86_op_is_comparison(first->src[0]->op);
-  if (!blend && !(n == 2 && x86_float_bin_op(first->op, first->dtype, true)) &&
+  bool cast = n == 1 && first->op == POLY_OP_CAST;
+  if (!cast && !blend && !(n == 2 && x86_float_bin_op(first->op, first->dtype, true)) &&
       !(n == 1 && (first->op == POLY_OP_SQRT || first->op == POLY_OP_TRUNC)))
     return NULL;
   X86IselUseCtx *uses = poly_graph_rewrite_userctx();
   for (int i = 0; i < 4; i++) {
     PolyUOp *v = u->src[i];
-    if (v->op != first->op || v->n_src != n || !x86_dtype_is_float_bits(v->dtype, 32) ||
+    if (v->op != first->op || v->n_src != n || !poly_dtype_eq(v->dtype, u->dtype) ||
         !x86_pack_single_use(uses, v))
       return NULL;
     if (blend &&
         (v->src[0]->op != first->src[0]->op || x86_isel_single_consumer(uses, v->src[0]) != v))
       return NULL;
   }
+  /* Keep each half rounding point as a packed conversion. */
+  PolyDType in = cast && u->dtype.bitsize == 32 ? POLY_FLOAT16 : POLY_FLOAT32;
   /* A blend packs both comparison operands followed by the two choices.
    * Keep the mask in the vector register, without converting it to floats. */
   for (int j = 0; j < n + blend; j++) {
     for (int i = 0; i < 4; i++) {
       PolyUOp *v = u->src[i];
       lanes[i] = blend && j < 2 ? v->src[0]->src[j] : v->src[j - blend];
-      if (!x86_dtype_is_float_bits(lanes[i]->dtype, 32) || poly_uop_ndim(ctx, lanes[i]) != 0)
-        return NULL;
+      if (!poly_dtype_eq(lanes[i]->dtype, in) || poly_uop_ndim(ctx, lanes[i]) != 0) return NULL;
     }
     if (!(src[j] = poly_uop_stack(ctx, lanes, 4))) return NULL;
   }
@@ -1924,9 +1926,12 @@ static PolyUOp *rule_x86_isel_stack_graph(PolyCtx *ctx, PolyUOp *u, const PolyBi
   if (!u || u->op != POLY_OP_STACK || u->n_src <= 1) return NULL;
   int ns = u->n_src;
 
-  if (x86_dtype_is_float_bits(u->dtype, 32)) {
-    PolyUOp *packed = ns == 4 ? x86_pack_f32x4(ctx, u) : NULL;
+  if (ns == 4 && (poly_dtype_eq(u->dtype, POLY_FLOAT32) ||
+                  (poly_dtype_eq(u->dtype, POLY_FLOAT16) && u->src[0]->op == POLY_OP_CAST))) {
+    PolyUOp *packed = x86_pack_f32x4(ctx, u);
     if (packed) return packed;
+  }
+  if (x86_dtype_is_float_bits(u->dtype, 32)) {
     /* Four lanes from a single XMM are a permutation or a broadcast. */
     PolyUOp *bases[4];
     int lanes[4], mask = 0;
@@ -1956,6 +1961,19 @@ static PolyUOp *rule_x86_isel_stack_graph(PolyCtx *ctx, PolyUOp *u, const PolyBi
   }
 
   if (x86_dtype_is_float16(u->dtype)) {
+    /* Packing a cast can reconstruct all four lanes of its input load. */
+    if (ns == 4) {
+      PolyUOp *base = NULL;
+      int lane, i = 0;
+      for (; i < 4; i++) {
+        PolyUOp *v;
+        if (!x86_graph_stack_base_lane(u->src[i], &v, &lane) || lane != i || (i && v != base))
+          break;
+        base = v;
+      }
+      if (i == 4 && poly_uop_max_numel(ctx, base) == 4)
+        return x86_pre_isel_noop(ctx, u->dtype, base);
+    }
     /* tinygrad@2026-08-22/a9069c177a9d renderer/isa/x86.py:439-440
      * routes float16 lanes through int16 before the shared VPINS lowering. */
     PolyUOp *cur =

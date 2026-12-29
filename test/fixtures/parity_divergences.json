@@ -2525,12 +2525,12 @@
       "id": "PG-DIV-123",
       "status": "approved",
       "stages": ["renderer"],
-      "area": "X86 packed FP32 arithmetic and selections",
-      "tinygrad": "The pinned X86 selector builds FP32 stacks with VINSERTPS, even for four independent scalar operations on lanes of the same vectors.",
-      "polygrad": "Pack four matching FP32 adds, subtracts, multiplies, divides, square roots, truncations or compare-and-select pairs. A selected value can feed both the comparison and its selection. Require independent lanes and a single consumer outside each pair. Reuse an ordered XMM source directly or shuffle it once with VPSHUFD. Mixed sources retain VINSERTPS.",
+      "area": "X86 packed FP32 operations and half conversions",
+      "tinygrad": "The pinned X86 selector builds FP32 stacks with VINSERTPS, even for four independent scalar operations on lanes of the same vectors. Half stacks use individual 16-bit inserts.",
+      "polygrad": "Pack four matching FP32 adds, subtracts, multiplies, divides, square roots, truncations or compare-and-select pairs. A selected value can feed both the comparison and its selection. Require independent lanes and a single consumer outside each pair. Reuse an ordered XMM source directly or shuffle it once with VPSHUFD. Pack four independent conversions between FP16 and FP32 without bypassing intermediate half rounding. Reuse an ordered four-lane half input. Mixed sources retain lane insertion.",
       "rationale": "Avoid lane extraction and reinsertion after coalesced loads. Scalar selection can also force the preceding divides out of SIMD. Preserve rounding, unordered comparisons and selected bits.",
-      "approval": "User approved packed FP32 arithmetic on 2026-12-26 and comparison with selection on 2026-12-27. No numerical waiver.",
-      "evidence": ["references/tinygrad_latest/tinygrad/renderer/isa/x86.py:vinsertps", "src/renderer/isa/x86.c:x86_pack_f32x4", "test/test_x86.c:packed_f32_arithmetic_and_shuffles", "test/test_x86.c:packed_f32_comparisons_and_selections", "bench/bench_renderers.py"],
+      "approval": "User approved packed FP32 arithmetic on 2026-12-26 and comparison with selection on 2026-12-27. User approved packed half conversions and ordered input reuse on 2026-12-29. No numerical waiver.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/x86.py:vinsertps", "src/renderer/isa/x86.c:x86_pack_f32x4", "test/test_x86.c:packed_f32_arithmetic_and_shuffles", "test/test_x86.c:packed_f32_comparisons_and_selections", "test/test_x86.c:pack_casts_without_removing_half_rounding", "bench/bench_renderers.py"],
       "close_when": "The pinned lowering preserves these packed operations with comparable code size and performance and passes the same lane and rounding checks."
     },
     {

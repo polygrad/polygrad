@@ -836,6 +836,59 @@ TEST_BACKEND(x86, isel_stack_lanes_use_current_vinsertps) {
   PASS();
 }
 
+TEST_BACKEND(x86, pack_casts_without_removing_half_rounding) {
+  if (!(poly_x86_feature_stamp() & (1u << 6))) SKIP("requires F16C");
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT16, 4, 0);
+  PolyUOp *x = poly_uop_load(ctx, poly_test_program_param(ctx, POLY_FLOAT16, 4, 1));
+  PolyUOp *a = poly_uop_const_dtype(ctx, poly_arg_float(.125), POLY_FLOAT32);
+  PolyUOp *b = poly_uop_const_dtype(ctx, poly_arg_float(5.), POLY_FLOAT32);
+  for (int reverse = 0; reverse < 2; reverse++) {
+    PolyUOp *lanes[4];
+    for (int i = 0; i < 4; i++) {
+      PolyUOp *v = poly_uop_cast(ctx, x86_lane(ctx, x, reverse ? 3 - i : i), POLY_FLOAT32);
+      PolyUOp *mid = poly_uop_cast(ctx, poly_uop_mul(ctx, v, a), POLY_FLOAT16);
+      v = poly_uop_cast(ctx, mid, POLY_FLOAT32);
+      lanes[i] = poly_uop_cast(ctx, poly_uop_mul(ctx, v, b), POLY_FLOAT16);
+    }
+    PolyUOp *store = poly_uop_store_val(ctx, out, poly_uop_stack(ctx, lanes, 4));
+    int n = 0, size = 0, up = 0, down = 0;
+    PolyUOp **lin = poly_linearize_x86_rewritten(ctx, poly_uop_sink1(ctx, store), &n);
+    ASSERT_NOT_NULL(lin);
+    for (int i = 0; i < n; i++) {
+      if (lin[i]->op != POLY_OP_INS) continue;
+      up += lin[i]->arg.i == POLY_X86_VCVTPH2PS;
+      down += lin[i]->arg.i == POLY_X86_VCVTPS2PH;
+      if (!reverse) ASSERT_TRUE(lin[i]->arg.i != POLY_X86_VPINSRW);
+    }
+    ASSERT_INT_EQ(up, 2);
+    ASSERT_INT_EQ(down, 2);
+    uint8_t *code = poly_render_x86(lin, n, &size);
+    ASSERT_NOT_NULL(code);
+    PolyX86Program *prog = poly_compile_x86(code, size);
+    ASSERT_NOT_NULL(prog);
+    uint16_t src[4], dst[4];
+    void *args[] = {dst, src};
+    for (int k = 0; k < 65536; k += 4) {
+      for (int i = 0; i < 4; i++)
+        src[i] = (uint16_t)(k + i);
+      ASSERT_INT_EQ(poly_x86_program_call(prog, args, 2), 0);
+      for (int i = 0; i < 4; i++) {
+        uint16_t mid = poly_float_to_f16(poly_f16_to_float(src[reverse ? 3 - i : i]) * .125f);
+        uint16_t want = poly_float_to_f16(poly_f16_to_float(mid) * 5.f);
+        ASSERT_TRUE(
+            dst[i] == want || (isnan(poly_f16_to_float(want)) && isnan(poly_f16_to_float(dst[i])))
+        );
+      }
+    }
+    poly_x86_program_destroy(prog);
+    free(code);
+    free(lin);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST_BACKEND(x86, packed_f32_arithmetic_and_shuffles) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 4, 0);
