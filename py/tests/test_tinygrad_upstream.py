@@ -47,6 +47,18 @@ def test_failure_paths_follow_shared_reference_directory(tmp_path, monkeypatch, 
         'AssertionError: 51 not less than or equal to 0')
 
 
+def test_xfail_signature_keeps_the_pytest_source_inside_any_environment(tmp_path, monkeypatch):
+    packages = tmp_path / 'release-env/lib/python3.11/site-packages'
+    monkeypatch.setattr(upstream.sysconfig, 'get_path', lambda key: str(packages))
+    plugin = upstream.Results(io.StringIO(), tmp_path / 'tinygrad')
+    crash = SimpleNamespace(path=str(packages / '_pytest/unittest.py'), lineno=295,
+                            message='_pytest.outcomes.XFailed')
+    plugin.pytest_runtest_logreport(SimpleNamespace(outcome='skipped', nodeid='example', when='call',
+        wasxfail='reason: ', longrepr=SimpleNamespace(reprcrash=crash)))
+    assert plugin.tests['example']['call'] == dict(outcome='skipped', xfail='reason: ',
+        detail='<site-packages>/_pytest/unittest.py:295: _pytest.outcomes.XFailed')
+
+
 @pytest.mark.parametrize('seed', [None, 0])
 def test_nn_seed_resets_all_rngs_before_each_test(monkeypatch, tmp_path, seed):
     import random

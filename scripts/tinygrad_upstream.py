@@ -319,11 +319,11 @@ class Results:
             text = f"{crash.path}:{crash.lineno}: {crash.message}" if crash else str(report.longrepr)
             if self.adapted:
                 text = text.replace(str(self.adapted), '<adapted>')
-            # Worktrees may share the reference interpreter through a symlink.
-            # Normalize its actual location too, without changing error content.
+            # Pytest reports unittest xfails from inside the active environment.
+            packages = Path(sysconfig.get_path('purelib'))
             for path, label in ((self.reference, "<reference>"),
-                                *((p.resolve(), f'<polygrad>/references/{p.name}')
-                                  for p in (ROOT / 'references' / '.uv-python', ROOT / 'references' / '.venv-tinygrad-py311')),
+                                (packages, '<site-packages>'), (packages.resolve(), '<site-packages>'),
+                                ((ROOT / 'references/.uv-python').resolve(), '<polygrad>/references/.uv-python'),
                                 ((ROOT / 'references').resolve(), '<polygrad>/references'),
                                 (ROOT, "<polygrad>")):
                 text = text.replace(str(path), label)
