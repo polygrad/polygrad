@@ -141,6 +141,36 @@ def test_equal_first_writes_model_round_trip(initialized_pair):
         model.dispose()
 
 
+def test_zero_scale_does_not_hide_float_overflow():
+    x = Tensor(np.array([np.finfo(np.float32).max, 1.], dtype=np.float32)).realize()
+    np.testing.assert_array_equal((x * 2. * 0.).numpy(), [np.nan, 0.])
+
+
+@pytest.mark.parametrize('dtype,x,a,b', [
+    (np.float16, 16384, 2.**-13, 2.**-13),
+    (np.float16, 16384, -.7 * 2.**-12, 2.**-12),
+    (np.float16, .01, 1000., 100.),
+    (np.float32, 2.**100, 2.**-80, 2.**-80),
+    (np.float32, 2.**100, .7 * 2.**-74, 2.**-75),
+    (np.float32, 2.**-100, 2.**80, 2.**80),
+])
+def test_extreme_product_scales(dtype, x, a, b):
+    # The intermediate and result are normal even when the combined scale is not.
+    data = np.array([x, -x, 0.], dtype=dtype)
+
+    @Jit
+    def step(t, seed):
+        y = t * a * b
+        dx, = y.gradient(t, gradient=seed)
+        return y.realize(dx), dx
+
+    for i in range(3):
+        values, seed = np.roll(data, i), np.roll(data, i + 1)
+        y, dx = step(Tensor(values).realize(), Tensor(seed).realize())
+        np.testing.assert_array_equal(y.numpy(), values * dtype(a) * dtype(b))
+        np.testing.assert_array_equal(dx.numpy(), seed * dtype(b) * dtype(a))
+
+
 @pytest.mark.parametrize('dtype', ['float16', 'float32'])
 def test_square_gradient_with_existing_contribution(dtype):
     # At x=1, (-seed + seed) + seed fits. Summing the two square

@@ -3395,6 +3395,19 @@ static PolyUOp *rule_cast_index_add_const_to_add_casts(
   return poly_uop2(ctx, POLY_OP_ADD, root->dtype, x_cast, c_cast, poly_arg_none());
 }
 
+/* Test the combined coefficient before narrowing, even for weak literals.
+ * A subnormal scale can lose most of its bits while both products fit. */
+bool poly_scale_is_normal(PolyDType dt, double value) {
+  /* The normal FP16 range fits every wider floating format. */
+  if (dt.bitsize >= 16 && fabs(value) >= 0x1p-14 && fabs(value) <= 65504.) return true;
+  int e, m;
+  if (!poly_dtype_finfo(dt, &e, &m)) return isnormal(value);
+  int bias = (1 << (e - 1)) - 1 + poly_dtype_is_fp8_fnuz(dt);
+  double limit = poly_dtype_float_max(dt);
+  if (!isfinite(limit)) limit = ldexp(2. - ldexp(1., -m), bias);
+  return fabs(value) >= ldexp(1., 1 - bias) && fabs(value) <= limit;
+}
+
 /* Fold before narrowing. A new signed literal must be representable, and
  * combining finite coefficients must not introduce infinity or NaN. */
 static PolyUOp *fold_rewrite_const(
@@ -3408,7 +3421,8 @@ static PolyUOp *fold_rewrite_const(
   PolyInt owned = {0};
   bool valid = exec_symbolic_const_alu(op, dtype, args, d ? 2 : 1, false, &value, &owned) &&
                value.kind != POLY_ARG_INVALID &&
-               (value.kind != POLY_ARG_FLOAT || isfinite(value.f));
+               (value.kind != POLY_ARG_FLOAT ||
+                (op == POLY_OP_MUL ? poly_scale_is_normal(dtype, value.f) : isfinite(value.f)));
   if (valid && poly_dtype_is_int(dtype) && !poly_dtype_is_unsigned(dtype) &&
       !poly_dtype_is_weak(dtype))
     valid = bound_cmp(value, bound_int(dtype_min(dtype))) >= 0 &&

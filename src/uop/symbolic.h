@@ -26,6 +26,9 @@ PolyUOp *poly_uop_variable_like_bounds(PolyCtx *ctx, const char *name, PolyUOp *
  * Unknown bounds (including allocation failure) never authorize a rewrite. */
 bool poly_uop_overflows(PolyCtx *ctx, PolyUOp *u, PolyDType dtype);
 
+/* Reassociating scales must not introduce overflow or subnormal rounding. */
+bool poly_scale_is_normal(PolyDType dt, double value);
+
 /* Whether signed ADD/SUB/MUL or an in-width constant SHL result fits its dtype, using
  * already-typed child values. Unsupported signed roots and unknown bounds
  * cannot authorize rewrites. Weak/unsigned arithmetic is exempt. */

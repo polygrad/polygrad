@@ -50,6 +50,18 @@
       "close_when": "The pin preserves both moment terms and the resulting half update on the same small gradients."
     },
     {
+      "id": "PG-DIV-145",
+      "status": "approved",
+      "stages": ["symbolic"],
+      "area": "Combining floating multiplication constants",
+      "tinygrad": "The associative rewrite combines (x * a) * b into x * (a * b) even if the new coefficient underflows, loses precision as a subnormal, or exceeds the finite range.",
+      "polygrad": "Combine floating scales only when the magnitude of their product is in the normal finite range of the result dtype. Check before narrowing, including weak literals. Leave ordinary constant arithmetic and integer rules unchanged.",
+      "rationale": "In FP16, 16384 * (0.75 * 2^-12) * 2^-12 should give 0.000732421875. Rounding the combined coefficient to 2^-24 gives 0.0009765625. The same issue affects seeded gradients.",
+      "approval": "User approved the normal-range check on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/symbolic.py:symbolic", "src/uop/symbolic.c:fold_rewrite_const", "test/test_sym.c:combine_scales_only_in_normal_range", "py/tests/test_correctness.py:test_extreme_product_scales"],
+      "close_when": "The pin preserves both multiplications for out-of-range coefficients and folds normal products."
+    },
+    {
       "id": "PG-DIV-144",
       "status": "approved",
       "stages": ["renderer-source"],

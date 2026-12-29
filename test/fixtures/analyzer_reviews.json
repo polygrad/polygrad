@@ -312,8 +312,8 @@
       "src/uop/ops.h": "ab974b3cea06421228db0bfcc9148f5816e13798d55c14678d8dbbab71656054",
       "src/uop/spec.c": "b29b7b4a6c67683febb1f081c0df75c03be233e568e6f4366725ca4d15f14c2c",
       "src/uop/spec.h": "4e0dca455ae088d88eee951c4bc847f85ca1f690d9cd3ca6fbe072e30300f5bd",
-      "src/uop/symbolic.c": "50bddec79ff51381c4e8b5622198ff05b2247acc890b63cc3066e33b21843da9",
-      "src/uop/symbolic.h": "d9d3c114b20bebc130f4b5712592b61344b7975ad41de97cababbf85bfccebbb",
+      "src/uop/symbolic.c": "b564df0c8f3a910dc52152aa8cb19f0705caf88e52db5429a965dfa7e5a3d564",
+      "src/uop/symbolic.h": "70c89834d170e9983bf138cda8cfff8e7acbef50f9392124a08db51589fada64",
       "src/uop/upat.c": "c1c3d957254333912acc129a06d51b50c8b440b84982dc23ff68e0545a14ccaa",
       "src/uop/upat.h": "faed415d22c7a5d7de874984fb69c5dec7140bb613b834e9121d359237217213",
       "src/uop/weak.c": "2eb97796b0c0dd31b86acf9cf07e1ff0f7f4fb500f2f43f9969ffbecc5a71a1d",
@@ -960,7 +960,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 4552,
+      "line": 4566,
       "column": 38,
       "message": "Array access (from variable 'b_parts') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -969,7 +969,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 4556,
+      "line": 4570,
       "column": 24,
       "message": "Array access (from variable 'b_parts') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -978,7 +978,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5408,
+      "line": 5422,
       "column": 19,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",
@@ -987,7 +987,7 @@
     },
     {
       "path": "src/uop/symbolic.c",
-      "line": 5410,
+      "line": 5424,
       "column": 17,
       "message": "Array access (from variable 'src') results in a null pointer dereference",
       "checker": "core.NullDereference",

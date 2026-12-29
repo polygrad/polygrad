@@ -3221,6 +3221,35 @@ static int sym_count_ops_in_root(PolyCtx *ctx, PolyUOp *root, PolyOps op) {
   return count;
 }
 
+TEST(sym, combine_scales_only_in_normal_range) {
+  const PolyDType types[] = {POLY_FLOAT16, POLY_BFLOAT16, POLY_FLOAT32,     POLY_FLOAT64,
+                             POLY_FP8E4M3, POLY_FP8E5M2,  POLY_FP8E4M3FNUZ, POLY_FP8E5M2FNUZ};
+  const int emin[] = {-14, -126, -126, -1022, -6, -14, -7, -15};
+  const int emax[] = {15, 127, 127, 1023, 8, 15, 7, 15};
+  PolyCtx *ctx = poly_ctx_new();
+  int wrong = 0;
+  for (int i = 0; i < 8; i++) {
+    PolyUOp *x = poly_uop0(ctx, POLY_OP_PARAM, types[i], poly_arg_int(0));
+    for (int weak = 0; weak < 2; weak++) {
+      PolyDType dt = weak ? POLY_WEAKFLOAT : types[i];
+      for (int high = 0; high < 2; high++) {
+        int e = high ? emax[i] - 1 : emin[i] + 1;
+        PolyUOp *a = poly_uop_const(ctx, poly_arg_float(-ldexp(1., e)), dt);
+        for (int k = 1; k <= 2; k++) {
+          PolyUOp *b = poly_uop_const(ctx, poly_arg_float(ldexp(1., high ? k : -k)), dt);
+          PolyUOp *y = poly_uop_mul(ctx, poly_uop_mul(ctx, x, a), b);
+          PolyUOp *out = poly_graph_rewrite(ctx, y, poly_symbolic());
+          /* k=1 reaches a normal power of two, k=2 crosses the boundary. */
+          wrong += !out || sym_count_ops_in_root(ctx, out, POLY_OP_MUL) != k;
+        }
+      }
+    }
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(wrong, 0);
+  PASS();
+}
+
 TEST(sym, repeated_float_add_keeps_both_rounding_points) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *x = Variable(ctx, "x", -2, 2, POLY_FLOAT32);
