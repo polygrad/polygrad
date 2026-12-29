@@ -5251,6 +5251,32 @@ TEST(codegen, c_promotes_half_vector_before_lane_arithmetic) {
   free(source);
   poly_uop_toposort_free(linear);
 
+  /* Explicit widening must also precede extraction, even without half arithmetic. */
+  PolyUOp *dst = poly_uop3(
+      ctx, POLY_OP_SHRINK, POLY_FLOAT32, program_param(ctx, POLY_FLOAT32, 4, 0),
+      poly_uop_const_int(ctx, 0), poly_uop_const_int(ctx, 4), poly_arg_none()
+  );
+  PolyUOp *widen[4];
+  for (int i = 0; i < 4; i++)
+    widen[i] = poly_uop_cast(ctx, x[i], POLY_FLOAT32);
+  PolyUOp *wide[] = {poly_uop_store(ctx, dst, poly_uop_stack(ctx, widen, 4)), stores[1]};
+  linear = poly_uop_toposort_alloc(ctx, poly_uop_sink(ctx, wide, 2), &n);
+  source = poly_render_c(ctx, linear, n, "half_widen");
+  ASSERT_NOT_NULL(source);
+  cast = strstr(source, "__builtin_convertvector(val0,");
+  ok &= cast && !strstr(cast + 1, "__builtin_convertvector(");
+  prog = poly_compile_c(source, "half_widen");
+  ASSERT_NOT_NULL(prog);
+  float promoted[4];
+  args[0] = promoted;
+  in[0] = 0x4000;
+  in[1] = 0x4200;
+  poly_program_call(prog, args, 3);
+  ok &= promoted[0] == 2 && promoted[1] == 3 && !memcmp(raw, in, sizeof(in));
+  poly_program_destroy(prog);
+  free(source);
+  poly_uop_toposort_free(linear);
+
   /* Mixing scalar comparisons and a converted vector doubles conversions
    * on Clang 14. Let the compiler promote these operands together. */
   mixed[2] =

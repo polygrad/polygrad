@@ -1144,9 +1144,18 @@ typedef struct {
 
 /* C promotes __fp16 to float for scalar arithmetic. Keep the original load
  * for bitcasts, copies and any other use that observes the stored bits. */
-static bool c_half_arithmetic(PolyUOp *u) {
+static bool c_float_lanes(PolyUOp *u) {
+  if (u->op == POLY_OP_CAST) return poly_dtype_eq(u->dtype, POLY_FLOAT32);
   return u->dtype.bitsize == 16 && (u->op == POLY_OP_ADD || u->op == POLY_OP_SUB ||
                                     u->op == POLY_OP_MUL || u->op == POLY_OP_FDIV);
+}
+
+static char *c_promoted_lane(StrMap *names, PolyMap *promote, PolyUOp *u, int i) {
+  if (!promote || !c_float_lanes(u)) return NULL;
+  PolyUOp *x = u->src[i];
+  PolyUOp *load = x->op == POLY_OP_INDEX && x->n_src == 2 ? x->src[0] : NULL;
+  if (!load || poly_map_get(promote, poly_ptr_hash(load), load, poly_ptr_eq) != load) return NULL;
+  return poly_strfmt("(f%s[%s])", smap_get(names, load), smap_get(names, x->src[1]));
 }
 
 char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
@@ -1191,10 +1200,10 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     PolyUOp *u = uops[i];
     if (u->op == POLY_OP_PARAM) param_capacity++;
     if (u->op == POLY_OP_BITCAST && u->dtype.bitsize == 32) bitcast = true;
-    if (u->n_src != 2) continue;
+    if (u->n_src != 2 && u->op != POLY_OP_CAST) continue;
     bool cmp = poly_opset_has(POLY_GROUP_COMPARISON, u->op);
-    if (!cmp && !c_half_arithmetic(u)) continue;
-    for (int j = 0; j < 2; j++) {
+    if (!cmp && !c_float_lanes(u)) continue;
+    for (int j = 0; j < u->n_src; j++) {
       PolyUOp *x = u->src[j];
       if (x->op != POLY_OP_INDEX || x->n_src != 2 || x->src[0]->op != POLY_OP_LOAD ||
           !poly_dtype_eq(x->dtype, POLY_FLOAT16))
@@ -1671,7 +1680,9 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       else if (lanes <= 1 && src_lanes > 1) {
         sb_printf(&body, "%s = (%s)((%s)[0]);\n", name, dtype_s, src_s);
       } else {
-        sb_printf(&body, "%s = (%s)(%s);\n", name, dtype_s, src_s);
+        char *lane = c_promoted_lane(&names, promote, u, 0);
+        sb_printf(&body, "%s = (%s)(%s);\n", name, dtype_s, lane ? lane : src_s);
+        free(lane);
       }
       continue;
     }
@@ -1733,15 +1744,9 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       char *stripped[3] = {NULL, NULL, NULL};
       const char *sources[3] = {"", "", ""};
       for (int j = 0; j < u->n_src && j < 3; j++) {
-        PolyUOp *x = u->src[j];
-        const char *source = smap_get(&names, x);
-        PolyUOp *load = x->op == POLY_OP_INDEX && x->n_src == 2 ? x->src[0] : NULL;
-        if (promote && load && c_half_arithmetic(u) &&
-            poly_map_get(promote, poly_ptr_hash(load), load, poly_ptr_eq) == load)
-          stripped[j] =
-              poly_strfmt("(f%s[%s])", smap_get(&names, load), smap_get(&names, x->src[1]));
-        else
-          stripped[j] = poly_render_flatten_operand(u, j, source);
+        const char *source = smap_get(&names, u->src[j]);
+        stripped[j] = c_promoted_lane(&names, promote, u, j);
+        if (!stripped[j]) stripped[j] = poly_render_flatten_operand(u, j, source);
         sources[j] = stripped[j] ? stripped[j] : source;
       }
       const char *s0 = sources[0], *s1 = sources[1], *s2 = sources[2];
