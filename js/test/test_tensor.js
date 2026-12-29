@@ -677,6 +677,22 @@ async function runTensorTests(pg, createRuntime) {
     }
   })
 
+  await test('subnormal product of scales keeps both multiplications', isolatedRuntime(async rt => {
+    const cases = [['float32', 100, -74, -75], ['float32', 100, -80, -80],
+                   ['float32', -100, 80, 80]]
+    if (supportsF16) cases.push(['float16', 14, -12, -12], ['float16', -10, 10, 10])
+    for (const [dtype, e, a, b] of cases) {
+      const x = new rt.Tensor([2 ** e, -(2 ** e), 0], { dtype })
+      await x.realizeAsync()
+      const factor = v => v > Number.MAX_SAFE_INTEGER ? new rt.Tensor(v, { dtype }) : v
+      const y = x.mul(factor(0.75 * 2 ** a)).mul(factor(2 ** b))
+      const [dx] = y.gradient(x, { gradient: x })
+      const expected = 0.75 * 2 ** (e + a + b)
+      assertClose(await y.toArrayAsync(), [expected, -expected, 0], 0)
+      assertClose(await dx.toArrayAsync(), [expected, -expected, 0], 0)
+    }
+  }))
+
   await test('nonfinite classification survives backend self-comparison lowering', isolatedRuntime(async runtime => {
     for (const dtype of supportsF16 ? ['float32', 'float16'] : ['float32']) {
       const owned = [], own = x => (owned.push(x), x)

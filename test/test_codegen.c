@@ -6195,6 +6195,30 @@ TEST(codegen, wgsl_self_compare_uses_nan_bits_like_pinned) {
   PASS();
 }
 
+TEST(codegen, wgsl_keeps_unsafe_scale_products_separate) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *in = poly_test_program_param(ctx, POLY_FLOAT32, 1, 0);
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 1, 1);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *x = poly_uop_load(ctx, poly_uop_index(ctx, in, &zero, 1));
+  PolyUOp *dst = poly_uop_index(ctx, out, &zero, 1);
+  const double scales[] = {0.5, 0x1p-70, 0x1p-80, 0x1p80};
+  for (int i = 0; i < 4; i++) {
+    PolyUOp *c = poly_uop_const_dtype(ctx, poly_arg_float(scales[i]), POLY_FLOAT32);
+    PolyUOp *y = poly_uop_mul(ctx, poly_uop_mul(ctx, x, c), c);
+    int n = 0;
+    PolyUOp **linear = poly_uop_toposort_alloc(ctx, poly_uop_store_val(ctx, dst, y), &n);
+    char *source = poly_render_wgsl(ctx, linear, n, "scale");
+    ASSERT_NOT_NULL(source);
+    bool kept = strstr(source, "fma(") != NULL;
+    free(source);
+    free(linear);
+    ASSERT_INT_EQ(kept, i != 0);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, wgsl_bounds_inline_expression_complexity) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *in = poly_test_program_param(ctx, POLY_INT32, 1, 0);

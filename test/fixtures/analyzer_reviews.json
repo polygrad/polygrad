@@ -267,7 +267,7 @@
       "src/renderer/isa/x86.h": "29b26af180f72fa22b57cc37f315a069f108502306eabd15e2e3e581cb9ca84c",
       "src/renderer/renderer.h": "f6256e571860037212dc145f32f36a2340e8e57f7b8cbedde78d446988e27386",
       "src/renderer/wasm.c": "71c75d9c5418602f04d21034dd75296e2236ae27017159eb2471f06d0f98a1db",
-      "src/renderer/wgsl.c": "dea1211f2afbdb02fe5d35cf63627b19145742b2d3b7854b3410babc0011988e",
+      "src/renderer/wgsl.c": "85024e5af6389f7bcff6d7cbaa36e4e946b8850265df84936993a8c72c6129d7",
       "src/runtime/checked.h": "98b10c03d2b0b9af9a27ec8289e5b7e5d7ff2f29dbbef510a6b08fe87e346005",
       "src/runtime/graph/cuda.h": "86c4c21518996e21505c2e42c6e1e547a03c73958e6b4ec8298a4c6123b54020",
       "src/runtime/support/memory.c": "640fb8043a74a50bf4bbf0f815aa38779d655f8b0158f0bd17bf90cd5fbf79ba",
@@ -870,7 +870,7 @@
     },
     {
       "path": "src/renderer/wgsl.c",
-      "line": 897,
+      "line": 916,
       "column": 26,
       "message": "Access to field 'dtype' results in a dereference of a null pointer",
       "checker": "core.NullDereference",

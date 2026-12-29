@@ -427,6 +427,25 @@ static char *wgsl_render_const_literal(PolyUOp *c, PolyDType dtype, bool *uses_n
   return out.buf;
 }
 
+static PolyUOp *wgsl_scale_constant(PolyUOp *u) {
+  if (u->op == POLY_OP_CAST && u->n_src == 1) u = u->src[0];
+  return u->op == POLY_OP_CONST && u->arg.kind == POLY_ARG_FLOAT ? u : NULL;
+}
+
+/* PG-DIV-145. A driver can recombine the constants even across a named
+ * intermediate. Keep the final multiply separate without changing -0. */
+static bool wgsl_split_scales(PolyUOp *u) {
+  if (u->op != POLY_OP_MUL || u->n_src != 2 || !poly_dtype_is_float(u->dtype)) return false;
+  int i = u->src[1]->op == POLY_OP_MUL;
+  PolyUOp *m = u->src[i], *b = wgsl_scale_constant(u->src[1 - i]);
+  if (!b || m->op != POLY_OP_MUL) return false;
+  for (int j = 0; j < m->n_src; j++) {
+    PolyUOp *a = wgsl_scale_constant(m->src[j]);
+    if (a && !poly_scale_is_normal(u->dtype, a->arg.f * b->arg.f)) return true;
+  }
+  return false;
+}
+
 /* WGSL ALU expression */
 
 static char *render_alu_wgsl(
@@ -963,7 +982,9 @@ char *poly_render_wgsl(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name)
           if (stripped[j]) sources[j] = stripped[j];
         }
       }
-      char *expr = render_alu_wgsl(u->op, u->dtype, sources[0], sources[1], sources[2]);
+      char *expr = wgsl_split_scales(u)
+                       ? poly_strfmt("fma(%s,%s,-0.0)", sources[0], sources[1])
+                       : render_alu_wgsl(u->op, u->dtype, sources[0], sources[1], sources[2]);
       for (int j = 0; j < 3; j++)
         free(stripped[j]);
       if (!expr) goto fail;
