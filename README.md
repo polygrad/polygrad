@@ -1496,6 +1496,11 @@ Enable `fused=True` in Python or `{fused: true}` in JavaScript to pack
 parameters into one update. This changes training for LARS and LAMB because
 they compute one trust ratio across the packed parameters.
 
+LARS and LAMB widen FP16 inputs to FP32 before squaring them for the
+trust ratio. This keeps the norm finite for layers such as 256 × 256
+unit weights. Parameters retain their storage dtype. CUDA can reuse a
+single LARS ratio across an update, which can change reduction rounding.
+
 In Python, `polygrad.nn.state.safe_save(weights, path)` writes a dictionary
 of Tensors with concrete dtypes, including lazy Tensors. To add file metadata,
 pass `metadata={"epoch": "3"}`. Load the weights with

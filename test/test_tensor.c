@@ -3783,6 +3783,40 @@ TEST(tensor, half_adam_scales_gradients_in_moment_precision) {
   PASS();
 }
 
+TEST(tensor, half_trust_norms_keep_squares_and_roots_in_float) {
+  PolyCtx *ctx = poly_ctx_new();
+  enum { CPU_HALF, CUDA_FLOAT, CUDA_SMALL, CUDA_HALF };
+  for (int mode = CPU_HALF; mode <= CUDA_HALF; mode++) {
+    bool gpu = mode != CPU_HALF, half = mode != CUDA_FLOAT;
+    int64_t n_weights = mode == CUDA_SMALL ? 256 : 257;
+    PolyUOp *dev = poly_device_uop(ctx, gpu ? POLY_DEVICE_CUDA : POLY_DEVICE_CPU);
+    PolyDType dt = half ? POLY_FLOAT16 : POLY_FLOAT32;
+    PolyUOp *lr = poly_uop_new_buffer(ctx, dev, 1, POLY_FLOAT32, 0);
+    PolyUOp *p = poly_uop_new_buffer(ctx, dev, n_weights, dt, 1);
+    PolyUOp *g = poly_uop_new_buffer(ctx, dev, n_weights, dt, 2);
+    PolyOptimConfig cfg = {.kind = POLY_OPTIM_LARS, .tcoef = .5, .classic = true};
+    PolyOptimUpdate out;
+    ASSERT_INT_EQ(
+        poly_optim_build_update(ctx, &cfg, lr, p, g, NULL, NULL, NULL, NULL, n_weights, &out), 0
+    );
+    int n = 0, squares = 0, roots = 0, ratios = 0;
+    PolyUOp **ops = poly_uop_toposort(ctx, out.param_new, &n);
+    ASSERT_NOT_NULL(ops);
+    for (int i = 0; i < n; i++) {
+      PolyUOp *u = ops[i];
+      if (!poly_dtype_eq(u->dtype, POLY_FLOAT32)) continue;
+      squares += u->op == POLY_OP_MUL && u->src[0] == u->src[1];
+      roots += u->op == POLY_OP_SQRT;
+      ratios += u->op == POLY_OP_STAGE && u->src[0]->op == POLY_OP_WHERE;
+    }
+    ASSERT_INT_EQ(squares, 2);
+    ASSERT_INT_EQ(roots, 2);
+    ASSERT_INT_EQ(ratios, mode == CUDA_HALF);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, adam_groups_only_normal_fp32_denominators) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *lr = poly_uop_buffer_f32(ctx, 1), *p = poly_uop_buffer_f32(ctx, 1);

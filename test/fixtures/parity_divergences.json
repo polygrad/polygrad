@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-148",
+      "status": "approved",
+      "stages": ["tensor", "schedule", "execution"],
+      "area": "FP16 trust ratios in LARS and LAMB",
+      "tinygrad": "The trust ratio uses norms that square half inputs and round the sum back to half before taking the square root.",
+      "polygrad": "Promote half operands to FP32 before computing the norm. Use the existing sum accumulation policy and keep the norm in FP32. For CUDA FP16 LARS above 256 elements, compute the scalar trust ratio once before broadcasting. Parameter storage and FP32 training are unchanged.",
+      "rationale": "A single weight of 512 or 256 x 256 unit weights overflow the half sum of squares. A small gradient can also square to zero and bypass the ratio. Reusing the CUDA ratio avoids repeating the final reductions per update group. Smaller updates stay fused to avoid an extra launch. Reduction order can change rounding.",
+      "approval": "User approved the scoped norm correction and CUDA FP16 LARS ratio reuse on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/nn/optim.py", "src/nn/optim.c:optim_norm", "test/test_tensor.c:half_trust_norms_keep_squares_and_roots_in_float", "py/tests/test_fused_optim.py:test_half_trust_ratio", "py/tests/test_fused_optim.py:test_lars_wider_sum_keeps_momentum_dtype", "js/test/test_optim.js"],
+      "close_when": "The pin preserves the trust ratios for half weights and gradients across the square and sum boundaries and avoids repeated reductions on CUDA."
+    },
+    {
       "id": "PG-DIV-147",
       "status": "approved",
       "stages": ["optimizer"],

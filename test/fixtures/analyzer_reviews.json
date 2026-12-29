@@ -254,7 +254,7 @@
       "src/models/whisper.c": "97d244585221bb7592fa274658da600c16a6779a9e1deba6cf2a94654c797d37",
       "src/nn/nn.c": "280c44c600567a6f6f26755907d581bc616ae2f011f6ab675348f07ee2b03017",
       "src/nn/nn.h": "2b0d3c19edf7dd332408fff893ee15bced3625c2db1e48b92dedc3e6f26172e9",
-      "src/nn/optim.c": "a3cf0a4490cecf8c95531df89ec6f7883858ae8cf00b760d19f203fb05565f1b",
+      "src/nn/optim.c": "39d2bbf9e7ae487c0dbb4a225d1acbb6ad043f59078984d9fc63bde732aa920b",
       "src/nn/optim.h": "ee3d1e7fddea9e8e31e817817e234f95b268fc4e9bfc40510d690fb6e3457350",
       "src/ops.c": "ab2a0e7cd91e8c64ad338ab754502568a71a9f73ae87ce5af6b0c769e04ee546",
       "src/placer.c": "054c63330ecf5857293693a6984634b7d3a4ecf0b6f8d808355527003eac8282",

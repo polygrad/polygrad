@@ -525,6 +525,21 @@ async function runOptimTests(pg, filter = '') {
     }
   })
 
+  if (pg.caps.f16 !== false) for (const [name, opts, expected] of [['LARS', { tcoef: .5 }, 480], ['LAMB', {}, 448]]) {
+    await test(name + ' computes half trust norms in float32', async () => {
+      const p = new Tensor([512, 512], { dtype: 'float16' })
+      p.grad = new Tensor([1, 1], { dtype: 'float16' })
+      const opt = new pg.nn.optim[name]([p], { lr: .125, weightDecay: 0, ...opts })
+      try {
+        await opt.stepAsync()
+        assertClose(await p.toArrayAsync(), [expected, expected], 0)
+      } finally {
+        opt.dispose()
+        p.dispose()
+      }
+    })
+  }
+
   await test('Adam keeps a zero gradient finite with a tiny epsilon', async () => {
     const p = new Tensor([0, 0], { dtype: 'float32' })
     p._grad = new Tensor([0, 1], { dtype: 'float32' })

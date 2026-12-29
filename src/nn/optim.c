@@ -3,7 +3,7 @@
  */
 
 #include "nn/optim.h"
-#include "tensor.h"
+#include "tensor_internal.h"
 #include "error.h"
 #include <math.h>
 #include <stdlib.h>
@@ -98,18 +98,15 @@ static PolyUOp *optim_adam_bias_update(PolyCtx *ctx, PolyUOp *target, double bet
 /* nn.optim.LARS/LAMB use a scalar L2 norm and a nested positive-norm guard.
  * Keep the guards in the graph, including the zero-gradient branch. */
 static PolyUOp *optim_norm(PolyCtx *ctx, PolyUOp *x) {
+  /* Both a single square and the sum of 256 x 256 unit squares can overflow half. */
+  if (x && poly_dtype_eq(x->dtype, POLY_FLOAT16)) x = poly_uop_cast(ctx, x, POLY_FLOAT32);
   if (!x) return NULL;
   int ndim = poly_uop_ndim(ctx, x);
   int64_t axes[POLY_MAX_DIMS];
   if (ndim < 0 || ndim > POLY_MAX_DIMS) return NULL;
   for (int i = 0; i < ndim; i++)
     axes[i] = i;
-  PolyDType acc;
-  if (!poly_sum_acc_dtype(x->dtype, &acc)) return NULL;
-  PolyUOp *square = poly_uop_mul(ctx, x, x);
-  PolyUOp *sum =
-      poly_uop_reduce_axis(ctx, POLY_OP_ADD, poly_uop_cast(ctx, square, acc), axes, ndim);
-  if (poly_dtype_is_float(x->dtype)) sum = poly_uop_cast(ctx, sum, x->dtype);
+  PolyUOp *sum = poly_sum_axes_root(ctx, poly_uop_square(ctx, x), axes, ndim, false);
   return sum ? poly_uop_alu1(ctx, POLY_OP_SQRT, sum) : NULL;
 }
 
@@ -209,6 +206,11 @@ static int optim_update(
           poly_uop_add(ctx, r2, poly_uop_mul(ctx, decay, r1))
       );
       r = optim_trust_ratio(ctx, r1, r2, ratio);
+      /* Reusing the scalar avoids two reductions per CUDA update group.
+       * On small parameters the extra launch costs more than recomputing. */
+      if (numel > 256 && poly_dtype_eq(param->dtype, POLY_FLOAT16) &&
+          poly_uop_device(param) == POLY_DEVICE_CUDA)
+        r = poly_uop_contiguous(ctx, r);
     }
     if (pre_wd && (weight_decay || cfg->weight_decay > 0.0f)) {
       g = poly_uop_add(ctx, g, poly_uop_mul(ctx, decay, base));

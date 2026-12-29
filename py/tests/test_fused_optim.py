@@ -59,6 +59,31 @@ def test_half_gradients_use_moment_precision(name, fused):
     np.testing.assert_array_equal(p.numpy(), (-.001 * g / (abs(g) + 1e-8)).astype(np.float16))
 
 
+@pytest.mark.parametrize('name', ['LAMB', 'LARS'])
+@pytest.mark.parametrize('fused', [False, True])
+def test_half_trust_ratio(name, fused):
+    # Both the sum of 256**2 unit squares and a single square of 512 exceed FP16.
+    kw = dict(tcoef=.5) if name == 'LARS' else {}
+    for n, weight, grad in [(256, 1., .01), (2, 512., 1.), (2, 1., 512.), (2, 1., 2.**-14)]:
+        p = Tensor(np.full((n, n), weight, np.float16)).realize()
+        p.grad = Tensor(np.full((n, n), grad, np.float16)).realize()
+        with Context(TRAINING=1):
+            opt = getattr(nn.optim, name)([p], lr=.125, weight_decay=0., fused=fused, **kw)
+            opt.step()
+        # With uniform positive components the update direction cancels in the ratio.
+        np.testing.assert_array_equal(p.numpy(), weight * (1 - .125 * kw.get('tcoef', 1.)))
+
+
+@pytest.mark.parametrize('dtype', [np.float16, np.float32])
+def test_lars_wider_sum_keeps_momentum_dtype(monkeypatch, dtype):
+    monkeypatch.setenv('SUM_DTYPE', 'float64')
+    p = Tensor(np.full(4, 512, dtype)).realize()
+    p.grad = Tensor(np.ones(4, dtype)).realize()
+    with Context(TRAINING=1):
+        nn.optim.LARS([p], lr=.125, weight_decay=0., tcoef=.5).step()
+    np.testing.assert_array_equal(p.numpy(), 480.)
+
+
 @pytest.mark.parametrize('name', ['Adam', 'AdamW', 'LAMB'])
 def test_adam_tiny_epsilon_keeps_zero_gradient_finite(name):
     # Multiplying the smallest normal epsilon by the first correction rounds it to zero.
