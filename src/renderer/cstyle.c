@@ -1201,6 +1201,22 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
     if (u->op == POLY_OP_PARAM) param_capacity++;
     if (u->op == POLY_OP_BITCAST && u->dtype.bitsize == 32) bitcast = true;
     if (u->n_src != 2 && u->op != POLY_OP_CAST) continue;
+    /* A widened half square needs at most 22 bits. Name it only when
+     * added directly to a register accumulator. This shortens Clang's
+     * dependency chain without inhibiting FMA in the summand itself. */
+    if (u->op == POLY_OP_ADD && poly_dtype_eq(u->dtype, POLY_FLOAT32)) {
+      int j = u->src[0]->op == POLY_OP_LOAD ? 0 : 1;
+      PolyUOp *acc = u->src[j], *sq = u->src[1 - j];
+      PolyUOp *x = sq->op == POLY_OP_MUL && sq->src[0] == sq->src[1] ? sq->src[0] : NULL;
+      PolyAddrSpace space;
+      if (x && x->op == POLY_OP_CAST && poly_dtype_eq(x->dtype, POLY_FLOAT32) &&
+          x->src[0]->op == POLY_OP_LOAD && poly_dtype_eq(x->src[0]->dtype, POLY_FLOAT16) &&
+          acc->op == POLY_OP_LOAD && poly_uop_addrspace(acc->src[0], &space) &&
+          space == POLY_ADDR_REG) {
+        if (!promote && !(promote = poly_map_new(16))) goto fail;
+        poly_map_set(promote, poly_ptr_hash(sq), sq, sq, poly_ptr_eq);
+      }
+    }
     bool cmp = poly_opset_has(POLY_GROUP_COMPARISON, u->op);
     if (!cmp && !c_float_lanes(u)) continue;
     for (int j = 0; j < u->n_src; j++) {
@@ -1758,7 +1774,9 @@ char *poly_render_c(PolyCtx *ctx, PolyUOp **uops, int n, const char *fn_name) {
       /* A guarded divide is also a conditional. Inlining nested guards
        * duplicates each operand at every level. */
       bool guarded = (u->op == POLY_OP_CDIV || u->op == POLY_OP_CMOD) && strchr(expr, '?');
-      if (!guarded && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
+      bool square = u->op == POLY_OP_MUL && u->src[0] == u->src[1] && promote &&
+                    poly_map_get(promote, poly_ptr_hash(u), u, poly_ptr_eq);
+      if (!guarded && !square && u->op != POLY_OP_WHERE && child_count[i] == 1 && !expand_ssa &&
           !poly_render_alu_needs_temp(u, expr)) {
         smap_set(&names, u, expr);
         continue;

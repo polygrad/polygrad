@@ -249,13 +249,13 @@
       "id": "PG-DIV-133",
       "status": "approved",
       "stages": ["codegen"],
-      "area": "CPU C arithmetic on lanes of loaded FP16 vectors",
+      "area": "CPU C widening of FP16 loads for arithmetic and sum of squares",
       "tinygrad": "ClangRenderer extracts lanes from __fp16 vectors and lets C promote scalar arithmetic to float.",
-      "polygrad": "Convert a loaded vector to float once for lane addition, subtraction, multiplication, division and explicit FP16 to FP32 casts. Keep raw copies and bitcasts on the original load. Leave vectors that also feed lane comparisons to the compiler.",
-      "rationale": "Moving the same C promotion before lane extraction avoids spills and recovers the FP16 training slowdown from 16861305. Widening explicit casts before extraction also avoids four separate conversions in FP16 trust norms. On Clang 14 and 18 all 53 output and gradient hashes per compiler matched the previous renderer. Copies and bitcasts preserved all 65,536 half patterns, including NaN payloads.",
-      "approval": "User approved general CPU C vector promotion on 2026-12-27 and explicit widening on 2026-12-29 after the Clang 14 and 18 comparisons.",
-      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py:ClangRenderer", "src/renderer/cstyle.c:poly_render_c", "test/test_codegen.c:c_promotes_half_vector_before_lane_arithmetic"],
-      "close_when": "The pin emits equivalent code or scalar promotion matches the arithmetic and training timings without changing stored bits."
+      "polygrad": "Convert a loaded vector to float once for lane addition, subtraction, multiplication, division and explicit FP16 to FP32 casts. Keep raw copies and bitcasts on the original load. Leave vectors that also feed lane comparisons to the compiler. Name the FP32 square of a widened scalar half load only when added directly to a register accumulator.",
+      "rationale": "Moving the same C promotion before lane extraction avoids spills and recovers the FP16 training slowdown from 16861305. Widening explicit casts before extraction also avoids four separate conversions in FP16 trust norms. On Clang 14 and 18 all 53 output and gradient hashes per compiler matched the previous renderer. Copies and bitcasts preserved all 65,536 half patterns, including NaN payloads. A finite half square needs at most 22 significant bits and fits in FP32. Separating it from the running addition shortens the dependency chain. Keep products within a summand eligible for fusion.",
+      "approval": "User approved general CPU C vector promotion on 2026-12-27 and explicit widening and verified scalar square accumulation on 2026-12-29.",
+      "evidence": ["references/tinygrad_latest/tinygrad/renderer/cstyle.py:ClangRenderer", "src/renderer/cstyle.c:poly_render_c", "test/test_codegen.c:c_promotes_half_vector_before_lane_arithmetic", "test/test_codegen.c:c_widened_half_square_accumulation"],
+      "close_when": "The pin emits equivalent code or direct promotion and accumulation match the timings without changing stored bits."
     },
     {
       "id": "PG-DIV-132",

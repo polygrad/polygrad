@@ -5293,6 +5293,38 @@ TEST(codegen, c_promotes_half_vector_before_lane_arithmetic) {
   PASS();
 }
 
+TEST(codegen, c_widened_half_square_accumulation) {
+  PolyCtx *ctx = poly_ctx_new();
+  enum { NATIVE, SQUARE, POINTWISE, NESTED, REVERSED };
+  for (int mode = NATIVE; mode <= REVERSED; mode++) {
+    bool half = mode != NATIVE;
+    PolyUOp *idx = poly_uop_cast(ctx, poly_uop_const_int(ctx, 0), POLY_INT32);
+    PolyParamArg reg = {.slot = 0, .addrspace = POLY_ADDR_REG};
+    PolyUOp *acc = poly_uop1(
+        ctx, POLY_OP_BUFFER, POLY_FLOAT32, poly_uop_const_int(ctx, 1), poly_arg_param(&reg)
+    );
+    PolyUOp *dst = mode == POINTWISE ? program_param(ctx, POLY_FLOAT32, 1, 0) : acc;
+    dst = poly_uop_index(ctx, dst, &idx, 1);
+    PolyUOp *src = program_param(ctx, half ? POLY_FLOAT16 : POLY_FLOAT32, 1, 1);
+    PolyUOp *v = poly_uop_load(ctx, poly_uop_index(ctx, src, &idx, 1));
+    PolyUOp *sq = poly_uop_square(ctx, poly_uop_cast(ctx, v, POLY_FLOAT32));
+    PolyUOp *val = poly_uop_load(ctx, dst);
+    if (mode == NESTED) sq = poly_uop_add(ctx, sq, poly_uop_const_float(ctx, 1.0));
+    PolyUOp *sum = mode == REVERSED ? poly_uop_add(ctx, sq, val) : poly_uop_add(ctx, val, sq);
+    int n = 0;
+    PolyUOp *sink = poly_uop_sink1(ctx, poly_uop_store(ctx, dst, sum));
+    PolyUOp **linear = poly_uop_toposort_alloc(ctx, sink, &n);
+    char *source = poly_render_c(ctx, linear, n, "add_square");
+    ASSERT_NOT_NULL(source);
+    bool named = strstr(source, "alu0 = (cast0*cast0);") != NULL;
+    free(source);
+    poly_uop_toposort_free(linear);
+    ASSERT_INT_EQ(named, mode == SQUARE || mode == REVERSED);
+  }
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(codegen, c_packed_dot_products) {
   /* Mix in one non-dot lane to check that ordinary packed expressions stay inline. */
   for (int mixed = 0; mixed <= 1; ++mixed) {
