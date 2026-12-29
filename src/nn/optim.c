@@ -266,9 +266,7 @@ static int optim_update(
     PolyUOp *b2 = optim_float(ctx, cfg->beta2);
     PolyUOp *one_minus_b1 = optim_float(ctx, 1.0 - cfg->beta1);
     PolyUOp *one_minus_b2 = optim_float(ctx, 1.0 - cfg->beta2);
-    PolyUOp *bc1_scale = optim_float(ctx, cfg->beta1);
-    PolyUOp *bc2_scale = optim_float(ctx, cfg->beta2);
-    if (!b1 || !b2 || !one_minus_b1 || !one_minus_b2 || !bc1_scale || !bc2_scale) return -1;
+    if (!b1 || !b2 || !one_minus_b1 || !one_minus_b2) return -1;
 
     PolyUOp *m_value = poly_uop_add(
         ctx, poly_uop_mul(ctx, b1, m_buf), poly_uop_mul(ctx, one_minus_b1, grad_value)
@@ -277,28 +275,32 @@ static int optim_update(
     PolyUOp *v_value =
         poly_uop_add(ctx, poly_uop_mul(ctx, b2, v_buf), poly_uop_mul(ctx, one_minus_b2, g_sq));
 
-    PolyUOp *bc1_value = poly_uop_mul(ctx, bc1_buf, bc1_scale);
-    PolyUOp *bc2_value = poly_uop_mul(ctx, bc2_buf, bc2_scale);
+    PolyUOp *bc1_value = poly_uop_mul(ctx, bc1_buf, b1);
+    PolyUOp *bc2_value = poly_uop_mul(ctx, bc2_buf, b2);
     out->m_new = optim_assign_uop_target(ctx, m_buf, poly_uop_cast(ctx, m_value, m_buf->dtype));
     out->v_new = optim_assign_uop_target(ctx, v_buf, poly_uop_cast(ctx, v_value, v_buf->dtype));
     out->bc1_new = optim_assign_uop_target(ctx, bc1_buf, bc1_value);
     out->bc2_new = optim_assign_uop_target(ctx, bc2_buf, bc2_value);
-    PolyUOp *m_current = out->m_new;
-    PolyUOp *v_current = out->v_new;
-    if (!m_value || !v_value || !bc1_value || !bc2_value || !out->m_new || !out->v_new ||
-        !out->bc1_new || !out->bc2_new || !m_current || !v_current)
-      return -1;
+    if (!out->m_new || !out->v_new || !out->bc1_new || !out->bc2_new) return -1;
 
-    PolyUOp *one_bc1 = optim_float(ctx, 1.0);
-    PolyUOp *one_bc2 = optim_float(ctx, 1.0);
-    PolyUOp *bc1_denom = optim_sub(ctx, one_bc1, out->bc1_new);
-    PolyUOp *bc2_denom = optim_sub(ctx, one_bc2, out->bc2_new);
-    PolyUOp *m_hat = optim_div(ctx, m_current, bc1_denom);
-    PolyUOp *v_hat = optim_div(ctx, v_current, bc2_denom);
+    PolyUOp *one = optim_float(ctx, 1.0);
+    PolyUOp *bc1_denom = optim_sub(ctx, one, out->bc1_new);
+    PolyUOp *bc2_denom = optim_sub(ctx, one, out->bc2_new);
+    PolyUOp *numerator = out->m_new;
+    PolyUOp *v_hat = optim_div(ctx, out->v_new, bc2_denom);
     PolyUOp *eps = optim_float(ctx, cfg->eps);
     PolyUOp *denom =
         (v_hat && eps) ? poly_uop_add(ctx, poly_uop_alu1(ctx, POLY_OP_SQRT, v_hat), eps) : NULL;
-    PolyUOp *up = denom ? optim_div(ctx, m_hat, denom) : NULL;
+    if (!bc1_denom || !denom) return -1;
+    /* For a valid FP32 beta power below one, the smallest correction is
+     * 2^-24. Keep the two divisions if its product with eps can be subnormal. */
+    if (cfg->eps >= 0x1p-102 && cfg->beta1 >= 0. && cfg->beta1 < 1. &&
+        poly_dtype_eq(numerator->dtype, POLY_FLOAT32) &&
+        poly_dtype_eq(bc1_denom->dtype, POLY_FLOAT32) && poly_dtype_eq(denom->dtype, POLY_FLOAT32))
+      denom = poly_uop_mul(ctx, bc1_denom, denom);
+    else
+      numerator = optim_div(ctx, numerator, bc1_denom);
+    PolyUOp *up = numerator && denom ? optim_div(ctx, numerator, denom) : NULL;
     PolyUOp *base = poly_uop_detach(ctx, param_value);
     up = up ? poly_uop_add(ctx, up, poly_uop_mul(ctx, decay, base)) : NULL;
     /* Current LAMB returns `self.lr * r * up` and leaves `[1]`/parameter
@@ -312,7 +314,7 @@ static int optim_update(
     PolyUOp *step = lr_scaled ? poly_uop_mul(ctx, lr_scaled, up) : NULL;
     PolyUOp *delta = step ? poly_uop_cast(ctx, step, param->dtype) : NULL;
     out->param_new = split ? delta : optim_sub(ctx, base, delta);
-    return (out->param_new && out->m_new && out->v_new && out->bc1_new && out->bc2_new) ? 0 : -1;
+    return out->param_new ? 0 : -1;
   }
   default:
     return -1;

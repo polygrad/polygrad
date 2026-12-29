@@ -3783,6 +3783,28 @@ TEST(tensor, half_adam_scales_gradients_in_moment_precision) {
   PASS();
 }
 
+TEST(tensor, adam_groups_only_normal_fp32_denominators) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *lr = poly_uop_buffer_f32(ctx, 1), *p = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *g = poly_uop_buffer_f32(ctx, 1), *m = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *v = poly_uop_buffer_f32(ctx, 1), *bc1 = poly_uop_buffer_f32(ctx, 1);
+  PolyUOp *bc2 = poly_uop_buffer_f32(ctx, 1);
+  PolyOptimConfig cfg = {.kind = POLY_OPTIM_ADAM, .beta1 = 1 - 0x1p-24, .beta2 = .999};
+  PolyOptimUpdate out;
+  int counts[3];
+  for (int i = 0; i < 3; i++) {
+    cfg.eps = i == 1 ? 0x1p-103 : 0x1p-102;
+    PolyUOp *moment = i == 2 ? poly_uop_buffer_f64(ctx, 1) : m;
+    ASSERT_INT_EQ(poly_optim_build_update(ctx, &cfg, lr, p, g, moment, v, bc1, bc2, 1, &out), 0);
+    counts[i] = count_op_in_root(ctx, out.param_new, POLY_OP_RECIPROCAL);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_INT_EQ(counts[0], 2);
+  ASSERT_INT_EQ(counts[1], 3);
+  ASSERT_INT_EQ(counts[2], 3);
+  PASS();
+}
+
 TEST(tensor, adam_mixed_logical_policies_do_not_depend_on_first_parameter) {
   PolyCtx *ctx = poly_ctx_new();
   ASSERT_NOT_NULL(ctx);

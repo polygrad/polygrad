@@ -59,6 +59,17 @@ def test_half_gradients_use_moment_precision(name, fused):
     np.testing.assert_array_equal(p.numpy(), (-.001 * g / (abs(g) + 1e-8)).astype(np.float16))
 
 
+@pytest.mark.parametrize('name', ['Adam', 'AdamW', 'LAMB'])
+def test_adam_tiny_epsilon_keeps_zero_gradient_finite(name):
+    # Multiplying the smallest normal epsilon by the first correction rounds it to zero.
+    p = Tensor([0., 0.]).realize()
+    p.grad = Tensor([0., 1.]).realize()
+    with Context(TRAINING=1):
+        opt = getattr(nn.optim, name)([p], lr=.001, b1=1 - 2.**-24, eps=2.**-126)
+        opt.step()
+    np.testing.assert_allclose(p.numpy(), [0., -.001], rtol=1e-5)
+
+
 def test_fused_adam_jit_reads_current_parameters():
     from polygrad import TinyJit
     a, b = Tensor([1.]).realize(), Tensor([10., 20.]).realize()

@@ -525,6 +525,15 @@ async function runOptimTests(pg, filter = '') {
     }
   })
 
+  await test('Adam keeps a zero gradient finite with a tiny epsilon', async () => {
+    const p = new Tensor([0, 0], { dtype: 'float32' })
+    p._grad = new Tensor([0, 1], { dtype: 'float32' })
+    const opt = new pg.nn.optim.Adam([p], { lr: .001, b1: 1 - 2 ** -24, eps: 2 ** -126 })
+    await opt.stepAsync()
+    const [x, y] = await p.toArrayAsync()
+    assert(x === 0 && Math.abs(y + .001) < 1e-8, 'invalid Adam update with tiny epsilon')
+  })
+
   await test('Adam updates beta-power and moment state in graph', async () => {
     const p = new Tensor([1], { dtype: 'float32' })
     p._grad = new Tensor([1], { dtype: 'float32' })

@@ -38,6 +38,23 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-147",
+      "status": "approved",
+      "stages": ["optimizer"],
+      "area": "FP32 bias correction in Adam, AdamW and LAMB",
+      "tinygrad": "Divide the first moment by 1 - beta1^t, then divide by sqrt(v_hat) + eps.",
+      "polygrad": "Use a single division by the product for FP32 operands with 0 <= beta1 < 1 and eps >= 2^-102. Preserve the two divisions otherwise. This is local to the optimizer and grants no comparison tolerance.",
+      "graph_pairs": {
+        "adam_step": {"tinygrad": "c3306d5ac94bbe381351598e414ccef3a14edcdd0822b63277abaea3633cd5f7", "polygrad": "fb1fd07de3d6916af5c3d14c5897e33dc39d504d24a99dd7b715646c9db15c8c"},
+        "adamw_step": {"tinygrad": "8466060a73c0f791d651ad7a5770256fe7605b5553999f9b0efc248799db4f8c", "polygrad": "2abfc9c57adcfe482f885bd4f306e0324aaa2d254026c6533a415ed4b14c1e10"},
+        "fused_adam": {"tinygrad": "2824a7d32008236728fd815d960b572f80cb9a303258da216eca8be148d7ff8c", "polygrad": "baa4534c66933744749a866fac463141dd5fbf5c6e643e9f2088c7bb78d48a43"}
+      },
+      "rationale": "A valid positive FP32 correction is at least 2^-24, so the combined denominator stays normal. Smaller eps can give zero times an infinite reciprocal. Grouping saves a division but changes rounding.",
+      "approval": "User approved the guarded shared optimizer change on 2026-12-29 subject to numerical and timing checks.",
+      "evidence": ["references/tinygrad_latest/tinygrad/nn/optim.py:LAMB", "src/nn/optim.c:optim_update", "test/tensor_graph_cases.py", "test/test_tensor.c:adam_groups_only_normal_fp32_denominators", "py/tests/test_fused_optim.py:test_adam_tiny_epsilon_keeps_zero_gradient_finite"],
+      "close_when": "The pin groups the same safe denominators or separate divisions match the guarded update cost."
+    },
+    {
       "id": "PG-DIV-146",
       "status": "approved",
       "stages": ["tensor", "execution"],
