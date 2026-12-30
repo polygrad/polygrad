@@ -1674,6 +1674,20 @@ async function runTensorTests(pg, createRuntime) {
   }
   await test('combined reductions respect storage bindings', isolatedRuntime(checkReductionBindings))
 
+  await test('large irregular FP32 fractional mean and gradient', isolatedRuntime(async rt => {
+    await rt.ContextAsync({ TRAINING: 1 }, async () => {
+      const x = new rt.Tensor(new Float32Array(1000003).fill(.1))
+      const w = new rt.Tensor(Float32Array.of(1)).is_param_()
+      await x.realizeAsync(w)
+      const loss = x.mul(w).mean()
+      loss.backward()
+      const grad = w.grad
+      await loss.realizeAsync(grad)
+      assertClose([await loss.itemAsync(), await grad.itemAsync()], [.1, .1], 2e-7)
+      for (const t of [x, w, loss, grad]) t.dispose()
+    })
+  }))
+
   await test('large irregular FP32 sum masks the padded tail after exp', isolatedRuntime(async rt => {
     const n = 4099
     const a = new rt.Tensor(new Float32Array(n)).reshape(n, 1)

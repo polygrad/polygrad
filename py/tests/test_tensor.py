@@ -194,6 +194,18 @@ def test_large_irregular_fp32_loss_and_gradient():
         np.testing.assert_allclose([loss.item(), w.grad.item()], [0.25, 1.0], rtol=2e-6)
 
 
+@pytest.mark.parametrize("size", [8388617, 16777213])
+def test_irregular_fractional_mean_and_gradient(size):
+    # Fractional terms lose precision well before a sum of ones saturates.
+    with Runtime(device="CPU") as rt, Context(TRAINING=1):
+        x = rt.Tensor(np.full(size, .1, np.float32)).realize()
+        p = rt.Tensor([1.]).realize().is_param_()
+        loss = (x * p).mean()
+        loss.backward()
+        loss.realize(p.grad)
+        np.testing.assert_allclose([loss.item(), p.grad.item()], [.1, .1], rtol=2e-6)
+
+
 def test_large_irregular_fp32_partial_overflow():
     # The last two nonzero terms share a partial. Adding them in FP32
     # overflows even though the sum of all three terms fits.

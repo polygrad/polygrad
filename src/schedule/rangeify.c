@@ -6,6 +6,7 @@
 #include "schedule/allreduce.h"
 #include "schedule/indexing.h"
 #include "schedule/partition.h"
+#include "schedule/reduction.h"
 #include "schedule/multi.h"
 #include "ctx.h"
 #include "hashmap.h"
@@ -1266,12 +1267,15 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
       }
     }
   }
-  /* A single FP32 accumulator can stop counting unit terms at 2^24.
+  /* Fractional terms lose precision before unit sums stop at 2^24.
+   * Below that limit use padding only for a single output. Multiple
+   * outputs already provide parallelism and splitting can cost a pass.
    * Keep exact splits first. For the fallback, prefer the longest varying
    * reduction axis to minimize padding within the partial-output budget. */
   PolyReductionSplit split = {0};
   bool widen = false, split_exponents = false;
-  if (split_axis < 0 && ordinary && max_divisor >= 8 && extent >= (1 << 24) &&
+  if (split_axis < 0 && ordinary && max_divisor >= 8 &&
+      ((out_product == 1 && extent >= 8) || extent >= (1 << 24)) &&
       reduce->arg.reduce.op == POLY_OP_ADD && poly_dtype_eq(reduce->dtype, POLY_FLOAT32)) {
     for (int axis = 0; axis < reduce->arg.reduce.num_axes; axis++)
       if (!expanded[axis] && (split_axis < 0 || x_dims[axis] > x_dims[split_axis]))
@@ -1296,6 +1300,13 @@ static PolyUOp *split_reduceop(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *x) {
       int64_t n = x_dims[split_axis];
       divisor = n < max_divisor ? n : max_divisor;
       int64_t alignment = split_exponents ? divisor * divisor : divisor;
+      if (split_exponents && extent < (1 << 24)) {
+        /* Reserve two levels of partial sums for the inner reduction.
+         * Its exact split should leave whole WebGPU workgroups. */
+        while (divisor > 1 && n / divisor < alignment)
+          divisor /= 2;
+        alignment = divisor * max_divisor * POLY_REDUCE_GROUP_SIZE;
+      }
       split.padding = (alignment - n % alignment) % alignment;
     }
   }
