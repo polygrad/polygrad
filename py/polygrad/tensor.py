@@ -2551,10 +2551,13 @@ class Tensor:
             return self._movement_result(core, None)
         flat, n = _pair_array(arg)
         # Pinned _pad_constant shrinks negative pads before emitting a
-        # non-negative PAD (mixin/__init__.py:359-368). Keep that policy in
+        # non-negative PAD (mixin/op.py:305-313). Keep that policy in
         # the shared C boundary for both zero and nonzero fill values.
         if isinstance(value, bool):
             fn, scalar = _ffi._lib.poly_tensor_pad_value_bool, value
+        elif isinstance(value, int) and dtypes.is_float(self.dtype):
+            # The integer ABI would wrap wide Python integers before the cast.
+            fn, scalar = _ffi._lib.poly_tensor_pad_value_float, float(value)
         elif isinstance(value, int):
             fn, scalar = _ffi._lib.poly_tensor_pad_value_int, value
         elif isinstance(value, float):

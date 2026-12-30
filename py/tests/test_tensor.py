@@ -4900,6 +4900,14 @@ class TestMovement:
         assert bool_fill.dtype is dtypes.int32
         np.testing.assert_array_equal(bool_fill.numpy(), [1, 1, 2, 1])
 
+    @pytest.mark.parametrize('value', [2**63, 2**64 - 1, -2**63 - 1])
+    def test_float_padding_with_wide_integer(self, value):
+        x = Tensor([1., 2.], dtype=dtypes.float32)
+        expected = np.array([1., 2., float(value)], dtype=np.float32)
+        for padded in (x.pad(((0, 1),), value=value), x.pad_to((3,), value=value)):
+            assert padded.dtype == dtypes.float32
+            np.testing.assert_array_equal(padded.numpy(), expected)
+
     def test_multiple_squeeze_axes_and_accumulated_roll(self):
         data = np.arange(8).reshape(1, 2, 4, 1)
         x = Tensor(data)
