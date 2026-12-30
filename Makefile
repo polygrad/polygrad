@@ -205,7 +205,7 @@ test-runtime-wasm: build/test_schedule_runtime.js
 	$(SAN_RUN) $(NODE) $< --require-no-skips sym.owner_exact_interval_allocation_failure_cleans_up
 	$(SAN_RUN) $(NODE) $< --require-no-skips reduce_simplify.owner_uint64_collapse_preserves_upper_clamp
 	$(SAN_RUN) $(NODE) $< --require-no-skips reduce_simplify.owner_range_mod_admission_and_first_match
-	$(SAN_RUN) $(NODE) $< --require-no-skips schedule_runtime.owner_call_arguments_exclude_only_bound_variables
+	$(SAN_RUN) $(NODE) $< --require-no-skips schedule_runtime.owner_call_arguments_ignore_alu_values
 	$(SAN_RUN) $(NODE) $< --require-no-skips schedule_runtime.closeout_resolve_preserves_invocation_graph_metadata
 	$(SAN_RUN) $(NODE) $< --require-no-skips reduce_simplify.closeout_float_parameter_does_not_invent_finite_bounds
 	$(SAN_RUN) $(NODE) $< --require-no-skips uop.typed_param_bounds_identity_and_ownership

@@ -10,7 +10,7 @@ from polygrad import Model, Tensor, _ffi
 from polygrad.models import Sequential
 from polygrad.helpers import Context, TRAINING
 from polygrad.nn import LSTMCell, optim
-from polygrad.uop.ops import KernelInfo, UOp
+from polygrad.uop.ops import AxisType, KernelInfo, UOp
 from polygrad.dtype import dtypes
 from polygrad.llm.gguf import ggml_data_to_tensor
 
@@ -69,23 +69,27 @@ if platform.machine().lower() in ('x86_64', 'amd64'):
     with polygrad.create(device='X86') as runtime:
         np.testing.assert_array_equal((runtime.Tensor([1., 2., 3.]) * 2).numpy(), [2, 4, 6])
 
-def store_kernel(out, value, *, convert):
-    i = UOp.range(out.ctx, 4, 0)
+def store_kernel(out, value, *, axis, convert):
+    i = UOp.range(out.ctx, 4, 0, axis)
     value = value[i]
     if convert:
         value = value.cast('float32')
     return out[i].store(value).end(i).sink(arg=KernelInfo(name='package_store'))
 
-for convert in (False, True):
+# LOOP preserves scalar conversion. WEAK allows the four stores to vectorize.
+for axis, convert in ((AxisType.LOOP, False), (AxisType.LOOP, True),
+                      (AxisType.WEAK, False), (AxisType.WEAK, True)):
+    reject = axis == AxisType.WEAK and not convert
     result = Tensor.empty(4).custom_kernel(
-        Tensor([11, 22, 33, 44]), fxn=lambda out, value: store_kernel(out, value, convert=convert)
+        Tensor([11, 22, 33, 44]), fxn=lambda out, value: store_kernel(out, value, axis=axis, convert=convert)
     )[0]
     try:
         values = result.numpy()
     except RuntimeError:
-        assert not convert, 'explicit store cast must execute'
+        if not reject:
+            raise
     else:
-        assert convert, 'CPU vector STORE silently accepted mismatched dtypes'
+        assert not reject, 'CPU vector STORE silently accepted mismatched dtypes'
         np.testing.assert_array_equal(values, [11, 22, 33, 44])
 
 model = Sequential({'input': {'name': 'x', 'shape': [1], 'dtype': 'float32'},

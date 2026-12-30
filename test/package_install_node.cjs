@@ -31,19 +31,20 @@ restored.dispose()
 const Tensor = rt.Tensor
 assert.throws(() => new Tensor(new Float32Array(4), {shape: [2, 2]}), /unsupported.*shape/)
 assert.deepEqual(new Tensor(new Float32Array(4)).reshape(2, 2).shape, [2, 2])
-for (const convert of (expected === 'native' ? [false, true] : [true])) {
+const { LOOP, WEAK } = rt.uop.AxisType
+for (const [axis, convert] of [[LOOP, false], [LOOP, true], [WEAK, false], [WEAK, true]]) {
   const input = new Tensor([11, 22, 33, 44], {dtype: 'int32'})
   const output = Tensor.empty(4, {dtype: 'float32'})
   const result = output.customKernel(input, (out, value) => {
-    const i = rt.uop.range(4, 0)
+    const i = rt.uop.range(4, 0, axis)
     const item = value.index(i)
     return out.index(i).store(convert ? item.cast('float32') : item).end(i).sink(
       new rt.uop.KernelInfo('package_store')
     )
   })[0]
   try {
-    if (convert) assert.deepEqual(Array.from(result.toArray()), [11, 22, 33, 44])
-    else assert.throws(() => result.toArray())
+    if (axis === WEAK && !convert) assert.throws(() => result.toArray())
+    else assert.deepEqual(Array.from(result.toArray()), [11, 22, 33, 44])
   } finally {
     result.dispose(); output.dispose(); input.dispose()
   }
