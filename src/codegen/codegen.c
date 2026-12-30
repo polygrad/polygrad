@@ -481,10 +481,38 @@ static bool sched_is_globalizable(
   return true;
 }
 
+static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount, bool grid_tail);
+
+/* A prime factor larger than every dispatch axis survives every exact
+ * local/global split. Mask the tail before scheduling can split the range. */
+static PolyUOp *webgpu_pad_grid(
+    PolyCtx *ctx,
+    PolyUOp *ast,
+    PolyUOp *rng,
+    const PolyRendererCaps *caps
+) {
+  if (rng->n_src != 1 || rng->src[0]->op != POLY_OP_CONST || rng->src[0]->arg.kind != POLY_ARG_INT)
+    return ast;
+  int64_t n = rng->src[0]->arg.i, limit = caps->global_max[0], block = caps->local_max[0];
+  if (n <= limit || n > INT32_MAX || limit <= 0 || block <= 0) return ast;
+  int64_t rest = n;
+  for (int64_t d = 2; rest > limit && d <= rest / d; d++)
+    while (rest % d == 0)
+      rest /= d;
+  if (rest <= limit) return ast;
+  while (block * limit < n)
+    block *= 2;
+  if (n > INT32_MAX - (block - 1)) return ast;
+  OptScheduler s = {.ctx = ctx, .ast = ast};
+  PolyUOp *out = sched_padto(&s, rng, block, true) ? s.ast : NULL;
+  sched_destroy(&s);
+  return out;
+}
+
 /* tinygrad apply_opts starts by converting eligible LOOP output ranges into
  * GLOBAL ranges (postrange.py:340). WebGPU/CUDA scheduling depends on that
  * boundary before the later upcast heuristics run. */
-static PolyUOp *convert_loop_to_global(PolyCtx *ctx, PolyUOp *ast) {
+static PolyUOp *convert_loop_to_global(PolyCtx *ctx, PolyUOp *ast, const PolyRendererCaps *caps) {
   if (!ctx || !ast) return ast;
 
   int n_topo = 0;
@@ -518,6 +546,9 @@ static PolyUOp *convert_loop_to_global(PolyCtx *ctx, PolyUOp *ast) {
   }
 
   PolyUOp *out = (n_sub > 0) ? poly_uop_substitute(ctx, ast, from, to, n_sub) : ast;
+  if (caps && caps->device && !strcmp(caps->device, "WEBGPU"))
+    for (int i = 0; out && i < n_sub; i++)
+      out = webgpu_pad_grid(ctx, out, to[i], caps);
   free(from);
   free(to);
   poly_uop_toposort_free(topo);
@@ -1130,7 +1161,7 @@ static bool sched_pad_guarded_term(PolyCtx *ctx, PolyUOp *reduce, PolyUOp *rng) 
 /* Scheduler.apply_opt(PADTO): pad addresses, never the underlying allocation.
  * Load pointers need a second validity guard; a store's invalid index already
  * controls its effect. Keep both gates until normal symbolic lowering. */
-static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount) {
+static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount, bool grid_tail) {
   if (!rng || amount <= 0 || rng->n_src != 1 || rng->src[0]->op != POLY_OP_CONST ||
       rng->src[0]->arg.kind != POLY_ARG_INT)
     return NULL;
@@ -1181,13 +1212,15 @@ static PolyUOp *sched_padto(OptScheduler *s, PolyUOp *rng, int64_t amount) {
         poly_uop3(ctx, POLY_OP_WHERE, index->dtype, mask, index, invalid, poly_arg_none());
     PolyUOp *src[] = {b->src[0], gated};
     PolyUOp *nb = poly_uop_replace_src(ctx, b, src);
-    bool store_target = false;
-    for (int j = 0; j < n; j++)
+    /* Padded global lanes never contribute to a live result. Mask their
+     * addresses only, so an explicit LOAD keeps its INDEX operand. */
+    bool address_only = grid_tail;
+    for (int j = 0; !address_only && j < n; j++)
       if (topo[j]->op == POLY_OP_STORE && topo[j]->n_src && topo[j]->src[0] == b)
-        store_target = true;
+        address_only = true;
     from[count] = b;
     to[count++] =
-        store_target ? nb
+        address_only ? nb
                      : poly_uop3(ctx, POLY_OP_WHERE, b->dtype, valid, nb, invalid, poly_arg_none());
   }
   /* Replacement values contain the old range. Substitute it explicitly:
@@ -1390,7 +1423,7 @@ static bool sched_apply_tc_opt(
           pad_ok = false;
           break;
         }
-        axes[i] = sched_padto(s, axes[i], tc->dims[i]);
+        axes[i] = sched_padto(s, axes[i], tc->dims[i], false);
         if (!axes[i]) {
           pad_ok = false;
           break;
@@ -2410,7 +2443,7 @@ static bool sched_apply_opt_impl(
         ))
       goto failed;
   } else if (opt.op == POLY_OPT_PADTO) {
-    if (opt.arg_kind != POLY_OPT_ARG_INT || !sched_padto(s, rng, opt.arg)) goto failed;
+    if (opt.arg_kind != POLY_OPT_ARG_INT || !sched_padto(s, rng, opt.arg, false)) goto failed;
   } else if (opt.op == POLY_OPT_SWAP) {
     if (!rng || opt.arg_kind != POLY_OPT_ARG_INT || opt.arg < -s->n_rngs || opt.arg >= s->n_rngs)
       return false;
@@ -3290,7 +3323,7 @@ static void beam_cache_save(const BeamCacheKey *key, PolyUOp *sink, int slot) {
 
 #ifdef POLY_TESTING
 PolyUOp *poly_test_convert_loop_to_global(PolyCtx *ctx, PolyUOp *sink) {
-  return convert_loop_to_global(ctx, sink);
+  return convert_loop_to_global(ctx, sink, NULL);
 }
 
 uint64_t poly_test_beam_cache_key(PolyCtx *ctx, PolyUOp *sink, int width, PolyDevice device) {
@@ -7373,7 +7406,7 @@ static PolyUOp *rewrite_sink(PolyCtx *ctx, PolyUOp *sink, PolyRewriteOpts opts) 
      * over BEAM and NOOPT. Tagged kernels have already been scheduled. */
     if (!sink->tag && sink->tag_arg.kind == POLY_ARG_NONE) {
       if (opts.caps.has_local) {
-        sink = convert_loop_to_global(ctx, sink);
+        sink = convert_loop_to_global(ctx, sink, &opts.caps);
         POLY_REWRITE_CHECK("convert loop output ranges");
       }
       const PolyKernelInfo *info =

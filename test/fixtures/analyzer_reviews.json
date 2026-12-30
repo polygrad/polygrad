@@ -137,7 +137,7 @@
       "src/bigint.h": "1eaf520fbafdbe147cbffef1cf10153e5add242fbdf001556809fcd2ca7b10da",
       "src/bundle.c": "33f5950685df0ea12d3b21c766e2f428884218638d9c16b83969ffcf0ea5f7f9",
       "src/bundle.h": "79c01ccd80da994a9efbebf8233db4216302e690fdaba9e86f17ed6b9c7a2121",
-      "src/codegen/codegen.c": "6db4f405f05c9a86e85d16471254921a375c59e66842c2cf17ad57bd704f3f84",
+      "src/codegen/codegen.c": "baa6ea7dc716b2b3ee567bf3ff5dbb6bdf6f8299e07165ff8b33fed96e956694",
       "src/codegen/codegen.h": "706e51b37af4caa19ec6e2aa6a01c180ddefa9b4c0a3bcf849600566a7ce6888",
       "src/codegen/decomp/dtype.c": "03833564ef3bcd57db5817434144ce99ee992592535c7bae5a0366c5755d1337",
       "src/codegen/decomp/dtype.h": "9b1fd6078541024ed99614136b8813c5e0e74a84d0ae363e263e0811dab6d8ec",
@@ -366,7 +366,7 @@
     },
     {
       "path": "src/codegen/codegen.c",
-      "line": 4155,
+      "line": 4188,
       "column": 19,
       "message": "Access to field 'src' results in a dereference of a null pointer (loaded from variable 'first')",
       "checker": "core.NullDereference",
@@ -375,7 +375,7 @@
     },
     {
       "path": "src/codegen/codegen.c",
-      "line": 4158,
+      "line": 4191,
       "column": 35,
       "message": "Access to field 'src' results in a dereference of a null pointer (loaded from field 'end')",
       "checker": "core.NullDereference",
@@ -384,7 +384,7 @@
     },
     {
       "path": "src/codegen/codegen.c",
-      "line": 6445,
+      "line": 6478,
       "column": 34,
       "message": "The right operand of '+' is a garbage value",
       "checker": "core.UndefinedBinaryOperatorResult",

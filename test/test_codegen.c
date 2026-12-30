@@ -10181,6 +10181,25 @@ TEST(codegen, linearize_webgpu_vecadd_emits_gpudims) {
   PASS();
 }
 
+TEST(codegen, linearize_webgpu_masks_uneven_dispatch) {
+  const int ns[] = {65537, 100003, 200006, 1000003};
+  for (int i = 0; i < 4; i++) {
+    VecKernel k = make_vec_binop(POLY_OP_ADD, ns[i]);
+    int n = 0;
+    PolyUOp **lin = poly_linearize_webgpu(k.ctx, k.sink, &n);
+    ASSERT_NOT_NULL(lin);
+    ASSERT_TRUE(count_special_named(lin, n, "gidx0") > 0);
+    ASSERT_TRUE(special_bound_hi_named(lin, n, "gidx0") <= 65535);
+    char *wgsl = poly_render_wgsl(k.ctx, lin, n, "uneven");
+    ASSERT_NOT_NULL(wgsl);
+    ASSERT_NOT_NULL(strstr(wgsl, "if ("));
+    free(wgsl);
+    free(lin);
+    poly_ctx_destroy(k.ctx);
+  }
+  PASS();
+}
+
 TEST(codegen, linearize_webgpu_vecadd_splits_large_global_dispatch) {
   /* End-to-end through the WebGPU linearizer: the backend caps must flow into
    * add_gpudims, so oversized logical dispatches produce multiple hardware

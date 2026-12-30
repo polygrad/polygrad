@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-151",
+      "status": "approved",
+      "stages": ["codegen", "linearize"],
+      "area": "WebGPU global ranges with no exact dispatch split",
+      "tinygrad": "The exact split fails when a range has a prime factor larger than all three dispatch limits, including lengths 65537 and 100003.",
+      "polygrad": "Only for WebGPU, round such a static global range to a workgroup multiple and mask the extra lanes on loads and stores before local splitting. Keep exact splits and symbolic ranges unchanged.",
+      "rationale": "An oversized factor cannot be distributed among legal launch axes. Tail lanes discard loaded values and skip stores even when a view ends in the middle of a buffer.",
+      "approval": "User approved a WebGPU fallback for unsplittable static grids on 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/codegen/gpudims.py:_split_dims", "src/codegen/codegen.c:webgpu_pad_grid", "test/test_codegen.c:linearize_webgpu_masks_uneven_dispatch", "js/test/test_tensor.js"],
+      "close_when": "The pin handles these ranges without exceeding dispatch limits or accessing the padded lanes."
+    },
+    {
       "id": "PG-DIV-150",
       "status": "approved",
       "stages": ["tensor", "execution"],

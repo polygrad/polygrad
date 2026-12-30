@@ -1688,6 +1688,38 @@ async function runTensorTests(pg, createRuntime) {
     })
   }))
 
+  await test('uneven WebGPU grids guard JIT tails and overlapping writes', isolatedRuntime(async rt => {
+    const n = 65537
+    const a = Float32Array.from({length: n}, (_, i) => i % 53 - 23)
+    const x = new rt.Tensor(a)
+    const step = rt.jitAsync(async t => t.add(1).realizeAsync())
+    const outputs = new Set()
+    try {
+      for (let k = 0; k < 4; k++) {
+        const input = Float32Array.from(a, v => v + k)
+        await x.copyFromAsync(input)
+        const out = await step(x)
+        outputs.add(out)
+        assertClose(await out.toArrayAsync(), Float32Array.from(input, v => v + 1), 0)
+      }
+    } finally {
+      await step.dispose()
+      for (const t of outputs) await t.dispose()
+      await x.dispose()
+    }
+
+    const m = 100003
+    const raw = Float32Array.from({length: m + 2}, (_, i) => i % 41)
+    const w = await new rt.Tensor(raw).realizeAsync()
+    const src = w.shrink([[0, m]]), dst = w.shrink([[1, m + 1]])
+    const value = src.add(7)
+    try {
+      await dst.assign(value).realizeAsync()
+      assertClose(await w.toArrayAsync(),
+        Float32Array.from(raw, (v, i) => i && i <= m ? raw[i - 1] + 7 : v), 0)
+    } finally { for (const t of [value, src, dst, w]) await t.dispose() }
+  }))
+
   await test('large irregular FP32 sum masks the padded tail after exp', isolatedRuntime(async rt => {
     const n = 4099
     const a = new rt.Tensor(new Float32Array(n)).reshape(n, 1)
