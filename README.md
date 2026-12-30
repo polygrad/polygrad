@@ -381,12 +381,20 @@ For an example that also scores the updated weights, see
 [when to read the loss](py/README.md#when-to-read-the-loss).
 Realize a clone before changing its source if you need a snapshot.
 
+Two expressions such as `a = x * 2` and `b = x * 2` can share the
+calculation. After `a.realize(b)`, writing to `a` leaves `b` unchanged.
+A reshape of `a` shares its storage, including when you create the reshape
+before materializing `a`. Replacing a whole expression before it has
+storage leaves previously built expressions on the old value.
+
 When two weights start from the same calculation, register them before
 building the loss. For example, after `a, b = base * .5, base * .5`, pass
 both to an optimizer or call `is_param_()` on each. Then `(a + 3*b).sum()`
 gives gradients 1 and 3. Once the loss uses a shared graph node, registering
-the weights cannot separate those contributions. To tie weights, reuse the
-same Tensor.
+the weights cannot separate those contributions. Register them before
+building a Model too. With the full logical graph retained, a reshape
+can otherwise leave the two named weights ambiguous even after
+`realize()`. To tie weights, reuse the same Tensor.
 
 To differentiate through an in-place write, call
 `backward()` before reading the written tensor or the loss. Reading first

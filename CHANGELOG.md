@@ -7,6 +7,15 @@
 - The reference is Tinygrad v0.15.0. The sharding operation is named
   `MAP`. Its C enum and saved-file ID are unchanged. Condition-controlled
   kernel loops (`BACKEDGE`) remain unsupported.
+- Keep reshaped gradients independent when clipping one of them. Views
+  of the same result still share storage. Register weights before building
+  the loss to distinguish separate parameters with equal initializers.
+- Adam, AdamW and LAMB reject nonfinite or negative betas and values
+  that round to 1 or higher in FP32 before updating state. Values near
+  1 (around 0.999999 and above) can still distort early updates.
+- Fixed a WebGPU crash in asynchronous JIT backward passes with detached
+  parameters. WebGPU now masks excess threads for static grids such as
+  65,537 elements that cannot be split evenly.
 - Repeated calls to a precompiled function now keep independent results.
   Writing to one leaves the other unchanged. Materializing equal outputs
   together can cost an extra copy. Bound scalar arguments update on JIT
@@ -25,6 +34,10 @@
   at 16,777,216. The default scheduler now splits these reductions when
   the shape is known and the split fits the memory budget. WebGPU uses
   float32 partial sums, so rounding can still vary by device.
+- A single float32 sum can now use a padded split from 32,768 terms
+  by default. For multiple outputs the padding threshold remains
+  16,777,216 terms per result. Uneven row and column means below that
+  threshold can still accumulate rounding error.
 - Adam, AdamW and LAMB now promote FP16 gradients before computing FP32
   moments. Previously a small gradient's contribution to the second
   moment could round to zero and cause an oversized update.

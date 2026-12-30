@@ -11,6 +11,12 @@ native extensions for C ABI 110. The frontend revision remains 1.
   returns zero and `%` returns the numerator. The smallest signed integer
   divided by `-1` wraps to itself with remainder zero. These operations
   no longer raise an execution error.
+- Keep reshaped gradients independent when clipping one of them. Views
+  of the same result still share storage. Register weights before building
+  the loss to distinguish separate parameters with equal initializers.
+- Adam, AdamW and LAMB reject nonfinite or negative betas and values
+  that round to 1 or higher in FP32 before updating state. Values near
+  1 (around 0.999999 and above) can still distort early updates.
 - Repeated calls to a precompiled function now return independent results.
   Bound scalar arguments update on JIT replay. Nested precompiled calls,
   `svd()` and custom kernel gradients work inside functions.
@@ -18,6 +24,10 @@ native extensions for C ABI 110. The frontend revision remains 1.
   Some single-layer FP16 loss and gradient workloads can run slower.
 - Fixed large float32 sums, means and gradients that could stop accumulating
   at 16,777,216 when no exact split was available.
+- A single float32 sum can now use a padded split from 32,768 terms
+  by default. For multiple outputs the padding threshold remains
+  16,777,216 terms per result. Uneven row and column means below that
+  threshold can still accumulate rounding error.
 - Fixed FP16 division by tiny nonzero values and large scalar constants.
   CUDA rounds the quotient once. Long chains of tensor divisions can run slower.
 - Preserve separate multiplications when combining scale factors would
