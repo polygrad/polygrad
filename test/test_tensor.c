@@ -7706,6 +7706,40 @@ TEST(pe, unsigned_scatter_amin_matches_pinned_inverse_max_inverse) {
   PASS();
 }
 
+TEST(pe, sort_uint64_padding_preserves_max_and_stable_indices) {
+  PolyCtx *ctx = poly_ctx_new();
+  uint64_t data[] = {UINT64_MAX, UINT64_C(1) << 63, 1, INT64_MAX, 1}, got[5];
+  int32_t order[] = {2, 4, 3, 1, 0}, idx[5];
+  PolyUOp *x = poly_test_buffer(ctx, POLY_UINT64, 5), *values, *indices;
+  PolyUOp *leaves[] = {x};
+  float *inputs[] = {(float *)data};
+  ASSERT_INT_EQ(poly_uop_sort(ctx, x, 0, 0, &values, &indices), 0);
+  /* Padding must compare equal to a real UINT64_MAX, even above INT64_MAX. */
+  int count = 0;
+  PolyUOp **nodes = poly_uop_toposort_alloc(ctx, values, &count);
+  bool exact = false;
+  for (int i = 0; i < count; i++) {
+    PolyUOp *u = nodes[i];
+    if (u->op == POLY_OP_CONST && u->arg.kind == POLY_ARG_BIGINT && u->arg.bigint.sign > 0 &&
+        poly_arg_integer_to_u64_mod(u->arg) == UINT64_MAX)
+      exact = true;
+  }
+  poly_uop_toposort_free(nodes);
+  ASSERT_TRUE(exact);
+  ASSERT_INT_EQ(
+      realize_uop(ctx, values, poly_test_buffer(ctx, POLY_UINT64, 5), got, leaves, inputs, 1), 0
+  );
+  ASSERT_INT_EQ(
+      realize_uop(ctx, indices, poly_test_buffer(ctx, POLY_INT32, 5), idx, leaves, inputs, 1), 0
+  );
+  poly_ctx_destroy(ctx);
+  for (int i = 0; i < 5; i++) {
+    ASSERT_TRUE(got[i] == data[order[i]]);
+    ASSERT_INT_EQ(idx[i], order[i]);
+  }
+  PASS();
+}
+
 TEST(pe, sort_large_vector_internal_rank) {
   const int64_t lengths[] = {32768, 32769, 65536, 65537, 150000};
   for (int i = 0; i < 5; i++) {

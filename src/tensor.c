@@ -8845,7 +8845,8 @@ static bool poly_sort_bound_arg(PolyDType dt, bool use_min, PolyArg *out) {
       return true;
     }
     if (bits == 64) {
-      uint32_t limbs[2] = {UINT32_MAX, UINT32_MAX};
+      /* PolyArg borrows the limbs until pad_fill interns the constant. */
+      static const uint32_t limbs[2] = {UINT32_MAX, UINT32_MAX};
       *out = poly_arg_bigint(1, limbs, 2);
       return true;
     }

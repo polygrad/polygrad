@@ -5290,6 +5290,20 @@ class TestReduce:
             values.dispose()
             x.dispose()
 
+    def test_uint64_sort_padding(self):
+        hi = (1 << 64) - 1
+        data = np.array([[3, hi], [1, hi - 1], [2, hi]], dtype=np.uint64)
+        expected = np.argsort(data, axis=0, kind='stable')
+        ordered = np.take_along_axis(data, expected, axis=0)
+        x = Tensor(data)
+        values, indices = x.sort(dim=0)
+        np.testing.assert_array_equal(values.numpy(), ordered)
+        np.testing.assert_array_equal(indices.numpy(), expected)
+        np.testing.assert_array_equal(x.argsort(dim=0).numpy(), expected)
+        values, indices = x.topk(2, dim=0, largest=False)
+        np.testing.assert_array_equal(values.numpy(), ordered[:2])
+        np.testing.assert_array_equal(indices.numpy(), expected[:2])
+
     def test_sort_argsort_topk_match_tinygrad_probe(self):
         x = Tensor([[0.1, 0.5, 1.2, 3.4, 2.1], [2.2, 1.9, 0.3, 4.5, 0.8]])
         vals, idx = x.sort(1, False)

@@ -6206,6 +6206,16 @@ async function runTensorTests(pg, createRuntime) {
     assert(g[1] === Infinity && Number.isNaN(g[2]) && g[3] === Infinity, 'acosh boundary gradients')
   })
 
+  await testIf(pg.canRun({dtype: 'uint64'}), 'uint64 sort padding preserves ties at the maximum', async () => {
+    const max = (1n << 64n) - 1n
+    const x = new Tensor([max, max - 1n, max], {dtype: 'uint64'})
+    const [values, indices] = x.sort()
+    const v = await values.toArray()
+    assert(v[0] === max - 1n && v[1] === max && v[2] === max, 'padding changed a uint64 value')
+    assertClose(await indices.toArray(), [1, 0, 2], 0)
+    assertClose(await x.argsort().toArray(), [1, 0, 2], 0)
+  })
+
   await test('sort argsort topk match tinygrad probe', async () => {
     const x = new Tensor([[0.1, 0.5, 1.2, 3.4, 2.1], [2.2, 1.9, 0.3, 4.5, 0.8]])
     let pair = x.sort(1, false)
