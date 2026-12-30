@@ -1951,10 +1951,6 @@ PolyUOp *poly_transform_to_call_with_map(
   return call;
 }
 
-PolyUOp *poly_transform_to_call(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
-  return poly_transform_to_call_with_map(ctx, uops, n, out_uops, NULL, NULL, NULL);
-}
-
 static bool poly_roots_explicit_devices_supported(PolyCtx *ctx, PolyUOp **roots, int n) {
   if (!ctx || !roots || n < 0) return false;
   for (int i = 0; i < n; i++)
@@ -2037,6 +2033,26 @@ static bool exportable_dtype(PolyCtx *ctx, PolyUOp *u) {
   return false;
 }
 
+PolyUOp *poly_transform_to_call(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
+  if (!ctx || !uops || !out_uops || n <= 0) return NULL;
+  for (int i = 0; i < n; i++)
+    out_uops[i] = NULL;
+  if (!poly_roots_explicit_devices_supported(ctx, uops, n)) {
+    fprintf(stderr, "poly_realize: unsupported explicit device identity\n");
+    return NULL;
+  }
+  /* A deferred gradient and an immediately scheduled tensor must both
+   * have a concrete storage dtype and a fully placed physical graph. */
+  for (int i = 0; i < n; i++) {
+    if (!exportable_dtype(ctx, uops[i])) return NULL;
+    if (poly_tensor_root_has_unplaced_buffer(ctx, uops[i])) {
+      fprintf(stderr, "poly_realize: physical root %d contains device-free BUFFER\n", i);
+      return NULL;
+    }
+  }
+  return poly_transform_to_call_with_map(ctx, uops, n, out_uops, NULL, NULL, NULL);
+}
+
 PolyUOp *poly_linear_with_vars(
     PolyCtx *ctx,
     PolyUOp **uops,
@@ -2045,36 +2061,15 @@ PolyUOp *poly_linear_with_vars(
     PolyVarBinding **var_bindings_out,
     int *n_var_bindings_out
 ) {
-  if (!ctx || !uops || !out_uops || !var_bindings_out || !n_var_bindings_out || n < 0) return NULL;
-  if (n == 0) return NULL;
-  if (!poly_roots_explicit_devices_supported(ctx, uops, n)) {
-    fprintf(stderr, "poly_realize: unsupported explicit device identity\n");
-    for (int i = 0; i < n; i++)
-      out_uops[i] = NULL;
-    return NULL;
-  }
-  for (int i = 0; i < n; i++) {
-    /* Tensor.linear_with_vars rejects weak storage requests. Tensor.realize
-     * filters virtual roots before reaching this scheduling boundary. */
-    if (!exportable_dtype(ctx, uops[i])) goto fail;
-    if (poly_tensor_root_has_unplaced_buffer(ctx, uops[i])) {
-      fprintf(stderr, "poly_realize: physical root %d contains device-free BUFFER\n", i);
-      for (int j = 0; j < n; j++)
-        out_uops[j] = NULL;
-      return NULL;
-    }
-  }
-
+  if (!var_bindings_out || !n_var_bindings_out) return NULL;
   PolyUOp *big_call = poly_transform_to_call(ctx, uops, n, out_uops);
-  if (!big_call) goto fail;
+  if (!big_call) return NULL;
   PolyUOp *linear =
       poly_create_linear_with_vars(ctx, big_call, var_bindings_out, n_var_bindings_out);
-  if (linear) return linear;
-
-fail:
-  for (int i = 0; i < n; i++)
-    out_uops[i] = NULL;
-  return NULL;
+  if (!linear)
+    for (int i = 0; i < n; i++)
+      out_uops[i] = NULL;
+  return linear;
 }
 
 static PolyDevice poly_realize_tensor_requested_device(PolyCtx *ctx, PolyTensor *tensor) {

@@ -53,6 +53,49 @@ async function runJitTests(pg, filter = '', createRuntime) {
 
   console.log('\n== JIT ==')
 
+  await test('lifetime: async capture resolves a pending gradient after a detached local read', async () => {
+    const w = new Tensor(Float32Array.of(2)), x = new Tensor(new Float32Array(16).fill(3))
+    const y = new Tensor(new Float32Array(16).fill(5))
+    const step = pg.jitAsync(async v => {
+      const q = w.detach().is_param_()
+      v.mul(q).mean().backward()
+      return await q.grad.realizeAsync()
+    })
+    try {
+      await pg.ContextAsync({TRAINING:1}, async () => {
+        await x.realizeAsync(w, y)
+        // Leave the warmup input gradient pending until capture finishes.
+        for (const [v, expected] of [[x, 3], [x, 3], [y, 5], [x, 3]])
+          assert(await (await step(v)).itemAsync() === expected, 'wrong local gradient')
+        assertClose(await x.grad.toArrayAsync(), new Float32Array(16).fill(3/8))
+        assertClose(await y.grad.toArrayAsync(), new Float32Array(16).fill(1/8))
+      })
+    } finally {
+      await step.dispose()
+      for (const t of [x.grad, y.grad, x, y, w]) t?.dispose()
+    }
+  })
+
+  await test('lifetime: async capture resolves a pending gradient supplied by the caller', async () => {
+    const x = new Tensor(Float32Array.of(2, 3))
+    const step = pg.jitAsync(v => {
+      v.square().sum().backward()
+      return v.grad
+    })
+    try {
+      await pg.ContextAsync({TRAINING:1}, async () => {
+        assertClose(await (await step(x)).toArrayAsync(), [4, 6])
+        x.grad = x.add(1)
+        assertClose(await (await step(x)).toArrayAsync(), [7, 10])
+        assertClose(await (await step(x)).toArrayAsync(), [11, 16])
+      })
+    } finally {
+      await step.dispose()
+      x.grad?.dispose()
+      x.dispose()
+    }
+  })
+
   await test('lifetime: async step can return gradients after await', async () => {
     const [w, x, y] = [2, 1, 1].map(n => new Tensor(Float32Array.of(n)))
     const opt = new pg.nn.SGD([w], {lr:.125})

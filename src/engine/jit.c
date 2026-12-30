@@ -11,6 +11,7 @@
 #include "mixin/elementwise.h"
 #include "uop/upat.h"
 #include "schedule/memory.h"
+#include "schedule/schedule.h"
 #include "tensor_internal.h"
 #include "utils.h"
 
@@ -22,7 +23,7 @@
  * bindings only on the captured program. */
 typedef struct {
   PolyTensor *owner, *input, *output, **terms;
-  PolyUOp *from[2], *result[2];
+  PolyUOp *from[2], *result[2], *initial_call;
   int arg, index, n_terms;
   bool reset, add, omit;
 } JitGrad;
@@ -117,6 +118,13 @@ static void poly_jit_clear(PolyJit *jit) {
   poly_jit_drop_writes(jit);
   for (int i = 0; i < jit->n_grads; ++i) {
     JitGrad *g = jit->grads + i;
+    if (g->initial_call) {
+      /* Capture was cancelled before the caller's gradient was initialized. */
+      poly_tensor_replace_roots(
+          jit->ctx, g->input, g->from[1], g->from[0], g->input->role, g->input->device
+      );
+      poly_uop_release(jit->ctx, g->initial_call);
+    }
     poly_tensor_release(g->owner);
     jit_drop_terms(g);
     poly_tensor_release(g->input);
@@ -264,6 +272,14 @@ fail:
   return NULL;
 }
 
+static int jit_keep_grad(PolyUOp **roots, PolyTensor *t) {
+  if (poly_uop_retain(t->owner_ctx, t->uop_physical)) return -1;
+  roots[0] = t->uop_physical;
+  if (t->uop_logical && poly_uop_retain(t->owner_ctx, t->uop_logical)) return -1;
+  roots[1] = t->uop_logical;
+  return 0;
+}
+
 static int jit_resolve_grad(PolyJit *jit, JitGrad *g, bool read) {
   PolyTensor *t = g->owner;
   if (!g->reset && !g->input && (g->n_terms || t->grad)) {
@@ -271,21 +287,17 @@ static int jit_resolve_grad(PolyJit *jit, JitGrad *g, bool read) {
       t->grad = jit_zero_grad(t);
       if (!t->grad) return -1;
     }
-    /* As with an explicit argument, its producer belongs to the caller.
-     * Recording that producer would reset the accumulator on every call. */
-    if (jit->capturing && poly_jit_realize_pending(jit->ctx, &t->grad, 1, false)) {
-      if (jit_grad_layout(t->grad)) return -1;
-      jit->ctx->active_jit_capture = NULL;
-      /* Do not replace equal subexpressions of the current backward
-       * with the previous batch's values when the batch is reused. */
-      PolyTensor *grad = t->grad;
-      PolyUOp *out;
-      int rc = poly_realize_uops(jit->ctx, &grad->uop_physical, 1, &out) ||
-               poly_tensor_set_physical(jit->ctx, grad, out, grad->role, grad->device);
-      jit->ctx->active_jit_capture = jit;
-      if (rc) return -1;
+    PolyTensor *grad = t->grad;
+    g->input = poly_tensor_retain(grad);
+    if (jit->capturing && poly_jit_realize_pending(jit->ctx, &grad, 1, false)) {
+      /* A synchronous .grad read can bind storage, but cannot wait for WebGPU.
+       * Keep its producer separate from the step and run it once at capture end. */
+      if (jit_keep_grad(g->from, grad) || jit_grad_layout(grad)) return -1;
+      PolyUOp *out, *call = poly_transform_to_call(jit->ctx, &grad->uop_physical, 1, &out);
+      if (!call || poly_uop_retain(jit->ctx, call)) return -1;
+      g->initial_call = call;
+      if (poly_tensor_set_physical(jit->ctx, grad, out, grad->role, grad->device)) return -1;
     }
-    g->input = poly_tensor_retain(t->grad);
     g->add = g->n_terms != 0;
   }
   if (!g->n_terms) return 0;
@@ -342,6 +354,23 @@ static int jit_finish_grads(PolyJit *jit) {
       t->grad_state = POLY_GRAD_INCOMPLETE;
     } else if (g->n_terms && jit_resolve_grad(jit, g, false))
       return -1;
+    if (g->initial_call) {
+      PolyCtx *ctx = jit->ctx;
+      PolyVarBinding *vars = NULL;
+      int n = 0;
+      ctx->active_jit_capture = NULL;
+      PolyUOp *linear = poly_create_linear_with_vars(ctx, g->initial_call, &vars, &n);
+      int rc = !linear || poly_run_linear(ctx, linear, vars, n, NULL, 0, true, false, false);
+      ctx->active_jit_capture = jit;
+      free(vars);
+      if (rc) return -1;
+      poly_uop_release(ctx, g->initial_call);
+      g->initial_call = NULL;
+      for (int j = 0; j < 2; j++) {
+        poly_uop_release(ctx, g->from[j]);
+        g->from[j] = NULL;
+      }
+    }
     if (g->reset && !g->omit) g->output = poly_tensor_retain(t->grad);
   }
   return 0;
@@ -1200,14 +1229,6 @@ static int jit_reserve_inputs(PolyJit *jit, int n) {
 
 /* Capture immutable roots, not the pending STOREs a caller may later add
  * to a published gradient. The two entries follow the tensor's root policy. */
-static int jit_keep_grad(PolyUOp **roots, PolyTensor *t) {
-  if (poly_uop_retain(t->owner_ctx, t->uop_physical)) return -1;
-  roots[0] = t->uop_physical;
-  if (t->uop_logical && poly_uop_retain(t->owner_ctx, t->uop_logical)) return -1;
-  roots[1] = t->uop_logical;
-  return 0;
-}
-
 static int jit_capture_grads(PolyJit *jit) {
   int n = 0;
   for (int i = 0; i < jit->n_grads; ++i)

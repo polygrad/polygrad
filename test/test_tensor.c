@@ -301,6 +301,43 @@ TEST(tensor, jit_backward_matrix_reset_after_update) {
   PASS();
 }
 
+TEST(tensor, jit_pending_gradient_runs_once_outside_the_author) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float v = 3, got;
+  PolyTensor *x = poly_tensor_from_host(ctx, &v, sizeof(v), POLY_FLOAT32, (int64_t[]){1}, 1), *out;
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, &x, 1, &out), 0);
+  PolyTensor *prior = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  ASSERT_INT_EQ(poly_tensor_set_grad(x, prior), 0);
+  PolyJit *jit = poly_jit_new(ctx);
+  PolyCtxStats before, after;
+  for (int cancel = 1; cancel >= 0; --cancel) {
+    ASSERT_INT_EQ(poly_jit_begin_capture(jit, &x, 1), 0);
+    ASSERT_INT_EQ(poly_ctx_stats(ctx, &before), 0);
+    ASSERT_INT_EQ(poly_tensor_accumulate_grad(x, x), 0);
+    ASSERT_PTR_EQ(poly_tensor_grad(x), prior);
+    ASSERT_INT_EQ(poly_ctx_stats(ctx, &after), 0);
+    /* A synchronous .grad getter cannot wait for WebGPU dispatch. */
+    ASSERT_INT_EQ(after.kernel_count, before.kernel_count);
+    if (cancel) {
+      poly_jit_cancel_capture(jit);
+      poly_ctx_collect(ctx);
+    }
+  }
+  ASSERT_INT_EQ(poly_jit_end_capture(jit, &x, 1), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, prior, &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 12);
+  ASSERT_INT_EQ(poly_jit_run(jit, &x, 1), 0);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, prior, &got, sizeof(got)), 0);
+  ASSERT_TRUE(got == 15);
+  poly_jit_free(jit);
+  poly_tensor_release(prior);
+  poly_tensor_release(x);
+  ASSERT_INT_EQ(ctx->n_tensors, 0);
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, jit_backward_only_runs_requested_gradient) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
