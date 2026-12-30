@@ -11,6 +11,16 @@ native extensions for C ABI 110. The frontend revision remains 1.
   returns zero and `%` returns the numerator. The smallest signed integer
   divided by `-1` wraps to itself with remainder zero. These operations
   no longer raise an execution error.
+- Fixed ascending `uint64` sort, `argsort` and smallest-`k` selection when
+  the axis length is not a power of two. Padding could replace real values
+  and give incorrect indices.
+- After `replace()`, two former views can hold independent weights even
+  when their new initializers are equal. Updating one leaves the other
+  unchanged. Existing views keep the old value.
+- Python `pad` and `pad_to` now convert integer fills on floating tensors
+  without wrapping them to signed 64 bits first.
+- X86 now rejects custom kernels that store a value of the wrong dtype.
+  Use an explicit `cast` for numeric conversion or `bitcast` to preserve bits.
 - Keep reshaped gradients independent when clipping one of them. Views
   of the same result still share storage. Register weights before building
   the loss to distinguish separate parameters with equal initializers.
@@ -38,6 +48,11 @@ native extensions for C ABI 110. The frontend revision remains 1.
   parameter and update norms in FP32.
 - Saved programs with integer division or remainder use PGPM 11. The
   portable model format is unchanged.
+
+In the Python CPU benchmark with 96 or 256 parameter tensors, the first
+SGD or Adam step took 3–7% longer than in 0.8.2. Steps four through six
+were 10–83% faster. Including startup, six training iterations took up
+to 6.3% longer (SGD with 96 tensors, median of six paired runs).
 
 ## 0.8.3
 

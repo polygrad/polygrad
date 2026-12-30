@@ -11,6 +11,14 @@ The bindings require C ABI 110 and frontend revision 1.
   `floorDiv` returns zero and `mod` returns the numerator. The smallest
   signed integer divided by `-1` wraps to itself with remainder zero.
   These operations no longer raise an execution error.
+- Fixed ascending `uint64` sort, `argsort` and smallest-`k` selection when
+  the axis length is not a power of two. Padding could replace real values
+  and give incorrect indices.
+- After `replace()`, two former views can hold independent weights even
+  when their new initializers are equal. Updating one leaves the other
+  unchanged. Existing views keep the old value.
+- X86 now rejects custom kernels that store a value of the wrong dtype.
+  Use an explicit `cast` for numeric conversion or `bitcast` to preserve bits.
 - Keep reshaped gradients independent when clipping one of them. Views
   of the same result still share storage. Register weights before building
   the loss to distinguish separate parameters with equal initializers.
