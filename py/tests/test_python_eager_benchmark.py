@@ -7,6 +7,7 @@ import json
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 
@@ -201,12 +202,19 @@ def test_optimizer_scaling_fails_one_large_step_despite_faster_small_steps(tmp_p
     builds = {key: {'executable': str(tmp_path / key / 'build/libpolygrad.so')}
               for key in ('baseline', 'candidate')}
     monkeypatch.setitem(bench['main'].__globals__, 'prepare', lambda *args, **kwargs: builds)
+    monkeypatch.setitem(bench['main'].__globals__, 'verify_updates',
+                        lambda *args: dict(parameters_sha256='a' * 64))
 
     def fake_output(command, **kwargs):
         if command[0] == 'git':
             return bench['BASELINE']
         if command[-1] == '--version':
             return 'test compiler'
+        if command[-1].endswith('.npz'):
+            path = Path(command[-1])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(path, x=[], y=[], history=np.zeros((7, int(command[-3]) // 2, 9, 8)))
+            return ''
         candidate = kwargs['cwd'].name == 'candidate'
         slow = command[-2:] == ['96', 'Adam']
         value = (106 if slow else 60) if candidate else 100
@@ -228,11 +236,45 @@ def test_optimizer_scaling_fails_one_large_step_despite_faster_small_steps(tmp_p
 
 def test_optimizer_scaling_requires_matching_parameters_and_all_six_pairs():
     bench = runpy.run_path(str(ROOT / 'bench/bench_optimizer_scaling.py'))
+    checked = {label: dict(parameters_sha256='a' * 64) for label in ('baseline', 'candidate')}
     data = [dict(row, parameters_sha256='a' * 64, steps_us=[row['median_us']] * 6,
                  backward_us=[20] * 6, training_us=[150] * 6) for row in rows([100] * 6, [105] * 6)]
-    assert bench['evaluate'](data)['passed']
+    assert bench['evaluate'](data, checked)['passed']
     with pytest.raises(ValueError):
-        bench['evaluate'](data[:-2])
+        bench['evaluate'](data[:-2], checked)
     data[-1]['parameters_sha256'] = 'b' * 64
     with pytest.raises(ValueError):
-        bench['evaluate'](data)
+        bench['evaluate'](data, checked)
+    # Even six identical timed runs must match the independent check.
+    for row in data:
+        if row['label'] == 'candidate':
+            row['parameters_sha256'] = 'b' * 64
+    with pytest.raises(ValueError):
+        bench['evaluate'](data, checked)
+    checked['candidate']['parameters_sha256'] = 'b' * 64
+    assert bench['evaluate'](data, checked)['passed']
+
+
+@pytest.mark.parametrize('optimizer', ['SGD', 'Adam'])
+def test_optimizer_scaling_checks_each_update_even_when_final_weights_match(optimizer):
+    bench = runpy.run_path(str(ROOT / 'bench/bench_optimizer_scaling.py'))
+    x = np.zeros((16, 8))
+    y = np.full_like(x, 4.)
+    # One zero linear layer. Only the eight equal biases have a gradient.
+    history = np.zeros((7, 1, 9, 8), dtype=np.float32)
+    m = v = 0.
+    for i in range(1, 7):
+        bias = float(history[i-1, 0, 8, 0])
+        a = np.tanh(bias)
+        g = (a - 4.) * (1 - a*a) / 4
+        if optimizer == 'Adam':
+            m, v = .9*m + .1*g, .999*v + .001*g*g
+            g = m / (1 - .9**i) / (np.sqrt(v / (1 - .999**i)) + 1e-8)
+        history[i, 0, 8] = bias - .01*g
+    verify = bench['verify_updates']
+    assert verify(x, y, history, optimizer)['max_abs'] < 1e-7
+    for error in (1e-3, 5e-5, np.nan):
+        bad = history.copy()
+        bad[3, 0, 0, 0] = error
+        with pytest.raises(ValueError, match='step 3'):
+            verify(x, y, bad, optimizer)

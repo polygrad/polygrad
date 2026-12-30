@@ -2007,10 +2007,18 @@ Release checks also include 256 tensors. Run the same sizes locally with
 `make bench-optimizer-scaling OPTIMIZER_PARAMS="16 96 256"`. Each process
 warms up for three steps and times the next three. For every optimizer
 and size, the median candidate/baseline step ratio across six alternating
-pairs must be at most 1.05. Final parameter bytes must match. The report
-also flags slower first steps, backward passes and full training iterations.
-The first step can reuse cached kernels. Find the local results in
-`temp/optimizer-scaling.json`.
+pairs must be at most 1.05. The report also flags slower first steps,
+backward passes and full training iterations. The first step can reuse
+cached kernels. Find the local results in `temp/optimizer-scaling.json`.
+
+Deep residual stacks can amplify small rounding differences between
+builds. A separate untimed run checks that both builds start with identical
+inputs and weights. At each step NumPy recomputes the backward pass in
+FP64 from that build's pre-step weights and maintains its own Adam moments.
+The maximum absolute error in any update must stay at or below 0.0001,
+and the L2 norm of the error must stay within 0.02% of the reference
+update norm. All six timed runs must match the verified final parameter
+bytes for their build.
 
 For opt-in CPU tile selection, `make bench-cpu-tiles` accepts
 `CPU_TILE_BENCH_ARGS='--baseline /path/to/baseline/build/libpolygrad.so --candidate /path/to/candidate/build/libpolygrad.so --output /path/to/results.json'`.

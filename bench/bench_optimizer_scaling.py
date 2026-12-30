@@ -1,6 +1,7 @@
 """Measure eager optimizer steps as the number of independently written tensors grows."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import statistics
 import subprocess
 import sys
 import tempfile
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.bench_c_paired import file_hash, prepare
@@ -41,6 +44,11 @@ for _ in range(count // 2):
                    Tensor(np.zeros(8, np.float32)).realize()])
 optimizer = getattr(nn.optim, name)(params, lr=.01)
 backward, steps, training = [], [], []
+def snapshot():
+    return np.concatenate([p.numpy().reshape(-1) for p in params])
+check = len(sys.argv) > 3
+if check:
+    history = [snapshot()]
 with Context(TRAINING=1):
     for _ in range(6):
         begin = time.perf_counter_ns()
@@ -57,7 +65,11 @@ with Context(TRAINING=1):
         backward.append((mid - start) / 1000)
         steps.append((end - mid) / 1000)
         training.append((end - begin) / 1000)
-values = np.concatenate([p.numpy().reshape(-1) for p in params])
+        if check:
+            history.append(snapshot())
+values = snapshot()
+if check:
+    np.savez(sys.argv[3], x=x.numpy(), y=y.numpy(), history=history)
 if not np.isfinite(values).all() or not np.any(params[1].numpy()):
     raise RuntimeError('nonfinite parameters or no bias update')
 print(json.dumps(dict(median_us=statistics.median(steps[3:]), steps_us=steps, backward_us=backward, training_us=training,
@@ -65,11 +77,45 @@ print(json.dumps(dict(median_us=statistics.median(steps[3:]), steps_us=steps, ba
 """
 
 
-def evaluate(rows):
+def verify_updates(x, y, history, optimizer):
+    # Deep residual stacks amplify rounding between steps. Differentiate at
+    # each observed input, keeping independent FP64 moments across all steps.
+    x, y = x.astype(np.float64), y.astype(np.float64)
+    m = v = 0.
+    peak = relative = 0.
+    for step, (before, after) in enumerate(zip(history, history[1:]), 1):
+        layers = before.astype(np.float64)
+        h, cache = x, []
+        for layer in layers:
+            a = np.tanh(h @ layer[:-1] + layer[-1])
+            cache.append((h, a))
+            h = h + a
+        g = 2 * (h - y) / h.size
+        update = np.empty_like(layers)
+        for layer, grad, (h, a) in zip(layers[::-1], update[::-1], reversed(cache)):
+            dz = g * (1 - a*a)
+            grad[:-1], grad[-1] = h.T @ dz, dz.sum(axis=0)
+            g = g + dz @ layer[:-1].T
+        if optimizer == 'Adam':
+            m, v = .9*m + .1*update, .999*v + .001*update**2
+            update = (m / (1 - .9**step)) / (np.sqrt(v / (1 - .999**step)) + 1e-8)
+        update *= .01
+        error = after - layers + update
+        # Bound both an isolated bad coordinate and drift across the layer stack.
+        worst = np.max(np.abs(error))
+        ratio = np.linalg.norm(error) / np.linalg.norm(update)
+        if not (worst <= 1e-4 and ratio <= 2e-4):
+            raise ValueError(f'{optimizer} step {step}: max absolute error {worst:g}, relative L2 error {ratio:g}')
+        peak, relative = max(peak, worst), max(relative, ratio)
+    return dict(max_abs=peak, relative_l2=relative, parameters_sha256=hashlib.sha256(history[-1].tobytes()).hexdigest())
+
+
+def evaluate(rows, checked):
     result = summarize(rows, 1.05)
-    hashes = {r['parameters_sha256'] for r in rows}
-    if len(rows) != 2 * PAIRS or len(hashes) != 1 or len(rows[0]['parameters_sha256']) != 64:
+    if len(rows) != 2 * PAIRS or any(len(r['parameters_sha256']) != 64 or
+            r['parameters_sha256'] != checked[r['label']]['parameters_sha256'] for r in rows):
         raise ValueError('incomplete measurements or different final parameters')
+    result['verified_updates'] = checked
     # Report setup and whole-step drift separately. The first call can reuse
     # compiled kernels on disk, so it isn't a cold-compiler measurement.
     result['phase_ratios'] = {}
@@ -85,16 +131,33 @@ def evaluate(rows):
 
 
 def compare(builds, env, count, optimizer, rows):
+    def run(label, *extra):
+        lib = Path(builds[label]['executable'])
+        tree = lib.parents[1]
+        child = dict(env, PYTHONPATH=str(tree / 'py'), POLY_LIB=str(lib), XDG_CACHE_HOME=str(tree / 'cache'))
+        return subprocess.check_output([sys.executable, '-c', PROBE, str(count), optimizer, *extra],
+                                       cwd=tree, env=child, timeout=600, text=True)
+
     for i in range(PAIRS):
         for label in (('baseline', 'candidate') if i % 2 == 0 else ('candidate', 'baseline')):
-            lib = Path(builds[label]['executable'])
-            tree = lib.parents[1]
-            child = dict(env, PYTHONPATH=str(tree / 'py'), POLY_LIB=str(lib), XDG_CACHE_HOME=str(tree / 'cache'))
             conditions = machine_conditions()
-            output = subprocess.check_output([sys.executable, '-c', PROBE, str(count), optimizer],
-                                             cwd=tree, env=child, timeout=600, text=True)
-            rows.append(dict(json.loads(output), round=i, label=label, machine_conditions=conditions))
-    return evaluate(rows)
+            rows.append(dict(json.loads(run(label)), round=i, label=label, machine_conditions=conditions))
+    # Never read intermediate weights in the timed processes. All six final
+    # results must match that build's independently checked run byte for byte.
+    checked = {}
+    inputs = None
+    for label in builds:
+        path = Path(builds[label]['executable']).parent / f'{optimizer}-{count}.npz'
+        run(label, str(path))
+        with np.load(path) as trace:
+            x, y = trace['x'], trace['y']
+            history = trace['history'].reshape(7, count // 2, 9, 8)
+            start = x.tobytes(), y.tobytes(), history[0].tobytes()
+            if inputs is not None and start != inputs:
+                raise ValueError('different inputs or initial parameters')
+            inputs = start
+            checked[label] = verify_updates(x, y, history, optimizer)
+    return evaluate(rows, checked)
 
 
 def main():
