@@ -6673,6 +6673,7 @@ static int poly_model_set_optimizer_ex_impl(
    * SGD/Adam/AdamW only. Reject other nn.optim kinds before replacing it. */
   if (kind != POLY_OPTIM_SGD && kind != POLY_OPTIM_ADAM && kind != POLY_OPTIM_ADAMW) return -1;
   if (momentum < 0.0f || !isfinite(lr) || lr < 0) return -1;
+  if (kind != POLY_OPTIM_SGD && !poly_optim_validate_betas(inst->ctx, beta1, beta2)) return -1;
 
   OptimState next = {
       .kind = kind,

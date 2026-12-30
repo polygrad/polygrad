@@ -47,6 +47,9 @@ typedef struct {
   bool pre_wd;
 } PolyOptimConfig;
 
+/* Bias powers are stored in FP32, even with double configuration values. */
+bool poly_optim_validate_betas(PolyCtx *ctx, double beta1, double beta2);
+
 typedef struct {
   PolyUOp *param_new;
   PolyUOp *m_new;

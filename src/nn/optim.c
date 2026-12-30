@@ -6,6 +6,7 @@
 #include "tensor_internal.h"
 #include "error.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -93,6 +94,27 @@ static PolyUOp *optim_adam_bias_update(PolyCtx *ctx, PolyUOp *target, double bet
   PolyUOp *scale = optim_float(ctx, beta);
   PolyUOp *value = scale ? poly_uop_mul(ctx, target, scale) : NULL;
   return value ? optim_assign_uop_target(ctx, target, value) : NULL;
+}
+
+bool poly_optim_validate_betas(PolyCtx *ctx, double beta1, double beta2) {
+  if (!ctx) return false;
+  for (int i = 1; i <= 2; i++) {
+    double beta = i == 1 ? beta1 : beta2;
+    /* Rounding the power multiplier to one makes 1 - beta^t zero. */
+    if (isfinite(beta) && beta >= 0 && beta < 1 && (float)beta < 1) continue;
+    char message[128];
+    snprintf(
+        message, sizeof(message), "beta%d=%.15g must be finite and in [0, 1) after FP32 conversion",
+        i, beta
+    );
+    PolyErrorScope scope;
+    bool direct = !ctx->error_scope;
+    if (direct) poly_error_begin(ctx, &scope, "poly_optim_build_update");
+    poly_error_set(ctx, "OPTIMIZER_GRAPH_INVALID", "optimizer.build", message);
+    if (direct) poly_error_end(ctx, &scope, -1);
+    return false;
+  }
+  return true;
 }
 
 /* nn.optim.LARS/LAMB use a scalar L2 norm and a nested positive-norm guard.
@@ -256,7 +278,9 @@ static int optim_update(
   case POLY_OPTIM_ADAM:
   case POLY_OPTIM_LAMB:
   case POLY_OPTIM_ADAMW: {
-    if (!m_buf || !v_buf || !bc1_buf || !bc2_buf) return -1;
+    if (!m_buf || !v_buf || !bc1_buf || !bc2_buf ||
+        !poly_optim_validate_betas(ctx, cfg->beta1, cfg->beta2))
+      return -1;
     /* (1 - beta2) * g^2 can underflow in half before it reaches the moment. */
     if (poly_dtype_eq(grad_value->dtype, POLY_FLOAT16) &&
         poly_dtype_eq(v_buf->dtype, POLY_FLOAT32)) {

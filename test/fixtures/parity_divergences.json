@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-150",
+      "status": "approved",
+      "stages": ["tensor", "execution"],
+      "area": "Adam-family bias correction with FP32 powers",
+      "tinygrad": "Adam, AdamW and LAMB can accept a beta that rounds to one and divide by a zero bias correction.",
+      "polygrad": "Reject a nonfinite or negative beta or one that reaches one in FP32 before an optimizer update or replacement of a Model optimizer. Zero remains valid.",
+      "rationale": "An invalid step can write nonfinite weights or silently ignore the gradient. Existing FP32 powers and valid update graphs are unchanged.",
+      "approval": "User approved the shared beta range check and Model setup check on 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/nn/optim.py:LAMB", "src/nn/optim.c:poly_optim_validate_betas", "src/model.c:poly_model_set_optimizer_ex_impl", "test/test_model.c:adam_optimizer_state_is_named_checkpoint_state", "py/tests/test_fused_optim.py:test_adam_rejects_invalid_betas_before_updates", "js/test/test_optim.js"],
+      "close_when": "The pin rejects invalid betas before updating state or uses a representation that preserves the requested bias correction."
+    },
+    {
       "id": "PG-DIV-149",
       "status": "approved",
       "stages": ["rangeify"],

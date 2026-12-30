@@ -540,6 +540,34 @@ async function runOptimTests(pg, filter = '') {
     })
   }
 
+  await test('Adam rejects invalid betas before changing optimizer state', async () => {
+    for (const kind of ['Adam', 'AdamW', 'LAMB']) {
+      const p = new Tensor(Float32Array.of(1)), g = new Tensor(Float32Array.of(2))
+      const opt = new pg.nn.optim[kind]([p], {lr: .01})
+      try {
+        p.grad = g
+        await opt.stepAsync()
+        const state = [p, ...opt.m, ...opt.v, opt.b1_t, opt.b2_t]
+        const before = []
+        for (const t of state) before.push(await t.toArrayAsync())
+        for (const i of [1, 2]) {
+          for (const bad of [-1, .99999999, 1, 2, Infinity, NaN]) {
+            opt['b' + i] = bad
+            let message = ''
+            try { await opt.stepAsync() } catch (e) { message = e.message }
+            assert(message.includes('beta' + i + '=') && message.includes('[0, 1)') &&
+              message.includes('FP32'), kind + ' gave ' + message)
+          }
+          opt['b' + i] = 0
+        }
+        for (const [i, t] of state.entries()) assertClose(await t.toArrayAsync(), before[i], 0)
+        await opt.stepAsync()
+        assert((await p.toArrayAsync())[0] < before[0][0], kind + ' did not retry')
+        for (const t of [opt.b1_t, opt.b2_t]) assertClose(await t.toArrayAsync(), [0], 0)
+      } finally { await opt.dispose(); p.dispose(); g.dispose() }
+    }
+  })
+
   await test('Adam keeps a zero gradient finite with a tiny epsilon', async () => {
     const p = new Tensor([0, 0], { dtype: 'float32' })
     p._grad = new Tensor([0, 1], { dtype: 'float32' })

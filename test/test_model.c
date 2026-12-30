@@ -2056,6 +2056,19 @@ TEST(optim, build_step_adam_updates_beta_power_state_in_graph) {
       poly_optim_build_step(ctx, &cfg, lr, &param, &grad, 1, m_arr, v_arr, bc1, bc2, NULL, 0);
   ASSERT_INT_EQ(need, 5);
   PolyTensor *outs[5] = {0};
+  const double invalid[] = {-0.1, 1.0 - 0x1p-25, .99999999, 1.0, 1.1, INFINITY, NAN};
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    PolyOptimConfig bad = cfg;
+    bad.beta2 = invalid[i];
+    ASSERT_INT_EQ(
+        poly_optim_build_step(ctx, &bad, lr, &param, &grad, 1, m_arr, v_arr, bc1, bc2, outs, 5), -1
+    );
+    ASSERT_PTR_EQ(poly_tensor_uop(param), p_buf);
+    ASSERT_PTR_EQ(poly_tensor_uop(m), m_buf);
+    ASSERT_PTR_EQ(poly_tensor_uop(v), v_buf);
+    ASSERT_PTR_EQ(poly_tensor_uop(bc1), bc1_buf);
+    ASSERT_PTR_EQ(poly_tensor_uop(bc2), bc2_buf);
+  }
   ASSERT_INT_EQ(
       poly_optim_build_step(ctx, &cfg, lr, &param, &grad, 1, m_arr, v_arr, bc1, bc2, outs, 5), 5
   );
@@ -6831,6 +6844,17 @@ TEST(model, adam_optimizer_state_is_named_checkpoint_state) {
   ASSERT_INT_EQ(
       poly_model_set_optimizer(restored, POLY_OPTIM_ADAM, 0.05f, 0.9f, 0.999f, 1e-8f, 0.0f), 0
   );
+  /* Reject replacement before changing the LR, state or current training graph. */
+  ASSERT_INT_EQ(poly_model_set_optimizer(inst, POLY_OPTIM_ADAMW, 2, 1, .9f, 1e-8f, 0), -1);
+  ASSERT_TRUE(strstr(test_model_diagnostic(inst).message, "beta1=1") != NULL);
+  ASSERT_INT_EQ(poly_model_set_optimizer(inst, POLY_OPTIM_ADAM, 2, .9f, NAN, 1e-8f, 0), -1);
+  ASSERT_TRUE(strstr(test_model_diagnostic(inst).message, "beta2=") != NULL);
+  int after_len = 0;
+  uint8_t *after = poly_model_export_weights(inst, &after_len);
+  ASSERT_NOT_NULL(after);
+  ASSERT_INT_EQ(after_len, weights_len);
+  ASSERT_INT_EQ(memcmp(weights, after, weights_len), 0);
+  free(after);
   float source_loss = 0.0f, restored_loss = 0.0f;
   ASSERT_INT_EQ(poly_model_train_step(inst, NULL, io, 2, &source_loss), 0);
   ASSERT_INT_EQ(poly_model_train_step(restored, NULL, io, 2, &restored_loss), 0);

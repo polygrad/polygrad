@@ -5,6 +5,30 @@ import pytest
 from polygrad import Context, Tensor, nn
 
 
+@pytest.mark.parametrize('name', ['Adam', 'AdamW', 'LAMB'])
+@pytest.mark.parametrize('fused', [False, True])
+@Context(TRAINING=1)
+def test_adam_rejects_invalid_betas_before_updates(name, fused):
+    p, q = Tensor([1.]).realize(), Tensor([2.]).realize()
+    p.grad, q.grad = Tensor([1.]).realize(), Tensor([2.]).realize()
+    opt = getattr(nn.optim, name)([p], lr=.01, fused=fused)
+    group = nn.optim.OptimizerGroup(nn.optim.SGD([q], lr=.125), opt)
+    opt.step()
+    state = [p, q, *opt.m, *opt.v, opt.b1_t, opt.b2_t]
+    before = [t.numpy().copy() for t in state]
+    for i, method in [(1, group.step), (2, group.schedule_step)]:
+        for bad in [-.125, .99999999, 1., 1.5, np.inf, np.nan]:
+            setattr(opt, f'b{i}', bad)
+            with pytest.raises(RuntimeError, match=rf'beta{i}=.+\[0, 1\).*FP32'):
+                method()
+            for t, old in zip(state, before):
+                np.testing.assert_array_equal(t.numpy(), old)
+        setattr(opt, f'b{i}', 0.)
+    group.step()
+    assert p.item() < before[0][0] and q.item() == 1.75
+    assert opt.b1_t.item() == opt.b2_t.item() == 0.
+
+
 @pytest.mark.parametrize('name', ['SGD', 'Adam', 'AdamW', 'LARS', 'LAMB'])
 def test_fused_optimizers(name):
     opts = {'momentum': 0.9} if name == 'SGD' else {}

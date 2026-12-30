@@ -1504,6 +1504,13 @@ Enable `fused=True` in Python or `{fused: true}` in JavaScript to pack
 parameters into one update. This changes training for LARS and LAMB because
 they compute one trust ratio across the packed parameters.
 
+Adam, AdamW and LAMB store the powers of both betas in FP32.
+Each beta must be finite and nonnegative, and round to less than 1 in FP32.
+A value such as 0.99999999 rounds to 1 and the optimizer rejects it before
+updating any state. Even accepted values near 1 (around 0.999999 and above)
+can make early updates inaccurate because subtracting the rounded power
+from 1 loses precision.
+
 LARS and LAMB widen FP16 inputs to FP32 before squaring them for the
 trust ratio. This keeps the norm finite for layers such as 256 × 256
 unit weights. Parameters retain their storage dtype. CUDA can reuse a

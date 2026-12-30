@@ -496,6 +496,7 @@
   "poly_optim_build_step": {"manual":["python","native","wasm"],"python":{"pointers":{"cfg":"record"}}},
   "poly_optim_build_update": {"exclude":"C-only"},
   "poly_optim_build_update_ex": {"exclude":"C-only"},
+  "poly_optim_validate_betas": {"exclude":"C-only"},
   "poly_pm_clean_up_group_sink": {"exclude":"C-only"},
   "poly_pm_concat": {"exclude":"C-only"},
   "poly_pm_destroy": {"exclude":"C-only"},
