@@ -611,10 +611,10 @@
       "stages": ["tensor", "autograd"],
       "area": "Gradient targets for independent parameters initialized by equal expressions",
       "tinygrad": "Reverse mode sums both derivatives for distinct parameters with the same initializer root.",
-      "polygrad": "Give independently registered computed parameters distinct roots before the first forward pass. Repeated references to the same weight remain tied.",
+      "polygrad": "Separate independently registered initializers before the first forward pass, including replacements, views and clones. Keep existing views of each weight tied.",
       "rationale": "For sum(a + 3*b), the two derivatives are 1 and 3. A tied parameter receives 4.",
-      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
-      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.backward", "src/tensor.c:poly_tensor_prepare_parameters", "py/tests/test_optim_recovery.py:test_equal_initializers_have_independent_gradients", "py/tests/test_optim_recovery.py:test_register_after_forward_keeps_unique_roots", "js/test/test_optim.js"],
+      "approval": "Scoped correction approved 2026-12-23. Pre-release storage and initializer coverage extended 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py:Tensor.backward", "src/tensor.c:poly_tensor_prepare_parameters", "py/tests/test_optim_recovery.py:test_equal_initializers_have_independent_gradients", "py/tests/test_optim_recovery.py:test_register_after_forward_keeps_unique_roots", "js/test/test_optim.js", "py/tests/test_optim_recovery.py:test_parameter_view_initializers", "py/tests/test_optim_recovery.py:test_register_replaced_initializers"],
       "close_when": "The pin distinguishes separate parameters from repeated use of a single parameter."
     },
     {
@@ -635,10 +635,10 @@
       "stages": ["tensor", "realize"],
       "area": "Independent writes to equal computed results",
       "tinygrad": "Two separately computed results can acquire the same writable buffer when realized together.",
-      "polygrad": "Share the lazy expression. When materializing equal computed roots, publish independent destinations in the same schedule. Existing views of a buffer keep sharing it.",
+      "polygrad": "Share arithmetic. Give each independent result its own writable destination and preserve all views of that occurrence, even if its wrapper was released. Pending indexed edits only retarget their own views.",
       "rationale": "Writing one result must leave the other value intact even if the compiler eliminated a common expression.",
-      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
-      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/engine/realize.c:poly_realize_tensors", "test/test_realize.c:tensor_shared_lazy_retarget_keeps_distinct_tensor_records", "py/tests/test_correctness.py:test_equal_computations_own_their_results", "js/test/test_tensor.js"],
+      "approval": "Scoped correction approved 2026-12-23. Pre-release storage and initializer coverage extended 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/engine/realize.c:poly_realize_tensors", "test/test_realize.c:tensor_shared_lazy_retarget_keeps_distinct_tensor_records", "py/tests/test_correctness.py:test_equal_computations_own_their_results", "js/test/test_tensor.js", "py/tests/test_correctness.py:test_pending_view_writes_follow_only_their_source", "py/tests/test_correctness.py:test_dense_stage_follows_its_materialized_input"],
       "close_when": "The pin isolates writes across independent expressions while preserving views."
     },
     {
@@ -659,10 +659,10 @@
       "stages": ["tensor", "autograd"],
       "area": "Implicit gradient accumulation and shared intermediates",
       "tinygrad": "Joint realization can apply one target's accumulated gradient to another target with the same initial derivative.",
-      "polygrad": "Realize equal derivatives into distinct writable destinations. Keep a pending destination when an indexed edit must update an existing view.",
+      "polygrad": "Keep independent derivatives writable separately, including when shape changes obscure a shared producer. Preserve a gradient and its own views across indexed edits and slot clearing.",
       "rationale": "Realization order must preserve the numerical update for every parameter.",
-      "approval": "User 2026-12-23 approved this scoped 0.8.4 correction.",
-      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_ownership_across_realization", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit"],
+      "approval": "Scoped correction approved 2026-12-23. Pre-release storage and initializer coverage extended 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/tensor.py", "src/tensor.c:poly_tensor_gradient_result", "py/tests/test_correctness.py:test_gradient_ownership_across_realization", "py/tests/test_correctness.py:test_gradient_view_follows_pending_edit", "py/tests/test_correctness.py:test_clip_gradients_with_shared_producer", "py/tests/test_correctness.py:test_gradient_view_can_outlive_its_slot"],
       "close_when": "The pin isolates implicit accumulation across joint and separate realization."
     },
     {

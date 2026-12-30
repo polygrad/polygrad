@@ -41,10 +41,10 @@ async function runOptimTests(pg, filter = '') {
 
   console.log('\n== Optimizers ==')
 
-  await test('lifetime: equal initializers have independent gradient targets', async () => {
+  for (const view of [false, true]) await test(`lifetime: equal initializers have independent gradient targets (view=${view})`, async () => {
     const x = new Tensor(Float32Array.of(2, 4))
     await x.realizeAsync()
-    const a = x.mul(.5), b = x.mul(.5)
+    const a = x.mul(.5), b = view ? x.mul(.5).reshape([1, 2]) : x.mul(.5)
     const opt = new pg.nn.optim.SGD([a, b, a], {lr:.125})
     try {
       assert(opt.params.length === 2)

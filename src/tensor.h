@@ -32,6 +32,8 @@ typedef enum {
   POLY_TENSOR_PROVENANCE_COMPUTED = 5,
 } PolyTensorProvenance;
 
+enum { POLY_GRAD_AUTO, POLY_GRAD_SUPPLIED, POLY_GRAD_INCOMPLETE };
+
 struct PolyTensor {
   PolyUOp *uop_logical;
   PolyUOp *uop_physical;
@@ -42,14 +44,19 @@ struct PolyTensor {
   uint64_t order;
   PolyTensor *source;
   PolyTensorProvenance provenance;
+  bool is_param;
+  /* A replacement initializer must be checked again for shared graph roots. */
+  bool initializer_registered;
+  uint8_t grad_state;
   /* C mechanics for Tinygrad's weak live-Tensor registry. */
   PolyCtx *owner_ctx;
   uint32_t owner_refs;
   int owner_slot;
   /* Tensor.grad owns a handle independently of any language wrapper. */
   PolyTensor *grad;
-  bool is_param;
-  enum { POLY_GRAD_AUTO, POLY_GRAD_SUPPLIED, POLY_GRAD_INCOMPLETE } grad_state;
+  /* Before storage exists, distinguish a view of y from a view of a
+   * separately computed equal value. Never keep a source wrapper alive. */
+  uint64_t view_origin;
 };
 
 PolyTensor *poly_tensor_create_with_roots(

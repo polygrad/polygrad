@@ -375,6 +375,49 @@ TEST(tensor, jit_backward_only_runs_requested_gradient) {
   PASS();
 }
 
+TEST(tensor, independent_derivatives_own_storage_after_reshape) {
+  PolyCtx *ctx = poly_ctx_new();
+  poly_ctx_set_preferred_device(ctx, POLY_DEVICE_CPU);
+  float data[] = {2, 3};
+  PolyTensor *x = poly_tensor_from_host(ctx, data, sizeof(data), POLY_FLOAT32, (int64_t[]){2}, 1);
+  float left[2] = {0, 0}, right[2] = {1, 1};
+  PolyTensor *a = poly_tensor_from_host(ctx, left, sizeof(left), POLY_FLOAT32, (int64_t[]){2}, 1);
+  PolyTensor *b =
+      poly_tensor_from_host(ctx, right, sizeof(right), POLY_FLOAT32, (int64_t[]){1, 2}, 2);
+  PolyTensor *ready[3];
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, (PolyTensor *[]){x, a, b}, 3, ready), 0);
+  PolyTensor *flat = poly_tensor_reshape(ctx, b, (int64_t[]){2}, 1);
+  PolyTensor *prod = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *sum = poly_tensor_alu2(ctx, POLY_OP_ADD, a, flat);
+  PolyTensor *v = poly_tensor_alu2(ctx, POLY_OP_MUL, prod, sum);
+  PolyTensor *loss = poly_tensor_sum(ctx, v, (int64_t[]){0}, 1, false);
+  ASSERT_INT_EQ(poly_tensor_backward(ctx, loss, NULL, (PolyTensor *[]){a, b}, 2), 0);
+  PolyTensor *grads[] = {poly_tensor_grad(a), poly_tensor_grad(b)}, *out[2];
+  ASSERT_INT_EQ(poly_realize_tensors(ctx, grads, 2, out), 0);
+  ASSERT_PTR_NEQ(
+      poly_uop_storage_base(grads[0]->uop_physical), poly_uop_storage_base(grads[1]->uop_physical)
+  );
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
+TEST(tensor, parameter_view_has_independent_gradient_target) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){4}, 1, POLY_DEVICE_CPU);
+  PolyTensor *a = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *other = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *b = poly_tensor_reshape(ctx, other, (int64_t[]){2, 2}, 2);
+  ASSERT_PTR_EQ(poly_uop_storage_base(b->uop_physical), a->uop_physical);
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, (PolyTensor *[]){a, b}, 2), 0);
+  ASSERT_EQ(a->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_EQ(other->uop_physical->op, POLY_OP_AFTER);
+  ASSERT_EQ(b->uop_physical->op, POLY_OP_RESHAPE);
+  ASSERT_PTR_EQ(b->uop_physical->src[0], other->uop_physical);
+  ASSERT_PTR_NEQ(poly_uop_storage_base(a->uop_physical), poly_uop_storage_base(b->uop_physical));
+  poly_ctx_destroy(ctx);
+  PASS();
+}
+
 TEST(tensor, parameter_scan_skips_unplaced_imports) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t dims[] = {2};

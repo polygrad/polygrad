@@ -2172,6 +2172,16 @@ int poly_realize_uops(PolyCtx *ctx, PolyUOp **uops, int n, PolyUOp **out_uops) {
   return ret;
 }
 
+typedef struct {
+  PolyUOp *buffer;
+  uint64_t origin;
+} ResultKey;
+
+static bool same_result(const void *a, const void *b) {
+  const ResultKey *x = a, *y = b;
+  return x->buffer == y->buffer && x->origin == y->origin;
+}
+
 /* The complete rewrite includes intermediates, even when only their consumer
  * was requested. Keep one producer and order a copy after its write for each
  * equal result. The existing snapshots own every changed root until commit. */
@@ -2182,7 +2192,8 @@ static PolyUOp *separate_results(
     int n
 ) {
   if (n < 2) return sink;
-  PolyMap *seen = NULL;
+  PolyMap *seen = NULL, *copies = NULL;
+  ResultKey *keys = NULL;
   CallifyUOps effects = {0};
   PolyUOp *result = NULL;
   for (int i = 0; i < n; i++) {
@@ -2192,43 +2203,62 @@ static PolyUOp *separate_results(
       continue;
     PolyTensor *t = snap[i].tensor;
     PolyUOp *u = t->uop_physical, *buf = poly_tensor_view_base(u);
+    /* A pending dense stage follows its input when only the input ran. */
+    if (t->view_origin && poly_uop_is_contiguous(buf) && buf->n_src == 1)
+      buf = poly_tensor_view_base(buf->src[0]);
     if (!buf || buf->op != POLY_OP_BUFFER) continue;
     if (!seen && !(seen = poly_map_try_new((size_t)n * 2))) goto done;
-    /* Distinct result selectors can lower to the same precompiled output. */
-    PolyUOp *key = old->op == POLY_OP_GETTUPLE ? u : old;
-    uint32_t h = poly_ptr_hash(key);
-    if (!poly_map_get(seen, h, key, poly_ptr_eq)) {
-      if (!poly_map_try_set(seen, h, key, u, poly_ptr_eq)) goto done;
+    uint32_t h = poly_ptr_hash(buf);
+    PolyTensor *first = poly_map_get(seen, h, buf, poly_ptr_eq);
+    if (!first) {
+      if (!poly_map_try_set(seen, h, buf, t, poly_ptr_eq)) goto done;
       continue;
     }
-    /* A precompiled body writes through CALL. A contiguous subrange of
-     * existing storage has no producer and must remain a view. */
-    PolyUOp *producer = NULL;
-    for (int j = 0; j < sink->n_src; j++) {
-      PolyUOp *e = sink->src[j];
-      if (e->op == POLY_OP_AFTER && e->n_src == 2 &&
-          (e->src[1]->op == POLY_OP_STORE || e->src[1]->op == POLY_OP_CALL) &&
-          poly_tensor_view_base(e->src[0]) == buf)
-        producer = e->src[1];
+    PolyUOp *dst = NULL;
+    if (t->view_origin) {
+      if (first->view_origin == t->view_origin) continue;
+      /* Only a result with views can need the same copy again. */
+      if (!copies && (!(copies = poly_map_try_new(8)) || !(keys = malloc(n * sizeof(*keys)))))
+        goto done;
+      keys[i] = (ResultKey){buf, t->view_origin};
+      h ^= (uint32_t)t->view_origin;
+      dst = poly_map_get(copies, h, &keys[i], same_result);
     }
-    if (!producer) continue;
-    if (!effects.n)
-      for (int j = 0; j < sink->n_src; j++)
-        if (!callify_uops_push(&effects, sink->src[j])) goto done;
-    PolyUOp *buf_copy = poly_transform_to_call_empty_buffer_like(
-        ctx, NULL, u->dtype, poly_uop_max_shape_cached(ctx, u), u
-    );
-    PolyUOp *dst = poly_callify_shrink_to_like(ctx, buf_copy, u);
-    PolyUOp *src = poly_uop_after(ctx, u, producer);
-    PolyUOp *store = dst && src ? poly_uop_store_val(ctx, dst, src) : NULL;
-    if (!store || !callify_uops_push(&effects, store) ||
-        poly_tensor_set_physical(ctx, t, dst, t->role, t->device))
-      goto done;
+    if (!dst) {
+      /* A precompiled body writes through CALL. A contiguous subrange of
+       * existing storage has no producer and must remain a view. */
+      PolyUOp *producer = NULL;
+      for (int j = 0; j < sink->n_src; j++) {
+        PolyUOp *e = sink->src[j];
+        if (e->op == POLY_OP_AFTER && e->n_src == 2 &&
+            (e->src[1]->op == POLY_OP_STORE || e->src[1]->op == POLY_OP_CALL) &&
+            poly_tensor_view_base(e->src[0]) == buf)
+          producer = e->src[1];
+      }
+      if (!producer) continue;
+      if (!effects.n)
+        for (int j = 0; j < sink->n_src; j++)
+          if (!callify_uops_push(&effects, sink->src[j])) goto done;
+      dst = poly_transform_to_call_empty_buffer_like(
+          ctx, NULL, buf->dtype, poly_uop_max_shape_cached(ctx, buf), buf
+      );
+      PolyUOp *src = poly_uop_after(ctx, buf, producer);
+      PolyUOp *store = dst && src ? poly_uop_store_val(ctx, dst, src) : NULL;
+      if (!store || !callify_uops_push(&effects, store) ||
+          (t->view_origin && !poly_map_try_set(copies, h, &keys[i], dst, same_result)))
+        goto done;
+    }
+    /* The unchecked substitution helper returns the old alias on failure. */
+    PolyUOp *view = dst;
+    if (u != buf && poly_uop_substitute_many_walk(ctx, &u, 1, &buf, &dst, 1, &view)) goto done;
+    if (poly_tensor_set_physical(ctx, t, view, t->role, t->device)) goto done;
   }
   result = effects.n ? poly_uop_sink_n(ctx, effects.items, effects.n) : sink;
 done:
   callify_uops_free(&effects);
   poly_map_destroy(seen);
+  poly_map_destroy(copies);
+  free(keys);
   return result;
 }
 

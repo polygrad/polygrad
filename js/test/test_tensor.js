@@ -475,6 +475,29 @@ async function runTensorTests(pg, createRuntime) {
     assertClose(await seed.toArrayAsync(), [4, 8])
   }))
 
+  await test('pending views follow their own result after source disposal', isolatedRuntime(async rt => {
+    const x = new rt.Tensor(Float32Array.of(1, 2, 3, 4))
+    await x.realizeAsync()
+    const a = x.mul(2), b = x.mul(2)
+    const matrix = b.reshape([2, 2]), flat = b.detach()
+    b.dispose()
+    await a.realizeAsync(matrix, flat)
+    await matrix.assign(matrix.add(10)).realizeAsync()
+    assertClose(await flat.toArrayAsync(), [12, 14, 16, 18])
+    assertClose(await a.toArrayAsync(), [2, 4, 6, 8])
+  }))
+
+  await test('clipping one gradient preserves reshaped gradients', isolatedRuntime(async rt => {
+    const make = xs => new rt.Tensor(xs, {dtype:'float32'})
+    const a = make([1, 2]), b = make([[3, 4]]), x = make([2, 3])
+    await a.realizeAsync(b, x)
+    a.add(b.reshape([2])).mul(x.square()).sum().backward()
+    await a.grad.realizeAsync(b.grad)
+    await a.grad.assign(a.grad.mul(.5)).realizeAsync()
+    assertClose(await a.grad.toArrayAsync(), [2, 4.5])
+    assertClose(await b.grad.toArrayAsync(), [4, 9])
+  }))
+
   await test('correctness regressions: backward seed ownership and logical retirement', isolatedRuntime(async rt => {
     const other = await createRuntime()
     try {

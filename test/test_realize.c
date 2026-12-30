@@ -3238,6 +3238,8 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   ASSERT_NOT_NULL(x2);
   ASSERT_PTR_NEQ(x1, x2);
   ASSERT_PTR_EQ(poly_tensor_uop(x1), poly_tensor_uop(x2));
+  PolyTensor *row = poly_tensor_reshape(ctx, x2, (int64_t[]){1, 1}, 2);
+  ASSERT_NOT_NULL(row);
 
   PolyTensor *out = NULL;
   ASSERT_INT_EQ(poly_realize_tensors(ctx, &x1, 1, &out), 0);
@@ -3249,6 +3251,11 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   ASSERT_PTR_NEQ(second, shared_buf);
   ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), second);
   ASSERT_PTR_NEQ(poly_tensor_uop_physical(expr), shared_buf);
+  PolyUOp *row_buf = poly_uop_storage_base(row->uop_physical);
+  ASSERT_EQ(row_buf->op, POLY_OP_BUFFER);
+  ASSERT_PTR_NEQ(row_buf, shared_buf);
+  ASSERT_PTR_EQ(row_buf, poly_uop_storage_base(second));
+  ASSERT_PTR_NEQ(row_buf, expr->uop_physical);
   ASSERT_PTR_NEQ(x1, x2);
 
   float *dv = malloc(sizeof(float));
@@ -3270,6 +3277,8 @@ TEST(realize, tensor_shared_lazy_retarget_keeps_distinct_tensor_records) {
   ASSERT_FLOAT_EQ(stored_val, 5.0f, 1e-5f);
   READ_REALIZED_F32(ctx, shared_buf, &stored_val, 1);
   ASSERT_FLOAT_EQ(stored_val, 2.0f, 1e-5f);
+  ASSERT_INT_EQ(poly_tensor_read(ctx, row, &stored_val, sizeof(stored_val)), 0);
+  ASSERT_FLOAT_EQ(stored_val, 5.0f, 1e-5f);
 
   poly_ctx_destroy(ctx);
   free(da);
@@ -4093,6 +4102,29 @@ TEST(realize, transform_to_call_wide_shared_outputs) {
 }
 
 #ifdef POLY_TESTING
+TEST(realize, failed_view_rebinding_restores_joint_results) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, (int64_t[]){4}, 1, POLY_DEVICE_CPU);
+  PolyTensor *a = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *b = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+  PolyTensor *z = poly_tensor_reshape(ctx, b, (int64_t[]){2, 2}, 2);
+  PolyTensor *inputs[] = {a, b, z};
+  PolyUOp *expr = a->uop_physical, *view = z->uop_physical;
+  /* The first rewrite materializes both copies. Fail when moving z to b's copy. */
+  poly_uop_test_substitute_fail_after(1);
+  PolyUOp *call = poly_tensor_export(ctx, inputs, 3);
+  poly_uop_test_substitute_fail_after(-1);
+  bool restored =
+      !call && a->uop_physical == expr && b->uop_physical == expr && z->uop_physical == view;
+  bool retried = poly_tensor_export(ctx, inputs, 3) &&
+                 poly_uop_storage_base(z->uop_physical) == b->uop_physical &&
+                 a->uop_physical != b->uop_physical;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(restored);
+  ASSERT_TRUE(retried);
+  PASS();
+}
+
 TEST(realize, transform_to_call_failed_parameter_substitution_is_atomic) {
   PolyCtx *ctx = poly_ctx_new();
   PolyUOp *input = poly_test_buffer_on_device(ctx, POLY_FLOAT32, 1, POLY_DEVICE_CPU);

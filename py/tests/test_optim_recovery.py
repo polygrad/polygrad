@@ -172,6 +172,66 @@ def test_equal_initializers_have_independent_gradients(logical, registration):
             np.testing.assert_array_equal(w.numpy(), [1 - .125*g, 2 - .125*g])
 
 
+@pytest.mark.parametrize('order', ['joint', 'view_first', 'base_first'])
+@pytest.mark.parametrize('form', ['reshape', 'clone', 'contiguous', 'detach'])
+@Context(TRAINING=1)
+def test_parameter_view_initializers(order, form):
+    x = Tensor([1., 2., 3., 4.]).realize()
+    if order != 'view_first':
+        a = x * 2
+    b = (x * 2).reshape(2, 2)
+    if form == 'clone':
+        b = b.clone()
+    elif form == 'contiguous':
+        b = b.T.contiguous()
+    elif form == 'detach':
+        b = b.detach()
+    if order == 'view_first':
+        b.is_param_()
+        a = x * 2
+    elif order == 'base_first':
+        a.is_param_()
+    opt = SGD([a, b], lr=.125)
+    (a.sum() + 3*b.sum()).backward()
+    Tensor.realize(a.grad, b.grad, x.grad)
+    np.testing.assert_array_equal(a.grad.numpy(), np.ones(4))
+    np.testing.assert_array_equal(b.grad.numpy(), np.full((2, 2), 3))
+    np.testing.assert_array_equal(x.grad.numpy(), np.full(4, 2 if form == 'detach' else 8))
+    opt.step()
+    np.testing.assert_array_equal(a.numpy(), [1.875, 3.875, 5.875, 7.875])
+    init = np.array([[2., 4.], [6., 8.]])
+    np.testing.assert_array_equal(b.numpy(), (init.T if form == 'contiguous' else init) - .375)
+
+
+@Context(TRAINING=1)
+def test_parameter_registration_preserves_existing_views():
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, x * 2
+    left, right = a.reshape(2, 2), b[1:]
+    opt = SGD([a, b], lr=.125)
+    (a.sum() + b.sum()*3).backward()
+    opt.step()
+    np.testing.assert_array_equal(left.numpy(), [[1.875, 3.875], [5.875, 7.875]])
+    np.testing.assert_array_equal(right.numpy(), [3.625, 5.625, 7.625])
+
+
+@pytest.mark.parametrize('form', ['both', 'clone', 'contiguous'])
+@Context(TRAINING=1)
+def test_register_replaced_initializers(form):
+    x = Tensor([1., 2.]).realize()
+    a, b = x * (3 if form == 'both' else 2), x * 4
+    SGD([a, b])
+    if form == 'both':
+        a.replace(x * 2)
+        b.replace(x * 2)
+    else:
+        b.replace(getattr(x * 2, form)())
+    SGD([a, b])
+    (a + b*3).sum().backward()
+    np.testing.assert_array_equal(a.grad.numpy(), [1., 1.])
+    np.testing.assert_array_equal(b.grad.numpy(), [3., 3.])
+
+
 def test_register_after_forward_keeps_unique_roots():
     x = Tensor([2., 4.]).realize()
     a, b = x * .5, x * .25

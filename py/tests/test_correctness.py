@@ -1113,6 +1113,123 @@ def test_equal_computations_own_their_results(logical, form):
         np.testing.assert_array_equal(x.numpy(), [1, 2, 3, 4])
 
 
+@pytest.mark.parametrize('when', ['before', 'together', 'consumer', 'reverse'])
+@pytest.mark.parametrize('release', [False, True])
+def test_pending_view_writes_follow_only_their_source(when, release):
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, x * 2
+    left, right = a.reshape(2, 2), b.reshape(2, 2)
+    tail, other = a[1:], b[1:]
+    if release:
+        del a, b
+    if when == 'consumer':
+        (left.sum() + right.sum()).realize()
+    elif when == 'reverse':
+        other.realize(tail, right, left)
+    elif when == 'together':
+        left.realize(right, tail, other)
+    tail.assign(tail + 10).realize()
+    np.testing.assert_array_equal(left.numpy(), [[2, 14], [16, 18]])
+    np.testing.assert_array_equal(right.numpy(), [[2, 4], [6, 8]])
+    right.assign(right + 1).realize()
+    np.testing.assert_array_equal(other.numpy(), [5, 7, 9])
+    np.testing.assert_array_equal(tail.numpy(), [14, 16, 18])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_pending_indexed_write_rejects_raw_alias(reverse):
+    value = Tensor([1., 2.]).realize() * 2
+    alias = Tensor(value.uop)
+    with pytest.raises(RuntimeError, match="other uses"):
+        (alias if reverse else value)[0] = 9.
+    np.testing.assert_array_equal(value.numpy(), [2., 4.])
+    np.testing.assert_array_equal(alias.numpy(), [2., 4.])
+
+
+def test_pending_indexed_write_keeps_independent_result():
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, (x * 2).reshape(2, 2)
+    a[1:3] = 7.
+    a.realize(b)
+    np.testing.assert_array_equal(a.numpy(), [2, 7, 7, 8])
+    np.testing.assert_array_equal(b.numpy(), [[2, 4], [6, 8]])
+
+
+@pytest.mark.parametrize('joint', [True, False])
+def test_dense_stage_follows_its_materialized_input(joint):
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, x * 2
+    stage = b.contiguous()
+    if joint:
+        b.realize(stage, a)
+    else:
+        b.realize()
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(stage.numpy(), [2, 4, 6, 8])
+    b.assign(b + 1).realize()
+    np.testing.assert_array_equal(stage.numpy(), [3, 5, 7, 9])
+
+
+def test_gradient_view_can_outlive_its_slot():
+    x = Tensor([1., 2.]).realize()
+    y, other = x * 2, x * 2
+    y.grad = y.detach()
+    held = y.grad
+    y.grad = None
+    y.realize(other)
+    y.assign(y + 1).realize()
+    np.testing.assert_array_equal(held.numpy(), [3, 5])
+    np.testing.assert_array_equal(other.numpy(), [2, 4])
+
+
+def test_independent_computation_keeps_expanded_storage_small():
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, (x * 2).reshape(1, 4).expand(100, 4)
+    a.realize(b)
+    assert b.uop.base.shape == (4,)
+    with pytest.raises(RuntimeError, match='expanded'):
+        b.assign(b + 1)
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(b[1].numpy(), [2, 4, 6, 8])
+
+
+@pytest.mark.parametrize('order', ['together', 'flat', 'slice'])
+def test_equal_producer_keeps_independent_views(order):
+    x = Tensor([1., 2., 3., 4.]).realize()
+    a, b = x * 2, (x * 2)[1:]
+    if order != 'together':
+        (a if order == 'flat' else b).realize()
+    a.realize(b)
+    view = a[1:]
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(view.numpy(), [14, 16, 18])
+    np.testing.assert_array_equal(b.numpy(), [4, 6, 8])
+
+
+@pytest.mark.parametrize('jit', [False, True])
+@Context(TRAINING=1)
+def test_clip_gradients_with_shared_producer(jit):
+    a, b = Tensor([0.] * 4).realize(), Tensor([[1., 1.], [1., 1.]]).realize()
+    opt = nn.optim.SGD([a, b], lr=.125)
+
+    def step(x):
+        opt.zero_grad()
+        ((a + b.reshape(4)) * x.square()).sum().backward()
+        a.grad.realize(b.grad)
+        a.grad.assign(a.grad * .5).realize()
+        opt.step()
+        return a.realize(b)
+
+    update = Jit(step) if jit else step
+    total = np.zeros(4, np.float32)
+    for i in range(5):
+        x = np.roll(np.arange(2, 6, dtype=np.float32), i)
+        update(Tensor(x).realize())
+        total += x*x
+        np.testing.assert_array_equal(a.numpy(), -.0625 * total)
+        np.testing.assert_array_equal(b.numpy().reshape(-1), 1 - .125 * total)
+
+
 @pytest.mark.parametrize('method', ['consumer', 'clone'])
 def test_equal_contiguous_results_realized_indirectly(method):
     x = Tensor([[1., 2.], [3., 4.]]).realize()
@@ -1122,6 +1239,18 @@ def test_equal_contiguous_results_realized_indirectly(method):
     a.assign(a + 10).realize()
     np.testing.assert_array_equal(a.numpy(), [[11, 13], [12, 14]])
     np.testing.assert_array_equal(b.numpy(), [[1, 3], [2, 4]])
+
+
+@pytest.mark.parametrize('consume', ['arithmetic', 'clone', 'joint'])
+def test_indirectly_staged_results_keep_independent_views(consume):
+    x = Tensor([2., 3., 4., 5.]).realize()
+    a, b = (x * 2).contiguous(), (x * 2).contiguous().reshape(2, 2)
+    result = a * 3 if consume == 'arithmetic' else a.clone() if consume == 'clone' else a.sum() + b.sum()
+    result.realize()
+    a.realize(b)
+    a.assign(a + 10).realize()
+    np.testing.assert_array_equal(a.numpy(), [14, 16, 18, 20])
+    np.testing.assert_array_equal(b.numpy(), [[4, 6], [8, 10]])
 
 
 @pytest.mark.parametrize('read', [False, True])
