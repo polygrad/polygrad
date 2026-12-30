@@ -232,6 +232,48 @@ def test_register_replaced_initializers(form):
     np.testing.assert_array_equal(b.grad.numpy(), [3., 3.])
 
 
+@pytest.mark.parametrize('form', ['slice', 'split', 'detach', 'reshape'])
+@pytest.mark.parametrize('pending', [False, True])
+@pytest.mark.parametrize('train', [False, True])
+@Context(TRAINING=1)
+def test_replace_sibling_views(form, pending, train):
+    data = np.arange(3, 7, dtype=np.float32)
+    base = Tensor(data).realize()
+    if pending:
+        base = base + 10
+        data = data + 10
+    if form == 'slice':
+        a, b = base[:2], base[2:]
+    elif form == 'split':
+        a, b = base.split(2)
+    elif form == 'detach':
+        a, b = base, base.detach()
+    else:
+        a, b = base.reshape(2, 2), base.reshape(2, 2)
+    old_a, old_b = a.detach(), b.detach()
+    values = np.arange(1, a.numel() + 1, dtype=np.float32).reshape(a.shape)
+    x = Tensor(values).realize()
+    a.replace(x * 2)
+    b.replace(x * 2)
+    view = a.reshape(-1, 1)
+    if train:
+        opt = SGD([a, b], lr=.125)
+        (a + b*3).sum().backward()
+        np.testing.assert_array_equal(a.grad.numpy(), np.ones_like(values))
+        np.testing.assert_array_equal(b.grad.numpy(), np.full_like(values, 3))
+        opt.step()
+    else:
+        # Registration itself can allocate private destinations.
+        a.realize(b)
+        a.assign(a + 10).realize()
+    expected = values * 2 + (-.125 if train else 10)
+    np.testing.assert_array_equal(a.numpy(), expected)
+    np.testing.assert_array_equal(view.numpy(), expected.reshape(-1, 1))
+    np.testing.assert_array_equal(b.numpy(), values * 2 - (.375 if train else 0))
+    np.testing.assert_array_equal(old_a.numpy(), data[:a.numel()].reshape(a.shape))
+    np.testing.assert_array_equal(old_b.numpy(), data[-b.numel():].reshape(b.shape))
+
+
 def test_register_after_forward_keeps_unique_roots():
     x = Tensor([2., 4.]).realize()
     a, b = x * .5, x * .25

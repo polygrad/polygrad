@@ -120,7 +120,7 @@ static void poly_jit_clear(PolyJit *jit) {
     JitGrad *g = jit->grads + i;
     if (g->initial_call) {
       /* Capture was cancelled before the caller's gradient was initialized. */
-      poly_tensor_replace_roots(
+      poly_tensor_set_roots(
           jit->ctx, g->input, g->from[1], g->from[0], g->input->role, g->input->device
       );
       poly_uop_release(jit->ctx, g->initial_call);
@@ -784,7 +784,7 @@ static bool jit_stage_grad(PolyJit *jit, int i, PolyTensor **arg, PolyUOp **stor
       (tmp->uop_logical && poly_uop_substitute_many(ctx, &view, 1, &base, &tmp->uop_logical, 1, &l)
       ) ||
       !poly_shape_eq(poly_uop_max_shape_cached(ctx, root), poly_uop_max_shape_cached(ctx, p)) ||
-      poly_tensor_replace_roots(ctx, tmp, l, p, tmp->role, tmp->device) ||
+      poly_tensor_set_roots(ctx, tmp, l, p, tmp->role, tmp->device) ||
       !poly_tensor_assign(ctx, tmp, input) || poly_jit_realize_pending(ctx, &tmp, 1, true)) {
     poly_tensor_release(tmp);
     return false;
@@ -1302,9 +1302,7 @@ static int jit_publish_grads(PolyJit *jit, PolyTensor **args) {
       PolyTensor *out = g->reset ? g->output : args[g->index];
       if (!g->input && g->index >= 0) out = args[g->index];
       if (g->result[0] && out->uop_physical != g->result[0] &&
-          poly_tensor_replace_roots(
-              jit->ctx, out, g->result[1], g->result[0], out->role, out->device
-          ))
+          poly_tensor_set_roots(jit->ctx, out, g->result[1], g->result[0], out->role, out->device))
         return -1;
       if (t->grad != out) {
         PolyTensor *old = t->grad;

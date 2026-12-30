@@ -148,8 +148,8 @@ def _rebind_outputs(outputs, inputs, explicit):
         if replacements:
             from .tensor import _device_id, _POLY_TENSOR_VALUE
             logical, physical = (r.substitute(replacements).raw if r is not None else None for r in roots)
-            if _ffi._lib.poly_tensor_replace_roots(tensor._ctx, tensor._tensor, logical, physical,
-                                                   _POLY_TENSOR_VALUE, _device_id(tensor._device)):
+            if _ffi._lib.poly_tensor_set_roots(tensor._ctx, tensor._tensor, logical, physical,
+                                               _POLY_TENSOR_VALUE, _device_id(tensor._device)):
                 raise JitError('cannot rebind symbolic JIT output')
             tensor._shape_override = None
 

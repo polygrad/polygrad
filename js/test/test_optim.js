@@ -61,6 +61,30 @@ async function runOptimTests(pg, filter = '') {
     }
   })
 
+  await test('lifetime: replacing sibling slices separates their gradients and storage', async () => {
+    const base = new Tensor(Float32Array.of(3, 4, 5, 6)), x = new Tensor(Float32Array.of(1, 2))
+    await base.realizeAsync(x)
+    const a = base.shrink([[0, 2]]), b = base.shrink([[2, 4]]), old = a.detach()
+    for (const t of [a, b]) {
+      const value = x.mul(2)
+      t.replace(value)
+      value.dispose()
+    }
+    const opt = new pg.nn.optim.SGD([a, b], {lr:.125})
+    try {
+      a.add(b.mul(3)).sum().backward()
+      assertClose(await a.grad.toArrayAsync(), [1, 1], 0)
+      assertClose(await b.grad.toArrayAsync(), [3, 3], 0)
+      await opt.stepAsync()
+      assertClose(await a.toArrayAsync(), [1.875, 3.875], 0)
+      assertClose(await b.toArrayAsync(), [1.625, 3.625], 0)
+      assertClose(await old.toArrayAsync(), [3, 4], 0)
+    } finally {
+      await opt.dispose()
+      for (const t of [old, a, b, x, base]) t.dispose()
+    }
+  })
+
   await test('lifetime: failed optimizer group leaves no update for retry', async () => {
     const t = v => new Tensor(Float32Array.of(v))
     const a = t(1), b = t(3)

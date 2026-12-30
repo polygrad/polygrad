@@ -816,6 +816,7 @@
   "poly_tensor_repeat": {"manual":["python","native","wasm"]},
   "poly_tensor_repeat_interleave": {"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_replace_roots": {"manual":["python","native","wasm"]},
+  "poly_tensor_set_roots": {"manual":["python"]},
   "poly_tensor_reshape": {"arrays":{"dims":{"direction":"in","length":"ndim","width":8}},"extension":{"cleanup":false,"failure":0,"ownership":"owned"},"frontend":"direct"},
   "poly_tensor_reshape_uop": {"manual":["python"]},
   "poly_tensor_result_builds_logical": {"exclude":"C-only"},

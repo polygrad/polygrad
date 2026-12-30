@@ -54,8 +54,9 @@ struct PolyTensor {
   int owner_slot;
   /* Tensor.grad owns a handle independently of any language wrapper. */
   PolyTensor *grad;
-  /* Before storage exists, distinguish a view of y from a view of a
-   * separately computed equal value. Never keep a source wrapper alive. */
+  /* Before storage exists, distinguish views of equal computations.
+   * A view is newer than its origin. An owner starts at its own order
+   * or gets a newer origin on replacement. Zero means no views yet. */
   uint64_t view_origin;
 };
 
@@ -162,7 +163,18 @@ PolyTensor *poly_tensor_from_host(
  * owned by ctx and separated by exact device identity. */
 void poly_tensor_manual_seed(PolyCtx *ctx, int64_t seed);
 
+/* Tensor.replace leaves existing views attached to the previous value. */
 int poly_tensor_replace_roots(
+    PolyCtx *ctx,
+    PolyTensor *tensor,
+    PolyUOp *uop_logical,
+    PolyUOp *uop_physical,
+    PolyTensorRole role,
+    PolyDevice device
+);
+
+/* Internal graph rewrites and symbolic JIT rebinding keep the same views. */
+int poly_tensor_set_roots(
     PolyCtx *ctx,
     PolyTensor *tensor,
     PolyUOp *uop_logical,

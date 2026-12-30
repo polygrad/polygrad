@@ -418,6 +418,37 @@ TEST(tensor, parameter_view_has_independent_gradient_target) {
   PASS();
 }
 
+TEST(tensor, replace_separates_pending_parameters_from_old_views) {
+  PolyCtx *ctx = poly_ctx_new();
+  int64_t dims[] = {2};
+  PolyTensor *x = poly_tensor_empty(ctx, POLY_FLOAT32, dims, 1, POLY_DEVICE_CPU);
+  PolyTensor *a = poly_tensor_alu2(ctx, POLY_OP_ADD, x, x);
+  PolyTensor *b = poly_tensor_detach(ctx, a);
+  PolyTensor *old = poly_tensor_reshape(ctx, a, (int64_t[]){1, 2}, 2);
+  uint64_t origin = old->view_origin;
+  PolyTensor *params[] = {a, b};
+  for (int i = 0; i < 2; i++) {
+    PolyTensor *v = poly_tensor_alu2(ctx, POLY_OP_MUL, x, x);
+    ASSERT_INT_EQ(
+        poly_tensor_replace_roots(
+            ctx, params[i], v->uop_logical, v->uop_physical, v->role, v->device
+        ),
+        0
+    );
+    poly_tensor_release(v);
+  }
+  PolyTensor *view = poly_tensor_reshape(ctx, a, (int64_t[]){1, 2}, 2);
+  ASSERT_PTR_EQ(a->uop_physical, b->uop_physical);
+  ASSERT_INT_EQ(poly_tensor_prepare_parameters(ctx, params, 2), 0);
+  bool distinct = a->uop_physical != b->uop_physical && a->view_origin != b->view_origin;
+  bool kept = old->view_origin == origin && view->view_origin != origin &&
+              view->view_origin == a->view_origin && view->uop_physical->src[0] == a->uop_physical;
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(distinct);
+  ASSERT_TRUE(kept);
+  PASS();
+}
+
 TEST(tensor, parameter_scan_skips_unplaced_imports) {
   PolyCtx *ctx = poly_ctx_new();
   int64_t dims[] = {2};
@@ -4743,6 +4774,9 @@ TEST(tensor, root_mutators_require_complete_physical_root) {
   PolyUOp *next_physical = poly_uop_add(ctx, realized, poly_uop_const_float(ctx, 1.0));
   ASSERT_NOT_NULL(next_logical);
   ASSERT_NOT_NULL(next_physical);
+  PolyTensor *view = poly_tensor_detach(ctx, tensor);
+  PolyTensorCapture *capture = poly_tensor_capture_begin(ctx);
+  ASSERT_NOT_NULL(capture);
   ASSERT_INT_EQ(
       poly_tensor_replace_roots(
           ctx, tensor, next_logical, NULL, POLY_TENSOR_VALUE, POLY_DEVICE_CPU
@@ -4751,6 +4785,7 @@ TEST(tensor, root_mutators_require_complete_physical_root) {
   );
   ASSERT_PTR_EQ(tensor->uop_logical, logical);
   ASSERT_PTR_EQ(tensor->uop_physical, realized);
+  ASSERT_EQ(tensor->view_origin, view->view_origin);
   ASSERT_INT_EQ(
       poly_tensor_replace_roots(
           ctx, tensor, next_logical, next_physical, POLY_TENSOR_VALUE, POLY_DEVICE_CPU
@@ -4759,8 +4794,12 @@ TEST(tensor, root_mutators_require_complete_physical_root) {
   );
   ASSERT_PTR_EQ(tensor->uop_logical, next_logical);
   ASSERT_PTR_EQ(tensor->uop_physical, next_physical);
-
+  bool replaced = tensor->view_origin != view->view_origin;
+  poly_tensor_capture_end(capture);
+  bool restored = tensor->view_origin == view->view_origin && tensor->uop_physical == realized;
   poly_ctx_destroy(ctx);
+  ASSERT_TRUE(replaced);
+  ASSERT_TRUE(restored);
   PASS();
 }
 

@@ -175,9 +175,11 @@ typedef struct {
   PolyTensor *tensor;
   PolyTensor *source;
   PolyUOp *logical, *physical;
+  uint64_t view_origin;
   PolyLogicalState logical_state;
   PolyTensorRole role;
   PolyDevice device;
+  bool initializer_registered;
 } TensorCaptureRoot;
 
 struct PolyTensorCapture {
@@ -224,8 +226,15 @@ static int tensor_record_root(PolyTensorCapture *capture, PolyTensor *tensor) {
   }
   int index = capture->n_roots++;
   capture->roots[index] = (TensorCaptureRoot
-  ){tensor,       source,        tensor->uop_logical, tensor->uop_physical, tensor->logical_state,
-    tensor->role, tensor->device};
+  ){tensor,
+    source,
+    tensor->uop_logical,
+    tensor->uop_physical,
+    tensor->view_origin,
+    tensor->logical_state,
+    tensor->role,
+    tensor->device,
+    tensor->initializer_registered};
   poly_map_set(
       capture->indices, poly_ptr_hash(tensor), tensor, (void *)(uintptr_t)(index + 1), poly_ptr_eq
   );
@@ -265,6 +274,11 @@ static void tensor_capture_restore(PolyTensorCapture *capture) {
     }
     root->tensor->uop_logical = root->logical;
     root->tensor->uop_physical = root->physical;
+    /* A first view made during capture can outlive it. Only a replacement
+     * allocates an origin newer than the wrapper being restored. */
+    if (root->tensor->view_origin > root->tensor->order)
+      root->tensor->view_origin = root->view_origin;
+    root->tensor->initializer_registered = root->initializer_registered;
     root->tensor->logical_state = root->logical_state;
     root->tensor->role = root->role;
     root->tensor->device = root->device;
@@ -427,7 +441,7 @@ static bool tensor_same_pending_result(PolyTensor *a, PolyTensor *b) {
 
 static bool tensor_assign_has_view_owner(PolyCtx *ctx, PolyTensor *view, PolyUOp *base) {
   /* A sibling can outlive the wrapper on which both views were made. */
-  if (!view->view_origin || view->order == view->view_origin) return false;
+  if (!view->view_origin || view->order <= view->view_origin) return false;
   for (int i = 0; i < ctx->n_tensors; ++i) {
     PolyTensor *t = ctx->tensors[i];
     if (t && t != view && t->view_origin == view->view_origin &&
@@ -533,7 +547,7 @@ static int tensor_retarget_view_assign_roots(
       return -1;
     }
     if (new_logical == t->uop_logical && new_physical == t->uop_physical) continue;
-    if (poly_tensor_replace_roots(ctx, t, new_logical, new_physical, t->role, t->device) != 0) {
+    if (poly_tensor_set_roots(ctx, t, new_logical, new_physical, t->role, t->device) != 0) {
       poly_map_destroy(physical_memo);
       poly_map_destroy(logical_memo);
       return -1;
@@ -1977,7 +1991,7 @@ PolyTensor *poly_tensor_from_host(
   return tensor;
 }
 
-int poly_tensor_replace_roots(
+int poly_tensor_set_roots(
     PolyCtx *ctx,
     PolyTensor *tensor,
     PolyUOp *uop_logical,
@@ -2001,6 +2015,22 @@ int poly_tensor_replace_roots(
     tensor->logical_state = POLY_LOGICAL_AVAILABLE;
   if (tensor->uop_physical != uop_physical) tensor->initializer_registered = false;
   tensor_replace_roots_commit(tensor, uop_logical, uop_physical, role, device);
+  return 0;
+}
+
+int poly_tensor_replace_roots(
+    PolyCtx *ctx,
+    PolyTensor *tensor,
+    PolyUOp *uop_logical,
+    PolyUOp *uop_physical,
+    PolyTensorRole role,
+    PolyDevice device
+) {
+  if (poly_tensor_set_roots(ctx, tensor, uop_logical, uop_physical, role, device)) return -1;
+  /* Clearing the origin would let the next view reuse tensor->order and
+   * rejoin views of the old value, even when both roots were interned. */
+  tensor->view_origin = ctx->next_tensor_order++;
+  tensor->initializer_registered = false;
   return 0;
 }
 
@@ -2588,12 +2618,12 @@ int poly_tensor_to_inplace(PolyCtx *ctx, PolyTensor *tensor, const char *device)
   int rc = 0;
   if (moved != tensor) {
     if (moved->grad != tensor->grad)
-      rc = poly_tensor_replace_roots(
+      rc = poly_tensor_set_roots(
           ctx, tensor->grad, tensor->grad->uop_logical, moved->grad->uop_physical,
           POLY_TENSOR_VALUE, moved->grad->device
       );
     if (!rc)
-      rc = poly_tensor_replace_roots(
+      rc = poly_tensor_set_roots(
           ctx, tensor, tensor->uop_logical, moved->uop_physical, POLY_TENSOR_VALUE, moved->device
       );
   }
@@ -2831,7 +2861,7 @@ static bool tensor_assign_clone(PolyCtx *ctx, PolyDevice fallback, PolyUOp **l, 
 static bool tensor_initialize(PolyCtx *ctx, PolyTensor *t, PolyTensor *value) {
   PolyUOp *l = value->uop_logical, *p = value->uop_physical;
   return tensor_assign_clone(ctx, t->device, &l, &p) &&
-         !poly_tensor_replace_roots(ctx, t, l, p, t->role, t->device);
+         !poly_tensor_set_roots(ctx, t, l, p, t->role, t->device);
 }
 
 static bool tensor_initialize_parameter(PolyCtx *ctx, PolyTensor *t) {
@@ -3006,7 +3036,7 @@ static PolyTensor *tensor_assign_publish(
     if (logical) logical_after = tensor_store_after(ctx, target_logical, logical);
     if (!physical_after || (logical && !logical_after)) return NULL;
   }
-  if (poly_tensor_replace_roots(
+  if (poly_tensor_set_roots(
           ctx, target, logical_after, physical_after, target->role, target->device
       ) != 0)
     return NULL;
@@ -3117,7 +3147,7 @@ static PolyTensor *tensor_clone_into(
     if (!logical_after) return NULL;
   }
 
-  if (poly_tensor_replace_roots(
+  if (poly_tensor_set_roots(
           ctx, target, logical_after, physical_after, POLY_TENSOR_VALUE, target->device
       ) != 0)
     return NULL;
@@ -5274,7 +5304,7 @@ static int tensor_setitem(
   if (!out) return -1;
   int result = -1;
   if (replace)
-    result = poly_tensor_replace_roots(
+    result = poly_tensor_set_roots(
         ctx, self, out->uop_logical, out->uop_physical, self->role, self->device
     );
   else if (advanced)
@@ -10827,7 +10857,7 @@ PolyTensor *poly_tensor_full_from_value(
           ? poly_uop(ctx, POLY_OP_AFTER, storage_dtype, logical_src, 2, poly_arg_none())
           : NULL;
   if (!physical || (build_logical && !logical) ||
-      poly_tensor_replace_roots(ctx, out, logical, physical, POLY_TENSOR_VALUE, device) != 0)
+      poly_tensor_set_roots(ctx, out, logical, physical, POLY_TENSOR_VALUE, device) != 0)
     return NULL;
   out->provenance = POLY_TENSOR_PROVENANCE_CONST_INIT;
   return out;

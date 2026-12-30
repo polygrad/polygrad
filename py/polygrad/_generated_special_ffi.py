@@ -832,6 +832,10 @@ def bind(lib, types, only=None):
         fn = lib.poly_tensor_set_logical_policy
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+    if only is None or only == 'poly_tensor_set_roots':
+        fn = lib.poly_tensor_set_roots
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     if only is None or only == 'poly_tensor_setitem':
         fn = lib.poly_tensor_setitem
         fn.restype = ctypes.c_int
