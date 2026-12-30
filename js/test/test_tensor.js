@@ -3497,7 +3497,7 @@ async function runTensorTests(pg, createRuntime) {
     result.dispose(); output.dispose(); input.dispose()
   })
 
-  if (pg.device === 'cpu' || pg.device === 'wasm') {
+  if (['cpu', 'wasm', 'x86'].includes(pg.device)) {
     await test('customKernel rejects vector store dtype mismatch', async () => {
       const input = new Tensor([11, 22, 33, 44], { dtype: 'int32' })
       const output = Tensor.empty(4, { dtype: 'float32' })

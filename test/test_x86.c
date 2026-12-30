@@ -61,6 +61,29 @@ TEST_BACKEND(x86, hardware_features_are_probed_once_across_threads) {
   PASS();
 }
 
+TEST_BACKEND(x86, store_requires_matching_element_types) {
+  PolyCtx *ctx = poly_ctx_new();
+  PolyUOp *out = poly_test_program_param(ctx, POLY_FLOAT32, 4, 0);
+  PolyUOp *zero = poly_uop_const_int(ctx, 0);
+  PolyUOp *addr = poly_uop_index(ctx, out, &zero, 1);
+  /* A wider move would also overwrite the second float. */
+  PolyDType types[] = {POLY_INT32, POLY_INT64, POLY_INT16};
+  bool rejected = true;
+  for (int i = 0; i < 3; i++) {
+    PolyUOp *in = poly_test_program_param(ctx, types[i], 4, 1);
+    PolyUOp *value =
+        poly_uop1(ctx, POLY_OP_LOAD, types[i], poly_uop_index(ctx, in, &zero, 1), poly_arg_none());
+    PolyUOp *store = poly_uop_store_val(ctx, addr, value);
+    int n = -1;
+    PolyUOp **lin = poly_linearize_x86(ctx, poly_test_kernel_sink(ctx, &store, 1, "raw"), &n);
+    rejected &= !lin && n == 0;
+    free(lin);
+  }
+  poly_ctx_destroy(ctx);
+  ASSERT_TRUE(rejected);
+  PASS();
+}
+
 TEST_BACKEND(x86, float_to_uint32_uses_signed_wide_conversion) {
   PolyCtx *ctx = poly_ctx_new();
   poly_ctx_set_preferred_device(ctx, POLY_DEVICE_X86);

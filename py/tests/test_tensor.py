@@ -2677,24 +2677,20 @@ print('leaving_live_instance')
         )[0]
         np.testing.assert_array_equal(result.numpy(), [11, 22, 33, 44])
 
-    def test_custom_kernel_cpu_rejects_vector_store_dtype_mismatch(self):
-        import polygrad
-
+    @pytest.mark.parametrize('device,axis', [
+        ('CPU', AxisType.WEAK), ('X86', AxisType.WEAK), ('X86', AxisType.LOOP),
+    ])
+    def test_custom_kernel_rejects_store_dtype_mismatch(self, device, axis):
         def kernel(out, value):
-            i = UOp.range(out.ctx, 4, 0, AxisType.WEAK)
-            return out[i].store(value[i]).end(i).sink(
-                arg=KernelInfo(name='invalid_vector_store')
-            )
+            i = UOp.range(out.ctx, 4, 0, axis)
+            return out[i].store(value[i]).end(i).sink(arg=KernelInfo(name='invalid_store'))
 
-        runtime = polygrad.create(device='cpu')
-        try:
+        with Runtime(device=device) as runtime:
             result = runtime.Tensor.empty(4).custom_kernel(
                 runtime.Tensor([11, 22, 33, 44]), fxn=kernel
             )[0]
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError, match='X86 STORE dtype mismatch' if device == 'X86' else None):
                 result.numpy()
-        finally:
-            runtime.dispose()
 
     def test_custom_kernel_interp_converts_store_to_float_storage(self):
         import polygrad

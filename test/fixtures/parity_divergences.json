@@ -38,6 +38,18 @@
       "close_when": "Implement conditional loops and verify nested loops, ordered effects and loop-carried values on the supported backends."
     },
     {
+      "id": "PG-DIV-152",
+      "status": "approved",
+      "stages": ["linearize"],
+      "area": "X86 STORE element types",
+      "tinygrad": "The v0.15 verifier rejects a mismatched STORE with SPEC=1. By default X86 emits a move using the value's type and width.",
+      "polygrad": "Reject a mismatched STORE on X86 before instruction selection. Explicit CAST and BITCAST retain their own semantics.",
+      "rationale": "An int32 move into float32 storage writes integer bits. A wider move can overwrite an adjacent element.",
+      "approval": "User authorized verified pre-release corrections on 2026-12-30.",
+      "evidence": ["references/tinygrad_latest/tinygrad/uop/spec.py", "references/tinygrad_latest/tinygrad/renderer/x86.py", "src/renderer/isa/x86.c:rule_x86_pre_isel_store", "test/test_x86.c:store_requires_matching_element_types", "py/tests/test_tensor.py:test_custom_kernel_rejects_store_dtype_mismatch", "js/test/test_tensor.js"],
+      "close_when": "The pin rejects mismatched stores on X86 by default."
+    },
+    {
       "id": "PG-DIV-151",
       "status": "approved",
       "stages": ["codegen", "linearize"],

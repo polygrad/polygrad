@@ -12,6 +12,7 @@
 #include "bigint.h"
 #include "ctx.h"
 #include "engine/schedule.h"
+#include "error.h"
 #include "uop/symbolic.h"
 #include "utils.h"
 
@@ -1384,7 +1385,8 @@ static PolyUOp *rule_x86_pre_isel_gated_load(PolyCtx *ctx, PolyUOp *u, const Pol
   PolyUOp *sel_srcs[3] = {gate, addr_u64, local_idx};
   PolyUOp *sel = poly_uop(ctx, POLY_OP_WHERE, POLY_UINT64, sel_srcs, 3, poly_arg_none());
 
-  PolyUOp *store_addr = count == 1 ? local_idx : local;
+  /* The selected address is uint64, but the scratch store targets a typed element. */
+  PolyUOp *store_addr = count == 1 ? poly_uop_index(ctx, local, &zero, 1) : local;
   PolyUOp *scratch_store =
       poly_uop2(ctx, POLY_OP_STORE, POLY_VOID, store_addr, alt, poly_arg_none());
   PolyUOp *after_srcs[2] = {sel, scratch_store};
@@ -1392,16 +1394,22 @@ static PolyUOp *rule_x86_pre_isel_gated_load(PolyCtx *ctx, PolyUOp *u, const Pol
   return poly_uop1(ctx, POLY_OP_LOAD, u->dtype, ptr, u->arg);
 }
 
-static PolyUOp *rule_x86_pre_isel_gated_store(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
+static PolyUOp *rule_x86_pre_isel_store(PolyCtx *ctx, PolyUOp *u, const PolyBindings *b) {
   (void)b;
-  if (!u || u->op != POLY_OP_STORE || u->n_src != 3) return NULL;
-  PolyUOp *addr = u->src[0];
-  if (!addr || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) || addr->n_src < 2 ||
-      !addr->src[0])
+  if (!u || u->op != POLY_OP_STORE || u->n_src < 2) return NULL;
+  PolyUOp *addr = u->src[0], *val = u->src[1];
+  if (!addr || !val) return NULL;
+  /* MOV writes the value's bits and width. A wider value can overwrite the next element. */
+  if (!poly_dtype_eq(addr->dtype, val->dtype)) {
+    const char *why = "X86 STORE dtype mismatch; cast the value to the destination dtype";
+    if (ctx->error_scope) poly_error_set(ctx, "COMPILER_GRAPH_INVALID", "compile.linearize", why);
+    return poly_uop0(ctx, POLY_OP_REWRITE_ERROR, POLY_VOID, poly_arg_str(why));
+  }
+  if (u->n_src != 3 || (addr->op != POLY_OP_INDEX && addr->op != POLY_OP_SHRINK) ||
+      addr->n_src < 2 || !addr->src[0])
     return NULL;
-  PolyUOp *val = u->src[1];
   PolyUOp *gate = u->src[2];
-  if (!val || !gate || !poly_dtype_is_bool(gate->dtype)) return NULL;
+  if (!gate || !poly_dtype_is_bool(gate->dtype)) return NULL;
   if (x86_regbuf_operand(ctx, addr)) return NULL;
 
   int64_t numel = poly_uop_max_numel(ctx, val);
@@ -1482,7 +1490,7 @@ static PolyPatternMatcher *poly_pm_x86_pre_isel(void) {
       {poly_upat_op(POLY_OP_CAST, NULL, 0, NULL), rule_x86_pre_isel_cast_noop},
       {poly_upat_op(POLY_OP_BITCAST, NULL, 0, NULL), rule_x86_pre_isel_bitcast_noop},
       {poly_upat_op(POLY_OP_LOAD, NULL, 0, NULL), rule_x86_pre_isel_gated_load},
-      {poly_upat_op(POLY_OP_STORE, NULL, 0, NULL), rule_x86_pre_isel_gated_store},
+      {poly_upat_op(POLY_OP_STORE, NULL, 0, NULL), rule_x86_pre_isel_store},
       {poly_upat_op(POLY_OP_END, NULL, 0, NULL), rule_x86_pre_isel_end_gate_compare},
   };
   g_pm_x86_pre_isel =

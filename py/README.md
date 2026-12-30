@@ -1511,11 +1511,10 @@ print(y.numpy())  # [11. 22. 33. 44.]
 `KernelInfo` is required to mark the executable kernel boundary. Without it,
 the body can leave the output unchanged, as in pinned tinygrad. Match each
 stored value's dtype to its destination, using an explicit UOp `cast` when
-needed. Current C and Wasm renderers reject mismatched vector stores with
-`vector STORE dtype mismatch; cast the value to the destination dtype`.
-Scalar C stores can convert numerically, but that is not a portable kernel
-contract. INTERP follows Tinygrad's Python memoryview conversion rules. Cast
-explicitly on every backend.
+needed. X86 rejects mismatched scalar and vector stores before emitting
+machine code. C and Wasm reject mismatched vector stores. Scalar C stores
+can convert numerically, and INTERP follows Tinygrad's Python memoryview
+conversion rules. Use an explicit `bitcast` to preserve the original bits.
 
 Inside a custom kernel, use `value.reduce(k, arg=Ops.ADD)` to sum over an
 explicit reduction range `k`. Import `Ops` from `polygrad.uop.ops`.
